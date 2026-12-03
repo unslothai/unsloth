@@ -251,19 +251,55 @@ def ep_refuse_trainer_fsdp(trainer):
 
 _EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
 # Checked per rank against one engine holding every expert (greedy tokens, logprobs, LoRA, GRPO); vision ones also with images.
-# qwen2_moe: expert LoRA stays refused by unsloth_zoo as without EP (vLLM 0.34's 2-D FusedMoEWithLoRA); attention LoRA is served.
-_EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe")
+# qwen2_moe, mixtral, qwen3_next: unsloth_zoo refuses expert LoRA (vLLM 0.34 wraps experts in 2-D FusedMoEWithLoRA).
+_EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "mixtral", "qwen3_next")
 _EP_VLLM_VISION_FAMILIES = ("qwen3_vl_moe",)
-_EP_VLLM_BLOCKED = {
+
+
+def _zoo_rebuilds_mixtral_experts():
+    from unsloth_zoo.empty_model import get_model_layer_config
+    return (
+        "model.layers.{kk}.block_sparse_moe.gate.weight"
+        in get_model_layer_config()["standard_layers"]
+    )
+
+
+def _zoo_splits_qwen3_next_gdn():
+    from unsloth_zoo import empty_model
+    return hasattr(empty_model, "_gdn_is_qwen3_next_layout")
+
+
+_EP_VLLM_ZOO_FIXES = {
     "mixtral": (
-        "unsloth_zoo does not rebuild Mixtral's experts from a vLLM engine (vLLM keeps them in block_sparse_moe), "
-        "so fast_inference fails for mixtral without expert parallel as well"
+        _zoo_rebuilds_mixtral_experts,
+        "does not rebuild Mixtral's experts from vLLM's block_sparse_moe (unsloth-zoo #3110)",
     ),
     "qwen3_next": (
-        "unsloth_zoo cannot split vLLM 0.34's single-shard GDN in_proj_qkvz, so fast_inference fails for "
-        "qwen3_next without expert parallel as well"
+        _zoo_splits_qwen3_next_gdn,
+        "cannot split Qwen3-Next's fused GDN in_proj_qkvz (unsloth-zoo #3113)",
     ),
 }
+
+
+def _ep_vllm_zoo_problem(model_type):
+    fix = _EP_VLLM_ZOO_FIXES.get(model_type)
+    if fix is None:
+        return None
+    probe, lacks = fix
+    try:
+        ok = bool(probe())
+    except Exception:
+        ok = False
+    if ok:
+        return None
+    try:
+        from unsloth_zoo import __version__ as zoo_version
+    except Exception:
+        zoo_version = "?"
+    return (
+        f"this unsloth_zoo ({zoo_version}) {lacks}, so fast_inference fails for {model_type} without expert "
+        "parallel as well; upgrade unsloth_zoo"
+    )
 
 
 def ep_vllm_enabled():
@@ -312,11 +348,9 @@ def ep_vllm_vision_problem(model_type):
 
 def ep_vllm_family_problem(model_type):
     model_type = _ep_vllm_family(model_type)
-    if model_type in _EP_VLLM_BLOCKED:
-        return _EP_VLLM_BLOCKED[model_type]
     if model_type not in _EP_VLLM_FAMILIES:
         return f"{model_type} is not proven with an expert parallel vLLM engine (proven: {', '.join(_EP_VLLM_FAMILIES)})"
-    return None
+    return _ep_vllm_zoo_problem(model_type)
 
 
 def ep_refuse_fast_inference(values, four_bit = False):
