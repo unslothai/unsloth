@@ -50,7 +50,6 @@ def test_torch_optim_module_classes_step_in_chunks(name, factory):
     base = factory(base_params)
     head = factory(head_params)
     assert module._chunk_safe(head)
-    # One parameter's state per chunk: four chunks per step.
     offloader = module._StateOffloader(head, chunk_bytes = 1)
     head.register_step_pre_hook(offloader._pre_step)
     head.register_step_post_hook(offloader._post_step)
@@ -73,7 +72,6 @@ def test_torch_optim_module_classes_step_in_chunks(name, factory):
                 p.grad = g.clone()
         base.step()
         head.step()
-    # Chunked: one call per parameter per step, never the whole state at once.
     assert calls == [1] * 12
     for a, b in zip(base_params, head_params):
         assert torch.equal(a, b)
