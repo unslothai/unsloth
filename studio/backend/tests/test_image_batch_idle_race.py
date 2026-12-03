@@ -690,7 +690,13 @@ def test_the_owner_race_is_unchanged(monkeypatch):
     verdict = report["sizes"]["2"]
     assert set(verdict["arms"]) == {"batched", "batched_eager"}
     assert "dynamo" not in verdict and "unraced" not in verdict
-    assert race.compiled_sizes(state) == {2}, "the owner race compiled size 2 in this process"
+    canvas = race.canvas_token(1024, 1024, 1.0, 4, None)
+    assert race.compiled_sizes(state, canvas) == {
+        2
+    }, "the owner race compiled size 2 at its canvas in this process"
+    assert (
+        race.compiled_sizes(state, race.canvas_token(1024, 1024, 7.0, 4, None)) == set()
+    ), "not at another CFG"
 
 
 def test_the_idle_race_runs_the_graph_arm_at_a_size_already_captured_and_compiled(monkeypatch):
@@ -699,7 +705,11 @@ def test_the_idle_race_runs_the_graph_arm_at_a_size_already_captured_and_compile
     state = types.SimpleNamespace(
         cuda_graphs = (_Handle(sizes = (2,), canvas = canvas),), speed_optims = ("compiled", "cuda_graph")
     )
-    race._mark_compiled(state, 2)
+    race._mark_compiled(state, 2, race.canvas_token(1024, 1024, 7.0, 4, None))
+    generate, calls = _recording_generate()
+    report = _race(state, generate, idle_safe = True)
+    assert report["sizes"]["2"]["dynamo"] == "off", "compiled only at another guidance: still eager"
+    race._mark_compiled(state, 2, canvas)
     generate, calls = _recording_generate()
     report = _race(state, generate, idle_safe = True)
     assert set(report["sizes"]["2"]["arms"]) == {"batched", "batched_eager"}
@@ -752,7 +762,7 @@ def test_the_plan_reraces_a_partial_size_only_when_ready(monkeypatch):
     found = {k: {"promoted": False, "unraced": "graph"} for k in (2, 3, 4)}
     engine = _plan_engine(monkeypatch, found = found)
     assert engine.idle_batch_race_plan()["action"] == "measured"
-    monkeypatch.setattr(race, "ready_to_race", lambda v, k, state: k == 4)
+    monkeypatch.setattr(race, "ready_to_race", lambda v, k, state, canvas: k == 4)
     plan = engine.idle_batch_race_plan()
     assert plan["action"] == "run" and plan["sizes"] == (4,)
 

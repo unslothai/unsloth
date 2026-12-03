@@ -651,7 +651,7 @@ def run_race(
                 **common,
             )
         if compiled_load and not dynamo_off:
-            _mark_compiled(state, len(prompts))
+            _mark_compiled(state, len(prompts), canvas)
         return clock() - start, list(out.get("images") or [])
 
     # Largest first: inside one pool the smaller graphs then reuse the blocks the largest recorded.
@@ -669,7 +669,7 @@ def run_race(
         unraced = None
         dynamo_off = False
         if idle_safe:
-            compiled_ok = not compiled_load or size in compiled_sizes(state)
+            compiled_ok = not compiled_load or size in compiled_sizes(state, canvas)
             # Block / segment graphs record on demand and label nothing: their readiness is unknown, so not ready.
             graph_ok = not handles or (
                 all(hasattr(h, "_batched") for h in handles)
@@ -992,30 +992,42 @@ def _compiled(state: Any) -> bool:
 _COMPILED_ATTR = "_unsloth_batched_compiled_sizes"
 
 
-def compiled_sizes(state: Any) -> set:
-    """Batch sizes a compiled batched call already ran at on this load in this process (dynamo compiled them)."""
+def compiled_sizes(state: Any, canvas: Optional[str] = None) -> set:
+    """Batch sizes a compiled batched call already ran at on this load in this process at ``canvas`` (canvas_token:
+    size, guidance / CFG, steps, prompt layout), so dynamo compiled that input signature."""
     found = getattr(state, _COMPILED_ATTR, None)
-    return set(found) if isinstance(found, (set, frozenset)) else set()
+    if not isinstance(found, (set, frozenset)):
+        return set()
+    return {size for size, at in found if at == canvas}
 
 
-def _mark_compiled(state: Any, size: int) -> None:
+def _mark_compiled(
+    state: Any,
+    size: int,
+    canvas: Optional[str] = None,
+) -> None:
     try:
         found = getattr(state, _COMPILED_ATTR, None)
         if not isinstance(found, set):
             found = set()
             # object.__setattr__: the loaded state is a frozen dataclass, where setattr raises.
             object.__setattr__(state, _COMPILED_ATTR, found)
-        found.add(int(size))
+        found.add((int(size), canvas))
     except Exception:  # noqa: BLE001 - unrecorded: the idle race keeps racing that size eager
         pass
 
 
-def ready_to_race(verdict: Any, size: int, state: Any) -> bool:
+def ready_to_race(
+    verdict: Any,
+    size: int,
+    state: Any,
+    canvas: Optional[str] = None,
+) -> bool:
     """A stored verdict the idle race left partial (``unraced``) whose missing arm this process can now run without a
     compile or capture on its first step: race the size again."""
     if not isinstance(verdict, dict) or not verdict.get("unraced"):
         return False
-    if _compiled(state) and int(size) not in compiled_sizes(state):
+    if _compiled(state) and int(size) not in compiled_sizes(state, canvas):
         return False
     if verdict.get("unraced") == "graph":
         held = batched_graph_sizes(state)

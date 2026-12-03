@@ -5275,6 +5275,21 @@ def coalesce_prompt_key(family: Any, pipe: Any, prompt: str) -> Optional[tuple]:
         return None
 
 
+def _race_layout(state: Any, sizes: Any) -> Optional[tuple]:
+    """The race prompts' shared layout key (a verdict won by graph replay holds only in it); None if they differ or it
+    cannot be read."""
+    from .diffusion_batch_race import RACE_PROMPTS
+
+    try:
+        keys = [
+            coalesce_prompt_key(state.family, state.pipe, p)
+            for p in RACE_PROMPTS[: max([2, *(int(k) for k in sizes)])]
+        ]
+    except Exception:  # noqa: BLE001 - unknown layout: a graphed verdict then admits nothing
+        return None
+    return keys[0] if keys and keys[0] is not None and all(k == keys[0] for k in keys) else None
+
+
 def _idle_race_signature(
     state: Any, prompt: str, negative_prompt: Optional[str], guidance: Any
 ) -> Optional[tuple]:
@@ -19388,16 +19403,7 @@ class DiffusionBackend:
             compiled = {int(shape[2]) for shape in list(shapes) if tuple(shape[:2]) == dims}
             allowed = compiled.__contains__
         # The race prompts' layout key: a verdict won by graph replay holds only for requests in the same layout.
-        layout = None
-        try:
-            keys = [
-                coalesce_prompt_key(state.family, state.pipe, p)
-                for p in diffusion_batch_race.RACE_PROMPTS[: max([2, *(int(k) for k in sizes)])]
-            ]
-            if keys and keys[0] is not None and all(k == keys[0] for k in keys):
-                layout = keys[0]
-        except Exception:  # noqa: BLE001 - unknown layout: a graphed verdict then admits nothing
-            layout = None
+        layout = _race_layout(state, sizes)
         from . import diffusion_batch_quality as batch_quality
 
         held_out = None
@@ -19542,7 +19548,10 @@ class DiffusionBackend:
         found = race.lookup(state, width, height, float(guidance), sizes, steps = int(steps))
         # A size the idle race measured eager only (its graph or compiled arm would have compiled or recorded on the
         # first step) races again once this process holds that graph or compile.
-        found = {k: v for k, v in found.items() if not race.ready_to_race(v, k, state)}
+        canvas = race.canvas_token(
+            width, height, float(guidance), int(steps), _race_layout(state, sizes)
+        )
+        found = {k: v for k, v in found.items() if not race.ready_to_race(v, k, state, canvas)}
         missing = tuple(k for k in sizes if k not in found)
         if not missing:
             return {
