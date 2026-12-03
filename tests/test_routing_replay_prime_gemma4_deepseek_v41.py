@@ -14,7 +14,7 @@ F = torch.nn.functional
 rr = pytest.importorskip("unsloth_zoo.routing_replay")
 if not (hasattr(rr, "_expert_scale") and hasattr(rr, "_sqrtsoftplus_gather")):
     pytest.skip(
-        "this unsloth_zoo routing replay has no Gemma 4 / DeepSeek-V4 formulas",
+        "needs unslothai/unsloth-zoo#3212: this zoo has no Gemma 4 / DeepSeek-V4 formulas",
         allow_module_level = True,
     )
 

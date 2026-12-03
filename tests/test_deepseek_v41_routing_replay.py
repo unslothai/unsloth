@@ -78,7 +78,7 @@ def test_sparse_moe_block_reads_the_router_weights_and_indices():
 def test_routing_replay_forces_the_rollout_experts(monkeypatch):
     rr = pytest.importorskip("unsloth_zoo.routing_replay")
     if not hasattr(rr, "_sqrtsoftplus_gather"):
-        pytest.skip("this unsloth_zoo routing replay has no sqrt-softplus weights")
+        pytest.skip("needs unslothai/unsloth-zoo#3212: this zoo has no sqrt-softplus weights")
     monkeypatch.setenv(rr.ROUTING_REPLAY_ENV, "1")
     rr.reset_routing_replay()
     try:
@@ -100,5 +100,42 @@ def test_routing_replay_forces_the_rollout_experts(monkeypatch):
             weights, s / (s.sum(-1, keepdim = True) + 1e-20) * router.route_scale
         )
         assert rr.routing_replay_stats()["router_calls_replayed"] == 1
+    finally:
+        rr.reset_routing_replay()
+
+
+def test_any_zoo_primes_the_router_or_leaves_natural_routing(monkeypatch):
+    # Zoo main (no sqrt-softplus formula) must drop the hook, not replay with a wrong formula.
+    import warnings
+
+    rr = pytest.importorskip("unsloth_zoo.routing_replay")
+    from unsloth.models._routing_replay import prepare_routing_replay, routing_replay_hook_snapshot
+
+    monkeypatch.setenv(rr.ROUTING_REPLAY_ENV, "1")
+    rr.reset_routing_replay()
+    try:
+        model = torch.nn.Module()
+        model.model = torch.nn.Module()
+        model.model.embed_tokens = torch.nn.Embedding(32, HIDDEN)
+        model.model.layers = torch.nn.ModuleList()
+        for _ in range(2):
+            layer = torch.nn.Module()
+            layer.gate = _router()
+            model.model.layers.append(layer)
+        x = torch.randn(6, HIDDEN)
+        natural = [layer.gate(x) for layer in model.model.layers]
+        before = routing_replay_hook_snapshot(model)
+        rr.install_routing_replay(model, None, types.SimpleNamespace(pad_token_id = 0))
+        with warnings.catch_warnings(record = True):
+            warnings.simplefilter("always")
+            prepare_routing_replay(model, before)
+        for layer, ref in zip(model.model.layers, natural):
+            if layer.gate._forward_hooks:
+                assert layer.gate._unsloth_replay_formula == "sqrtsoftplus_renorm"
+            out = layer.gate(x)
+            for a, b in zip(out, ref):
+                assert torch.equal(a, b)
+        if not hasattr(rr, "_sqrtsoftplus_gather"):
+            assert not any(layer.gate._forward_hooks for layer in model.model.layers)
     finally:
         rr.reset_routing_replay()

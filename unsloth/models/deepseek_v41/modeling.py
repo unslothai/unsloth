@@ -769,8 +769,7 @@ class DeepseekV41TopKRouter(nn.Module):
         )
 
     def forward(self, x):
-        """(logits, weights, indices) like transformers' TopKRouter modules: the fp32 logits (after gate_temp) let
-        GRPO routing replay (unsloth_zoo.routing_replay) recompute the weights over forced experts."""
+        # (logits, weights, indices) like transformers' TopKRouter: routing replay recomputes weights from the logits.
         logits = fp32_linear(x, self.weight) / self.gate_temp
         if self.score_func == "softmax":
             scores = logits.softmax(dim = -1)
@@ -1007,7 +1006,7 @@ class DeepseekV41SparseMoeBlock(nn.Module):
     def forward(self, x):
         shape = x.shape
         flat = x.reshape(-1, shape[-1])
-        _, weights, indices = self.gate(flat)
+        weights, indices = self.gate(flat)[1:]
         routed = self.experts(flat, indices, weights)
         y = routed.float() + self.shared_experts(flat).float()
         return y.to(x.dtype).view(shape)
