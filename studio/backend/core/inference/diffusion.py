@@ -7222,7 +7222,8 @@ class DiffusionBackend:
                 with self._lock:
                     state = self._state
                     if state is not None and getattr(state, "cuda_graphs", ()):
-                        cuda_graph.reset_all(state.cuda_graphs)
+                        # the replay-vs-eager verdicts timed the Triton kernels: a streamed graph kept then may lose now
+                        cuda_graph.reset_all(state.cuda_graphs, rejudge = True)
                         logger.info(
                             "diffusion.int8_gemm: CUDA graphs re-record on the deferred CUTLASS race's winners"
                         )
@@ -18389,6 +18390,36 @@ class DiffusionBackend:
                                 f"batch {guard_batch} does not fit beside the resident model "
                                 f"({fits.action}: {fits.message or 'no headroom left'})"
                             )
+                    residency = te_residency.of(state.pipe)
+                    if residency is not None and residency.resident_mib() > 0:
+                        # Encoder groups held resident for text-to-image (an edit-capable load sized on the free
+                        # room) yield before the guard refuses: they have pinned host copies, so this costs only
+                        # their stream this render, never the transformer.
+                        pre = image_activation_verdict(
+                            **{k: v for k, v in _guard_kwargs().items() if k != "logger"}
+                        )
+                        if pre.action == ACTIVATION_REFUSE:
+                            te_short = _area_reference_extra_mib(
+                                state.pipe,
+                                int(residency.resident_mib()),
+                                pre,
+                                guard_target.torch_device,
+                            )
+                            if te_short > 0:
+                                te_restore = release_resident_groups(
+                                    state.pipe,
+                                    te_short,
+                                    logger,
+                                    reason = "a request the guard would refuse beside them",
+                                    device = guard_target.torch_device,
+                                    encoders_only = True,
+                                )
+                                if te_restore is not None:
+                                    restore_resident = (
+                                        te_restore
+                                        if restore_resident is None
+                                        else chained_restore(restore_resident, te_restore)
+                                    )
                     guard_kwargs = _guard_kwargs()
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger

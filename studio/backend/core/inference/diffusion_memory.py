@@ -4542,6 +4542,9 @@ STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
 TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
+# =0: an edit-capable group load sizes the reference's encoder release on the flat room only (streams every encoder
+# layer for text-to-image when that room cannot cover an edit, even if the wider free-memory room could).
+EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
 
 
 def _free_reading_untrusted() -> bool:
@@ -5533,8 +5536,15 @@ def _refine_plan_from_loaded_weights(
                     0, int(room) + int(headroom) - int(basis) - int(dit_room) - int(te_room)
                 )
                 short = max(0, int(reference[1]) - int(basis) - spare)
+                # The encoder groups the free-memory room keeps resident (below) are released first by an edit's
+                # guard too: when they cover the reference, text-to-image keeps them instead of streaming every layer.
+                cover = int(te_room)
+                if dense_mib is None and short > cover and not _env_off(EDIT_WIDE_TE_COVER_ENV):
+                    cover = max(
+                        cover, _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+                    )
                 # Cut the encoder only when a render-time release of it could not cover the reference.
-                reference_cut = int(te_room) if short > int(te_room) else 0
+                reference_cut = int(te_room) if short > cover else 0
                 te_room -= reference_cut
                 if lend > 0:
                     lend = max(0, lend - reference_cut)
@@ -5565,7 +5575,12 @@ def _refine_plan_from_loaded_weights(
             if unlend and reference is not None:
                 spare = max(0, int(room) - int(dit_room) - int(flat_te_room))
                 short = max(0, int(reference[1]) - int(headroom) - spare)
-                if short > int(flat_te_room):
+                wide_cover = (
+                    int(flat_te_room)
+                    if _env_off(EDIT_WIDE_TE_COVER_ENV)
+                    else max(int(flat_te_room), int(wide_te))
+                )
+                if short > wide_cover:
                     unlend = False
                     wide_te = te_room
                 else:
@@ -5845,6 +5860,36 @@ def _keep_groups_resident(
 
 
 _VISION_SUBMODULES = ("visual", "vision_tower", "vision_model")
+
+
+# Denoiser submodules that run only with a reference image (FLUX.3 ``mode_blocks.image_cond``): text-to-image never
+# calls them, so their offload groups go resident after the blocks every step runs. =0 keeps registration order.
+_COND_ONLY_SUBMODULES = ("image_cond",)
+COND_BLOCKS_LAST_ENV = "UNSLOTH_DIFFUSION_COND_BLOCKS_LAST"
+
+
+def _cond_only_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
+    """Predicate for denoiser offload groups under a reference-only block list (placed last); None if absent / off."""
+    if _env_off(COND_BLOCKS_LAST_ENV):
+        return None
+    try:
+        cond: set = set()
+        for name, sub in module.named_modules():
+            parts = str(name).split(".")
+            if any(p in _COND_ONLY_SUBMODULES for p in parts[:-1]) or (
+                parts and parts[-1] in _COND_ONLY_SUBMODULES
+            ):
+                cond.add(id(sub))
+        if not cond:
+            return None
+
+        def _test(group: Any) -> bool:
+            members = list(getattr(group, "modules", None) or ())
+            return bool(members) and all(id(m) in cond for m in members)
+
+        return _test
+    except Exception:  # noqa: BLE001 - module order stands
+        return None
 
 
 def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
@@ -9698,7 +9743,9 @@ def _apply_group_offload(
         if resident_transformer_mib:
             room = int(resident_transformer_mib)
             for module in streamed.values():
-                room -= _keep_groups_resident(module, room, onload, logger)
+                room -= _keep_groups_resident(
+                    module, room, onload, logger, last = _cond_only_group_test(module)
+                )
         if defer_dit_pin:
             install_group_pin_wait()
             if logger is not None:
@@ -10671,7 +10718,9 @@ def _apply_streaming_offload(
             room = int(resident_transformer_mib)
             for module, offload_type in streamed.values():
                 if offload_type == "block_level":
-                    room -= _keep_groups_resident(module, room, onload, logger)
+                    room -= _keep_groups_resident(
+                        module, room, onload, logger, last = _cond_only_group_test(module)
+                    )
         if resident_transformer_mib and resident_text_encoder_mib:
             te_room = int(resident_text_encoder_mib)
             for comp_name, (module, offload_type) in streamed.items():
