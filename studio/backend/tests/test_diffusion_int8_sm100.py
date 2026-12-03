@@ -201,7 +201,9 @@ def test_sm75_sm80_sources_are_unchanged_from_main():
             check = True,
         ).stdout
     except Exception:  # noqa: BLE001
-        pytest.skip("no origin/main to compare with")
+        pytest.skip(
+            reason = "needs origin/main fetched: the sm75 / sm80 byte-identity check diffs against it"
+        )
     path = Path(__file__).with_name("_base_i8gemm_build.py")
     try:
         path.write_text(base)
