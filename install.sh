@@ -4519,8 +4519,7 @@ _amd_mask_survivors() {
         }'
 }
 
-# Beside a usable NVIDIA card a forced ROCm run reads CUDA_VISIBLE_DEVICES as NVIDIA's mask, not
-# an AMD pick (#12248). Mirrors _cvd_set_aside_for_nvidia in install_python_stack.py.
+# Forced ROCm beside a usable NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248).
 _amd_cvd_is_nvidia_mask() {
     [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && [ -z "${HIP_VISIBLE_DEVICES+x}" ] && \
         _rocm_torch_explicitly_requested && _has_usable_nvidia_gpu

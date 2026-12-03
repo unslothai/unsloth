@@ -1624,8 +1624,7 @@ def test_the_bad_arch_gate_answers_for_the_selected_card_under_the_request(stack
 
 
 def test_the_same_request_selecting_the_deck_still_takes_the_cpu_index(stack):
-    """Control: the request cannot buy ROCm wheels for an arch that computes wrong answers. The
-    Deck is an iGPU, so the NVIDIA card keeps CUDA torch rather than dropping to CPU (#12248)."""
+    """Control: no ROCm wheels for an arch that computes wrong answers; NVIDIA keeps CUDA (#12248)."""
     out = _index_url("UNSLOTH_FORCE_ROCM_TORCH=1 HIP_VISIBLE_DEVICES=0", _VAN_GOGH_PLUS_DGPU)
     assert "/whl/cu" in out.strip(), out
 
@@ -2483,7 +2482,6 @@ def test_the_shell_probe_hides_the_amd_card_until_it_is_asked(request_set, sees_
     assert _bash(script, env = _clean_env()) == ("yes" if sees_amd else "no")
 
 
-# #12248: the forced swap must not hand the NVIDIA card's CUDA torch to an integrated GPU.
 def _igpu_host(archs: "list[str]", *, nvidia: bool = True) -> str:
     listed = " ".join(archs)
     return "\n".join(
@@ -2506,7 +2504,6 @@ def _igpu_host(archs: "list[str]", *, nvidia: bool = True) -> str:
 
 
 def test_a_forced_swap_onto_a_lone_igpu_keeps_cuda_and_says_why(stack):
-    """Fails before the fix: gfx1036 has a gfx103X-all route, so the request swapped CUDA out."""
     out = _index_url_run("UNSLOTH_FORCE_ROCM_TORCH=1", _igpu_host(["gfx1036"]))
     assert "/whl/cu" in out.stdout, out.stdout
     assert "integrated GPU gfx1036" in out.stderr, out.stderr
@@ -2531,7 +2528,6 @@ def _forced_target(env: str, stubs: str) -> str:
 
 
 def test_a_cuda_mask_for_the_nvidia_card_does_not_pick_the_igpu(stack):
-    """Fails before the fix: CUDA_VISIBLE_DEVICES=0 read as HIP's mask pinned AMD device 0."""
     stubs = _igpu_host(["gfx1036", "gfx1201"])
     env = "export UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=0;"
     assert _forced_target(env, stubs) == "gfx1201"
@@ -2547,7 +2543,6 @@ def test_a_cuda_mask_for_the_nvidia_card_does_not_pick_the_igpu(stack):
 
 
 def test_an_apu_only_host_is_unchanged(stack):
-    """No NVIDIA card: the iGPU is the only GPU, and both the swap and the CUDA mask read as before."""
     for env in ("", "UNSLOTH_FORCE_ROCM_TORCH=1", "CUDA_VISIBLE_DEVICES=0"):
         out = _index_url_run(env, _igpu_host(["gfx1036"], nvidia = False))
         assert out.stdout.strip().endswith("/rocm7.0"), (env, out.stdout)
@@ -2555,7 +2550,6 @@ def test_an_apu_only_host_is_unchanged(stack):
 
 
 def test_a_cuda_mask_still_picks_the_amd_card_without_nvidia(stack):
-    """CUDA_VISIBLE_DEVICES stays HIP's alias when no NVIDIA card claims it."""
     stubs = _igpu_host(["gfx1201", "gfx1036"], nvidia = False)
     assert _index_url("UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=1", stubs) == _index_url(
         "UNSLOTH_FORCE_ROCM_TORCH=1 HIP_VISIBLE_DEVICES=1", stubs
@@ -2584,7 +2578,6 @@ def test_the_python_route_keeps_every_other_igpu_host(stack, monkeypatch, over):
 
 
 def test_the_python_target_reads_a_cuda_mask_as_nvidias(stack, monkeypatch):
-    """Fails before the fix: the mask counted as a pin and indexed the AMD list."""
     _mixed_host(
         stack, monkeypatch, archs = ["gfx1036", "gfx1201"], masks = {"CUDA_VISIBLE_DEVICES": "0"}
     )

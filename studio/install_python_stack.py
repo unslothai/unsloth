@@ -3116,8 +3116,7 @@ def _generic_only_target_below_floor(gfx: "str | None", ver: "tuple[int, int] | 
 
 @contextlib.contextmanager
 def _cvd_set_aside_for_nvidia():
-    """Beside a usable NVIDIA card a forced ROCm run reads CUDA_VISIBLE_DEVICES as NVIDIA's mask,
-    not an AMD pick (#12248). Mirrors install.sh's _amd_cvd_is_nvidia_mask."""
+    """Forced ROCm beside a usable NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248)."""
     _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
     if (
         _cvd is None
