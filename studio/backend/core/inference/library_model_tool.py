@@ -26,6 +26,10 @@ ERR_NO_PROMPT = "Error: use_library_model needs a prompt."
 ERR_NO_LOOP = "Error: Unsloth Studio could not reach its server loop to run this tool. Try again."
 ERR_STOPPED = "Error: the model swap was stopped; the chat model was put back."
 ERR_TIMEOUT = "Error: the model swap took too long and was stopped."
+ERR_NOT_SWITCHED = (
+    "Error: {model} did not load, so nothing was made. Turn on Switch model by request for "
+    "{kind} models in Settings, or load it from its own page."
+)
 ERR_BUSY = (
     "Error: another chat is still using the {kind} model, so this call ran out of time waiting."
 )
@@ -406,23 +410,38 @@ async def _swap_and_render(
                 lambda beside: _speak_tts(model, prompt, subject, workdir, beside = beside),
             )
         if task == _STT_TASK:
-            return await _transcribe(model, arguments, workdir)
+            # Its cleanup reads what is resident, so two transcriptions take turns like media calls.
+            return await _locked(
+                "stt",
+                "speech-to-text",
+                deadline,
+                abort,
+                lambda: _transcribe(model, arguments, workdir),
+            )
         return f"Error: no downloaded model matches '{name}'. " + await _full_listing()
     valid, mode = _unload_mode(arguments)
     if not valid:
         return ERR_UNLOAD_ARG
-    lock = _call_lock(swap.owner)
-    try:
-        await asyncio.wait_for(lock.acquire(), max(0.0, deadline - time.monotonic()))
-    except asyncio.TimeoutError:
-        return ERR_BUSY.format(kind = swap.kind)
-    try:
-        if abort.is_set():
-            return ERR_STOPPED
+
+    async def render():
         with multi_model_mode_for_request(mode):
             return await _swap_and_render_as(
                 arguments, prompt, swap, ticket, abort, deadline, name, pick, mode, workdir
             )
+
+    return await _locked(swap.owner, swap.kind, deadline, abort, render)
+
+
+async def _locked(owner: str, kind: str, deadline: float, abort, run):
+    lock = _call_lock(owner)
+    try:
+        await asyncio.wait_for(lock.acquire(), max(0.0, deadline - time.monotonic()))
+    except asyncio.TimeoutError:
+        return ERR_BUSY.format(kind = kind)
+    try:
+        if abort.is_set():
+            return ERR_STOPPED
+        return await run()
     finally:
         lock.release()
 
@@ -463,6 +482,11 @@ async def _swap_and_render_as(
                 swap.chat_unloaded = swap.chat_identity is not None and loaded_identity() is None
         if abort.is_set():
             return ERR_STOPPED
+        if not resident:
+            # The switch is a no-op once Switch model by request is off, leaving another model loaded.
+            after = await asyncio.to_thread(backend_for(swap.owner).status)
+            if not satisfied_by(after, name, pick):
+                return ERR_NOT_SWITCHED.format(model = pick.model_id, kind = swap.kind)
         if swap.kind == "video":
             from core.inference.generate_video_tool import STILL_RENDERING_MSG
 

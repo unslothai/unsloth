@@ -1282,3 +1282,95 @@ def test_two_chats_on_one_backend_take_turns_from_load_to_put_back(world, monkey
     assert kinds.index("load", 1) > kinds.index("restore")
     assert all(r.startswith("Generated a") for r in out)
     assert world.chat == CHAT
+
+
+def test_a_switch_that_did_not_load_the_model_renders_nothing(world, monkeypatch):
+    async def no_switch(owner, name, pick, subject, deadline, abort):
+        # Switch model by request was turned off after the tool was offered: the switch is a no-op.
+        world.calls.append(("load", name, subject))
+
+    monkeypatch.setattr(tool, "_load_media", no_switch)
+    result = _call(world, {"model": "org/image-model", "prompt": "a red fox"})
+    assert result.startswith(tool.ERR_NOT_SWITCHED.format(model = PICK.model_id, kind = "image"))
+    assert "generate" not in [c[0] for c in world.calls]
+
+
+def test_a_failed_llm_run_still_reports_a_failed_put_back(world, llm, monkeypatch):
+    async def fails(name, prompt, subject, *, beside):
+        return "Error: out of memory", False
+
+    monkeypatch.setattr(tool, "_complete_llm", fails)
+    world.restore_failure = "it did not come back up"
+    result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"})
+    assert result.startswith("Error: out of memory")
+    assert result.count(tool.ERR_RESTORE.format(detail = "it did not come back up")) == 1
+
+
+def test_a_failed_decision_still_reports_a_failed_put_back(world, monkeypatch):
+    from core.systemone import catalog, laya_runtime
+    from routes import systemone
+
+    async def decide(checkpoint, state, questions):
+        raise HTTPException(status_code = 500, detail = "decision crashed")
+
+    monkeypatch.setattr(tool, "_decision_model", lambda name: "laya" if name == "laya" else None)
+    monkeypatch.setattr(tool, "_evict_chat_model", lambda: setattr(world, "chat", None))
+    monkeypatch.setattr(systemone, "_decide", decide)
+    monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
+    monkeypatch.setattr(catalog, "resolve", lambda name: object())
+    monkeypatch.setattr(laya_runtime, "unload", lambda: None)
+    world.restore_failure = "it did not come back up"
+    result = _call(
+        world,
+        {
+            "model": "laya",
+            "prompt": "an email",
+            "questions": {"urgent": {"type": "noul", "instructions": "Reply today?"}},
+            "unload_chat_model": "true",
+        },
+    )
+    assert result.startswith("Error: decision crashed")
+    assert result.count(tool.ERR_RESTORE.format(detail = "it did not come back up")) == 1
+
+
+def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):
+    import os
+
+    from core.inference import stt_registry
+
+    resident, events = {}, []
+
+    async def transcribe(
+        raw,
+        model,
+        language,
+        fast,
+        request = None,
+        **kwargs,
+    ):
+        events.append("start")
+        resident["model"] = "tiny"
+        await asyncio.sleep(0.3)
+        events.append("end")
+        return {"text": "ok"}
+
+    def unload(**kw):
+        events.append("unload")
+        resident.clear()
+
+    monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["unsloth/whisper-tiny"]))
+    monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
+    monkeypatch.setattr(stt_registry, "resident", lambda: dict(resident))
+    monkeypatch.setattr(stt_registry, "unload", unload)
+    os.makedirs(world.workdir, exist_ok = True)
+    with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:
+        f.write(b"1")
+    args = {"model": "unsloth/whisper-tiny", "audio": "clip.wav"}
+    first = threading.Thread(target = lambda: _call(world, args))
+    first.start()
+    time.sleep(0.1)
+    _call(world, args)
+    first.join(10)
+    # Each call loads, transcribes and unloads before the next one starts, so neither leaves it resident.
+    assert events == ["start", "end", "unload", "start", "end", "unload"]
+    assert resident == {}
