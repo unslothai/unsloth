@@ -39,7 +39,7 @@ def live_env(N, monkeypatch):
 
 
 def _dtypes():
-    if torch.cuda.get_device_capability() >= (8, 0):
+    if torch.cuda.is_available() and torch.cuda.get_device_capability() >= (8, 0):
         return [torch.bfloat16, torch.float16]
     return [torch.float16]
 
