@@ -302,8 +302,8 @@ def test_hf_dataset_preflight_skips_local_sources(tmp_path):
     request = _request(
         hf_dataset = None,
         local_datasets = [str(dataset_path)],
-        model_format = "gguf",
     )
+    stop = HTTPException(status_code = 400, detail = {"code": "model_gate", "message": "stop"})
 
     with (
         patch.object(route, "get_training_backend", return_value = _refusing_backend()),
@@ -313,14 +313,13 @@ def test_hf_dataset_preflight_skips_local_sources(tmp_path):
             "_preflight_hf_dataset_request",
             side_effect = AssertionError("unexpected Hub call"),
         ),
+        patch.object(route, "_reject_untrainable_model_request", side_effect = stop),
         patch.object(route.asyncio, "to_thread", _inline_to_thread),
         pytest.raises(HTTPException) as exc_info,
     ):
         _start(route, request, run_dataset_preflight = True)
 
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail["code"] == "training_model_gguf_not_trainable"
-    assert "GGUF" in exc_info.value.detail["message"]
+    assert exc_info.value is stop
 
 
 def test_hf_dataset_preflight_accepts_usable_selected_cache(tmp_path):
@@ -465,12 +464,6 @@ def test_hf_dataset_preflight_rejects_before_backend_start():
 @pytest.mark.parametrize(
     ("model_format", "training_type", "code", "expected"),
     [
-        (
-            "gguf",
-            "LoRA/QLoRA",
-            "training_model_gguf_not_trainable",
-            "GGUF models are inference-only",
-        ),
         (
             "adapter",
             "Full Finetuning",
@@ -986,14 +979,14 @@ def test_start_rejects_partial_adapter_local_dir(tmp_path):
     assert "missing adapter_model weights" in exc_info.value.detail["message"]
 
 
-def test_start_rejects_gguf_only_local_dir(tmp_path):
+def test_start_rejects_an_unreadable_gguf_only_local_dir(tmp_path):
     route = _load_route_module("training_route_reject_gguf_dir")
     (tmp_path / "model-Q4_K_M.gguf").write_bytes(b"x")
     request = _request(model_name = str(tmp_path))
 
     exc_info = _shared_setup_5(request, route)
-    assert exc_info.value.detail["code"] == "training_local_model_gguf_only"
-    assert "GGUF-only local models" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_unsupported"
+    assert "could not be read" in exc_info.value.detail["message"]
 
 
 def test_start_rejects_nested_gguf_only_local_dir(tmp_path):
@@ -1003,8 +996,8 @@ def test_start_rejects_nested_gguf_only_local_dir(tmp_path):
     request = _request(model_name = str(tmp_path), model_format = "safetensors")
 
     exc_info = _shared_setup_2(request, route)
-    assert exc_info.value.detail["code"] == "training_local_model_gguf_only"
-    assert "GGUF-only local models" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_unsupported"
+    assert "could not be read" in exc_info.value.detail["message"]
 
 
 def test_untrainable_gate_rejects_incomplete_local_probe(tmp_path):
@@ -1106,8 +1099,8 @@ def test_untrainable_gate_does_not_trust_claimed_safetensors(tmp_path):
     request = _request(model_name = str(tmp_path), model_format = "safetensors")
 
     exc_info = _shared_setup_2(request, route)
-    assert exc_info.value.detail["code"] == "training_local_model_gguf_only"
-    assert "GGUF-only local models" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_unsupported"
+    assert "could not be read" in exc_info.value.detail["message"]
 
 
 def test_untrainable_gate_inspects_verified_snapshot_path(tmp_path):
@@ -1632,8 +1625,8 @@ def test_untrainable_gate_rejects_remote_gguf_only_repository():
             route._reject_untrainable_model_request(request)
 
     assert exc_info.value.status_code == 400
-    assert exc_info.value.detail["code"] == "training_remote_model_gguf_only"
-    assert "GGUF-only remote models are inference-only" in exc_info.value.detail["message"]
+    assert exc_info.value.detail["code"] == "training_gguf_not_downloaded"
+    assert "Download it from Chat first" in exc_info.value.detail["message"]
 
 
 def test_remote_format_probe_preserves_root_level_repo_id():

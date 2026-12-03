@@ -372,7 +372,7 @@ def test_completion_masking_masks_the_prompt():
         info, tokenizer, {"train_on_completions": True}, "tiny/qwen3", 64
     )
     assert tok is tokenizer
-    ids, labels = rows[0]
+    ids, labels = (x.tolist() for x in rows[0])
     response = ids.index(tokenizer.convert_tokens_to_ids("[B]")) + 1
     assert all(t == -100 for t in labels[:response])
     assert labels[response:] == ids[response:]
@@ -543,7 +543,30 @@ def test_pretokenized_assistant_masks_become_labels():
         "final_format": "pretokenized",
     }
     _tok, rows = mlt._tokenize_member(info, _tokenizer(), {}, "tiny/qwen3", 64)
-    assert [labels for _, labels in rows] == [[-100, -100, 7, 8], [-100, 10, 11]]
+    assert [labels.tolist() for _, labels in rows] == [[-100, -100, 7, 8], [-100, 10, 11]]
+
+
+def test_member_rows_are_int32_arrays_not_python_ints():
+    import numpy as np
+
+    ids = [[5, 6, 7, 8], [9, 10, 11]]
+    pretokenized = {
+        "dataset": Dataset.from_dict({"input_ids": ids}),
+        "final_format": "pretokenized",
+    }
+    text = {
+        "dataset": Dataset.from_dict({"text": ["w1 w2 w3", "w4 w5"]}),
+        "final_format": "raw_text",
+    }
+    for info in (pretokenized, text):
+        _tok, rows = mlt._tokenize_member(info, _tokenizer(), {}, "tiny/qwen3", 64)
+        for row_ids, labels in rows:
+            assert isinstance(row_ids, np.ndarray) and row_ids.dtype == np.int32
+            assert labels is row_ids
+    _tok, rows = mlt._tokenize_member(pretokenized, _tokenizer(), {}, "tiny/qwen3", 3)
+    assert [r.tolist() for r, _ in rows] == [[5, 6, 7], [9, 10, 11]]
+    packed, _lengths = mlt._pack_rows(rows, 8)
+    assert all(x.dtype == np.int32 and lab.dtype == np.int32 for x, lab in packed)
 
 
 def test_a_pretokenized_mask_of_the_wrong_length_is_refused():
@@ -594,7 +617,7 @@ def test_pretokenized_labels_and_assistant_masks(monkeypatch, collator_masks_lab
     }
     _tok, rows = mlt._tokenize_member(info, _tokenizer(), {}, "tiny/qwen3", 64)
     # The single-job collator masks user labels only before TRL 1.7.
-    assert rows[0][1] == ([-100, -100, 7, 8] if collator_masks_labels else [5, 6, 7, 8])
+    assert rows[0][1].tolist() == ([-100, -100, 7, 8] if collator_masks_labels else [5, 6, 7, 8])
 
 
 def test_batched_member_trains_as_it_would_alone(batched_run, monkeypatch):
@@ -818,8 +841,8 @@ def test_a_packed_raw_text_member_wraps_long_documents_into_the_next_row(monkeyp
     (raw_docs, raw_rows), (other_docs, _) = packed
     full = [t for text in texts for t in _tokenizer()(text)["input_ids"]]
     assert max(len(ids) for ids, _ in raw_docs) > 8
-    assert [t for ids, _ in raw_rows for t in ids] == full
-    assert [t for _, labels in raw_rows for t in labels] == full
+    assert [t for ids, _ in raw_rows for t in ids.tolist()] == full
+    assert [t for _, labels in raw_rows for t in labels.tolist()] == full
     assert max(len(ids) for ids, _ in raw_rows) == 8
     assert max(len(ids) for ids, _ in other_docs) == 8
 
@@ -860,7 +883,7 @@ def test_pack_rows_keeps_each_documents_labels_with_its_tokens():
     packed, lengths = mlt._pack_rows(rows, 12)
     assert all(len(ids) <= 12 and sum(n) == len(ids) for (ids, _), n in zip(packed, lengths))
     docs = sorted(
-        (ids[s : s + n], lab[s : s + n])
+        (ids.tolist()[s : s + n], lab.tolist()[s : s + n])
         for (ids, lab), ns in zip(packed, lengths)
         for s, n in zip([sum(ns[:k]) for k in range(len(ns))], ns)
     )
@@ -947,10 +970,10 @@ def test_pack_rows_on_trl_without_packing_strategies(monkeypatch):
     rows = [([i] * n, [-100] + [i] * (n - 1)) for i, n in enumerate([5, 9, 3, 7, 4], start = 1)]
     packed, lengths = mlt._pack_rows(rows, 12)
     # Documents wrap across rows; each row is one sequence, as TRL's wrapped packing trains it.
-    assert [ids for ids, _ in packed] == [
+    assert [ids.tolist() for ids, _ in packed] == [
         [t for ids, _ in rows for t in ids][i : i + 12] for i in range(0, 28, 12)
     ]
-    assert [labels for _, labels in packed] == [
+    assert [labels.tolist() for _, labels in packed] == [
         [t for _, lab in rows for t in lab][i : i + 12] for i in range(0, 28, 12)
     ]
     assert lengths == [[12], [12], [4]]
@@ -1005,7 +1028,7 @@ def test_pack_rows_packs_each_worker_shard_as_the_single_job_does():
     )
     packed, lengths = mlt._pack_rows(rows, 2048, num_proc = 4)
     assert len(packed) == len(single) == 4
-    assert [ids for ids, _ in packed] == [list(x) for x in single["input_ids"]]
+    assert [ids.tolist() for ids, _ in packed] == [list(x) for x in single["input_ids"]]
     assert lengths == [list(x) for x in single["seq_lengths"]]
 
 

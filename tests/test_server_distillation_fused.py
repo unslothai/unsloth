@@ -548,7 +548,7 @@ def test_trl_parity_sampled_is_top1_and_duplicate_ids(kernel, beta, K):
     _check(model, inputs, teacher, tol = kernel, beta = beta, K = K, tail = True, temperature = 1.0)
 
 
-def test_trainable_half_head_keeps_per_id_rows(kernel):
+def test_trainable_half_head_scores_all_ids_in_one_pass(kernel, monkeypatch):
     h, w, b, ids = _support_case(4, True, False)
     head = torch.nn.Linear(H, V, dtype = torch.bfloat16)
     head.weight.data = w.to(torch.bfloat16)
@@ -556,7 +556,17 @@ def test_trainable_half_head_keeps_per_id_rows(kernel):
     t = type("T", (), {})()
     t.temperature = 1.0
     usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
+    multi = usd._kernel_takes_score_ids()
+    assert t._unsloth_server_distillation_kernel_rows == (
+        ids.shape[0] * ids.shape[1] if multi else ids.numel()
+    )
+    assert t.__dict__.get("_unsloth_server_distillation_multi_score_calls", 0) == int(multi)
+    monkeypatch.setenv("UNSLOTH_SERVER_DISTILLATION_MULTI_SCORE", "0")
+    t = type("T", (), {})()
+    t.temperature = 1.0
+    usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
     assert t._unsloth_server_distillation_kernel_rows == ids.numel()
+    monkeypatch.delenv("UNSLOTH_SERVER_DISTILLATION_MULTI_SCORE")
     head.requires_grad_(False)
     t = type("T", (), {})()
     t.temperature = 1.0

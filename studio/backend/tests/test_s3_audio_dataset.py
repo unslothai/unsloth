@@ -882,3 +882,170 @@ def test_parquet_rewrite_accepts_sliced_list_batches(monkeypatch, tmp_path, larg
         {"audio": None},
         {"audio": ["other.wav"]},
     ]
+
+
+def _clip_keys(count):
+    return [f"datasets/clips/c{i:02d}.wav" for i in range(count)]
+
+
+def _clip_manifest(count):
+    return "".join(
+        json.dumps({"audio": f"clips/c{i:02d}.wav", "text": f"t{i}"}) + "\n" for i in range(count)
+    )
+
+
+def _tree(root):
+    found = {}
+    for path in sorted(Path(root).rglob("*")):
+        if path.is_file():
+            data = path.read_bytes()
+            # The manifest stores the root JSON-escaped (doubled backslashes on Windows).
+            for form in (json.dumps(str(root))[1:-1], str(root)):
+                data = data.replace(form.encode(), b"<ROOT>")
+            found[path.relative_to(root).as_posix()] = data
+    return found
+
+
+def test_parallel_audio_download_matches_the_serial_result(monkeypatch, tmp_path):
+    keys = ["datasets/metadata.jsonl", *_clip_keys(20), "datasets/other/c00.wav"]
+    contents = {"datasets/metadata.jsonl": _clip_manifest(20)}
+    results = {}
+    for workers in (1, 8):
+        monkeypatch.setattr(s3_dataset, "_AUDIO_DOWNLOAD_WORKERS", workers)
+        client = _install(monkeypatch, keys, contents)
+        dest = tmp_path / f"w{workers}"
+        download = s3_dataset.prepare_s3_dataset_download(_cfg(), dest_dir = str(dest))
+        relative = lambda path: os.path.relpath(path, dest)
+        results[workers] = (
+            [relative(f) for f in download.files],
+            sorted(relative(p) for p in download.audio_paths),
+            sorted(key for _, key, _ in client.downloaded),
+            _tree(dest),
+        )
+    assert results[1] == results[8]
+    assert len(results[8][1]) == 21
+
+
+def test_manifests_download_serially_before_any_audio(monkeypatch, tmp_path):
+    import threading
+
+    client = _install(
+        monkeypatch,
+        ["datasets/a.jsonl", "datasets/b.jsonl", *_clip_keys(10)],
+        {"datasets/a.jsonl": _clip_manifest(10), "datasets/b.jsonl": _clip_manifest(1)},
+    )
+    threads = {}
+    original = client.download_file
+
+    def download_file(bucket, key, local_path, **kwargs):
+        threads[key] = threading.current_thread() is threading.main_thread()
+        original(bucket, key, local_path, **kwargs)
+
+    client.download_file = download_file
+    s3_dataset.download_s3_dataset(_cfg(), dest_dir = str(tmp_path))
+    order = [key for _, key, _ in client.downloaded]
+    assert order[:2] == ["datasets/a.jsonl", "datasets/b.jsonl"]
+    assert threads["datasets/a.jsonl"] and threads["datasets/b.jsonl"]
+    assert not any(threads[key] for key in _clip_keys(10))
+
+
+def test_pooled_audio_downloads_use_one_connection_each(monkeypatch, tmp_path):
+    pytest.importorskip("boto3")
+    client = _install(
+        monkeypatch,
+        ["datasets/a.jsonl", *_clip_keys(4)],
+        {"datasets/a.jsonl": _clip_manifest(4)},
+    )
+    configs = {}
+    original = client.download_file
+
+    def download_file(bucket, key, local_path, **kwargs):
+        configs[key] = kwargs.get("Config")
+        original(bucket, key, local_path, **kwargs)
+
+    client.download_file = download_file
+    s3_dataset.download_s3_dataset(_cfg(), dest_dir = str(tmp_path))
+    assert configs["datasets/a.jsonl"] is None
+    for key in _clip_keys(4):
+        assert configs[key].use_threads is False
+        assert configs[key].preferred_transfer_client == "classic"
+
+
+def test_bad_manifest_fails_before_any_of_many_audio_downloads(monkeypatch, tmp_path):
+    manifest = "datasets/train/rows.jsonl"
+    client = _install(
+        monkeypatch,
+        [manifest, "datasets/clips/a.wav", "datasets/train/clips/a.wav", *_clip_keys(10)],
+        {manifest: json.dumps({"audio": "clips/a.wav", "text": "x"}) + "\n"},
+    )
+    with pytest.raises(ValueError, match = "Ambiguous audio reference"):
+        s3_dataset.download_s3_dataset(_cfg(), dest_dir = str(tmp_path))
+    assert [key for _, key, _ in client.downloaded] == [manifest]
+
+
+def test_parallel_audio_errors_raise_the_earliest_key(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    keys = _clip_keys(30)
+    client = _install(
+        monkeypatch, ["datasets/metadata.jsonl", *keys], {"datasets/metadata.jsonl": "{}\n"}
+    )
+    later_failed = threading.Event()
+    original = client.download_file
+
+    def download_file(bucket, key, local_path, **kwargs):
+        if key == keys[3]:
+            later_failed.wait(5)
+            time.sleep(0.05)
+            raise OSError(f"boom {key}")
+        if key == keys[10]:
+            later_failed.set()
+            raise OSError(f"boom {key}")
+        original(bucket, key, local_path, **kwargs)
+
+    client.download_file = download_file
+    with pytest.raises(OSError, match = "boom datasets/clips/c03.wav"):
+        s3_dataset.download_s3_dataset(_cfg(), dest_dir = str(tmp_path))
+    started = {key for _, key, _ in client.downloaded}
+    assert keys[-1] not in started
+    assert len(started) < len(keys)
+
+
+def test_parallel_audio_cancel_stops_new_downloads(monkeypatch, tmp_path):
+    import threading
+
+    keys = _clip_keys(40)
+    client = _install(
+        monkeypatch, ["datasets/metadata.jsonl", *keys], {"datasets/metadata.jsonl": "{}\n"}
+    )
+    monkeypatch.setattr(s3_dataset.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path / "owned"))
+    cancelled = threading.Event()
+    lock = threading.Lock()
+    started_after_cancel = []
+    original = client.download_file
+
+    def download_file(bucket, key, local_path, **kwargs):
+        with lock:
+            if cancelled.is_set():
+                started_after_cancel.append(key)
+            if key == keys[5]:
+                cancelled.set()
+        original(bucket, key, local_path, **kwargs)
+
+    client.download_file = download_file
+    with pytest.raises(s3_dataset.S3DownloadCancelled):
+        s3_dataset.prepare_s3_dataset_download(_cfg(), cancel_callback = cancelled.is_set)
+    assert len(started_after_cancel) < s3_dataset._AUDIO_DOWNLOAD_WORKERS
+    assert len(client.downloaded) < 6 + s3_dataset._AUDIO_DOWNLOAD_WORKERS
+    assert not (tmp_path / "owned").exists()
+
+
+def test_tabular_only_downloads_stay_serial(monkeypatch, tmp_path):
+    def no_pool(*args, **kwargs):
+        raise AssertionError("the manifest-only path must not use a thread pool")
+
+    monkeypatch.setattr(s3_dataset, "ThreadPoolExecutor", no_pool)
+    _install(monkeypatch, [f"datasets/s{i}/train.parquet" for i in range(5)])
+    files = s3_dataset.download_s3_dataset(_cfg(), dest_dir = str(tmp_path))
+    assert len(files) == 5

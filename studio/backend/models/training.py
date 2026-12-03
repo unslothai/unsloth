@@ -206,6 +206,11 @@ class TrainingStartRequest(BaseModel):
         None,
         description = "Server-verified model snapshot directory pinned for this run",
     )
+    gguf_variant: Optional[str] = Field(
+        None,
+        max_length = 512,
+        description = "GGUF quant (or file name) to train on when the selected model is a GGUF folder or repo",
+    )
 
     hf_dataset: Optional[str] = Field(None, description = "HuggingFace dataset identifier")
     dataset_known_cached: bool = Field(

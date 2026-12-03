@@ -51,8 +51,8 @@ def test_router_logits_are_fp32_under_autocast():
     with torch.no_grad():
         router.weight.normal_()
     x = torch.randn(16, 64)
-    weights, indices = router(x)
+    _, weights, indices = router(x)
     with torch.autocast("cpu", dtype = torch.float16):
-        weights16, indices16 = router(x)
+        _, weights16, indices16 = router(x)
     assert torch.equal(indices16, indices)
     torch.testing.assert_close(weights16, weights, rtol = 0, atol = 0)
