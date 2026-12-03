@@ -482,12 +482,41 @@ def _shared_graph_args(module):
     tag = module._buffers.get("_ggml_tag")
     if ops is None or packed is None or tag is None or not packed.is_cuda:
         return None
-    # The dequant cache serves this weight through its own opaque ops (unsloth::gguf_cached_*).
-    if _gguf_route(packed):
-        return None
     if packed.dim() != 2 or tag.device != packed.device or packed.shape[0] != module.out_features:
         return None
-    return ops, packed, tag.shape[0], [module.out_features, module.in_features]
+    # A weight the dequant cache serves (the default on the reference decode) runs its ops, given the SymInt type.
+    routed = _gguf_route(packed)
+    if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
+        return None
+    return types.SimpleNamespace(
+        ops = ops,
+        packed = packed,
+        ggml_type = tag.shape[0],
+        shape = [module.out_features, module.in_features],
+        routed = routed,
+    )
+
+
+def _shared_matmul(shared, x, bias, transposed):
+    if not shared.routed:
+        if transposed:
+            return shared.ops.linear_backward_input(
+                x, shared.packed, shared.ggml_type, shared.shape
+            )
+        return shared.ops.linear(x, shared.packed, shared.ggml_type, shared.shape, bias)
+    x2 = x.reshape(-1, x.shape[-1])
+    out = torch.ops.unsloth.gguf_cached_mm(
+        x2, shared.packed, shared.ggml_type, shared.shape, None, bias, transposed
+    )
+    return out.view(*x.shape[:-1], out.shape[-1])
+
+
+def _shared_weight(shared, dtype, rows):
+    if not shared.routed:
+        return shared.ops.dequantize(shared.packed, shared.ggml_type, shared.shape, dtype)
+    return torch.ops.unsloth.gguf_cached_dense(
+        shared.packed, shared.ggml_type, shared.shape, dtype, None, rows
+    )
 
 
 class _GGUFLinearFunction(torch.autograd.Function):
@@ -641,7 +670,6 @@ class UnslothGGUFLinear(nn.Linear):
         if inverse is None and _compiling():
             shared = _shared_graph_args(self)
             if shared is not None:
-                ops, packed, ggml_type, shape = shared
                 if bias is not None and bias.dtype != dtype:
                     bias = bias.to(dtype)
                 if (
@@ -650,9 +678,9 @@ class UnslothGGUFLinear(nn.Linear):
                     and _reuse_recompute_weight()
                 ):
                     # A checkpoint recompute: autograd keeps the decoded weight for dX, as `keep_weight` does.
-                    weight = ops.dequantize(packed, ggml_type, shape, dtype)
+                    weight = _shared_weight(shared, dtype, _rows(x))
                     return torch.nn.functional.linear(x, weight, bias)
-                return ops.linear(x, packed, ggml_type, shape, bias)
+                return _shared_matmul(shared, x, bias, False)
         if torch.is_grad_enabled() and (
             x.requires_grad or (bias is not None and bias.requires_grad)
         ):
@@ -739,12 +767,12 @@ class GgufPackedState:
             if kept is not None and kept.dtype == dtype:
                 return kept.t()
             if shared is not None:
-                ops, packed, ggml_type, shape = shared
-                return ops.dequantize(packed, ggml_type, shape, dtype).t()
+                return shared.ops.dequantize(
+                    shared.packed, shared.ggml_type, shared.shape, dtype
+                ).t()
             return self.module.dequantize_weight(dtype).t()
         if shared is not None:
-            ops, packed, ggml_type, shape = shared
-            return ops.dequantize(packed, ggml_type, shape, dtype)
+            return shared.ops.dequantize(shared.packed, shared.ggml_type, shared.shape, dtype)
         return self.module.dequantize_weight(dtype)
 
     def matmul(
@@ -762,11 +790,7 @@ class GgufPackedState:
         if transposed and kept is not None and kept.dtype == X.dtype:
             y = torch.matmul(X, kept)
         elif shared is not None:
-            ops, packed, ggml_type, shape = shared
-            if transposed:
-                y = ops.linear_backward_input(X, packed, ggml_type, shape)
-            else:
-                y = ops.linear(X, packed, ggml_type, shape, None)
+            y = _shared_matmul(shared, X, None, transposed)
         elif not transposed and _reuse_recompute_weight() and not torch.compiler.is_compiling():
             weight = _cached_weight(
                 self.packed, self.ggml_type, self.shape, X.dtype, inverse, _rows(X)

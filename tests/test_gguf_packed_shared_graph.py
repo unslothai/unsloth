@@ -18,6 +18,7 @@ import pytest
 import torch
 from torch import nn
 
+from unsloth.kernels import dequant_cache as dc
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import _block_compile as bc
 from unsloth.models import gguf_packed as gp
@@ -79,8 +80,12 @@ def _dense(block, x):
     return torch.nn.functional.silu(x @ w_up.cuda().t()) @ w_down.cuda().t() + x
 
 
+@pytest.mark.parametrize("force_route", (False, True))
 @pytest.mark.parametrize("recompute", (False, True))
-def test_one_compiled_graph_for_every_ggml_type_mix(recompute):
+def test_one_compiled_graph_for_every_ggml_type_mix(recompute, force_route, monkeypatch):
+    # force_route: the dequant cache's ops serve the Linears, as by default on the reference decode (torch < 2.14).
+    if force_route:
+        monkeypatch.setattr(dc, "_GGUF_EXPLICIT", True)
     if getattr(gp, "_shared_graph_ops", lambda: True)() is None:
         pytest.skip(
             reason = "unsloth_zoo has no gguf_linear / gguf_dequantize custom ops (older zoo or UNSLOTH_GGUF_KERNELS=reference)"
@@ -168,12 +173,14 @@ def test_type_tag_follows_the_module():
     )
 
 
-def test_dequant_cache_route_keeps_its_own_ops(monkeypatch):
+def test_dequant_cache_route_shares_the_graph(monkeypatch):
     block = _block(("Q4_K", "Q6_K"), 0)
     if not block.up.__dict__.get("_unsloth_gguf_shared", False):
         pytest.skip(
             reason = "unsloth_zoo has no gguf_linear / gguf_dequantize custom ops (older zoo or UNSLOTH_GGUF_KERNELS=reference)"
         )
-    assert gp._shared_graph_args(block.up) is not None
-    monkeypatch.setattr(gp, "_gguf_route", lambda packed: True)
+    monkeypatch.setattr(dc, "_GGUF_EXPLICIT", True)
+    shared = gp._shared_graph_args(block.up)
+    assert shared is not None and shared.routed == dc.GGUF_OPS_SYMBOLIC
+    monkeypatch.setattr(dc, "GGUF_OPS_SYMBOLIC", False)
     assert gp._shared_graph_args(block.up) is None
