@@ -852,15 +852,13 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         heardSpeech ||= seg.voiced;
         if (heardSpeech && silenceMs >= HANDS_FREE_PAUSE_MS) {
           void session.stop();
-        } else if (!cutting && duration > MAX_SEGMENT_MS) {
-          if (!heardSpeech) silentSegments.add(seg.index);
-          cutSegment();
+          return;
         }
-        return;
       }
       const pauseBreak =
         seg.voiced && duration > MIN_SEGMENT_MS && silenceMs > SILENCE_CUT_MS;
       if (!cutting && (pauseBreak || duration > MAX_SEGMENT_MS)) {
+        if (this.stopOnSilence && !heardSpeech) silentSegments.add(seg.index);
         cutSegment();
       }
     };

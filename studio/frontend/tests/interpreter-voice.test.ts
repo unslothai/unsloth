@@ -283,3 +283,17 @@ test("hands-free keeps listening through silence and keeps speech past the segme
   assert.equal(await text, "hello hello");
   assert.deepEqual(transcriptionStartedWithMicReleased, [true, true]);
 });
+
+test("hands-free cuts a long turn at a pause, not mid-word", async (t) => {
+  const { session, text, sample, micReleased } = await modelSession(t, true);
+  const now = performance.now();
+  sample(0.1, now);
+  sample(0.1, now + 20_500);
+  sample(0, now + 21_000);
+  sample(0.1, now + 21_200);
+  sample(0.1, now + 27_000);
+  assert.equal(micReleased(), false);
+  sample(0, now + 27_900);
+  assert.equal(micReleased(), true);
+  assert.equal(await text, "hello hello");
+});
