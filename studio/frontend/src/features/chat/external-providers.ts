@@ -9,6 +9,7 @@ import type {
 } from "./api/providers-api";
 import { modelCatalogSupportsVision } from "./model-catalog.ts";
 import { normalizeProviderBaseUrl } from "./provider-base-url.ts";
+import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "./provider-types.ts";
 import {
   normalizeAutoCompactTokens,
   normalizeAutoCompactPercent,
@@ -485,7 +486,7 @@ export function connectionPickerValue(providerType: string): string {
   return isOpenCodeProviderType(providerType) ? "opencode" : providerType;
 }
 
-export const REMOTE_UNSLOTH_PROVIDER_TYPE = "unsloth_studio";
+export { REMOTE_UNSLOTH_PROVIDER_TYPE };
 
 export const CUSTOM_PROVIDER_PRESETS = [
   {
