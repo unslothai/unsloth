@@ -193,7 +193,7 @@ def _launch_failed(error):
 
 class _Seeds:
     def __call__(self, step, index):
-        return ((int(step) * 0x9E3779B1) + 2 * int(index)) & 0x3FFFFFFF
+        return ((int(step) * 0x9E3779B1) & 0x3FFFFFFF) + 2 * int(index)
 
 
 class AdamW4bit(torch.optim.Optimizer):

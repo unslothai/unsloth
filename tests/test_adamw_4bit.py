@@ -322,3 +322,11 @@ def test_failed_kernel_falls_back_to_torch_path(monkeypatch):
     opt.step()
     ref.step()
     assert not opt._use_triton and torch.equal(p, q)
+
+
+def test_torch_seed_matches_kernel_seed():
+    # The multi-tensor kernel draws with seed(step, 0) + 2 * index; step 651018 puts seed(step, 0) near 2**30.
+    seeds = A._Seeds()
+    for step in (1, 651018):
+        for index in (0, 1, 100):
+            assert seeds(step, index) == seeds(step, 0) + 2 * index
