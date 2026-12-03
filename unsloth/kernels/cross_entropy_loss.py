@@ -34,7 +34,11 @@ from unsloth_zoo.loss_utils import (
 
 
 @triton.jit
-def _logit_before_scale(x, SOFTCAP: tl.constexpr, LOGIT_SCALE: tl.constexpr):
+def _logit_before_scale(
+    x,
+    SOFTCAP: tl.constexpr,  # Magnitude of the tanh softcap, or zero to disable it.
+    LOGIT_SCALE: tl.constexpr,  # Logit multiplier before softcapping, and zero disables scaling.
+):
     # Leave the positive scale factor out until after centering. For a negative
     # scale the largest score comes from the smallest raw logit.
     if SOFTCAP != 0:
@@ -48,7 +52,11 @@ def _logit_before_scale(x, SOFTCAP: tl.constexpr, LOGIT_SCALE: tl.constexpr):
 
 
 @triton.jit
-def _scaled_difference(x, center, SCALE: tl.constexpr):
+def _scaled_difference(
+    x,
+    center,
+    SCALE: tl.constexpr,  # Absolute value scales the centered gap, and zero leaves it unscaled.
+):
     if SCALE == 0:
         return x - center
     else:
@@ -301,9 +309,9 @@ def _chunked_cross_entropy_reduce(
     row_max_ptr,
     logsumexp_ptr,
     loss_ptr,
-    N_CHUNKS: tl.constexpr,
-    BLOCK_SIZE: tl.constexpr,
-    SCALE: tl.constexpr,
+    N_CHUNKS: tl.constexpr,  # Number of vocabulary chunks per row.
+    BLOCK_SIZE: tl.constexpr,  # Power-of-two reduction width covering all chunks.
+    SCALE: tl.constexpr,  # Scale applied to centered differences when combining chunk totals.
 ):
     row_idx = tl.program_id(0)
     offsets = tl.arange(0, BLOCK_SIZE)
