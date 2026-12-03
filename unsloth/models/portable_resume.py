@@ -381,6 +381,7 @@ def _group_layout(
     inner,
     names,
     with_keys = False,
+    conflicts = None,
 ):
     """Collective: [(hyperparameters, [names in 1-GPU order], exact)] per optimizer group, over every rank (a
     pipeline stage holds only its own parameters); None if the ranks' optimizers have different group counts.
@@ -404,6 +405,17 @@ def _group_layout(
     out = []
     for gi in range(len(every[0])):
         hyper = next((x[gi][0] for x in every if x[gi][1]), every[0][gi][0])
+        if conflicts is not None:
+            # One 1-GPU group keeps one set of hyperparameters: ranks (pipeline stages) whose group at this index
+            # holds parameters with other values cannot be merged into it.
+            for x in every:
+                if not x[gi][1]:
+                    continue
+                other = x[gi][0]
+                for k in sorted((set(hyper) | set(other)) - {"param_names"}):
+                    if k not in hyper or k not in other or not _same_value(hyper[k], other[k]):
+                        conflicts.append((gi, k, hyper.get(k), other.get(k), x[gi][1][0]))
+                        break
         lists = [x[gi][1] for x in every]
         if all(names_ == lists[0] for names_ in lists):
             out.append((hyper, list(lists[0]), True))
@@ -490,9 +502,16 @@ def portable_optimizer_state(model, optimizer):
     )
     if why is not None:
         return None, why
-    groups = _group_layout(model, inner, names)
+    conflicts = []
+    groups = _group_layout(model, inner, names, conflicts = conflicts)
     if not _agree(groups is not None):
         return None, "the ranks' optimizers have different parameter group counts"
+    if conflicts:  # the same on every rank (all-gathered)
+        gi, key, first, other, name = conflicts[0]
+        return None, (
+            f"parameter group {gi}, which holds parameters with different hyperparameters on different ranks "
+            f"({key} = {first!r} vs {other!r} for {name})"
+        )
     # Every rank: which keys each name has, so peers missing a state still enter the gather, and each expert
     # shard's step (a rank steps its experts only when they get a gradient).
     schema, clocks = {}, {}
