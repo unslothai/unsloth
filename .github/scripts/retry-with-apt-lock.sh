@@ -184,10 +184,7 @@ REFRESH_THEN_RUN='if [ ! -e "$0" ]; then
 fi
 exec "$@"'
 
-# A killed attempt can leave dpkg mid-configure (a slow initramfs trigger), and every apt-get after it
-# then stops at "dpkg was interrupted". Each retry finishes that first, once release_apt_locks has
-# freed the lock (while the orphaned dpkg still holds it, --configure -a repairs nothing), and inside
-# the attempt's own timeout, so the step budgets are unchanged.
+# A killed attempt can leave dpkg interrupted; repair only after release_apt_locks (the orphan holds the lock until then).
 REPAIR_THEN_RUN='if ! sudo dpkg --configure -a; then
   echo "::warning::dpkg --configure -a failed; this attempt may stop at an interrupted dpkg"
 fi

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A retry of retry-with-apt-lock.sh first finishes a dpkg its timed-out attempt left mid-configure.
-
-The first attempt of a Chat UI Tests apt step ran past its 360s timeout inside an initramfs trigger; the
-retry then stopped at "dpkg was interrupted, you must manually run 'dpkg --configure -a'", because the
-helper had run that repair before the orphaned dpkg let go of its lock."""
+"""A retry of retry-with-apt-lock.sh first finishes a dpkg its timed-out attempt left interrupted."""
 
 import os
 import stat
@@ -33,14 +29,12 @@ def _run(
     failures: int,
     repair_rc: int = 0,
 ) -> tuple:
-    """The command fails `failures` times and, like apt after an interrupted dpkg, also fails while
-    dpkg is still marked interrupted; dpkg --configure -a clears the mark."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls.log"
     count = tmp_path / "count"
     interrupted = tmp_path / "interrupted"
-    held = tmp_path / "held"  # the orphaned dpkg of a killed attempt, still holding the lock
+    held = tmp_path / "held"
     _stub(bin_dir, "sudo", 'case "$1" in tee) exec cat > /dev/null ;; esac\nexec "$@"\n')
     _stub(
         bin_dir,
@@ -59,7 +53,6 @@ def _run(
         f'if [ "$n" -lt {failures} ]; then echo $((n + 1)) > "{count}"; : > "{interrupted}"; : > "{held}"; exit 124; fi\n'
         "exit 0\n",
     )
-    # The lock reads as held once, then the orphan has finished and let go of it.
     _stub(bin_dir, "fuser", f'[ -e "{held}" ] && {{ rm -f "{held}"; exit 0; }}\nexit 1\n')
     for name in ("pkill", "sleep", "apt-config"):
         _stub(bin_dir, name, "exit 0\n")
@@ -79,6 +72,11 @@ def _run(
     return proc, log
 
 
+# The helper probes only lock files that exist, so the stubbed fuser never frees `held` without one.
+@pytest.mark.skipif(
+    not any(Path(p).exists() for p in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock")),
+    reason = "needs a dpkg lock file",
+)
 def test_a_retry_finishes_the_interrupted_dpkg_before_running_again(tmp_path):
     proc, log = _run(tmp_path, attempts = 2, failures = 1)
     assert proc.returncode == 0, proc.stdout + proc.stderr
