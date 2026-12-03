@@ -649,6 +649,48 @@ def retired_pool_due() -> bool:
         return _RETIRED_POOLS[0] != _RETIRED_POOLS[1]
 
 
+# "0" turns off the sync of other cards before empty_cache (sync_other_cards).
+EMPTY_CACHE_SYNC_ENV = "UNSLOTH_MULTIGPU_EMPTY_CACHE_SYNC"
+_OTHER_CARD_SYNCS = [0]  # other-card syncs sync_other_cards ran (diagnostics, tests)
+
+
+def sync_other_cards(torch: Any = None, sync: Any = None) -> int:
+    """Before ``torch.cuda.empty_cache()``: synchronize every other card this process holds memory on.
+
+    With expandable segments, empty_cache waits for the current card's queued work only, then unmaps freed segments
+    on every card: kernels still queued on another card that read a freed tensor fault with an illegal memory access
+    (plain PyTorch; NVIDIA/Model-Optimizer#3499). One card in use: the loop finds no other card holding memory, so
+    nothing is synchronized. Callers run outside any capture, as their empty_cache must. Returns the cards synced."""
+    if (os.environ.get(EMPTY_CACHE_SYNC_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
+        return 0
+    torch = torch if torch is not None else _torch()
+    cuda = getattr(torch, "cuda", None)
+    try:
+        # Before CUDA is initialized nothing is cached, and current_device() would initialize it.
+        if cuda is None or not cuda.is_initialized():
+            return 0
+        count = int(cuda.device_count())
+        if count < 2:
+            return 0
+        current = cuda.current_device()
+    except Exception:  # noqa: BLE001 - no device query (a stub or a torch without it): empty_cache alone, as before
+        return 0
+    synced = 0
+    for index in range(count):
+        if index != current and cuda.memory_reserved(index) > 0:
+            (sync or cuda.synchronize)(index)
+            synced += 1
+    _OTHER_CARD_SYNCS[0] += synced
+    return synced
+
+
+def empty_cache_synced(torch: Any = None) -> None:
+    """``torch.cuda.empty_cache()`` once every other card holding memory has finished its queued work."""
+    torch = torch if torch is not None else _torch()
+    sync_other_cards(torch)
+    torch.cuda.empty_cache()
+
+
 def _retired_pools_seen() -> Optional[int]:
     """Retirement count a flush covers (None if none due); read before gc.collect frees them."""
     with _RETIRE_LOCK:
@@ -677,6 +719,7 @@ def _flush_retired_locked(seen: int) -> bool:
                     clear()
             empty = getattr(cuda, "empty_cache", None)
             if callable(empty):
+                sync_other_cards(torch)
                 empty()
     except Exception:  # noqa: BLE001 - not flushed: stays due, the cuBLAS clear with it
         if clear_cublas:
