@@ -513,3 +513,120 @@ def test_candidate_k_fused_matches_dense_fallback():
     full = qd.qat_distill_compute_loss(_Trainer(), full_student, {"input_ids": x, "labels": labels})
     assert abs(fused.item() - dense.item()) <= 1e-5 * abs(dense.item())
     assert abs(fused.item() - full.item()) > 1e-3 * abs(full.item())  # a different objective
+
+
+def _dense_inputs(
+    rows = 24,
+    vocab = 96,
+    dtype = torch.bfloat16,
+):
+    torch.manual_seed(3)
+    s = (torch.randn(2, rows // 2, vocab) * 4).to(dtype).requires_grad_(True)
+    t = (torch.randn(2, rows // 2, vocab) * 4).to(dtype)
+    labels = torch.randint(0, vocab, (2, rows // 2))
+    labels[0, ::5] = -100
+    return s, t, labels
+
+
+def _dense_reference(s, t, labels, divisor, beta, temperature, scale, softcap, candidate_k):
+    """The unchunked formula (the fallback before row chunking), in float64."""
+    keep = labels.reshape(-1) != -100
+    vocab = s.shape[-1]
+    s = s.reshape(-1, vocab)[keep].double() * scale
+    t = t.reshape(-1, vocab)[keep].double() * scale
+    if softcap:
+        s, t = softcap * torch.tanh(s / softcap), softcap * torch.tanh(t / softcap)
+    ce = torch.nn.functional.cross_entropy(s, labels.reshape(-1)[keep], reduction = "sum")
+    s, t = s / temperature, t / temperature
+    if candidate_k is not None:
+        ids = t.topk(candidate_k, dim = -1).indices
+        s, t = s.gather(-1, ids), t.gather(-1, ids)
+    s_lp, t_lp = torch.log_softmax(s, -1), torch.log_softmax(t, -1)
+    if beta == 0:
+        kd = (t_lp.exp() * (t_lp - s_lp)).sum()
+    elif beta == 1:
+        kd = (s_lp.exp() * (s_lp - t_lp)).sum()
+    else:
+        m = torch.logsumexp(torch.stack([s_lp + math.log(1 - beta), t_lp + math.log(beta)]), 0)
+        kd = beta * (t_lp.exp() * (t_lp - m)).sum() + (1 - beta) * (s_lp.exp() * (s_lp - m)).sum()
+    divisor = divisor.double()
+    return ce / divisor, kd / divisor
+
+
+@pytest.mark.parametrize("beta", [0.0, 0.5, 1.0])
+@pytest.mark.parametrize("candidate_k", [None, 8])
+def test_dense_fallback_row_chunks_match_the_unchunked_formula(beta, candidate_k, monkeypatch):
+    """Several row chunks (forced small) give the same CE, KD and student gradient as the float64 formula."""
+    if hasattr(qd, "_DENSE_CHUNK_ELEMENTS"):
+        monkeypatch.setattr(
+            qd, "_DENSE_CHUNK_ELEMENTS", 5 * 96
+        )  # 5 rows per chunk, a ragged last chunk
+    s, t, labels = _dense_inputs(dtype = torch.float32)
+    divisor = torch.tensor(17.0)
+    args = (beta, 2.0)
+    extra = dict(scale = 0.5, softcap = 30.0, candidate_k = candidate_k)
+    ce, kd = qd.dense_qat_distill_losses(s, t, labels, divisor, *args, **extra)
+    (0.3 * ce + 0.7 * kd).backward()
+    s_ref = s.detach().clone().requires_grad_(True)
+    ce_ref, kd_ref = _dense_reference(s_ref, t, labels, divisor, *args, **extra)
+    (0.3 * ce_ref + 0.7 * kd_ref).backward()
+    torch.testing.assert_close(ce.double(), ce_ref.double(), rtol = 1e-5, atol = 1e-6)
+    torch.testing.assert_close(kd.double(), kd_ref.double(), rtol = 1e-5, atol = 1e-6)
+    torch.testing.assert_close(s.grad, s_ref.grad, rtol = 1e-4, atol = 1e-7)
+
+
+def _graph_saved_bytes(roots, exclude):
+    """Bytes of the distinct tensors the autograd graph behind `roots` saved for backward (inputs excluded)."""
+    seen, storages, stack = set(), {}, [r.grad_fn for r in roots if r.grad_fn is not None]
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        tensors = []
+        for name in dir(node):
+            if name.startswith("_saved_"):
+                try:
+                    value = getattr(node, name)
+                except Exception:
+                    continue
+                tensors += [
+                    v
+                    for v in (value if isinstance(value, (tuple, list)) else (value,))
+                    if torch.is_tensor(v)
+                ]
+        try:
+            tensors += [
+                v for v in node.saved_tensors if torch.is_tensor(v)
+            ]  # custom autograd.Function
+        except Exception:
+            pass
+        for v in tensors:
+            ptr = v.untyped_storage().data_ptr()
+            if ptr not in exclude:
+                storages[ptr] = v.untyped_storage().nbytes()
+        stack += [n for n, _ in node.next_functions]
+    return sum(storages.values())
+
+
+def test_dense_fallback_saves_no_float32_logits_copy():
+    """Flip test: the unchunked fallback's autograd graph kept several float32 [tokens, V] copies of the logits
+    (upcast, log-softmax planes, exp) until backward; the row-chunked one keeps two gradients in the logits dtype."""
+    s, t, labels = _dense_inputs(rows = 64, vocab = 512)
+    ce, kd = qd.dense_qat_distill_losses(s, t, labels, torch.tensor(1.0), 0.5, 1.0)
+    exclude = {s.untyped_storage().data_ptr(), t.untyped_storage().data_ptr()}
+    saved = _graph_saved_bytes((ce, kd), exclude)
+    logits_bytes = s.numel() * s.element_size()
+    assert (
+        saved <= 2 * logits_bytes + 4096
+    ), f"{saved} bytes saved for backward, logits are {logits_bytes}"
+    (ce + kd).backward()
+    assert torch.isfinite(s.grad).all() and s.grad.dtype == s.dtype
+
+
+def test_dense_fallback_without_labelled_tokens_is_zero():
+    s, t, labels = _dense_inputs()
+    labels.fill_(-100)
+    ce, kd = qd.dense_qat_distill_losses(s, t, labels, torch.tensor(1.0), 0.0, 1.0)
+    (ce + kd).backward()
+    assert ce.item() == 0.0 and kd.item() == 0.0 and not s.grad.any()

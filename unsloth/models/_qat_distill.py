@@ -304,23 +304,12 @@ def _transform(logits, scale, softcap, temperature):
     return logits / temperature
 
 
-def dense_qat_distill_losses(
-    student_logits,
-    teacher_logits,
-    shift_labels,
-    divisor,
-    beta,
-    temperature,
-    scale = 1.0,
-    softcap = 0.0,
-    candidate_k = None,
-):
-    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes."""
-    keep = shift_labels.reshape(-1) != -100
-    vocab = student_logits.shape[-1]
-    s = _transform(student_logits.reshape(-1, vocab)[keep], scale, softcap, 1.0)
-    t = _transform(teacher_logits.detach().reshape(-1, vocab)[keep], scale, softcap, 1.0)
-    ce = torch.nn.functional.cross_entropy(s, shift_labels.reshape(-1)[keep], reduction = "sum")
+def _dense_row_losses(s, t, labels, beta, temperature, scale, softcap, candidate_k):
+    """(CE sum, KD sum) over rows of student logits `s` and teacher logits `t` (both [rows, V])."""
+    vocab = s.shape[-1]
+    s = _transform(s, scale, softcap, 1.0)
+    t = _transform(t, scale, softcap, 1.0)
+    ce = torch.nn.functional.cross_entropy(s, labels, reduction = "sum")
     s_kd, t_kd = s / temperature, t / temperature
     if candidate_k is not None:
         ids = t_kd.topk(min(int(candidate_k), vocab), dim = -1).indices
@@ -339,6 +328,102 @@ def dense_qat_distill_losses(
             beta * (t_lp.exp() * (t_lp - m_lp)).sum()
             + (1 - beta) * (s_lp.exp() * (s_lp - m_lp)).sum()
         )
+    return ce, kd
+
+
+# float32 elements per row chunk of the dense fallback (rows * V): each chunk's float32 transients are bounded by a
+# few times this, instead of a few times the whole [tokens, V] logits.
+_DENSE_CHUNK_ELEMENTS = 1 << 24
+
+
+def _dense_chunks(rows, vocab):
+    step = max(1, _DENSE_CHUNK_ELEMENTS // max(int(vocab), 1))
+    return [(i, min(i + step, rows)) for i in range(0, rows, step)]
+
+
+class _ChunkedDenseQAD(torch.autograd.Function):
+    """The dense CE / KD sums over row chunks. Each chunk's CE and KD gradients are taken in the forward and kept
+    in the logits dtype, so no float32 [tokens, V] tensor stays alive: the peak is the student / teacher logits,
+    those two gradients and one chunk's transients (the unchunked autograd graph saved several float32 copies of
+    the whole [tokens, V] logits). The backward only scales and adds the two gradients."""
+
+    @staticmethod
+    def forward(
+        ctx, student, teacher, rows, labels, beta, temperature, scale, softcap, candidate_k
+    ):
+        vocab = student.shape[-1]
+        s_flat, t_flat = student.reshape(-1, vocab), teacher.reshape(-1, vocab)
+        need_grad = ctx.needs_input_grad[0]
+        g_ce = g_kd = None
+        if need_grad:
+            g_ce = s_flat.new_empty((rows.numel(), vocab))
+            g_kd = s_flat.new_empty((rows.numel(), vocab))
+        ce = kd = None
+        for i, j in _dense_chunks(rows.numel(), vocab):
+            idx = rows[i:j]
+            with torch.enable_grad():
+                s = s_flat.index_select(0, idx).detach().requires_grad_(need_grad)
+                c, k = _dense_row_losses(
+                    s, t_flat.index_select(0, idx), labels[i:j],
+                    beta, temperature, scale, softcap, candidate_k,
+                )  # fmt: skip
+                if need_grad:
+                    g_ce[i:j] = torch.autograd.grad(c, s, retain_graph = True)[0]
+                    g_kd[i:j] = torch.autograd.grad(k, s)[0]
+            c_sum, k_sum = c.detach(), k.detach()
+            del s, c, k  # this chunk's graph (its CE part was retained for the KD gradient)
+            ce = c_sum if ce is None else ce + c_sum
+            kd = k_sum if kd is None else kd + k_sum
+        if ce is None:  # no labelled token: zero losses, zero gradients
+            ce = kd = student.new_zeros((), dtype = torch.float32)
+        ctx.save_for_backward(rows, g_ce, g_kd)
+        ctx.student_shape = student.shape
+        return ce, kd
+
+    @staticmethod
+    def backward(ctx, grad_ce, grad_kd):
+        rows, g_ce, g_kd = ctx.saved_tensors
+        if g_ce is None:
+            return (None,) * 9
+        vocab = g_ce.shape[-1]
+        grad = g_ce.new_zeros((math.prod(ctx.student_shape[:-1]), vocab))
+        for i, j in _dense_chunks(rows.numel(), vocab):
+            g = 0.0
+            if grad_ce is not None:
+                g = g + grad_ce * g_ce[i:j].float()
+            if grad_kd is not None:
+                g = g + grad_kd * g_kd[i:j].float()
+            if torch.is_tensor(g):
+                grad.index_copy_(0, rows[i:j], g.to(grad.dtype))
+        return grad.view(ctx.student_shape), None, None, None, None, None, None, None, None
+
+
+def dense_qat_distill_losses(
+    student_logits,
+    teacher_logits,
+    shift_labels,
+    divisor,
+    beta,
+    temperature,
+    scale = 1.0,
+    softcap = 0.0,
+    candidate_k = None,
+):
+    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes.
+    Scored in row chunks (see _ChunkedDenseQAD), so its float32 transients do not scale with the token count."""
+    flat_labels = shift_labels.reshape(-1)
+    rows = torch.nonzero(flat_labels != -100).reshape(-1)
+    ce, kd = _ChunkedDenseQAD.apply(
+        student_logits,
+        teacher_logits.detach(),
+        rows,
+        flat_labels.index_select(0, rows),
+        beta,
+        temperature,
+        scale,
+        softcap,
+        candidate_k,
+    )
     return ce / divisor, kd / divisor
 
 
