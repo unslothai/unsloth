@@ -445,7 +445,7 @@ def _write_vl_checkpoint(path, fmt):
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
 def test_transposed_stacks_without_a_merge_converter_load_packed(tmp_path, monkeypatch, fmt):
     if not hasattr(transformers, "Qwen3VLMoeForConditionalGeneration"):
-        pytest.skip("no Qwen3-VL-MoE in this transformers")
+        pytest.skip(reason = "this transformers has no Qwen3-VL-MoE model class")
     want = _write_vl_checkpoint(str(tmp_path), fmt)
     monkeypatch.delenv(pel.PACKED_EXPERTS_ENV, raising = False)
     assert pel.install_packed_expert_loading()
