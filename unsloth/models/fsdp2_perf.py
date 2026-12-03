@@ -332,18 +332,14 @@ def _static_bytes(
     return total / max(1, world)
 
 
-# bitsandbytes 8-bit AdamW that native FSDP2 keeps (fsdp2_bnb_optim steps each local shard): two uint8
-# moments plus one fp32 absmax per 256-element block each. Parameters under min_8bit_size (4096, decided
-# on the full size) and nn.Embedding weights (the Trainer registers a 32-bit override) keep fp32 moments.
+# bnb 8-bit AdamW: two uint8 moments, each with an fp32 absmax per 256-element block.
+# nn.Embedding (Trainer's 32-bit override) and params under 4096 keep fp32 moments.
 _BNB_8BIT_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit")
 _BNB_8BIT_STATE_BYTES = 2 + 2 * 4 / 256
 _BNB_MIN_8BIT_SIZE = 4096
 
 
 def optimizer_state_bytes(model, optim):
-    """Per-element optimizer state bytes for the auto offload plan, or None (8: two fp32 AdamW moments).
-    `optim` is the args.optim the Trainer builds after native FSDP2's bitsandbytes switch; only an 8-bit
-    AdamW it keeps is cheaper. UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE=0 restores the fixed 8 bytes."""
     flag = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "1").strip().lower()
     if optim is None or flag in ("0", "false", "no", "off"):
         return None
@@ -389,8 +385,7 @@ def auto_cpu_offload_units(
     on_cpu = (),
     optim = None,
 ):
-    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks.
-    `optim`: the Trainer's args.optim (optimizer_state_bytes); None plans two fp32 AdamW moments."""
+    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
     ignored = set(ignored or ())
     targets = []
     for unit in [] if layout.root_only else units:

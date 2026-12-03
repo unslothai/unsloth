@@ -134,8 +134,7 @@ class FSDP2Config:
     # Wrap `generate` so it runs inside native_fsdp2_unsharded (Unsloth's decode loops read layer weights
     # without calling the blocks; PeftModel.generate skips the root's hooks). Collective: every rank generates.
     wrap_generate: bool = True
-    # The optimizer the Trainer builds (args.optim, set by native_fsdp2_trainer_setup): cpu_offload_units =
-    # "auto" plans a kept bitsandbytes 8-bit AdamW at its 8-bit state size. None: two fp32 moments.
+    # args.optim as the Trainer builds it after the bnb switch; only sizes the cpu_offload_units="auto" plan.
     optim: Optional[str] = None
 
     @classmethod

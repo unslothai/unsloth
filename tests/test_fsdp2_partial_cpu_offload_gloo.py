@@ -135,8 +135,6 @@ def _auto_worker(rank, world, port, out, path):
                 "root": _offloaded(model),
                 "n": model._unsloth_fsdp2_cpu_offload_units,
             }
-        # A kept bitsandbytes 8-bit AdamW: the budget fits every block at its 8-bit state size (2 B moments
-        # + absmax; fp32 moments for nn.Embedding and tensors under 4096), not at two fp32 moments.
         model = _build(REPO_ID, "AutoModelForCausalLM").train()
         blocks = list(native.find_shard_units(model))
         in_blocks = {id(p) for b in blocks for p in b.parameters()}
@@ -152,7 +150,6 @@ def _auto_worker(rank, world, port, out, path):
         fixed = cost(root) + 4 * sum(p.numel() for p in root)
         fixed += 3 * 4 * max(sum(p.numel() for p in b.parameters()) for b in blocks)
         budget = fixed + sum(cost(list(b.parameters())) for b in blocks)
-        # The untied lm_head (512k elements) is where the 8-bit plan saves; the tiny blocks stay fp32.
         assert cost(root) < sum(p.numel() for p in root) * 16 / world
         perf._offload_budget_bytes = lambda device, params, budget = budget: int(budget)
         for optim, case in (("adamw_8bit", "8bit"), ("adamw_torch_fused", "fp32")):
@@ -289,5 +286,4 @@ def test_auto_cpu_offload_8bit_adamw_state_bytes(monkeypatch):
     eight_unit = (128 * 64 * (8 + 2 + 8 / 256) + 64 * 16) / 2
     expect_units = [[fp32_unit] * 2] * 2 + [[eight_unit] * 2] * 2 + [[fp32_unit] * 2]
     assert seen["units"] == expect_units
-    # The embedding keeps fp32 moments (the Trainer's 32-bit override) under adamw_8bit too.
     assert seen["fixed"] == [64 * 128 * 16 / 2 + gathered] * 5
