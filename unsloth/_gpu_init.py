@@ -194,6 +194,91 @@ def _nvidia_smi_gpu_name():
     return smi.stdout.strip().splitlines()[0].strip()
 
 
+def _nvidia_smi_driver_cuda():
+    """(newest CUDA the driver supports, highest compute capability), each (major, minor) or None."""
+    import re
+
+    found = []
+    for argv, pattern in (
+        (["nvidia-smi"], r"CUDA Version:\s*(\d+)\.(\d+)"),
+        (["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], r"(\d+)\.(\d+)"),
+    ):
+        try:
+            smi = subprocess.run(argv, capture_output = True, text = True, errors = "replace", timeout = 5)
+            pairs = [(int(x), int(y)) for x, y in re.findall(pattern, smi.stdout or "")]
+        except (OSError, subprocess.SubprocessError):
+            pairs = []
+        found.append(max(pairs) if pairs else None)
+    return tuple(found)
+
+
+# CUDA indexes each torch minor is published on for both Linux x86_64 and Windows x64, newest first
+# (download.pytorch.org/whl, checked 2026-12). A minor not listed gets no guessed command.
+_TORCH_CUDA_INDEXES = {
+    (2, 6): ((12, 6), (12, 4)),
+    (2, 7): ((12, 8), (12, 6)),
+    (2, 8): ((12, 9), (12, 8), (12, 6)),
+    (2, 9): ((13, 0), (12, 8), (12, 6)),
+    (2, 10): ((13, 0), (12, 8), (12, 6)),
+    (2, 11): ((13, 0), (12, 8), (12, 6)),
+    (2, 12): ((13, 2), (13, 0), (12, 6)),
+    (2, 13): ((13, 2), (13, 0), (12, 6)),
+    (2, 14): ((13, 2), (13, 0), (12, 6)),
+    (2, 15): ((13, 4), (13, 2)),
+}
+
+
+def _cuda_torch_install_hint(torch_build):
+    """Reinstall advice for a CPU-only torch wheel, or "" when the build is not one.
+
+    Picks the newest CUDA index this torch release is published on that the driver can run;
+    Blackwell (sm_100+, RTX 50xx, B200, GB10) needs cu128 or newer.
+    """
+    import re
+
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)([^+]*)\+cpu(?:\..*)?", torch_build or "")
+    if match is None:
+        return ""
+    release = torch_build.split("+", 1)[0]
+    driver, capability = _nvidia_smi_driver_cuda()
+    driver_note = (
+        "" if driver is None else f" (the NVIDIA driver supports CUDA {driver[0]}.{driver[1]})"
+    )
+    tags = _TORCH_CUDA_INDEXES.get((int(match.group(1)), int(match.group(2))))
+    if tags is None or match.group(4):
+        return (
+            f"\nThis is a CPU-only PyTorch wheel. To train on the GPU, reinstall torch {release} from a CUDA "
+            f"index listed at https://pytorch.org/get-started/locally/{driver_note}."
+        )
+    usable = [t for t in tags if driver is None or t <= driver]
+    if capability is not None and capability >= (10, 0):
+        # cu126 and older stop at sm_90.
+        usable = [t for t in usable if t >= (12, 8)]
+    if not usable:
+        return (
+            f"\nThis is a CPU-only PyTorch wheel, and no CUDA build of torch {release} runs this GPU on this "
+            f"driver{driver_note}: update the NVIDIA driver, then reinstall torch from a CUDA index."
+        )
+    index = "https://download.pytorch.org/whl/cu{}{}".format(*usable[0])
+    packages = [f"torch=={release}"]
+    try:
+        from importlib.metadata import version as _dist_version
+        for name in ("torchvision", "torchaudio"):
+            try:
+                packages.append(f"{name}=={_dist_version(name).split('+', 1)[0]}")
+            except Exception:
+                pass
+    except Exception:
+        pass
+    packages = " ".join(packages)
+    return (
+        f"\nThis is a CPU-only PyTorch wheel. To train on the GPU, reinstall a CUDA build:\n"
+        f'    "{sys.executable}" -m pip install --force-reinstall {packages} --index-url {index}\n'
+        f"or, in a uv environment:\n"
+        f'    uv pip install --python "{sys.executable}" --reinstall {packages} --index-url {index}'
+    )
+
+
 def _reraise_device_type_error_with_gpu_hint(exception):
     mask = os.environ.get("CUDA_VISIBLE_DEVICES")
     # Zoo's error lists AMD, so match "ROCm" only; empty or "-1" mask hides GPUs on purpose.
@@ -213,6 +298,10 @@ def _reraise_device_type_error_with_gpu_hint(exception):
         f"(torch {torch_build}{mask_note}). PyTorch likely does not match this "
         f"machine; reinstall it for {sys.executable} per "
         f"https://github.com/unslothai/unsloth#-install"
+        f"{_cuda_torch_install_hint(torch_build)}\n"
+        f"To train on the CPU on purpose, set UNSLOTH_FORCE_CPU=1 (or CUDA_VISIBLE_DEVICES=-1) before "
+        f"importing unsloth. In Windows PowerShell 5.1, $env:CUDA_VISIBLE_DEVICES = '' deletes the "
+        f"variable instead of hiding the GPU, so use '-1' there."
     ) from exception
 
 
@@ -348,7 +437,13 @@ try:
     )
 except NotImplementedError as device_type_error:
     _reraise_device_type_error_with_gpu_hint(device_type_error)
-del _reraise_device_type_error_with_gpu_hint, _nvidia_smi_gpu_name
+del (
+    _reraise_device_type_error_with_gpu_hint,
+    _nvidia_smi_gpu_name,
+    _nvidia_smi_driver_cuda,
+    _cuda_torch_install_hint,
+    _TORCH_CUDA_INDEXES,
+)
 
 from .import_fixes import (
     fix_transformers5_bare_annotation_configs,
