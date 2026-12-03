@@ -28,9 +28,8 @@ GROUPS = [16, 32, 64, 128, 256, 512, 1024]
 ARCHES = [75, 80, 89, 90]
 TRITON_VERSION = tuple(int(x) for x in re.findall(r"\d+", triton.__version__)[:2])
 
-# Measured residual spills a given Triton leaves at one exact (kernel, GROUP, arch); every other case must be 0.
-# Triton 3.2 (the torch 2.6 floor) at sm89, GROUP 256: 8 B stack, 4 B spill stores / loads. Triton 3.3+ is 0 there.
-# A real spill regression is far larger (BLOCK_ROWS 64 x GROUP 1024 spills over 1000 B), so the ceiling still fails it.
+# Measured ceiling per exact (Triton, kernel, GROUP, arch); every other case must be 0. Triton 3.3+ is 0 here.
+# A real regression spills far more (BLOCK_ROWS 64 x GROUP 1024: over 1000 B), so the ceiling still catches it.
 KNOWN_SPILL = {((3, 2), "symmetric", 256, 89): (8, (4, 4))}
 
 
@@ -94,9 +93,8 @@ def _launch(
 
 
 def _ptxas(cc):
-    """The ptxas Triton compiles this arch with: its PTX version follows that binary (3.9: ptxas-blackwell from sm90).
-    get_ptxas differs per Triton: absent up to 3.2 (one ptxas), get_ptxas(arch) -> (path, version) in 3.3,
-    get_ptxas() -> NvidiaTool in 3.4 - 3.5, get_ptxas(arch) -> NvidiaTool from 3.6."""
+    """The ptxas Triton compiles this arch with (3.9: ptxas-blackwell from sm90). get_ptxas: absent to 3.2,
+    (arch) -> (path, version) in 3.3, () -> NvidiaTool in 3.4 - 3.5, (arch) -> NvidiaTool from 3.6."""
     try:
         from triton.backends.nvidia.compiler import get_ptxas
     except ImportError:
