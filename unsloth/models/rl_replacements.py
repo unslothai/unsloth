@@ -12415,48 +12415,6 @@ def sdft_trainer_skip_unread_old_logps(function_name, function):
 RL_FUNCTIONS["sdft_trainer"].append(sdft_trainer_skip_unread_old_logps)
 
 
-def _unsloth_paged_generation_cast(model, dtype):
-    """GRPO / RLOO paged (continuous batching) generation casts the whole policy with model.to(dtype), which
-    would leave float32 LoRA adapters and other trainable float32 params in half precision for the rest of
-    training. Cast the same way for generate_batch, then put the original trainable tensors and their grads
-    back once it returns."""
-    saved = []
-    for param in model.parameters():
-        if param.requires_grad and param.is_floating_point() and param.dtype != dtype:
-            grad = param.grad
-            saved.append((param, param.data, grad, None if grad is None else grad.data))
-    model.to(dtype)
-    if not saved:
-        return
-    generate_batch = getattr(model, "generate_batch", None)
-    had_attr = "generate_batch" in vars(model)
-
-    def restore():
-        with torch.inference_mode(False):
-            for param, data, grad, grad_data in saved:
-                param.data = data
-                if grad is not None:
-                    grad.data = grad_data
-                param.grad = grad
-        saved.clear()
-        if had_attr:
-            model.generate_batch = generate_batch
-        else:
-            vars(model).pop("generate_batch", None)
-
-    if generate_batch is None:
-        restore()
-        return
-
-    def _unsloth_generate_batch_then_restore(*args, **kwargs):
-        try:
-            return generate_batch(*args, **kwargs)
-        finally:
-            restore()
-
-    model.generate_batch = _unsloth_generate_batch_then_restore
-
-
 def _unsloth_paged_generation_supported(model, enabled):
     """Unsloth's fast forwards (and its compiled model modules) do not read transformers' paged KV cache, so
     generate_batch fails every request and GRPO / RLOO crash on empty completions. Generate with model.generate
@@ -12482,29 +12440,6 @@ def _unsloth_paged_generation_supported(model, enabled):
             )
             return False
     return enabled
-
-
-def rl_trainer_paged_generation_keep_trainable_dtype(function_name, function):
-    if "unwrapped_model.to(torch." not in function or "generate_batch" not in function:
-        return function
-    new = re.sub(
-        r"unwrapped_model\.to\((torch\.(?:bfloat16|float16))\)",
-        r"_unsloth_paged_generation_cast(unwrapped_model, \1)",
-        function,
-    )
-    if new == function:
-        return function
-    return re.sub(
-        r"\n(\s+)if self\.args\.bf16:\n(\s+)_unsloth_paged_generation_cast\(",
-        r"\n\1from unsloth.models.rl_replacements import _unsloth_paged_generation_cast\n"
-        r"\1if self.args.bf16:\n\2_unsloth_paged_generation_cast(",
-        new,
-        count = 1,
-    )
-
-
-RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_paged_generation_keep_trainable_dtype)
-RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_paged_generation_keep_trainable_dtype)
 
 
 def rl_trainer_paged_generation_fallback(function_name, function):
