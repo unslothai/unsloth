@@ -29,7 +29,6 @@ def _has(module):
         return False
 
 
-# Studio pins mlx-lm <= 0.32.2 (no qwen4_exp) and mlx-vlm <= 0.8.1 (qwen4_exp, no qwen4_moe): test each side alone.
 needs_lm = pytest.mark.skipif(
     not _has("mlx_lm.models.qwen4_exp"), reason = "installed mlx-lm has no qwen4_exp"
 )
@@ -287,7 +286,7 @@ def test_mlx_vlm_text_config_reads_what_transformers_writes():
         )
     )
     assert tc.layer_types == ref.layer_types and tc.output_gate_type == "silu"
-    with pytest.raises(ValueError):  # other model types keep the stock validation
+    with pytest.raises(ValueError):
         cfg_mod.TextConfig.from_dict(dict(t, model_type = "qwen4_exp_text"))
 
 
@@ -303,7 +302,6 @@ def _tiny_tokenizer_json(path: Path):
 
 @needs_vlm
 def test_mlx_vlm_processor_from_tokenizer_compat_without_remote_code(tmp_path):
-    """The release root names tiktoken remote code for its tokenizer and processor; tokenizer-compat is plain."""
     from transformers import AutoProcessor
 
     Q.patch_qwen4_moe()
@@ -375,13 +373,12 @@ def _hf_tiny(tmp_path: Path):
         for name, p in model.named_parameters():
             if "visual" in name or name.endswith(("A_log", "dt_bias")):
                 continue
-            # zero-centred (1 + w) norms must not be all zero, or the fold goes untested
             p.copy_(
                 (0.1 if p.dim() == 1 else (0.6 if name == "lm_head.weight" else 0.06))
                 * torch.randn(p.shape, generator = g)
             )
         for p in model.parameters():
-            p.copy_(p.to(torch.bfloat16).float())  # bf16-exact, so saving as bf16 below is lossless
+            p.copy_(p.to(torch.bfloat16).float())
     copy.deepcopy(model).to(torch.bfloat16).save_pretrained(tmp_path, safe_serialization = True)
     return model, torch
 
@@ -391,14 +388,13 @@ def test_logits_match_transformers(tmp_path):
     import mlx_lm.utils as U
 
     hf, torch = _hf_tiny(tmp_path)
-    ids = np.random.default_rng(2).integers(2, 512, (2, 40))  # past indexer_budget: QSA selects
+    ids = np.random.default_rng(2).integers(2, 512, (2, 40))
     with torch.no_grad():
         ref = hf(input_ids = torch.from_numpy(ids)).logits.double().numpy()
         ref_bf16 = hf.to(torch.bfloat16)(input_ids = torch.from_numpy(ids)).logits.double().numpy()
     model, _ = U.load_model(tmp_path)
     model.set_dtype(mx.float32)
     out = _logits(model, ids)
-    # mlx-lm folds the (1 + w) norms into bf16 weights: inside bf16 noise, far from exact fp32
     bf16_noise = _kl(ref, ref_bf16)
     assert _kl(ref, out) <= max(bf16_noise, 1e-6), (_kl(ref, out), bf16_noise)
     assert (out.argmax(-1) == ref.argmax(-1)).mean() >= 0.9
@@ -446,7 +442,6 @@ def test_quantized_pack_round_trip(tmp_path):
 
 @needs_vlm
 def test_mlx_vlm_logits_match_transformers(tmp_path):
-    """The route Studio takes on its pinned mlx-lm (no qwen4_exp): mlx-vlm builds the transformers checkpoint."""
     from mlx_vlm.utils import load_model
 
     hf, torch = _hf_tiny(tmp_path)

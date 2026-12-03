@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 MoE as an alias of qwen4_exp (already in mlx-lm and mlx-vlm), with config, checkpoint and tokenizer shims."""
-
 from __future__ import annotations
 
 import importlib
@@ -21,7 +19,6 @@ QWEN4_MOE_MODEL_TYPES = ("qwen4_moe", "qwen4_moe_text")
 _ATTENTION_LAYER_TYPES = ("full_attention", "indexed_attention")
 _LAYER_TYPES = ("linear_attention",) + _ATTENTION_LAYER_TYPES
 _TOKENIZER_COMPAT_DIR = "tokenizer-compat"
-# transformers Qwen4MoeTextConfig defaults for keys mlx-lm qwen4_exp requires.
 _TEXT_DEFAULTS = {
     "indexer_n_heads": 4,
     "indexer_kv_heads": 1,
@@ -228,7 +225,7 @@ def _build_vlm_processor_class():
             compat = _compat_tokenizer_path(pretrained_model_name_or_path)
             if compat is pretrained_model_name_or_path:
                 return super().from_pretrained(pretrained_model_name_or_path, **kwargs)
-            # The root tokenizer_config / processor_config name tiktoken remote code; tokenizer-compat is a plain one.
+            # Root tokenizer/processor configs name tiktoken remote code; tokenizer-compat does not.
             from transformers import AutoTokenizer
 
             kwargs.pop("use_fast", None)
@@ -256,7 +253,6 @@ _VLM_PROCESSOR_PATCHED: set = set()
 def _patch_vlm_processor() -> None:
     import transformers
 
-    # Once per AutoProcessor class: later patches (upstream qwen4_moe) chain back to ours on failure.
     if id(transformers.AutoProcessor) in _VLM_PROCESSOR_PATCHED:
         return
     from mlx_vlm.models.base import install_auto_processor_patch
@@ -273,7 +269,7 @@ def _patch_vlm_text_config(cfg_mod) -> None:
 
     @wraps(original)
     def __post_init__(self, *args, **kwargs):
-        # mlx-vlm <= 0.8.1 qwen4_exp rejects what transformers writes for qwen4_moe: indexed_attention, gate None.
+        # mlx-vlm <= 0.8.1 qwen4_exp rejects indexed_attention and output_gate_type=None that transformers writes.
         if getattr(self, "model_type", None) in QWEN4_MOE_MODEL_TYPES:
             if self.layer_types:
                 self.layer_types = [
@@ -295,7 +291,7 @@ def _patch_mlx_vlm() -> bool:
         return False
     try:
         _patch_vlm_processor()
-    except Exception:  # noqa: BLE001 -- the stock processor load still runs
+    except Exception:  # noqa: BLE001
         pass
     try:
         importlib.import_module("mlx_vlm.models.qwen4_moe")
@@ -324,5 +320,4 @@ def _patch_mlx_vlm() -> bool:
 
 
 def patch_qwen4_moe() -> dict:
-    """Register Qwen4 MoE in mlx-lm and mlx-vlm; returns ``{package: registered}``. Safe to call again."""
     return {"mlx_lm": _patch_mlx_lm(), "mlx_vlm": _patch_mlx_vlm()}

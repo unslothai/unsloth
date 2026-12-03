@@ -69,7 +69,7 @@ def install_mlx_model_aliases() -> None:
     try:
         from core.inference.mlx_qwen4_moe import patch_qwen4_moe
         patch_qwen4_moe()
-    except Exception as exc:  # noqa: BLE001 -- an alias that cannot install leaves the stock behaviour
+    except Exception as exc:  # noqa: BLE001
         logger.debug("MLX model aliases not installed: %s", exc)
 
 
