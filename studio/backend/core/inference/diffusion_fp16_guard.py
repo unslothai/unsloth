@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FP16_GUARD_ENV = "UNSLOTH_STUDIO_FP16_GUARD"
 _MARK = "_unsloth_fp16_guard"
@@ -223,8 +224,7 @@ def _scale_input_hook(inv: float):
 
 def _compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001 - no torch.compiler: eager
         return False
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import time
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 UNIT_SCALE_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE"
 MIN_ROWS_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS"
@@ -76,8 +77,7 @@ def _min_rows() -> int:
 def _compiling() -> bool:
     # Counters are eager-only: a module-global mutated inside a traced region makes Dynamo guard on it and recompile.
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001 - no torch.compiler: nothing is being traced
         return False
 

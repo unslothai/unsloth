@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 LORA_ADDMM_ENV = "UNSLOTH_DIFFUSION_LORA_ADDMM"
 _PATCHED = "_unsloth_lora_addmm"
@@ -31,10 +32,8 @@ _ENABLED = [True]
 
 
 def _count(path: int) -> None:
-    import torch
-
     # a traced write to a global is guarded on its value: every compiled call would recompile
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         CALLS[path] += 1
 
 
@@ -45,8 +44,7 @@ def enabled() -> bool:
 
 
 def _enabled_now() -> bool:
-    import torch
-    return _ENABLED[0] if torch.compiler.is_compiling() else enabled()
+    return _ENABLED[0] if _thread_compiling() else enabled()
 
 
 def _hooked(module: Any) -> bool:

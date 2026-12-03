@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 SMALL_HOST_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST"
 HOST_RAM_CHECK_ENV = "UNSLOTH_DIFFUSION_HOST_RAM_CHECK"
@@ -834,7 +835,7 @@ def _int8_linear_class():
 
         def forward(self, x):
             # Eager-only: mutating a global int under Dynamo recompiles every call.
-            count = not torch.compiler.is_compiling()
+            count = not _thread_compiling()
             if self._int8_act_ok(x):
                 if count:
                     _INT8_ACT_COUNTS["int8_act"] += 1

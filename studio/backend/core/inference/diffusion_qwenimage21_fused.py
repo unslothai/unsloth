@@ -13,6 +13,7 @@ import threading
 import types
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 Q21_CONVROT_FUSED_ENV = "UNSLOTH_DIFFUSION_Q21_CONVROT_FUSED"
 _PREPARE = "_qwenimage21_prepare_qkv"
@@ -123,7 +124,7 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
     ):
-        fused = _qkv_intact(attn) if torch.compiler.is_compiling() else None
+        fused = _qkv_intact(attn) if _thread_compiling() else None
         if fused is not None and "_unsloth_q21_part_codes" in fused.__dict__:
             query, key, value = fused(hidden_states).chunk(3, dim = -1)
         elif fused is not None:
@@ -187,9 +188,8 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
 
 def _out_forward(self: Any, x: Any) -> Any:
     """``to_out[0]`` under compile: own rotation + the probed act quant kernel."""
-    import torch
 
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         return type(self).forward(self, x)
     from .diffusion_int8_fused import int8_linear_core
 

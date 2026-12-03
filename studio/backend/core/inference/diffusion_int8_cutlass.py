@@ -22,6 +22,7 @@ import os
 import threading
 from functools import lru_cache
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 CUTLASS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS"
 CUTLASS_LIB_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_LIB"
@@ -1008,7 +1009,7 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
         key = (index, int(weight_q.shape[0]), int(weight_q.shape[1]))
         if key in _NATIVE_PLAN:
             return
-        if torch.cuda.is_current_stream_capturing() or torch.compiler.is_compiling():
+        if torch.cuda.is_current_stream_capturing() or _thread_compiling():
             return
         _NATIVE_PLAN[key] = {}
         if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
@@ -1085,7 +1086,7 @@ def _native_cache_put(index: int, key: tuple, entry: dict) -> None:
 def native_tile(xq: Any, weight_q: Any, x_scale: Any, w_scale: Any) -> Optional[int]:
     import torch
 
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return None
     entry = _NATIVE_PLAN.get(
         (weight_q.device.index, int(weight_q.shape[0]), int(weight_q.shape[1]))
