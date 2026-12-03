@@ -1,17 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The fused merged QAT-LoRA tail for the symmetric int8 recipes (kernels/qat_int4.py intx_symmetric): qat_scheme
-"cactus" (int8, PerGroup(32)) and "int8" (int8, PerAxis(0): one scale per row of any length). The residual
-Q(W + s B A) - s B A it writes is bitwise the eager torchao one, so training, its gradients and the export are
-unchanged; UNSLOTH_QAT_LORA_FUSED=0 restores the eager path."""
+"""Fused int8 tail (cactus PerGroup(32), int8 PerAxis(0)): bitwise the eager torchao residual and quantized weight."""
 
 import copy
 
 import pytest
 import torch
 import transformers
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 pytest.importorskip("torchao.quantization.qat")
 peft = pytest.importorskip("peft")
@@ -75,7 +72,7 @@ def _quantizer(monkeypatch, scheme):
     model = _model(monkeypatch, scheme)
     layer = next(m for m in model.modules() if isinstance(m, peft.tuners.lora.Linear))
     wrapper = layer.get_base_layer().weight_fake_quantizer
-    assert not wrapper.__dict__.get("_full", False)  # weight-only: the residual op
+    assert not wrapper.__dict__.get("_full", False)
     quantizer = qlm._QUANTIZERS[wrapper._key]
     for dtype in (torch.bfloat16, torch.float16):
         assert qlm._intx_symmetric_group_size(quantizer, dtype) == (SCHEMES[scheme], True, 8)
@@ -83,8 +80,6 @@ def _quantizer(monkeypatch, scheme):
 
 
 def _special(rows, cols, dtype, seed):
-    """Unit scale and LoRA scale weights, plus groups / rows that are constant, zero, signed zero, tiny (subnormal
-    in 16 bits), huge, and a single outlier."""
     g = torch.Generator(device = "cuda").manual_seed(seed)
     W = torch.randn(rows, cols, device = "cuda", generator = g)
     W[::3] *= 0.02
@@ -110,7 +105,7 @@ def _merged(
     A = torch.randn(r, W.shape[1], device = "cuda", generator = g, dtype = W.dtype) * 0.02
     B = torch.randn(W.shape[0], r, device = "cuda", generator = g, dtype = W.dtype) * 0.02
     if W.shape[0] >= 8:
-        B[:4] = 0  # zero, signed zero, constant and subnormal rows stay so in the merge
+        B[:4] = 0  # keeps the special rows 0-3 exact through the merge
     return qlm._merged_fp32(W, A, B, scale)
 
 
@@ -180,7 +175,6 @@ def test_fused_int8_non_finite_and_strided(scheme, dtype, monkeypatch):
         assert torch.equal(fused.isnan(), eager.isnan()) and eager.isnan().any()
         keep = ~eager.isnan()
         assert torch.equal(_bits(fused[keep]), _bits(eager[keep]))
-    # Row strided views (a slice of a wider buffer), as the fused path accepts them.
     big_m = torch.zeros(130, 2048 + 64, device = "cuda")
     big_w = torch.zeros(130, 2048 + 64, device = "cuda", dtype = dtype)
     big_m[:, :2048] = merged

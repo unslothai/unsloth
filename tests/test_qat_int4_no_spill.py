@@ -245,7 +245,6 @@ def _launch_row(
 @pytest.mark.parametrize("cc", ARCHES)
 @pytest.mark.parametrize("cols", [16, 48, 256, 1000, 2048, 6144, 8960])
 def test_symmetric_row_kernel_no_spill_and_no_fma(qat_int4, monkeypatch, cols, cc):
-    """int8 PerAxis(0): one scale per row of any length, read in chunks of up to 1024 columns."""
     dtype = torch.float16 if cc < 80 else torch.bfloat16
     kernel = qat_int4._intx_symmetric_row_kernel
     seen = _launch_row(qat_int4, monkeypatch, rows = 130, cols = cols, dtype = dtype)

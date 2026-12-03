@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""qat_scheme "cactus" (int8, PerGroup(32)) and "int8" (int8, PerAxis(0)) merged QAT-LoRA layers are routed to the
-fused symmetric kernel (kernels/qat_int4.py intx_symmetric), with the residual op for these weight-only recipes.
-CPU: dispatch only; the bitwise checks are in test_qat_lora_fused_int8.py (CUDA)."""
+"""CPU dispatch check for the fused int8 tail (cactus / int8); bitwise checks: test_qat_lora_fused_int8.py."""
 
 import contextlib
 import sys
@@ -56,7 +54,7 @@ def test_int8_recipes_take_the_fused_residual(scheme, group, monkeypatch):
     assert qlm._intx_symmetric_group_size(quantizer, torch.bfloat16) == (group, True, 8)
     assert qlm._intx_symmetric_group_size(quantizer, torch.float16) == (group, True, 8)
 
-    # Route _fused_tail to a recording kernel module as if on CUDA.
+    # Fake CUDA: record the kernel calls instead.
     calls = []
     fake = type(sys)("unsloth.kernels.qat_int4")
     fake.supported = lambda merged, W, group_size: True

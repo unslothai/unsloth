@@ -28,7 +28,6 @@ _SYMMETRIC_BOUNDS = {4: (-8, 7), 8: (-128, 127)}
 
 @functools.lru_cache(maxsize = None)
 def _symmetric_rcp(bits):
-    """float32(1 / ((qmax - qmin) / 2)): PyTorch divides by the scalar as a multiply by its fp32 reciprocal."""
     qmin, qmax = _SYMMETRIC_BOUNDS[bits]
     return float(
         torch.tensor(1.0, dtype = torch.float32)
@@ -110,7 +109,6 @@ def _int4_residual_kernel(
 
 @triton.jit
 def _symmetric_qparams(amax, RCP, EPS, LOWP_SCALE: tl.constexpr, DT: tl.constexpr):
-    """torchao's symmetric scale amax / ((qmax - qmin) / 2) in the weight dtype, and the reciprocal it multiplies by."""
     scale = _bin(amax, tl.full(amax.shape, RCP, tl.float32), "mul.rn.f32 $0, $1, $2;")
     scale = scale.to(DT).to(tl.float32)
     scale = _max(scale, EPS)
@@ -130,7 +128,6 @@ def _symmetric_codes(
     LOWP_SCALE: tl.constexpr,
     DT: tl.constexpr,
 ):
-    """Fake quantized x (fp32, before the cast to the weight dtype) for per row scale / rcp of shape (rows, 1)."""
     q = _bin(x, tl.broadcast_to(rcp, x.shape), "mul.rn.f32 $0, $1, $2;")
     if LOWP_SCALE:
         q = q.to(DT).to(tl.float32)
@@ -153,14 +150,14 @@ def _int4_symmetric_kernel(
     stride_m,
     stride_w,
     stride_o,
-    RCP: tl.constexpr,  # float32(1 / ((qmax - qmin) / 2)): 1 / 7.5 for int4, 1 / 127.5 for int8
+    RCP: tl.constexpr,
     EPS: tl.constexpr,  # torchao's default eps in the weight dtype (finfo.eps to 0.17, smallest_normal from 0.18)
     QMIN: tl.constexpr,
     QMAX: tl.constexpr,
-    BLOCK_ROWS: tl.constexpr,  # rows per program
-    GROUP: tl.constexpr,  # quantization group size (columns per program)
-    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and every step after it stay in the weight dtype
-    RESIDUAL: tl.constexpr,  # True: write Q(M16) - (M - W) (weight-only recipes), False: Q(M16)
+    BLOCK_ROWS: tl.constexpr,
+    GROUP: tl.constexpr,
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and later steps stay in the weight dtype
+    RESIDUAL: tl.constexpr,
 ):
     DT: tl.constexpr = OUT.dtype.element_ty
     row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
@@ -195,7 +192,7 @@ def _intx_symmetric_row_kernel(
     QMIN: tl.constexpr,
     QMAX: tl.constexpr,
     BLOCK_ROWS: tl.constexpr,
-    CHUNK: tl.constexpr,  # columns per loop step (any row length: PerAxis(0) groups are whole rows)
+    CHUNK: tl.constexpr,
     LOWP_SCALE: tl.constexpr,
     RESIDUAL: tl.constexpr,
 ):
@@ -326,8 +323,7 @@ def _bf16_ok(device):
 
 
 def supported(merged, W, group_size):
-    """Whether the kernels take these tensors: CUDA (not ROCm), fp32 merge, 16-bit 2D weight, whole groups
-    (group_size 0: one group per row, intx_symmetric only)."""
+    """CUDA, not ROCm; fp32 merge, 16-bit 2D weight, whole groups; group_size 0 (row per group): intx_symmetric only."""
     return (
         not is_rocm_torch(torch)
         and W.is_cuda
@@ -338,7 +334,7 @@ def supported(merged, W, group_size):
         and W.dtype in _OUT_DTYPES
         and isinstance(group_size, int)
         and (
-            group_size == 0  # PerAxis(0): one group per row, any length
+            group_size == 0
             or (
                 16 <= group_size <= 1024
                 and group_size & (group_size - 1) == 0
@@ -404,8 +400,7 @@ def intx_symmetric(
     bits = 4,
     quantized = True,
 ):
-    """Bitwise torchao 0.15-0.18 symmetric int4 / int8 IntxFakeQuantizer of merged (quantized = False: the
-    residual Q(M16) - (M - W) in W.dtype). group_size 0 = PerAxis(0), one scale per row. Requires supported()."""
+    """Bitwise torchao 0.15-0.18 symmetric int4 / int8 IntxFakeQuantizer of merged; requires supported()."""
     if eps is None:
         eps = torch.finfo(W.dtype).smallest_normal
     qmin, qmax = _SYMMETRIC_BOUNDS[bits]
@@ -424,7 +419,7 @@ def intx_symmetric(
     with torch.cuda.device(W.device):
         if group_size == 0:
             chunk = min(_FP8_CHUNK, triton.next_power_of_2(cols))
-            # At most 32 rows: more per program spills the per row reductions of short rows to the stack.
+            # At most 32 rows: more spills the per-row reductions of short rows to the stack.
             block_rows = min(_BLOCK_ROWS, max(1, _FP8_TILE // chunk))
             _intx_symmetric_row_kernel[(-(-rows // block_rows),)](
                 merged,
