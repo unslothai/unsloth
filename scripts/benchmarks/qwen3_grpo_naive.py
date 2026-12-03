@@ -67,7 +67,12 @@ def parse_args():
         choices = [None, "default", "reduce-overhead", "max-autotune-no-cudagraphs"],
         help = "If set, torch.compile(model.forward, mode=...) after the trainer is built.",
     )
-    p.add_argument("--compile_dynamic", action = "store_true", default = True)
+    p.add_argument(
+        "--compile_dynamic",
+        action = argparse.BooleanOptionalAction,
+        default = True,
+        help = "torch.compile(dynamic=...). Use --no-compile_dynamic to disable.",
+    )
     return p.parse_args()
 
 

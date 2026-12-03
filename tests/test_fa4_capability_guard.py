@@ -21,7 +21,7 @@ if BENCH_DIR not in sys.path:
     sys.path.insert(0, BENCH_DIR)
 
 # qwen3_flex_inference imports heavy siblings (flex_paged_attention).
-# Stub the PageTable and patch_qwen3_model the constructor calls after the
+# Stub the PageTable and patch_model_attention_forwards the constructor calls after the
 # guard so we don't need a real model / CUDA device.
 import qwen3_flex_inference as qfi  # noqa: E402
 
@@ -49,7 +49,7 @@ def _build(fa4_prefill, cc_major, cc_minor = 0):
 
     Returns the instance. Patches torch.cuda.get_device_capability,
     torch.zeros (to avoid CUDA allocation), PageTable, and
-    patch_qwen3_model so __init__ can run to completion without a real
+    patch_model_attention_forwards so __init__ can run to completion without a real
     model.
     """
     fake_model = _make_fake_model("cpu")
@@ -66,7 +66,7 @@ def _build(fa4_prefill, cc_major, cc_minor = 0):
             torch.cuda, "get_device_capability", return_value = (cc_major, cc_minor)
         ),
         mock.patch.object(qfi, "PageTable", _FakePageTable),
-        mock.patch.object(qfi, "patch_qwen3_model", lambda *a, **kw: None),
+        mock.patch.object(qfi, "patch_model_attention_forwards", lambda *a, **kw: None),
         mock.patch.object(torch, "zeros", _fake_zeros),
     ):
         return qfi.FlexInference(

@@ -84,9 +84,6 @@ class _SymNamespace(dict):
             return eval(key)
         return _SymStub(key)
 
-    def __contains__(self, key):
-        return True  # satisfies eval's name resolution
-
 
 def parse_log(log_file: str) -> list[tuple[tuple, dict]]:
     """Return list of (shape_tuple, best_fwd_options_dict) per shape entry."""

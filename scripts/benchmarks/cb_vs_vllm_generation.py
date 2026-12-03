@@ -74,10 +74,27 @@ def build_prompts(tokenizer, n_prompts, chat_template = "auto", model_type_name 
         for m in messages
     ]
     prompt_ids = [
-        tokenizer.apply_chat_template(m, add_generation_prompt = True, tokenize = True)
+        # transformers>=5 returns a BatchEncoding unless return_dict=False.
+        tokenizer.apply_chat_template(
+            m, add_generation_prompt = True, tokenize = True, return_dict = False
+        )
         for m in messages
     ]
     return prompts_text, prompt_ids
+
+
+def _arch_name(model) -> str:
+    """Class name of the underlying HF model, looking through a PEFT wrapper
+    so `--chat_template auto` picks the same template with or without LoRA."""
+    get_base = getattr(model, "get_base_model", None)
+    return type(get_base() if callable(get_base) else model).__name__
+
+
+def _median_decode_tps(decoded_per_round, wall_times):
+    """Median of per-round tokens/s. Sampled rounds decode different token
+    counts, so pairing the last round's count with the median wall is wrong."""
+    tps = sorted(n / w for n, w in zip(decoded_per_round, wall_times) if w)
+    return tps[len(tps) // 2] if tps else 0.0
 
 
 def run_vllm(args):
@@ -133,6 +150,7 @@ def run_vllm(args):
     n_prompt_tokens = sum(len(p) for p in prompt_ids)
     wall_times = []
     total_decoded = None
+    decoded_per_round = []
     last_outputs = None
     for _ in range(args.n_rounds):
         torch.cuda.synchronize()
@@ -143,6 +161,7 @@ def run_vllm(args):
         torch.cuda.synchronize()
         wall_times.append(time.perf_counter() - t0)
         total_decoded = sum(len(o.outputs[0].token_ids) for o in outputs)
+        decoded_per_round.append(total_decoded)
         last_outputs = outputs
 
     med = sorted(wall_times)[len(wall_times) // 2]
@@ -160,7 +179,8 @@ def run_vllm(args):
         "wall_times_s": wall_times,
         "median_wall_s": med,
         "prompt_tps": n_prompt_tokens / med,
-        "decode_tps": (total_decoded or 0) / med,
+        "n_decoded_tokens_per_round": decoded_per_round,
+        "decode_tps": _median_decode_tps(decoded_per_round, wall_times),
         "max_new_tokens": args.max_new_tokens,
         "sample_completions": sample_texts,
     }
@@ -214,7 +234,7 @@ def run_tpaged(args):
         tokenizer,
         args.n_prompts,
         chat_template = args.chat_template,
-        model_type_name = type(model).__name__,
+        model_type_name = _arch_name(model),
     )
 
     gen_config = GenerationConfig(
@@ -245,6 +265,7 @@ def run_tpaged(args):
     n_prompt_tokens = sum(len(p) for p in prompt_ids)
     wall_times = []
     total_decoded = None
+    decoded_per_round = []
     last_outputs = None
     for _ in range(args.n_rounds):
         torch.cuda.synchronize()
@@ -256,6 +277,7 @@ def run_tpaged(args):
         torch.cuda.synchronize()
         wall_times.append(time.perf_counter() - t0)
         total_decoded = sum(len(v.generated_tokens) for v in outputs.values())
+        decoded_per_round.append(total_decoded)
         last_outputs = outputs
 
     # Sample completions for coherence sanity check.
@@ -277,7 +299,8 @@ def run_tpaged(args):
         "wall_times_s": wall_times,
         "median_wall_s": med,
         "prompt_tps": n_prompt_tokens / med,
-        "decode_tps": (total_decoded or 0) / med,
+        "n_decoded_tokens_per_round": decoded_per_round,
+        "decode_tps": _median_decode_tps(decoded_per_round, wall_times),
         "max_new_tokens": args.max_new_tokens,
         "sample_completions": sample_texts,
     }
@@ -301,7 +324,7 @@ def run_unsloth_fi_false(args):
     model, tokenizer = FastLanguageModel.from_pretrained(
         model_name = args.model_name,
         max_seq_length = args.max_seq_length,
-        load_in_4bit = False,
+        load_in_4bit = args.load_in_4bit,
         fast_inference = False,
         max_lora_rank = 32,
     )
@@ -370,7 +393,7 @@ def run_unsloth_fi_false(args):
         tokenizer,
         args.n_prompts,
         chat_template = args.chat_template,
-        model_type_name = type(model).__name__,
+        model_type_name = _arch_name(model),
     )
 
     # `model.generate` accepts batched input_ids; pad to max length.
@@ -408,6 +431,7 @@ def run_unsloth_fi_false(args):
     n_prompt_tokens = sum(len(p) for p in prompt_ids)
     wall_times = []
     total_decoded = None
+    decoded_per_round = []
     last_out_ids = None
     last_prompt_len = None
     for _ in range(args.n_rounds):
@@ -416,11 +440,17 @@ def run_unsloth_fi_false(args):
         out_ids, prompt_len = _batched_generate(prompts_text)
         torch.cuda.synchronize()
         wall_times.append(time.perf_counter() - t0)
-        # Count generated tokens past prompt_len per sequence (subtract any
-        # trailing pad-only tail by comparing against EOS).
+        # Count generated tokens per sequence up to and including the first
+        # EOS. pad_token falls back to eos, so masking on pad would drop the
+        # EOS token that vLLM and CB both count.
+        gen = out_ids[:, prompt_len:]
+        is_eos = gen == tokenizer.eos_token_id
+        has_eos = is_eos.any(dim = 1)
+        first_eos = is_eos.int().argmax(dim = 1)
         total_decoded = int(
-            (out_ids[:, prompt_len:] != tokenizer.pad_token_id).sum().item()
+            torch.where(has_eos, first_eos + 1, gen.shape[1]).sum().item()
         )
+        decoded_per_round.append(total_decoded)
         last_out_ids = out_ids
         last_prompt_len = prompt_len
 
@@ -443,7 +473,8 @@ def run_unsloth_fi_false(args):
         "wall_times_s": wall_times,
         "median_wall_s": med,
         "prompt_tps": n_prompt_tokens / med,
-        "decode_tps": (total_decoded or 0) / med,
+        "n_decoded_tokens_per_round": decoded_per_round,
+        "decode_tps": _median_decode_tps(decoded_per_round, wall_times),
         "max_new_tokens": args.max_new_tokens,
         "sample_completions": sample_texts,
     }

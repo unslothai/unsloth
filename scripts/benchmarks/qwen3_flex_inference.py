@@ -246,6 +246,16 @@ class Sequence:
         return self.input_length + len(self.output_ids)
 
 
+def _context_ids(seq: Sequence, device) -> torch.Tensor:
+    """Prompt ids plus any tokens generated before a preemption."""
+    ids = seq.input_ids.to(device)
+    if seq.output_ids:
+        ids = torch.cat(
+            [ids, torch.tensor(seq.output_ids, dtype = ids.dtype, device = device)]
+        )
+    return ids
+
+
 # --- double-copy LoRA rollout helpers -------------------------------------
 #
 # PEFT's `merge_adapter` / `unmerge_adapter` pair is asymmetric at bf16:
@@ -506,14 +516,14 @@ class FlexInference:
         # elsewhere. Explicit `fa4_prefill=True` on sub-Hopper still falls
         # back, but warns -- the user asked for a kernel that isn't there.
         if fa4_prefill is None or fa4_prefill:
-            major, _ = torch.cuda.get_device_capability(self.device)
+            major, minor = torch.cuda.get_device_capability(self.device)
             supported = major >= 9
             if fa4_prefill and not supported:
                 import warnings
 
                 warnings.warn(
                     f"--fa4_prefill needs Hopper (sm_90) or Blackwell "
-                    f"(sm_100 / sm_120); found sm_{major}0. Falling back to "
+                    f"(sm_100 / sm_120); found sm_{major}{minor}. Falling back to "
                     f"the Triton flex_attention backend.",
                     RuntimeWarning,
                     stacklevel = 2,
@@ -575,14 +585,16 @@ class FlexInference:
         document_causal mask. Return logits at the last position of each
         sequence as [num_seqs, V].
         """
-        input_ids_list = [seq.input_ids.to(self.device) for seq in batch]
+        # A preempted sequence comes back with tokens already generated; its
+        # KV pages were released, so re-prefill prompt + generated tokens.
+        input_ids_list = [_context_ids(seq, self.device) for seq in batch]
         input_pos_list = [
-            torch.arange(seq.input_length, dtype = torch.long, device = self.device)
+            torch.arange(seq.total_length, dtype = torch.long, device = self.device)
             for seq in batch
         ]
         batch_idx_list = [
             torch.full(
-                (seq.input_length,), seq.batch_idx, dtype = torch.long, device = self.device
+                (seq.total_length,), seq.batch_idx, dtype = torch.long, device = self.device
             )
             for seq in batch
         ]
@@ -601,7 +613,7 @@ class FlexInference:
             batch_idx = F.pad(batch_idx, (0, pad), value = 0)
 
         input_lengths = torch.tensor(
-            [s.input_length for s in batch], dtype = torch.long, device = self.device
+            [s.total_length for s in batch], dtype = torch.long, device = self.device
         )
         logits_positions = input_lengths.cumsum(dim = 0) - 1  # [num_seqs]
 
@@ -739,7 +751,13 @@ class FlexInference:
             dtype = self.model.dtype,
             device = self.device,
         )
-        self.graph_bs = [1, 2, 4, 8] + list(range(16, max_bs + 1, 16))
+        # Every reachable decode batch size needs a bucket >= it, so always
+        # include max_bs (running batches never exceed max_bs - 1 since slot
+        # 0 is the reserved no-op) and drop buckets larger than max_bs.
+        self.graph_bs = sorted(
+            {b for b in [1, 2, 4, 8, *range(16, max_bs + 1, 16)] if b <= max_bs}
+            | {max_bs}
+        )
         pool = None
         for bs in reversed(self.graph_bs):
             if bs > max_bs:
@@ -779,6 +797,14 @@ class FlexInference:
     @torch.inference_mode()
     def generate(self, sequences: list[Sequence], capture_cudagraph = False):
         self.tokenize(sequences)
+        too_long = [
+            s.input_length for s in sequences if s.input_length >= self.max_seq_length
+        ]
+        if too_long:
+            raise ValueError(
+                f"{len(too_long)} prompt(s) have >= max_seq_length={self.max_seq_length} "
+                f"tokens (longest {max(too_long)}); raise --max_seq_length."
+            )
         waiting = deque(sequences)
         running = deque()
         done = []
@@ -800,6 +826,21 @@ class FlexInference:
                 )
                 seq.batch_idx = bi
                 batch.append(seq)
+            if not batch and not running and waiting:
+                # Nothing is running, so every page is free: the head request
+                # can never fit. Raise instead of spinning forever.
+                if not self.page_table.free_batch_idx:
+                    raise RuntimeError(
+                        "max_batch_size must be at least 2: batch slot 0 is "
+                        "reserved as the no-op padding slot."
+                    )
+                seq = waiting[0]
+                raise RuntimeError(
+                    f"Request needs {seq.total_length} tokens of KV cache but the "
+                    f"pool only has {(self.page_table.n_pages - 1) * self.page_size} "
+                    f"(n_pages={self.page_table.n_pages}, page_size={self.page_size}). "
+                    f"Raise --n_pages."
+                )
             if batch:
                 logits = self._prefill(batch)
                 next_ids = torch.argmax(logits, dim = -1).tolist()
@@ -809,6 +850,7 @@ class FlexInference:
                     if (
                         seq.last_token_id == self.eos_token_id
                         or len(seq.output_ids) >= seq.max_new_tokens
+                        or seq.total_length >= self.max_seq_length
                     ):
                         seq.finished = True
                         done.append(seq)
@@ -866,6 +908,7 @@ class FlexInference:
                 if (
                     seq.last_token_id == self.eos_token_id
                     or len(seq.output_ids) >= seq.max_new_tokens
+                    or seq.total_length >= self.max_seq_length
                 ):
                     seq.finished = True
                     done.append(seq)

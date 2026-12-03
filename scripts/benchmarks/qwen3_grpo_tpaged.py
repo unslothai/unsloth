@@ -4,7 +4,7 @@ Unsloth's Qwen3Attention monkey-patch bypasses the functional attention
 interface that `paged|<impl>` continuous batching relies on, so this script
 loads a vanilla HF Qwen3 with PEFT LoRA instead. Training is slower than the
 Unsloth path but the goal here is to evaluate transformers CB as a drop-in
-replacement for vLLM rollouts. See benchmark_results.md for numbers.
+replacement for vLLM rollouts. See README.md and results/ for numbers.
 
 Run:
     CUDA_VISIBLE_DEVICES=2 python scripts/qwen3_grpo_tpaged.py \
@@ -57,7 +57,10 @@ def parse_args():
     p.add_argument("--lora_rank", type = int, default = 32)
     p.add_argument("--max_steps", type = int, default = 61)
     p.add_argument("--num_generations", type = int, default = 4)
-    p.add_argument("--per_device_train_batch_size", type = int, default = 1)
+    # Vanilla TRL needs per_device_train_batch_size * gradient_accumulation_steps
+    # to be a multiple of num_generations (Unsloth's GRPOConfig in the vLLM
+    # script bumps 1 -> num_generations automatically; match that here).
+    p.add_argument("--per_device_train_batch_size", type = int, default = 4)
     p.add_argument("--gradient_accumulation_steps", type = int, default = 1)
     p.add_argument(
         "--attn_impl",
@@ -90,7 +93,12 @@ def parse_args():
         choices = [None, "default", "reduce-overhead", "max-autotune-no-cudagraphs"],
         help = "If set, torch.compile(model.forward, mode=...) after the trainer is built.",
     )
-    p.add_argument("--compile_dynamic", action = "store_true", default = True)
+    p.add_argument(
+        "--compile_dynamic",
+        action = argparse.BooleanOptionalAction,
+        default = True,
+        help = "torch.compile(dynamic=...). Use --no-compile_dynamic to disable.",
+    )
     return p.parse_args()
 
 

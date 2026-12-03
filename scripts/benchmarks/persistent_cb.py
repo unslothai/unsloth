@@ -90,21 +90,30 @@ def install_for_model(
                 setattr(self, _ATTR, manager)
 
         results = {}
-        num_requests = len(inputs)
-        manager.add_requests(inputs, **kwargs)
-        finished = 0
-        while finished < num_requests:
+        request_ids = [manager.add_request(ids, **kwargs) for ids in inputs]
+        pending = set(request_ids)
+        while pending:
             result = manager.get_result(timeout = 1)
             if result is None:
                 if not manager.is_running():
-                    break
+                    raise RuntimeError(
+                        f"continuous batching manager stopped with "
+                        f"{len(pending)} of {len(request_ids)} requests unfinished"
+                    )
+                continue
+            if result.request_id not in pending:
+                # Left over from an earlier call that raised mid-batch.
                 continue
             if result.status == RequestStatus.FINISHED:
                 results[result.request_id] = result
-                finished += 1
-            else:
-                continue
-        return results
+                pending.discard(result.request_id)
+            elif result.status == RequestStatus.FAILED:
+                raise RuntimeError(
+                    f"continuous batching request {result.request_id} failed: "
+                    f"{getattr(result, 'error', None)}"
+                )
+        # Same order as `inputs`.
+        return {rid: results[rid] for rid in request_ids}
 
     model.generate_batch = types.MethodType(generate_batch, model)
     setattr(model, "_persistent_cb_original_generate_batch", original)

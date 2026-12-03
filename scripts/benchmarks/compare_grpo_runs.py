@@ -1,46 +1,53 @@
 """Pairwise equivalence diff for GRPO backend runs.
 
-Runs `torch_debugging_utils.compare_training_runs` over the StatisticsCallback
-JSONs produced by `qwen3_grpo_unified.py`, plus reward / KL diffs which the
-base util doesn't track (it's loss/grad-focused).
+Reads the stats JSON written by `unsloth_grpo_common.write_stats` (the
+`--stats_path` of qwen3_grpo_{vllm,naive,tpaged}.py) and reports per-step
+loss / reward / step-time differences. A JSON list of per-step log dicts
+(for example `trainer.state.log_history`) is accepted too.
 
 Usage:
     python scripts/benchmarks/compare_grpo_runs.py \
-        --ref logs/grpo_vllm_30.json \
-        --candidate logs/grpo_unsloth_fi_false_30.json
+        --ref logs/vllm_stats.json \
+        --candidate logs/tpaged_stats.json
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import sys
-from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-WORKSPACE_ROOT = Path("/mnt/disks/unslothai/ubuntu/workspace_31")
-for p in (HERE, WORKSPACE_ROOT):
-    sys.path.insert(0, str(p))
 
 
 def _arrays(path: str):
     with open(path) as f:
         logs = json.load(f)
+    if isinstance(logs, dict):
+        # `write_stats` schema.
+        return {
+            "loss": logs.get("losses", []),
+            "reward": logs.get("rewards", []),
+            "step_wall_s": logs.get("step_wall_s", []),
+        }
+    # Log-history entries: key by step so a metric logged on only some steps
+    # is never paired with a different step of the other run.
     return {
-        "loss": [l.get("loss") for l in logs if "loss" in l],
-        "reward": [l.get("reward") for l in logs if "reward" in l],
-        "kl": [l.get("kl") for l in logs if "kl" in l],
-        "grad_norm": [l.get("grad_norm") for l in logs if "grad_norm" in l],
-        "time_ms": [l.get("time_ms") for l in logs if "time_ms" in l],
+        key: {l.get("step", i): l[key] for i, l in enumerate(logs, start = 1) if key in l}
+        for key in ("loss", "reward", "kl", "grad_norm")
     }
 
 
 def _diff(a, b):
     if not a or not b:
         return None
-    n = min(len(a), len(b))
+    # write_stats lists hold one entry per logged step (logging_steps=1), so
+    # key them by 1-based step to line up with log-history "step" keys.
+    if isinstance(a, list):
+        a = dict(enumerate(a, start = 1))
+    if isinstance(b, list):
+        b = dict(enumerate(b, start = 1))
     diffs = [
-        abs(a[i] - b[i]) for i in range(n) if a[i] is not None and b[i] is not None
+        abs(a[k] - b[k])
+        for k in sorted(set(a) & set(b))
+        if a[k] is not None and b[k] is not None
     ]
     if not diffs:
         return None
@@ -57,22 +64,11 @@ def main():
     p.add_argument("--candidate", required = True)
     args = p.parse_args()
 
-    from torch_debugging_utils import compare_training_runs
-
-    base = compare_training_runs(args.ref, args.candidate, loss_tol = 1e-3, grad_tol = 1e-3)
-
     ref_a = _arrays(args.ref)
     cand_a = _arrays(args.candidate)
-    extras = {k: _diff(ref_a[k], cand_a[k]) for k in ("reward", "kl", "time_ms")}
-
-    out = {
-        "ref": args.ref,
-        "candidate": args.candidate,
-        "compare_training_runs": base,
-        "reward_diff": extras["reward"],
-        "kl_diff": extras["kl"],
-        "time_diff_ms": extras["time_ms"],
-    }
+    out = {"ref": args.ref, "candidate": args.candidate}
+    for key in sorted(set(ref_a) | set(cand_a)):
+        out[f"{key}_diff"] = _diff(ref_a.get(key), cand_a.get(key))
     print(json.dumps(out, indent = 2))
 
 

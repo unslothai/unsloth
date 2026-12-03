@@ -106,10 +106,9 @@ and a final logit softcap. The new file keeps the shared helpers
 (`PagedKVCache`, `PageTable`, LoRA double-copy, drift verification)
 imported from `qwen3_flex_inference.py` and adds:
 
-- a KV-sharing sidecar dict, sized `[max_batch, n_kv, max_seq, head_dim]`
-  per store layer, populated at prefill and read by the paired shared
-  layers through eager SDPA (shared layers don't fit the paged-cache
-  block-mask shape);
+- KV-sharing layers linked to their store layer's `PagedKVCache`, so the
+  shared layers read the same pages through flex_attention with the same
+  block mask (no sidecar cache, no SDPA fallback);
 - dual RoPE precomputation — `rotary_emb(x, pos, layer_type)` called once
   per unique layer type, indexed by `self.layer_type`;
 - a walker that threads `per_layer_inputs` from

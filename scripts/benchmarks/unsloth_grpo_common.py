@@ -89,6 +89,8 @@ def build_dataset(tokenizer, *, max_seq_length: int = 2048):
                 batch["prompt"],
                 add_generation_prompt = True,
                 tokenize = True,
+                # transformers>=5 returns a BatchEncoding by default.
+                return_dict = False,
             )
         }
 

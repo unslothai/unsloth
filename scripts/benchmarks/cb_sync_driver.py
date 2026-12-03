@@ -76,6 +76,17 @@ class CBSyncConfig:
     on_step: Optional[callable] = field(default = None)
 
 
+def _collect_output(out, results: dict) -> None:
+    """Record a finished request; surface a failed one instead of dropping it."""
+    if out.status == RequestStatus.FINISHED:
+        results[out.request_id] = out.generated_tokens
+    elif out.status == RequestStatus.FAILED:
+        raise RuntimeError(
+            f"continuous batching request {out.request_id} failed: "
+            f"{getattr(out, 'error', None)}"
+        )
+
+
 class SyncCBDriver:
     """Main-thread driver that owns the PagedAttentionCache,
     ContinuousBatchProcessor, and optionally a `torch.compile`-compiled
@@ -195,15 +206,13 @@ class SyncCBDriver:
                     out = self.manager.output_queue.get_nowait()
                 except queue.Empty:
                     break
-                if out.status == RequestStatus.FINISHED:
-                    results[out.request_id] = out.generated_tokens
+                _collect_output(out, results)
         while True:
             try:
                 out = self.manager.output_queue.get_nowait()
             except queue.Empty:
                 break
-            if out.status == RequestStatus.FINISHED:
-                results[out.request_id] = out.generated_tokens
+            _collect_output(out, results)
         return results
 
     def close(self):
@@ -287,7 +296,9 @@ if __name__ == "__main__":
         for x in ds
     ]
     prompt_ids = [
-        tok.apply_chat_template(m, add_generation_prompt = True, tokenize = True)
+        tok.apply_chat_template(
+            m, add_generation_prompt = True, tokenize = True, return_dict = False
+        )
         for m in messages
     ]
 
