@@ -438,7 +438,7 @@ def _gguf_values(
     value = metadata.get(f"{prefix}.{name}", default)
     if value is None:
         raise KeyError(
-            f"Unsloth: the GGUF has no `{prefix}.{name}`, which the Inkling 2 config needs."
+            f"Unsloth: the GGUF has no `{prefix}.{name}`, which the {prefix} config needs."
         )
     return value
 
@@ -583,6 +583,31 @@ def _deepseek41(config):
     return renamings + converters
 
 
+def _deepseek41_rope_scaling(metadata, prefix):
+    """YaRN of the compressing layers. The betas default as in llama.cpp; with no scaling the model's
+    `original_max_position_embeddings = 0` turns YaRN off (a missing `rope_scaling` would mean the 16x default)."""
+    kind = metadata.get(f"{prefix}.rope.scaling.type")
+    if kind is None:
+        kind = "yarn" if f"{prefix}.rope.scaling.factor" in metadata else "none"
+    kind = str(kind).lower()
+    scaling = {"rope_type": kind, "beta_fast": 32.0, "beta_slow": 1.0}
+    if kind == "none":
+        return scaling | {
+            "rope_type": "default",
+            "factor": 1.0,
+            "original_max_position_embeddings": 0,
+        }
+    if kind != "yarn":
+        raise NotImplementedError(f"Unsloth: DeepSeek-V4.1 GGUF with RoPE scaling {kind!r}.")
+    get = lambda name, default = None: _gguf_values(metadata, prefix, name, default)  # noqa: E731
+    return scaling | {
+        "factor": get("rope.scaling.factor"),
+        "original_max_position_embeddings": get("rope.scaling.original_context_length"),
+        "beta_fast": get("rope.scaling.yarn_beta_fast", 32.0),
+        "beta_slow": get("rope.scaling.yarn_beta_slow", 1.0),
+    }
+
+
 def _deepseek41_config(metadata, tensor_names):
     prefix = "deepseek41"
     get = lambda name, default = None: _gguf_values(metadata, prefix, name, default)  # noqa: E402,E731
@@ -629,13 +654,7 @@ def _deepseek41_config(metadata, tensor_names):
         "max_position_embeddings": get("context_length"),
         "rope_theta": get("rope.freq_base"),
         "compress_rope_theta": get("attention.compress_rope_freq_base"),
-        "rope_scaling": {
-            "rope_type": metadata.get(f"{prefix}.rope.scaling.type", "yarn"),
-            "factor": get("rope.scaling.factor"),
-            "original_max_position_embeddings": get("rope.scaling.original_context_length"),
-            "beta_fast": get("rope.scaling.yarn_beta_fast"),
-            "beta_slow": get("rope.scaling.yarn_beta_slow"),
-        },
+        "rope_scaling": _deepseek41_rope_scaling(metadata, prefix),
         "n_routed_experts": get("expert_count"),
         "n_shared_experts": get("expert_shared_count"),
         "num_experts_per_tok": get("expert_used_count"),
@@ -848,7 +867,8 @@ def _qwen4exp_config(metadata, tensor_names):
         "hidden_size": get("embedding_length"),
         "num_hidden_layers": layers,
         "layer_types": ["full_attention" if r else "linear_attention" for r in ratios],
-        "full_attention_interval": get("full_attention_interval"),
+        # Optional, as in llama.cpp (default 4); the layer types above come from the compress ratios anyway.
+        "full_attention_interval": int(metadata.get(f"{prefix}.full_attention_interval", 4) or 4),
         "max_position_embeddings": get("context_length"),
         "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
         "num_attention_heads": get("attention.head_count"),
@@ -1795,6 +1815,12 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
 # `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
 # LLAMA_VOCAB_PRE_TYPE_JOYAI_LLM uses the same three).
 EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
+    # SmolLM / SmolLM2: single digits, then GPT-2's split (llama.cpp LLAMA_VOCAB_PRE_TYPE_SMOLLM; the
+    # tokenizer.json is Digits(individual_digits) + ByteLevel). codeshell / exaone / minerva / mellum2 share it.
+    **dict.fromkeys(
+        ("smollm", "codeshell", "exaone", "minerva-7b", "mellum2"),
+        (r"\p{N}", r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)"),
+    ),
     "joyai-llm": (
         r"\p{N}{1,3}",
         "[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+",
