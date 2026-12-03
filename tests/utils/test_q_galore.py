@@ -884,13 +884,15 @@ def test_weight_quant_unrouted_weights_return_to_placeholders():
     assert weight.shape == (1,)
     optimizer = _adamw_mod.QGaLoreAdamW8bit(groups, lr = 1e-2)
     weight.grad = None
+    q_data = weight._q_data.clone()
     model.use_k = False
     model(torch.randn(2, 32, device = device)).square().sum().backward()
     assert weight.shape == (32, 32)
-    q_data = weight._q_data.clone()
+    dense = weight.detach().clone()
     optimizer.step()
     assert weight.shape == (1,)
     assert torch.equal(weight._q_data, q_data)
+    assert torch.equal(_adamw_mod._dequantized(weight), dense)
 
 
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
