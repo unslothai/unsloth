@@ -75,7 +75,7 @@ def _logits(
 def test_statistics_form_matches_each_family(dtype, masked):
     families = _one_hot_families()
     if not families:
-        pytest.skip("this transformers already forms the loss from per-layer statistics")
+        pytest.skip(reason = "transformers >= 5.16 already forms the loss from per-layer statistics")
     E, k, B, S, L = 16, 4, 3, 7, 5
     mask = None
     if masked:
@@ -142,7 +142,7 @@ class _Largest(TorchDispatchMode):
 def test_statistics_form_allocates_per_layer_only(masked):
     original = _reference("qwen3_moe")
     if original is None or "one_hot" not in original.__code__.co_names:
-        pytest.skip("this transformers already forms the loss from per-layer statistics")
+        pytest.skip(reason = "transformers >= 5.16 already forms the loss from per-layer statistics")
     E, k, rows, L = 64, 8, 256, 12
     mask = torch.ones(2, rows // 2, dtype = torch.long) if masked else None
     sizes = []

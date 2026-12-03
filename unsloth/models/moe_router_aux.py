@@ -1,18 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE load-balancing auxiliary loss from per-expert statistics.
-
-transformers < 5.17 forms load_balancing_loss_func from a one_hot of the top-k choices over every layer's
-router logits concatenated: [layers * tokens, top_k, num_experts] int64 plus a float copy (and, with a padding
-mask, two expanded masks of the same size). Qwen3-30B-A3B at 4096 tokens is 48 x 4096 x 8 x 128 int64 = 1.5 GiB
-for the one_hot alone, allocated at the end of the forward, when the saved activations are at their peak.
-The loss only needs per-expert assignment counts and probability sums: this module installs the same loss
-formed layer by layer from those (O(num_experts) extra memory) into the CausalLM forward's globals. Its sums
-are float32: transformers' padded path divides by an int64 token count that becomes inf in float16 past 65504
-(layers x real tokens), so the float16 loss with a padding mask was 0. The
-statistics are pp_native's (also used by pipeline and context parallel). UNSLOTH_MOE_AUX_STATISTICS = 0 turns
-it off."""
+"""MoE load-balancing aux loss from per-expert statistics (pp_native's), not transformers < 5.16's one_hot over all
+layers' router logits ([layers * tokens, top_k, E] int64: 1.5 GiB for Qwen3-30B-A3B at 4096 tokens). Sums are float32:
+transformers' padded path divides by an int64 count that is inf in float16 past 65504 rows, giving 0.
+UNSLOTH_MOE_AUX_STATISTICS=0 turns it off."""
 
 from __future__ import annotations
 
@@ -85,7 +77,7 @@ def install_statistics_load_balancing_loss(model) -> bool:
         if getattr(current, "_unsloth_statistics_original", None) is not None:
             return True
         code = getattr(getattr(current, "__func__", current), "__code__", None)
-        # transformers >= 5.17 already accumulates per layer; context parallel's wrapper owns its own path.
+        # transformers >= 5.16 already accumulates per layer; context parallel's wrapper owns its own path.
         if code is None or "one_hot" not in code.co_names:
             return False
         num_experts = getattr(inner, "num_experts", None)
