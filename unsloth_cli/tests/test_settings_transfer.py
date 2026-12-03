@@ -1727,12 +1727,48 @@ def test_portable_rag_resolution_and_legacy_llama_server_backend_round_trip(tmp_
     assert "rag_embedding_resolution" not in p_doc["portable"]
 
 
+def _seed_studio_provider(
+    studio_home: Path,
+    *,
+    provider_id: str,
+    display_name: str,
+    is_enabled: int = 1,
+) -> None:
+    studio_home.mkdir(parents = True, exist_ok = True)
+    conn = sqlite3.connect(str(studio_home / "studio.db"))
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS llm_providers (
+                id TEXT NOT NULL PRIMARY KEY,
+                provider_type TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                is_enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO llm_providers
+            (id, provider_type, display_name, base_url, is_enabled, created_at, updated_at)
+            VALUES (?, 'openai', ?, 'https://api.example.test/v1', ?, '2026-01-01', '2026-01-01')
+            """,
+            (provider_id, display_name, is_enabled),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def test_systemone_catalog_and_connection_round_trip_and_local_finetune_omitted(tmp_path):
     source_home = tmp_path / "source"
     target_home = tmp_path / "target"
 
-    # Catalog checkpoints and connection IDs round-trip cleanly
-    for valid_model in ("laya-multilingual", "clef-flash", "connection:openai:gpt-4.1-mini"):
+    # Catalog checkpoints round-trip cleanly without any saved connections
+    for valid_model in ("laya-multilingual", "clef-flash"):
         doc_path = tmp_path / "sysone_ok.yaml"
         doc_path.write_text(
             yaml.safe_dump({"schema_version": 1, "portable": {"systemone_model": valid_model}}),
@@ -1744,6 +1780,39 @@ def test_systemone_catalog_and_connection_round_trip_and_local_finetune_omitted(
         )
         assert res.exit_code == 0, res.output
         assert _read_db_rows(target_home)["systemone_model"] == valid_model
+
+    # Connection-backed SystemOne model requires an enabled matching provider in destination Studio
+    conn_doc = tmp_path / "sysone_conn.yaml"
+    conn_doc.write_text(
+        yaml.safe_dump(
+            {"schema_version": 1, "portable": {"systemone_model": "connection:openai:gpt-4.1-mini"}}
+        ),
+        encoding = "utf-8",
+    )
+    missing_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(conn_doc), "--yes", "--studio-home", str(target_home)],
+    )
+    assert missing_res.exit_code == 1
+    assert "saved connection model" in missing_res.output
+
+    _seed_studio_provider(target_home, provider_id = "openai", display_name = "OpenAI", is_enabled = 1)
+    ok_conn_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(conn_doc), "--yes", "--studio-home", str(target_home)],
+    )
+    assert ok_conn_res.exit_code == 0, ok_conn_res.output
+    assert _read_db_rows(target_home)["systemone_model"] == "connection:openai:gpt-4.1-mini"
+
+    # Connection-backed SystemOne model is omitted from portable exports with a warning
+    conn_exp = tmp_path / "sysone_conn_export.yaml"
+    conn_exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(conn_exp), "--studio-home", str(target_home)],
+    )
+    assert conn_exp_res.exit_code == 0, conn_exp_res.output
+    assert "saved provider connection" in conn_exp_res.output
+    assert "systemone_model" not in yaml.safe_load(conn_exp.read_text(encoding = "utf-8"))["portable"]
 
     # Local fine-tune outputs are omitted on portable export with a warning
     _seed_studio_db(
@@ -2025,3 +2094,141 @@ def test_invalid_utf8_and_surrogates_raise_clean_validation_error(tmp_path):
     assert surr_res.exit_code == 1
     assert surr_res.exception is None or isinstance(surr_res.exception, SystemExit)
     assert "invalid Unicode/surrogate" in surr_res.output
+
+
+def test_connection_backed_rag_models_omitted_on_export_and_verified_on_import(tmp_path):
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {
+            "chat_memory_enabled": True,
+            "rag_embedding_model": "connection:Scheduler/bge-m3",
+            "rag_embedding_backend": "connection",
+            "rag_embedding_resolution": {
+                "model": "connection:Scheduler/bge-m3",
+                "gguf_repo": None,
+                "backend": "connection",
+            },
+            "rag_embedding_pinned": ["BAAI/bge-m3", "connection:Scheduler/bge-m3"],
+        },
+    )
+    out_file = tmp_path / "rag_conn_export.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert "saved provider connection" in exp_res.output
+    exported = yaml.safe_load(out_file.read_text(encoding = "utf-8"))["portable"]
+    assert "rag_embedding_model" not in exported
+    assert "rag_embedding_backend" not in exported
+    assert "rag_embedding_resolution" not in exported
+    assert exported["rag_embedding_pinned"] == ["BAAI/bge-m3"]
+
+    # Manual import of connection-backed RAG config fails on a destination without that connection
+    conn_backup = tmp_path / "rag_conn_import.yaml"
+    conn_backup.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "rag_embedding_model": "connection:Scheduler/bge-m3",
+                    "rag_embedding_backend": "connection",
+                    "rag_embedding_resolution": {
+                        "model": "connection:Scheduler/bge-m3",
+                        "gguf_repo": None,
+                        "backend": "connection",
+                    },
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    empty_target = tmp_path / "empty_target"
+    fail_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(conn_backup), "--yes", "--studio-home", str(empty_target)],
+    )
+    assert fail_res.exit_code == 1
+    assert "connection" in fail_res.output
+
+    # Another unrelated enabled provider still fails because 'Scheduler' is missing
+    _seed_studio_provider(
+        empty_target, provider_id = "other", display_name = "OtherProvider", is_enabled = 1
+    )
+    wrong_conn_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(conn_backup), "--yes", "--studio-home", str(empty_target)],
+    )
+    assert wrong_conn_res.exit_code == 1
+    assert "saved connection model" in wrong_conn_res.output
+
+    # Disabled connection still fails
+    _seed_studio_provider(
+        empty_target, provider_id = "prov-1", display_name = "Scheduler", is_enabled = 0
+    )
+    disabled_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(conn_backup), "--yes", "--studio-home", str(empty_target)],
+    )
+    assert disabled_res.exit_code == 1
+
+    # Enabling the matching connection in destination studio.db allows the import
+    _seed_studio_provider(
+        empty_target, provider_id = "prov-1", display_name = "Scheduler", is_enabled = 1
+    )
+    ok_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(conn_backup), "--yes", "--studio-home", str(empty_target)],
+    )
+    assert ok_res.exit_code == 0, ok_res.output
+    rows = _read_db_rows(empty_target)
+    assert rows["rag_embedding_model"] == "connection:Scheduler/bge-m3"
+    assert rows["rag_embedding_backend"] == "connection"
+
+
+def test_windows_serialized_llama_extra_args_limit_enforced_on_import(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings_cmd.sys, "platform", "win32")
+
+    # 24,576 raw UTF-8 bytes but 24,577 chars after list2cmdline spacing -> exceeds 24,575 budget
+    too_long = tmp_path / "win_too_long.json"
+    too_long.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_auto_switch_overrides": {
+                        "org/model": {"llama_extra_args": ["--tensor-split", "0" * 24561 + "1"]}
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    fail_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(too_long), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert fail_res.exit_code == 1
+    assert "Windows command line" in fail_res.output
+
+    # Exactly 24,575 serialized chars fits the Windows CreateProcess reserve budget
+    just_right = tmp_path / "win_just_right.json"
+    just_right.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_auto_switch_overrides": {
+                        "org/model": {"llama_extra_args": ["--tensor-split", "0" * 24559 + "1"]}
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    ok_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(just_right), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert ok_res.exit_code == 0, ok_res.output

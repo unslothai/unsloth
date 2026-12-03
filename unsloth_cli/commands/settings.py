@@ -441,7 +441,18 @@ _LLAMA_EXTRA_ARGS_DENYLIST = frozenset(
     }
 )
 _LLAMA_EXTRA_ARGS_MAX_TOKENS = 256
-_LLAMA_EXTRA_ARGS_MAX_BYTES = 24 * 1024 if sys.platform == "win32" else 32 * 1024
+_LLAMA_EXTRA_ARGS_MAX_BYTES_POSIX = 32 * 1024
+_LLAMA_EXTRA_ARGS_MAX_BYTES_WINDOWS = 24 * 1024
+_WINDOWS_COMMAND_LIMIT = 32767
+_WINDOWS_COMMAND_RESERVE = 8192
+
+
+def _max_llama_extra_args_bytes() -> int:
+    return (
+        _LLAMA_EXTRA_ARGS_MAX_BYTES_WINDOWS
+        if sys.platform == "win32"
+        else _LLAMA_EXTRA_ARGS_MAX_BYTES_POSIX
+    )
 _LLAMA_TWO_VALUE_FLAGS = frozenset({"--control-vector-layer-range"})
 _LLAMA_OPTIONAL_TWO_VALUE_FLAGS = frozenset({"--lora-scaled", "--control-vector-scaled"})
 _LLAMA_CONTEXT_FLAGS = frozenset({"-c", "--ctx-size"})
@@ -1464,6 +1475,7 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
         raise SettingsTransferError(
             f"Setting '{path}' has too many arguments (max {_LLAMA_EXTRA_ARGS_MAX_TOKENS})."
         )
+    max_bytes = _max_llama_extra_args_bytes()
     total_bytes = 0
     pending_values = 0
     pending_two_value = 0
@@ -1479,9 +1491,9 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
                 f"Setting '{path}[{idx}]' contains invalid UTF-8 characters."
             ) from exc
         total_bytes += len(encoded)
-        if total_bytes > _LLAMA_EXTRA_ARGS_MAX_BYTES:
+        if total_bytes > max_bytes:
             raise SettingsTransferError(
-                f"Setting '{path}' exceeds max size of {_LLAMA_EXTRA_ARGS_MAX_BYTES} bytes."
+                f"Setting '{path}' exceeds max size of {max_bytes} bytes."
             )
         if any(ch == "\x00" or (ord(ch) < 32 and ch not in "\t\n") for ch in raw):
             raise SettingsTransferError(
@@ -1548,6 +1560,16 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
         raise SettingsTransferError(
             f"Setting '{path}' flag '{two_value_flag}' requires two values."
         )
+    if sys.platform == "win32":
+        import subprocess
+
+        serialized = len(subprocess.list2cmdline(args))
+        budget = _WINDOWS_COMMAND_LIMIT - _WINDOWS_COMMAND_RESERVE
+        if serialized > budget:
+            raise SettingsTransferError(
+                f"Setting '{path}' is too long for a Windows command line "
+                f"({serialized} characters after quoting, limit {budget})."
+            )
 
 
 _SAMPLING_FIELD_BOUNDS: dict[str, tuple[float, float, bool]] = {
@@ -1870,6 +1892,55 @@ _SYSTEMONE_CATALOG_MODELS = frozenset(
 _SYSTEMONE_FINE_TUNE_PREFIXES = ("laya-ft:", "clef-ft:")
 
 
+def _is_connection_model_ref(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().lower().startswith("connection:")
+
+
+def _read_enabled_studio_providers(studio_home: Optional[Path]) -> list[tuple[str, str]]:
+    """Return enabled `(id, display_name)` rows from `<studio_home>/studio.db` `llm_providers`."""
+    if studio_home is None:
+        return []
+    db_path = studio_settings_db_path(studio_home)
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return []
+    if not stat.S_ISREG(st.st_mode):
+        return []
+    conn = sqlite3.connect(str(db_path), timeout = 5.0)
+    try:
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'llm_providers'"
+        ).fetchone()
+        if table_exists is None:
+            return []
+        rows = conn.execute(
+            "SELECT id, display_name FROM llm_providers WHERE is_enabled != 0"
+        ).fetchall()
+        return [(str(r[0] or "").strip(), str(r[1] or "").strip()) for r in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def _destination_has_rag_connection(model_ref: str, studio_home: Optional[Path]) -> bool:
+    if not _is_connection_model_ref(model_ref):
+        return False
+    ref = model_ref.strip()[len("connection:") :].strip()
+    if not ref:
+        return False
+    best_label_len = -1
+    for provider_id, display_name in _read_enabled_studio_providers(studio_home):
+        for label in (display_name, provider_id):
+            if label and ref.lower().startswith(label.lower() + "/"):
+                if len(label) > best_label_len:
+                    best_label_len = len(label)
+    if best_label_len < 0:
+        return False
+    return bool(ref[best_label_len + 1 :].strip())
+
+
 def _is_valid_systemone_connection(value: str) -> bool:
     if not value.startswith("connection:"):
         return False
@@ -1879,11 +1950,24 @@ def _is_valid_systemone_connection(value: str) -> bool:
     )
 
 
+def _destination_has_systemone_connection(model_ref: str, studio_home: Optional[Path]) -> bool:
+    if not _is_valid_systemone_connection(model_ref):
+        return False
+    provider_id = model_ref[len("connection:") :].partition(":")[0].strip()
+    return any(pid == provider_id for pid, _ in _read_enabled_studio_providers(studio_home))
+
+
 def _v_systemone_model(key: str, value: Any) -> None:
     if not isinstance(value, str) or not value.strip() or any(ord(ch) < 32 for ch in value):
         raise SettingsTransferError(f"Setting '{key}' must be a non-empty SystemOne model ID.")
-    if value in _SYSTEMONE_CATALOG_MODELS or _is_valid_systemone_connection(value):
+    if value in _SYSTEMONE_CATALOG_MODELS:
         return
+    if _is_valid_systemone_connection(value):
+        if _destination_has_systemone_connection(value, _VALIDATION_STUDIO_HOME.get()):
+            return
+        raise SettingsTransferError(
+            f"Setting '{key}' references saved connection model {value!r}, which is not configured/enabled in destination Studio."
+        )
     if value.startswith(_SYSTEMONE_FINE_TUNE_PREFIXES):
         folder_name = value.partition(":")[2]
         studio_home = _VALIDATION_STUDIO_HOME.get()
@@ -1903,6 +1987,23 @@ def _v_systemone_model(key: str, value: Any) -> None:
         f"Setting '{key}' has unsupported SystemOne model {value!r}; "
         "expected a catalog checkpoint or 'connection:<provider_id>:<model>'."
     )
+
+
+def _v_rag_embedding_model(key: str, value: Any) -> None:
+    _v_portable_model_ref(allow_none = True, max_length = 512)(key, value)
+    if _is_connection_model_ref(value):
+        if not _destination_has_rag_connection(value, _VALIDATION_STUDIO_HOME.get()):
+            raise SettingsTransferError(
+                f"Setting '{key}' references saved connection model {value!r}, which is not configured/enabled in destination Studio."
+            )
+
+
+def _v_rag_embedding_backend(key: str, value: Any) -> None:
+    _v_enum(_RAG_EMBEDDING_BACKENDS, allow_none = True, allow_empty = True)(key, value)
+    if value == "connection" and not _read_enabled_studio_providers(_VALIDATION_STUDIO_HOME.get()):
+        raise SettingsTransferError(
+            f"Setting '{key}' uses backend 'connection', but no enabled provider connections exist in destination Studio."
+        )
 
 
 def _v_rag_embedding_resolution(key: str, value: Any) -> None:
@@ -1950,6 +2051,13 @@ def _v_rag_embedding_resolution(key: str, value: Any) -> None:
         if not isinstance(backend, str) or backend not in _RAG_EMBEDDING_BACKEND_SET:
             raise SettingsTransferError(
                 f"Setting '{key}.backend' must be one of: {', '.join(_RAG_EMBEDDING_BACKENDS)}."
+            )
+    if _is_connection_model_ref(model) or backend == "connection":
+        if not _is_connection_model_ref(model) or not _destination_has_rag_connection(
+            model, _VALIDATION_STUDIO_HOME.get()
+        ):
+            raise SettingsTransferError(
+                f"Setting '{key}' references saved connection model {model!r}, which is not configured/enabled in destination Studio."
             )
     gguf_files = value.get("gguf_files")
     if gguf_files is not None:
@@ -2630,13 +2738,9 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "sandbox_file_size_limit_mb": _v_int(min_value = 1, max_value = 1024 * 1024),
     "sandbox_memory_limit_gb": _v_int(min_value = 1, max_value = 4096, allow_none = True),
     # Portable: RAG embedding model selection (non-device)
-    "rag_embedding_model": _v_portable_model_ref(allow_none = True, max_length = 512),
+    "rag_embedding_model": _v_rag_embedding_model,
     "rag_embedding_gguf_repo": _v_portable_model_ref(allow_none = True, max_length = 512),
-    "rag_embedding_backend": _v_enum(
-        _RAG_EMBEDDING_BACKENDS,
-        allow_none = True,
-        allow_empty = True,
-    ),
+    "rag_embedding_backend": _v_rag_embedding_backend,
     "rag_embedding_resolution": _v_rag_embedding_resolution,
     "rag_embedding_pinned": _v_portable_pin_list(max_items = 512),
     # Portable: Hub source and mirror endpoints
@@ -2893,7 +2997,12 @@ def _sanitize_portable_for_export(
                     f"Omitted '{key}' from portable export: local fine-tune output {value!r} is host-local."
                 )
                 return _OMIT_SETTING
-            if value not in _SYSTEMONE_CATALOG_MODELS and not _is_valid_systemone_connection(value):
+            if _is_connection_model_ref(value):
+                warnings.append(
+                    f"Omitted '{key}' from portable export because it depends on a saved provider connection not included in settings exports."
+                )
+                return _OMIT_SETTING
+            if value not in _SYSTEMONE_CATALOG_MODELS:
                 warnings.append(
                     f"Omitted '{key}' from portable export: unsupported SystemOne model {value!r}."
                 )
@@ -2910,13 +3019,17 @@ def _sanitize_portable_for_export(
             item
             for item in value
             if not (
-                isinstance(item, str) and _is_local_path_reference(item, studio_home = studio_home)
+                isinstance(item, str)
+                and (
+                    _is_local_path_reference(item, studio_home = studio_home)
+                    or (key == "rag_embedding_pinned" and _is_connection_model_ref(item))
+                )
             )
         ]
         dropped = len(value) - len(kept)
         if dropped:
             warnings.append(
-                f"Omitted {dropped} local-path entry(ies) from '{key}' during portable export."
+                f"Omitted {dropped} non-portable entry(ies) from '{key}' during portable export."
             )
         return kept
     if key == "openai_api_model_aliases" and isinstance(value, list):
@@ -3003,6 +3116,22 @@ def build_export_result(
     rag_model_is_local = isinstance(rag_model_raw, str) and _is_local_path_reference(
         rag_model_raw, studio_home = studio_home
     )
+    rag_backend_raw = raw_settings.get("rag_embedding_backend")
+    rag_res_raw = raw_settings.get("rag_embedding_resolution")
+    rag_is_connection = (
+        _is_connection_model_ref(rag_model_raw)
+        or (isinstance(rag_backend_raw, str) and rag_backend_raw.strip().lower() == "connection")
+        or (
+            isinstance(rag_res_raw, dict)
+            and (
+                _is_connection_model_ref(rag_res_raw.get("model"))
+                or (
+                    isinstance(rag_res_raw.get("backend"), str)
+                    and rag_res_raw["backend"].strip().lower() == "connection"
+                )
+            )
+        )
+    )
     hub_endpoint_raw = raw_settings.get("hub_hf_endpoint")
     hub_endpoint_is_loopback = False
     if isinstance(hub_endpoint_raw, str) and hub_endpoint_raw.strip():
@@ -3024,6 +3153,16 @@ def build_export_result(
             excluded_keys.append(key)
             continue
         if key in PORTABLE_SETTING_KEYS:
+            if rag_is_connection and key in {
+                "rag_embedding_model",
+                "rag_embedding_gguf_repo",
+                "rag_embedding_backend",
+                "rag_embedding_resolution",
+            }:
+                warnings.append(
+                    f"Omitted '{key}' from portable export because it depends on a saved provider connection not included in settings exports."
+                )
+                continue
             if rag_model_is_local and key in {
                 "rag_embedding_gguf_repo",
                 "rag_embedding_backend",
@@ -3181,6 +3320,17 @@ def parse_settings_document(
             other_section_keys = MACHINE_SPECIFIC_SETTING_KEYS,
             other_section_name = "machine_specific",
         )
+        if portable.get("rag_embedding_backend") == "connection":
+            rag_model = portable.get("rag_embedding_model")
+            rag_res = portable.get("rag_embedding_resolution")
+            res_model = rag_res.get("model") if isinstance(rag_res, dict) else None
+            if not (
+                (_is_connection_model_ref(rag_model) and _destination_has_rag_connection(rag_model, studio_home))
+                or (_is_connection_model_ref(res_model) and _destination_has_rag_connection(res_model, studio_home))
+            ):
+                raise SettingsTransferError(
+                    "Setting 'rag_embedding_backend' is 'connection', which requires a matching configured 'connection:' model in destination Studio."
+                )
         machine_specific = _validate_section(
             machine_raw,
             section_name = "machine_specific",
