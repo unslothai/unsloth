@@ -14,6 +14,7 @@ torch = pytest.importorskip("torch")
 os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
 import unsloth  # noqa: F401,E402
 import unsloth.models.rl_replacements as rl  # noqa: E402
+import unsloth.models._fused_rl_logprobs as rl_fused  # noqa: E402
 
 pytest.importorskip("unsloth_zoo.fused_losses.fused_linear")
 rloo = pytest.importorskip("trl.trainer.rloo_trainer")
@@ -279,3 +280,27 @@ def test_rloo_packing_falls_back_to_padded(case, monkeypatch):
     if case != "vision":
         ref_l, ref_e = _score(_trainer(S), model, ids, mask, k, batch_size = len(ids))
         _close(logps, ref_l, mask[:, -k:], 1e-6)
+
+
+def test_rloo_packing_kill_holds_for_later_chunks(monkeypatch):
+    T, _ = _methods()
+    model = _Model()
+    ids, mask, k = _batch()
+    t = _trainer(T)
+    verdicts = []
+
+    def kill(unwrapped, *args):
+        verdicts.append(1)
+        unwrapped._unsloth_seq_packing_rloo_ok = False
+        return False
+
+    monkeypatch.setattr(rl_fused, "_rloo_verify", kill)
+    _score(t, model, ids, mask, k, batch_size = 3)  # warm the one-time leak probe
+    model.__dict__.pop("_unsloth_seq_packing_rloo_ok", None)
+    verdicts.clear()
+    model.calls.clear()
+    with torch.no_grad():
+        _score(t, model, ids, mask, k, batch_size = 3)
+    assert verdicts == [1]
+    assert model.calls == ["packed", "padded", "padded"]
+    assert model._unsloth_seq_packing_rloo_ok is False

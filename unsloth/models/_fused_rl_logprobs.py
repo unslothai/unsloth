@@ -705,12 +705,18 @@ def rloo_fused_logps(
         except Exception:
             pack = False
     grad = torch.is_grad_enabled()
+    # The gradient pass packs only verified shapes: skip the layout's host sync until one passed.
+    if grad and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not True:
+        pack = False
     all_logps, all_entropies = [], []
     for start in range(0, input_ids.size(0), batch_size):
         input_ids_batch = input_ids[start : start + batch_size]
         attention_mask_batch = attention_mask[start : start + batch_size]
         out = None
         layout = None
+        # A kill verdict or failed packed forward on an earlier chunk holds for the rest of this call.
+        if pack and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is False:
+            pack = False
         if pack:
             try:
                 layout = _rloo_packed_layout(
