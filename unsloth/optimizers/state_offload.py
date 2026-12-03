@@ -47,6 +47,27 @@ _ENV = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
 # A failed pin can be transient (host pressure): retry it this many times per buffer.
 _PIN_ATTEMPTS = 3
 _PIN_NOTICE = False
+_EXACT_PINNED_ASKED = False
+
+
+def _request_exact_pinned():
+    """torch's host allocator rounds each pinned block up to a power of two, so a 192 MiB moment pins
+    256 MiB (Qwen3-8B state: about +33% host RAM). Unsloth Zoo switches blocks above 4 MiB to exact sizes
+    on torch 2.14+ CUDA, but only when its gradient checkpointing starts. Offloaded state pins one
+    fixed-size block per tensor, so ask for exact blocks before the first one is pinned."""
+    global _EXACT_PINNED_ASKED
+    if _EXACT_PINNED_ASKED:
+        return
+    _EXACT_PINNED_ASKED = True
+    try:
+        from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
+    except Exception:
+        return  # older Unsloth Zoo: rounded blocks, as before
+    try:
+        _maybe_enable_exact_pinned()
+    except Exception:
+        pass
+
 
 try:
     from torch.distributed.tensor import DTensor
@@ -507,6 +528,7 @@ class _StateOffloader:
         if not fits or (self.pin_memory and failed is not None and failed < _PIN_ATTEMPTS):
             pinned = None
             if self.pin_memory:
+                _request_exact_pinned()
                 try:
                     pinned = torch.empty(src.shape, dtype = src.dtype, device = "cpu", pin_memory = True)
                 except RuntimeError:
@@ -1212,6 +1234,7 @@ class _StateOffloader:
     def _empty_host(self, entry, shape, dtype):
         buffer = None
         if self.pin_memory:
+            _request_exact_pinned()
             try:
                 buffer = torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
             except RuntimeError:
