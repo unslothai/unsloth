@@ -495,8 +495,6 @@ def choose_shared_graph(
         id(layer): [m for m in layer.modules() if isinstance(m, UnslothGGUFLinear)]
         for layer in layers
     }
-    # Expert stacks take their type as a SymInt (`packed_symbolic_ints`) and never split the graph; their row width
-    # is dynamic only where the class's layers mix expert types.
     experts = {_expert_types(layer) for layer in layers}
     dynamic_experts = len(experts) > 1
     for layer in layers:
@@ -930,8 +928,7 @@ def gguf_expert_param_class():
         """Frozen GGUF expert stack: uint8 `(E, N, row_bytes)` blocks of one ggml type, rows = output features."""
 
         packed_format = "gguf"
-        # The zoo v2 op takes the type as an operand (a SymInt off `_ggml_tag` under compile), so with a dynamic row
-        # width one block graph serves every expert type mix. An older zoo keeps it constant: stay static there.
+        # Zoo v2 op takes the type as a SymInt (one graph with dynamic row width); older zoos pass it as a constant.
         packed_symbolic_ints = (
             ("ggml_type",) if _SHARED_GRAPH_ENV and _zoo_symbolic_op(packed_experts) else ()
         )
@@ -984,7 +981,7 @@ def gguf_expert_param_class():
             )
             if param.packed_symbolic_ints:
                 param._ggml_tag = _expert_type_tag(param.ggml_type, data.device)
-                # Honoured only where force_parameter_static_shapes is off (a block of mixed expert types).
+                # Ignored under force_parameter_static_shapes; a block of mixed expert types needs it off.
                 _maybe_mark_dynamic(param, 2)
             return param
 
@@ -993,8 +990,7 @@ def gguf_expert_param_class():
                 return [self.ggml_type]
             tag = self._ggml_tag
             if tag.device != self.device:
-                # The bytes were placed with `p.data = ...` (offload_layers): move the tag on the stack (one graph
-                # break, in this trace only), so a CUDA graph never sees a host input.
+                # `p.data` may be moved by offload_layers; move the tag here so CUDA graphs never get a host input.
                 tag = _move_expert_type_tag(self)
             return [tag.shape[0]]
 

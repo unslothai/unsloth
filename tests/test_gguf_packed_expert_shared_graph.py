@@ -10,11 +10,6 @@
 # GNU Affero General Public License for more details.
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Packed GGUF expert stacks of different ggml types share one compiled MoE graph.
-
-UD / K_M files give the expert stacks of one decoder class different types (Q4_K gate_up here, Q6_K there), so each
-stack's row width and type differ. A compiled block specialized on both and compiled again for every expert type mix.
-The stack now passes its type to the zoo op as a SymInt and its row width is dynamic inside a block of mixed types."""
 
 import numpy as np
 import pytest
@@ -25,9 +20,7 @@ from unsloth.models import _block_compile as bc
 from unsloth.models import gguf_packed as gp
 
 _HIDDEN, _EXPERTS, _FFN, _VOCAB = 256, 4, 256, 512
-# Per layer: (gate / up type, down type). Four expert type mixes over five layers; layer 4 repeats layer 0.
 _PLAN = [("Q4_K", "Q6_K"), ("Q5_K", "Q6_K"), ("Q4_K", "Q8_0"), ("Q2_K", "Q3_K"), ("Q4_K", "Q6_K")]
-# Byte offsets of each block's float16 scale fields, set small so the random blocks decode to finite values.
 _F16_FIELDS = {
     "Q2_K": (80, 82),
     "Q3_K": (108,),
@@ -162,7 +155,7 @@ def test_mixed_expert_types_share_one_compiled_graph(tmp_path):
     for i, layer in enumerate(layers):
         x = torch.randn(2, 5, _HIDDEN, generator = torch.Generator().manual_seed(i))
         x_c, x_e = x.clone().requires_grad_(), x.clone().requires_grad_()
-        # The block compile traces the MoE forward (zoo disables it outside a compiled block).
+        # Zoo disables the MoE forward outside a compiled block; enable it for this trace.
         UNSLOTH_DECODE_COMPILE[0] = True
         try:
             with bc._gguf_dynamic_params(layer):
@@ -175,7 +168,6 @@ def test_mixed_expert_types_share_one_compiled_graph(tmp_path):
         out_c.square().sum().backward()
         out_e.square().sum().backward()
         assert torch.isfinite(out_e).all()
-        # The op runs the same stack on the same rows either way: compiled equals eager bit for bit.
         assert torch.equal(out_c, out_e) and torch.equal(x_c.grad, x_e.grad)
     assert (
         counter.frame_count == 1
@@ -195,7 +187,6 @@ def test_expert_stack_type_is_an_op_operand():
     assert "ggml_type=@0" in meta and "ggml_type=i" not in meta
     assert stack.packed_symbolic_values() == [stack.ggml_type]
     assert stack._ggml_tag.shape == (stack.ggml_type, 0)
-    # The op rebuilds a stack from plain bytes with the type it was given (opcheck, a trace's real tensors).
     rebuilt = pe._own_rebuild(
         type(stack)._unsloth_own_key,
         blocks,
@@ -206,5 +197,4 @@ def test_expert_stack_type_is_an_op_operand():
     )
     assert rebuilt.ggml_type == stack.ggml_type
     assert torch.equal(rebuilt.dequantize(torch.float32), stack.dequantize(torch.float32))
-    # A moved stack carries its tag along.
     assert stack.to("meta")._ggml_tag.device.type == "meta"
