@@ -914,8 +914,8 @@ def gather_list_state(
     dst = None,
     adapter = False,
 ):
-    """{name: tensor} of every expert's parameters (adapter only if `adapter`) from all ep ranks; only `dst`
-    receives when given, None elsewhere. Collective."""
+    """{name: tensor} of every expert's parameters (adapter only if `adapter`, else also its persistent buffers)
+    from all ep ranks; only `dst` receives when given, None elsewhere. Collective."""
     import torch.distributed as dist
 
     epn = _ep()
@@ -925,10 +925,18 @@ def gather_list_state(
     for block, shard, lst in _containers(model):
         prefix = names[id(lst)]
         template = lst.__dict__["_template"]
+        named = list(template.named_parameters())
+        if not adapter:  # a whole-model save keeps every expert's persistent buffers too
+            named += [
+                (suffix, meta)
+                for suffix, meta in template.named_buffers()
+                if suffix.rpartition(".")[2]
+                not in template.get_submodule(suffix.rpartition(".")[0])._non_persistent_buffers_set
+            ]
         entries = [
             (j, suffix, meta)
             for j in range(shard.per_rank)
-            for suffix, meta in template.named_parameters()
+            for suffix, meta in named
             if not adapter or meta.requires_grad or "lora_" in suffix
         ]
         if not adapter and any(_tpn()._is_params4bit(p) for p in lst.parameters()):
@@ -944,7 +952,7 @@ def gather_list_state(
                 e = shard.lo + j
                 if e < shard.hi:
                     local.append(
-                        lst._modules[str(e)].get_parameter(suffix).detach().reshape(-1).to(device)
+                        _tensor(lst._modules[str(e)], suffix).detach().reshape(-1).to(device)
                     )
                 else:
                     local.append(torch.zeros(meta.numel(), dtype = dtype, device = device))
@@ -968,6 +976,12 @@ def gather_list_state(
                         )
                     offset += n
     return merged
+
+
+def _tensor(module, name):
+    """The parameter or buffer `name` of `module`."""
+    owner, _, leaf = name.rpartition(".")
+    return getattr(module.get_submodule(owner), leaf)
 
 
 def list_blocks(model):
