@@ -102,7 +102,8 @@ _URL_BLOCK = re.compile(
 _ATTACHMENT_WRAPPER_LINE = re.compile(
     r"^(?:\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]"
     r"|\[[^\n]*(?:: only the python tool can read this file| could not be uploaded, so it cannot be read)\]"
-    r"|PDF has no readable text: [^\n]*"
+    r"|PDF (?:has no readable text|file could not be read): [^\n]*"
+    r"|Slide \d+|Sheet: [^\t\n]*|\[Truncated: [^\n]*\]"
     r"|<(?:attachment|pasted_text) name=[^\n]*>|</(?:attachment|pasted_text)>)$",
     re.MULTILINE,
 )
@@ -3052,13 +3053,13 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
         await self._check_active(run["id"])
-        if (
-            not completed_steps
-            and not sources
-            and not document_sources
-            and not any(_ATTACHMENT_WRAPPER_LINE.sub("", text).strip() for text in attachments)
-        ):
-            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+        if not completed_steps and not sources and not document_sources:
+            # Undeduplicated: a paste already inlined in the question is still the user's material.
+            attached = await asyncio.to_thread(
+                _research_attachments, run["threadId"], run["userMessageId"], ""
+            )
+            if not any(_ATTACHMENT_WRAPPER_LINE.sub("", text).strip() for text in attached):
+                raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
         web_entries = [
             f"{index}. Title: {_citation_title(source, source['url'])}\n   URL: {source['url']}"
             for index, source in enumerate(sources, 1)

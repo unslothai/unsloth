@@ -177,18 +177,45 @@ def test_an_attachment_reaches_the_report_without_a_handoff_question(research_ho
     assert "BIRCH-114" not in _query_phases(prompts)
 
 
-@pytest.mark.parametrize("text", [PDF, f"<attachment name=audit.txt>\n{HIGH}\n</attachment>"])
-def test_an_attachment_alone_is_enough_evidence_for_a_report(research_home, monkeypatch, text):
+@pytest.mark.parametrize(
+    "attachment, question",
+    [
+        (_document(PDF), HANDOFF),
+        (_document(f"<attachment name=audit.txt>\n{HIGH}\n</attachment>"), HANDOFF),
+        (_document(f"[XLSX: audit.xlsx]\nSheet: Audit\nSheet: F2\t{HIGH}"), HANDOFF),
+        (_paste(HIGH), ""),
+    ],
+)
+def test_an_attachment_alone_is_enough_evidence_for_a_report(
+    research_home, monkeypatch, attachment, question
+):
     from core.inference.tools import EMPTY_SEARCH_RESULTS
 
     prompts, _ = _run(
         monkeypatch,
-        [_message("user-1", "user", USER_TEXT, None, [_document(text)])],
+        [_message("user-1", "user", USER_TEXT, None, [attachment])],
+        question = question,
         search = EMPTY_SEARCH_RESULTS[0],
     )
 
     assert HIGH in _text(prompts, "synthesis")
-    assert "BIRCH-114" in research_db.get_run("run-1")["report"]
+    run = research_db.get_run("run-1")
+    assert "BIRCH-114" in run["report"]
+    assert [step["status"] for step in run["steps"]] == ["failed"]
+
+
+@pytest.mark.parametrize("readable_first", [True, False])
+def test_one_readable_attachment_among_stubs_is_enough(research_home, monkeypatch, readable_first):
+    from core.inference.tools import EMPTY_SEARCH_RESULTS
+
+    files = [_document(PDF), _document("[DOCX: empty.docx]\n", "empty.docx")]
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, files if readable_first else files[::-1])],
+        search = EMPTY_SEARCH_RESULTS[0],
+    )
+
+    assert HIGH in _text(prompts, "synthesis")
 
 
 def test_research_with_no_evidence_and_no_attachment_still_fails(research_home, monkeypatch):
@@ -212,9 +239,14 @@ def test_research_with_no_evidence_and_no_attachment_still_fails(research_home, 
         "[data.parquet could not be uploaded, so it cannot be read]",
         "[PDF: scan.pdf]\n",
         "[PDF: scan.pdf]\nPDF has no readable text: scan.pdf. Scanned pages can't be read.",
+        "[PDF: broken.pdf]\nPDF file could not be read: broken.pdf",
         "[DOCX: empty.docx]\n",
+        "[PPTX: deck.pptx]\nSlide 1\n\nSlide 2",
+        "[XLSX: empty.xlsx]\nSheet: Sheet1",
+        "[PPTX: big.pptx]\nSlide 1\n\n[Truncated: only the first 500 slides are included.]",
         "<attachment name=empty.txt>\n\n</attachment>",
         "<attachment name=blank.csv>\n  \n\t\n</attachment>",
+        '<pasted_text name="Pasted text">\n\n</pasted_text>',
     ],
 )
 def test_an_unreadable_attachment_is_not_evidence(research_home, monkeypatch, stub):
