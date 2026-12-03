@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 MoE registered onto mlx-lm / mlx-vlm qwen4_exp: a tiny random model against transformers, on real MLX."""
-
 from __future__ import annotations
 
 import copy
@@ -134,7 +132,7 @@ def test_same_logits_as_qwen4_exp_full_and_cached():
     a = _logits(moe, ids)
     assert np.isfinite(a).all()
     np.testing.assert_array_equal(a, _logits(exp, ids))
-    cache = moe.make_cache()  # prefill past the indexer budget, then one token at a time
+    cache = moe.make_cache()
     outs = [moe(mx.array(ids[:, :16]), cache = cache)]
     outs += [moe(mx.array(ids[:, i : i + 1]), cache = cache) for i in range(16, ids.shape[1])]
     c = np.array(mx.concatenate(outs, axis = 1).astype(mx.float32))
@@ -258,7 +256,6 @@ def test_mlx_vlm_builds_the_vision_tower():
         VisionModel(vc)
 
 
-# ---------------------------------------------------------------- against transformers' qwen4_moe
 def _hf_tiny(tmp_path: Path):
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
@@ -291,8 +288,7 @@ def _hf_tiny(tmp_path: Path):
                 * torch.randn(p.shape, generator = g)
             )
         for p in model.parameters():
-            p.copy_(p.to(torch.bfloat16).float())  # the checkpoint is bf16
-    # a bf16 checkpoint like the released ones; the fp32 model stays the reference
+            p.copy_(p.to(torch.bfloat16).float())  # bf16-exact, so saving as bf16 below is lossless
     copy.deepcopy(model).to(torch.bfloat16).save_pretrained(tmp_path, safe_serialization = True)
     return model, torch
 
@@ -312,7 +308,6 @@ def test_logits_match_transformers(tmp_path):
     bf16_noise = _kl(ref, ref_bf16)
     assert _kl(ref, out) <= max(bf16_noise, 1e-6), (_kl(ref, out), bf16_noise)
     assert (out.argmax(-1) == ref.argmax(-1)).mean() >= 0.9
-    # with the norms kept in fp32 the graph is the same one, to fp32 rounding
     weights = {
         k: (v.astype(mx.float32) if mx.issubdtype(v.dtype, mx.floating) else v)
         for k, v in mx.load(str(tmp_path / "model.safetensors")).items()
@@ -324,7 +319,6 @@ def test_logits_match_transformers(tmp_path):
 
 
 def test_quantized_pack_round_trip(tmp_path):
-    """Experts 4-bit, everything else 8-bit (router kept): save, reload through the alias, stay close to the reference."""
     import mlx_lm.utils as U
 
     src, dst = tmp_path / "hf", tmp_path / "mlx"

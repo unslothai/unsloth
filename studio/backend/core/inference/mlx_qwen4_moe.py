@@ -1,25 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 MoE (``model_type`` qwen4_moe) on the ``qwen4_exp`` model mlx-lm and mlx-vlm already implement.
-
-transformers' qwen4_moe classes subclass qwen4_exp unchanged (same config keys and tensor names), and llama.cpp
-maps Qwen4Moe* onto its qwen4exp graph, so the MLX port is a registration, not a new model:
-
-* mlx-lm: a ``mlx_lm.models.qwen4_moe`` module subclassing qwen4_exp. It also reads a flat ``qwen4_moe_text``
-  config (Qwen4MoeForCausalLM), maps the ``indexed_attention`` layer type transformers writes to the attention
-  layer qwen4_exp builds, fills Qwen4MoeTextConfig's defaults for omitted keys, renames a flat HF checkpoint
-  so its ``1 + w`` norms fold like the nested one, and stacks the per-expert tensors transformers saves.
-  A flat config keeps its own ``eos_token_id`` for the n-gram embedding (generation_config.json only changes
-  when generation stops), as transformers does.
-* mlx-lm tokenizer: the HF ``tokenizer.json`` ships in ``tokenizer-compat/`` (the root holds a tiktoken
-  tokenizer that needs remote code); load it from there when the root has none. ``ignore_merges`` is read from
-  tokenizer.json by the tokenizers library itself.
-* mlx-vlm: qwen4_moe -> qwen4_exp, and a ``qwen4_moe_vision`` vision config reads as the Qwen3-VL tower's
-  ``qwen4_exp_vision``.
-
-Idempotent; a package that is missing, has no qwen4_exp, or already ships qwen4_moe is left alone.
-"""
+"""Qwen4 MoE as an alias of qwen4_exp (already in mlx-lm and mlx-vlm), with config, checkpoint and tokenizer shims."""
 
 from __future__ import annotations
 
@@ -58,7 +40,6 @@ _EXPERT_RE = re.compile(r"^(.*\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_pr
 
 
 def _normalize_text_config(text_config: dict) -> dict:
-    """A copy of ``text_config`` in the form mlx-lm qwen4_exp builds."""
     text_config = dict(text_config)
     for key, value in _TEXT_DEFAULTS.items():
         text_config.setdefault(key, value)
@@ -80,7 +61,6 @@ def _normalize_text_config(text_config: dict) -> dict:
 
 
 def _is_raw_flat_hf_checkpoint(weights) -> bool:
-    """HF tensor names of Qwen4MoeForCausalLM: ``model.layers.*`` with no ``language_model`` level."""
     has_flat = any(k.startswith("model.layers.") for k in weights)
     has_nested = any(k.startswith(("model.language_model.", "language_model.")) for k in weights)
     hf_only = any(
@@ -91,7 +71,6 @@ def _is_raw_flat_hf_checkpoint(weights) -> bool:
 
 
 def _stack_experts(weights):
-    """transformers saves experts one by one; qwen4_exp reads the fused ``gate_up_proj`` / ``down_proj`` stacks."""
     groups: dict = {}
     for key in weights:
         m = _EXPERT_RE.match(key)
@@ -132,7 +111,7 @@ def _wrap_load_config(fn):
                     os.path.join(os.fspath(model_path), "config.json"), encoding = "utf-8"
                 ) as f:
                     raw = json.load(f)
-            except Exception:  # noqa: BLE001 -- keep mlx-lm's config
+            except Exception:  # noqa: BLE001
                 raw = None
             if isinstance(raw, dict) and "eos_token_id" in raw:
                 config = dict(config, text_config = dict(config, eos_token_id = raw["eos_token_id"]))
@@ -215,13 +194,13 @@ def _patch_mlx_lm() -> bool:
         import mlx_lm.utils as lm_utils
 
         importlib.import_module("mlx_lm.models.qwen4_exp")
-    except Exception:  # noqa: BLE001 -- no mlx-lm or no qwen4_exp: nothing to register onto
+    except Exception:  # noqa: BLE001
         return False
     existing = sys.modules.get(_LM_MODULE)
     if existing is None:
         try:
             importlib.import_module(_LM_MODULE)
-            return True  # upstream ships it
+            return True
         except ImportError:
             existing = _build_mlx_lm_module()
             sys.modules[_LM_MODULE] = existing
@@ -244,11 +223,11 @@ def _patch_mlx_vlm() -> bool:
     try:
         import mlx_vlm.utils as vlm_utils
         cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
-    except Exception:  # noqa: BLE001 -- no mlx-vlm or no qwen4_exp
+    except Exception:  # noqa: BLE001
         return False
     try:
         importlib.import_module("mlx_vlm.models.qwen4_moe")
-        return True  # upstream ships it
+        return True
     except ImportError:
         pass
     remap = getattr(vlm_utils, "MODEL_REMAPPING", None)
@@ -272,8 +251,5 @@ def _patch_mlx_vlm() -> bool:
 
 
 def patch_qwen4_moe() -> dict:
-    """Register Qwen4 MoE in mlx-lm and mlx-vlm; returns ``{package: registered}``.
-
-    Every step checks its own marker, so calling this again is cheap and also repairs a module that was
-    replaced (a reload, or a test double) since the last call."""
+    """Register Qwen4 MoE in mlx-lm and mlx-vlm; returns ``{package: registered}``. Safe to call again."""
     return {"mlx_lm": _patch_mlx_lm(), "mlx_vlm": _patch_mlx_vlm()}

@@ -66,7 +66,6 @@ def _lm_builds(config: dict) -> bool:
 
 
 def install_mlx_model_aliases() -> None:
-    """Register architectures mlx-lm / mlx-vlm implement under another name (Qwen4 MoE on qwen4_exp)."""
     try:
         from core.inference.mlx_qwen4_moe import patch_qwen4_moe
         patch_qwen4_moe()
