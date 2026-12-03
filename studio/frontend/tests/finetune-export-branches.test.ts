@@ -327,6 +327,22 @@ for (const role of ["system", "assistant"]) {
   });
 }
 
+test("chat fine-tune data keeps the next exchange after a media-only prompt with a blank reply", async () => {
+  const messages = storedMessages([
+    ["u1", null, "user", ""],
+    ["a1", "u1", "assistant", ""],
+    ["u2", "a1", "user", "2+2?"],
+    ["a2", "u2", "assistant", "4"],
+  ]);
+  Object.assign(messages[0], mediaOnlyPrompts["an image"]);
+  const result = await loadBuilder({ chat: messages })("openai");
+  assert.deepEqual(JSON.parse(result.lines[0]).messages, [
+    { role: "user", content: "2+2?" },
+    { role: "assistant", content: "4" },
+  ]);
+  assert.equal(result.mediaOnlyExchanges, 1);
+});
+
 test("chat fine-tune data keeps a system instruction sent after a media-only exchange", async () => {
   const messages = storedMessages([
     ["u1", null, "user", "Name one animal."],

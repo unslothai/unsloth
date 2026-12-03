@@ -1195,7 +1195,6 @@ function messagesToFineTuneTurns(
   messages: Array<{ role: unknown; content: unknown; attachments?: unknown }>,
 ): { turns: FineTuneMessage[] | null; mediaOnlyExchanges: number } {
   const raw: FineTuneMessage[] = [];
-  let exchangeStart = 0;
   let dropExchange = false;
   let mediaOnlyExchanges = 0;
   let previousRole: string | undefined;
@@ -1203,15 +1202,12 @@ function messagesToFineTuneTurns(
     const role = msg.role as FineTuneMessage["role"];
     if (!FINE_TUNE_ROLES.has(role)) continue;
     const content = messageToPlainText(msg);
-    if (!content && role !== "user") continue;
-    if (role === "user" && previousRole !== "user") {
-      exchangeStart = raw.length;
-      dropExchange = false;
-    }
-    previousRole = role;
+    // Any assistant turn, even one without text, answers the prompts before it.
+    if (role === "user" && previousRole === "assistant") dropExchange = false;
+    if (role !== "system") previousRole = role;
     // A reply to a media-only prompt would become the target of the previous text prompt.
     if (role === "user" && !content && !dropExchange) {
-      raw.length = exchangeStart;
+      while (raw.at(-1)?.role === "user") raw.pop();
       dropExchange = true;
       mediaOnlyExchanges += 1;
     }
