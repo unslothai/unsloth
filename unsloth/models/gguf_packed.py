@@ -3631,6 +3631,12 @@ def write_gguf_dense_base(
             torch.bfloat16,
         )
     tied = bool(getattr(base.config.get_text_config(), "tie_word_embeddings", False))
+    from .inkling2 import inkling2_release_dtype, is_inkling2_config
+
+    # Inkling 2 holds its short convs, router and controller weights in float32 (transformers keeps them there),
+    # but the release stores them in 16-bit and vLLM refuses a mismatch: write the release dtypes, as the
+    # non-GGUF 16-bit export does. A float32 export stays float32.
+    release_dtypes = dtype != torch.float32 and is_inkling2_config(base.config)
     # Only the shard being filled is held in host memory; written shards are kept as file names.
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
 
@@ -3647,6 +3653,8 @@ def write_gguf_dense_base(
     for name, value in _base_state_items(model, dtype):
         if tied and name == "lm_head.weight":
             continue
+        if release_dtypes and value.is_floating_point():
+            value = value.to(inkling2_release_dtype(name, dtype))
         value = value.contiguous().cpu()
         nbytes = value.numel() * value.element_size()
         if size and size + nbytes > max_shard_bytes:
