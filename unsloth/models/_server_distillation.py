@@ -7,6 +7,7 @@ import functools
 import inspect
 import math
 import os
+import warnings
 
 import torch
 
@@ -467,6 +468,22 @@ def _fused_compute_loss(self, model, inputs, route):
     return loss
 
 
+def _warn_zero_reverse_kl(trainer):
+    if (
+        getattr(trainer, "beta", None) == 1
+        and getattr(trainer, "loss_add_tail", True) is False
+        and not trainer.__dict__.get("_unsloth_zero_reverse_kl_warned", False)
+        and _trl_owns(trainer, *_TOP1_LOSS)
+    ):
+        trainer.__dict__["_unsloth_zero_reverse_kl_warned"] = True
+        warnings.warn(
+            "Unsloth: ServerDistillation with beta=1 and loss_add_tail=False trains nothing: the reverse KL "
+            "support is the sampled token alone, renormalised to probability 1 for student and teacher, so the "
+            "loss and its gradients are always 0. Set loss_add_tail=True (the default) or use beta < 1.",
+            stacklevel = 3,
+        )
+
+
 def wrap_server_distillation(trainer_cls):
     original = getattr(trainer_cls, "compute_loss", None)
     if original is None or getattr(original, "_unsloth_server_distillation", False):
@@ -486,6 +503,7 @@ def wrap_server_distillation(trainer_cls):
         return_outputs = False,
         num_items_in_batch = None,
     ):
+        _warn_zero_reverse_kl(self)
         if return_outputs:
             reason = "return_outputs needs the student logits"
             route = None
