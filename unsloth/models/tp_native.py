@@ -7330,6 +7330,16 @@ def _load_optimizer_local_state(optimizer, saved):
     param_of = dict(zip(saved_ids, params))
     wrap = {tuple(x) for x in saved["dtensor"]}
     param_groups = saved["param_groups"]
+    # UNSLOTH_OFFLOAD_OPTIMIZER_STATE / the CPU optimizer step: the moments stay on the host and load as those
+    # loaders load them (portable_resume._load_named does the same). Moving each one to the device first held
+    # the whole state there at once (8 bytes per parameter / tp: about 16 GB per GPU for a Qwen3-4B full
+    # finetune at tp = 2) before the offloader put it back.
+    on_host = getattr(getattr(inner, "_unsloth_state_offloader", None), "load_on_host", None)
+    if not callable(on_host):
+        on_host = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "load_on_host", None)
+    from .portable_resume import _is_bnb
+
+    host = callable(on_host) and not _is_bnb(inner)  # bitsandbytes state: loaded as before
     # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW (Studio steps sharded full finetunes with torch
     # AdamW): its moments become exp_avg / exp_avg_sq, 8-bit codes dequantized on this rank's shard.
     to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
@@ -7352,14 +7362,18 @@ def _load_optimizer_local_state(optimizer, saved):
         for key, value in entry.items():
             if (index, origin.get(key, key)) in wrap:
                 local = p._local_tensor
-                value = DTensor.from_local(
-                    value.to(local.device),
-                    p.device_mesh,
-                    p.placements,
-                    run_check = False,
-                    shape = p.shape,
-                    stride = p.stride(),
-                )
+                if host:
+                    from .portable_resume import _host_dtensor
+                    value = _host_dtensor(value, p, local)
+                else:
+                    value = DTensor.from_local(
+                        value.to(local.device),
+                        p.device_mesh,
+                        p.placements,
+                        run_check = False,
+                        shape = p.shape,
+                        stride = p.stride(),
+                    )
             out[key] = value
         state[index] = out
         converted_any = converted_any or bool(origin)
@@ -7369,7 +7383,11 @@ def _load_optimizer_local_state(optimizer, saved):
         # bitsandbytes' group keys (optim_bits, ...) out, torch AdamW's (foreach, fused, ...) in.
         param_groups = [dict(group) for group in param_groups]
         _align_param_group_keys(inner, {"param_groups": param_groups})
-    inner.load_state_dict({"state": state, "param_groups": param_groups})
+    loaded = {"state": state, "param_groups": param_groups}
+    if host:
+        # The class method: the instance's load_state_dict may be the offloader's own override.
+        return on_host(functools.partial(type(inner).load_state_dict, inner), loaded)
+    inner.load_state_dict(loaded)
 
 
 def _release_inference_replica(*models):
