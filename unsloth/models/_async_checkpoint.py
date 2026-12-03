@@ -395,6 +395,23 @@ def _rotate_up_to(trainer, deferral):
             del trainer._sorted_checkpoints
 
 
+def _quarantine(output_dir):
+    """Rename a checkpoint whose background write failed: it has no trainer_state.json, and
+    resume_from_checkpoint = True (get_last_checkpoint) would otherwise pick it as the newest."""
+    directory = os.path.normpath(os.fspath(output_dir))
+    if not os.path.isdir(directory):
+        return
+    target = f"{directory}.unsloth-incomplete"
+    suffix = 1
+    while os.path.exists(target):
+        target = f"{directory}.unsloth-incomplete-{suffix}"
+        suffix += 1
+    try:
+        os.replace(directory, target)
+    except OSError:
+        pass  # the write error is the one to report
+
+
 def _writer(trainer, deferral):
     # Keeps its own reference: wait_for_async_checkpoint pops _PENDING before join().
     pending = [None, None]
@@ -410,6 +427,7 @@ def _writer(trainer, deferral):
                 _rotate_up_to(trainer, deferral)
         except BaseException as exc:
             pending[1] = exc
+            _quarantine(deferral.output_dir)
         finally:
             ASYNC_CHECKPOINT_STATS["write_s"] += time.time() - start
             ASYNC_CHECKPOINT_STATS["last_write_s"] = time.time() - start

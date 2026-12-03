@@ -310,6 +310,26 @@ def test_writer_error_is_raised(async_on, monkeypatch, tmp_path):
         run.train()
 
 
+def test_failed_write_is_not_picked_by_auto_resume(async_on, monkeypatch, tmp_path):
+    from transformers.trainer_utils import get_last_checkpoint
+
+    m = async_on
+    real = m._atomic
+
+    def fail(write, path):
+        if "checkpoint-4" in path:
+            raise OSError("disk full")
+        return real(write, path)
+
+    monkeypatch.setattr(m, "_atomic", fail)
+    run = _trainer(tmp_path / "async", use_async = True)
+    with pytest.raises(RuntimeError, match = "background checkpoint write failed"):
+        run.train()
+    last = get_last_checkpoint(str(tmp_path / "async"))
+    assert os.path.basename(last) == "checkpoint-2", os.listdir(tmp_path / "async")
+    assert os.path.isfile(os.path.join(last, "trainer_state.json"))
+
+
 def test_writer_error_after_the_wait_began_is_raised(async_on, monkeypatch, tmp_path):
     m = async_on
     waiting = threading.Event()
