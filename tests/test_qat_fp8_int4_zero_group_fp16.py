@@ -145,3 +145,31 @@ def test_interpreted_fused_kernel_fp16_zero_group(tmp_path):
         timeout = 600,
     )
     assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-4000:]
+
+
+def test_fp16_quantizer_compiles_fullgraph_in_a_fresh_process():
+    # A first compile with no eager call before it must not trace the floor search (data-dependent loop).
+    code = textwrap.dedent(
+        """
+        import importlib, sys, types, torch
+        for name in ("unsloth", "unsloth.models"):
+            pkg = types.ModuleType(name)
+            pkg.__path__ = [sys.argv[1] + "/" + name.replace(".", "/")]
+            sys.modules[name] = pkg
+        from torchao.quantization.qat import fake_quantizer as fq
+        from torchao.quantization.qat.fake_quantize_config import Int4WeightFakeQuantizeConfig
+        ste = importlib.import_module("unsloth.models._qat_fp8_ste")
+        assert ste._install_int4_weight_ste()
+        q = fq.Int4WeightFakeQuantizer(
+            Int4WeightFakeQuantizeConfig(group_size = 128, activation_dtype = torch.float8_e4m3fn)
+        )
+        w = torch.randn(4, 256).half()
+        w[0, :128] = 0
+        out = torch.compile(q, backend = "eager", fullgraph = True)(w)
+        assert torch.isfinite(out).all()
+        """
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code, str(ROOT)], capture_output = True, text = True, timeout = 600
+    )
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-4000:]
