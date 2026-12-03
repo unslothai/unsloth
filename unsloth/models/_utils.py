@@ -7503,12 +7503,13 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     tp_env_set = os.environ.get("UNSLOTH_TP_SIZE", "").strip() not in ("", "1")
     if native_fsdp2 or tp_env_set:
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
-        from ..parallel_capabilities import refuse_shard_unaware_optimizer
+        from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
-            optim = getattr(_trainer_init_args(trainer, init, args, kwargs), "optim", None)
-            optimizer = str(getattr(optim, "value", optim) or "")  # its name only
+            optimizer = _optimizer_name(
+                _trainer_init_args(trainer, init, args, kwargs)
+            )  # its name only
         for what, on in (("fsdp2", native_fsdp2), ("tp", tp_env_set)):
             if on:
                 refuse_shard_unaware_optimizer(optimizer, what)

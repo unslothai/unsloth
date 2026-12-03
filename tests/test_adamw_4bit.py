@@ -394,3 +394,22 @@ def test_embedding_learning_rate_keeps_embedding_32bit(tmp_path):
     full = {id(p) for g in opt.param_groups if g.get("optim_bits") == 32 for p in g["params"]}
     assert type(opt).__name__ == "AdamW4bitFromTrainer"
     assert full == {id(model.embed_tokens.weight), id(model.lm_head.weight)}
+
+
+def test_native_fsdp2_and_tp_refuse_4bit_adamw():
+    from types import SimpleNamespace
+
+    from unsloth import parallel_capabilities as PC
+
+    opt = A.AdamW4bit([torch.nn.Parameter(torch.zeros(4096))])
+    for what in ("fsdp2", "tp"):
+        with pytest.raises(Exception, match = "adamw_4bit_unsloth"):
+            PC.refuse_shard_unaware_optimizer(opt, what)
+    PC.refuse_shard_unaware_optimizer(
+        torch.optim.AdamW([torch.nn.Parameter(torch.zeros(4))]), "fsdp2"
+    )
+    marked = SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=1")
+    assert PC._optimizer_name(marked) == "adamw_4bit_unsloth"
+    assert (
+        PC._optimizer_name(SimpleNamespace(optim = "adamw_torch", optim_args = None)) == "adamw_torch"
+    )
