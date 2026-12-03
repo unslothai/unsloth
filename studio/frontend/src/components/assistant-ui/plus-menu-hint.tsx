@@ -171,7 +171,7 @@ export const PlusMenuHint: FC<{
             <HugeiconsIcon
               icon={feature.icon}
               strokeWidth={2}
-              className="size-4 shrink-0 text-foreground"
+              className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-foreground"
             />
             {feature.label}
           </li>
