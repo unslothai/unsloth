@@ -54,6 +54,7 @@ from core.inference.external_provider import (
 from core.inference import openai_codex_auth, openai_codex_client
 from routes import github_copilot_auth
 from core.inference.provider_model_capabilities import (
+    catalog_lookup_ids,
     MODEL_CAPABILITY_PROVIDERS,
     MODELS_DEV_URL,
     models_dev_chat_models,
@@ -1382,9 +1383,12 @@ def cached_catalog_model_inputs(namespace: str, model: str) -> list[str] | None:
     if _model_catalog_cache is None:
         _model_catalog_cache = _read_model_catalog_file()
     bucket = ((_model_catalog_cache or {}).get("providers") or {}).get(namespace) or {}
-    entry = bucket.get(model.strip().lower())
-    inputs = entry.get("input") if isinstance(entry, dict) else None
-    return inputs if isinstance(inputs, list) else None
+    for candidate in catalog_lookup_ids(namespace, model):
+        entry = bucket.get(candidate)
+        inputs = entry.get("input") if isinstance(entry, dict) else None
+        if isinstance(inputs, list):
+            return inputs
+    return None
 
 
 async def _fetch_models_dev_catalog() -> dict:
