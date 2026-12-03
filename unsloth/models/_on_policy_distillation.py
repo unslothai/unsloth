@@ -88,15 +88,10 @@ def _adapter_off(student):
 
 
 @contextlib.contextmanager
-def _dropout_off(student):
-    # The student trains in train mode, so its dropout layers stay live inside the adapter-off forward; a frozen
-    # teacher is scored in eval mode. Only the dropout layers switch: the model's own training flag also picks
-    # Unsloth's padding-free and checkpointing paths.
-    live = [
-        m
-        for m in student.modules()
-        if isinstance(m, torch.nn.modules.dropout._DropoutNd) and m.training and m.p > 0
-    ]
+def _dropout_off(dropouts):
+    # A frozen teacher scores in eval mode, but the student trains in train mode. Only dropout switches: the model's
+    # training flag also picks Unsloth's padding-free and checkpointing paths.
+    live = [m for m in dropouts if m.training]
     for m in live:
         m.training = False
     try:
@@ -128,6 +123,20 @@ class AdapterOffTeacher(torch.nn.Module):
         object.__setattr__(self, "_unsloth_student", peft)
         object.__setattr__(self, "_unsloth_adapter_off_student_model", inner)
 
+    def _dropouts(self):
+        # Scanned once: modules() walks every LoRA layer. The adapter's own lora_dropout never runs with it off.
+        cached = self.__dict__.get("_unsloth_dropouts")
+        if cached is None:
+            cached = tuple(
+                m
+                for name, m in self._unsloth_student.named_modules()
+                if isinstance(m, torch.nn.modules.dropout._DropoutNd)
+                and m.p > 0
+                and ".lora_dropout." not in f".{name}."
+            )
+            object.__setattr__(self, "_unsloth_dropouts", cached)
+        return cached
+
     def __getattr__(self, name):
         try:
             return super().__getattr__(name)
@@ -141,7 +150,7 @@ class AdapterOffTeacher(torch.nn.Module):
         with (
             torch.no_grad(),
             _adapter_off(self._unsloth_student),
-            _dropout_off(self._unsloth_student),
+            _dropout_off(self._dropouts()),
         ):
             return super().__call__(*args, **kwargs)
 
@@ -161,7 +170,7 @@ class AdapterOffTeacher(torch.nn.Module):
         with (
             torch.no_grad(),
             _adapter_off(self._unsloth_student),
-            _dropout_off(self._unsloth_student),
+            _dropout_off(self._dropouts()),
         ):
             return self._unsloth_student.generate(*args, **kwargs)
 
