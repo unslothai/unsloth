@@ -147,6 +147,13 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
     assert body["spellcheck"] is False
 
 
+def test_the_global_system_prompt_follows_the_account(client):
+    prompt = {"systemPrompt": "Answer in British English.", "systemVariables": '{"a": 1}'}
+    client.put("/api/settings/client-preferences", json = {"globalSystemPrompt": prompt})
+    client.put("/api/settings/client-preferences", json = {"timeFormat": "24h"})
+    assert client.get("/api/settings/client-preferences").json()["globalSystemPrompt"] == prompt
+
+
 @pytest.mark.parametrize(
     "bad",
     [
