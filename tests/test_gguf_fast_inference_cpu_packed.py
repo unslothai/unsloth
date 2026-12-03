@@ -241,24 +241,68 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
         ), probe
 
 
+_DEEPCOPY_PROBE = r"""
+import copy, json, types
+import torch
+from unsloth import _cpu_init
+model = torch.nn.Linear(1, 1, bias = False)
+with torch.no_grad():
+    model.weight.fill_(1.0)
+model.save_pretrained_gguf = types.MethodType(
+    lambda self, d, t = None, quantization_method = "q8_0", **k: self.weight.item(), model
+)
+_cpu_init._attach_cpu_lora_gguf(model)
+clone = copy.deepcopy(model)
+with torch.no_grad():
+    clone.weight.fill_(2.0)
+print("PROBE " + json.dumps([model.save_pretrained_gguf("out"), clone.save_pretrained_gguf("out")]))
+"""
+
+
 def test_cpu_merged_gguf_export_follows_deepcopy():
     """The CPU save_pretrained_gguf wrapper delegates merged exports to the instance it is called on, so a deepcopy
-    with changed weights exports its own weights, not the original's."""
-    import copy
-    import types
+    with changed weights exports its own weights, not the original's.
 
-    import torch
-
-    cpu_init = pytest.importorskip("unsloth._cpu_init")
-    model = torch.nn.Linear(1, 1, bias = False)
-    with torch.no_grad():
-        model.weight.fill_(1.0)
-    model.save_pretrained_gguf = types.MethodType(
-        lambda self, d, t = None, quantization_method = "q8_0", **k: self.weight.item(), model
+    In a subprocess: importing unsloth._cpu_init installs the CPU backend for the whole process (its own
+    unsloth.trainer module among it), which in this worker would replace the real unsloth.trainer for every
+    later test."""
+    pytest.importorskip("unsloth_zoo")
+    if importlib.util.find_spec("unsloth._cpu_init") is None:
+        pytest.skip("this unsloth has no CPU backend")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "CUDA_VISIBLE_DEVICES": "",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "UNSLOTH_FORCE_CPU": "1",
+            "UNSLOTH_CPU_THREADS": "2",
+            "HF_HUB_OFFLINE": "1",
+        }
     )
-    cpu_init._attach_cpu_lora_gguf(model)
-    clone = copy.deepcopy(model)
-    with torch.no_grad():
-        clone.weight.fill_(2.0)
-    assert model.save_pretrained_gguf("out") == 1.0
-    assert clone.save_pretrained_gguf("out") == 2.0
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [sys.executable, "-c", _DEEPCOPY_PROBE],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(ROOT),
+        timeout = 600,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-2000:] + out.stderr[-4000:]
+    assert probe == [1.0, 2.0]
+
+
+def test_the_deepcopy_check_leaves_this_process_trainer_alone():
+    """The regression that moved the check above into a subprocess: nothing in this file imports unsloth._cpu_init
+    here, so a later `import unsloth.trainer` in this worker still gets the file-backed module."""
+    source = Path(__file__).read_text(encoding = "utf-8")
+    body = source.split('_DEEPCOPY_PROBE = r"""', 1)[0]
+    assert 'importorskip("unsloth._cpu_init")' not in body
+    assert "from unsloth import _cpu_init" not in body
