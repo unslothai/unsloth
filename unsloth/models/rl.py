@@ -6409,8 +6409,12 @@ def _fast_inference_engine(model):
     return None
 
 
-def _async_grpo_gguf_merged_sync(trainer, model):
-    """Stream dequantized, LoRA-merged weights; AsyncGRPO's walk would send uint8 packed blocks and expert stacks."""
+def _async_grpo_gguf_merged_sync(
+    trainer,
+    model,
+    trainer_name = "AsyncGRPOTrainer",
+):
+    """Stream dequantized, LoRA-merged weights; TRL's async walk would send uint8 packed blocks and expert stacks."""
     if getattr(trainer, "_lora_sync", False):
         return
     from .rl_replacements import (
@@ -6425,7 +6429,7 @@ def _async_grpo_gguf_merged_sync(trainer, model):
     offloaded = _unsloth_vllm_offloaded(model)
     if offloaded is not None:
         raise RuntimeError(
-            f"Unsloth: AsyncGRPOTrainer cannot sync a packed GGUF base with {offloaded} into vLLM: "
+            f"Unsloth: {trainer_name} cannot sync a packed GGUF base with {offloaded} into vLLM: "
             "those weights are not on the device between forwards. Keep every layer on the GPU, or "
             "serve the adapter with a LoRA-enabled vLLM server."
         )
@@ -6435,7 +6439,7 @@ def _async_grpo_gguf_merged_sync(trainer, model):
         deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3
     ):
         raise RuntimeError(
-            "Unsloth: AsyncGRPOTrainer cannot sync a packed GGUF base into vLLM under FSDP or "
+            f"Unsloth: {trainer_name} cannot sync a packed GGUF base into vLLM under FSDP or "
             "DeepSpeed ZeRO-3. Train on one process, or serve the adapter with a LoRA-enabled server."
         )
 
@@ -6452,7 +6456,7 @@ def _async_grpo_gguf_merged_sync(trainer, model):
     info = getattr(transfer, "_weight_update_info", None)
     if transfer is not None and not isinstance(info, dict):
         raise RuntimeError(
-            "Unsloth: this TRL's AsyncGRPOTrainer weight manifest is not recognised, so a packed GGUF "
+            f"Unsloth: this TRL's {trainer_name} weight manifest is not recognised, so a packed GGUF "
             "base cannot be synced into vLLM. Serve the adapter with a LoRA-enabled vLLM server."
         )
     if isinstance(info, dict):
@@ -7240,6 +7244,60 @@ def patch_trl_async_grpo():
     return
 
 
+_ASYNC_DISTILL_PACKED_POSITIONS = contextvars.ContextVar(
+    "_ASYNC_DISTILL_PACKED_POSITIONS", default = None
+)
+
+
+def _async_distill_vlm_packing(trainer, model):
+    # Multimodal-RoPE backbones keep packed sequences apart only given [4, B, T] ids; transform them inside the loss.
+    if not getattr(trainer, "_is_vlm", False) or not callable(
+        getattr(type(trainer), "_compute_loss", None)
+    ):
+        return
+    causal_lm = model.get_base_model() if hasattr(model, "get_base_model") else model
+    backbone = (
+        getattr(causal_lm, "model", None)
+        if Version(importlib_version("transformers")) < Version("5.0.0")
+        else getattr(causal_lm, "base_model", None)
+    )
+    if not isinstance(backbone, torch.nn.Module):
+        return
+    if getattr(backbone, "_unsloth_async_distill_packed", None) is not None:
+        trainer._unsloth_packed_positions = backbone._unsloth_async_distill_packed
+        return
+    try:
+        transform = next(
+            (t for t in (None, _text_prepended_position_ids) if _packing_honored(backbone, t)),
+            False,
+        )
+    except Exception as error:
+        logger.warning(
+            f"Unsloth: could not check that `{type(backbone).__name__}` keeps AsyncDistillation's packed sequences "
+            f"apart ({type(error).__name__}: {error})."
+        )
+        return
+    if transform is False:
+        raise ValueError(
+            "Unsloth: AsyncDistillationTrainer packs several sequences into one row, separated only by "
+            f"position_ids resets, and `{type(backbone).__name__}` lets them attend to each other."
+        )
+    if transform is None:
+        return
+    forward = backbone.forward
+
+    @functools.wraps(forward)
+    def packed_forward(*args, **kwargs):
+        transform = _ASYNC_DISTILL_PACKED_POSITIONS.get()
+        if transform is not None and kwargs.get("attention_mask") is None:
+            kwargs["position_ids"] = transform(kwargs.get("position_ids"))
+        return forward(*args, **kwargs)
+
+    backbone.forward = packed_forward
+    backbone._unsloth_async_distill_packed = transform
+    trainer._unsloth_packed_positions = transform
+
+
 def patch_trl_async_distillation():
     # TRL >= 1.19 AsyncDistillationTrainer unfreezes a VLM student's whole text model and lm_head (requires_grad_(True)).
     # On an already PEFT-wrapped student that turns a LoRA run into a full text-model fine-tune, and raises on a 4-bit
@@ -7272,8 +7330,7 @@ def patch_trl_async_distillation():
 
         return requires_grad_
 
-    @functools.wraps(original_init)
-    def __init__(self, model, *args, **kwargs):
+    def _init_keeping_peft_trainability(self, model, *args, **kwargs):
         if not (isinstance(model, torch.nn.Module) and hasattr(model, "peft_config")):
             return original_init(self, model, *args, **kwargs)
         snapshot = [(p, p.requires_grad) for p in model.parameters()]
@@ -7298,8 +7355,58 @@ def patch_trl_async_distillation():
                 f"restored {refrozen} tensors)."
             )
 
+    @functools.wraps(original_init)
+    def __init__(
+        self,
+        model,
+        *args,
+        unsloth_ga_token_mean = True,
+        **kwargs,
+    ):
+        is_module = isinstance(model, torch.nn.Module)
+        # TRL finds a VLM's text model by config identity; Unsloth's loaders keep a copy per level.
+        restore_text_config = _align_vlm_text_config(model) if is_module else (lambda: None)
+        try:
+            _init_keeping_peft_trainability(self, model, *args, **kwargs)
+        finally:
+            restore_text_config()
+        self._unsloth_ga_token_mean = bool(unsloth_ga_token_mean)
+        if is_module:
+            student = getattr(self, "model", None)
+            student = student if isinstance(student, torch.nn.Module) else model
+            _async_grpo_gguf_merged_sync(self, student, "AsyncDistillationTrainer")
+            _async_distill_vlm_packing(self, student)
+
     __init__._unsloth_peft_trainability = True
     trainer_class.__init__ = __init__
+    original_compute_loss = getattr(trainer_class, "_compute_loss", None)
+    if callable(original_compute_loss):
+
+        @functools.wraps(original_compute_loss)
+        def _compute_loss(self, *args, **kwargs):
+            transform = getattr(self, "_unsloth_packed_positions", None)
+            token = _ASYNC_DISTILL_PACKED_POSITIONS.set(transform)
+            try:
+                return original_compute_loss(self, *args, **kwargs)
+            finally:
+                _ASYNC_DISTILL_PACKED_POSITIONS.reset(token)
+
+        trainer_class._compute_loss = _compute_loss
+    own_get_batch_samples = trainer_class.__dict__.get("get_batch_samples", None)
+
+    def get_batch_samples(self, *args, **kwargs):
+        # TRL divides each micro-batch by its own token count; split the window total evenly, as for AsyncGRPO.
+        if own_get_batch_samples is not None:
+            batch_samples, num_items_in_batch = own_get_batch_samples(self, *args, **kwargs)
+        else:
+            batch_samples, num_items_in_batch = super(trainer_class, self).get_batch_samples(
+                *args, **kwargs
+            )
+        if getattr(self, "_unsloth_ga_token_mean", False):
+            batch_samples = _async_grpo_ga_window_tokens(batch_samples)
+        return batch_samples, num_items_in_batch
+
+    trainer_class.get_batch_samples = get_batch_samples
 
 
 def PatchFastRL(algorithm = None, FastLanguageModel = None):
