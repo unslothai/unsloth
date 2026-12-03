@@ -72,7 +72,6 @@ def test_fetches_live_openai_models_and_filters_by_capability_and_shutdown(catal
     assert request.headers["Authorization"] == "Bearer test"
     assert request.headers["OpenAI-Project"] == "proj-test"
 
-    # The second lookup uses the current upstream list, including an empty result.
     state["response"] = httpx.Response(200, json = {"data": []})
     assert client.get("/providers/openai/speech-models").json() == []
 
