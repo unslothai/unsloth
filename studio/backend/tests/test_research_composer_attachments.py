@@ -89,6 +89,7 @@ def _run(
     question: str = HANDOFF,
     context_length = None,
     search: str = SEARCH,
+    status: str = "completed",
 ):
     from core import research_runs as worker
 
@@ -138,7 +139,7 @@ def _run(
     planned = research_db.get_run("run-1")
     research_db.approve("run-1", planned["planRevision"], planned["planHash"])
     asyncio.run(supervisor._process(research_db.claim_next(supervisor.worker_id)))
-    assert research_db.get_run("run-1")["status"] == "completed"
+    assert research_db.get_run("run-1")["status"] == status
     return prompts, tool_calls
 
 
@@ -174,6 +175,60 @@ def test_an_attachment_reaches_the_report_without_a_handoff_question(research_ho
 
     assert HIGH in _text(prompts, "synthesis")
     assert "BIRCH-114" not in _query_phases(prompts)
+
+
+@pytest.mark.parametrize("text", [PDF, f"<attachment name=audit.txt>\n{HIGH}\n</attachment>"])
+def test_an_attachment_alone_is_enough_evidence_for_a_report(research_home, monkeypatch, text):
+    from core.inference.tools import EMPTY_SEARCH_RESULTS
+
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document(text)])],
+        search = EMPTY_SEARCH_RESULTS[0],
+    )
+
+    assert HIGH in _text(prompts, "synthesis")
+    assert "BIRCH-114" in research_db.get_run("run-1")["report"]
+
+
+def test_research_with_no_evidence_and_no_attachment_still_fails(research_home, monkeypatch):
+    from core.inference.tools import EMPTY_SEARCH_RESULTS
+
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None)],
+        search = EMPTY_SEARCH_RESULTS[0],
+        status = "failed",
+    )
+
+    assert "synthesis" not in prompts
+    assert "No research step gathered any evidence" in research_db.get_run("run-1")["error"]
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [
+        "[data.parquet: only the python tool can read this file]",
+        "[data.parquet could not be uploaded, so it cannot be read]",
+        "[PDF: scan.pdf]\n",
+        "[PDF: scan.pdf]\nPDF has no readable text: scan.pdf. Scanned pages can't be read.",
+        "[DOCX: empty.docx]\n",
+        "<attachment name=empty.txt>\n\n</attachment>",
+        "<attachment name=blank.csv>\n  \n\t\n</attachment>",
+    ],
+)
+def test_an_unreadable_attachment_is_not_evidence(research_home, monkeypatch, stub):
+    from core.inference.tools import EMPTY_SEARCH_RESULTS
+
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document(stub, "data.parquet")])],
+        search = EMPTY_SEARCH_RESULTS[0],
+        status = "failed",
+    )
+
+    assert "synthesis" not in prompts
+    assert "No research step gathered any evidence" in research_db.get_run("run-1")["error"]
 
 
 def test_an_attachment_from_an_earlier_turn_reaches_the_report(research_home, monkeypatch):
