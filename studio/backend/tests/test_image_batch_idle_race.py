@@ -1307,3 +1307,14 @@ def test_a_forced_eager_forward_never_marks_the_mixed_signature_warm(monkeypatch
     assert not race.stance_forced_eager()
     q21._note_mixed_forward(model, 4)
     assert model.__dict__[q21.MIXED_WARM_ATTR] == {4}, "a compiled forward still marks it"
+
+
+def test_only_a_plain_txt2img_render_counts_toward_the_race_readiness():
+    """img2img / edit / controlnet denoise the source's size or extra inputs: they never prove the race's signature."""
+    import inspect
+
+    from core.inference.diffusion import DiffusionBackend
+
+    src = inspect.getsource(DiffusionBackend.generate)
+    block = src[src.index("note_rows = (") : src.index("note_layout = (")]
+    assert 'workflow == "txt2img"' in block

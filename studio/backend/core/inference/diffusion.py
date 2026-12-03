@@ -18435,7 +18435,12 @@ class DiffusionBackend:
                 # A single-image render's step time sizes the idle batch race's budget (diffusion_batch_idle_race).
                 note_rows = (
                     stance_rows
-                    if _hires_pass is None and len(chunks) == 1 and gen.total_steps > 1
+                    # Only plain txt2img runs the race's signature (a source-sized or conditioned workflow denoises
+                    # other shapes or extra inputs).
+                    if _hires_pass is None
+                    and len(chunks) == 1
+                    and gen.total_steps > 1
+                    and workflow == "txt2img"
                     else 0
                 )
                 note_layout = (
