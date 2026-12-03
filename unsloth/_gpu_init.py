@@ -956,6 +956,15 @@ from .import_fixes import patch_bitsandbytes_optimizer_step_sync
 
 patch_bitsandbytes_optimizer_step_sync()
 del patch_bitsandbytes_optimizer_step_sync
+try:
+    from .optimizers.own_8bit import patch_bitsandbytes_optimizers
+    patch_bitsandbytes_optimizers()
+    del patch_bitsandbytes_optimizers
+except Exception as _own_8bit_error:
+    print(
+        f"Unsloth: could not route bitsandbytes optimizers to Unsloth's kernels ({_own_8bit_error})."
+    )
+    del _own_8bit_error
 
 
 def _define_kernels_against_triton_stub():

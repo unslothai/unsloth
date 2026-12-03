@@ -271,27 +271,38 @@ _PLANS = "_unsloth_multi_tensor_plans"
 _STEPS = "_unsloth_multi_tensor_steps"
 
 
-def _multi_tensor_step(optimizer):
+def _multi_tensor_step(
+    optimizer,
+    base2 = None,
+    base8 = None,
+):
     """Every weight of the step in one launch per (weight dtype, state kind): bitsandbytes' update,
     bit for bit, without a launch per tensor. Returns False (nothing changed) when the optimizer or a
     weight is not one it covers; then each weight takes update_step as before. Covered: plain
     contiguous CUDA weights and gradients of one device, float32 / float16 / bfloat16, Python int
     steps (not capturable), at most 4 param groups, no instance-level or subclass override of
-    update_step / init_state / get_config (bfloat16 stochastic rounding, FSDP2 shards keep theirs)."""
+    update_step / init_state / get_config. base2 / base8: own_8bit passes real bitsandbytes' classes."""
     if not _multi_tensor_wanted() or getattr(optimizer, "capturable", False):
         return False
     # Under CUDA graph capture the gradient-pointer refresh (a host copy) cannot be recorded; a
     # captured non-capturable step takes the per-tensor route as it did before.
     if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
         return False
+    base2 = Optimizer2State if base2 is None else base2
+    base8 = Optimizer8bit if base8 is None else base8
     cls = type(optimizer)
+    args = getattr(optimizer, "args", None)
     if (
-        not isinstance(optimizer, Optimizer2State)
-        or optimizer.optimizer_name != "adam"
+        not isinstance(optimizer, base2)
+        or getattr(optimizer, "optimizer_name", None) != "adam"
+        or (getattr(optimizer, "is_paged", False) and base2 is not Optimizer2State)
         or any(k in vars(optimizer) for k in ("update_step", "init_state", "get_config"))
-        or cls.update_step is not Optimizer2State.update_step
-        or cls.init_state is not Optimizer2State.init_state
-        or cls.get_config is not Optimizer8bit.get_config
+        or cls.update_step is not base2.update_step
+        or cls.init_state is not base2.init_state
+        or cls.get_config is not base8.get_config
+        # bitsandbytes < 0.50 options this launch skips (gradient-norm history, max1 state)
+        or getattr(args, "percentile_clipping", 100) < 100
+        or not getattr(args, "block_wise", True)
         or torch.compiler.is_compiling()
     ):
         return False
@@ -331,7 +342,13 @@ def _multi_tensor_step(optimizer):
     scalars = {}
     for gindex, pindex, group, p in active:
         config = optimizer.get_config(gindex, pindex, group)
-        if len(config["betas"]) != 2 or config["max_unorm"] > 0.0 or config["skip_zeros"]:
+        if (
+            len(config["betas"]) != 2
+            or config["max_unorm"] > 0.0
+            or config["skip_zeros"]
+            or config.get("percentile_clipping", 100) < 100
+            or not config.get("block_wise", True)
+        ):
             return False
         lr = config["lr"]
         value = (
