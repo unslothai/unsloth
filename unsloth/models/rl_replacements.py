@@ -12413,3 +12413,46 @@ def sdft_trainer_skip_unread_old_logps(function_name, function):
 
 
 RL_FUNCTIONS["sdft_trainer"].append(sdft_trainer_skip_unread_old_logps)
+
+
+def _unsloth_paged_generation_supported(model, enabled):
+    """Unsloth's fast forwards (and its compiled model modules) do not read transformers' paged KV cache, so
+    generate_batch fails every request and GRPO / RLOO crash on empty completions. Generate with model.generate
+    for those models; models running transformers' own forward keep continuous batching."""
+    if not enabled or isinstance(model, str):
+        return enabled
+    base = model
+    get_base_model = getattr(base, "get_base_model", None)
+    if callable(get_base_model):
+        try:
+            base = get_base_model()
+        except Exception:
+            pass
+    modules = [base, getattr(base, "model", None)]
+    for module in modules:
+        forward = getattr(type(module), "forward", None) if module is not None else None
+        owner = getattr(forward, "__module__", "") or ""
+        if owner.split(".")[0].startswith("unsloth"):
+            logger.warning(
+                "Unsloth: transformers paged / continuous batching generation does not run on Unsloth's fast "
+                "forward, so this trainer generates with model.generate instead. Use fast_inference = True for "
+                "vLLM rollouts."
+            )
+            return False
+    return enabled
+
+
+def rl_trainer_paged_generation_fallback(function_name, function):
+    if function_name != "__init__":
+        return function
+    return re.sub(
+        r"\n(\s+)self\.(use_transformers_paged|use_transformers_continuous_batching) = args\.\2\n",
+        r"\n\1from unsloth.models.rl_replacements import _unsloth_paged_generation_supported\n"
+        r"\1self.\2 = _unsloth_paged_generation_supported(model, args.\2)\n",
+        function,
+        count = 1,
+    )
+
+
+RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_paged_generation_fallback)
+RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_paged_generation_fallback)
