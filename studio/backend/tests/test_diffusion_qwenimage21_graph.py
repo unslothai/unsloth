@@ -249,7 +249,6 @@ def test_graphed_render_is_bit_identical_to_the_eager_forward(case, row_layout, 
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
 def test_evicting_the_only_graph_does_not_reuse_its_dead_pool(monkeypatch):
-    # By default a new prompt length after the first render runs eager (#14387); this checks the recording mode.
     monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
     m = _model().to("cuda")
     lengths = (9, 11, 13)
@@ -268,7 +267,6 @@ def test_evicting_the_only_graph_does_not_reuse_its_dead_pool(monkeypatch):
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
 def test_a_new_prompt_length_recaptures_and_the_oldest_graph_is_evicted(monkeypatch):
-    # By default a new prompt length after the first render runs eager (#14387); this checks the recording mode.
     monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
     m = _model().to("cuda")
     lengths = (9, 11, 9, 13)
