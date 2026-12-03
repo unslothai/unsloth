@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Workarounds for two torchao/torch bugs that break the first sharded step. Never imports torchao."""
+"""Two torchao/torch bugs break low-bit Adam on DTensor weights: state views drop bf16/fp16 dtype,
+and torch's AOTAutograd cache loads one state class's compiled step for another. Never imports torchao."""
 
 import hashlib
 import sys
