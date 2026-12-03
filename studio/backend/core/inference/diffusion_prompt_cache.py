@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import hashlib
 import inspect
 import json
@@ -163,6 +164,26 @@ def _nbytes(obj: Any) -> int:
 
     _map_tensors(obj, count)
     return total[0]
+
+
+_FRESH_LOCK = threading.Lock()
+_FRESH_DEPTH = [0]
+
+
+@contextlib.contextmanager
+def fresh_encodes():
+    """Encodes in scope skip the cache, process-wide: the batch race needs it, as batched encodes are not bit-exact."""
+    with _FRESH_LOCK:
+        _FRESH_DEPTH[0] += 1
+    try:
+        yield
+    finally:
+        with _FRESH_LOCK:
+            _FRESH_DEPTH[0] -= 1
+
+
+def fresh_only() -> bool:
+    return _FRESH_DEPTH[0] > 0
 
 
 def _idle_race_render() -> bool:
@@ -684,6 +705,9 @@ def _wrap_encode_prompt(
         return merged
 
     def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        if fresh_only():
+            cache.stats["bypassed"] += 1
+            return encode(*args, **kwargs)
         key = prompts = None
         try:
             key, device = make_key(args, kwargs)
@@ -925,6 +949,9 @@ def _make_h3_shim(original: Any, logger: Any) -> Any:
         if registered is None:
             return original(*args, **kwargs)
         cache, load_fp = registered
+        if fresh_only():
+            cache.stats["bypassed"] += 1
+            return original(*args, **kwargs)
         key = None
         try:
             payload = {

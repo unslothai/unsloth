@@ -133,7 +133,7 @@ def _int4_symmetric_kernel(
 
 
 @triton.jit
-def _round16(x, IS_BF16: tl.constexpr):
+def _round16(x, IS_BF16: tl.constexpr):  # IS_BF16: round to bf16, else to fp16
     """x rounded to the weight dtype (nearest even) and back. bf16 by integer bits: the interpreter's cast truncates."""
     if IS_BF16:
         bits = x.to(tl.int32, bitcast = True)
@@ -165,13 +165,13 @@ def _fp8_int4_kernel(
     cols,
     stride_m,
     stride_o,
-    RCP448: tl.constexpr,
-    LB: tl.constexpr,
-    EPS: tl.constexpr,
-    IS_BF16: tl.constexpr,
-    BLOCK_ROWS: tl.constexpr,
-    GROUP: tl.constexpr,
-    GROUPS: tl.constexpr,
+    RCP448: tl.constexpr,  # float32(1 / 448): PyTorch divides by the scalar 448 as a multiply by its reciprocal
+    LB: tl.constexpr,  # the row amax floor 1e-12 in the weight dtype (0 in fp16)
+    EPS: tl.constexpr,  # the group scale floor 1e-6 in the weight dtype
+    IS_BF16: tl.constexpr,  # the weight dtype is bf16 (else fp16)
+    BLOCK_ROWS: tl.constexpr,  # rows per program
+    GROUP: tl.constexpr,  # int4 group size
+    GROUPS: tl.constexpr,  # groups per column chunk
 ):
     CHUNK: tl.constexpr = GROUP * GROUPS
     row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)

@@ -99,8 +99,19 @@ def _agree(flag):
     return _all_ranks_agree(bool(flag), None)
 
 
+def _clean_name(name):
+    """`name` without torch.compile's `_orig_mod.` segments, so names match with or without compile."""
+    if "_orig_mod" not in name:
+        return name
+    return ".".join(part for part in name.split(".") if part != "_orig_mod")
+
+
+def _named_parameters(model):
+    return [(_clean_name(n), p) for n, p in model.named_parameters()]
+
+
 def _trainables(model):
-    return [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    return [(n, p) for n, p in _named_parameters(model) if p.requires_grad]
 
 
 def _tree_keys(model):
@@ -116,7 +127,7 @@ def _tree_keys(model):
         seen.add(id(module))
         for j, (name, p) in enumerate(module._parameters.items()):
             if p is not None:
-                keys.setdefault(prefix + name, path + ((0, j),))
+                keys.setdefault(_clean_name(prefix + name), path + ((0, j),))
         # Per-expert containers (ep_expert_lists) hold only this rank's experts: order them by global index.
         experts = getattr(module, "_unsloth_global_expert_keys", False)
         for c, (name, child) in enumerate(module._modules.items()):
@@ -481,7 +492,7 @@ def portable_optimizer_state(model, optimizer):
         return None, why
     dist = _dist()
     inner = _inner(optimizer)
-    names = {id(p): n for n, p in model.named_parameters()}
+    names = {id(p): n for n, p in _named_parameters(model)}
     state, why = _local_state(optimizer)
     why = (
         None
@@ -494,7 +505,7 @@ def portable_optimizer_state(model, optimizer):
     if not _agree(groups is not None):
         return None, "the ranks' optimizers have different parameter group counts"
     # Every rank: which keys each name has, so peers missing a state still enter the gather, and each expert
-    # shard's step (a rank steps its experts only when they get a gradient).
+    # shard's step (a rank steps its experts only when they get a gradient; one that never stepped is at 0).
     schema, clocks = {}, {}
     for n, p in _trainables(model):
         entry = state.get(p)
@@ -502,6 +513,8 @@ def portable_optimizer_state(model, optimizer):
             schema[n] = {k: torch.is_tensor(v) and v.ndim > 0 for k, v in entry.items()}
             if _ep_layout(p) is not None and "step" in entry:
                 clocks[n] = float(entry["step"])
+        elif _ep_layout(p) is not None:
+            clocks[n] = 0.0
     every = _all_gather_object((schema, clocks))
     union, owner, steps_of = {}, {}, {}
     for rank, (part, steps) in enumerate(every):
@@ -510,7 +523,8 @@ def portable_optimizer_state(model, optimizer):
             owner.setdefault(n, rank)
         for n, step in steps.items():
             steps_of.setdefault(n, set()).add(step)
-    # One 1-GPU step cannot carry shards that stepped apart: no rescaling of the moments keeps the next updates.
+    # One 1-GPU step cannot carry shards that stepped apart (including 0 vs K: zero moments at step K misscale the
+    # first update): no rescaling of the moments keeps the next updates.
     apart = sorted(n for n, seen in steps_of.items() if len(seen) > 1)
     if apart:
         return None, (
@@ -724,6 +738,7 @@ def _saved_names(model, saved):
     """Collective: the saved groups' param_names (torch named parameter groups) when every rank finds its
     trainable parameters among them, each name once; else None."""
     lists = [g.get("param_names") for g in saved]
+    lists = [[_clean_name(n) for n in x] if isinstance(x, list) else x for x in lists]
     ok = bool(saved) and all(
         isinstance(names_, list) and len(names_) == len(g.get("params") or [])
         for names_, g in zip(lists, saved)
@@ -747,7 +762,7 @@ def _named_from_positional(model, inner, state_dict):
         ]
         state = {name_of[i]: e for i, e in (state_dict.get("state") or {}).items() if i in name_of}
         return {"state": state, "param_groups": param_groups}
-    names = {id(p): n for n, p in model.named_parameters()}
+    names = {id(p): n for n, p in _named_parameters(model)}
     groups, keys = _group_layout(model, inner, names, with_keys = True)
     sizes = [len(g.get("params") or []) for g in saved]
     if groups is not None and [len(g[1]) for g in groups] != sizes:
@@ -851,6 +866,19 @@ def _same_value(a, b):
         return a is b
 
 
+def _saved_hyper(live, saved):
+    """A saved scalar hyperparameter in the live group's type: torchao refuses a step once its tensor lr is a float."""
+    if isinstance(live, torch.Tensor) and live.numel() == 1:
+        if isinstance(saved, (int, float)) or (
+            isinstance(saved, torch.Tensor) and saved.numel() == 1
+        ):
+            return live.detach().clone().fill_(float(saved))
+        return saved
+    if isinstance(live, float) and isinstance(saved, torch.Tensor) and saved.numel() == 1:
+        return float(saved)
+    return saved
+
+
 def _check_merged_groups(group_names, group_of, first):
     if first is None:
         return
@@ -878,7 +906,14 @@ def _load_named(
     """Load a name-keyed, normalised optimizer state into `inner` (whole parameters, or this rank's slices)."""
     from .tp_native import _dtensor_api
 
-    names = {id(p): n for n, p in model.named_parameters()}
+    names = {id(p): n for n, p in _named_parameters(model)}
+    # A checkpoint written under torch.compile by an older Unsloth names parameters with `_orig_mod.`.
+    named = {
+        "state": {_clean_name(n): e for n, e in named["state"].items()},
+        "param_groups": [
+            {**g, "params": [_clean_name(n) for n in g["params"]]} for g in named["param_groups"]
+        ],
+    }
     group_of = {n: g for g in named["param_groups"] for n in g["params"]}
     bnb = _is_bnb(inner)
     if bnb and not _is_bnb_adam(inner):
@@ -922,7 +957,7 @@ def _load_named(
             saved_index[id(saved)] if saved is not None else (origin[-1] if origin else 0)
         )
         hyper = {
-            k: (saved[k] if saved is not None and k in saved else v)
+            k: (_saved_hyper(v, saved[k]) if saved is not None and k in saved else v)
             for k, v in group.items()
             if k != "params"
         }
@@ -1100,8 +1135,9 @@ def install_portable_resume(trainer):
 
         def load(state_dict, *a, **k):
             if _is_named(state_dict):
-                names = {n for n, _ in trainer.model.named_parameters()}
-                if names & {n for g in state_dict["param_groups"] for n in g["params"]}:
+                names = {n for n, _ in _named_parameters(trainer.model)}
+                saved = {_clean_name(n) for g in state_dict["param_groups"] for n in g["params"]}
+                if names & saved:
                     return _load_named(trainer.model, inner, state_dict)
             elif ep_dir:
                 raise RuntimeError(

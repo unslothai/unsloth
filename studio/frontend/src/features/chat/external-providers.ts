@@ -33,6 +33,8 @@ export interface ExternalProviderConfig {
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
+  /** Ids typed into the manual box, kept there whether or not the endpoint lists them. */
+  manualModels?: string[];
   /** The type as the backend stores it (may differ from providerType). Absent means unknown. */
   backendProviderType?: string;
   maxOutputTokens?: number;
@@ -787,6 +789,9 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
     availableModels: (raw.availableModels ?? [])
       .map((model) => model.trim())
       .filter((model) => model.length > 0),
+    manualModels: Array.isArray(raw.manualModels)
+      ? raw.manualModels.filter((model): model is string => typeof model === "string")
+      : undefined,
     backendProviderType:
       typeof raw.backendProviderType === "string" &&
       raw.backendProviderType.trim().length > 0
