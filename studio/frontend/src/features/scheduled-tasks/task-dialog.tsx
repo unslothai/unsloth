@@ -65,7 +65,8 @@ import {
   zoneLabel,
 } from "./schedule";
 import { useScheduledTasksStore } from "./store";
-import { TaskModelPicker } from "./task-model-picker";
+import { taskModelSelection } from "./task-model-pick";
+import { TaskModelPicker, useTaskModelMissing } from "./task-model-picker";
 
 const REPEAT_LABELS: Record<RepeatKind, TranslationKey> = {
   once: "scheduledTasks.form.once",
@@ -268,12 +269,13 @@ export function TaskDialog({
   const openProjects = projects.filter((project) => !project.archived || project.id === projectId);
   const [chosenEffort, setEffort] = useState<TaskReasoningEffort | null>(task?.reasoningEffort ?? null);
   const connection = useTaskConnection(model);
+  const modelMissing = useTaskModelMissing(model);
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const supportsReasoning = useChatRuntimeStore((state) => state.supportsReasoning);
   const reasoningStyle = useChatRuntimeStore((state) => state.reasoningStyle);
   const reasoningAlwaysOn = useChatRuntimeStore((state) => state.reasoningAlwaysOn);
   const loadedReasoning =
-    checkpoint && !connection && (model === null || model === checkpoint)
+    checkpoint && !connection && (model === null || taskModelSelection(model).id === checkpoint)
       ? { supportsReasoning, reasoningStyle, reasoningAlwaysOn }
       : null;
   const efforts = effortChoices(connection, loadedReasoning);
@@ -498,6 +500,11 @@ export function TaskDialog({
             </Row>
           )}
         </div>
+        {modelMissing && (
+          <p role="status" className="-mt-2 px-1 text-ui-13 text-destructive">
+            {t("scheduledTasks.form.modelMissing", { model: model ?? "" })}
+          </p>
+        )}
         {model !== null && !connection && (
           <p className="-mt-2 px-1 text-ui-13 text-muted-foreground">
             {allowLoad ? t("scheduledTasks.form.modelNoteAllowed") : t("scheduledTasks.form.modelNote")}

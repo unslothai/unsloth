@@ -11,18 +11,28 @@ const NON_TEXT_TASKS = new Set([
   "audio-to-audio",
 ]);
 
+// buildExternalModelId's prefix: its ids carry colons that are not a quant.
+const EXTERNAL_PREFIX = "external::";
+const REPO_WITH_QUANT = /^([^\s:\\]+\/[^\s:\\/]+):([A-Za-z0-9_.-]+)$/;
+
 export interface TaskPickMeta {
   source: string;
+  isLora?: boolean;
   isDownloaded?: boolean;
   isDiffusion?: boolean;
+  isGguf?: boolean;
+  ggufVariant?: string;
   pipelineTag?: string | null;
   audioType?: string | null;
 }
 
-/** Why a pick cannot be a task's model: a task writes text, and never downloads before its run. */
+export type TaskPickRejection = "incompatible" | "missing" | "adapter";
+
+/** Why a pick cannot be a task's model: a task writes text, never downloads, and loads whole models. */
 export function taskPickRejection(
   meta: TaskPickMeta,
-): "incompatible" | "missing" | null {
+): TaskPickRejection | null {
+  if (meta.isLora || meta.source === "lora") return "adapter";
   if (meta.isDiffusion) return "incompatible";
   if (meta.audioType)
     return meta.audioType === "audio_vlm" ? null : "incompatible";
@@ -31,4 +41,42 @@ export function taskPickRejection(
   if (meta.pipelineTag?.includes("diffusion")) return "incompatible";
   if (meta.source === "hub" && meta.isDownloaded === false) return "missing";
   return null;
+}
+
+/**
+ * What a task stores for a pick. A Hub GGUF keeps its quant as `repo:QUANT`, the form the scheduler's
+ * resident check and auto-switch read (`split_model_ref`); a bare repo would run whichever quant is loaded.
+ */
+export function taskModelValue(id: string, meta: TaskPickMeta): string {
+  if (
+    meta.source === "hub" &&
+    meta.isGguf !== false &&
+    meta.ggufVariant &&
+    !id.startsWith(EXTERNAL_PREFIX) &&
+    REPO_WITH_QUANT.test(`${id}:${meta.ggufVariant}`)
+  ) {
+    return `${id}:${meta.ggufVariant}`;
+  }
+  return id;
+}
+
+/** The picker's selection for a stored value: the repo, and the quant when one is pinned. */
+export function taskModelSelection(value: string | null): {
+  id: string;
+  ggufVariant: string | null;
+} {
+  if (!value) return { id: "", ggufVariant: null };
+  if (value.startsWith(EXTERNAL_PREFIX))
+    return { id: value, ggufVariant: null };
+  const match = REPO_WITH_QUANT.exec(value);
+  return match
+    ? { id: match[1], ggufVariant: match[2] }
+    : { id: value, ggufVariant: null };
+}
+
+/** A Hub repo id (not a path or a connection), the only kind whose absence the inventory can prove. */
+export function isHubRepoId(id: string): boolean {
+  return (
+    !id.startsWith(EXTERNAL_PREFIX) && /^[A-Za-z0-9][\w.-]*\/[\w.-]+$/.test(id)
+  );
 }

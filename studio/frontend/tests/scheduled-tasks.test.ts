@@ -47,7 +47,12 @@ import {
   titleFromPrompt,
   zoneLabel,
 } from "../src/features/scheduled-tasks/schedule.ts";
-import { taskPickRejection } from "../src/features/scheduled-tasks/task-model-pick.ts";
+import {
+  isHubRepoId,
+  taskModelSelection,
+  taskModelValue,
+  taskPickRejection,
+} from "../src/features/scheduled-tasks/task-model-pick.ts";
 
 registerBundlerResolver();
 
@@ -68,6 +73,57 @@ test("a task's model must write text and already be on this device", () => {
   );
   assert.equal(taskPickRejection({ source: "hub", isDownloaded: false }), "missing");
   assert.equal(taskPickRejection({ source: "hub", isDownloaded: true }), null);
+});
+
+test("an adapter cannot be a task's model on its own", () => {
+  assert.equal(taskPickRejection({ source: "lora", isLora: true }), "adapter");
+  assert.equal(taskPickRejection({ source: "exported", isDownloaded: true }), null);
+});
+
+test("a Hub GGUF pick keeps its quant, so the run uses the quant that was picked", () => {
+  const gguf = { source: "hub", isGguf: true, ggufVariant: "UD-Q4_K_XL", isDownloaded: true };
+  const stored = taskModelValue("unsloth/gemma-4-E2B-it-GGUF", gguf);
+  assert.equal(stored, "unsloth/gemma-4-E2B-it-GGUF:UD-Q4_K_XL");
+  assert.deepEqual(taskModelSelection(stored), {
+    id: "unsloth/gemma-4-E2B-it-GGUF",
+    ggufVariant: "UD-Q4_K_XL",
+  });
+});
+
+test("only Hub GGUF picks gain a quant suffix", () => {
+  // MLX precisions are not quants the scheduler can match.
+  assert.equal(
+    taskModelValue("mlx-community/x-4bit", { source: "hub", isGguf: false, ggufVariant: "4bit" }),
+    "mlx-community/x-4bit",
+  );
+  assert.equal(
+    taskModelValue("/Users/me/models/x.gguf", { source: "local", ggufVariant: "Q4_K_M" }),
+    "/Users/me/models/x.gguf",
+  );
+  assert.equal(taskModelValue("external::openai::gpt-5", { source: "external" }), "external::openai::gpt-5");
+});
+
+test("saved values read back as the picker's selection", () => {
+  assert.deepEqual(taskModelSelection(null), { id: "", ggufVariant: null });
+  assert.deepEqual(taskModelSelection("unsloth/gemma-4-E2B-it-GGUF"), {
+    id: "unsloth/gemma-4-E2B-it-GGUF",
+    ggufVariant: null,
+  });
+  assert.deepEqual(taskModelSelection("external::openai::gpt-5"), {
+    id: "external::openai::gpt-5",
+    ggufVariant: null,
+  });
+  assert.deepEqual(taskModelSelection("C:\\models\\x.gguf"), {
+    id: "C:\\models\\x.gguf",
+    ggufVariant: null,
+  });
+});
+
+test("only a Hub repo id can be proven missing from this device", () => {
+  assert.equal(isHubRepoId("unsloth/gemma-4-E2B-it-GGUF"), true);
+  assert.equal(isHubRepoId("/Users/me/models/x.gguf"), false);
+  assert.equal(isHubRepoId("external::openai::gpt-5"), false);
+  assert.equal(isHubRepoId("run-1/checkpoint-200"), true);
 });
 
 test("the task dialog uses Chat's model picker, not a list of its own", async () => {

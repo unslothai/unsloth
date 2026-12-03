@@ -26,7 +26,55 @@ import type {
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { type ReactElement, useMemo, useState } from "react";
-import { taskPickRejection } from "./task-model-pick";
+import {
+  type TaskPickRejection,
+  isHubRepoId,
+  taskModelSelection,
+  taskModelValue,
+  taskPickRejection,
+} from "./task-model-pick";
+
+const REJECTION_MESSAGE = {
+  incompatible: "scheduledTasks.form.modelIncompatible",
+  missing: "scheduledTasks.form.modelMissing",
+  adapter: "scheduledTasks.form.modelAdapter",
+} as const satisfies Record<TaskPickRejection, string>;
+
+/** A saved Hub model this device no longer has; false until the inventory has answered. */
+export function useTaskModelMissing(value: string | null): boolean {
+  const inventory = useDeviceInventorySources([
+    "localModels",
+    "cachedGguf",
+    "cachedModels",
+    "unslothModels",
+  ]);
+  const { localModels, cachedGguf, cachedModels, unslothModels } = inventory;
+  // Trained runs and exports are named like repos (`run/checkpoint-N`) but live here, not on the Hub.
+  const loras = useChatRuntimeStore((s) => s.loras);
+  return useMemo(() => {
+    const id = taskModelSelection(value).id;
+    if (!id || !isHubRepoId(id)) return false;
+    if (
+      !(
+        localModels.ready &&
+        cachedGguf.ready &&
+        cachedModels.ready &&
+        unslothModels.ready
+      )
+    )
+      return false;
+    const wanted = id.toLowerCase();
+    const has = (candidate: string | null | undefined) =>
+      candidate?.toLowerCase() === wanted;
+    return !(
+      cachedGguf.rows.some((row) => has(row.repo_id) && !row.partial) ||
+      cachedModels.rows.some((row) => has(row.repo_id) && !row.partial) ||
+      localModels.rows.some((row) => has(row.id) || has(row.model_id)) ||
+      unslothModels.rows.some((row) => has(row.id) || has(row.model_id)) ||
+      loras.some((lora) => has(lora.id))
+    );
+  }, [value, localModels, cachedGguf, cachedModels, unslothModels, loras]);
+}
 
 /** Chat's model picker, choosing what a task runs on: a pick is remembered, never loaded. */
 export function TaskModelPicker({
@@ -116,17 +164,10 @@ export function TaskModelPicker({
         setOpen(false);
         const rejection = taskPickRejection(meta);
         if (rejection) {
-          toast.error(
-            t(
-              rejection === "incompatible"
-                ? "scheduledTasks.form.modelIncompatible"
-                : "scheduledTasks.form.modelMissing",
-              { model: id },
-            ),
-          );
+          toast.error(t(REJECTION_MESSAGE[rejection], { model: id }));
           return;
         }
-        onChange(id);
+        onChange(taskModelValue(id, meta));
       },
       eject: () => undefined,
       ejectAll: () => undefined,
@@ -141,8 +182,7 @@ export function TaskModelPicker({
       loadedContextLength: null,
       loaded: false,
       selection: {
-        id: value ?? "",
-        ggufVariant: null,
+        ...taskModelSelection(value),
         placeholder: t("scheduledTasks.form.modelLoaded"),
       },
     }),
