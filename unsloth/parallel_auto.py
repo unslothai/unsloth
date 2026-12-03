@@ -228,6 +228,7 @@ _OFFLOAD_CHUNKED_OPTIMS = frozenset(
     )
     + ("adamw_8bit", "ademamix", "ademamix_8bit", "lion_8bit", "lion_32bit")
     + ("rmsprop_bnb", "rmsprop_bnb_8bit", "rmsprop_bnb_32bit", "custom:chunked")
+    + ("muon",)
 )
 
 
@@ -1944,6 +1945,10 @@ def _trainer_optim(training_args, optimizer = None):
         item.partition("=")[0] == "unsloth_adamw_4bit" for item in optim_args.split(",")
     ):
         return "adamw_4bit_unsloth"
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_muon" for item in optim_args.split(",")
+    ):
+        return "muon"
     return optim
 
 

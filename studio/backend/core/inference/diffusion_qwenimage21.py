@@ -442,9 +442,10 @@ def _cached_core(
 
     batch_size = hidden_states.shape[0]
     device = hidden_states.device
-    # img_in is row-wise: project only the target tokens (reference tokens are already in the prefix K/V), and keep
-    # the blocks' input contiguous at any batch size.
-    hidden_states = model.img_in(hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :])
+    # Project only the target tokens (references live in the prefix K/V). Copy first: a strided slice (batch > 1 with
+    # references) takes another GEMM path that is slower and not bit-identical to the stock full projection.
+    target = hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :].contiguous()
+    hidden_states = model.img_in(target)
     joint_hidden_states = hidden_states.to(text_dtype)
 
     timestep = timestep.to(hidden_states.dtype)

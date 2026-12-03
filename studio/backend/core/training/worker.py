@@ -6262,6 +6262,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
 
         ensure_real_packages("unsloth_zoo", "unsloth")
         from unsloth import FastSentenceTransformer, is_bfloat16_supported
+        from unsloth.optimizers.muon import build_training_args
         from sentence_transformers import (
             SentenceTransformerTrainer,
             SentenceTransformerTrainingArguments,
@@ -6705,7 +6706,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
-    args = SentenceTransformerTrainingArguments(**training_args_kwargs)
+    args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:
         total_steps = max_steps_val
