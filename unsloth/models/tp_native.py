@@ -7467,7 +7467,7 @@ def _tp_resume_payload(self, checkpoint):
         from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
         refuse_pickle_checkpoint_on_old_torch(path)  # Not voted: every rank refuses alike.
         try:
-            # Voted on below, never raised here: the peers would wait in the vote until the collective timeout.
+            # Voted on below, never raised: raising here would leave the peers waiting in the vote.
             payload = _resume_torch_load(path, map_location = "cpu")
             got = payload["layout"]
         except Exception as exc:

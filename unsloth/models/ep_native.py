@@ -1883,7 +1883,7 @@ def ep_trainer_setup(trainer):
             _check_rank_weights(model, checkpoint, payload)
             return payload, None
         except Exception as exc:
-            # Voted on, never raised here: the peers would wait in the vote until the collective timeout.
+            # Voted on, never raised: raising here would leave the peers waiting in the vote.
             if isinstance(exc, ValueError):
                 return None, exc
             error = RuntimeError(
