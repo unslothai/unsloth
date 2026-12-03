@@ -188,6 +188,13 @@ def selected_hidden_states(
                 k: v.to(home) if getattr(v, "device", home) != home else v
                 for k, v in states.items()
             }
+        # diffusion_te_fp32 records fp32 states; Qwen-Image-2.1 takes its latent dtype from them.
+        out_dtype = getattr(encoder, "_unsloth_te_fp32_output_dtype", None)
+        if out_dtype is not None:
+            states = {
+                k: v.to(out_dtype) if str(getattr(v, "dtype", "")) == "torch.float32" else v
+                for k, v in states.items()
+            }
         selected = SelectedHiddenStates(p["length"], states)
         try:
             output["hidden_states"] = selected

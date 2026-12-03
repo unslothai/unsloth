@@ -1055,6 +1055,37 @@ def test_epub_follows_the_spine_and_skips_navigation(tmp_path):
     assert text.index("Revenue increased") < text.index("Zebramarker ends the book")
 
 
+def test_epub_uses_the_html_fallback_for_unsupported_spine_items(tmp_path):
+    with zipfile.ZipFile(build_epub(tmp_path / "plain.epub")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    opf = members["OEBPS/content.opf"]
+    chapter = b'<itemref idref="c1"/>'
+    # The chapter twice under two ids, so the reference shares no fallback resolution.
+    reference = opf.replace(chapter, chapter + b'<itemref idref="c1b"/>').replace(
+        b"</manifest>",
+        b'<item id="c1b" href="text/Chapter%201.xhtml" media-type="application/xhtml+xml"/></manifest>',
+    )
+    # scan and diagram (already resolved through scan) both reach c1; loop never does.
+    fallback = opf.replace(
+        b"</manifest>",
+        b'<item id="scan" href="scan.gif" media-type="image/gif" fallback="diagram"/>'
+        b'<item id="diagram" href="diagram.svg" media-type="image/svg+xml" fallback="c1"/>'
+        b'<item id="loop" href="loop.gif" media-type="image/gif" fallback="loop"/>'
+        b"</manifest>",
+    ).replace(chapter, b'<itemref idref="loop"/><itemref idref="scan"/><itemref idref="diagram"/>')
+    members["OEBPS/scan.gif"] = bytes.fromhex(
+        "47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b"
+    )
+    members["OEBPS/diagram.svg"] = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>'
+    )
+    book = _zip(tmp_path / "fallback.epub", {**members, "OEBPS/content.opf": fallback})
+
+    assert _text(book) == _text(
+        _zip(tmp_path / "reference.epub", {**members, "OEBPS/content.opf": reference})
+    )
+
+
 def test_epub_package_path_is_a_url(tmp_path):
     with zipfile.ZipFile(build_epub(tmp_path / "plain.epub")) as z:
         members = {name: z.read(name) for name in z.namelist()}

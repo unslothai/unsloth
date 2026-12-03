@@ -16,6 +16,7 @@ import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 import multiprocessing as mp
 import queue
@@ -2905,6 +2906,9 @@ class InferenceOrchestrator:
                     or not managed.alive()
                 ):
                     raise RuntimeError("Model load cancelled")
+                if getattr(managed, "server", None) is not None:
+                    from core.inference.managed_engine import served_template_options
+                    options = served_template_options(options, managed.served_template, model)
                 self.models[model] = {
                     "engine": engine,
                     "engine_parallelism": (options or {}).get("parallelism", "tensor"),
@@ -2931,6 +2935,7 @@ class InferenceOrchestrator:
                     "tensor_parallel": len(gpu_ids or [0]) > 1
                     and (options or {}).get("parallelism", "tensor") == "tensor",
                     "supports_tools": bool((options or {}).get("tool_parser")),
+                    "engine_tool_parser": (options or {}).get("tool_parser"),
                     "reasoning_flags": (options or {}).get("reasoning_flags"),
                 }
                 self.active_model_name = model
@@ -3267,7 +3272,7 @@ class InferenceOrchestrator:
         context_length = int(model_info.get("context_length") or 0)
         if (
             context_overflow != "truncate_oldest"
-            or not (model_info.get("is_mlx") or model_info.get("engine") in ("vllm", "sglang"))
+            or not (model_info.get("is_mlx") or is_managed_engine(model_info.get("engine")))
             or context_length <= 1
         ):
             return unchanged

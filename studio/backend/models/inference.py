@@ -29,6 +29,7 @@ from pydantic import (
 )
 
 from core.inference.audio_cpp_models import FILE_OPTIONS
+from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
 from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
 from core.inference.llama_server_args import (
@@ -120,7 +121,7 @@ class LoadRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine: Literal["auto", "vllm", "sglang"] = Field(
+    engine: EngineChoice = Field(
         "auto",
         description = "Inference engine to use. 'auto' selects Unsloth's default backend; "
         "'vllm' and 'sglang' require an installed optional engine.",
@@ -142,6 +143,9 @@ class LoadRequest(BaseModel):
         description = "Opaque client attempt ID for scoped in-flight cancellation",
     )
 
+    require_idle: bool = Field(
+        False, description = "Refuse this load if the chat server is occupied at admission."
+    )
     force_reload: bool = Field(
         False,
         description = "Start a fresh runtime even when the active settings already match",
@@ -787,7 +791,7 @@ class ValidateModelRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine: Literal["auto", "vllm", "sglang"] = "auto"
+    engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
@@ -952,8 +956,11 @@ class ManagedEngineOffer(BaseModel):
     """Optional engines that can run a checkpoint the Default engine cannot."""
 
     quantization: str = Field(..., description = "quant_method from the checkpoint's config.json")
-    engines: List[Literal["vllm", "sglang"]] = Field(
+    engines: List[EngineName] = Field(
         ..., description = "Engines this host can run, in the order to offer them"
+    )
+    names: Dict[str, str] = Field(
+        default_factory = dict, description = "Display name of each offered engine"
     )
 
 
@@ -1789,12 +1796,17 @@ class MlxOffloadStatus(BaseModel):
 class _InferenceRuntimeFields(BaseModel):
     """Runtime fields shared by load and status responses."""
 
+    gguf_lora: Optional[str] = Field(
+        None,
+        description = "File name of the LoRA adapter GGUF llama.cpp applies on top of the "
+        "loaded base GGUF (llama-server --lora), or null when the GGUF runs alone.",
+    )
     engine_parallelism: Literal["tensor", "pipeline", "data"] = "tensor"
     engine_precision: Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"] = "auto"
     engine_kv_cache_dtype: Literal["auto", "fp8"] = "auto"
     engine_seed: Optional[int] = None
     engine_gpu_memory_utilization: Optional[float] = None
-    engine: Literal["auto", "vllm", "sglang"] = Field(
+    engine: EngineChoice = Field(
         "auto",
         description = "Active inference engine. 'auto' denotes Unsloth's default backend; "
         "'vllm' and 'sglang' denote optional managed engines.",
@@ -2368,6 +2380,20 @@ class _InferenceRuntimeFields(BaseModel):
             "when the load left it at the llama.cpp default (or to extra args / env)."
         ),
     )
+    effective_n_batch: Optional[int] = Field(
+        None,
+        description = (
+            "Batch size the running llama-server uses after defaults, extra args, env "
+            "and llama.cpp's context cap; None off GGUF and before a load."
+        ),
+    )
+    effective_n_ubatch: Optional[int] = Field(
+        None,
+        description = (
+            "Micro-batch size the running llama-server uses (capped at the batch size); "
+            "None off GGUF and before a load."
+        ),
+    )
     requested_load_mode: Optional[str] = Field(
         None,
         description = (
@@ -2565,6 +2591,10 @@ class LlamaFlagCatalogResponse(BaseModel):
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
+    load_in_flight: bool = Field(
+        False,
+        description = "A chat load is pending or running, without exposing its model or account.",
+    )
     resident_mib: Optional[int] = Field(
         None,
         description = "Best-effort memory the resident model holds, in MiB; null when unknown.",
@@ -4496,6 +4526,7 @@ class ResponsesUsage(BaseModel):
     total_tokens: int = 0
     # {"cached_tokens": n}: prompt tokens the server reused from its cache, when it said.
     input_tokens_details: Optional[dict[str, int]] = None
+    output_tokens_details: dict[str, int] = Field(default_factory = lambda: {"reasoning_tokens": 0})
 
 
 class ResponsesResponse(BaseModel):
@@ -5277,9 +5308,14 @@ class DiffusionLoadRequest(BaseModel):
     gpu_ids: Optional[List[int]] = Field(
         None,
         description = "CUDA / ROCm physical indices this load may use, or null for automatic. "
-        "Neither engine shards a diffusion checkpoint, so a selection of several cards resolves "
-        "to the one with the most free VRAM. Refused with a 400 when an index does not exist "
-        "here; ignored on XPU / MPS / CPU, which have no applicator for a physical index.",
+        "With several cards the one with the most free VRAM is primary and the others may take "
+        "the text encoders, part of a denoiser too big for one card, or a denoiser copy for the "
+        "guidance pass or a token split; null may do the same on the other visible cards. "
+        "Component placement and the guidance split match one card bit for bit; a batch or token "
+        "split may differ in the last bits (UNSLOTH_DIFFUSION_BATCH_SPLIT=0, "
+        "UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET=0 for U-Nets, UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL=0 "
+        "keep those on one card). Refused with a 400 when an index does not exist here; ignored "
+        "on XPU / MPS / CPU, which have no applicator for a physical index.",
     )
 
     @field_validator("lora_fuse", mode = "before")
@@ -5675,6 +5711,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "Classifier-free guidance scale. Omitted: the loaded model's default.",
     )
     seed: MediaSeed = Field(None, description = "Seed for reproducibility (random if omitted or -1)")
+    seed_is_random: bool = Field(
+        False,
+        description = "The client drew `seed` itself (the user picked none). The image still uses it, but the request "
+        "may share a batched call with others like a request without a seed.",
+    )
     batch_size: int = Field(
         1, ge = 1, le = 32, description = "Images generated in one forward pass (VRAM-heavy)"
     )
@@ -5812,7 +5853,9 @@ class DiffusionGenerateRequest(BaseModel):
         "Omitted applies none and behaves exactly as before. Rejected with a clear message when "
         "the loaded model or its quantisation can't apply ControlNet.",
     )
-    sampler: Optional[Literal["default", "euler", "euler_a", "dpmpp_2m", "dpmpp_2m_sde"]] = Field(
+    sampler: Optional[
+        Literal["default", "euler", "euler_a", "dpmpp_2m", "dpmpp_2m_sde", "unipc_2m"]
+    ] = Field(
         None,
         description = "Sampler for this generation, one of the loaded model's status `samplers` ids. "
         "Omitted or 'default' keeps the model's shipped scheduler.",
@@ -6063,6 +6106,11 @@ class GalleryImage(BaseModel):
     )
     generation_count: Optional[int] = Field(
         None, description = "Number of images in the timed request; absent on older records"
+    )
+    warmup_render: Optional[bool] = Field(
+        None,
+        description = "True when this was the first render of the load (or the one that engaged the deferred "
+        "compile), so generation_seconds includes one-time compile, kernel tuning and graph capture",
     )
     model: Optional[str] = Field(None, description = "Model repo id that produced it")
     # The load-time BUILD. The repo id alone does not identify a pipeline (quant choice, torchao scheme, baked adapters), so without these a recipe cannot be rebuilt.
@@ -6657,6 +6705,13 @@ class DiffusionStatusResponse(BaseModel):
         "shared call on this card: only the winning batch sizes and shapes) or 'serial' (every request renders alone), "
         "with the reason; null when nothing is loaded.",
     )
+    batch_race: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "The batch race Studio runs by itself in idle time for this load's default shape: state "
+        "'pending' (waiting for the first image and an idle spell, or resuming after a request stopped it), 'running', "
+        "'measured' (the batch sizes with a stored verdict) or 'skipped' (with the reason), plus a one-line label; "
+        "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE=0 turns it off.",
+    )
     batch_trace: Optional[Dict[str, Any]] = Field(
         None,
         description = "Process counters for request batching: requests admitted, idle direct dispatches, joins, "
@@ -7148,7 +7203,11 @@ class AudioSpeechRequest(BaseModel):
         description = "[x-unsloth] What is said in the reference, for models that use it.",
     )
     response_format: Optional[str] = Field(
-        "wav", description = "Output format: wav, mp3, flac, opus, aac or pcm."
+        None,
+        description = (
+            "Output format: wav, mp3, flac, opus, aac or pcm. If omitted, local /v1 requests "
+            "use MP3 when available. Other defaults and explicit null use WAV."
+        ),
     )
     stream_format: Optional[Literal["audio", "sse"]] = Field(
         None, description = "Only 'audio' (the whole file in one response) is supported."
@@ -8061,10 +8120,14 @@ class VideoLoadRequest(BaseModel):
     gpu_ids: Optional[List[int]] = Field(
         None,
         description = "CUDA / ROCm physical indices this load may use, or null for automatic. "
-        "Neither engine shards a video checkpoint, so a selection of several cards resolves to "
-        "the one with the most free VRAM. Refused with a 400 when an index does not exist here; "
-        "ignored on XPU / MPS / CPU, which have no applicator for a physical index. Mirrors the "
-        "image backend's field.",
+        "With several cards the one with the most free VRAM is primary and the others may take "
+        "the text encoders, part of a denoiser too big for one card, or a denoiser copy for the "
+        "guidance pass or a token split; null may do the same on the other visible cards. "
+        "Component placement and the guidance split match one card bit for bit; a batch or token "
+        "split may differ in the last bits (UNSLOTH_DIFFUSION_BATCH_SPLIT=0, "
+        "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL=0 keep those on one card). Refused with a 400 when "
+        "an index does not exist here; ignored on XPU / MPS / CPU, which have no applicator for a "
+        "physical index. Mirrors the image backend's field.",
     )
 
     @field_validator("loras")

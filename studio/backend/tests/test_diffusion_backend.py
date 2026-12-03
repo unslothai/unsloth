@@ -1149,6 +1149,31 @@ def test_dense_speed_auto_defers_compile_to_third_generation(fake_runtime, tmp_p
     backend.unload()
 
 
+def test_warmup_render_marks_only_the_render_that_compiled(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(
+        dmod,
+        "apply_speed_optims",
+        lambda pipe, target, **k: {"compiled": k.get("speed_mode") in ("default", "max")},
+    )
+    monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    load = dict(gguf_filename = "model.safetensors", family_override = "qwen-image")
+    backend = DiffusionBackend()
+
+    def renders(n, **load_kw):
+        _load_into(backend, tmp_path, **load, **load_kw)
+        out = [backend.generate(prompt = f"p{i}", steps = 4)["warmup_render"] for i in range(n)]
+        backend.unload()
+        return out
+
+    assert renders(4) == [False, False, True, False]
+    assert renders(2, speed_mode = "default") == [True, False]
+    assert renders(3, speed_mode = "off") == [False, False, False]
+
+
 def test_speed_auto_compile_reports_that_a_reload_brings_lora_back(
     fake_runtime, tmp_path, monkeypatch
 ):

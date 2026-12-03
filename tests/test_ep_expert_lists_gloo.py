@@ -586,6 +586,123 @@ def _worker(rank, world, tmp, case, kwargs):
     dist.destroy_process_group()
 
 
+class _FixedRouterMoE(torch.nn.Module):
+    def __init__(
+        self,
+        active,
+        E = 16,
+        H = 8,
+    ):
+        super().__init__()
+        self.gate = torch.nn.Linear(H, E)
+        self.experts = torch.nn.ModuleList(
+            torch.nn.Sequential(
+                torch.nn.Linear(H, 2 * H), torch.nn.SiLU(), torch.nn.Linear(2 * H, H)
+            )
+            for _ in range(E)
+        )
+        self.active = list(active)
+
+    def forward(self, x):
+        t = torch.arange(x.shape[0])
+        second = 8 + (t * 3) % 8
+        if self.active:
+            first = torch.tensor(self.active)[t % len(self.active)]
+        else:
+            first = 8 + (t * 5 + 1) % 8  # odd vs even offset: never the second expert
+        ids = torch.stack((first, second), 1)
+        w = self.gate(x).softmax(-1).gather(1, ids)
+        out = torch.zeros_like(x)
+        for e in range(len(self.experts)):
+            token, slot = torch.where(ids == e)
+            if token.numel():
+                out = out.index_add(0, token, self.experts[e](x[token]) * w[token, slot, None])
+        return out
+
+
+class _CountOps:
+    def __init__(self, op):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        counter = self
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(
+                self,
+                func,
+                types,
+                args = (),
+                kwargs = None,
+            ):
+                if func is op:
+                    counter.n += 1
+                return func(*args, **(kwargs or {}))
+
+        self.n, self.mode = 0, Mode()
+
+    def __enter__(self):
+        self.mode.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.mode.__exit__(*exc)
+
+
+def _case_active_experts(rank, world, tmp, active):
+    import copy
+
+    from torch.distributed.device_mesh import init_device_mesh
+
+    _, _, epn = _modules()
+    lists = epn._lists()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(_FixedRouterMoE(active)).train()
+    ref = copy.deepcopy(model)
+    xs = [
+        torch.randn(12, 8, generator = torch.Generator().manual_seed(100 + r)) for r in range(world)
+    ]
+    proj = torch.randn(12, 8, generator = torch.Generator().manual_seed(7))
+    ref_x = [x.clone().requires_grad_() for x in xs]
+    ref_out = [ref(x) for x in ref_x]
+    sum((y * proj).sum() for y in ref_out).backward()
+    epn.apply_expert_parallel(model, mesh)
+    block = model[0]
+    shard = block.__dict__[lists._SHARD]
+    worst = {"out": 0.0, "x": 0.0, "experts": 0.0}
+    gathers = []
+    for step in range(2):
+        for p in model.parameters():
+            p.grad = None
+        x = xs[rank].clone().requires_grad_()
+        with _CountOps(torch.ops.aten.index_select.default) as count:
+            out = model(x)
+        gathers.append(count.n)
+        (out * proj).sum().backward()
+        worst["out"] = max(worst["out"], float((out - ref_out[rank]).detach().abs().max()))
+        worst["x"] = max(worst["x"], float((x.grad - ref_x[rank].grad).abs().max()))
+    routed, grads = [], []
+    for e in range(shard.lo, shard.hi):
+        mine = block.experts._modules[str(e)]
+        want = ref[0].experts[e]
+        for p, q in zip(mine.parameters(), want.parameters()):
+            assert (p.grad is None) == (q.grad is None), (e, p.grad is None, q.grad is None)
+            if q.grad is not None:
+                # The ep exchange averages expert grads over ranks, as DDP does for all grads.
+                worst["experts"] = max(
+                    worst["experts"], float((p.grad - q.grad / world).abs().max())
+                )
+        if want[0].weight.grad is not None:
+            routed.append(e)
+    return {
+        "worst": worst,
+        "routed": routed,
+        "list_calls": getattr(shard, "list_calls", 0),
+        "range": (shard.lo, shard.hi),
+        "gathers": gathers,
+    }
+
+
 def _spawn(
     case,
     world = 2,
@@ -775,6 +892,22 @@ def test_ep_expert_lists_both_passes_draw_the_same_router_randomness():
         assert r["same"] == [True, True, True], r
 
 
+@pytest.mark.parametrize("active", ((), (3,), tuple(range(8))), ids = ("0", "1", "8"))
+def test_ep_expert_lists_assemble_any_number_of_active_local_experts(active):
+    results = _spawn("_case_active_experts", active = active)
+    assert all(r is not None and "error" not in r for r in results), results
+    assert [r["range"] for r in results] == [(0, 8), (8, 16)], results
+    assert results[0]["routed"] == list(active), results[0]
+    assert results[1]["routed"] == list(range(8, 16)), results[1]
+    assert (results[0]["list_calls"] > 0) == bool(active), results[0]
+    assert results[1]["list_calls"] > 0, results[1]
+    assert results[0]["gathers"] == [1 if active else 0] * 2, results[0]
+    assert results[1]["gathers"] == [1, 1], results[1]
+    for r in results:
+        for what, worst in r["worst"].items():
+            assert worst <= 1e-6, (what, r)
+
+
 def _case_zoo_fast_paths(rank, world, tmp, repo):
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
     os.environ.setdefault("UNSLOTH_FORCE_CPU", "1")
@@ -849,6 +982,24 @@ def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
         rows = torch.randn(3, 16)
         assert lists._grouped_locals(shard, lst, rows, torch.arange(3), [2, 1]) is None
         assert shard.grouped_declined == "cpu torch.float32 rows", shard.grouped_declined
+        assert lists._grouped_locals(shard, lst, rows, torch.arange(3), [2, 1]) is None
+        assert lists._grouped_locals(shard, lst, rows[:0], torch.arange(0), [0, 0]) is None
+        assert shard.grouped_declines == {"cpu torch.float32 rows": 2}, shard.grouped_declines
+        handle = lst._modules["3"].register_full_backward_hook(lambda *a: None)
+        assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        handle.remove()
+        handle = lst._modules["2"].register_full_backward_pre_hook(lambda *a: None)
+        assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        handle.remove()
+        handle = lst._modules["3"].up_proj.register_full_backward_hook(lambda *a: None)
+        assert "projections" in lists._grouped_spec(shard, lst, [3, 1])
+        handle.remove()
+        handle = torch.nn.modules.module.register_module_full_backward_hook(lambda *a: None)
+        try:
+            assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        finally:
+            handle.remove()
+        assert not isinstance(lists._grouped_spec(shard, lst, [3, 1]), str)
         lst._modules["3"].register_forward_hook(lambda *a: None)
         assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
         lst._modules["0"].forward = lambda x: x
@@ -872,3 +1023,47 @@ def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
         os.environ.pop(lists._GROUPED_ENV, None)
         if saved is not None:
             os.environ[lists._GROUPED_ENV] = saved
+
+
+def test_ep_grouped_expert_mlps_have_the_grouped_forward():
+    import importlib
+    import inspect
+    import re
+
+    from unsloth.models import ep_expert_lists as lists
+
+    modules = {
+        "Qwen3MoeMLP": "qwen3_moe",
+        "Qwen2MoeMLP": "qwen2_moe",
+        "OlmoeMLP": "olmoe",
+        "MixtralBlockSparseTop2MLP": "mixtral",
+        "DeepseekV3MLP": "deepseek_v3",
+        "Glm4MoeMLP": "glm4_moe",
+        "Qwen3NextMLP": "qwen3_next",
+        "HunYuanMoEV1MLP": "hunyuan_v1_moe",
+    }
+    assert set(modules) == set(lists._GROUPED_MLPS)
+    checked = 0
+    for name, (gate, up, down) in lists._GROUPED_MLPS.items():
+        try:
+            mod = importlib.import_module(
+                f"transformers.models.{modules[name]}.modeling_{modules[name]}"
+            )
+        except ImportError:
+            continue
+        kind = getattr(mod, name, None)
+        if kind is None:  # transformers 5.x fused the experts: nothing to group per module
+            continue
+        body = "".join(inspect.getsource(kind.forward).split("\n", 1)[1].split())
+        arg = "hidden_states" if "(hidden_states)" in body else "x"
+        g, u, d = (re.escape(f"self.{p}") for p in (gate, up, down))
+        act = rf"self\.act_fn\({g}\({arg}\)\)\*{u}\({arg}\)"
+        one = rf"{d}\({act}\)"
+        two = rf"(?P<y>\w+)={act}(?P=y)={d}\((?P=y)\)return(?P=y)"
+        ok = re.fullmatch(rf"return{one}|(?P<v>\w+)={one}return(?P=v)|{two}", body)
+        assert ok, (name, body)
+        checked += 1
+    assert checked or not hasattr(
+        importlib.import_module("transformers.models.mixtral.modeling_mixtral"),
+        "MixtralBlockSparseTop2MLP",
+    ), checked

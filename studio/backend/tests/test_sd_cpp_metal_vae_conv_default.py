@@ -31,7 +31,7 @@ _HELP = (
     "  --diffusion-conv-direct   deprecated; use --conv-direct auto,diffusion=on,controlnet=on\n"
     "  --conv-direct             on|off|auto or diffusion/vae/controlnet assignments (default: auto)\n"
 )
-GEMM_TAG = "master-982-0518b34-u9213d05"
+GEMM_TAG = "master-982-0518b34-ue027360"
 SCALAR_TAG = "master-982-0518b34-u27b9ddc"
 _ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 _VAE_ON = ["--conv-direct", "off,vae=on"]

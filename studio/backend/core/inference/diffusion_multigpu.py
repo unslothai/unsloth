@@ -12,8 +12,10 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import math
 import os
 import queue
+import sys
 import threading
 import time
 import types
@@ -76,6 +78,11 @@ UNET_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET"
 AUTO_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_AUTO"
 # A card counts as idle when no more than this is in use on it (driver + another process's context).
 AUTO_CFG_PARALLEL_IDLE_USED_MIB = 1024
+# WDDM counts a display as used memory and busy; which card drives it is unknown, so both limits allow one.
+WINDOWS_DISPLAY_BASELINE_MIB = 2048
+WINDOWS_IDLE_UTIL_PCT = 15.0
+IDLE_USED_MIB_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB"
+IDLE_UTIL_PCT_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT"
 
 
 def automatic_cfg_parallel_off() -> bool:
@@ -91,6 +98,42 @@ def automatic_cfg_parallel_off() -> bool:
 AUTO_CFG_PARALLEL_IDLE_UTIL_PCT = 5.0
 
 
+def _env_float(name: str) -> Optional[float]:
+    try:
+        value = float((os.environ.get(name) or "").strip())
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def _wddm_host() -> bool:
+    if sys.platform == "win32":
+        return True
+    try:
+        from utils.paths.path_utils import _IS_WSL
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(_IS_WSL)
+
+
+def idle_used_limit_mib() -> int:
+    override = _env_float(IDLE_USED_MIB_ENV)
+    if override is not None:
+        return int(override)
+    if _wddm_host():
+        return AUTO_CFG_PARALLEL_IDLE_USED_MIB + WINDOWS_DISPLAY_BASELINE_MIB
+    return AUTO_CFG_PARALLEL_IDLE_USED_MIB
+
+
+def idle_util_limit_pct() -> float:
+    override = _env_float(IDLE_UTIL_PCT_ENV)
+    if override is not None:
+        return override
+    if _wddm_host():
+        return WINDOWS_IDLE_UTIL_PCT
+    return AUTO_CFG_PARALLEL_IDLE_UTIL_PCT
+
+
 def _idle_card(probe: Any, own_mib: int = 0) -> bool:
     """``own_mib``: memory this load's own components (a companion split's text encoders) hold on the card. It is not
     another process's, so it is not counted as in use. Utilisation is always checked: NVML cannot say whose kernels
@@ -101,9 +144,9 @@ def _idle_card(probe: Any, own_mib: int = 0) -> bool:
         return False
     own = max(0, int(own_mib or 0))
     util = getattr(probe, "util_pct", None)
-    if util is not None and float(util) > AUTO_CFG_PARALLEL_IDLE_UTIL_PCT:
+    if util is not None and float(util) > idle_util_limit_pct():
         return False
-    return int(total) - int(free) - own <= AUTO_CFG_PARALLEL_IDLE_USED_MIB
+    return int(total) - int(free) - own <= idle_used_limit_mib()
 
 
 # nvidia-smi's utilization.gpu covers the last sample period (1/6 s to 1 s by card): wait past it before a re-read
@@ -114,7 +157,7 @@ def _settled_util_pct(ordinal: int, util: Optional[float], own_mib: int) -> Opti
     """``util`` of a card, re-read once after :data:`_UTIL_SETTLE_S` when it reads busy while this load's encoder is on
     the card: the encoder may just have run there (it runs before the first step), and by the re-read it has
     finished, so what the re-read still sees is another process's work. Otherwise ``util`` unchanged."""
-    if not own_mib or util is None or float(util) <= AUTO_CFG_PARALLEL_IDLE_UTIL_PCT:
+    if not own_mib or util is None or float(util) <= idle_util_limit_pct():
         return util
     time.sleep(_UTIL_SETTLE_S)
     again = _smi_util_pct(int(ordinal))
@@ -143,9 +186,7 @@ def automatic_partner(
       - not the primary;
       - the same card model as the primary (same kernels, so the branches agree and neither card waits on a slower
         one; a mixed pair such as a 4090 with a 3060 is never paired automatically, ``force`` overrides);
-      - idle: at most ``AUTO_CFG_PARALLEL_IDLE_USED_MIB`` in use and at most ``AUTO_CFG_PARALLEL_IDLE_UTIL_PCT``
-        utilisation (another process's work is never slowed and its memory never taken); this load's own encoders
-        do not count (:func:`_idle_card`);
+      - idle (:func:`_idle_card`);
       - able to hold the replica plus its reserve beside what this load places there.
     Among candidates: the most usable free memory, then a peer-to-peer link to the primary, then the lowest ordinal.
     A static rule, not a trial: on identical idle cards the measured gains are 1.46x to 1.79x (well beyond A/A)."""
@@ -2812,6 +2853,11 @@ def _execution_device(module: Any) -> Any:
     return device
 
 
+def _empty_cache_synced() -> None:
+    from .diffusion_cuda_graph import empty_cache_synced
+    empty_cache_synced(_torch())
+
+
 def _device_context(device: Any):
     torch = _torch()
     if getattr(device, "type", None) == "cuda" and device.index is not None:
@@ -3078,7 +3124,7 @@ def apply_split_plan(
         undo_split(pipe)
         try:
             pipe.to("cpu")
-            _torch().cuda.empty_cache()
+            _empty_cache_synced()
         except Exception:  # noqa: BLE001
             pass
         return False
@@ -4447,6 +4493,7 @@ class CfgParallelRouter:
             "sequence_splits": 0,
             "sequence_split_skip": None,
             "sequence_split_released": None,
+            "replica_at_load": None,
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
@@ -4508,7 +4555,7 @@ class CfgParallelRouter:
             with contextlib.suppress(Exception):
                 from .diffusion_cuda_graph import outside_capture
                 with outside_capture(), _device_context(self.secondary):
-                    _torch().cuda.empty_cache()
+                    _empty_cache_synced()
 
     def drop_replica(self) -> None:
         if self.worker is not None:
@@ -4841,7 +4888,7 @@ class CfgParallelRouter:
                     for card in (self.secondary, self.primary):
                         if card.type == "cuda":
                             with outside_capture(), _device_context(card):
-                                _torch().cuda.empty_cache()
+                                _empty_cache_synced()
             if self.logger is not None:
                 self.logger.warning(
                     "diffusion.multigpu: sequence-parallel step failed (%s); this load runs its single calls on %s",
@@ -5092,10 +5139,45 @@ class CfgParallelRouter:
         if hooked is not None:
             self.disable(f"denoiser gained hooks after the replica was built ({hooked})")
 
-    def _build_replica(self, latent: Any = None) -> None:
+    def build_at_load(self, tokens: Optional[int]) -> Optional[str]:
+        """Build the token-split replica at load so the first render splits every step. None when built, else why
+        not; a failed build leaves the router armed for the lazy build."""
+        from . import diffusion_sequence_parallel as sp
+
         module = self.module_ref()
         if module is None:
-            return
+            return "denoiser gone"
+        if self.disabled_reason is not None:
+            return f"CFG-parallel disabled ({self.disabled_reason})"
+        if self.replica is not None:
+            return "replica already built"
+        torch = _torch()
+        with torch.no_grad():
+            why = sp.refusal(module, tokens)
+        if why is None:
+            why = sp.pair_refusal(self.primary, self.secondary, type(module).__name__)
+        if why is None:
+            from .diffusion_cfg_batch import per_call_scaled
+            scaled = per_call_scaled(module)
+            if scaled is not None:
+                why = f"per-call activation scaling ({scaled})"
+        if why is None:
+            why = self._build_replica(None, at_load = True)
+        if why is not None:
+            return why
+        self.probed_this_render = False
+        self.last_render_single = True
+        return None
+
+    def _build_replica(
+        self,
+        latent: Any = None,
+        *,
+        at_load: bool = False,
+    ) -> Optional[str]:
+        module = self.module_ref()
+        if module is None:
+            return "denoiser gone"
         from .diffusion_cuda_graph import OutsideWorkRefused, outside_capture
 
         t0 = time.perf_counter()
@@ -5161,11 +5243,22 @@ class CfgParallelRouter:
             self.replica = None
             # A refused build allocated nothing, and its capture is still recording: no allocator call may run now.
             # Any other failure frees what it left behind, itself with captures held off.
+            if at_load:
+                self.drop_replica()
             if not isinstance(exc, OutsideWorkRefused):
                 with contextlib.suppress(Exception):
                     with outside_capture():
-                        _torch().cuda.empty_cache()
+                        _empty_cache_synced()
+            if at_load:
+                if self.logger is not None:
+                    self.logger.info(
+                        "diffusion.multigpu: replica not built at load (%s); the first split step builds it",
+                        exc,
+                    )
+                return f"replica not built at load: {exc}"
             self.disable(f"replica unavailable: {exc}")
+            return f"replica unavailable: {exc}"
+        return None
 
     def _prefetch(self, args: tuple, kwargs: dict) -> None:
         from .diffusion_cuda_graph import outside_capture
@@ -5763,7 +5856,7 @@ def install_cfg_parallel(
         elif not candidates and automatic and same:
             reason = (
                 f"automatic GPU placement: no idle card for a replica ({auto_reason}; idle = at most "
-                f"{AUTO_CFG_PARALLEL_IDLE_USED_MIB} MiB in use and {AUTO_CFG_PARALLEL_IDLE_UTIL_PCT:g}% busy; "
+                f"{idle_used_limit_mib()} MiB in use and {idle_util_limit_pct():g}% busy; "
                 f"select several cards or set {CFG_PARALLEL_ENV}=force)"
             )
         elif not candidates:
@@ -5857,6 +5950,50 @@ def install_cfg_parallel(
     return reason
 
 
+# 0 = keep the lazy build inside the first render
+REPLICA_AT_LOAD_ENV = "UNSLOTH_DIFFUSION_REPLICA_AT_LOAD"
+
+
+def replica_at_load_enabled() -> bool:
+    return (os.environ.get(REPLICA_AT_LOAD_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+        "disable",
+        "disabled",
+    )
+
+
+def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional[str]:
+    """Build the router's replica at load when the default request is unguided and clears the token-split floor,
+    instead of inside the first render's second step. None when built, else why not."""
+    if not replica_at_load_enabled():
+        return f"{REPLICA_AT_LOAD_ENV}=0"
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return "pipeline cannot be tracked"
+    if router is None:
+        return "CFG-parallel not armed"
+    request = default_request(pipe)
+    if request is None or request.guided is not False:
+        # a guided default request builds the replica on its first guided step, as it always has
+        why = "the default request is guided or unknown"
+    elif not request.tokens or not request.text_tokens:
+        why = "the default request's token count is unknown"
+    else:
+        why = router.build_at_load(int(request.tokens) + int(request.text_tokens))
+    router.stats["replica_at_load"] = why or "built"
+    if logger is not None and why is None:
+        logger.info(
+            "diffusion.multigpu: token-split replica on %s built at load in %ss (the first render splits every step)",
+            router.secondary,
+            router.stats.get("replica_build_s"),
+        )
+    return why
+
+
 def release_sequence_split_replica(
     pipe: Any,
     reason: str,
@@ -5880,7 +6017,7 @@ def release_sequence_split_replica(
         with contextlib.suppress(Exception):
             from .diffusion_cuda_graph import outside_capture
             with outside_capture(), _device_context(router.secondary):
-                _torch().cuda.empty_cache()
+                _empty_cache_synced()
     if logger is not None:
         logger.info(
             "diffusion.multigpu: token-split replica on %s released (%s); one card from here",

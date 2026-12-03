@@ -649,6 +649,41 @@ def retired_pool_due() -> bool:
         return _RETIRED_POOLS[0] != _RETIRED_POOLS[1]
 
 
+EMPTY_CACHE_SYNC_ENV = "UNSLOTH_MULTIGPU_EMPTY_CACHE_SYNC"
+_OTHER_CARD_SYNCS = [0]
+
+
+def sync_other_cards(torch: Any = None, sync: Any = None) -> int:
+    """Sync other cards: expandable-segment empty_cache unmaps memory others may read (NVIDIA/Model-Optimizer#3499)."""
+    if (os.environ.get(EMPTY_CACHE_SYNC_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
+        return 0
+    torch = torch if torch is not None else _torch()
+    cuda = getattr(torch, "cuda", None)
+    try:
+        # check is_initialized first: current_device() would create a context
+        if cuda is None or not cuda.is_initialized():
+            return 0
+        count = int(cuda.device_count())
+        if count < 2:
+            return 0
+        current = cuda.current_device()
+    except Exception:  # noqa: BLE001 - a stub or a torch without device queries
+        return 0
+    synced = 0
+    for index in range(count):
+        if index != current and cuda.memory_reserved(index) > 0:
+            (sync or cuda.synchronize)(index)
+            synced += 1
+    _OTHER_CARD_SYNCS[0] += synced
+    return synced
+
+
+def empty_cache_synced(torch: Any = None) -> None:
+    torch = torch if torch is not None else _torch()
+    sync_other_cards(torch)
+    torch.cuda.empty_cache()
+
+
 def _retired_pools_seen() -> Optional[int]:
     """Retirement count a flush covers (None if none due); read before gc.collect frees them."""
     with _RETIRE_LOCK:
@@ -677,6 +712,7 @@ def _flush_retired_locked(seen: int) -> bool:
                     clear()
             empty = getattr(cuda, "empty_cache", None)
             if callable(empty):
+                sync_other_cards(torch)
                 empty()
     except Exception:  # noqa: BLE001 - not flushed: stays due, the cuBLAS clear with it
         if clear_cublas:
@@ -1492,6 +1528,7 @@ class GraphedForward:
         self.capture_error: Optional[dict] = None
         # Set when the module's branch-key hook declines a call (_branch_declined): the status names it.
         self.branch_refusal: Optional[str] = None
+        self.branch_refusals: dict = {}
         self.cache: dict = {}
         self.cap_hit = False
         self._warmed: dict = {}
@@ -1607,6 +1644,9 @@ class GraphedForward:
             for attr in ("forward", "original_forward"):
                 if getattr(ref, attr, None) is self:
                     setattr(ref, attr, stock)
+        # Accelerate's hook calls _old_forward every step and restores it on removal.
+        if self.module.__dict__.get("_old_forward") is self:
+            self.module.__dict__["_old_forward"] = stock
         self._unlink_wrapper_metadata(stock)
         return self
 
@@ -1753,12 +1793,20 @@ class GraphedForward:
             return "not enough free memory for a batched graph"
         return None
 
-    def drop_batched(self, size: Optional[int] = None) -> int:
-        """Drop the batched graphs (of ``size`` only, when given); the size-1 graphs stay. Returns how many. Their memory
-        goes back only from their own pool (the default): with ``BATCH_POOL_ENV=shared`` the size-1 graphs keep the one
-        pool alive and nothing returns to the card."""
+    def drop_batched(
+        self,
+        size: Optional[int] = None,
+        keys: Optional[Any] = None,
+    ) -> int:
+        """Drop the batched graphs (of ``size`` only, when given; only ``keys`` among them, when given); the size-1
+        graphs stay. Returns how many. Their memory goes back only from their own pool (the default): with
+        ``BATCH_POOL_ENV=shared`` the size-1 graphs keep the one pool alive and nothing returns to the card."""
         batched = getattr(self, "_batched", {})
-        keys = [k for k, v in batched.items() if size is None or v == int(size)]
+        keys = [
+            k
+            for k, v in batched.items()
+            if (size is None or v == int(size)) and (keys is None or k in keys)
+        ]
         gone = [getattr(self.cache.pop(k), "pool_token", None) for k in keys if k in self.cache]
         for k in keys:
             batched.pop(k, None)
@@ -2070,6 +2118,8 @@ class GraphedForward:
         start) or an unreadable flag. Counted apart from non-tensor arguments, named in the status, logged once."""
         self.stats["refused_branch"] = self.stats.get("refused_branch", 0) + 1
         reason = branch_decline_reason(exc)
+        counts = self.__dict__.setdefault("branch_refusals", {})
+        counts[reason] = counts.get(reason, 0) + 1
         if getattr(self, "branch_refusal", None) != reason:
             self.branch_refusal = reason
             if self.logger is not None:
@@ -3791,11 +3841,14 @@ def never_engaged(handles: Any) -> Optional[str]:
         if s[field]
     ]
     if s["refused_branch"]:
-        declined = next(
-            (str(h.branch_refusal) for h in handles if getattr(h, "branch_refusal", None)),
-            "declined by the denoiser's branch key",
-        )
-        parts.append(f"{s['refused_branch']} {declined}")
+        by_reason: dict = {}
+        for h in handles:
+            for reason, count in (getattr(h, "branch_refusals", None) or {}).items():
+                by_reason[str(reason)] = by_reason.get(str(reason), 0) + int(count)
+        unnamed = s["refused_branch"] - sum(by_reason.values())
+        if unnamed > 0:
+            by_reason["declined by the denoiser's branch key"] = unnamed
+        parts.extend(f"{count} {reason}" for reason, count in by_reason.items())
     detail = ", ".join(parts) if parts else "bypassed"
     return f"armed, but all {s['eager_calls']} denoiser call(s) so far ran eager ({detail})"
 

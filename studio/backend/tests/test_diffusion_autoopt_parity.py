@@ -172,6 +172,7 @@ def _teardown() -> None:
 
     diffusion_gguf_compile.uninstall_all()
     diffusion_eager_patches.uninstall_patches()
+    diffusion_eager_patches.uninstall_video_rmsnorm()
     diffusion_arch_patches.uninstall_arch_patches()
     for mod_name in (
         "diffusion_flux2_rope",
@@ -241,6 +242,13 @@ def legacy_entry(
             patches["krea2_text_trim"] = _engaged(
                 krea2_trim(pipe, None, explicit_off = speed == "off")
             )
+        if type(getattr(pipe, "transformer", None)).__name__ == "HunyuanImageTransformer2DModel":
+            from core.inference.diffusion_hunyuanimage_text_trim import (
+                install_for_pipe as hunyuanimage_trim,
+            )
+            patches["hunyuanimage_text_trim"] = _engaged(
+                hunyuanimage_trim(pipe, None, explicit_off = speed == "off")
+            )
         patches["flux2_rope"] = _engaged(flux2(pipe, target.dtype, target.device, None))
         patches["flux3_rope"] = _engaged(flux3(pipe, target.device, None))
         from core.inference.diffusion_flux3_half_attn import install_for_pipe as flux3_attn
@@ -277,6 +285,10 @@ def legacy_entry(
         )
     else:
         video_wan_fused.uninstall()
+    from core.inference.diffusion_autoopt.targets import denoiser_dits
+    from core.inference.diffusion_eager_patches import install_video_rmsnorm
+
+    patches["video_rmsnorm"] = _engaged(install_video_rmsnorm(denoiser_dits(pipe), speed))
     for view in _views_for(pipe, fam):
         if fam.name in LTX_FAMILIES:
             dit = getattr(view, fam.denoiser_attr, None)

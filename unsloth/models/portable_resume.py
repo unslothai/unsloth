@@ -155,8 +155,7 @@ def _full_value(model, p, value):
 
 
 def _slice_map(model, p):
-    """Collective (sharded `p`): (full shape, positions in the flattened full tensor, their positions in this
-    rank's flattened local tensor, local shape); None when `p` is whole on this rank."""
+    """Collective: (full shape, src, dst, local shape); None if whole. Contiguous shards: src = (3, runs), dst None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
     local = _local(p)
@@ -165,12 +164,40 @@ def _slice_map(model, p):
         rank * _ID_BASE
     )
     full = _full_value(model, p, ids.reshape(local.shape)).cpu()
+    del ids
+    shape = tuple(full.shape)
     flat = full.reshape(-1)
-    owner = torch.div(flat, _ID_BASE, rounding_mode = "floor")
-    mine = owner == rank
+    del full
+    low = float(rank * _ID_BASE)
+    mine = (flat >= low) & (flat < low + _ID_BASE)  # ids are exact integers in float64
     src = mine.nonzero().squeeze(1)
-    dst = (flat[mine] - float(rank * _ID_BASE)).long()
-    return tuple(full.shape), src, dst, tuple(local.shape)
+    dst = (flat[mine] - low).long()
+    del flat, mine
+    return (shape, *_as_runs(src, dst), tuple(local.shape))
+
+
+def _as_runs(src, dst):
+    """(runs, None) if 24-byte runs beat 16-byte-per-element index vectors, else (src, dst)."""
+    n = src.numel()
+    if n < 2:
+        return src, dst
+    breaks = ((src[1:] - src[:-1]) != 1) | ((dst[1:] - dst[:-1]) != 1)
+    starts = torch.cat((torch.zeros(1, dtype = torch.long), breaks.nonzero().squeeze(1) + 1))
+    del breaks
+    if 3 * starts.numel() >= 2 * n:
+        return src, dst
+    lengths = torch.diff(starts, append = torch.tensor([n], dtype = torch.long))
+    return torch.stack((src[starts], dst[starts], lengths)), None
+
+
+_LOOP_RUNS = 256
+
+
+def _from_runs(runs):
+    start, at, lengths = runs
+    which = torch.repeat_interleave(torch.arange(lengths.numel()), lengths)
+    offset = torch.arange(which.numel()) - (torch.cumsum(lengths, 0) - lengths)[which]
+    return start[which] + offset, at[which] + offset
 
 
 def _slice_maps(model):
@@ -189,7 +216,14 @@ def _to_local(name, full, smap, like):
         return full
     _, src, dst, shape = smap
     out = torch.zeros(int(torch.Size(shape).numel()), dtype = full.dtype)  # padded experts stay 0
-    out[dst] = full.reshape(-1)[src]
+    flat = full.reshape(-1)
+    if dst is None and src.shape[1] <= _LOOP_RUNS:
+        for start, at, length in src.t().tolist():
+            out[at : at + length] = flat[start : start + length]
+        return out.reshape(shape)
+    if dst is None:
+        src, dst = _from_runs(src)
+    out[dst] = flat[src]
     return out.reshape(shape)
 
 
@@ -230,6 +264,49 @@ def _is_bnb_adam(optimizer):
     )
 
 
+def _dense(value):
+    """A torchao packed moment (or a DTensor of one) as plain float32: .float() keeps the subclass."""
+    local = value.to_local() if _is_dtensor(value) else value
+    dequantize = getattr(local, "dequantize", None)
+    if not torch.is_tensor(local) or type(local) is torch.Tensor or not callable(dequantize):
+        return value
+    dense = dequantize().float()
+    if not _is_dtensor(value):
+        return dense
+    from .tp_native import _dtensor_api
+
+    return _dtensor_api()[0].from_local(
+        dense,
+        value.device_mesh,
+        value.placements,
+        run_check = False,
+        shape = value.shape,
+        stride = value.stride(),
+    )
+
+
+# key -> signed, as torchao's _new_buffer allocates them.
+_TORCHAO_MOMENTS = {"exp_avg": True, "exp_avg_sq": False, "max_exp_avg_sq": False}
+
+
+def _torchao_low_bit(optimizer):
+    module = type(optimizer).__module__ or ""
+    return module.startswith("torchao.optim") and callable(getattr(optimizer, "_new_buffer", None))
+
+
+def _requantize(inner, key, value, local):
+    """A float32 moment repacked as torchao allocates it; ones torchao keeps dense stay as they are."""
+    signed = _TORCHAO_MOMENTS.get(key)
+    if signed is None or type(value) is not torch.Tensor:
+        return value
+    like = torch.empty(value.shape, dtype = local.dtype, device = value.device)
+    buffer = inner._new_buffer(like, signed)
+    if type(buffer) is torch.Tensor:
+        return value
+    buffer.copy_(value)
+    return buffer
+
+
 def _normalize_entry(entry):
     """A parameter's optimizer state with bitsandbytes Adam keys / 8-bit codes turned into torch Adam's float32
     exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state)."""
@@ -248,6 +325,8 @@ def _normalize_entry(entry):
             continue
         if isinstance(value, dict):
             return None  # a nested state this does not know
+        if torch.is_tensor(value):
+            value = _dense(value)
         if key in _TORCH_ADAM_KEYS:
             if _is_dtensor(value):
                 value = value.float()
@@ -264,6 +343,9 @@ def _normalize_entry(entry):
             value = torch.tensor(
                 float(value.item() if torch.is_tensor(value) else value), dtype = torch.float32
             )
+        elif torch.is_tensor(value) and value.is_floating_point() and value.ndim > 0:
+            # torch Adam keeps bf16 / fp16 moments; a peer that never stepped fills float32 zeros for the gather
+            value = value.float()
         out[key] = value
     return out
 
@@ -411,18 +493,30 @@ def portable_optimizer_state(model, optimizer):
     groups = _group_layout(model, inner, names)
     if not _agree(groups is not None):
         return None, "the ranks' optimizers have different parameter group counts"
-    # Every rank: which keys each name has (tensor-shaped or not), so peers missing a state still enter the gather.
-    schema = {}
+    # Every rank: which keys each name has, so peers missing a state still enter the gather, and each expert
+    # shard's step (a rank steps its experts only when they get a gradient).
+    schema, clocks = {}, {}
     for n, p in _trainables(model):
         entry = state.get(p)
         if entry is not None:
             schema[n] = {k: torch.is_tensor(v) and v.ndim > 0 for k, v in entry.items()}
-    every = _all_gather_object(schema)
-    union, owner = {}, {}
-    for rank, part in enumerate(every):
+            if _ep_layout(p) is not None and "step" in entry:
+                clocks[n] = float(entry["step"])
+    every = _all_gather_object((schema, clocks))
+    union, owner, steps_of = {}, {}, {}
+    for rank, (part, steps) in enumerate(every):
         for n, keys in part.items():
             union.setdefault(n, {}).update(keys)
             owner.setdefault(n, rank)
+        for n, step in steps.items():
+            steps_of.setdefault(n, set()).add(step)
+    # One 1-GPU step cannot carry shards that stepped apart: no rescaling of the moments keeps the next updates.
+    apart = sorted(n for n, seen in steps_of.items() if len(seen) > 1)
+    if apart:
+        return None, (
+            f"the expert parallel shards of {apart[0]} (Adam steps {sorted(steps_of[apart[0]])}), which stepped "
+            "apart"
+        )
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
     # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
@@ -626,11 +720,35 @@ def _regroup(groups, sizes, keys):
     return out if i == len(groups) else None
 
 
+def _saved_names(model, saved):
+    """Collective: the saved groups' param_names (torch named parameter groups) when every rank finds its
+    trainable parameters among them, each name once; else None."""
+    lists = [g.get("param_names") for g in saved]
+    ok = bool(saved) and all(
+        isinstance(names_, list) and len(names_) == len(g.get("params") or [])
+        for names_, g in zip(lists, saved)
+    )
+    if ok:
+        flat = [n for names_ in lists for n in names_]
+        ok = len(set(flat)) == len(flat) and {n for n, _ in _trainables(model)} <= set(flat)
+    return lists if _agree(ok) else None
+
+
 def _named_from_positional(model, inner, state_dict):
     """Collective: a 1-GPU (int-keyed) optimizer state keyed by name, through the 1-GPU parameter order."""
+    saved = state_dict.get("param_groups") or []
+    by_name = _saved_names(model, saved)
+    if by_name is not None:
+        # Exact in any parameter order; a split group's one-parameter parts pass the module-order check below.
+        name_of = {i: n for g, names_ in zip(saved, by_name) for i, n in zip(g["params"], names_)}
+        param_groups = [
+            {**{k: v for k, v in g.items() if k != "params"}, "params": list(names_)}
+            for g, names_ in zip(saved, by_name)
+        ]
+        state = {name_of[i]: e for i, e in (state_dict.get("state") or {}).items() if i in name_of}
+        return {"state": state, "param_groups": param_groups}
     names = {id(p): n for n, p in model.named_parameters()}
     groups, keys = _group_layout(model, inner, names, with_keys = True)
-    saved = state_dict.get("param_groups") or []
     sizes = [len(g.get("params") or []) for g in saved]
     if groups is not None and [len(g[1]) for g in groups] != sizes:
         groups = _regroup(groups, sizes, keys)
@@ -703,7 +821,7 @@ def _host_dtensor(value, p, local):
     Cast here: a cast in the optimizer load would rewrap it on the host device."""
     from .tp_native import _dtensor_api
 
-    if local.is_floating_point() and value.is_floating_point():
+    if local.is_floating_point() and type(value) is torch.Tensor and value.is_floating_point():
         value = value.to(dtype = local.dtype)
     stub = torch.empty((), dtype = value.dtype, device = local.device).expand(value.shape)
     out = _dtensor_api()[0].from_local(
@@ -716,6 +834,39 @@ def _host_dtensor(value, p, local):
     )
     out._local_tensor = value.contiguous()
     return out
+
+
+_GROUP_BOOKKEEPING = frozenset(("params", "param_names", "initial_lr"))
+
+
+def _same_value(a, b):
+    if torch.is_tensor(a) or torch.is_tensor(b):
+        try:
+            return torch.equal(torch.as_tensor(a).cpu(), torch.as_tensor(b).cpu())
+        except Exception:
+            return False
+    try:
+        return bool(a == b)
+    except Exception:
+        return a is b
+
+
+def _check_merged_groups(group_names, group_of, first):
+    if first is None:
+        return
+    for n in group_names:
+        other = group_of.get(n)
+        if other is None or other is first:
+            continue
+        for key in (set(first) | set(other)) - _GROUP_BOOKKEEPING:
+            if key in first and key in other and _same_value(first[key], other[key]):
+                continue
+            raise RuntimeError(
+                f"Unsloth: one optimizer parameter group of this run holds parameters the checkpoint saved in "
+                f"groups with different hyperparameters ({key} = {first.get(key, '<unset>')!r} for "
+                f"{first['params'][0] if first['params'] else '?'} vs {other.get(key, '<unset>')!r} for {n}). "
+                "Build the optimizer with the same parameter groups as the run that saved it."
+            )
 
 
 def _load_named(
@@ -755,6 +906,8 @@ def _load_named(
     # chunk, and an offloaded optimizer keeps it on the host. Moving every moment first would hold all of them
     # (8 bytes per parameter) on the device at once.
     host = bnb or callable(on_host)
+    # Else torchao low-bit Adam silently steps float32 moments.
+    quantized = _torchao_low_bit(inner)
     state, groups, index = {}, [], 0
     saved_index = {id(g): i for i, g in enumerate(named["param_groups"])}
     empty = [i for i, g in enumerate(named["param_groups"]) if not g["params"]]
@@ -762,6 +915,7 @@ def _load_named(
     for group in inner.param_groups:
         group_names = [names.get(id(p)) for p in group["params"]]
         saved = next((group_of[n] for n in group_names if n in group_of), None)
+        _check_merged_groups(group_names, group_of, saved)
         if saved is None and not group_names and empty:
             saved = named["param_groups"][empty.pop(0)]
         origin.append(
@@ -787,6 +941,8 @@ def _load_named(
                 for key, value in entry.items():
                     if torch.is_tensor(value) and value.ndim > 0:
                         value = _to_local(f"{n} ({key})", value, smap, local)
+                        if quantized:
+                            value = _requantize(inner, key, value, local)
                         wrap = _is_dtensor(p) and not bnb
                         if wrap and host:
                             value = _host_dtensor(value, p, local)
@@ -832,10 +988,24 @@ def remap_scheduler_state(optimizer, state):
     origin, saved = mapping
     if origin == list(range(saved)):
         return state
-    return {
-        k: ([v[i] for i in origin] if isinstance(v, list) and len(v) == saved else v)
-        for k, v in state.items()
-    }
+    return _remap_scheduler(state, origin, saved)
+
+
+# Allowlist, not list length: SequentialLR's `_milestones` can match the group count by chance.
+_PER_GROUP_SCHEDULER_KEYS = frozenset(
+    ("base_lrs", "_last_lr", "lr_lambdas", "min_lrs", "max_lrs", "base_momentums", "max_momentums")
+)
+
+
+def _remap_scheduler(state, origin, saved):
+    out = {}
+    for k, v in state.items():
+        if k in _PER_GROUP_SCHEDULER_KEYS and isinstance(v, list) and len(v) == saved:
+            v = [v[i] for i in origin]
+        elif k == "_schedulers" and isinstance(v, list):
+            v = [_remap_scheduler(c, origin, saved) if isinstance(c, dict) else c for c in v]
+        out[k] = v
+    return out
 
 
 def portable_load_optimizer(model, optimizer, state_dict):

@@ -107,23 +107,29 @@ def trainer_reports(zoo, tmp_path_factory):
 LAYERS, GA = 4, 4
 
 
-@pytest.mark.parametrize("arm", ["skip", "prefetch2", "dropout", "moe", "full_mixed"])
+@pytest.mark.parametrize(
+    "arm", ["skip", "prefetch2", "dropout", "moe", "full_mixed", "offload", "offload_full"]
+)
 def test_windows_are_bitwise_standard_with_one_gather_per_unit_and_pass(engine_reports, arm):
     for rank, r in engine_reports.items():
         a = r[arm]
         assert a["windows"] == 1 and a["aborts"] == 0, (rank, a)
         assert a["losses_equal"] and a["grads_bitwise"] and a["weights_bitwise"], (rank, a)
         assert a["fsdp2"]["unit_reduces"] == LAYERS and a["fsdp2"]["windows"] == 1, (rank, a)
-        # Window step: root, L forward and L - 1 backward gathers = 2 x L (the last unit stays gathered).
-        assert [s["gathers"] for s in a["head_per_step"]][1] == 2 * LAYERS, (rank, a)
+        e = a["splits"]
+        assert e == a["base_splits"] == (1 if arm in ("full_mixed", "offload_full") else 0), (
+            rank,
+            a,
+        )
+        assert [s["gathers"] for s in a["head_per_step"]][1] == 2 * LAYERS + e, (rank, a)
         if arm != "prefetch2":
-            standard = GA * (1 + LAYERS + LAYERS - 1)
+            standard = GA * (1 + e + LAYERS + LAYERS - 1)
             assert [s["gathers"] for s in a["base_per_step"]] == [standard, standard], (rank, a)
             assert [s["gathers"] for s in a["head_per_step"]][0] == standard, (rank, a)
         assert a["base_per_step"][1]["gathers"] >= GA * (1 + LAYERS + LAYERS - 1), (rank, a)
     if arm == "dropout":
         assert all(r[arm]["draws"] for r in engine_reports.values())
-    if arm == "full_mixed":
+    if arm in ("full_mixed", "offload_full"):
         assert all(r[arm]["replicated"] > 0 for r in engine_reports.values())
 
 
@@ -131,12 +137,10 @@ def test_full_finetuning_reduces_once_per_unit_within_the_fp_bound(engine_report
     for rank, r in engine_reports.items():
         a = r["each"]
         assert a["windows"] == 1 and a["losses_equal"], (rank, a)
-        # Standard: every unit and the root reduce every micro-batch; window: each unit once, the root once.
-        assert [s["reduces"] for s in a["base_per_step"]] == [GA * (LAYERS + 1)] * 2, (rank, a)
-        assert [s["reduces"] for s in a["head_per_step"]] == [GA * (LAYERS + 1), LAYERS + 1], (
-            rank,
-            a,
-        )
+        assert a["splits"] == 1, (rank, a)
+        units = LAYERS + 1 + a["splits"]
+        assert [s["reduces"] for s in a["base_per_step"]] == [GA * units] * 2, (rank, a)
+        assert [s["reduces"] for s in a["head_per_step"]] == [GA * units, units], (rank, a)
         assert a["bound"] is not None and a["bound"]["within"], (rank, a)
         assert a["max_grad_diff"] > 0 or a["grads_bitwise"], (rank, a)
 
@@ -148,15 +152,19 @@ def test_dropping_the_reductions_fails_the_comparison(engine_reports):
         assert not a["grads_bitwise"] and not a["weights_bitwise"], (rank, a)
 
 
-@pytest.mark.parametrize("arm", ["rank1_forward_abort", "rank1_backward_veto", "rank1_commit_veto"])
+@pytest.mark.parametrize(
+    "arm", ["rank1_forward_abort", "rank1_backward_veto", "rank1_commit_veto", "full_forward_abort"]
+)
 def test_a_rank_stopping_rolls_every_rank_back_to_the_standard_step(engine_reports, arm):
     for rank, r in engine_reports.items():
         a = r[arm]
         assert a["windows"] == 0 and a["aborts"] == 1 and a["fsdp2"]["rollbacks"] == 1, (rank, a)
         assert a["losses_equal"] and a["grads_bitwise"] and a["weights_bitwise"], (rank, a)
-    # rank 1 aborts at decoder layer 0 and drains units 2 and 3 for rank 0's forward.
-    assert engine_reports[1]["rank1_forward_abort"]["fsdp2"]["drained_gathers"] == 2
-    assert engine_reports[0]["rank1_forward_abort"]["fsdp2"]["drained_gathers"] == 0
+    if arm.endswith("forward_abort"):
+        assert engine_reports[1][arm]["fsdp2"]["drained_gathers"] == 2
+        assert engine_reports[0][arm]["fsdp2"]["drained_gathers"] == 0
+    if arm == "full_forward_abort":
+        assert all(r[arm]["splits"] == 1 for r in engine_reports.values())
 
 
 def test_trainer_kill_switch_and_windows_bitwise(trainer_reports):

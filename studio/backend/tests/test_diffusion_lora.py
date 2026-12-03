@@ -83,7 +83,7 @@ def test_supports_lora_matrix():
         transformer_quant = "int8",
         compiled = True,
     )
-    assert not dl.supports_lora(
+    assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "single_file", transformer_quant = "nvfp4"
     )
     assert not dl.supports_lora(
@@ -154,8 +154,8 @@ def test_lora_unavailable_reason_names_the_cause():
     assert dl.lora_unavailable_reason(engine = "diffusers", family = "lumina-2", **gguf) is None
     sdxl = dl.lora_unavailable_reason(engine = "diffusers", family = "sdxl", **gguf)
     assert "whole-pipeline" in sdxl and ".safetensors" in sdxl
-    assert "NVFP4" in dl.lora_unavailable_reason(
-        engine = "diffusers", family = "flux.1", model_kind = "pipeline", transformer_quant = "nvfp4"
+    assert "MXFP8" in dl.lora_unavailable_reason(
+        engine = "diffusers", family = "flux.1", model_kind = "pipeline", transformer_quant = "mxfp8"
     )
     assert (
         dl.lora_unavailable_reason(
@@ -172,74 +172,45 @@ def test_lora_unavailable_reason_names_the_cause():
     )
 
 
-def test_nvfp4_bakes_loras_like_int8_and_fp8_except_on_a_policy_base():
-    """The load bakes adapters before an NVFP4 quantize (diffusion._apply_loras routes nvfp4 to the baked path, the
-    Images page lists nvfp4 as a baking scheme), so the status must not say LoRAs are unavailable there."""
+def test_nvfp4_bakes_loras_like_int8_and_fp8_policy_bases_included():
     pipeline = dict(engine = "diffusers", model_kind = "pipeline", transformer_quant = "nvfp4")
-    assert dl.lora_unavailable_reason(family = "flux.2-klein", **pipeline) is None
-    assert (
-        dl.lora_unavailable_reason(
-            family = "flux.2-klein", base_repo = "black-forest-labs/FLUX.2-klein-4B", **pipeline
-        )
-        is None
-    )
-    assert dl.supports_lora(family = "flux.2-klein", compiled = True, **pipeline)
-    # A per-layer policy names Linears that PEFT's wrapping renames: refused with the way out.
     for family, base in (
+        ("flux.2-klein", None),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B"),
         ("z-image", "Tongyi-MAI/Z-Image-Turbo"),
         ("flux.1", "black-forest-labs/FLUX.1-schnell"),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1"),
         ("qwen-image", None),
     ):
-        reason = dl.lora_unavailable_reason(family = family, base_repo = base, **pipeline)
-        assert reason and "NVFP4" in reason and "FP8" in reason, (family, base)
-    # The policy is per base: another base of a policy family takes the whole-model build, which bakes.
-    assert (
-        dl.lora_unavailable_reason(
-            family = "flux.1", base_repo = "black-forest-labs/FLUX.1-dev", **pipeline
+        assert dl.lora_unavailable_reason(family = family, base_repo = base, **pipeline) is None, (
+            family,
+            base,
         )
-        is None
-    )
+        assert dl.supports_lora(family = family, base_repo = base, compiled = True, **pipeline)
     assert "MXFP8" in dl.lora_unavailable_reason(
         engine = "diffusers", family = "flux.2-klein", model_kind = "pipeline", transformer_quant = "mxfp8"
     )
 
 
-def test_generate_on_a_policy_nvfp4_base_gives_the_status_reason_not_a_reload():
-    """A reload with the adapter cannot work on a per-layer NVFP4 policy base, so generate must say what status says."""
+def test_generate_on_an_nvfp4_build_without_adapters_asks_for_the_reload():
     import threading
 
     from core.inference import diffusion as D
 
     backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
-
-    def state(family, base):
-        return types.SimpleNamespace(
+    for family, base in (
+        ("flux.1", "black-forest-labs/FLUX.1-schnell"),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B"),
+    ):
+        state = types.SimpleNamespace(
             pipe = types.SimpleNamespace(),
             family = types.SimpleNamespace(name = family),
             kind = "pipeline",
             transformer_quant = "nvfp4",
             base_repo = base,
         )
-
-    policy = state("flux.1", "black-forest-labs/FLUX.1-schnell")
-    with pytest.raises(dl.LoraSelectionError) as err:
-        backend._apply_loras(policy, [("adapter", 1.0)], threading.Event())
-    assert not isinstance(err.value, dl.LoraReloadRequiredError)
-    assert str(err.value) == dl.lora_unavailable_reason(
-        engine = "diffusers",
-        family = "flux.1",
-        model_kind = "pipeline",
-        transformer_quant = "nvfp4",
-        base_repo = "black-forest-labs/FLUX.1-schnell",
-    )
-    # A whole-model NVFP4 base still asks for the reload that bakes the adapter.
-    with pytest.raises(dl.LoraReloadRequiredError):
-        backend._apply_loras(
-            state("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B"),
-            [("adapter", 1.0)],
-            threading.Event(),
-        )
+        with pytest.raises(dl.LoraReloadRequiredError):
+            backend._apply_loras(state, [("adapter", 1.0)], threading.Event())
 
 
 def test_resolve_specs_maps_cancelled_to_diffusion_sentinel(tmp_path, monkeypatch):
