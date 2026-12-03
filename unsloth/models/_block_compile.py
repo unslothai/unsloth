@@ -3180,15 +3180,12 @@ def _shared_kv_scratch(layer, kwargs):
     return {**kwargs, "shared_kv_states": scratch}, (shared, scratch)
 
 
-# Where unsloth_zoo's Gemma 3n reentrant-checkpoint fix keeps the leaves its KV-shared layers' gradients land on:
-# an attribute of a UserDict carrier (transformers 5.23+), an item of a plain dict one (5.6 - 5.22).
+# unsloth_zoo's Gemma 3n reentrant-checkpoint gradient leaves: a UserDict attribute (transformers 5.23+), else a dict item.
 _SHARED_KV_LEAVES_KEY = "_unsloth_kv_leaves"
 
 
 def _carry_shared_kv_side_state(shared, scratch):
-    """Hand the scratch what is kept beside the K/V: a writer's recompute reads the KV-shared layers' gradient
-    leaves there to send their gradient into its own K/V. Without them the writer's k/v projections miss every
-    later layer's contribution under reentrant checkpointing. Shared by reference, so a pop reaches the carrier."""
+    """By reference: the writer's recompute must pop the carrier's leaves, else its K/V miss the readers' gradients."""
     state = getattr(shared, "__dict__", None)
     if state:
         for name, value in state.items():

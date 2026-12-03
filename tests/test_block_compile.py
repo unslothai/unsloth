@@ -3262,9 +3262,7 @@ class _InjectSharedKVGrad(torch.autograd.Function):
 
 
 def _gemma3n_style_kv_layers(M):
-    """Writer / reader pair sharing K the way unsloth_zoo's Gemma 3n fix does under reentrant checkpointing: the
-    forward stores K with no graph, so the reader (recomputed first) reads a leaf kept on the carrier and the
-    writer's recompute sends that leaf's gradient into its own K."""
+    """Writer / reader sharing K via carrier leaves, as unsloth_zoo's Gemma 3n reentrant-checkpoint fix does."""
 
     class Attn(torch.nn.Module):
         def __init__(self, store, shared):
@@ -3327,8 +3325,7 @@ def _gemma3n_style_kv_layers(M):
 
 
 def test_shared_kv_writer_recompute_sees_the_carriers_gradient_leaves(monkeypatch):
-    """Gemma 3n under reentrant checkpointing: the writer's block forward got an empty scratch carrier without the
-    leaves the KV-shared layers' gradients land on, so its k projection lost every reader's gradient."""
+    """A writer's scratch carrier without the leaves lost every reader's gradient into its k projection."""
     from collections import UserDict
     from torch.utils.checkpoint import checkpoint
 
