@@ -959,3 +959,13 @@ def test_idle_race_waits_for_a_background_video_render(monkeypatch):
     assert r.studio_busy() is True
     rendering["on"] = False
     assert r.studio_busy() is False
+
+
+def test_an_explicit_eager_load_races_and_keys_eager_arms(_isolated, monkeypatch, _card10):
+    compiled = r._plan_for_load(_fam("flux.1"), _target(), "x", _Cls, speed_mode = "default")
+    eager = r._plan_for_load(_fam("flux.1"), _target(), "x", _Cls, speed_mode = "eager")
+    assert compiled.compiled and not eager.compiled and eager.key != compiled.key
+    assert r._plan_for_load(_fam("flux.1"), _target(), "x", _Cls).key == compiled.key
+    job = r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, speed_mode = "eager", start = False)
+    assert r._child_job(job, ["bf16"], (), 0, "out")["compiled"] is False
+    r.cancel_idle()

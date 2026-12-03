@@ -8222,6 +8222,7 @@ class DiffusionBackend:
                     transformer_cls,
                     hf_token = kwargs.get("hf_token"),
                     fast_accum = kwargs.get("transformer_quant_fast_accum"),
+                    speed_mode = kwargs.get("speed_mode"),
                     logger = logger,
                 )
         except Exception as exc:  # noqa: BLE001
@@ -8242,6 +8243,7 @@ class DiffusionBackend:
                     transformer_cls,
                     hf_token = kwargs.get("hf_token"),
                     fast_accum = kwargs.get("transformer_quant_fast_accum"),
+                    speed_mode = kwargs.get("speed_mode"),
                     logger = logger,
                 )
         except Exception as exc:  # noqa: BLE001

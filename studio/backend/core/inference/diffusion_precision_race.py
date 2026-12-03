@@ -654,6 +654,7 @@ class _Plan:
     key: str
     advisory: bool
     fast_accum: bool = True
+    compiled: bool = True
 
 
 def _plan_for_load(
@@ -664,6 +665,7 @@ def _plan_for_load(
     *,
     hf_token: Optional[str] = None,
     fast_accum: Optional[bool] = None,
+    speed_mode: Optional[str] = None,
 ) -> Optional[_Plan]:
     """The verdict key for this load from the cached config only: no download, model or GPU work."""
     from .diffusion_transformer_quant import (
@@ -725,7 +727,9 @@ def _plan_for_load(
     card = _smoke_cache_device_key(
         str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
     )
-    arm = "compiled" if _compiled_arms(target) else "eager"
+    # An explicit `eager` load never compiles its denoiser; unset / default / max do.
+    compiled = _compiled_arms(target) and str(speed_mode or "").strip().lower() != "eager"
+    arm = "compiled" if compiled else "eager"
     fast = _resolve_fast_accum(fast_accum)
     sig = config_signature(config) + (f"|fa{int(fast)}" if FP8 in formats else "")
     return _Plan(
@@ -738,6 +742,7 @@ def _plan_for_load(
         key = _entry_key(family, formats, sig, arm),
         advisory = tuple(cap) in _ADVISORY_CAPS,
         fast_accum = fast,
+        compiled = compiled,
     )
 
 
@@ -749,6 +754,7 @@ def prepare_for_load(
     *,
     hf_token: Optional[str] = None,
     fast_accum: Optional[bool] = None,
+    speed_mode: Optional[str] = None,
     logger: Any = None,
 ) -> Optional[PrecisionVerdict]:
     """Lookup only (no timing, compiling or allocation): sets the active verdict from the saved one. Never raises."""
@@ -756,7 +762,13 @@ def prepare_for_load(
     plan = None
     try:
         plan = _plan_for_load(
-            fam, target, base, transformer_cls, hf_token = hf_token, fast_accum = fast_accum
+            fam,
+            target,
+            base,
+            transformer_cls,
+            hf_token = hf_token,
+            fast_accum = fast_accum,
+            speed_mode = speed_mode,
         )
     except Exception as exc:  # noqa: BLE001
         if logger is not None:
@@ -948,7 +960,7 @@ def _child_job(job: _IdleJob, formats: list, timed: tuple, index: int, out: str)
         "tokens": DEFAULT_TOKENS,
         "budget_ms": budget_ms(),
         "fast_accum": bool(job.plan.fast_accum),
-        "compiled": bool(_compiled_arms(job.target)),
+        "compiled": bool(job.plan.compiled),
         "out": out,
     }
 
@@ -1313,12 +1325,19 @@ def queue_after_load(
     *,
     hf_token: Optional[str] = None,
     fast_accum: Optional[bool] = None,
+    speed_mode: Optional[str] = None,
     logger: Any = None,
     start: bool = True,
 ) -> Optional[_IdleJob]:
     try:
         plan = _plan_for_load(
-            fam, target, base, transformer_cls, hf_token = hf_token, fast_accum = fast_accum
+            fam,
+            target,
+            base,
+            transformer_cls,
+            hf_token = hf_token,
+            fast_accum = fast_accum,
+            speed_mode = speed_mode,
         )
         if plan is None:
             return None
