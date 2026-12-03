@@ -93,8 +93,8 @@ def _fp32_logits(kernel, weight):
     mode = kernel.__globals__.get("_logits_mode")
     if not callable(mode):
         return False
-    fp32_logits, exact = mode(weight.device, weight.dtype)
-    return bool(fp32_logits or exact)
+    # Exact-target mode (UNSLOTH_LOGPROB_FP32_LOGITS=2) still normalizes over 16-bit logits.
+    return bool(mode(weight.device, weight.dtype)[0])
 
 
 def _fused_ok(kernel, hidden, weight, bias, logit_scale, softcap, target_ids, temperature):

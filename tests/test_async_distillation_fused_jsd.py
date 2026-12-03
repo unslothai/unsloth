@@ -396,6 +396,17 @@ def test_kill_switch_and_unsupported_inputs_run_trl_bitwise(tmp_path, zoo_kernel
     assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 1, "stock": 5}
 
 
+def test_bf16_head_needs_full_vocab_fp32_logits():
+    # (fp32 logits, exact target only): exact-target mode still normalizes over bf16 logits, so it keeps TRL's loop.
+    fused = _load_fused()
+    weight = types.SimpleNamespace(dtype = torch.bfloat16, device = torch.device("cuda", 0))
+    for mode, expected in (((True, False), True), ((False, True), False), ((False, False), False)):
+        kernel = types.SimpleNamespace(
+            __globals__ = {"_logits_mode": lambda device, dtype, m = mode: m}
+        )
+        assert fused._fp32_logits(kernel, weight) is expected, mode
+
+
 def test_out_of_vocab_id_keeps_trl_error(tmp_path, zoo_kernel):
     fused, head = _patched(tmp_path, zoo_kernel)
     case = _inputs(seed = 5)
