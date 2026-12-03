@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared stand-in for a remote Unsloth instance.
-
-Both Remote Unsloth suites need a live peer that answers the capabilities handshake,
-records every body posted to it, and streams SSE back; both then read that stream the
-same way. Only what each peer puts in the chat frames differs, so that is all the suites
-keep for themselves.
-"""
+"""A live stand-in for a remote Unsloth instance, shared by both Remote Unsloth suites."""
 
 from __future__ import annotations
 
@@ -19,8 +13,6 @@ from starlette.requests import Request
 
 from core.inference import remote_unsloth
 
-# tools=True: the peer the suites treat as normal. Pass build_handshake(tools=False) for a
-# host started with --disable-tools, or None for one too old to have the route at all.
 HANDSHAKE = remote_unsloth.build_handshake(studio_version = "test", tools = True)
 
 
@@ -29,8 +21,6 @@ def ui_request(
     ui_events: bool = True,
     extra: Optional[dict] = None,
 ) -> Request:
-    """A chat request as the routes see it, opted in to Unsloth's UI control frames or not."""
-
     async def receive() -> dict:
         return {"type": "http.disconnect"}
 
@@ -51,11 +41,7 @@ def ui_request(
 
 
 async def read_sse(response, frames: list[dict], raw: list[str]) -> None:
-    """Drain a StreamingResponse, appending its parsed data frames and the raw text as received.
-
-    Comment lines and [DONE] stay in `raw` and out of `frames`: a test asserting on `raw` is
-    usually checking that a comment survived the relay, which parsing away would hide.
-    """
+    # Comment lines stay in `raw`: tests check that a heartbeat survived the relay.
     async for part in response.body_iterator:
         text = part.decode() if isinstance(part, bytes) else part
         raw.append(text)
@@ -66,11 +52,6 @@ async def read_sse(response, frames: list[dict], raw: list[str]) -> None:
 
 
 class Peer(BaseHTTPRequestHandler):
-    """Base peer: answers the handshake, records posts, and leaves the chat frames to subclasses.
-
-    Subclasses override handle_post (and optionally handle_get) for their own paths.
-    """
-
     protocol_version = "HTTP/1.1"
     handshake: Optional[dict] = HANDSHAKE
 
@@ -97,7 +78,6 @@ class Peer(BaseHTTPRequestHandler):
         self.send_body(404, b'{"detail":"Not Found"}', "application/json")
 
     def record_post(self) -> dict:
-        """Read and keep the posted body, tagged with the headers and path the peer saw."""
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         body["_headers"] = {k.lower(): v for k, v in self.headers.items()}
