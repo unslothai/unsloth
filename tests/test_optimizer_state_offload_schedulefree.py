@@ -66,9 +66,11 @@ if schedulefree is not None:
         adamw_loop = lambda p: schedulefree.AdamWScheduleFree(
             p, lr = 1e-2, warmup_steps = 2, foreach = False
         ),
-        radam = lambda p: schedulefree.RAdamScheduleFree(p, lr = 1e-2),
         sgd = lambda p: schedulefree.SGDScheduleFree(p, lr = 1e-2, warmup_steps = 2),
     )
+    # RAdamScheduleFree is new in schedulefree 1.4.
+    if hasattr(schedulefree, "RAdamScheduleFree"):
+        _FACTORIES["radam"] = lambda p: schedulefree.RAdamScheduleFree(p, lr = 1e-2)
 
 
 def _params():
