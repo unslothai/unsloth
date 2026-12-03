@@ -7330,10 +7330,8 @@ def _load_optimizer_local_state(optimizer, saved):
     param_of = dict(zip(saved_ids, params))
     wrap = {tuple(x) for x in saved["dtensor"]}
     param_groups = saved["param_groups"]
-    # UNSLOTH_OFFLOAD_OPTIMIZER_STATE / the CPU optimizer step: the moments stay on the host and load as those
-    # loaders load them (portable_resume._load_named does the same). Moving each one to the device first held
-    # the whole state there at once (8 bytes per parameter / tp: about 16 GB per GPU for a Qwen3-4B full
-    # finetune at tp = 2) before the offloader put it back.
+    # Offloaded state (state_offload / cpu_offload_step) stays on the host, as in portable_resume._load_named:
+    # moving it to the device first held all of it there at once.
     on_host = getattr(getattr(inner, "_unsloth_state_offloader", None), "load_on_host", None)
     if not callable(on_host):
         on_host = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "load_on_host", None)
@@ -7385,7 +7383,7 @@ def _load_optimizer_local_state(optimizer, saved):
         _align_param_group_keys(inner, {"param_groups": param_groups})
     loaded = {"state": state, "param_groups": param_groups}
     if host:
-        # The class method: the instance's load_state_dict may be the offloader's own override.
+        # The class method: the instance's load_state_dict is the offloader's override.
         return on_host(functools.partial(type(inner).load_state_dict, inner), loaded)
     inner.load_state_dict(loaded)
 
