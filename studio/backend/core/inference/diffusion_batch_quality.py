@@ -228,7 +228,7 @@ def path_of(verdict: Any) -> str:
 
 
 def device_class(state: Any) -> Optional[str]:
-    """The card's model name (``NVIDIA A100-SXM4-40GB``), None off CUDA / ROCm or when it cannot be read."""
+    """The card's model name (``NVIDIA A100-SXM4-40GB``, ``Apple M5 Max``), None when unknown."""
     named = getattr(state, "device_name", None)
     if isinstance(named, str) and named:
         return named
@@ -237,6 +237,8 @@ def device_class(state: Any) -> Optional[str]:
     card = card_of(state)
     if card is None:
         return None
+    if card.startswith("mps"):
+        return _mps_class()
     if card not in _DEVICE_CLASS:
         try:
             import torch
@@ -246,13 +248,30 @@ def device_class(state: Any) -> Optional[str]:
     return _DEVICE_CLASS[card]
 
 
+def _mps_class() -> Optional[str]:
+    """The Mac's chip (``Apple M5 Max``): numerics are the chip's, so core count and memory do not split verdicts."""
+    from .diffusion_probe_cache import mps_identity
+
+    found = mps_identity()
+    return str(found["chip"]) if found else None
+
+
+def _pipe_on_mps(pipe: Any) -> bool:
+    model = getattr(pipe, "transformer", None)
+    if model is None or not hasattr(model, "parameters"):
+        return False
+    for param in model.parameters():
+        return param.device.type == "mps"
+    return False
+
+
 def pipe_device_class(pipe: Any) -> Optional[str]:
-    """Card of the pipe's first CUDA weight, else its execution device, else the current device; None without CUDA."""
+    """Card of the pipe's first CUDA weight, else its execution device, else the current device; the chip on MPS."""
     try:
         import torch
 
         if not torch.cuda.is_available():
-            return None
+            return _mps_class() if _pipe_on_mps(pipe) else None
         index = None
         model = getattr(pipe, "transformer", None)
         if model is not None and hasattr(model, "parameters"):
