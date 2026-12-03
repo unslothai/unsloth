@@ -1495,20 +1495,19 @@ def ensure_ssm_runtime(
 
 def _rocm_mamba_ssm_hint(env: dict[str, str] | None) -> str:
     """ROCm has no prebuilt mamba-ssm, so install-kernels cannot help: name what the source build lacked."""
-    if (
-        sys.platform == "win32"
-        or is_windows_wheel_env(env)
-        or not pinned_source_build_supported(env)
-    ):
-        return "ROCm has no prebuilt mamba-ssm and it cannot be built from source here; load a GGUF of the model instead."
+    no_build = "ROCm has no prebuilt mamba-ssm and it cannot be built from source here; load a GGUF of the model instead."
+    if sys.platform == "win32" or is_windows_wheel_env(env):
+        return no_build
     from utils.utils import package_installs_offline
 
-    # Offline blocks the Triton-only wheel too, so the HIP SDK would not help.
+    # Offline blocks the Triton-only wheel too, so neither the HIP SDK nor a torch downgrade helps.
     if package_installs_offline():
         return (
             "Package installs are offline on this machine, so mamba-ssm could not be downloaded "
             "or built; reload once online, or load a GGUF of the model instead."
         )
+    if not pinned_source_build_supported(env):
+        return no_build
     if not shutil.which("hipcc"):
         why = "hipcc was not found on PATH"
     else:
