@@ -1702,6 +1702,35 @@ def test_mixed_k_and_v_cache_types_leave_the_sidecar_alone(tmp_path):
     assert backend.spec_fallback_reason is None
 
 
+@pytest.mark.parametrize("device", ["Vulkan1", "Vulkan0,Vulkan1"])
+def test_a_passed_vulkan_device_other_than_the_priced_card_leaves_the_sidecar_alone(
+    tmp_path, device
+):
+    """Only Vulkan0 was priced; a pass-through --device that picks another device makes no call."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    backend._is_vulkan_backend = lambda _binary = None: True
+
+    result = _launch_auto_8k(
+        backend, gguf, dspark_draft_path = str(sidecar), extra_args = ["--device", device]
+    )
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_passed_vulkan_device_naming_the_priced_card_is_still_gated(tmp_path):
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    backend._is_vulkan_backend = lambda _binary = None: True
+
+    result = _launch_auto_8k(
+        backend, gguf, dspark_draft_path = str(sidecar), extra_args = ["--device", "Vulkan0"]
+    )
+
+    assert "draft-dspark" not in result["cmd"]
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
 def test_a_spill_that_fewer_slots_remove_keeps_the_sidecar(tmp_path):
     """Slot KV, not weights, is what spills: the slot pass puts the target on the 24 GB card."""
     gb = 1024**3

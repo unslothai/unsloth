@@ -30225,6 +30225,7 @@ class LlamaCppBackend:
                                     _env,
                                     1,
                                     is_vulkan_backend = is_vulkan_backend,
+                                    gpu_indices = [gpus[0][0]],
                                 )
                                 or parse_ctx_override(extra_args) == 0
                                 or _last_flag_value(extra_args, _FIT_CTX_FLAGS) is not None
