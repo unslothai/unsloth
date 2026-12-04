@@ -80,10 +80,10 @@ def low_bit_sampling_overrides(
 ) -> Dict[str, Any]:
     """Qwen4 1-bit and IQ2_XXS quants only: {min_p, presence_penalty}. The quant comes from ``variant`` (a GGUF
     variant label such as UD-IQ1_S) or, for a local file, the identifier's file name. {} for everything else."""
-    if not model_identifier or get_inference_family(model_identifier) != "qwen4":
+    if not isinstance(model_identifier, str) or get_inference_family(model_identifier) != "qwen4":
         return {}
     for text in (variant, model_identifier):
-        if text and _QWEN4_LOW_BIT_LABEL_RE.search(text.lower()):
+        if isinstance(text, str) and _QWEN4_LOW_BIT_LABEL_RE.search(text.lower()):
             return dict(_QWEN4_LOW_BIT_SAMPLING)
     return {}
 
@@ -272,7 +272,7 @@ def resolve_effective_sampling(
     # One-argument call unless a variant is known, so existing callers and stubs see the same call.
     recommended = (
         _recommended_sampling(model_id or "", variant)
-        if variant
+        if isinstance(variant, str) and variant
         else _recommended_sampling(model_id or "")
     )
     if thinking is not None and "qwen3" in (model_id or "").lower():

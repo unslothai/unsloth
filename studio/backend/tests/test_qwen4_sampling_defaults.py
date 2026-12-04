@@ -226,3 +226,28 @@ def test_request_sampling_uses_the_low_bit_recommendation():
         "unsloth/Qwen4-35B-A3B-GGUF", {"presence_penalty": 0.0}, variant = "UD-IQ1_S"
     )
     assert explicit["presence_penalty"] == 0.0
+
+
+def test_anthropic_and_defaults_route_pass_the_loaded_quant():
+    """Every GGUF sampling resolver gets the loaded variant, so Hub loads of the low-bit quants are guarded on
+    /v1/messages and the sampling-defaults route as on chat completions."""
+    src = (_backend_root / "routes" / "inference.py").read_text(encoding = "utf-8")
+    import re
+
+    anthropic = src[src.index("_anthropic_sampling = resolve_effective_sampling(") :][:1200]
+    assert "**_loaded_variant_kwargs(llama_backend)" in anthropic
+    defaults = src[src.index("def _sampling_defaults_for(") :][:2500]
+    assert re.search(
+        r"resolve_effective_sampling\(model_id, \{\}, thinking = thinking, \*\*variant_kwargs\)",
+        defaults,
+    )
+
+
+def test_loaded_variant_kwargs_ignores_non_string_variants():
+    from types import SimpleNamespace
+    from routes.inference import _loaded_variant_kwargs
+
+    assert _loaded_variant_kwargs(SimpleNamespace(hf_variant = "UD-IQ1_S")) == {"variant": "UD-IQ1_S"}
+    assert _loaded_variant_kwargs(SimpleNamespace(hf_variant = None)) == {}
+    assert _loaded_variant_kwargs(SimpleNamespace()) == {}
+    assert _loaded_variant_kwargs(SimpleNamespace(hf_variant = object())) == {}
