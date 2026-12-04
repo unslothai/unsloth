@@ -908,17 +908,21 @@ def frozen_table_params(hf_config, full_finetuning = False) -> int:
         heads = (ngram_size - 1) * heads_per_ngram
         dim = _cfg_get(text, "ple_embed_dim") or _cfg_get(text, "hidden_size") or 0
         divisor = _cfg_get(text, "make_ngram_vocab_size_divisible_by") or 1
-        layers = _cfg_get(text, "ple_layer_ids") or [0]
+        layers = _cfg_get(text, "ple_layer_ids")
+        layers = layers if isinstance(layers, (list, tuple)) else ()
         rows = -(-(heads * base) // divisor) * divisor
         total += rows * (int(dim) // heads) * len(layers)
+    # One engram table per engram_layer_ids entry (none when the list is empty or absent).
     rows = _cfg_get(text, "engram_num_embeddings")
+    layer_ids = _cfg_get(text, "engram_layer_ids")
     head_dim = _cfg_get(text, "engram_head_dim")
     if (
         isinstance(rows, (list, tuple))
+        and isinstance(layer_ids, (list, tuple))
         and isinstance(head_dim, int)
         and os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
     ):
-        total += sum(int(r) for r in rows if isinstance(r, int)) * head_dim
+        total += sum(int(r) for r in rows[: len(layer_ids)] if isinstance(r, int)) * head_dim
     return int(total)
 
 
