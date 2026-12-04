@@ -178,7 +178,6 @@ test("each fallback alone still reads exactly as it did before", () => {
   assert.equal(cpuOnly.title, "X loaded on CPU");
   assert.equal(cpuOnly.description, CPU_FALLBACK_MESSAGE);
 
-  // A projector on the CPU keeps image input, so the load toast stays a plain success.
   const offload = loadFallbackNotice("X loaded", null, "cpu_offload");
   assert.equal(offload.title, "X loaded");
   assert.equal(offload.description, undefined);
@@ -209,7 +208,6 @@ test("a placement note is said on a success toast and gives way to any warning",
   assert.equal(informed.title, "X loaded");
   assert.equal(informed.description, note);
   assert.equal(informed.degraded, false);
-  // A projector on the CPU adds nothing: the note alone, as a success.
   const withProjector = loadFallbackNotice("X loaded", null, "cpu_offload", null, note);
   assert.equal(withProjector.title, "X loaded");
   assert.equal(withProjector.description, note);

@@ -69,8 +69,7 @@ export function loadFallbackNotice(
   offloadNotice?: { titleSuffix: string; description: string } | null,
   placementNote?: string | null,
 ): { title: string; description: string | undefined; degraded: boolean } {
-  // A projector on the CPU keeps image input and only slows image processing, so the load
-  // toast does not warn about it; the backend log still records the placement.
+  // A CPU projector still takes images, only slower, so the toast does not warn.
   if (mmprojFallbackReason === "cpu_offload") mmprojFallbackReason = null;
   const textOnly = isTextOnlyMmprojFallback(mmprojFallbackReason);
   const offload = cpuFallbackReason ? null : (offloadNotice ?? null);
