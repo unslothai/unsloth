@@ -85,6 +85,13 @@ XPU_DEVICE_BACKEND = "xpu"
 PAGED_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_8bit"
 ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER = "adamw_bnb_8bit"
 PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_32bit"
+# transformers builds these from bitsandbytes' Lion8bit / AdEMAMix8bit (Unsloth's stand-in without bitsandbytes).
+LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS = (
+    "lion_8bit",
+    "paged_lion_8bit",
+    "ademamix_8bit",
+    "paged_ademamix_8bit",
+)
 # XPU routes even 32-bit optimizer updates to Triton, which needs a SYCL toolchain.
 XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
     (
@@ -92,6 +99,7 @@ XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
         PAGED_BITSANDBYTES_TRAINING_OPTIMIZER,
         ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER,
         PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER,
+        *LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS,
     )
 )
 
