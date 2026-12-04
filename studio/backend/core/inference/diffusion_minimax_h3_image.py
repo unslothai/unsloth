@@ -3096,23 +3096,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 callback_on_step_end_tensor_inputs or ["latents"],
                 output_type,
             )
-            oom = None
-            kept = False
-            try:
-                pixels = self._render_one(*args, batch_index = index if shared else 0)
-            except torch.OutOfMemoryError as exc:
-                # retry outside this handler: its traceback holds the failed render's tensors
-                kept = self._keep_oom()
-                if not kept and not self._oom_demotable():
-                    raise
-                oom = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
-            if oom is not None:
-                if kept:
-                    gc.collect()
-                    _empty_cache()
-                elif not self._oom_demote(oom):
-                    raise torch.OutOfMemoryError(oom)
-                pixels = self._render_one(*args, batch_index = index if shared else 0)
+            pixels = self._render_one_retrying(args, index if shared else 0)
             if pixels is None:
                 break
             images.extend(pixels)
@@ -3121,6 +3105,34 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if not return_dict:
             return (images,)
         return _image_output(images)
+
+    def _render_one_retrying(self, args: tuple, batch_index: int) -> Optional[list]:
+        """``_render_one``; an OOM with blocks kept retries with keeping off, any other (or a second) OOM demotes."""
+        import torch
+
+        oom = None
+        kept = False
+        try:
+            return self._render_one(*args, batch_index = batch_index)
+        except torch.OutOfMemoryError as exc:
+            # retry outside this handler: its traceback holds the failed render's tensors
+            kept = self._keep_oom()
+            if not kept and not self._oom_demotable():
+                raise
+            oom = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
+        if kept:
+            gc.collect()
+            _empty_cache()
+            oom = None
+            try:
+                return self._render_one(*args, batch_index = batch_index)
+            except torch.OutOfMemoryError as exc:
+                if not self._oom_demotable():
+                    raise
+                oom = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
+        if not self._oom_demote(oom):
+            raise torch.OutOfMemoryError(oom)
+        return self._render_one(*args, batch_index = batch_index)
 
     @staticmethod
     def _output_size(image: Any, vae_refs: list, height: Any, width: Any) -> tuple:

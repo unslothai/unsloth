@@ -516,3 +516,32 @@ def test_spread_pricing_matches_the_a100_steps(h3i):
     assert step(12) == pytest.approx(1.235, rel = 0.05)
     six = h3i.stream_render_seconds(resident = 8, steps = 6, spread = True, kept = 4, **priced)
     assert six == pytest.approx(7.71, rel = 0.08)
+
+
+def test_a_second_oom_after_a_kept_retry_still_demotes(h3i, monkeypatch):
+    import types
+
+    import torch
+
+    monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, "5")
+    monkeypatch.setattr(h3i, "_empty_cache", lambda: None)
+    pipe = _keep_pipe(h3i, h3i.PLACE_STREAM, _FakeKeepStreamer())
+    calls, demoted = [], []
+
+    def render(*_a, batch_index = 0):
+        calls.append(batch_index)
+        if len(calls) == 1:
+            pipe._keep_for_denoise([{"stats": {"canvas": (2048, 2048)}, "ref_images": 0}])
+        if len(calls) < 3:
+            raise torch.OutOfMemoryError("injected")
+        return ["image"]
+
+    pipe._render_one = render
+    pipe._oom_demotable = lambda: True
+    pipe._oom_demote = lambda why: demoted.append(why) or True
+    pipe._render_one_retrying = types.MethodType(
+        h3i.MiniMaxH3ImagePipeline._render_one_retrying, pipe
+    )
+    assert pipe._render_one_retrying((), 0) == ["image"]
+    assert len(calls) == 3 and demoted == ["injected"]
+    assert pipe.__dict__.get("_unsloth_h3_keep_off") is True
