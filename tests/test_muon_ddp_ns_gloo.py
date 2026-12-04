@@ -186,3 +186,25 @@ def test_optim_args_distributed_ns():
     assert M._parse_optim_args("distributed_ns=0") == {"distributed_ns": False}
     with pytest.raises(ValueError):
         M._parse_optim_args("distributed_ns=maybe")
+
+
+def test_trainer_turns_distributed_ns_on_only_under_data_parallel(monkeypatch):
+    import types
+
+    M = _load()
+    model = torch.nn.Sequential(torch.nn.Linear(8, 8))
+    args = types.SimpleNamespace(
+        learning_rate = 1e-3,
+        weight_decay = 0.0,
+        adam_beta1 = 0.9,
+        adam_beta2 = 0.999,
+        adam_epsilon = 1e-8,
+        optim = "adamw_torch",
+        optim_args = "unsloth_muon=1",
+    )
+    monkeypatch.setattr(M, "_trainer_data_parallel", lambda: False)
+    assert "distributed_ns" not in M.get_muon_cls_and_kwargs(args, model)[1]
+    monkeypatch.setattr(M, "_trainer_data_parallel", lambda: True)
+    assert M.get_muon_cls_and_kwargs(args, model)[1]["distributed_ns"] is True
+    args.optim_args = "unsloth_muon=1,distributed_ns=false"
+    assert M.get_muon_cls_and_kwargs(args, model)[1]["distributed_ns"] is False

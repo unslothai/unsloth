@@ -740,6 +740,14 @@ def adamw_param_ids_for(model):
     return frozenset(_adamw_only_ids(model))
 
 
+def _trainer_data_parallel():
+    try:
+        import torch.distributed as dist
+        return dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+    except Exception:
+        return False
+
+
 def get_muon_cls_and_kwargs(args, model):
     global _announced
     if model is None:
@@ -756,6 +764,11 @@ def get_muon_cls_and_kwargs(args, model):
         "require_muon": True,
     }
     kwargs.update(_parse_optim_args(getattr(args, "optim_args", None)))
+    if "distributed_ns" not in kwargs and _trainer_data_parallel():
+        # The Trainer steps every DDP rank together: split Newton-Schulz across them (2x T4, Qwen3-0.6B full
+        # finetuning: optimizer step 655-739 -> 423-457 ms). Replicas that differ fall back to local steps;
+        # optim_args = "distributed_ns=false" turns it off.
+        kwargs["distributed_ns"] = True
     if not _announced:
         _announced = True
         print(
