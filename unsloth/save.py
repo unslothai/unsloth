@@ -5311,6 +5311,16 @@ def _model_basename(name_or_path, default = "model") -> str:
     if not isinstance(text, str) or not text.strip():
         return default
 
+    # HF cache snapshot (models--org--repo/snapshots/<commit>, e.g. a model trained on a cached GGUF): name it after the repo.
+    parts = text.replace("\\", "/").rstrip("/").split("/")
+    if len(parts) >= 3 and parts[-2] == "snapshots" and parts[-3].startswith("models--"):
+        commit = parts[-1].lower()
+        repo = parts[-3][len("models--") :].split("--", 1)[-1]
+        if len(commit) == 40 and all(c in "0123456789abcdef" for c in commit) and repo:
+            if repo.lower().endswith("-gguf") and len(repo) > len("-gguf"):
+                repo = repo[: -len("-gguf")]
+            return repo
+
     # A real directory wins: a POSIX directory name may legally contain a backslash.
     try:
         if os.path.isdir(text):

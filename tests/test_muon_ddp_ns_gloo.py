@@ -24,17 +24,23 @@ STEPS = 3
 SHAPES = [(48, 32), (48, 48), (48, 48), (16, 48), (4, 16, 24), (24, 40), (48,)]
 
 
-def _load():
-    path = os.path.join(ROOT, "unsloth", "optimizers", "muon.py")
-    spec = importlib.util.spec_from_file_location("_muon_ddp_under_test", path)
+def _load(filename = "muon.py"):
+    path = os.path.join(ROOT, "unsloth", "optimizers", filename)
+    spec = importlib.util.spec_from_file_location("_muon_ddp_" + filename[:-3], path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def _params(seed, sign = 1):
+def _params(
+    seed,
+    sign = 1,
+    dtype = torch.float32,
+):
     g = torch.Generator().manual_seed(seed)
-    return [torch.nn.Parameter(torch.randn(s, generator = g) * 0.1 * sign) for s in SHAPES]
+    return [
+        torch.nn.Parameter((torch.randn(s, generator = g) * 0.1 * sign).to(dtype)) for s in SHAPES
+    ]
 
 
 def _grads(
@@ -57,6 +63,7 @@ def _run(
     other = None,
     drop = None,
     hook = False,
+    sr = None,
     **kwargs,
 ):
     groups = [
@@ -69,6 +76,8 @@ def _run(
     opt = M.UnslothMuon(groups, lr = 0.02, weight_decay = 0.1, ns_dtype = ns_dtype, **kwargs)
     if hook:
         opt.register_step_pre_hook(lambda *args: None)
+    if sr is not None:
+        assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == len(params)
     for step in range(STEPS):
         for p, g in zip(params, _grads(step, seed, sign)):
             p.grad = None if step == drop_step and p.ndim >= 2 else g.to(p.dtype)
@@ -140,8 +149,14 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
         if mode == "subsets":
             # Step 0: each rank steps a different (48, 48) matrix; step 1: both step the same one.
             run["drop"] = {0: {2 - rank}, 1: {2}}
-        kwargs = dict(distributed_ns = True, hook = mode == "hooks")
-        params = _params(seed, sign)
+        kwargs = dict(
+            distributed_ns = True, hook = mode == "hooks" or (mode == "hook_rank0" and rank == 0)
+        )
+        # bf16 weights under stochastic rounding: the owner's result lands through the seeded rounding everywhere.
+        dtype = torch.bfloat16 if mode == "sr" else torch.float32
+        if mode == "sr":
+            run["sr"] = _load("bf16_stochastic_rounding.py")
+        params = _params(seed, sign, dtype)
         keep = None
         if subgroups:
             groups = [dist.new_group([0, 1]), dist.new_group([2, 3])]
@@ -162,7 +177,7 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
             owned_calls, owned_gathers = list(calls), len(gathers)
             calls.clear()
             owned_all = params + (run["other"][0] if "other" in run else [])
-            local = _params(seed, sign)
+            local = _params(seed, sign, dtype)
             if mode == "two_groups":
                 run["other"] = (_params(100 + rank), 100 + rank)
             _run(M, local, seed, ns_dtype, **run, distributed_ns = False)
@@ -292,11 +307,22 @@ def test_cache_hits_on_one_rank_only_recheck_on_every_rank():
     _assert_local(rows)
 
 
-@pytest.mark.parametrize("mode", ["hooks", "compiling"])
+def test_owned_newton_schulz_with_bf16_stochastic_rounding(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", raising = False)
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "sr")
+    _assert_local(rows)
+    assert len({r["owned"] for r in rows}) == 1
+    assert all(sum(r["owned_calls"]) < sum(r["local_calls"]) for r in rows)
+
+
+@pytest.mark.parametrize("mode", ["hooks", "hook_rank0", "compiling"])
 def test_step_hooks_and_compiling_step_locally(mode):
+    # A hook on any rank (TP / PP syncs, a rank-0 logger) makes every rank step locally, without stranding peers.
     rows = _spawn(2, torch.float32, 48 * 48 * 4, mode)
     _assert_local(rows)
-    assert all(r["owned_calls"] == r["local_calls"] and r["gathers"] == 0 for r in rows)
+    assert all(r["owned_calls"] == r["local_calls"] for r in rows)
+    if mode == "compiling":
+        assert all(r["gathers"] == 0 for r in rows)
 
 
 def test_single_process_ignores_distributed_ns():

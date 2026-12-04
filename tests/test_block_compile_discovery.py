@@ -287,6 +287,8 @@ def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
         assert wrapped == ["Qwen3NextDecoderLayer"]
         assert not getattr(Qwen4.forward, M._MARK, False)
         assert out.count("Qwen4MoeTextDecoderLayer is not block compiled") == 1
+        # The reason, not the override that brings the CheckpointError back.
+        assert "CheckpointError" in out and "UNSLOTH_BLOCK_COMPILE=1" not in out
         assert M._class_stats("Qwen4MoeTextDecoderLayer")["skipped"] == 2
         assert all(l.__dict__["_unsloth_block_mode"] == M._OFF for l in text.layers[:2])
 

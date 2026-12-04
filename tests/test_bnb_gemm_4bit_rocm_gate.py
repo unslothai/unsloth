@@ -97,3 +97,142 @@ def test_kill_switch(monkeypatch):
 def test_cuda_t4_dtypes_unchanged(monkeypatch):
     on, dtypes = _setup(monkeypatch, False, None, (7, 5))
     assert on and dtypes == (torch.float16,)
+
+
+def _rule(
+    monkeypatch,
+    capability,
+    env = None,
+):
+    _device(monkeypatch, False, None, capability)
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    return U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0))
+
+
+def test_sm89_takes_64_bf16_rows_and_follows_bitsandbytes(monkeypatch):
+    assert _rule(monkeypatch, (8, 9)) == (64, True, True)
+
+
+@pytest.mark.parametrize(
+    "clock_khz, bus_bits, ok",
+    [
+        (6251000, 192, True),  # L4, 300 GB/s
+        (8501000, 128, True),  # RTX 4060 Ti class, 272 GB/s
+        (10501000, 384, False),  # RTX 4090, 1008 GB/s: unmeasured
+        (9001000, 384, False),  # L40S, 864 GB/s
+        (None, None, False),  # torch without the fields
+        (0, 0, False),
+    ],
+)
+def test_sm89_only_with_low_memory_bandwidth(monkeypatch, clock_khz, bus_bits, ok):
+    _device(monkeypatch, False, None, (8, 9))
+    props = types.SimpleNamespace(gcnArchName = None)
+    if clock_khz is not None:
+        props.memory_clock_rate, props.memory_bus_width = clock_khz, bus_bits
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: props)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+def test_sm120_not_in_the_table(monkeypatch):
+    _device(monkeypatch, False, None, (12, 0))
+    assert not U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0))
+
+
+def test_t4_rule_unchanged(monkeypatch):
+    assert _rule(monkeypatch, (7, 5)) == (16, False, False)
+    assert U._BNB_GEMM_4BIT_SHIM_ROWS == 16
+
+
+def test_env_on_other_arch_keeps_16_rows_any_dtype(monkeypatch):
+    assert _rule(monkeypatch, (8, 0), env = "1") == (16, True, False)
+    # =1 on a table arch: every shape fused, as before
+    assert _rule(monkeypatch, (8, 9), env = "1") == (64, True, False)
+
+
+class _X:
+    def __init__(self, rows, K, dtype):
+        self.shape, self.dtype, self.is_cuda = (rows, 1, K), dtype, True
+        self.device = torch.device("cuda", 0)
+
+    def numel(self):
+        return self.shape[0] * self.shape[-1]
+
+    def data_ptr(self):
+        return 0
+
+
+def _state(N, K):
+    return types.SimpleNamespace(
+        absmax = types.SimpleNamespace(device = torch.device("cuda", 0)),
+        quant_type = "nf4",
+        shape = (N, K),
+        blocksize = 64,
+        nested = False,
+    )
+
+
+@pytest.mark.parametrize(
+    "rule, rows, dtype, picks, ok",
+    [
+        ((64, True, True), 64, torch.bfloat16, True, True),
+        ((64, True, True), 65, torch.bfloat16, True, False),  # above the arch's rows
+        (
+            (64, True, True),
+            8,
+            torch.bfloat16,
+            False,
+            False,
+        ),  # bitsandbytes would dequantize: Unsloth does
+        ((64, True, True), 8, torch.float16, True, True),
+        ((16, False, False), 8, torch.bfloat16, True, False),  # T4: fp16 only
+        ((16, False, False), 17, torch.float16, True, False),
+        ((16, False, False), 16, torch.float16, False, True),  # T4 never asks
+    ],
+)
+def test_rows_dtype_and_bitsandbytes_choice(monkeypatch, rule, rows, dtype, picks, ok):
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16,))
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_rule", lambda device: rule)
+    asked = []
+    monkeypatch.setattr(U, "_bnb_picks_fused", lambda X, q, r: asked.append(r) or picks)
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
+    with torch.no_grad():
+        assert bool(U._bnb_gemm_4bit_ok(_X(rows, 4096, dtype), W, _state(1024, 4096))) is ok
+    assert asked == ([rows] if rule[2] and rows <= rule[0] else [])
+
+
+def test_bitsandbytes_choice_is_asked_once_per_row_count(monkeypatch):
+    import sys
+
+    calls = []
+    fake = types.SimpleNamespace(
+        _gemm_4bit_use_custom_fn = lambda idx, dtype, M, N, K: calls.append((M, N, K)) or M <= 32
+    )
+    mods = {
+        "bitsandbytes": types.ModuleType("bitsandbytes"),
+        "bitsandbytes.backends": types.ModuleType("bitsandbytes.backends"),
+        "bitsandbytes.backends.cuda": types.ModuleType("bitsandbytes.backends.cuda"),
+    }
+    mods["bitsandbytes.backends.cuda"].ops = fake
+    mods["bitsandbytes.backends.cuda.ops"] = fake
+    for k, v in mods.items():
+        monkeypatch.setitem(sys.modules, k, v)
+    q = _state(12288, 4096)
+    x = _X(8, 4096, torch.bfloat16)
+    assert U._bnb_picks_fused(x, q, 8) and U._bnb_picks_fused(x, q, 8)
+    assert not U._bnb_picks_fused(x, q, 64)
+    assert U._bnb_picks_fused(_X(8, 4096, torch.float16), q, 8)
+    assert calls == [(8, 12288, 4096), (64, 12288, 4096), (8, 12288, 4096)]
+
+
+def test_bitsandbytes_without_a_choice_function_dequantizes(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules, "bitsandbytes.backends.cuda", types.ModuleType("bitsandbytes.backends.cuda")
+    )
+    monkeypatch.setitem(sys.modules, "bitsandbytes.backends.cuda.ops", None)
+    assert not U._bnb_picks_fused(_X(8, 4096, torch.bfloat16), _state(1024, 4096), 8)

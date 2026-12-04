@@ -673,6 +673,7 @@ def native_linear_class():
                     cuda_rotq.prepare()
             # this load's kill switches (probe results stay cached per card; routing is per Linear, refreshed by install)
             self._cuda_rotq_load, self._cuda_gemm_load = cuda_rotq.load_switches()
+            self._cuda_eager_load = not cuda_rotq.eager_disabled()
 
         def _widen(self, codes: Any) -> Any:
             """Exact float32 values of a row slice of ``weight_q``, as the eager branches below."""
@@ -820,6 +821,71 @@ def native_linear_class():
                 )
             else:
                 out = self._int_mm_from_q(xq, xs, x.dtype).to(x.dtype)
+            return out.reshape(*x.shape[:-1], self.out_features)
+
+        def _cuda_eager_on(self, x: Any) -> bool:
+            if not (
+                self.rot_group
+                and x.is_cuda
+                and x.dtype == torch.bfloat16
+                and not _thread_compiling()
+                and getattr(self, "_cuda_eager_load", True)
+                and getattr(self, "_cuda_rotq_load", True)
+                and cuda_rotq.shape_ok(self.in_features, self.rot_group)
+            ):
+                return False
+            # raw launches carry no autograd edge (input or trainable bias) and no autocast dtype, and tracers miss them
+            if torch.is_grad_enabled() and (
+                x.requires_grad or (self.bias is not None and self.bias.requires_grad)
+            ):
+                return False
+            if _autocast_on(x) or cuda_rotq.eager_traced():
+                return False
+            rows = x.numel() // max(1, self.in_features)
+            index = x.device.index
+            if not (self._int_mm_ok(rows) and cuda_rotq.eager_ready(index)):
+                return False
+            # No fused-dequant GEMM: ``_w8a8_rows`` fuses the epilogue, so defer to it where inductor serves it.
+            if not self._eager_gemm_on(index) and _fused_w8a8(x.device) is not None:
+                return False
+            bias = (
+                None if self.bias is None else self.bias.dtype
+            )  # the GEMM specialises on HAS_BIAS and its dtype
+            return cuda_rotq.eager_shape_warm(
+                (index, rows, self.in_features, self.out_features, bias)
+            )
+
+        def _eager_gemm_on(self, index: Any) -> bool:
+            return (
+                getattr(self, "_cuda_gemm_load", True)
+                and bool(cuda_rotq._STATE["gemm"].get(index))
+                and index not in cuda_rotq._STATE.get("gemm_probing", ())
+                and cuda_rotq.gemm_shape_ok(self.in_features, self.out_features)
+            )
+
+        def _forward_cuda_eager(self, x: Any) -> Any:
+            x2 = x.reshape(-1, self.in_features)
+            index = x.device.index
+            xq, xs = cuda_rotq._launch(x2, self.rot_group)
+            ws = self.weight_scale.view(torch.float32)
+            gemm_on = self._eager_gemm_on(index)
+            cuda_rotq.eager_note(index, gemm_on)
+            if gemm_on:
+                out = cuda_rotq._gemm_launch(xq, self.weight_q, xs, ws, self.bias)
+            else:
+                rows = x2.shape[0]
+                # cuBLAS keeps an int32 + fp32 [rows, N] pair per call: the eager row budget caps them.
+                chunk = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
+                if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
+                    out = self._int_mm_from_q(xq, xs, x.dtype).to(x.dtype)
+                else:
+                    n = -(-rows // chunk)
+                    out = torch.cat(
+                        [
+                            self._int_mm_from_q(q, s, x.dtype).to(x.dtype)
+                            for q, s in zip(torch.tensor_split(xq, n), torch.tensor_split(xs, n))
+                        ]
+                    )
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _forward_rdna(self, x: Any) -> Any:
@@ -1080,6 +1146,9 @@ def native_linear_class():
                 return self._forward_rdna(x)
             if self.act_int8 and self._cuda_rotq_on(x):
                 return self._forward_cuda_rotq(x)
+            # Uncompiled: launch the probed kernels directly, ahead of the compiled ``_w8a8_rows`` below.
+            if self.act_int8 and self._cuda_eager_on(x):
+                return self._forward_cuda_eager(x)
             if self.act_int8 and x.is_cuda and not _thread_compiling():
                 out = self._forward_fused(x)
                 if out is not None:

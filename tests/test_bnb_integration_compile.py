@@ -126,13 +126,19 @@ def _dynamo_traces_params4bit():
 
 
 def _eager_rows_on_bnb(bsz):
-    """gfx1151 eager 2-16 rows run bitsandbytes' matmul, compiled code dequantizes: equal to rounding only."""
-    return (
-        torch.version.hip is not None
-        and 2 <= bsz <= U._BNB_GEMM_4BIT_MAX_ROWS
+    """Eager rows that may run bitsandbytes' fused matmul while compiled code dequantizes, so the two agree to
+    rounding only: gfx1151 2-16 rows, and the arches that follow bitsandbytes' own choice (sm89, low bandwidth)."""
+    device = torch.device(DEVICE)
+    if not (
+        2 <= bsz <= U._BNB_GEMM_4BIT_MAX_ROWS
         and bool(U._BNB_GEMM_4BIT)
-        and U._bnb_gemm_4bit_device_ok(torch.device(DEVICE))
-    )
+        and U._bnb_gemm_4bit_device_ok(device)
+    ):
+        return False
+    if torch.version.hip is not None:
+        return bsz <= 16
+    rows, _, ask_bnb = U._bnb_gemm_4bit_device_rule(device)
+    return ask_bnb and bsz <= rows
 
 
 def _assert_compiled_matches(
@@ -493,6 +499,7 @@ def test_fast_linear_forward_compiles_fullgraph(nf4_kernels, bsz):
 def test_fast_linear_forward_cold_compile_fullgraph(nf4_kernels, monkeypatch, bsz):
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_ARCHS", {torch.cuda.get_device_capability()})
     _, block = _lora_block(dtype = torch.float16)
     fn = lambda x: U.fast_linear_forward(block.o_proj, x)
@@ -557,6 +564,7 @@ def test_fast_linear_forward_lora_under_a_different_autocast_dtype(
     if bnb_gemm:
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16, torch.bfloat16))
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_ARCHS", {torch.cuda.get_device_capability()})
         matmul_4bit = U.bnb.matmul_4bit
         monkeypatch.setattr(
