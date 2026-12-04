@@ -7979,17 +7979,25 @@ def _moe_resident_expert_share(
     return min(1.0, max(0.0, 1.0 - float(shortfall_bytes) / float(expert_bytes)))
 
 
+# Archs that take the cache whenever routed experts spill, below the band too: Qwen4's 256-expert layers route
+# few experts per token, so a hot set cached on the GPU serves most tokens even when little of the rest fits.
+_MOE_CACHE_ANY_SPILL_ARCHS = frozenset({"qwen4exp"})
+
+
 def _moe_cache_share_admits(
     resident_share: Optional[float],
     *,
     drafter: bool,
     switch: str = "auto",
+    architecture: Optional[str] = None,
 ) -> bool:
     """Whether ``--moe-cache-mib auto`` beats the --fit split at this resident share."""
     if switch != "auto":
         return switch == "on"
     if drafter and not _MOE_CACHE_WITH_DRAFTER:
         return False
+    if architecture in _MOE_CACHE_ANY_SPILL_ARCHS:
+        return resident_share is not None and resident_share < 1.0
     return (
         resident_share is not None
         and _MOE_CACHE_MIN_RESIDENT_SHARE <= resident_share <= _MOE_CACHE_MAX_RESIDENT_SHARE
@@ -31755,7 +31763,10 @@ class LlamaCppBackend:
                             _moe_resident_share_now() if _moe_cache_switch == "auto" else None
                         )
                         if not _moe_cache_share_admits(
-                            _moe_share, drafter = _mtp_will_engage, switch = _moe_cache_switch
+                            _moe_share,
+                            drafter = _mtp_will_engage,
+                            switch = _moe_cache_switch,
+                            architecture = getattr(self, "_architecture", None),
                         ):
                             _moe_cache_candidate = False
                             if _moe_cache_switch == "off":

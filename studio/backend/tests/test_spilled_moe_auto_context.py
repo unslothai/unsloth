@@ -107,3 +107,17 @@ def test_the_share_is_one_constant(tmp_path, _moe_cache_host, monkeypatch):
     monkeypatch.setattr(lc, "_SPILLED_MOE_CTX_SHARE", lc._SPILLED_MOE_CTX_SHARE / 2)
     _, narrow = _spilled_moe(tmp_path)
     assert lc._AUTO_OFFLOAD_CTX < _ctx(narrow) < _ctx(wide)
+
+
+@pytest.mark.parametrize(
+    "share, admitted",
+    [(0.05, True), (0.17, True), (0.5, True), (0.9, True), (1.0, False), (None, False)],
+)
+def test_qwen4_takes_the_expert_cache_whenever_experts_spill(share, admitted):
+    admits = lc._moe_cache_share_admits
+    assert admits(share, drafter = False, architecture = "qwen4exp") is admitted
+    # Other archs keep the measured band.
+    assert admits(0.05, drafter = False, architecture = "qwen3moe") is False
+    assert admits(0.9, drafter = False) is False
+    # The switch still wins both ways.
+    assert admits(share, drafter = False, switch = "off", architecture = "qwen4exp") is False
