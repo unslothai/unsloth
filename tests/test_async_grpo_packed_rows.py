@@ -159,8 +159,6 @@ def test_backbone_that_leaks_across_sequences_is_refused():
 
 
 def test_model_trl_tree_routes_is_left_to_trl():
-    # TRL >= 1.20 patches Qwen4-Exp / Qwen4-MoE (sdpa) and Inkling 2 (eager) layers to follow each sample's path,
-    # then sets that attention instead of its tree kernel: the position_ids self-test does not apply.
     ns = _load()
     calls = []
 

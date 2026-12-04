@@ -6433,8 +6433,7 @@ def _unsloth_patch_tree_recurrent(original):
     return patch_tree_recurrent
 
 
-# TRL >= 1.20 patches these models' own layers to follow each sample's path in a tree-packed row, and then sets the
-# attention they pack under (sdpa / eager) instead of its tree attention kernel.
+# TRL >= 1.20 routes these models' own layers along each sample's tree path, under sdpa / eager, not its tree kernel.
 _ASYNC_GRPO_TRL_TREE_ROUTERS = (
     ("trl.kernels.tree_qwen4_exp", "patch_tree_qwen4_exp"),
     ("trl.kernels.tree_inkling2", "patch_tree_inkling2"),
@@ -6496,8 +6495,7 @@ def _unsloth_async_grpo_lm_head(
             if getattr(model, "_unsloth_trl_tree_routed", False) or getattr(
                 target, "_unsloth_trl_tree_routed", False
             ):
-                # TRL patched this model's own layers to follow each sample's path (Qwen4-Exp / Qwen4-MoE under sdpa,
-                # Inkling 2 under eager), so its packed rows never rely on position_ids resets.
+                # TRL routed this model's own layers along each sample's path: no position_ids resets to test.
                 return
             if "flash" in attn and not is_vlm:
                 # Varlen flash attention reads sequence boundaries from position_ids, as TRL expects; TRL builds
