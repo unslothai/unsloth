@@ -1145,6 +1145,7 @@ class MultiLoraExperts(nn.Module):
         return out
 
     def _choose_mode(self, hidden_states: torch.Tensor, args, groups) -> None:
+        self._reprobe = False
         adapter, rows = None, None
         for u, candidate_rows in groups:
             if u is not None:
@@ -1162,12 +1163,24 @@ class MultiLoraExperts(nn.Module):
         # Cold traces cannot run the data-dependent grouped parity probe.
         if torch.compiler.is_compiling() or _grouped_disabled():
             return
+        out_of_memory = False
         try:
             reason = self._grouped_unsupported(hidden_states, args) or self._grouped_parity(
                 hidden_states, args, groups
             )
+        except torch.OutOfMemoryError:
+            # No verdict: this call runs one adapter at a time and the next call probes again (an OOM is not
+            # remembered as "grouped unsupported"). Handled after the except, so the failed probe is freed.
+            out_of_memory = True
         except Exception as error:  # noqa: BLE001 - anything unexpected keeps the per-adapter path
             reason = f"{type(error).__name__}: {error}"
+        if out_of_memory:
+            self._reprobe = True
+            _warn_once(
+                f"Unsloth: batched MoE LoRA on {type(self.base_layer).__name__} ran out of memory in its grouped "
+                "probe; this call runs one adapter at a time and the next one probes again."
+            )
+            return
         if reason is None:
             self.mode = "grouped"
             _warn_once(
@@ -1414,7 +1427,9 @@ class MultiLoraExperts(nn.Module):
             raise ValueError(
                 "Call set_multi_lora_batch(model, ...) with this batch's adapter ids first."
             )
-        if self.mode is None:
+        if self.mode is None or (
+            getattr(self, "_reprobe", False) and not torch.compiler.is_compiling()
+        ):
             self._choose_mode(hidden_states, args, _adapter_groups(batch))
         grouped = self.mode == "grouped"
         if grouped and torch.compiler.is_compiling():
