@@ -1703,10 +1703,18 @@ def _bnb_gemm_4bit_arch_ok(device):
 def _memory_gbs(device):
     """Peak DRAM bandwidth in GB/s from the reported memory clock (kHz, double data rate) and bus width, or None."""
     try:
-        # memory_clock_rate is read from the current device (torch 2.10-2.15), not the one asked for.
-        with torch.cuda.device(device) if torch.cuda.is_available() else contextlib.nullcontext():
-            props = torch.cuda.get_device_properties(device)
-            clock_khz, bus_bits = int(props.memory_clock_rate), int(props.memory_bus_width)
+        props = torch.cuda.get_device_properties(device)
+        bus_bits = int(props.memory_bus_width)
+        # memory_clock_rate reads the current device (torch 2.10-2.14): switch lazily, since
+        # torch.cuda.device would create a CUDA context on every GPU the startup scan visits.
+        swap = torch.cuda.is_available()
+        if swap:
+            prev = torch.cuda._maybe_exchange_device(torch.cuda._get_device_index(device))
+        try:
+            clock_khz = int(props.memory_clock_rate)
+        finally:
+            if swap:
+                torch.cuda._maybe_exchange_device(prev)
     except Exception:
         return None
     if clock_khz <= 0 or bus_bits <= 0:

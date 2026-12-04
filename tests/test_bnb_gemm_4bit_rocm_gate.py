@@ -269,31 +269,35 @@ def test_forward_ad_is_declined():
 
 
 def test_memory_clock_read_on_the_asked_device(monkeypatch):
-    # PyTorch reads memory_clock_rate from the current device: the helper must make the asked one current
+    # PyTorch reads memory_clock_rate from the current device: switch to the asked one lazily, never via
+    # torch.cuda.device (cudaSetDevice creates a context on every GPU the startup scan visits).
     current = [0]
     clocks = {0: 6251000, 1: 10501000}
 
-    class _Dev:
-        def __init__(self, d):
-            self.d = d if isinstance(d, int) else d.index
+    def exchange(d):
+        prev, current[0] = current[0], d
+        return prev
 
+    class _NoDevice(torch.cuda.device):
         def __enter__(self):
-            self.prev, current[0] = current[0], self.d
-
-        def __exit__(self, *a):
-            current[0] = self.prev
+            raise AssertionError("torch.cuda.device creates a CUDA context")
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.cuda, "device", _Dev)
-    monkeypatch.setattr(
-        torch.cuda,
-        "get_device_properties",
-        lambda d: types.SimpleNamespace(memory_clock_rate = clocks[current[0]], memory_bus_width = 192),
-    )
+    monkeypatch.setattr(torch.cuda, "_maybe_exchange_device", exchange)
+    monkeypatch.setattr(torch.cuda, "device", _NoDevice)
+
+    class _Props:
+        memory_bus_width = 192
+
+        @property
+        def memory_clock_rate(self):
+            return clocks[current[0]]
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: _Props())
     for first in (0, 1):
         current[0] = first
         assert round(U._memory_gbs(torch.device("cuda", 0))) == 300
-        assert round(U._memory_gbs(torch.device("cuda", 1))) == 504
+        assert round(U._memory_gbs(1)) == 504
         assert current[0] == first
 
 
