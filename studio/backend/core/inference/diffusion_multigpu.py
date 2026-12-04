@@ -1242,8 +1242,7 @@ def _record_decision(
 
 
 def note_tensor_parallel(pipe: Any, devices: Sequence[Any]) -> None:
-    """Record that the denoiser runs tensor parallel over ``devices`` (diffusion_tp2, engaged after the placement
-    refinement): the refinement's own choice becomes a rejected candidate, so status names what actually runs."""
+    """TP engages after the refinement: its choice becomes a rejected candidate, so status names what runs."""
     selection = current_selection()
     if selection is None or pipe is None:
         return
@@ -1263,7 +1262,7 @@ def note_tensor_parallel(pipe: Any, devices: Sequence[Any]) -> None:
         selection,
         "tensor_parallel",
         f"tensor parallel: the denoiser's blocks sharded over {cards}, resident on both; every step runs on both "
-        "cards",
+        "cards, so results can differ slightly from one card",
         rejected,
     )
 

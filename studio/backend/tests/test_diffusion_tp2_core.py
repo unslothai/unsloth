@@ -673,8 +673,7 @@ class _Pipe:
 
 
 def test_placed_tp_is_the_placement_decision_status_reports():
-    # Kaggle 2x T4, Krea-2 Turbo: TP-2 ran (32 sharded calls per 4 renders) while status still read "one card with
-    # 'group' offload", the refinement's choice before TP engaged
+    # Kaggle 2x T4 Krea-2 Turbo: TP-2 ran while status still showed the refinement's offload choice
     from core.inference import diffusion_multigpu as mg
 
     m = _stub(2)
@@ -692,6 +691,7 @@ def test_placed_tp_is_the_placement_decision_status_reports():
     decision = mg.placement_decision(pipe)
     assert decision.chosen == "tensor_parallel"
     assert "tensor parallel" in decision.summary and "cpu" in decision.summary
+    assert "differ slightly" in decision.summary
     kinds = [c.kind for c in decision.rejected]
     assert kinds[:2] == ["offload", "layer_split"]
     assert decision.rejected[0].reason.endswith("replaced by tensor parallel")
