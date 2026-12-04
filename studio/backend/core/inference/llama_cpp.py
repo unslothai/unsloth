@@ -31324,6 +31324,9 @@ class LlamaCppBackend:
                     # off counts; repriced on chosen cards as the placement priced it; kept only if
                     # under the occupancy cap with 256 MiB free.
                     _res_arch = getattr(self, "_architecture", None)
+                    # qwen4exp is shared with Qwen3.8-Flash-Next; the 2048 figures are Qwen4's.
+                    if _res_arch == "qwen4exp" and not self._moe_cache_on_any_spill(model_path):
+                        _res_arch = None
                     _, _res_label, _res_env = _RESIDENT_MOE_UBATCH.get(
                         _res_arch or "", (None, "MoE", None)
                     )
@@ -31337,6 +31340,9 @@ class LlamaCppBackend:
                         and not intent.cpu_fallback
                         and not _device_selection_is_cpu(extra_args, os.environ)
                         and not _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
+                        # A pass-through layer count can leave routed layers in host RAM.
+                        and not _extra_args_set_any_flag(extra_args, _GPU_LAYER_FLAGS)
+                        and not _env_fixes_gpu_layers()
                         and (not is_vulkan_backend or _res_ub_switch == "on")
                         and self._discrete_gpu_for_expert_spill(
                             gpu_indices, _detected_gpus, _shared_gpu_ids

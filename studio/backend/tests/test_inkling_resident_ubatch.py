@@ -27,6 +27,7 @@ import core.inference.llama_cpp as llama_cpp_module  # noqa: E402
 _MIB = 1024 * 1024
 # Compute buffer at the default micro-batch and the extra cost per micro-batch step.
 _CB_DEFAULT = 512 * _MIB
+_QWEN4_ID = "unsloth/Qwen4-35B-A3B-GGUF"
 
 
 def _inkling_launch(
@@ -241,7 +242,7 @@ def test_a_context_below_the_target_keeps_the_default(tmp_path, _inkling_host, _
 
 def test_an_all_gpu_qwen4_launches_with_micro_batch_2048(tmp_path, _inkling_host, _inkling_log):
     """--fit off means llama.cpp's own MoE micro-batch growth never runs, so the launch sets it."""
-    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp")
+    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID)
 
     assert cmd[cmd.index("--fit") + 1] == "off", cmd
     assert _ubatch_values(cmd) == ["2048"], cmd
@@ -255,7 +256,7 @@ def test_an_all_gpu_qwen4_launches_with_micro_batch_2048(tmp_path, _inkling_host
 
 
 def test_a_qwen4_raise_that_does_not_fit_keeps_512(tmp_path, _inkling_host, _inkling_log):
-    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", **_TIGHT)
+    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID, **_TIGHT)
 
     assert _ubatch_values(cmd) == [] and _batch_values(cmd) == [], cmd
     assert backend._n_ubatch == backend._DEFAULT_N_UBATCH
@@ -266,7 +267,9 @@ def test_a_qwen4_raise_that_does_not_fit_keeps_512(tmp_path, _inkling_host, _ink
 
 @pytest.mark.parametrize("extra_args", [["-ub", "512"], ["--ubatch-size", "1024"], ["-b", "512"]])
 def test_a_user_batch_pair_beats_the_qwen4_raise(tmp_path, _inkling_host, extra_args):
-    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", extra_args = extra_args)
+    backend, cmd = _inkling_launch(
+        tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID, extra_args = extra_args
+    )
 
     assert "2048" not in _ubatch_values(cmd), cmd
     assert backend._moe_spill_batch_restore is None
@@ -274,13 +277,13 @@ def test_a_user_batch_pair_beats_the_qwen4_raise(tmp_path, _inkling_host, extra_
 
 def test_the_qwen4_switch_is_its_own(tmp_path, _inkling_host, monkeypatch):
     monkeypatch.setenv("UNSLOTH_QWEN4_UBATCH", "off")
-    _backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp")
+    _backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID)
     assert _ubatch_values(cmd) == [], cmd
 
     monkeypatch.setenv("UNSLOTH_INKLING_UBATCH", "off")
     monkeypatch.delenv("UNSLOTH_QWEN4_UBATCH")
     (tmp_path / "b").mkdir()
-    _backend, cmd = _inkling_launch(tmp_path / "b", arch = "qwen4exp")
+    _backend, cmd = _inkling_launch(tmp_path / "b", arch = "qwen4exp", model_identifier = _QWEN4_ID)
     assert _ubatch_values(cmd) == ["2048"], cmd
 
 
@@ -291,3 +294,26 @@ def test_the_helper_raises_qwen4_to_2048():
     assert resident_raise(None, None, **on) == (None, 2048)
     assert resident_raise(1024, None, **on) == (2048, 2048)
     assert resident_raise(None, 4096, **on) == (None, 4096)
+
+
+def test_flash_next_shares_the_arch_but_not_the_qwen4_raise(tmp_path, _inkling_host, _inkling_log):
+    _backend, cmd = _inkling_launch(
+        tmp_path, arch = "qwen4exp", model_identifier = "unsloth/Qwen3.8-Flash-Next-GGUF"
+    )
+    assert _ubatch_values(cmd) == [], cmd
+    assert _inkling_log == []
+
+
+@pytest.mark.parametrize("extra_args", [["-ngl", "20"], ["--gpu-layers", "20"]])
+def test_a_pass_through_layer_count_is_not_resident(tmp_path, _inkling_host, extra_args):
+    backend, cmd = _inkling_launch(
+        tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID, extra_args = extra_args
+    )
+    assert "2048" not in _ubatch_values(cmd), cmd
+    assert backend._moe_spill_batch_restore is None
+
+
+def test_an_inherited_layer_count_is_not_resident(tmp_path, _inkling_host, monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", "20")
+    _backend, cmd = _inkling_launch(tmp_path, arch = "inkling2")
+    assert _ubatch_values(cmd) == [], cmd
