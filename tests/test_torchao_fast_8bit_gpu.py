@@ -59,6 +59,7 @@ def train(opt, params, start, steps):
     for s in range(start, start + steps):
         for p, g in zip(params, grads(params, s)):
             p.grad = g
+        torch.manual_seed(1000 + s)  # as the Trainer's rounding wrapper seeds per step
         opt.step()
 
 
@@ -160,6 +161,20 @@ out["cross_close"] = [float((a.float() - b.float()).norm() / b.float().norm()) f
 if bf16:
     ps = build(); o = make(ps, True, sr = True); train(o, ps, 0, 5)
     out["sr_ran"] = True
+# 6. bfloat16 stochastic rounding resumes bit for bit (seeds come from the per-step seeded default generator)
+if bf16:
+    ps = build(); o = make(ps, True, sr = True); train(o, ps, 0, 4)
+    buf = io.BytesIO(); torch.save({"opt": o.state_dict(), "w": [p.detach().clone() for p in ps]}, buf)
+    train(o, ps, 4, 3)
+    buf.seek(0); ck = torch.load(buf, weights_only = False)
+    ps2 = build()
+    with torch.no_grad():
+        for p, w in zip(ps2, ck["w"]):
+            p.copy_(w)
+    o2 = make(ps2, True, sr = True); o2.load_state_dict(ck["opt"]); train(o2, ps2, 4, 3)
+    out["sr_resume_bitwise"] = all(bool(torch.equal(a, b)) for a, b in zip(ps, ps2))
+out["bf16"] = bf16
+
 # 5. the fast step writes weights through raw pointers: their autograd versions advance, as an in-place op's do
 os.environ["UNSLOTH_TORCHAO_FAST_8BIT"] = "1"
 ps = build(); o = make(ps, True); train(o, ps, 0, 1)
@@ -197,8 +212,12 @@ def out():
 
 def test_bitwise_with_unsloth_kernel_on_same_layout():
     o = out()
-    assert o["fast_steps"] == 40 and o["fast_weights"] == 4
-    assert o["bitwise"] == [True, True, True, True], o["bitwise"]
+    # float16 weights stay on torchao's step (it rounds once): the half weight is fast only on a bf16 GPU
+    assert o["fast_steps"] == 40 and o["fast_weights"] == (4 if o["bf16"] else 3)
+    want = [True, True, True, True] if o["bf16"] else [True, False, True, True]
+    assert o["bitwise"] == want, o["bitwise"]
+    if o["bf16"]:
+        assert o["sr_resume_bitwise"]
     assert o["small_state"] in ("torch.bfloat16", "torch.float16") and o["small_moved"]
     assert o["steps"] == [40.0] * 5
     assert o["version_fast_steps"] == 1 and all(o["versions_bumped"]), o["versions_bumped"]

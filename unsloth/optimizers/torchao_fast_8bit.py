@@ -113,7 +113,9 @@ def _collect(optimizer):
                 or (device is not None and p.device != device)
             ):
                 continue
-            if p.dtype not in (torch.float32, torch.float16, torch.bfloat16) or g.dtype != p.dtype:
+            # float16 weights stay on torchao's step: it rounds once after decay and update, the reused kernel
+            # rounds after each, which can lose a whole small update in float16
+            if p.dtype not in (torch.float32, torch.bfloat16) or g.dtype != p.dtype:
                 continue
             if not p.is_contiguous() or not g.is_contiguous():
                 continue
@@ -146,6 +148,10 @@ def _collect(optimizer):
             device = p.device
             view["step"] = int(state["step"].item())
             out.append((slot, scalars, p, state, view))
+    # weights sharing storage would be updated by independent programs of one launch: torchao's sequential step
+    storages = [m[2].untyped_storage().data_ptr() for m in out]
+    if len(set(storages)) != len(storages):
+        return None
     return out or None
 
 
@@ -216,9 +222,9 @@ def _fast_step(optimizer):
             plan.set_grads([m[2].grad for m in part])
             seeds = None
             if stochastic and dtype is torch.bfloat16:
-                seeds = torch.randint(
-                    0, 2**62, (len(part),), generator = _generator(optimizer)
-                ).tolist()
+                # the default generator, as torchao's own rounding: the Trainer's rounding wrapper seeds it from the
+                # training seed and step, so a resumed run draws the same bits (a private generator would not)
+                seeds = torch.randint(0, 2**62, (len(part),)).tolist()
             plan.set_seeds(seeds)
             plan.launch(group_scalars)
             kernels.bump_versions(
@@ -236,15 +242,6 @@ def _fast_step(optimizer):
     return stepped
 
 
-def _generator(optimizer):
-    gen = optimizer.__dict__.get("_unsloth_torchao_fast_8bit_gen")
-    if gen is None:
-        gen = torch.Generator()
-        gen.manual_seed(torch.initial_seed() % (2**62) + 556)
-        optimizer.__dict__["_unsloth_torchao_fast_8bit_gen"] = gen
-    return gen
-
-
 def fast_torchao_8bit_step(optimizer):
     """Route a torchao Adam8bit / AdamW8bit's quantized weights through Unsloth's Triton 8-bit Adam (one launch per
     weight dtype). Returns True if it hooked the optimizer. Call before an LR scheduler wraps its step."""
@@ -259,6 +256,10 @@ def fast_torchao_8bit_step(optimizer):
         return False
 
     def step(self, closure = None):
+        if torch.compiler.is_compiling():
+            return raw(
+                self, closure
+            )  # traced: torchao's step, no counter update (it would add a guard)
         if not _enabled():
             STATS["torchao_steps"] += 1
             return raw(self, closure)
