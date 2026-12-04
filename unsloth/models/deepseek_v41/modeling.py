@@ -247,14 +247,11 @@ def _fp32_linear_forward(x, weight):
 
 
 class _FP32Linear(torch.autograd.Function):
-    """Saves the caller's own x (only when the weight trains) and weight (only when x needs a grad) and upcasts
-    again in backward: autograd on F.linear(x.float(), weight.float()) keeps fp32 copies instead (an fp32
-    [T, hidden] x per router when the weight trains, an fp32 weight copy when it is frozen). Same mm calls as
-    aten's mm backward, so outputs and grads are bitwise equal."""
+    """Saves the caller's x (only for dW) and weight (only for dX), not autograd's fp32 copies; backward uses
+    aten's mm backward calls, so bitwise equal."""
 
     @staticmethod
     def forward(ctx, x, weight):
-        # dX needs only the weight, dW only x: a frozen router keeps no copy of x.
         ctx.x_shape, ctx.x_dtype, ctx.weight_dtype = x.shape, x.dtype, weight.dtype
         ctx.device_type = x.device.type
         ctx.save_for_backward(

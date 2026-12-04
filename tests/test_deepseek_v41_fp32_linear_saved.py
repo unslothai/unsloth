@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""fp32_linear (router logits, mHC projection) must not keep fp32 copies of a bf16 x / weight for backward:
-an fp32 [T, hidden] x per router when the weight trains, an fp32 weight copy when it is frozen. Outputs and
-grads must stay bitwise equal to autograd on F.linear(x.float(), weight.float())."""
+"""fp32_linear saves no fp32 copies of a bf16 x / weight and stays bitwise equal to F.linear(x.float(), w.float())."""
 
 import pytest
 
@@ -43,7 +41,6 @@ def test_fp32_linear_saves_no_fp32_copies_and_matches(dtype, weight_trains, auto
     if dtype == torch.bfloat16:
         assert new_fp32 == 0, f"{new_fp32} bytes of fp32 copies saved for backward"
     if not weight_trains:
-        # dX needs only the weight: a frozen router must not keep x alive.
         assert x.untyped_storage().data_ptr() not in saved
     grad = torch.randn_like(out)
     out.backward(grad)
