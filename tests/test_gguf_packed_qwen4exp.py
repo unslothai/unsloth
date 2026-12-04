@@ -953,6 +953,28 @@ def test_tokenizer_reads_without_the_packed_load(fixture, tmp_path):
         AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
 
 
+@pytest.mark.parametrize("pre", ["qwen4", "qwen35"])
+def test_tokenizer_splits_like_qwen35(fixture, tmp_path, pre):
+    """`tokenizer.ggml.pre = qwen4` (Qwen4-35B-A3B) is Qwen3.5's split in llama.cpp and in the model's tokenizer.json.
+    transformers knows no `qwen4` (and older versions no `qwen35`): it fell back to GPT-2's split, which cuts a blank
+    line `\\n\\n` in two, so training and perplexity saw other tokens than llama.cpp and the model's own tokenizer."""
+    from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:7] = ["a", "\u010a", "\u010a\u010a", "!"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["\u010a \u010a"])
+    kv["tokenizer.ggml.pre"] = ("str", pre)
+    paths = _write_split(tmp_path, kv, tensors)
+    tokenizer = load_gguf_tokenizer_if_missing(
+        str(tmp_path), os.path.basename(paths[0]), local_files_only = True
+    )
+    ids = tokenizer("a!\n\na", add_special_tokens = False)["input_ids"]
+    assert tokenizer.convert_ids_to_tokens(ids) == ["a", "!", "\u010a\u010a", "a"]
+
+
 _RELOAD_PROBE = r"""
 import json, os, sys
 folder, gguf_file, tests, out = sys.argv[1:5]

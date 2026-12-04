@@ -1805,10 +1805,18 @@ _LLAMA3_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
     r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
+# Qwen3.5's tokenizer.json split (single digits, letters with their marks); llama.cpp maps `qwen35` and `qwen4` (Qwen4,
+# e.g. Qwen4-35B-A3B) to it. Older transformers know neither name; current ones only `qwen35`.
+_QWEN35_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+"
+    r"|\s+(?!\S)|\s+"
+)
 EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
     "glm4": _LLAMA3_SPLIT,
     "glm5": _LLAMA3_SPLIT,
     "inkling2": _GPT4O_SPLIT,
+    "qwen35": _QWEN35_SPLIT,
+    "qwen4": _QWEN35_SPLIT,
 }
 # `tokenizer.ggml.pre` -> Split regexes applied in order, for a pre-tokenizer transformers' one-regex table cannot hold.
 # `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
