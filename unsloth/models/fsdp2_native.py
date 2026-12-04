@@ -5007,12 +5007,40 @@ def _fsync_parent(path):
         os.close(fd)
 
 
+# Written into a complete sharded optimizer copy before it is swapped in: every shard file and its size, so a
+# copy that later lost a shard reads as incomplete (Studio's resume check). torch.distributed.checkpoint
+# reads only `.metadata` and the shards it names, so the extra file is ignored on load.
+DCP_INVENTORY = "unsloth_dcp_files.json"
+
+
+def _write_dcp_inventory(temp):
+    import json
+
+    path = os.path.join(temp, DCP_INVENTORY)
+    if os.path.exists(path):
+        return
+    files = {}
+    with os.scandir(temp) as entries:
+        for entry in entries:
+            if (
+                entry.is_file()
+                and entry.name != ".metadata"
+                and not entry.name.startswith(DCP_INVENTORY)
+            ):
+                files[entry.name] = entry.stat().st_size
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding = "utf-8") as f:
+        json.dump({"files": files}, f)
+    os.replace(tmp, path)
+
+
 def _commit_dcp_dir(temp, directory):
     """Swaps a fully written `temp` into `directory`: `directory` -> `.old`, `temp` -> `directory`,
     then `.old` and other temp leftovers go. At every point one complete copy exists, which
     _resolve_dcp_dir finds. Without `temp` a writer sharing this filesystem already swapped it."""
     if not os.path.isdir(temp):
         return
+    _write_dcp_inventory(temp)
     old, _ = _dcp_siblings(directory)
     if os.path.lexists(directory):
         if os.path.lexists(old):

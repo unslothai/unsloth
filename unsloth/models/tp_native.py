@@ -7176,6 +7176,27 @@ def _ckpt_path(directory, rank):
     return os.path.join(directory, _CKPT_DIR, f"rank{rank:05d}.pt")
 
 
+# Beside the rank files, written by rank 0 once every rank wrote its own: the rank set a resume needs, so a
+# checkpoint that lost a rank file (the last one included) reads as incomplete (Studio's resume check).
+RANK_INVENTORY = "ranks.json"
+
+
+def _write_rank_inventory(directory, subdir):
+    import json
+    import os
+
+    import torch.distributed as dist
+
+    if dist.is_initialized() and dist.get_rank() != 0:
+        return
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    path = os.path.join(directory, subdir, RANK_INVENTORY)
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding = "utf-8") as f:
+        json.dump({"world": world, "files": [f"rank{r:05d}.pt" for r in range(world)]}, f)
+    os.replace(tmp, path)
+
+
 def _atomic_torch_save(obj, path):
     """torch.save via a same-directory temp file, so a failed write leaves the previous file whole."""
     import os
@@ -7442,6 +7463,7 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
             _atomic_torch_save(scheduler.state_dict(), os.path.join(output_dir, SCHEDULER_NAME))
 
     _agree_write(write)
+    _write_rank_inventory(output_dir, _CKPT_DIR)
 
 
 _PORTABLE = object()  # _tp_resume_payload: resume from the 1-GPU adapter + optimizer.pt
