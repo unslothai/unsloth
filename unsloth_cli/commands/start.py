@@ -7119,7 +7119,7 @@ def _pi_entry_mark(value) -> str:
 
 
 def _merge_pi_user_entries(own: dict, user: dict, previous) -> dict:
-    # Drop only copies still unchanged; an entry replaced inside the session is the session's own.
+    # An entry changed inside the session is the session's own.
     for name, mark in (previous if isinstance(previous, dict) else {}).items():
         if name in own and _pi_entry_mark(own[name]) == mark:
             del own[name]
@@ -7152,7 +7152,7 @@ def _share_pi_user_file(source: Optional[Path], target: Path, previous) -> Optio
     if source is None or not source.is_file():
         return None
     user = _read_json_object(source)
-    # Pi prefers a stored login over models.json, so a user's own "unsloth" entry would replace this launch's key.
+    # Pi prefers auth.json over models.json, so a user "unsloth" login would override this launch's key.
     pinned = isinstance(user, dict) and _PI_PROVIDER in user
     if own == {} and not pinned:
         # Missing, or the {} placeholder Pi leaves; anything more is a login made in this session.
