@@ -1667,6 +1667,23 @@ def test_a_selected_igpu_beside_the_card_leaves_the_sidecar_alone(tmp_path):
     assert backend.spec_fallback_reason is None
 
 
+def test_a_spill_that_fewer_slots_remove_keeps_the_sidecar(tmp_path):
+    """Slot KV, not weights, is what spills: the slot pass puts the target on the 24 GB card."""
+    gb = 1024**3
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 24 * 1024)
+    backend._estimate_kv_cache_bytes = lambda *args, n_parallel = 1, **kwargs: (n_parallel * gb // 2)
+    # The real selectors, so the slot pass can find a count that fits.
+    del backend._select_gpus, backend._select_gpus_split_aware
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), n_parallel = 32)
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+    assert cmd[cmd.index("--fit") + 1] == "off"
+    assert int(cmd[cmd.index("--parallel") + 1]) < 32
+
+
 def test_a_host_kv_cache_is_not_charged_to_the_experts(tmp_path):
     """With --no-kv-offload an 8 GB cache stays in host RAM, so the experts keep the 16 GB card."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 16 * 1024, kv_gb = 8.0)

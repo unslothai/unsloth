@@ -29281,6 +29281,31 @@ class LlamaCppBackend:
                             )
                             if _without is None or _with is None:
                                 return None
+                            # The slot pass after this can cut slots until the target fits the card.
+                            if n_parallel > 1:
+                                _one_ctx = (
+                                    effective_ctx
+                                    if explicit_ctx
+                                    else min(effective_ctx, _FIT_MIN_CTX)
+                                )
+                                _one_kv = (
+                                    self._estimate_kv_cache_bytes(
+                                        _one_ctx,
+                                        cache_type_kv,
+                                        n_parallel = 1,
+                                        swa_full = swa_full,
+                                        kv_unified = planned_kv_unified,
+                                        n_ubatch = _ubatch_for_slots(1),
+                                        flash_attn = planned_flash_attn,
+                                    )
+                                    if _kv_offload_from_args(extra_args, _env)
+                                    else 0
+                                )
+                                _one_slot = (
+                                    _probe_base(False, 1, 1) + _one_kv + _cc_bytes(_one_ctx, 1, 1)
+                                )
+                                if _one_slot <= gpus[0][1] * 1024 * 1024:
+                                    return None
                             return _without, _with
 
                         # Measured on Inkling 2 Mini only: loop keys in either GGUF layout, Small has none.
