@@ -46,7 +46,23 @@ test("a page opens on its own only through its one claim", () => {
   assert.match(effect, /if \(autoOpen === "never" \|\| autoOpen === "wait" \|\| autoOpenAttemptedRef\.current\) return;/);
   assert.match(effect, /if \(!sandboxHtmlAutoOpens\.claim\(autoOpenClaim\) \|\| autoOpen === "declined"\) return;/);
   // Quiet: a page that opens by itself never raises a toast.
-  assert.match(effect, /\.open\(\{ sessionId, file, view: "preview" \}\)\s*\.then\(\(result\) => settle\(result\.ok \? null : result\.reason, true\)\);/);
+  assert.match(
+    effect,
+    /\.open\(\{ sessionId, file, view: "preview", stillWanted: whileThisChatShows\(\) \}\)\s*\.then\(\(result\) => settle\(result\.ok \? null : result\.reason, true\)\);/,
+  );
+  // Claimed per tool call, so a second call in the same reply that rewrites the page shows it.
+  assert.match(card, /useAuiState\(\(\{ part \}\) => \(part\.type === "tool-call" \? part\.toolCallId : null\)\)/);
+  assert.match(card, /autoOpenClaimKey\(messageId, toolCallId, sessionId, file\.name\)/);
+});
+
+test("a read that works clears the card's 'no longer available', and too large stays too large", () => {
+  const copy = card.slice(card.indexOf("const copy = "), card.indexOf("// Once per page"));
+  assert.match(copy, /setMissing\(!result\.ok && result\.reason === "missing"\)/);
+  assert.match(copy, /saveSandboxFile\(sessionId, file\)\.then\(\s*\(\) => \{\s*if \(mountedRef\.current\) setMissing\(false\);/);
+  const page = read("../src/features/chat/artifacts/default-browser-page.ts");
+  const tooLarge = page.indexOf("response.status === 413");
+  assert.ok(tooLarge > 0 && tooLarge < page.indexOf("if (!response.ok)"), "413 is read before the generic failure");
+  assert.match(page, /status === 413\) throw new PageOpenError\(/);
 });
 
 test("both preview cards take their look from one place", () => {

@@ -24,6 +24,9 @@ export type SandboxHtmlPorts = {
 
 export type SandboxHtmlTarget = { sessionId: string; file: string };
 
+/** Asked once the bytes are in: false when the chat that asked is no longer the one on screen. */
+export type StillWanted = () => boolean;
+
 export type SandboxHtmlOpenResult = { ok: true } | { ok: false; reason: SandboxOpenFailure };
 
 export type SandboxHtmlTextResult =
@@ -45,9 +48,14 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
   };
 
   return {
-    async open(target: SandboxHtmlTarget & { view: HtmlView }): Promise<SandboxHtmlOpenResult> {
+    async open(
+      target: SandboxHtmlTarget & { view: HtmlView; stillWanted?: StillWanted },
+    ): Promise<SandboxHtmlOpenResult> {
       try {
         const blob = await load(target);
+        // The browser opens a tab in whichever chat is showing: a page fetched for a chat the
+        // reader has left would land in the next one.
+        if (target.stillWanted && !target.stillWanted()) return { ok: true };
         ports.openTab(
           {
             blob,
@@ -81,7 +89,7 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
 
 export type SandboxHtmlOpener = ReturnType<typeof createSandboxHtmlOpener>;
 
-/** Remembers which pages were already offered, so a remounted message never opens one again. */
+/** Remembers which tool calls' pages were already offered, so a remounted message never opens one again. */
 export function createAutoOpenRegistry() {
   const claimed = new Set<string>();
   return {
@@ -97,6 +105,12 @@ export function createAutoOpenRegistry() {
 /** Lives as long as the app session. A chat switch does not clear it: coming back must not reopen the page. */
 export const sandboxHtmlAutoOpens = createAutoOpenRegistry();
 
-export function autoOpenClaimKey(messageId: string, sessionId: string, file: string): string {
-  return `${messageId}|${sandboxHtmlOpenKey(sessionId, file)}`;
+/** Per tool call: a later call in the same reply that rewrites the page shows the rewrite. */
+export function autoOpenClaimKey(
+  messageId: string,
+  toolCallId: string | null,
+  sessionId: string,
+  file: string,
+): string {
+  return `${messageId}|${toolCallId ?? ""}|${sandboxHtmlOpenKey(sessionId, file)}`;
 }

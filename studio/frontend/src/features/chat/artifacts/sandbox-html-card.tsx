@@ -12,6 +12,7 @@ import type { SandboxFile } from "@/components/assistant-ui/sandbox-files";
 import {
   type HtmlView,
   type SandboxHtmlTextResult,
+  type StillWanted,
   autoOpenClaimKey,
   createSandboxHtmlOpener,
   sandboxHtmlAutoOpens,
@@ -75,6 +76,12 @@ const opener = createSandboxHtmlOpener({ load: loadSandboxFile, openTab: openFil
 
 type Failure = Extract<SandboxHtmlTextResult, { ok: false }>["reason"];
 
+/** True while the chat showing now is still the one that asked for the page. */
+function whileThisChatShows(): StillWanted {
+  const chat = useBrowserStore.getState().chat;
+  return () => useBrowserStore.getState().chat === chat;
+}
+
 function failureMessage(reason: Failure, name: string, panelAvailable: boolean): string {
   if (reason === "missing") return `${name} is no longer available.`;
   if (reason === "too-large") {
@@ -124,7 +131,7 @@ function SandboxHtmlCard({
   const openInPanel = useCallback(
     async (view: HtmlView, quiet = false) => {
       setBusy(true);
-      const result = await opener.open({ sessionId, file, view });
+      const result = await opener.open({ sessionId, file, view, stillWanted: whileThisChatShows() });
       settle(result.ok ? null : result.reason, quiet);
     },
     [file, sessionId, settle],
@@ -154,15 +161,21 @@ function SandboxHtmlCard({
   const copy = () =>
     void copyToClipboardFrom(async () => {
       const result = await opener.readText({ sessionId, file });
+      // Read fine: a card that said the file was gone is wrong now.
+      if (mountedRef.current) setMissing(!result.ok && result.reason === "missing");
       if (result.ok) return result.text;
-      settle(result.reason, true);
       throw new Error(result.reason);
     }).then((ok) => (ok ? toast.success("HTML copied") : toast.error("Couldn't copy the HTML.")));
 
   const download = () =>
-    void saveSandboxFile(sessionId, file).catch((error) => {
-      if (!isDownloadCancelled(error)) toast.error(`Could not save ${title}.`);
-    });
+    void saveSandboxFile(sessionId, file).then(
+      () => {
+        if (mountedRef.current) setMissing(false);
+      },
+      (error) => {
+        if (!isDownloadCancelled(error)) toast.error(`Could not save ${title}.`);
+      },
+    );
 
   // Once per page: the registry outlives this mount, so a remounted message stays quiet.
   const autoOpenAttemptedRef = useRef(false);
@@ -173,7 +186,7 @@ function SandboxHtmlCard({
     if (!sandboxHtmlAutoOpens.claim(autoOpenClaim) || autoOpen === "declined") return;
     // Quiet: a page that opens by itself raises no toast when its file is already gone.
     void opener
-      .open({ sessionId, file, view: "preview" })
+      .open({ sessionId, file, view: "preview", stillWanted: whileThisChatShows() })
       .then((result) => settle(result.ok ? null : result.reason, true));
   }, [autoOpen, autoOpenClaim, file, sessionId, settle]);
 
@@ -268,6 +281,8 @@ function SandboxHtmlCard({
 
 function SandboxHtmlCards({ sessionId, files }: { sessionId: string; files: SandboxFile[] }) {
   const messageId = useAuiState(({ message }) => message.id);
+  // Two calls in one reply can write the same file; each is its own page to show.
+  const toolCallId = useAuiState(({ part }) => (part.type === "tool-call" ? part.toolCallId : null));
   const messageCreatedAtMs = useAuiState(({ message }) =>
     message.createdAt instanceof Date ? message.createdAt.getTime() : null,
   );
@@ -288,7 +303,7 @@ function SandboxHtmlCards({ sessionId, files }: { sessionId: string; files: Sand
           sessionId={sessionId}
           file={file.name}
           autoOpen={autoOpen}
-          autoOpenClaim={autoOpenClaimKey(messageId, sessionId, file.name)}
+          autoOpenClaim={autoOpenClaimKey(messageId, toolCallId, sessionId, file.name)}
         />
       ))}
     </div>

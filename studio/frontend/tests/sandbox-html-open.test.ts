@@ -97,6 +97,23 @@ test("a file that is gone opens no tab and says why", async () => {
   assert.equal(broken.loads.length, 2);
 });
 
+test("a page fetched for a chat the reader has left opens no tab there", async () => {
+  let shown = "chat-a";
+  const pending: ((blob: Blob) => void)[] = [];
+  const { opener, opened } = harness(() => new Promise<Blob>((resolve) => pending.push(resolve)));
+  const asked = shown;
+  const left = opener.open({ sessionId: "t1", file: "page.html", view: "preview", stillWanted: () => shown === asked });
+  shown = "chat-b";
+  pending[0](page("for chat a"));
+  assert.deepEqual(await left, { ok: true });
+  assert.equal(opened.length, 0);
+  // Still on the same chat: it opens as usual.
+  const stayed = opener.open({ sessionId: "t1", file: "page.html", view: "preview", stillWanted: () => true });
+  pending[1](page("for chat b"));
+  assert.deepEqual(await stayed, { ok: true });
+  assert.equal(opened.length, 1);
+});
+
 test("the page text is refused over the limit, measured on the bytes read", async () => {
   const { opener } = harness(async () => page("héllo wörld ✓"));
   assert.deepEqual(await opener.readText({ sessionId: "t1", file: "page.html" }), { ok: true, text: "héllo wörld ✓" });
@@ -113,10 +130,12 @@ test("the page text is refused over the limit, measured on the bytes read", asyn
 
 test("a page is offered once per message, however often the message remounts", () => {
   const registry = createAutoOpenRegistry();
-  const key = autoOpenClaimKey("m1", "t1", "page.html");
+  const key = autoOpenClaimKey("m1", "call_1", "t1", "page.html");
   assert.equal(registry.claim(key), true);
   assert.equal(registry.claim(key), false);
-  // The same file written again by a later message is a new page to show.
-  assert.equal(registry.claim(autoOpenClaimKey("m2", "t1", "page.html")), true);
-  assert.equal(registry.claim(autoOpenClaimKey("m1", "t2", "page.html")), true);
+  // The same file written again, by a later call in the same reply or by a later message, is a new page to show.
+  assert.equal(registry.claim(autoOpenClaimKey("m1", "call_2", "t1", "page.html")), true);
+  assert.equal(registry.claim(autoOpenClaimKey("m2", "call_1", "t1", "page.html")), true);
+  assert.equal(registry.claim(autoOpenClaimKey("m1", "call_1", "t2", "page.html")), true);
+  assert.equal(registry.claim(autoOpenClaimKey("m1", null, "t1", "page.html")), true);
 });

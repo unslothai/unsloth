@@ -25,6 +25,8 @@ export async function openInDefaultBrowser(page: string | (() => Promise<string>
         allow_network: useChatRuntimeStore.getState().allowArtifactNetworkAccess,
       }),
     });
+    // The server counts the page as it will serve it, a little more than the page itself.
+    if (response.status === 413) throw new PageOpenError("This page is too large to open in your browser.");
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const { path } = (await response.json()) as { path: string };
     const url = new URL(apiUrl(path), window.location.href).href;
