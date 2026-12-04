@@ -367,3 +367,19 @@ def test_an_explicit_mtp_keeps_its_reserve_below_the_residency_floor(tmp_path, m
     assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
         lc._SPILLED_MOE_MTP_SCRATCH_MIB
     )
+
+
+@pytest.mark.parametrize(
+    "load_kwargs",
+    [dict(spec_draft_n_max = 3), dict(extra_args = ["--spec-draft-n-max", "3"])],
+    ids = ["request", "extras"],
+)
+def test_an_explicit_depth_keeps_mtp_below_the_residency_floor(tmp_path, monkeypatch, load_kwargs):
+    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share: True)
+    backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF", **load_kwargs)
+    _, flash_cmd = _spilled_hybrid_launch(tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF")
+    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+    assert _flag(cmd, "--spec-draft-n-max") == "3", cmd
+    assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
+        lc._SPILLED_MOE_MTP_SCRATCH_MIB
+    )

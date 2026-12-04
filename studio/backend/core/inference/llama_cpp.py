@@ -32908,6 +32908,13 @@ class LlamaCppBackend:
                 # buffer regrows past it after the first prompt, so keep that growth free too.
                 _regrowth_mib = 0
                 _regrowth_of = ("Inkling 2", "compute buffer's")
+                # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
+                _spill_mtp_stands_down = (
+                    _spec_canon == "auto"
+                    and spec_draft_n_max is None
+                    and _extra_args_spec_draft_n_max(extra_args) is None
+                    and _spill_mtp_below_floor(_spill_mtp_share)
+                )
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
                     _regrowth_mib = self._inkling2_fit_regrowth_mib(
                         # No -c: the fitter picks the context, from the --fit-ctx floor up.
@@ -32918,10 +32925,7 @@ class LlamaCppBackend:
                         n_parallel = n_parallel,
                         n_ctx_max = None if effective_ctx > 0 else self._context_length,
                     )
-                elif _placed_by_fitter and not (
-                    # The floor steers only Auto; an explicit MTP still runs and needs the reserve.
-                    _spec_canon == "auto" and _spill_mtp_below_floor(_spill_mtp_share)
-                ):
+                elif _placed_by_fitter and not _spill_mtp_stands_down:
                     _regrowth_mib = self._spilled_mtp_scratch_mib(
                         model_path, _spec_canon, mtp_draft_path, extra_args
                     )
@@ -33219,7 +33223,7 @@ class LlamaCppBackend:
                         )
                     ),
                     embedded_mtp_spill_keeps = self._moe_cache_on_any_spill(model_path)
-                    and not _spill_mtp_below_floor(_spill_mtp_share),
+                    and not _spill_mtp_stands_down,
                     draft_device = _draft_device,
                 )
                 # Restore the requested spec view, or the spec-mode compare never matches.
