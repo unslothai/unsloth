@@ -203,6 +203,48 @@ def _case_dropout(rank, world, tmp, repo):
     return {"plain": plain, "reentrant": reentrant, "worst": worst}
 
 
+def _case_two_forwards(rank, world, tmp, repo):
+    # a = model(A); b = model(B); a.backward(); b.backward(): A and B have equal token counts, other padding.
+    from torch.distributed.device_mesh import init_device_mesh
+
+    build, tpn, epn = _modules()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    ref = _build(build, repo)
+    if any(
+        type(b._modules.get("experts")) is torch.nn.ModuleList
+        for b in tpn.moe_blocks_with_experts(ref)
+    ):
+        raise _Skip("per-expert ModuleList experts (transformers 4.x)")
+    vocab = tpn._text_config(ref).vocab_size
+    batches = [_rows(vocab, rank), _rows(vocab, 1 - rank)]
+    os.environ["UNSLOTH_EP_DROP_PADDING"] = "1"
+    out = {}
+    for arm in ("plain", "reentrant"):
+        model = _build(build, repo)
+        if arm == "reentrant":
+            model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs = {"use_reentrant": True}
+            )
+            model.enable_input_require_grads()
+        epn.apply_expert_parallel(model, mesh)
+        epn.EP_PADDING_STATS.update(masked_calls = 0, pairs_sent = 0, pad_rows = 0, replayed = 0)
+        losses = [_loss(model, *b)[0] for b in batches]
+        for loss in losses:
+            loss.backward()
+        out[arm] = {
+            "grads": {
+                k: p.grad.detach().clone()
+                for k, p in model.named_parameters()
+                if p.grad is not None
+            },
+            "replayed": epn.EP_PADDING_STATS["replayed"],
+            "blocks": len(tpn.moe_blocks_with_experts(model)),
+        }
+    plain, reentrant = out["plain"]["grads"], out["reentrant"]["grads"]
+    worst = max(float((reentrant[k] - g).abs().max()) for k, g in plain.items())
+    return dict(out, worst = worst)
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -335,6 +377,15 @@ def test_ep_expert_dropout_under_plain_reentrant_recompute_keeps_the_first_pass_
         assert set(r["reentrant"]["grads"]) == set(r["plain"]["grads"])
         assert r["worst"] < 1e-5, r["worst"]
         assert r["reentrant"]["replayed"] == r["reentrant"]["blocks"], r["reentrant"]["replayed"]
+
+
+def test_ep_two_outstanding_reentrant_forwards_replay_their_own_rows():
+    results = _spawn("_case_two_forwards", repo = FAMILIES["qwen3_moe"])
+    assert all(r is not None and "error" not in r for r in results), results
+    for r in results:
+        assert set(r["reentrant"]["grads"]) == set(r["plain"]["grads"])
+        assert r["worst"] < 1e-5, r["worst"]
+        assert r["reentrant"]["replayed"] == 2 * r["reentrant"]["blocks"], r["reentrant"]
 
 
 def test_ep_only_trailing_padding_is_dropped():
