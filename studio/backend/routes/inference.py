@@ -25414,7 +25414,11 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
         progress = llama_backend.load_progress()
         if progress is None:
             return LoadProgressResponse()
-        resp = LoadProgressResponse(**progress)
+        # Only while the child is still loading: once ready, the load response carries the final warning.
+        notice = getattr(llama_backend, "prelaunch_load_notice", None)
+        if not isinstance(notice, str) or not notice or progress.get("phase") == "ready":
+            notice = None
+        resp = LoadProgressResponse(**progress, warning = notice)
         _log_load_progress_step(resp.fraction, resp.phase)
         return resp
     except Exception as e:
