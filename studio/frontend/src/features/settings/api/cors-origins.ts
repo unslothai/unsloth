@@ -12,8 +12,8 @@ export type CorsOriginsSettings = {
   /** set by UNSLOTH_CORS_ORIGINS at launch; shown, not editable here */
   envOrigins: string[];
   envAllowLoopback: boolean;
-  /** pages the browser was just refused, newest first */
-  blocked: string[];
+  /** pages the browser was just refused, newest first; lastSeen is epoch seconds */
+  blocked: { origin: string; lastSeen: number }[];
 };
 
 type ApiCorsOriginsSettings = {
@@ -25,7 +25,11 @@ type ApiCorsOriginsSettings = {
   env_origins: string[];
   // biome-ignore lint/style/useNamingConvention: API schema
   env_allow_loopback: boolean;
-  blocked: { origin: string }[];
+  blocked: {
+    origin: string;
+    // biome-ignore lint/style/useNamingConvention: API schema
+    last_seen: number;
+  }[];
 };
 
 function fromApi(settings: ApiCorsOriginsSettings): CorsOriginsSettings {
@@ -35,7 +39,10 @@ function fromApi(settings: ApiCorsOriginsSettings): CorsOriginsSettings {
     allowLoopback: settings.allow_loopback,
     envOrigins: settings.env_origins,
     envAllowLoopback: settings.env_allow_loopback,
-    blocked: settings.blocked.map((item) => item.origin),
+    blocked: settings.blocked.map((item) => ({
+      origin: item.origin,
+      lastSeen: item.last_seen,
+    })),
   };
 }
 

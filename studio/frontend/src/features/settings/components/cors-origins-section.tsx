@@ -147,7 +147,7 @@ export function CorsOriginsSection() {
             Allow only the ones you recognise.
           </p>
           <div className="mt-1 divide-y divide-border/50">
-            {settings.blocked.map((origin) => (
+            {settings.blocked.map(({ origin }) => (
               <OriginRow key={origin} origin={origin}>
                 <Button
                   size="sm"
