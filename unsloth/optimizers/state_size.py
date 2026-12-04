@@ -9,7 +9,7 @@ import importlib.util
 import os
 import sys
 
-__all__ = ["resolve_optim_name", "state_bytes_fn", "total_state_bytes"]
+__all__ = ["resolve_optim_name", "state_bytes_fn", "total_state_bytes", "muon_workspace_bytes"]
 
 
 def _sibling(name):
@@ -132,3 +132,22 @@ def total_state_bytes(
     if fn is None:
         return None
     return int(sum(fn(p) for p in params))
+
+
+def muon_workspace_bytes(params, model = None):
+    """Peak Newton-Schulz workspace of one UnslothMuon stack (matrices of one shape, at most _MAX_STACK_BYTES):
+    the stack, normalized and next iterates and two Gram matrices per matrix. Priced at 2-byte elements; an fp32
+    stack (CPU, fp16 on pre-Ampere) holds half as many matrices, so this bounds those too."""
+    M = _sibling("muon")
+    adamw_ids = set(M.adamw_param_ids_for(model)) if model is not None else set()
+    counts = {}
+    for p in params:
+        if p.ndim in (2, 3) and id(p) not in adamw_ids:
+            shape = tuple(p.shape[-2:])
+            counts[shape] = counts.get(shape, 0) + (1 if p.ndim == 2 else p.shape[0])
+    peak = 0
+    for (m, n), count in counts.items():
+        k = min(count, max(1, M._MAX_STACK_BYTES // max(1, m * n * 2)))
+        s = min(m, n)
+        peak = max(peak, k * (3 * m * n + 2 * s * s) * 2)
+    return peak

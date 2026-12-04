@@ -1742,3 +1742,24 @@ def test_sharded_state_is_priced_per_local_shard():
     big = torch.nn.Parameter(torch.zeros(256, 256))
     # torchao 8-bit: each of 4 shards (16384 elements) keeps its own codes, scales and 256-entry code map.
     assert S.state_bytes_fn("adamw_torch_8bit", world = 4)(big) == 4 * 2 * (16384 + 64 * 4 + 256 * 4)
+
+
+def test_muon_plan_budgets_the_newton_schulz_workspace(af):
+    """Muon keeps one momentum buffer but its step orthogonalizes stacks of up to 128 MiB: four 4096 x 4096
+    bfloat16 matrices need the stack, two iterates and two Gram matrices (640 MiB), above the fixed margin."""
+    model = torch.nn.Sequential(
+        *[
+            torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16, device = "meta")
+            for _ in range(4)
+        ]
+    )
+    model._unsloth_full_finetuning = True
+    S = _load("_test_state_size_muon_ws", "unsloth/optimizers/state_size.py")
+    ws = S.muon_workspace_bytes(list(model.parameters()))
+    assert ws == 4 * 5 * 4096 * 4096 * 2
+    plan = af.plan_auto_fit(
+        _Trainer(optim = "adamw_torch", optim_args = "unsloth_muon=1", max_length = 1),
+        model,
+        usable_bytes = 0,
+    )
+    assert plan["standard"] >= plan["grads"] + plan["states"] + ws
