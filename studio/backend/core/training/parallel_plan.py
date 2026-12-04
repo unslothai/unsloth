@@ -449,11 +449,8 @@ _GGUF_SIZES: dict = {}
 
 
 def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
-    """What a gguf_packed = True load of this GGUF holds, from its header (every shard of a split file), by
-    Core's rule (unsloth/models/gguf_packed.py gguf_layer_bytes, which offload_layers = "auto" plans with):
-    quantized decoder-block tensors stay packed at their file bytes, F32 / F16 / BF16 ones cost the larger of
-    their bytes and the 16-bit load, and the rest (embeddings, lm_head) is dequantized to 16 bit. None when
-    the header cannot be read."""
+    """Bytes a gguf_packed load holds, from the header of every shard, by Core's gguf_layer_bytes rule:
+    quantized block tensors stay packed, the rest (embeddings, lm_head, F32 / F16 / BF16) costs at least 16 bit."""
     from pathlib import Path
 
     from utils.models.model_config import colocated_split_shards
@@ -469,20 +466,26 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         return _GGUF_SIZES[key]
     sizes: Optional[dict] = {"held_bytes": 0, "elements": 0, "is_moe": False}
     try:
-        from gguf import GGUFReader
+        from gguf.constants import GGML_QUANT_SIZES
+
+        from hub.utils.gguf_header_delta import _MAX_HEADER_BYTES, _layout_of_local
+
+        # Not gguf.GGUFReader: it decodes every tokenizer KV (~7 s on an 8B).
         for shard in shards:
-            for tensor in GGUFReader(str(shard)).tensors:
-                elements, dense = int(tensor.n_elements), int(tensor.n_elements) * 2
-                if not _GGUF_BLOCK.match(tensor.name):
-                    held = max(int(tensor.n_bytes), dense)
-                elif int(tensor.tensor_type) in _GGUF_UNPACKED_TYPES:
-                    held = max(int(tensor.n_bytes), dense)
-                else:
-                    held = int(tensor.n_bytes)
-                sizes["held_bytes"] += held
+            for raw_name, dims, ggml_type, _offset in _layout_of_local(
+                shard, _MAX_HEADER_BYTES
+            ).tensors:
+                name = raw_name.decode("utf-8", "replace")
+                elements = 1
+                for dim in dims:
+                    elements *= int(dim)
+                block, type_size = GGML_QUANT_SIZES[ggml_type]
+                n_bytes, dense = elements // block * type_size, elements * 2
+                packed = _GGUF_BLOCK.match(name) and ggml_type not in _GGUF_UNPACKED_TYPES
+                sizes["held_bytes"] += n_bytes if packed else max(n_bytes, dense)
                 sizes["elements"] += elements
-                sizes["is_moe"] = sizes["is_moe"] or bool(_GGUF_EXPERTS.match(tensor.name))
-    except Exception:  # noqa: BLE001 -- an unreadable header (or no gguf package) plans without a size
+                sizes["is_moe"] = sizes["is_moe"] or bool(_GGUF_EXPERTS.match(name))
+    except Exception:  # noqa: BLE001 -- unreadable header or unknown quant type: plan without a size
         sizes = None
     if sizes is not None and not sizes["elements"]:
         sizes = None
@@ -491,9 +494,8 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
 
 
 def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
-    """A GGUF trains a 16-bit LoRA on its packed blocks: weights at what the packed load holds, LoRA,
-    activations and CUDA overhead as hardware.estimate_required_model_memory_gb's config-less LoRA estimate
-    charges them (a GGUF has no config.json for the detailed one)."""
+    """Packed weights plus LoRA, activations and CUDA overhead as estimate_required_model_memory_gb's
+    config-less LoRA estimate charges them (a GGUF has no config.json)."""
     facts: dict = {
         "required_gb": None,
         "per_gpu_gb": {},  # FSDP2 keeps packed blocks replicated, so no sharded figure
