@@ -25,7 +25,9 @@ def home(tmp_path):
 def test_read_only_home_is_named(home):
     os.chmod(home, 0o555)
     if os.access(home, os.W_OK):
-        pytest.skip("this user ignores permission bits (root)")
+        pytest.skip(
+            reason = "root ignores permission bits, so a read-only folder cannot be simulated"
+        )
     msg = lx.sidecar_missing_message(str(home / ".venv_t5_510"))
     assert "missing and could not be installed" in msg
     assert f"'{home}' is not writable" in msg and "UNSLOTH_STUDIO_HOME" in msg
@@ -48,5 +50,7 @@ def test_lock_file_writable_tells_read_only_from_contention(home):
     assert tv._lock_file_writable(str(home / ".lock"))
     os.chmod(home, 0o555)
     if os.access(home, os.W_OK):
-        pytest.skip("this user ignores permission bits (root)")
+        pytest.skip(
+            reason = "root ignores permission bits, so a read-only folder cannot be simulated"
+        )
     assert not tv._lock_file_writable(str(home / ".lock2"))
