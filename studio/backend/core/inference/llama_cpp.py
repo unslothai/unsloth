@@ -43129,6 +43129,7 @@ class LlamaCppBackend:
             stream_tool_execution,
         )
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
+        from core.inference.context_usage_tool import CONTEXT_USAGE_TOOL_NAME
         from core.inference.tools import (
             _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
@@ -46262,6 +46263,20 @@ class LlamaCppBackend:
                                         _spent,
                                         reply_returns = True,
                                     )
+                                # The same count the result budget used, so the model reads the prompt it is in.
+                                if _decision.tool_name == CONTEXT_USAGE_TOOL_NAME and accepts_kwarg(
+                                    execute_tool, "context_usage"
+                                ):
+                                    kwargs["context_usage"] = {
+                                        "context_window": self._effective_context_length,
+                                        "tokens_used": int(_exact_prompt_tokens or _spent),
+                                        "exact": _exact_prompt_tokens is not None,
+                                        "messages": len(conversation),
+                                        "auto_compaction": context_overflow == "truncate_oldest",
+                                        "compaction": "checkpoint"
+                                        if _request_uses_checkpoint(context_policy)
+                                        else "rolling",
+                                    }
                             if accepts_output_callback(execute_tool):
                                 kwargs["output_callback"] = _output_callback
                             kwargs.update(search_images_kwargs(execute_tool, _decision.tool_name))
