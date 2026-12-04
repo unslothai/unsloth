@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Weight-only int8 on a Windows ROCm GPU without Triton: the per-call widen is one ``torch.mul`` (int8 codes x fp32
-row scale, stored as the compute dtype), bitwise equal to the old formula, and only there."""
-
 from __future__ import annotations
 
 import os
@@ -27,7 +24,6 @@ def test_imports_own_tree():
 
 
 def _codes_and_scales():
-    # every int8 code in every row, one scale per row
     codes = torch.arange(-128, 128, dtype = torch.int16).to(torch.int8).repeat(len(SCALES), 1)
     scale = torch.tensor(SCALES, dtype = torch.float32)
     return codes, scale
@@ -53,7 +49,6 @@ def test_one_pass_takes_a_broadcast_per_tensor_scale():
 
 
 def _gpu_codes():
-    """Stand-in for int8 codes on a GPU (the gate reads only dtype / is_cuda / dim)."""
     return types.SimpleNamespace(dtype = torch.int8, is_cuda = True, dim = lambda: 2)
 
 
@@ -97,7 +92,7 @@ def test_kill_switch(win_rocm, monkeypatch, value):
 
 
 def test_dequant_rows_routes_int8_through_one_pass_when_the_gate_opens(monkeypatch):
-    # Rows x cols past the chunk budget, so the old path would chunk: the new one must not.
+    # Shape past the chunk budget: the old path would chunk, the one-pass path must not.
     monkeypatch.setattr(fd, "CHUNK_SCRATCH_BYTES_CPU", 1 << 10)
     codes = torch.randint(-127, 128, (300, 96), dtype = torch.int8)
     scale = torch.rand(300, dtype = torch.float32) * 1e-2
@@ -123,7 +118,6 @@ def test_dequant_rows_routes_int8_through_one_pass_when_the_gate_opens(monkeypat
 
 
 def test_native_weight_only_forward_is_bitwise_with_the_one_pass(monkeypatch):
-    # The weight-only int8 Linear Studio builds on Windows ROCm: same output with the one-pass widen.
     torch.manual_seed(0)
     cls = nq.native_linear_class()
     lin = torch.nn.Linear(256, 192, bias = True, dtype = torch.bfloat16)

@@ -14,7 +14,6 @@ from typing import Any, Callable, Optional
 
 # ``0`` widens a whole layer at once again (two float32 matrices per call).
 FP8_DEQUANT_FUSED_ENV = "UNSLOTH_DIFFUSION_FP8_DEQUANT_FUSED"
-# ``0`` keeps the chunked float32 widen for int8 codes on a Windows ROCm GPU the Triton kernel does not serve.
 INT8_ONE_PASS_ENV = "UNSLOTH_DIFFUSION_INT8_DEQUANT_ONE_PASS"
 # float32 scratch per chunk; a layer whose whole widen fits stays one expression.
 CHUNK_SCRATCH_BYTES_CPU = 16 << 20
@@ -117,8 +116,7 @@ def _triton_failed(exc: BaseException) -> None:
 
 
 def int8_one_pass_ok(codes: Any, dtype: Any, fmt: Optional[str]) -> bool:
-    """Windows ROCm, 2-D int8 codes on the GPU, Triton kernel not serving them (a venv without Triton): widen in one
-    ``torch.mul`` instead of float32 row chunks. Everywhere else (Linux, NVIDIA, MPS, CPU, fp8 codes) False."""
+    """Windows ROCm int8 only; called after the Triton path declined, which this does not re-check."""
     import torch
 
     if fmt is not None or getattr(codes, "dtype", None) is not torch.int8:
@@ -133,9 +131,7 @@ def int8_one_pass_ok(codes: Any, dtype: Any, fmt: Optional[str]) -> bool:
 
 
 def int8_one_pass(codes: Any, scale: Any, dtype: Any) -> Any:
-    """``(codes.float() * scale[:, None]).to(dtype)`` as one kernel: the int8 -> float32 load is exact, the multiply
-    is the same float32 one and the store rounds once, so the bits match; no float32 matrix is written (3 bytes of
-    traffic per weight for a bf16 output, not 19)."""
+    """Bitwise equal to ``(codes.float() * scale[:, None]).to(dtype)``: float32 multiply, rounded once on store."""
     import torch
 
     out = torch.empty(codes.shape, dtype = dtype, device = codes.device)
