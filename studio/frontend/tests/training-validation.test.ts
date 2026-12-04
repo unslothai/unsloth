@@ -176,7 +176,12 @@ test("CPT does not start with only embed_tokens and lm_head selected", () => {
     [...CPT_TARGET_MODULES],
   );
   assert.deepEqual(embeddingOnly, ["embed_tokens", "lm_head"]);
-  for (const targetModules of [embeddingOnly, ["lm_head"], []]) {
+  for (const targetModules of [
+    embeddingOnly,
+    ["lm_head"],
+    ["model.embed_tokens"],
+    [],
+  ]) {
     assert.deepEqual(
       validateTrainingConfig({
         ...validConfig,
@@ -191,6 +196,7 @@ test("CPT does not start with only embed_tokens and lm_head selected", () => {
   }
   for (const targetModules of [
     ["q_proj", "embed_tokens", "lm_head"],
+    ["embed_tokens", "lm_head", "q_proj"],
     ["all-linear", "embed_tokens"],
     ["down_proj"],
   ]) {
@@ -203,25 +209,30 @@ test("CPT does not start with only embed_tokens and lm_head selected", () => {
       { ok: true, errorKey: null },
     );
   }
-});
-
-test("CPT continuing an adapter with only embed_tokens and lm_head is judged as before", () => {
-  for (const selection of [
-    { selectedModel: "/home/me/outputs/cpt-adapter", modelLocalPath: "/home/me/outputs/cpt-adapter" },
-    { selectedModel: "org/cpt-adapter", modelLocalPath: null },
+  assert.deepEqual(
+    validateTrainingConfig({ ...validConfig, targetModules: ["lm_head"] }),
+    { ok: true, errorKey: null },
+  );
+  for (const embedding of [
+    { isEmbeddingModel: true },
+    { modelType: "embeddings" as const },
   ]) {
-    const adapter = {
-      ...validConfig,
-      ...selection,
-      modelKnownCached: false,
-      modelFormat: "adapter" as const,
-      trainingMethod: "cpt" as const,
-    };
     assert.deepEqual(
-      validateTrainingConfig({ ...adapter, targetModules: ["embed_tokens", "lm_head"] }),
-      validateTrainingConfig({ ...adapter, targetModules: [...CPT_TARGET_MODULES] }),
+      validateTrainingConfig(
+        {
+          ...validConfig,
+          ...embedding,
+          trainingMethod: "cpt",
+          targetModules: ["embed_tokens"],
+        },
+        "linux",
+      ),
+      { ok: true, errorKey: null },
     );
   }
+});
+
+test("CPT continuing a local adapter with only embed_tokens and lm_head still starts", () => {
   assert.deepEqual(
     validateTrainingConfig({
       ...validConfig,

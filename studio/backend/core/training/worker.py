@@ -222,6 +222,7 @@ def _cpt_target_modules_error(config: dict) -> str | None:
     if (
         config.get("training_type") != "Continued Pretraining"
         or not targets
+        or config.get("is_embedding")
         or str(config.get("model_format") or "").strip().lower() == "adapter"
         or config.get("adapter_base_pin") is not None
         or config.get("resume_from_checkpoint")

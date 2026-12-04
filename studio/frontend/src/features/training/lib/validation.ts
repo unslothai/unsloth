@@ -249,9 +249,11 @@ export function validateTrainingConfig(
   if (
     config.trainingMethod === "cpt" &&
     config.modelFormat !== "adapter" &&
+    !config.isEmbeddingModel &&
+    config.modelType !== "embeddings" &&
     config.targetModules.every((module) =>
       CPT_EMBEDDING_MODULES.some(
-        (embeddingModule) => embeddingModule === module,
+        (embeddingModule) => embeddingModule === module.split(".").pop(),
       ),
     )
   ) {

@@ -217,9 +217,15 @@ def test_cpt_with_only_embedding_targets_stops_before_training(target_modules):
     [
         ([], {}),
         (["q_proj", "embed_tokens", "lm_head"], {}),
+        (["embed_tokens", "lm_head", "q_proj"], {}),
         (["all-linear", "embed_tokens"], {}),
         (["embed_tokens", "lm_head"], {"resume_from_checkpoint": "/runs/cpt/checkpoint-10"}),
         (["embed_tokens", "lm_head"], {"training_type": "LoRA/QLoRA"}),
+        (["embed_tokens", "lm_head"], {"is_embedding": True}),
+        (
+            ["embed_tokens", "lm_head"],
+            {"model_format": "adapter", "model_name": "/runs/cpt/adapter"},
+        ),
     ],
 )
 def test_cpt_with_a_lora_target_or_no_target_list_still_starts(target_modules, overrides):
