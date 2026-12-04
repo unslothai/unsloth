@@ -3482,24 +3482,6 @@ def _defer_tiling_to_decode(
     return restore_all
 
 
-def _chain_restores(
-    first: Optional[Callable[[], None]], then: Optional[Callable[[], None]]
-) -> Optional[Callable[[], None]]:
-    """One restore running ``first`` (the later release) and then ``then``; None when both are None."""
-    if first is None:
-        return then
-    if then is None:
-        return first
-
-    def restore() -> None:
-        try:
-            first()
-        finally:
-            then()
-
-    return restore
-
-
 def _tile_for_verdict(
     pipe: Any,
     verdict: Any,
@@ -4070,6 +4052,7 @@ def _edit_vae_park_credit(
 def _chain_restores(
     first: Optional[Callable[[], None]], second: Optional[Callable[[], None]]
 ) -> Optional[Callable[[], None]]:
+    """One restore running ``first`` (the later release) and then ``second``; None when both are None."""
     if first is None:
         return second
     if second is None:
