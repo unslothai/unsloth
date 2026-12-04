@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DDP token balancing for vision datasets the collator tokenizes per batch (no input_ids column)."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -74,8 +72,6 @@ class _Processor:
 
 
 class _VisionCollator:
-    """Mirrors the zoo collator: one `<image>` placeholder per image, which the processor expands."""
-
     processor = _Processor()
     patch_size = PATCH
     image_size = 512
@@ -183,7 +179,6 @@ def _rank_batches(rows, rank, collator):
         get_train_dataloader = lambda: loader,
         data_collator = collator,
         model_accepts_loss_kwargs = True,
-        # SFTConfig as Studio's VLM branch builds it: padded rows, no packing.
         args = SimpleNamespace(
             gradient_accumulation_steps = GA,
             average_tokens_across_devices = True,

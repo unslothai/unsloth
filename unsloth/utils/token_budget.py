@@ -191,8 +191,6 @@ def balance_step_indices(
     rank one row of each size tier and slots come heaviest first, which lines similar slots up across
     ranks. False (DDP, which synchronises once per step): only each rank's total matters, which
     `equal_size_partition` evens out far better on long-tailed lengths.
-
-    `padded`: micro-batches pad to their longest row (cost `batch_size * longest`); see `_balance_padded_step`.
     """
     bs, ga, ws = int(batch_size), int(grad_accum), int(world_size)
     window = bs * ga * ws
@@ -240,7 +238,6 @@ def _padded_cost(order, lengths, bs, ga, ws, lockstep):
 
 
 def _balance_padded_step(indices, lengths, bs, ga, ws, cross_rank, lockstep):
-    """Padded-cost `balance_step_indices`: similar lengths share micro-batches; reverted if padded cost grows."""
     if cross_rank and ws > 1:
         pools = [list(indices)]
     else:
@@ -576,7 +573,6 @@ class _ImageExtent:
 
 
 def _image_extent(image):
-    """(width, height) from the header without decoding pixels; None for URLs and unreadable images."""
     size = getattr(image, "size", None)
     if hasattr(image, "getpixel") and isinstance(size, tuple) and len(size) == 2:
         return size
@@ -644,7 +640,7 @@ def _vision_row_parts(collator, example, smart_resize):
         return None
     extents = []
     if example.get("images") is not None:
-        # Message images are snapped as process_vision_info's fetch_image does (below); column images are not.
+        # Message images are snapped like process_vision_info's fetch_image (below); column images are not.
         for image in example["images"]:
             if image is None:
                 continue
@@ -737,7 +733,6 @@ def _estimated_vision_lengths(collator, dataset):
 
 
 def _vision_placeholder_offset(collator, dataset, raw, sizes, max_length):
-    """Median extra tokens per image placeholder over a few real collations (Qwen2-VL: -1); 0 if none."""
     offsets = []
     for i in sorted(range(len(sizes)), key = lambda i: (raw[i], i)):
         row = sizes[i]
@@ -980,8 +975,7 @@ def _balance_dataloader(
     ):
         # DeepSpeed / accelerate FSDP stay opt-in.
         return False
-    # Labels mode regroups rows across steps, so only the within-step length balance needs the exactness guards.
-    # A vision collator pads every micro-batch itself, so those steps balance padded cost.
+    # Vision collators pad every micro-batch, so those steps balance padded cost.
     vision = _vision_collator(trainer)
     padded = (
         not getattr(vision, "padding_free", False)
