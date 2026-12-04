@@ -479,3 +479,41 @@ def test_load_state_dict_places_state_through_the_policy_in_its_own_dtype(monkey
         assert opt2.state[q][k] is returned[k]
         assert opt2.state[q][k].data_ptr() != sd["state"][0][k].data_ptr()
         assert torch.equal(opt2.state[q][k], opt.state[p][k])
+
+
+def test_load_state_dict_keeps_the_object_the_policy_returned(monkeypatch):
+    """State offload's host policy returns the value itself when it is already in place and tracks it by id:
+    a copy made after the policy dropped that tracking, leaving state on the host for a GPU step."""
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.randn(32, 256).to(torch.bfloat16))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    p.grad = torch.randn_like(p) * 1e-3
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    original = torch.optim.Optimizer._process_value_according_to_param_policy
+    tracked = {}
+
+    def host_policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        if key == "step":
+            return original(param, value, param_id, param_groups, key)
+        tracked[key] = value
+        return value
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(host_policy)
+    )
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    opt2.load_state_dict(sd)
+    assert tracked
+    for k, v in tracked.items():
+        assert opt2.state[q][k] is v
+        assert v.data_ptr() != sd["state"][0][k].data_ptr()
+        assert torch.equal(v, opt.state[p][k])

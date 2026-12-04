@@ -401,12 +401,12 @@ class AdamW4bit(torch.optim.Optimizer):
         params = [p for g in self.param_groups for p in g["params"]]
         for i, p in zip(ids, params):
             for k, v in saved.get(i, {}).items():
+                # Copy before the policy: the step writes in place, and state offload tracks the object it returns.
+                v = v.clone()
                 stand_in = torch.empty(0, dtype = v.dtype, device = p.device)
                 out = policy(stand_in, v, i, state_dict["param_groups"], k)
                 if out.dtype != v.dtype:
                     out = v.to(device = out.device, dtype = v.dtype)
-                if out.data_ptr() == v.data_ptr() and v.numel():
-                    out = out.clone()  # the step writes in place: never alias the caller's dict
                 self.state[p][k] = out
         self._plans.clear()
 
