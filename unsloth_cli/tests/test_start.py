@@ -7970,6 +7970,20 @@ def test_connect_pi_no_launch(fake_studio, tmp_path, monkeypatch):
     assert not (user_agent_dir / "models.json").exists()
 
 
+def test_pi_loads_a_note_about_uncopied_logins(fake_studio, tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    (user_agent_dir / "extensions").mkdir()
+    (user_agent_dir / "auth.json").write_text('{"openrouter": {"key": "sk-or-secret"}}')
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/pi")
+    command = _capture_launch(monkeypatch, ["pi"])["command"]
+    note = Path(command[command.index("-e") + 1]).name
+    assert note == "unsloth-session-warning.js"
+    result = CliRunner().invoke(start.start_app, ["pi", "--no-launch"])
+    text = (tmp_path / "agents" / "pi" / ".pi" / "agent" / note).read_text()
+    assert note in result.output
+    assert "aren't copied" in text and "sk-or-secret" not in text
+
+
 @pytest.mark.skipif(shutil.which("git") is None, reason = "needs git")
 def test_pi_shell_commands_keep_the_user_git_identity(fake_studio, tmp_path, monkeypatch):
     user_home = _pi_user_agent_dir(tmp_path, monkeypatch).parent.parent
