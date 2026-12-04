@@ -90,7 +90,6 @@ _GGUF = "unsloth/Qwen3.5-0.8B-GGUF"
 
 
 def test_a_cached_gguf_repo_is_inspected_by_repo_id(cache_root, bicodec_subdirs):
-    # A GGUF repo has no config.json: Train's config probe for a cached GGUF row used to 404.
     snapshot = _snapshot(cache_root, _GGUF)
     (snapshot / "Qwen3.5-0.8B-Q4_K_M.gguf").write_bytes(b"GGUF" + b"\x00" * 64)
 

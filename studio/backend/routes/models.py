@@ -1581,7 +1581,6 @@ def _get_snapshot_model_size_bytes(snapshot_path: str) -> Optional[int]:
 
 
 def _cached_snapshot_has_gguf(local_path: Optional[str], repo_id: str) -> bool:
-    """True when `local_path` is a cached snapshot (or the repo folder) of `repo_id` that holds a model .gguf."""
     from hub.utils.hf_cache_state import validated_repo_cache_path
 
     validated = validated_repo_cache_path(local_path, "model", repo_id)
@@ -1594,7 +1593,7 @@ def _cached_snapshot_has_gguf(local_path: Optional[str], repo_id: str) -> bool:
 
     try:
         if selected.is_file():
-            # A snapshot's .gguf is a symlink to an extensionless blob: judge the name that was passed.
+            # `selected` resolves to an extensionless blob, so judge the name passed in.
             return _model_gguf(Path(local_path))
         root = selected if selected != repo_dir else repo_dir / "snapshots"
         return any(_model_gguf(path) for path in root.rglob("*.gguf"))
@@ -1628,7 +1627,6 @@ def _model_config_inspection_target(
         # A cached Laya checkpoint has no config.json; the probes read it by repo id.
         if is_decision_model(model_name, hf_token, local_files_only = True):
             return model_name
-        # A GGUF repo has no config.json either; Train lists it for GGUF LoRA training, so it is read by repo id.
         if _cached_snapshot_has_gguf(local_path, canonical_model_repo_id(model_name)):
             return model_name
         raise HTTPException(

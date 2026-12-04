@@ -4100,8 +4100,6 @@ def test_the_shared_cadence_gate_survives_an_unrepresentable_integer():
 
 
 def test_a_cached_gguf_start_does_not_announce_a_download(tmp_path, monkeypatch):
-    # A GGUF repo snapshot has no config.json, so the model pin finds no snapshot; the run trains the .gguf its
-    # preflight resolved, and saying "not found on disk; downloading" misreports a cached GGUF.
     from core.training import training as training_module
 
     monkeypatch.setattr(training_module, "_resolve_model_snapshot", lambda *a, **k: None)
