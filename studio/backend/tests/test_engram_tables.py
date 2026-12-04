@@ -1155,7 +1155,7 @@ class TestSingleFileQuants:
                 )
 
         monkeypatch.setattr(huggingface_hub, "HfApi", _Api)
-        monkeypatch.setattr(lc, "_cached_hf_snapshot_file", lambda *a, **k: None)
+        monkeypatch.setattr(lc, "cached_gguf_for_load", lambda *a, **k: None)
         monkeypatch.setattr(glt, "remote_lookup_info", lambda *a, **k: ("qwen4exp", table_bytes))
 
     def test_the_quant_own_precision_swaps_nothing(self, monkeypatch):
@@ -1167,6 +1167,19 @@ class TestSingleFileQuants:
         swap = lc._resolve_engram_swap(SINGLE_REPO, "UD-IQ1_S", None, "Q8_0")
         assert swap.table.precision == "Q8_0"
         assert swap.bundled_shard is None
+
+    def test_the_reused_cached_copy_decides_not_the_hub_revision(self, monkeypatch):
+        import hub.utils.gguf_lookup_tables as glt
+
+        # The Hub's current file carries Q8_0; the older complete copy the load reuses, IQ4_NL.
+        self._hub(monkeypatch, SINGLE_TABLES["Q8_0"] - 192)
+        monkeypatch.setattr(lc, "cached_gguf_for_load", lambda *a, **k: "/cache/old.gguf")
+        monkeypatch.setattr(
+            glt, "local_lookup_info", lambda *a, **k: ("qwen4exp", SINGLE_TABLES["IQ4_NL"] - 192)
+        )
+        swap = lc._resolve_engram_swap(SINGLE_REPO, "UD-IQ1_S", None, "Q8_0")
+        assert swap.table.precision == "Q8_0"
+        assert lc._resolve_engram_swap(SINGLE_REPO, "UD-IQ1_S", None, "IQ4_NL") is None
 
     def test_an_unreadable_header_still_swaps(self, monkeypatch):
         self._hub(monkeypatch, 0)
