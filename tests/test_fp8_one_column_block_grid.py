@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Block FP8 weights with in_features <= block_size[1] carry a (ceil(out / b0), 1) scale grid. It has one column
+like a per-row scale, and was routed as one: weight_dequant raised or scaled the wrong axis, fp8_linear sent it to
+the rowwise GEMM."""
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from unsloth.kernels import fp8 as F8
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _weights(
+    out_f,
+    in_f,
+    block = (128, 128),
+    tag = True,
+    device = "cpu",
+):
+    g = torch.Generator().manual_seed(out_f * 31 + in_f)
+    w = (torch.randn(out_f, in_f, generator = g) * 2).to(torch.float8_e4m3fn).to(device)
+    s = (torch.rand(-(-out_f // block[0]), -(-in_f // block[1]), generator = g) + 0.5).to(device)
+    if tag:
+        s.block_size = list(block)
+    return w, s
+
+
+def _reference(w, s, block):
+    full = s.float().repeat_interleave(block[0], 0)[: w.shape[0]]
+    full = full.repeat_interleave(block[1], 1)[:, : w.shape[1]]
+    return w.float() * full
+
+
+def test_imports_this_tree():
+    assert Path(F8.__file__).resolve().is_relative_to(REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    "out_f, in_f, block, tag",
+    [
+        ((256, 64, (128, 128), True)),
+        ((384, 96, (128, 128), True)),
+        (
+            (1024, 8, (128, 128), True)
+        ),  # 8 scale rows == 8 columns: only the tag tells it from a transposed row scale
+        ((200, 100, (64, 128), True)),
+        ((256, 64, (128, 128), False)),  # untagged: HF FP8Linear's default 128 x 128
+        ((384, 120, (128, 128), False)),
+    ],
+)
+def test_weight_dequant_one_column_block_grid(out_f, in_f, block, tag):
+    # Evenly tiled grids (in_features == 128) take the Triton kernel: covered by the GPU test below.
+    w, s = _weights(out_f, in_f, block, tag)
+    got = F8.weight_dequant(w, s, torch.float32)
+    torch.testing.assert_close(got, _reference(w, s, block), rtol = 0, atol = 0)
+    # The transposed view dequantizes its stored layout.
+    got_t = F8.weight_dequant(w.t(), s, torch.float32)
+    torch.testing.assert_close(got_t, _reference(w, s, block).t(), rtol = 0, atol = 0)
+
+
+def test_row_scales_keep_the_rowwise_paths():
+    g = torch.Generator().manual_seed(0)
+    w = (torch.randn(256, 64, generator = g)).to(torch.float8_e4m3fn)
+    s = torch.rand(256, 1, generator = g) + 0.5
+    torch.testing.assert_close(
+        F8.weight_dequant(w, s, torch.float32), w.float() * s, rtol = 0, atol = 0
+    )
+    # Untagged scale as long as x's columns: still the transposed per-row call.
+    x = (torch.randn(1024, 8, generator = g)).to(torch.float8_e4m3fn)
+    s8 = torch.rand(8, 1, generator = g) + 0.5
+    torch.testing.assert_close(
+        F8.weight_dequant(x, s8, torch.float32), (x.t().float() * s8).t(), rtol = 0, atol = 0
+    )
+
+
+@pytest.fixture
+def routes(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        F8, "fp8_block_quant_linear", lambda X, w, s: calls.append("block") or "block"
+    )
+    monkeypatch.setattr(
+        F8, "fbgemm_fp8_linear", lambda X, w, s, b = None: calls.append("rowwise") or "rowwise"
+    )
+    return calls
+
+
+@pytest.mark.parametrize("tag", [True, False])
+def test_fp8_linear_routes_one_column_grid_to_the_block_path(routes, tag):
+    w, s = _weights(256, 64, tag = tag)
+    X = torch.randn(3, 64)
+    assert F8.fp8_linear(X, w, s) == "block"
+    # Per-row (out, 1) scales stay rowwise.
+    assert F8.fp8_linear(X, w, torch.rand(256, 1)) == "rowwise"
+    assert routes == ["block", "rowwise"]
+
+
+def test_fp8_linear_transposed_view_dequantizes_the_stored_layout(routes):
+    w, s = _weights(256, 64)
+    X = torch.randn(3, 256)
+    got = F8.fp8_linear(X, w.t(), s)
+    torch.testing.assert_close(got, X @ _reference(w, s, (128, 128)), rtol = 1e-5, atol = 1e-4)
+    assert routes == []
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA required")
+@pytest.mark.parametrize("in_f", [64, 128])
+def test_fp8_linear_one_column_grid_matches_the_dequantized_matmul_on_gpu(in_f):
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+    w, s = _weights(384, in_f, device = "cuda")
+    X = torch.randn(2, 5, in_f, device = "cuda", dtype = dtype)
+    got = F8.fp8_linear(X, w, s)
+    want = X.float() @ _reference(w, s, (128, 128)).t()
+    deq = F8.weight_dequant(w, s, torch.float32)
+    torch.testing.assert_close(deq, _reference(w, s, (128, 128)), rtol = 0, atol = 0)
+    assert got.shape == want.shape
+    err = (got.float() - want).abs().max().item()
+    # The block GEMM quantizes X per 128-wide block to fp8 when in_features % 128 == 0.
+    assert err <= 0.08 * want.abs().max().item(), err

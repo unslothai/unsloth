@@ -266,6 +266,21 @@ def _is_transposed_view(x):
     )
 
 
+def _one_column_block_grid(weight, scale):
+    """[b0, b1] when `scale` is a block grid of `weight` (stored layout) with one column, i.e. in_features <= b1:
+    a (ceil(out / b0), 1) scale that the (out, 1) rowwise check would take for per-row scales. Block size from
+    the scale or the weight, else 128 x 128 like the block kernels. None otherwise."""
+    if scale.ndim != 2 or scale.shape[1] != 1 or weight.dim() != 2:
+        return None
+    block = getattr(scale, "block_size", None) or getattr(weight, "block_size", None) or (128, 128)
+    if len(block) != 2 or int(block[0]) <= 1:
+        return None
+    m, n = weight.shape
+    if scale.shape[0] == m or scale.shape[0] != -(-m // int(block[0])) or n > int(block[1]):
+        return None
+    return [int(block[0]), int(block[1])]
+
+
 def _has_fbgemm_rowwise():
     try:
         return hasattr(torch.ops.fbgemm, "quantize_fp8_per_row") and hasattr(
@@ -362,6 +377,12 @@ def weight_dequant(
     # Per-tensor scale: single value for entire weight matrix
     if s.numel() == 1:
         return _scale_mul(x, s.view(1, 1), dtype)
+    # Block scales with one column (in_features <= block_size[1]), not per-row scales. Without a block_size
+    # tag, a scale as long as x's columns stays the transposed per-row case below.
+    elif _one_column_block_grid(x, s) is not None and (
+        getattr(s, "block_size", None) or getattr(x, "block_size", None) or x.shape[1] != s.shape[0]
+    ):
+        return _blockwise_weight_dequant_any_shape(x, s, _one_column_block_grid(x, s), dtype)
     # Row quantized weight: scale shape is (m, 1) or (n, 1)
     elif s.ndim == 2 and s.shape[1] == 1:
         if x.shape[0] == s.shape[0]:
@@ -2986,19 +3007,30 @@ def fp8_linear(
 ):
     # Transposed block view (LoRA_MLP backward's downW.t()): the block kernel re-orients rectangular scale grids
     # from the shapes, but a square grid (or non-square blocks) is ambiguous, so dequantize the stored layout.
-    if (
-        _is_transposed_view(weight)
-        and weight_scale.ndim == 2
-        and weight_scale.shape[1] > 1
-        and (
-            weight_scale.shape[0] == weight_scale.shape[1]
-            or len(set(getattr(weight_scale, "block_size", None) or [128, 128])) > 1
+    transposed = _is_transposed_view(weight)
+    # Block scales with one column (in_features <= block_size[1]) are not per-row scales.
+    one_column = (
+        _one_column_block_grid(weight.t() if transposed else weight, weight_scale) is not None
+    )
+    if transposed and (
+        one_column
+        or (
+            weight_scale.ndim == 2
+            and weight_scale.shape[1] > 1
+            and (
+                weight_scale.shape[0] == weight_scale.shape[1]
+                or len(set(getattr(weight_scale, "block_size", None) or [128, 128])) > 1
+            )
         )
     ):
         out = torch.matmul(X, weight_dequant(weight, weight_scale, X.dtype).t())
         return out if bias is None else out + bias
-    # Per-tensor (scalar scale) or block FP8 (2D scale, multiple columns).
-    if weight_scale.numel() == 1 or (weight_scale.ndim == 2 and weight_scale.shape[1] > 1):
+    # Per-tensor (scalar scale) or block FP8 (2D scale, multiple columns, or one column of blocks).
+    if (
+        weight_scale.numel() == 1
+        or one_column
+        or (weight_scale.ndim == 2 and weight_scale.shape[1] > 1)
+    ):
         out = fp8_block_quant_linear(X, weight, weight_scale)
     # Row/channel FP8: 2D scale shaped (n, 1).
     else:
