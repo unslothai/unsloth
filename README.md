@@ -109,7 +109,7 @@ Unsloth works on **Windows, Linux, WSL** and **macOS**. We support **Multi GPU s
 [Unsloth Start](https://unsloth.ai/docs/integrations/unsloth-start) connects [Claude Code](https://unsloth.ai/docs/basics/claude-code), [Codex](https://unsloth.ai/docs/basics/codex) and other agents to local models with one command.
 
 ```bash
-unsloth start claude --model unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL
+unsloth start claude --model unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS
 ```
 
 | Agent | Command |
