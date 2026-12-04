@@ -125,26 +125,77 @@ def test_a_refused_origin_is_offered_once_then_disappears_when_admitted():
     assert [item["origin"] for item in cors_settings.blocked_origins()] == ["http://other.example"]
 
 
-def test_studios_own_page_is_not_offered_as_a_refusal():
+def test_a_page_studio_served_is_not_offered_as_a_refusal():
+    from fastapi.testclient import TestClient
+    from starlette.applications import Starlette
+
     from main import RemoteAccessCORSMiddleware
 
-    middleware = RemoteAccessCORSMiddleware(
-        lambda *_: None,
-        remote_access_state = SimpleNamespace(cloudflare_url = None, server_port = 8888),
+    app = RemoteAccessCORSMiddleware(
+        Starlette(),
+        remote_access_state = SimpleNamespace(cloudflare_url = None),
         allow_origins = cors_origins_for_mode(api_only = True, secure = False),
         allow_origin_regex = None,
         allow_credentials = True,
         allow_methods = ["*"],
         allow_headers = ["*"],
     )
-    for origin in ("http://127.0.0.1:8888", "http://localhost:8888", "http://[::1]:8888"):
-        _preflight(middleware, origin)
-    _preflight(middleware, "http://localhost:8889")
-    _preflight(middleware, "http://app.example:8888")
+    for base in ("http://127.0.0.1:8888", "http://192.168.1.20:8888", "http://studio.lan:8888"):
+        TestClient(app, base_url = base).post("/", headers = {"origin": base})
+    TestClient(app, base_url = "http://192.168.1.20:8888").post(
+        "/", headers = {"origin": "http://app.example:8888"}
+    )
     assert [item["origin"] for item in cors_settings.blocked_origins()] == [
-        "http://app.example:8888",
-        "http://localhost:8889",
+        "http://app.example:8888"
     ]
+
+
+def test_saves_publish_in_the_order_they_commit(stored, monkeypatch):
+    import threading
+
+    paused, release = threading.Event(), threading.Event()
+    commit = stored.update
+
+    def slow_first_readback(values):
+        commit(values)
+        if values[cors_settings.CORS_ORIGINS_KEY] == ["http://first.example"]:
+            paused.set()
+            release.wait(5)
+
+    monkeypatch.setattr(studio_db, "upsert_app_settings", slow_first_readback)
+    first = threading.Thread(
+        target = cors_settings.save_settings, args = (["http://first.example"], False)
+    )
+    first.start()
+    assert paused.wait(5)
+    second = threading.Thread(target = cors_settings.save_settings, args = ([], False))
+    second.start()
+    second.join(0.3)
+    release.set()
+    first.join(5)
+    second.join(5)
+
+    assert stored[cors_settings.CORS_ORIGINS_KEY] == []
+    assert cors_settings.saved_settings() == ((), False)
+    assert not cors_settings.origin_allowed("http://first.example")
+
+
+def test_the_saved_policy_is_read_from_the_owner_not_the_signed_in_account(monkeypatch):
+    from utils.account_context import AccountContext, bind_account, current_account, reset_account
+
+    seen = []
+
+    def read(keys):
+        seen.append(current_account().is_owner)
+        return {}
+
+    monkeypatch.setattr(studio_db, "get_app_settings", read)
+    token = bind_account(AccountContext("managed-1", "member", "member"))
+    try:
+        cors_settings.saved_settings()
+    finally:
+        reset_account(token)
+    assert seen == [True]
 
 
 def test_saved_origins_survive_a_restart_and_an_unreadable_store_admits_nothing(

@@ -9,6 +9,7 @@ from pathlib import Path as _Path
 import asyncio
 from dataclasses import asdict
 
+from contextvars import ContextVar
 from typing import Any, Optional
 
 os.environ["PYTHONWARNINGS"] = "ignore"
@@ -2197,12 +2198,26 @@ from utils.host_policy import (
 from utils import cors_settings as _cors_settings  # noqa: E402
 
 
+_cors_request_host: ContextVar[Optional[str]] = ContextVar("cors_request_host", default = None)
+
+
 class RemoteAccessCORSMiddleware(CORSMiddleware):
     """Admit the published Cloudflare origin, on top of the startup allowlist."""
 
     def __init__(self, cors_app, *, remote_access_state, **kwargs):
         self.remote_access_state = remote_access_state
         super().__init__(cors_app, **kwargs)
+
+    async def __call__(self, scope, receive, send):
+        token = None
+        if scope["type"] == "http":
+            host = next((v for k, v in scope["headers"] if k == b"host"), b"")
+            token = _cors_request_host.set(host.decode("latin-1") or None)
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if token is not None:
+                _cors_request_host.reset(token)
 
     def is_allowed_origin(self, origin: str) -> bool:
         # The tunnel admits ONE origin; api-only stays locked to the Tauri app.
@@ -2215,9 +2230,7 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
             return True
         if _cors_settings.origin_allowed(origin):
             return True
-        _cors_settings.note_blocked(
-            origin, own_port = getattr(self.remote_access_state, "server_port", None)
-        )
+        _cors_settings.note_blocked(origin, request_host = _cors_request_host.get())
         return False
 
 

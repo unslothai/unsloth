@@ -14,6 +14,8 @@ from collections import OrderedDict
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+from utils.account_context import OWNER, is_owner_context, run_as
+
 CORS_ORIGINS_KEY = "cors_allowed_origins"
 CORS_LOOPBACK_KEY = "cors_allow_loopback"
 
@@ -24,6 +26,8 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _LOOPBACK_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?$")
 
 _lock = threading.Lock()
+# Held across the database write and the cache update, so two saves cannot publish out of order.
+_write_lock = threading.Lock()
 _saved: Optional[tuple[tuple[str, ...], bool]] = None
 _saved_set: frozenset[str] = frozenset()
 _blocked: "OrderedDict[str, float]" = OrderedDict()
@@ -84,7 +88,11 @@ def _read_saved() -> tuple[tuple[str, ...], bool]:
     """Unreadable means nothing admitted."""
     try:
         from storage.studio_db import get_app_settings
-        stored = get_app_settings([CORS_ORIGINS_KEY, CORS_LOOPBACK_KEY])
+        keys = [CORS_ORIGINS_KEY, CORS_LOOPBACK_KEY]
+        # Installation-wide and cached, so a managed account's own database must never be what it reads.
+        stored = (
+            get_app_settings(keys) if is_owner_context() else run_as(OWNER, get_app_settings, keys)
+        )
     except Exception:
         return (), False
     raw = stored.get(CORS_ORIGINS_KEY)
@@ -118,13 +126,17 @@ def save_settings(origins: list[str], allow_loopback: bool) -> tuple[tuple[str, 
         raise ValueError(f"At most {MAX_ALLOWED_ORIGINS} origins can be allowed.")
     from storage.studio_db import upsert_app_settings
 
-    upsert_app_settings({CORS_ORIGINS_KEY: cleaned, CORS_LOOPBACK_KEY: bool(allow_loopback)})
-    with _lock:
-        _saved = (tuple(cleaned), bool(allow_loopback))
-        _saved_set = frozenset(cleaned)
-        for origin in cleaned:
-            _blocked.pop(origin, None)
-        return _saved
+    values = {CORS_ORIGINS_KEY: cleaned, CORS_LOOPBACK_KEY: bool(allow_loopback)}
+    with _write_lock:
+        upsert_app_settings(values) if is_owner_context() else run_as(
+            OWNER, upsert_app_settings, values
+        )
+        with _lock:
+            _saved = (tuple(cleaned), bool(allow_loopback))
+            _saved_set = frozenset(cleaned)
+            for origin in cleaned:
+                _blocked.pop(origin, None)
+            return _saved
 
 
 def origin_allowed(origin: str) -> bool:
@@ -137,15 +149,16 @@ def origin_allowed(origin: str) -> bool:
     return allow_loopback and _LOOPBACK_ORIGIN.match(canonical) is not None
 
 
-def note_blocked(origin: str, *, own_port: Optional[int] = None) -> None:
-    """Remember recently refused origins (memory only), except Studio's own page at ``own_port``."""
+def note_blocked(origin: str, *, request_host: Optional[str] = None) -> None:
+    """Remember recently refused origins (memory only), except the page Studio itself served (``request_host``)."""
     canonical = normalize_origin(origin)
     if canonical is None:
         return
-    if own_port is not None and _LOOPBACK_ORIGIN.match(canonical):
-        port = urlsplit(canonical).port or _DEFAULT_PORTS[canonical.split(":", 1)[0]]
-        if port == own_port:
-            return
+    if (
+        request_host
+        and normalize_origin(f"{canonical.split(':', 1)[0]}://{request_host}") == canonical
+    ):
+        return
     with _lock:
         _blocked.pop(canonical, None)
         _blocked[canonical] = time.time()
