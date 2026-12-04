@@ -318,7 +318,7 @@ def _from_mlx_lm_layout(model, weights):
     out, derived = {}, []
     for k, v in weights.items():
         if k.startswith(_VISION_PREFIXES):
-            # The vision tower is not part of mlx-lm's layout; mlx-vlm maps its keys itself.
+            # Not in mlx-lm's layout; mlx-vlm maps vision keys itself.
             out[k] = v
             continue
         if k.endswith(_LM_FOLDED_NORMS):

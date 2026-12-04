@@ -276,7 +276,6 @@ def test_mlx_vlm_builds_the_vision_tower():
 def test_mlx_lm_layout_keeps_the_vision_tower_keys():
     import mlx.nn as nn
 
-    # A vision tower added to an mlx-lm layout pack sits beside the flat text keys, not under language_model.
     class _Stub:
         language_model = nn.Module()
 
@@ -298,7 +297,7 @@ def test_mlx_lm_layout_keeps_the_vision_tower_keys():
         "vision_tower.blocks.0.norm1.weight",
         "model.visual.merger.norm.weight",
     }
-    # Folded text norms are unfolded; vision norms keep their values.
+    # Folded text norms unfold (1 -> 0); vision norms pass through.
     np.testing.assert_array_equal(
         np.array(out["language_model.model.layers.0.self_attn.q_norm.weight"]), 0
     )
