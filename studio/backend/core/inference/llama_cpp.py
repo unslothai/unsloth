@@ -7945,15 +7945,19 @@ def _spilled_moe_auto_ctx(
     *,
     share: Optional[float] = None,
     step: int = 256,
+    holds: Optional[Callable[[int], bool]] = None,
 ) -> int:
-    """Largest ctx in [floor, ceiling] that fits the budget beside dense_bytes, with growth within share; else floor."""
+    """Largest ctx in [floor, ceiling] that fits the budget beside dense_bytes, with growth within share and
+    ``holds(ctx)`` true; else floor."""
     if ceiling <= floor or budget_bytes <= 0 or dense_bytes <= 0:
         return floor
     share = _SPILLED_MOE_CTX_SHARE if share is None else share
 
     def _fits(ctx: int) -> bool:
         return (
-            grow_bytes(ctx) <= share * budget_bytes and dense_bytes + ctx_bytes(ctx) <= budget_bytes
+            grow_bytes(ctx) <= share * budget_bytes
+            and dense_bytes + ctx_bytes(ctx) <= budget_bytes
+            and (holds is None or holds(ctx))
         )
 
     lo, hi = floor // step, ceiling // step
@@ -19626,6 +19630,7 @@ class LlamaCppBackend:
         mtp_bytes: Callable[[int], float],
         cc_bytes: Callable[..., float],
         unloaded_expert_bytes: int = 0,
+        launch_holds: Optional[Callable[[int], bool]] = None,
     ) -> int:
         if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
             return floor
@@ -19652,6 +19657,7 @@ class LlamaCppBackend:
                 lambda c, n = n_gpus, base = base: kv_bytes(c)
                 + max(0, mtp_bytes(c) - base)
                 + cc_bytes(c, n),
+                holds = launch_holds,
             )
             if ctx > floor:
                 return ctx
@@ -29926,6 +29932,14 @@ class LlamaCppBackend:
                                                 )
                                                 if _nextn_unloaded
                                                 else 0
+                                            ),
+                                            # The launch keeps every GPU, so each must hold its compute reserve.
+                                            launch_holds = lambda c, _g = tuple(ranked): (
+                                                self._every_gpu_holds_reserve(
+                                                    (_gpu_usable(g, pin_fraction) for g in _g),
+                                                    (_pipeline_overhead_bytes if len(_g) > 1 else 0)
+                                                    + _cc_bytes(c, len(_g)) // len(_g),
+                                                )
                                             ),
                                         )
                                         if _moe_ctx > effective_ctx:

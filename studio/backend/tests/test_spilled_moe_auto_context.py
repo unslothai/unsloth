@@ -165,3 +165,32 @@ def test_a_low_share_qwen4exp_plan_takes_the_cache_only_for_qwen4(
         model_identifier = identifier,
     )
     assert placement._has_moe_cache(cmd) is cached, cmd
+
+
+def test_every_launch_gpu_holds_its_compute_reserve():
+    """The spilling launch keeps every GPU, so a context the pooled budget admits still stops where the smallest
+    card can no longer hold its replicated compute scratch."""
+    gib = 1024**3
+    b = LlamaCppBackend(manages_processes = False)
+    b._n_experts = 256
+    b._gguf_tensor_scan = lambda _p: ("qwen4exp", {}, 20 * gib)
+    kw = dict(
+        subset_bytes = lambda _n, _s: 24 * gib,
+        budget_mib = lambda _s: 48 * 1024,
+        kv_bytes = lambda c: c * 1024,
+        mtp_bytes = lambda c: 0,
+        cc_bytes = lambda c, n: c * 4096 * n,
+    )
+    subsets = [(2, [(0, 0), (1, 0)])]
+    free = b._spilled_moe_context("m.gguf", 8192, 1 << 22, subsets, **kw)
+    small_card_mib = 1024
+    held = b._spilled_moe_context(
+        "m.gguf",
+        8192,
+        1 << 22,
+        subsets,
+        launch_holds = lambda c: c * 4096 <= small_card_mib * 1024 * 1024,
+        **kw,
+    )
+    assert 8192 < held < free
+    assert held * 4096 <= small_card_mib * 1024 * 1024 < (held + 256) * 4096
