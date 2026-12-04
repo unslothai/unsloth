@@ -84,6 +84,14 @@ def test_idle_race_and_kill_switch_keep_rows(monkeypatch):
     assert not _rows_alone({"mode": "serial", "reason": "x"})
 
 
+def test_explicit_batch_race_keeps_rows():
+    from core.inference import diffusion_cuda_graph as cuda_graph
+    with cuda_graph.batch_rows(4):
+        assert not _rows_alone({"mode": "serial", "reason": "x"})
+    with cuda_graph.batch_rows(1):
+        assert _rows_alone({"mode": "serial", "reason": "x"})
+
+
 def test_other_families_are_untouched():
     other = _family("flux.2-klein")
     backend = _Backend({"mode": "serial", "reason": "x"})

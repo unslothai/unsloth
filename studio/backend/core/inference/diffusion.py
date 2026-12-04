@@ -19590,8 +19590,10 @@ class DiffusionBackend:
     def _flux3_rows_alone(self, state: Any) -> bool:
         """Multi-image FLUX.3 renders one image per call where ``request_batching`` is serial: batched rows there are
         no faster per image, compile a new batch size in the first such request, and differ from single renders.
-        The idle race keeps its rows (it measures them)."""
+        A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them."""
         if not is_flux3_family(getattr(state, "family", None)) or batch_idle_race.racing():
+            return False
+        if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
         if (os.environ.get(FLUX3_ROWS_SERIAL_ENV) or "").strip().lower() in (
             "0",
