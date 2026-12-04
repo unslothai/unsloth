@@ -897,7 +897,12 @@ def _record_revision(out: Optional[dict[str, str]], repo_id: str, info: Any) -> 
 TE_BF16_DISK_MARGIN_MIN_BYTES = 2 * 1024**3
 
 
-def _te_bf16_auto_disk_shortfall(fetch_repo: str, hf_token: Optional[str]) -> Optional[str]:
+def _te_bf16_auto_disk_shortfall(
+    fetch_repo: str,
+    hf_token: Optional[str],
+    *,
+    twins: bool = True,
+) -> Optional[str]:
     """Why the bf16 encoder would overfill the disk, else None (unknown sizes and failures never decline it)."""
     try:
         import shutil
@@ -919,7 +924,7 @@ def _te_bf16_auto_disk_shortfall(fetch_repo: str, hf_token: Optional[str]) -> Op
             weights = [s for s in siblings if str(s.rfilename).endswith(".safetensors")] or [
                 s for s in siblings if str(s.rfilename).endswith(".bin")
             ]
-            if not weights or dense_twin_folder(fetch_repo, folder) is not None:
+            if not weights or (twins and dense_twin_folder(fetch_repo, folder) is not None):
                 continue
             for sibling in weights:
                 cached = any(
@@ -15866,7 +15871,11 @@ class DiffusionBackend:
             logger.debug("diffusion.text_encoder_quant: bf16 room preview skipped: %r", exc)
             return False
         if fits:
-            disk_note = _te_bf16_auto_disk_shortfall(fetch_base, kwargs.get("hf_token"))
+            disk_note = _te_bf16_auto_disk_shortfall(
+                fetch_base,
+                kwargs.get("hf_token"),
+                twins = self._dense_twins_ok(fam, kwargs.get("gpu_ordinal")),
+            )
             if disk_note is not None:
                 fits, why = False, disk_note
                 kwargs["_te_bf16_disk_note"] = disk_note

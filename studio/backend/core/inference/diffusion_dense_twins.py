@@ -231,7 +231,8 @@ def _cached_copy_folder(group: TwinGroup, copy: TwinCopy) -> Optional[str]:
 
 def _own_weights_present(source: Any, repo: str, component: str, own: TwinCopy) -> bool:
     """Whether the load's own folder holds a usable ``component``: a weight file the pin does not name (the repo ships
-    another layout now), or every pinned file. A partial pinned copy does not count: the plan left it to the twin."""
+    another layout now), or every pinned file and its index. A partial pinned copy does not count: the plan left it to
+    the twin."""
     pinned = {name for name, _s, _h, _x in own.files}
     folders: list[Path] = []
     if os.path.isdir(str(source)):
@@ -250,7 +251,9 @@ def _own_weights_present(source: Any, repo: str, component: str, own: TwinCopy) 
             }
         except OSError:
             continue
-        if names - pinned or (names and names >= pinned):
+        if names - pinned or (
+            names >= pinned and (not own.index or (folder / own.index).is_file())
+        ):
             return True
     return False
 

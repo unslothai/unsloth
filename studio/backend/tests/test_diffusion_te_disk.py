@@ -425,6 +425,8 @@ def test_a_cached_dense_encoder_or_twin_needs_no_disk(monkeypatch, tiny, _hub_ca
     _te_listing(monkeypatch, len(tiny.single))
     _free(monkeypatch, 0)
     assert dmod._te_bf16_auto_disk_shortfall("o/Turbo", None) is None
+    # A load that may not read the twin (CUDA fp16 / fp32) downloads its own copy: that needs the disk.
+    assert dmod._te_bf16_auto_disk_shortfall("o/Turbo", None, twins = False) is not None
     monkeypatch.setenv(twins.DENSE_TWINS_ENV, "0")
     assert dmod._te_bf16_auto_disk_shortfall("o/Turbo", None) is not None
 
@@ -566,3 +568,15 @@ def test_twins_only_where_the_small_host_route_cannot_engage(monkeypatch, device
     )
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SMALL_HOST", raising = False)
     assert backend._dense_twins_ok(None, None) is ok
+
+
+def test_own_shards_without_their_index_read_the_twin(tiny, _hub_cache):
+    # The plan counts the own copy incomplete without its index and leaves it all to the twin.
+    _snapshot(_hub_cache, "o/Turbo", tiny.turbo_files)
+    files = {
+        k: v
+        for k, v in tiny.base_files.items()
+        if not k.endswith("index.json") or k == "model_index.json"
+    }
+    base = _snapshot(_hub_cache, "o/Base", files)
+    assert twins.dense_twin_folder(str(base), "text_encoder") is not None
