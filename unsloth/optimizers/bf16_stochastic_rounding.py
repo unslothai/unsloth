@@ -351,9 +351,19 @@ def _f32(x):
     return torch.tensor(x, dtype = torch.float32)
 
 
+_DECAY_FIRST = []
+
+
 def _decay_first():
     # unsloth/kernels/adam8bit_blockwise.py decay_first: bitsandbytes >= 0.51 decays the weight before the step
-    return os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP", "0").strip() != "1"
+    if not _DECAY_FIRST:
+        _DECAY_FIRST.append(os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP", "0").strip() != "1")
+    return _DECAY_FIRST[0]
+
+
+def reset_decay_order():
+    """Re-read UNSLOTH_BNB_DECAY_AFTER_STEP on the next launch (own_8bit.py, after probing bitsandbytes)."""
+    _DECAY_FIRST.clear()
 
 
 def _decay_order_known(device):

@@ -54,10 +54,21 @@ _ELEMS_32 = 1024  # elements per program, 32-bit state
 DECAY_AFTER_STEP_ENV = "UNSLOTH_BNB_DECAY_AFTER_STEP"
 
 
+_DECAY_FIRST = []
+
+
 def decay_first():
     """Decoupled weight decay on the weight before the step (torch.optim.AdamW, bitsandbytes >= 0.51), unless
-    UNSLOTH_BNB_DECAY_AFTER_STEP=1 (bitsandbytes <= 0.50's CUDA kernels). Read per launch: one process, one order."""
-    return os.environ.get(DECAY_AFTER_STEP_ENV, "0").strip() != "1"
+    UNSLOTH_BNB_DECAY_AFTER_STEP=1 (bitsandbytes <= 0.50's CUDA kernels). Read once per process (a per-launch
+    environment read cost ~1% of a per-weight LoRA step); unsloth/optimizers/own_8bit.py resets it after the probe."""
+    if not _DECAY_FIRST:
+        _DECAY_FIRST.append(os.environ.get(DECAY_AFTER_STEP_ENV, "0").strip() != "1")
+    return _DECAY_FIRST[0]
+
+
+def reset_decay_order():
+    """Re-read UNSLOTH_BNB_DECAY_AFTER_STEP on the next launch."""
+    _DECAY_FIRST.clear()
 
 
 _FUSED = {}

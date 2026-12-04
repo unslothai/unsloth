@@ -85,6 +85,15 @@ def match_installed_decay_order(device):
         _DECAY_ORDER.append(order)
         if order == "after":
             os.environ.setdefault(_DECAY_ENV, "1")
+        import sys
+
+        for name in (
+            "unsloth.kernels.adam8bit_blockwise",
+            "unsloth.optimizers.bf16_stochastic_rounding",
+        ):
+            reset = getattr(sys.modules.get(name), "reset_decay_order", None)
+            if reset is not None:
+                reset()
     return _DECAY_ORDER[0] in ("after", "first")
 
 

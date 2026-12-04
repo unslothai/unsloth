@@ -216,3 +216,24 @@ def test_explicit_env_wins_over_the_probe(monkeypatch):
     own._ORIGINAL_32BIT[:] = [_bnb_32bit(True)]
     assert own.match_installed_decay_order(torch.device("cpu")) is True
     assert os.environ[ENV] == "0"
+
+
+def test_probe_resets_the_cached_kernel_order(monkeypatch):
+    # the kernels read the order once per process; the probe result must reach launches made after it
+    own = _own_8bit(monkeypatch)
+    resets = []
+    for name in (
+        "unsloth.kernels.adam8bit_blockwise",
+        "unsloth.optimizers.bf16_stochastic_rounding",
+    ):
+        monkeypatch.setitem(
+            sys.modules,
+            name,
+            types.SimpleNamespace(reset_decay_order = lambda n = name: resets.append(n)),
+        )
+    own._ORIGINAL_32BIT[:] = [_bnb_32bit(True)]
+    assert own.match_installed_decay_order(torch.device("cpu")) is True
+    assert sorted(resets) == [
+        "unsloth.kernels.adam8bit_blockwise",
+        "unsloth.optimizers.bf16_stochastic_rounding",
+    ]
