@@ -115,4 +115,3 @@ def test_indeterminate_probe_is_asked_again(server, monkeypatch, runs, listing):
     first = len(calls)
     vr.engine_problem(str(server))
     assert len(calls) == 2 * first
-
