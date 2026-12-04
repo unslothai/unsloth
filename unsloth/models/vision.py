@@ -3632,9 +3632,7 @@ def _architecture_skip_modules(model_types):
         for name in ("altup_projections", "altup_unembed_projections"):
             skip.append(name)
             skip.extend(f"{name}.{i}" for i in range(8))
-    # Qwen4 hyper-connections mix the residual streams of every layer. NF4 on these Linears alone takes Qwen4-35B-A3B's
-    # held-out perplexity from 1.97 (bf16) to 2.58, while NF4 on every other Linear and the experts gives 1.99. They
-    # are 1% of the weights (0.68 GB in 16-bit on the 35B).
+    # Qwen4 hyper-connections mix every layer's residual streams, so NF4 rounding on them compounds (PR #21399).
     if any(mt.startswith("qwen4") for mt in model_types):
         skip.extend(("input_mix_weight_down", "input_mix_weight_up", "block_inject_weight"))
     return skip

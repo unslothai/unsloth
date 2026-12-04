@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Qwen4 on-the-fly 4-bit keeps the hyper-connection Linears in 16-bit: NF4 on them alone costs Qwen4-35B-A3B
-about 30% held-out perplexity, the rest of the model in NF4 about 1%."""
+"""Qwen4 on-the-fly 4-bit keeps the hyper-connection Linears in 16-bit."""
 
 import ast
 from pathlib import Path
@@ -41,13 +40,12 @@ def test_other_models_unchanged():
 
 
 def test_hyper_connection_linears_match_the_transformers_skip_matcher():
-    """transformers 5 skips a Linear only when a key matches its full name (suffix or start-anchored regex)."""
     import pytest
 
     utils = pytest.importorskip("transformers.quantizers.quantizers_utils")
     should_convert = getattr(utils, "should_convert_module", None)
     if should_convert is None:
-        pytest.skip("transformers < 5 matches skip keys per path component")
+        pytest.skip(reason = "transformers < 5 has no should_convert_module and no Qwen4")
     skip = _architecture_skip_modules()(["qwen4_moe", "qwen4_moe_text"])
     for name in (
         "model.language_model.layers.0.attn_hyper_connection.input_mix_weight_down",
