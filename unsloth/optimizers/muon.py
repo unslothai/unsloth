@@ -174,8 +174,7 @@ _NORM_TYPES = (
 
 
 def _is_norm(module):
-    # torch norms, and model-specific ones (Qwen3RMSNorm, LlamaRMSNorm, ...) by class name: a LayerNorm over
-    # (8, 16) has 2-D affine weights, which are scales, not matrices to orthogonalize.
+    # Norm weights are scales even when 2-D (LayerNorm((8, 16))); model norms match by class name too.
     return isinstance(module, _NORM_TYPES) or "norm" in type(module).__name__.lower()
 
 
@@ -222,7 +221,6 @@ def muon_param_groups(
 
 
 class UnslothMuon(torch.optim.Optimizer):
-    # bf16_stochastic_rounding.enable_bf16_stochastic_rounding installs its hooks as _unsloth_sr_muon.
     _unsloth_muon_sr = True
 
     def __init__(
@@ -279,7 +277,6 @@ class UnslothMuon(torch.optim.Optimizer):
         if adamw_lr is not None:
             adamw_defaults["lr"] = adamw_lr
         adamw_ids = set(adamw_param_ids)
-        # add_param_group (progressive unfreezing) and load_state_dict route with these.
         self._route_defaults = {True: dict(muon_defaults), False: dict(adamw_defaults)}
         self._adamw_ids = adamw_ids
 
@@ -337,8 +334,7 @@ class UnslothMuon(torch.optim.Optimizer):
         self.__dict__.setdefault("_route_defaults", _default_routes())
 
     def add_param_group(self, param_group):
-        """Groups without use_muon (progressive unfreezing via the public method) are routed like the constructor
-        routes them: 2-D / 3-D weights to Muon, the rest to AdamW, each with its optimizer's defaults."""
+        """Route groups without use_muon like the constructor: 2-D / 3-D weights to Muon, the rest to AdamW."""
         routes = self.__dict__.get("_route_defaults")
         if routes is None or "use_muon" in param_group:
             if routes is not None:
@@ -360,10 +356,24 @@ class UnslothMuon(torch.optim.Optimizer):
                 )
 
     def load_state_dict(self, state_dict):
-        """torch replaces each group with the saved one: a torch.optim.Muon checkpoint (no use_muon) would land on
-        the AdamW branch. Keep each group's route, and fill its optimizer's keys the checkpoint lacks."""
+        """Keep each group's route: torch replaces groups with saved ones, which may lack use_muon."""
         routes = [group.get("use_muon", False) for group in self.param_groups]
+        saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
         super().load_state_dict(state_dict)
+        # torch casts moments to the weight dtype; restore the saved float32 ones (bf16 moments freeze).
+        params = [p for group in self.param_groups for p in group["params"]]
+        for i, p in zip(saved_ids, params):
+            saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
+            for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                value = saved.get(key)
+                if (
+                    torch.is_tensor(value)
+                    and value.dtype == torch.float32
+                    and torch.is_tensor(state.get(key))
+                    and state[key].dtype != torch.float32
+                    and value.shape == state[key].shape
+                ):
+                    state[key] = value.to(state[key].device, copy = True)
         defaults = self.__dict__.get("_route_defaults") or _default_routes()
         for group, use_muon in zip(self.param_groups, routes):
             use_muon = bool(group.setdefault("use_muon", use_muon))
@@ -402,7 +412,6 @@ class UnslothMuon(torch.optim.Optimizer):
             bufs.append(state["momentum_buffer"])
         if not params:
             return
-        # bfloat16 weights under stochastic rounding: the update is applied in float32 and rounded once.
         sr = self.__dict__.get("_unsloth_sr_muon")
         sr_steps = {}
         if sr is not None:
@@ -457,7 +466,6 @@ class UnslothMuon(torch.optim.Optimizer):
             if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
                 # Pre-Ampere (T4): batched fp16 matmuls of big matrices ran slower; go per matrix.
                 per_stack = 1
-            # (weight or expert slice, grad, buffer, owning weight, element offset in it)
             pieces = []
             for p, g, buf in members:
                 if g.ndim == 3 and g.size(0) > per_stack:
@@ -531,8 +539,8 @@ class UnslothMuon(torch.optim.Optimizer):
                     targets = [p for p, *_ in chunk]
                 if weight_decay != 0 and lr != 0:
                     # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
-                    decay = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
-                    torch._foreach_mul_(targets, decay)
+                    factor = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
+                    torch._foreach_mul_(targets, factor)
                 torch._foreach_add_(targets, outs, alpha = alpha)
 
     def _adamw_group(self, group):
@@ -782,8 +790,7 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
 
 def _wrapped_with(fn, mark):
-    """True when fn or anything it wraps carries mark: another optimizer's wrapper (4-bit AdamW, flash AdamW)
-    installed over this one must not make us wrap again (alternating optims grew the chain without bound)."""
+    """True if fn or anything it wraps has mark, so another optimizer's wrapper can't make us wrap again."""
     seen = set()
     while fn is not None and id(fn) not in seen:
         seen.add(id(fn))

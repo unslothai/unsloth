@@ -2261,7 +2261,7 @@ def _optimizer_name(args, optimizer = None):
     if optim == "adamw_torch" and ",unsloth_adamw_4bit=" in f",{optim_args}":
         return "adamw_4bit_unsloth"
     if optim in ("adamw_torch", "adamw_torch_fused") and ",unsloth_muon=" in f",{optim_args}":
-        return "muon"  # optimizers/muon.py marks optim = "muon" on an AdamW placeholder
+        return "muon"
     return optim
 
 

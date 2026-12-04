@@ -488,9 +488,7 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
     original = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
     original = getattr(original, "__func__", original)
     seen, fn = set(), original
-    while (
-        fn is not None and id(fn) not in seen
-    ):  # also under another optimizer's wrapper (muon, flash)
+    while fn is not None and id(fn) not in seen:
         seen.add(id(fn))
         if getattr(fn, "_unsloth_adamw_4bit", False):
             return
