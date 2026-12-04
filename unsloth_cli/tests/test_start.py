@@ -8215,7 +8215,10 @@ def test_write_pi_user_providers_keeps_entries_replaced_in_the_session(tmp_path,
 
     for share in (True, False):
         start.write_pi_user_providers(agent_dir, share)
-        assert json.loads((agent_dir / "auth.json").read_text())["openrouter"]["key"] == "sk-or-session"
+        assert (
+            json.loads((agent_dir / "auth.json").read_text())["openrouter"]["key"]
+            == "sk-or-session"
+        )
         assert _pi_providers(agent_dir)["summarizer"]["baseUrl"] == "http://session/v1"
     assert "sk-or-secret" in (user_agent_dir / "auth.json").read_text()
 
