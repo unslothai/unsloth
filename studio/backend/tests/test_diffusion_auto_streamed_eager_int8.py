@@ -42,18 +42,15 @@ def test_low_vram_without_compile_picks_int8_where_the_route_serves(d):
     assert pick(target, fam, "balanced", "default") is None
     assert pick(target, fam, "low_vram", "off") is None
     assert pick(target, fam, "low_vram", "eager") is None
-    state["compile"] = True  # a compiling process keeps its own AUTO pick
+    state["compile"] = True
     assert pick(target, fam, "low_vram", "default") is None
     state["compile"] = False
-    state["route"] = (
-        False  # no fused GEMM / rotq probe on this card, or UNSLOTH_NATIVE_INT8_EAGER=0
-    )
+    state["route"] = False
     assert pick(target, fam, "low_vram", "default") is None
     state["route"] = True
-    state["native"] = None  # family deny list / no native offload host
+    state["native"] = None
     assert pick(target, fam, "low_vram", "default") is None
     state["native"] = "int8"
-    # measured (family, card) pairs only
     assert (
         pick(target, types.SimpleNamespace(name = "qwen-image-2.1"), "low_vram", "default")
         is not None

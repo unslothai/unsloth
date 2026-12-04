@@ -4858,9 +4858,7 @@ def _auto_streamed_eager_int8_reason(
     target: Any, fam: Any, memory_mode: Optional[str], speed_mode: Optional[str]
 ) -> Optional[str]:
     """Why AUTO takes native int8 W8A8 for a Low VRAM load this process cannot compile, or None (bf16, as before).
-    Streamed, the uncompiled W8A8 Linears copy half the bytes and run the fused rotation + quant and fused-dequant GEMM
-    kernels (L4, s/step streamed int8 vs bf16: FLUX.3 klein 0.69 vs 0.91, Qwen-Image-2.1 1.02 vs 1.43). Only where
-    both kernels probe bit-exact on the card; a compiling process keeps its own AUTO pick."""
+    Only where both eager kernels probe bit-exact on the card; a compiling process keeps its own AUTO pick."""
     if normalize_memory_mode(memory_mode) != MEMORY_MODE_LOW_VRAM:
         return None
     if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
@@ -11048,7 +11046,6 @@ class DiffusionBackend:
                         rdna_auto_w8a8,
                     )
                     transformer_quant = TQ_INT8
-                # Low VRAM that cannot compile: the streamed native int8 build where its eager kernels serve the card.
                 auto_stream_int8 = (
                     _auto_streamed_eager_int8_reason(target, fam, memory_mode, speed_mode)
                     if rdna_auto_w8a8 is None
