@@ -1601,6 +1601,31 @@ def _cached_snapshot_has_gguf(local_path: Optional[str], repo_id: str) -> bool:
         return False
 
 
+def _training_gguf_choice(
+    model_name: str, prefer_local_cache: bool, local_path: Optional[str]
+) -> tuple[Optional[str], Optional[str]]:
+    """(file, quant) a GGUF LoRA run on this cached repo trains, as /start resolves it with no gguf_variant."""
+    if not prefer_local_cache or not local_path or is_local_path(model_name):
+        return None, None
+    repo_id = canonical_model_repo_id(model_name)
+    if not _cached_snapshot_has_gguf(local_path, repo_id):
+        return None, None
+    from hub.utils.hf_cache_state import latest_snapshot_from_cache_path
+    from utils.models.gguf_training import hf_cache_origin, resolve_training_gguf
+    from utils.models.model_config import _quant_token_with_bpw
+
+    try:
+        snapshot = latest_snapshot_from_cache_path(local_path, "model", repo_id)
+        gguf = resolve_training_gguf(model_name, None, snapshot)
+    except Exception:  # a display hint must never break the config probe
+        return None, None
+    if not gguf:
+        return None, None
+    origin = hf_cache_origin(gguf)
+    filename = origin["filename"] if origin else os.path.basename(gguf)
+    return filename, _quant_token_with_bpw(filename)
+
+
 def _model_config_inspection_target(
     model_name: str,
     prefer_local_cache: bool,
@@ -1743,6 +1768,9 @@ async def get_model_config(
                 hf_token,
             )
             config_dict = load_model_defaults(model_name)
+            training_gguf_file, training_gguf_quant = _training_gguf_choice(
+                model_name, prefer_local_cache, local_path
+            )
 
             # local_files_only would read config.json from the cache unauthorized; local folders keep it.
             probe_local_only = prefer_local_cache and (
@@ -1864,6 +1892,8 @@ async def get_model_config(
                     else _get_model_size_bytes(model_name, hf_token)
                 ),
                 bnb_4bit = bnb_4bit,
+                training_gguf_file = training_gguf_file,
+                training_gguf_quant = training_gguf_quant,
             )
 
     try:
@@ -5058,6 +5088,7 @@ async def list_checkpoints(
                 lora_rank = metadata.get("lora_rank"),
                 is_quantized = metadata.get("is_quantized", False),
                 adapter_features = metadata.get("adapter_features"),
+                gguf_base = metadata.get("gguf_base"),
             )
             for model_name, checkpoints, metadata in raw_models
         ]

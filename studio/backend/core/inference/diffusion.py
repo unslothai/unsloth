@@ -894,6 +894,93 @@ def _record_revision(out: Optional[dict[str, str]], repo_id: str, info: Any) -> 
         out[repo_id] = sha
 
 
+TE_BF16_DISK_MARGIN_MIN_BYTES = 2 * 1024**3
+
+
+def _te_bf16_auto_disk_shortfall(
+    fetch_repo: str,
+    hf_token: Optional[str],
+    *,
+    twins: bool = True,
+) -> Optional[str]:
+    """Why the bf16 encoder would overfill the disk, else None (unknown sizes and failures never decline it)."""
+    try:
+        import shutil
+
+        from huggingface_hub import HfApi
+
+        from .diffusion_dense_twins import _cached_file, dense_twin_folder
+
+        info = hub_reachability.model_info(HfApi(), fetch_repo, files_metadata = True, token = hf_token)
+        by_folder: dict[str, list[Any]] = {}
+        for sibling in getattr(info, "siblings", None) or ():
+            name = str(getattr(sibling, "rfilename", ""))
+            folder = name.split("/", 1)[0]
+            if "/" in name and folder.startswith("text_encoder"):
+                by_folder.setdefault(folder, []).append(sibling)
+        root = hub_cache_dir()
+        missing = 0
+        for folder, siblings in by_folder.items():
+            weights = [s for s in siblings if str(s.rfilename).endswith(".safetensors")] or [
+                s for s in siblings if str(s.rfilename).endswith(".bin")
+            ]
+            if not weights or (twins and dense_twin_folder(fetch_repo, folder) is not None):
+                continue
+            for sibling in weights:
+                cached = any(
+                    _cached_file(fetch_repo, sibling.rfilename, r) is not None
+                    for r in dict.fromkeys((root, None))
+                )
+                if not cached:
+                    missing += int(getattr(sibling, "size", 0) or 0)
+        if missing <= 0:
+            return None
+        free = int(shutil.disk_usage(root).free)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.text_encoder_quant: bf16 disk check skipped: %r", exc)
+        return None
+    margin = max(TE_BF16_DISK_MARGIN_MIN_BYTES, missing // 10)
+    if free >= missing + margin:
+        return None
+    return (
+        f"the dense bf16 text encoder was not picked: it needs a {missing / 1e9:.1f} GB download plus "
+        f"{margin / 1e9:.1f} GB headroom and only {free / 1e9:.1f} GB is free in {root}"
+    )
+
+
+def _drop_dense_twin_files(
+    fetch_repo: str,
+    base_files: list[str],
+    sizes: dict[str, int],
+    keys: dict[str, str],
+    expected: int,
+) -> int:
+    """Drop (in place) the dense files a cached twin supplies; never raises: on doubt every file stays listed."""
+    try:
+        from .diffusion_dense_twins import twin_plan_drop
+        listed = {name: (int(sizes.get(name, 0) or 0), keys.get(name)) for name in base_files}
+        folders, dropped = twin_plan_drop(
+            fetch_repo, listed, {name.split("/", 1)[0] for name in base_files if "/" in name}
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.dense_twins: plan check skipped: %r", exc)
+        return expected
+    if not dropped:
+        return expected
+    saved = sum(int(sizes.get(name, 0) or 0) for name in dropped)
+    base_files[:] = [name for name in base_files if name not in set(dropped)]
+    for name in dropped:
+        sizes.pop(name, None)
+    logger.info(
+        "diffusion.dense_twins: %s for %s is cached byte-identical at %s; skipping its %.1f GB download",
+        ", ".join(sorted(folders)),
+        fetch_repo,
+        ", ".join(folders[c] for c in sorted(folders)),
+        saved / 1e9,
+    )
+    return max(0, int(expected) - saved)
+
+
 def _planned_progress_files(
     repo_id: str,
     gguf_filename: Optional[str],
@@ -4844,6 +4931,62 @@ def _auto_quant_eager_reason(
     return reason
 
 
+# (family, NVIDIA capability) pairs where AUTO's streamed uncompiled int8 was measured faster than streamed bf16 and
+# within the image AUTO INT8 bar (LPIPS <= 0.10 vs bf16, diffusion_families). Other pairs keep bf16 until measured.
+_AUTO_STREAMED_EAGER_INT8 = frozenset(
+    {
+        ("flux.3-klein", (8, 9)),
+        ("qwen-image-2.1", (8, 9)),
+    }
+)
+
+
+def _auto_streamed_eager_int8_reason(
+    target: Any, fam: Any, memory_mode: Optional[str], speed_mode: Optional[str]
+) -> Optional[str]:
+    """Why AUTO takes native int8 W8A8 for a Low VRAM load this process cannot compile, or None (bf16, as before).
+    Only where both eager kernels probe bit-exact on the card; a compiling process keeps its own AUTO pick."""
+    if normalize_memory_mode(memory_mode) != MEMORY_MODE_LOW_VRAM:
+        return None
+    if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
+        SPEED_DEFAULT,
+        SPEED_MAX,
+    ):
+        return None
+    if getattr(target, "device", None) != "cuda" or getattr(target, "backend", "cuda") != "cuda":
+        return None
+    try:
+        import torch
+
+        if getattr(target, "dtype", None) != torch.bfloat16:
+            return None
+        cap = _auto_bf16_capability(target)
+        if (
+            str(getattr(fam, "name", None) or ""),
+            tuple(cap or ()),
+        ) not in _AUTO_STREAMED_EAGER_INT8:
+            return None
+        if compile_eligible(target, is_gguf = False, family = fam, probe = False):
+            return None
+        if (
+            native_quant_scheme(target, TQ_INT8, family = getattr(fam, "name", None), offload = True)
+            != TQ_INT8
+        ):
+            return None
+        from .diffusion_native_quant import int8_rotation_group
+        from .diffusion_native_w8a8_cuda import eager_route_ready
+
+        # the build must make rotated W8A8 layers: weight-only or unrotated int8 never takes the eager route
+        if not native_int8_act(target) or int8_rotation_group() <= 0:
+            return None
+
+        if not eager_route_ready(getattr(target, "ordinal", None)):
+            return None
+    except Exception:  # noqa: BLE001 - unanswerable keeps bf16
+        return None
+    return "Low VRAM streams the denoiser and this process cannot compile; the uncompiled int8 W8A8 route is faster here"
+
+
 def _uninstall_fused_dit_patches() -> None:
     """Restore the process-global fused DiT patches so the next load honours its own kill switches. The group is the
     registry's (diffusion_autoopt.patches): every spec registered under it is restored, no hand-kept list."""
@@ -6198,6 +6341,17 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 - no target: the defaults always load
             return False
 
+    def _dense_twins_ok(self, fam: Optional[DiffusionFamily], ordinal: Optional[int]) -> bool:
+        """Read a cached twin where the small-host route cannot engage (CUDA fp16/fp32 converts bf16 in host RAM)."""
+        try:
+            from .diffusion_small_host import small_host_ineligible
+
+            target = self._target_for_ordinal(fam, ordinal)
+            device = str(getattr(target, "backend", None) or getattr(target, "device", ""))
+            return small_host_ineligible(getattr(target, "dtype", None), device = device) is not None
+        except Exception:  # noqa: BLE001
+            return False
+
     def _target_for_ordinal(
         self, fam: Optional[DiffusionFamily], ordinal: Optional[int]
     ) -> DiffusionDeviceTarget:
@@ -7508,6 +7662,19 @@ class DiffusionBackend:
                 file_keys_out = planned_keys,
                 gated_out = listed_gated,
             )
+            if (
+                kind == "pipeline"
+                and base_files
+                and self._dense_twins_ok(fam, kwargs.get("gpu_ordinal"))
+            ):
+                # Safe only because the load reads the dense encoder from the twin under the same _dense_twins_ok gate.
+                expected = _drop_dense_twin_files(
+                    fetch_repos.get(base) or base,
+                    base_files,
+                    planned_sizes.get(base) or planned_sizes.get(kwargs["repo_id"]) or {},
+                    planned_keys.get(base) or planned_keys.get(kwargs["repo_id"]) or {},
+                    expected,
+                )
             # A local operator checkpoint has no Hub entry, so the seed costs nothing and must be kept.
             local_seed = (
                 bool(kwargs.get("transformer_prequant_path"))
@@ -9392,6 +9559,7 @@ class DiffusionBackend:
         resident_file_sizes: list[tuple[str, int]] = []
         revisions: dict[str, str] = {}
         fetch_repos: dict[str, str] = {}
+        file_keys: dict[str, dict[str, str]] = {}
         required_total, base_files = self._estimate_download_bytes(
             repo_id,
             gguf_filename,
@@ -9426,6 +9594,7 @@ class DiffusionBackend:
             ),
             sizes_out = sizes,
             file_sizes_out = file_sizes,
+            file_keys_out = file_keys,
             resident_file_sizes_out = resident_file_sizes,
             revisions_out = revisions,
             fetch_repos_out = fetch_repos,
@@ -9439,6 +9608,23 @@ class DiffusionBackend:
             and allow_device_probe
             and self._fp16_load_target(fam, load_kwargs.get("gpu_ordinal")),
         )
+        if (
+            kind == "pipeline"
+            and base_files
+            and self._dense_twins_ok(fam, load_kwargs.get("gpu_ordinal"))
+        ):
+            base_total = sizes.get(base, sizes.get(repo_id, 0))
+            kept_total = _drop_dense_twin_files(
+                fetch_repos.get(base) or base,
+                base_files,
+                file_sizes.get(base) or file_sizes.get(repo_id) or {},
+                file_keys.get(base) or file_keys.get(repo_id) or {},
+                base_total,
+            )
+            required_total -= base_total - kept_total
+            for key in (base, repo_id):
+                if key in sizes:
+                    sizes[key] = kept_total
         # Probe the staged id: a gated base answers model_info anonymously, then 401s mid-download.
         fetch_base = fetch_repos.get(base) or prefer_ungated_mirror(
             base, hf_token, files = base_files
@@ -10510,6 +10696,7 @@ class DiffusionBackend:
         _te_prequant_resolved: bool = True,
         # _run_load proved room for the bf16 encoder on an unset request (diffusion_precision.te_bf16_auto_fits).
         _te_bf16_auto: bool = False,
+        _te_bf16_disk_note: Optional[str] = None,
         _hosted_vae_planned: bool = False,
         # begin_load's ``normalize_token`` of the request token: False stays the anonymous sentinel.
         _hub_token: Any = None,
@@ -10559,6 +10746,11 @@ class DiffusionBackend:
             text_encoder_quant, getattr(fam, "te_quant_auto", None)
         )
         te_bf16_auto_engaged = bool(_te_bf16_auto and text_encoder_quant_auto)
+        from .diffusion_te_prequant import take_te_fallback_notes
+
+        # Drop notes left by a failed earlier load.
+        take_te_fallback_notes()
+        _te_disk_notes = [_te_bf16_disk_note] if _te_bf16_disk_note else []
         if te_bf16_auto_engaged:
             logger.info(
                 "diffusion.text_encoder_quant: bf16 kept automatically for %s instead of '%s' (room on the card)",
@@ -10995,6 +11187,22 @@ class DiffusionBackend:
                         rdna_auto_w8a8,
                     )
                     transformer_quant = TQ_INT8
+                auto_stream_int8 = (
+                    _auto_streamed_eager_int8_reason(target, fam, memory_mode, speed_mode)
+                    if rdna_auto_w8a8 is None
+                    and transformer_quant == TQ_AUTO
+                    and kind == "pipeline"
+                    and pipeline_seed_scheme is None
+                    and not _has_active_lora(loras)
+                    else None
+                )
+                if auto_stream_int8 is not None:
+                    logger.info(
+                        "diffusion.transformer_quant: auto picks native int8 W8A8 (%s; UNSLOTH_NATIVE_INT8_EAGER=0 "
+                        "keeps bf16)",
+                        auto_stream_int8,
+                    )
+                    transformer_quant = TQ_INT8
                 # An explicit int8 request compiles from render 1 when the denoiser stays resident; W8A8 only where the
                 # family's AUTO or explicit table measured it faster (weight-only int8 elsewhere).
                 rdna_explicit_int8 = (
@@ -11025,7 +11233,7 @@ class DiffusionBackend:
                 native_offload_scheme = (
                     native_quant_scheme(
                         target,
-                        transformer_quant_pinned,
+                        TQ_INT8 if auto_stream_int8 is not None else transformer_quant_pinned,
                         family = getattr(fam, "name", None),
                         offload = True,
                     )
@@ -11904,6 +12112,7 @@ class DiffusionBackend:
                                         )
                                     )
                                     self._raise_if_load_cancelled(_load_token)
+                                _twins_ok = self._dense_twins_ok(fam, gpu_ordinal)
                                 # A hosted pre-cast fp8 text encoder skips the dense TE download; the cast re-applies idempotently.
                                 pipe_kwargs.update(
                                     te_prequant_pipe_kwargs(
@@ -11928,8 +12137,20 @@ class DiffusionBackend:
                                             if fam.name == KREA2_FAMILY_NAME
                                             else _base_local_dir
                                         ),
+                                        dense_twins = _twins_ok,
                                     )
                                 )
+                                if fam.name != KREA2_FAMILY_NAME and _twins_ok:
+                                    from .diffusion_dense_twins import dense_twin_pipe_kwargs
+                                    pipe_kwargs.update(
+                                        dense_twin_pipe_kwargs(
+                                            _base_local_dir or fetch_base,
+                                            dtype = dtype,
+                                            supplied = tuple(pipe_kwargs),
+                                            logger = logger,
+                                        )
+                                    )
+                                    self._raise_if_load_cancelled(_load_token)
                                 # A miss reads vae/, fetched here when the plan dropped it.
                                 if "vae" not in pipe_kwargs:
                                     pipe_kwargs.update(
@@ -14086,6 +14307,10 @@ class DiffusionBackend:
                                     f"; {TE_BF16_AUTO_REASON}"
                                     if te_bf16_auto_engaged and te_quant is None
                                     else ""
+                                )
+                                + "".join(
+                                    f"; {note}"
+                                    for note in _te_disk_notes + take_te_fallback_notes()
                                 ),
                                 te_outcome.status,
                             ),
@@ -15733,6 +15958,15 @@ class DiffusionBackend:
         except Exception as exc:  # noqa: BLE001 - an optional upgrade must not fail the load
             logger.debug("diffusion.text_encoder_quant: bf16 room preview skipped: %r", exc)
             return False
+        if fits:
+            disk_note = _te_bf16_auto_disk_shortfall(
+                fetch_base,
+                kwargs.get("hf_token"),
+                twins = self._dense_twins_ok(fam, kwargs.get("gpu_ordinal")),
+            )
+            if disk_note is not None:
+                fits, why = False, disk_note
+                kwargs["_te_bf16_disk_note"] = disk_note
         logger.info(
             "diffusion.text_encoder_quant: bf16 encoder %s for %s (%s, denoiser seed %s)",
             "kept" if fits else "not kept",

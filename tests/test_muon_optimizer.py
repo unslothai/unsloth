@@ -169,17 +169,17 @@ def test_cpu_defaults_to_float32_newton_schulz():
     opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02)
     _set_grads(params, 0)
     seen = []
-    original = M.zeropower_via_newtonschulz
+    original = M._orthogonalize_owned
 
-    def spy(X, *args):
+    def spy(holder, *args):
         seen.append(args[3])
-        return original(X, *args)
+        return original(holder, *args)
 
-    M.zeropower_via_newtonschulz = spy
+    M._orthogonalize_owned = spy
     try:
         opt.step()
     finally:
-        M.zeropower_via_newtonschulz = original
+        M._orthogonalize_owned = original
     assert seen == [torch.float32]
 
 
@@ -517,3 +517,198 @@ def test_backend_imports_muon_at_module_scope(backend):
         tree = ast.parse(f.read())
     names = {a.name for node in tree.body if isinstance(node, ast.Import) for a in node.names}
     assert "unsloth.optimizers.muon" in names
+
+
+@needs_torch_muon
+def test_native_torch_muon_checkpoint_resumes_in_unsloth_muon():
+    def make(shapes = ((24, 48), (48, 24))):
+        g = torch.Generator().manual_seed(0)
+        return [torch.nn.Parameter(torch.randn(s, generator = g) * 0.1) for s in shapes]
+
+    native_params = make()
+    native = torch.optim.Muon(native_params, lr = 0.02, weight_decay = 0.1)
+    _set_grads(native_params, 0)
+    native.step()
+    saved = copy.deepcopy(native.state_dict())
+    resumed_params = [torch.nn.Parameter(p.detach().clone()) for p in native_params]
+    # bfloat16 Newton-Schulz as torch runs it (UnslothMuon defaults to float32 on CPU).
+    resumed = M.UnslothMuon(resumed_params, lr = 0.02, weight_decay = 0.1, ns_dtype = torch.bfloat16)
+    resumed.load_state_dict(saved)
+    assert resumed.param_groups[0]["use_muon"] is True
+    for step in (1, 2):
+        _set_grads(native_params, step)
+        for a, b in zip(resumed_params, native_params):
+            a.grad = b.grad.clone()
+        native.step()
+        resumed.step()
+    for a, b in zip(resumed_params, native_params):
+        torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
+
+
+def test_add_param_group_routes_like_the_constructor():
+    w = torch.nn.Parameter(torch.randn(16, 8) * 0.1)
+    opt = M.UnslothMuon([w], lr = 1e-2)
+    extra_w = torch.nn.Parameter(torch.randn(8, 16) * 0.1)
+    bias = torch.nn.Parameter(torch.zeros(16))
+    opt.add_param_group({"params": [extra_w, bias], "lr": 5e-3})
+    routed = {id(p): g["use_muon"] for g in opt.param_groups for p in g["params"]}
+    assert routed[id(extra_w)] is True and routed[id(bias)] is False
+    for g in opt.param_groups:
+        assert ("betas" in g) != g["use_muon"] and ("ns_steps" in g) == g["use_muon"]
+    for p in (w, extra_w, bias):
+        p.grad = torch.randn_like(p)
+    opt.step()
+    assert bias.abs().sum() > 0 and opt.state[bias]["exp_avg"].shape == bias.shape
+
+
+def test_multidimensional_norm_weights_and_biases_take_adamw():
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = torch.nn.LayerNorm((8, 16))
+            self.proj = torch.nn.Linear(16, 8)
+
+    class QwenLikeRMSNorm(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.ones(4, 16))
+
+    model = Block()
+    model.extra_norm = QwenLikeRMSNorm()
+    groups = M.muon_param_groups(model)
+    muon = {id(p) for g in groups if g["use_muon"] for p in g["params"]}
+    assert muon == {id(model.proj.weight)}
+
+
+def test_alternating_optimizer_marks_do_not_grow_the_trainer_wrapper_chain():
+    transformers = pytest.importorskip("transformers")
+    A = _load("_test_muon_adamw_4bit", "adamw_4bit.py")
+    Trainer = transformers.Trainer
+    saved = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
+    try:
+        for _ in range(20):
+            M._patch_trainer_get_optimizer_cls_and_kwargs()
+            A._patch_trainer_get_optimizer_cls_and_kwargs()
+        fn, depth = Trainer.__dict__["get_optimizer_cls_and_kwargs"], 0
+        fn = getattr(fn, "__func__", fn)
+        while getattr(fn, "__wrapped__", None) is not None:
+            fn, depth = fn.__wrapped__, depth + 1
+        assert depth <= 4, depth
+    finally:
+        Trainer.get_optimizer_cls_and_kwargs = saved
+
+
+def test_parallel_preflight_sees_the_muon_marker():
+    import types
+
+    PC = _load_path(
+        "_test_muon_parallel_caps", os.path.join(_ROOT, "unsloth", "parallel_capabilities.py")
+    )
+    for placeholder in ("adamw_torch", "adamw_torch_fused"):
+        args = types.SimpleNamespace(optim = placeholder, optim_args = "unsloth_muon=1,ns_steps=5")
+        assert PC._optimizer_name(args) == "muon"
+    assert (
+        PC._optimizer_name(types.SimpleNamespace(optim = "adamw_torch", optim_args = None))
+        == "adamw_torch"
+    )
+
+
+def _load_path(name, path):
+    import sys
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses resolve annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_dataclass_subclass_of_translating_config_takes_optim_muon(tmp_path):
+    import dataclasses
+
+    transformers = pytest.importorskip("transformers")
+
+    class Translating(transformers.TrainingArguments):
+        _unsloth_accepts_muon = True
+
+        def __init__(self, *args, **kwargs):
+            muon = M.is_muon(kwargs.get("optim"))
+            if muon:
+                kwargs["optim"] = M._MUON_PLACEHOLDER
+            super().__init__(*args, **kwargs)
+            if muon:
+                M.mark_muon(self)
+
+    @dataclasses.dataclass
+    class Child(Translating):
+        diffusion_eps: float = None
+
+    kwargs = dict(output_dir = str(tmp_path), optim = "muon", report_to = "none", use_cpu = True)
+    assert M.is_muon_marked(M.build_training_args(Translating, **kwargs))
+    assert M.is_muon_marked(M.build_training_args(Child, **kwargs))
+
+
+def test_checkpoint_saved_before_norm_routing_still_loads():
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(16, 8, bias = False)
+            self.norm = torch.nn.LayerNorm((8, 16), bias = False)
+
+    torch.manual_seed(0)
+    old, new = Block(), Block()
+    new.load_state_dict(old.state_dict())
+    legacy_ids = M._adamw_only_ids(old, legacy = True)
+    saved = M.UnslothMuon(list(old.parameters()), lr = 0.02, adamw_param_ids = legacy_ids)
+    assert [len(g["params"]) for g in saved.param_groups] == [2]
+    for p in old.parameters():
+        p.grad = torch.randn_like(p)
+    saved.step()
+    opt = M.UnslothMuon(list(new.parameters()), lr = 0.02, adamw_param_ids = M.adamw_param_ids_for(new))
+    assert [len(g["params"]) for g in opt.param_groups] == [1, 1]
+    opt.load_state_dict(saved.state_dict())
+    assert [g["use_muon"] for g in opt.param_groups] == [True, False]
+    assert torch.equal(
+        opt.state[new.proj.weight]["momentum_buffer"],
+        saved.state[old.proj.weight]["momentum_buffer"],
+    )
+    assert not opt.state.get(new.norm.weight)
+    for p in new.parameters():
+        p.grad = torch.randn_like(p)
+    opt.step()
+    assert "exp_avg" in opt.state[new.norm.weight]
+
+
+def test_owned_newton_schulz_matches_and_public_call_leaves_input():
+    # The step hands its scratch stack over (normalized in place); the public function must not touch its input.
+    torch.manual_seed(0)
+    for X, dtype in (
+        (torch.randn(4, 24, 40), torch.float32),
+        (torch.randn(4, 40, 24), torch.float16),
+        (torch.randn(3, 24, 40).bfloat16(), torch.bfloat16),
+        (torch.randn(1, 24, 40), torch.float32),
+    ):
+        before = X.clone()
+        ref = M.zeropower_via_newtonschulz(X, COEFFS, 5, 1e-7, dtype = dtype)
+        assert torch.equal(X, before)
+        holder = [X.clone()]
+        owned = M._orthogonalize_owned(holder, COEFFS, 5, 1e-7, dtype, False)
+        assert holder == []
+        assert torch.equal(owned, ref)
+
+
+def test_stack_cap_is_small_on_gpus_with_few_sms(monkeypatch):
+    import types
+
+    for sms, want in ((58, 8 << 20), (108, 128 << 20), (188, 128 << 20)):
+        monkeypatch.setattr(M, "_STACK_BYTES", {})
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda device, sms = sms: types.SimpleNamespace(multi_processor_count = sms),
+        )
+        assert M._stack_bytes(torch.device("cuda", 0)) == want, sms
+    monkeypatch.setattr(M, "_STACK_BYTES", {})
+    assert M._stack_bytes(torch.device("cpu")) == M._MAX_STACK_BYTES
+    monkeypatch.setattr(M, "_MAX_STACK_BYTES", 1 << 20)
+    assert M._stack_bytes(torch.device("cpu")) == 1 << 20

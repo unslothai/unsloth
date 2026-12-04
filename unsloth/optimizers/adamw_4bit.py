@@ -169,6 +169,82 @@ def _step_32bit_torch(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc
     _round_to(p, x, torch.arange(p.numel(), dtype = torch.int64, device = p.device).view(p.shape), seed)
 
 
+def _dtensor_class():
+    try:
+        from torch.distributed.tensor import DTensor
+    except ImportError:
+        return None
+    return DTensor
+
+
+def _is_dtensor(t):
+    DTensor = _dtensor_class()
+    return DTensor is not None and isinstance(t, DTensor)
+
+
+def _local(t):
+    """The plain local tensor of a DTensor (shares its storage), else t."""
+    DTensor = _dtensor_class()
+    if DTensor is not None and isinstance(t, DTensor):
+        return t._local_tensor
+    return t
+
+
+def _chunks(n, cols):
+    width = cols if cols else BLOCK
+    rows = n // width
+    step_rows = max(1, _CHUNK_ROWS_ELEMS // width)
+    for r0 in range(0, rows, step_rows):
+        yield r0 * width, min(rows, r0 + step_rows) * width
+
+
+def _dequantize_4bit(st, n, table, eps):
+    tab = table.to(st["m_scale"].device)
+    nf4, lv = tab[0:16], tab[32:48]
+    cols = st["v_col"].numel() if "v_col" in st else 0
+    m = torch.empty(n, dtype = torch.float32, device = tab.device)
+    v = torch.empty(n, dtype = torch.float32, device = tab.device)
+    for e0, e1 in _chunks(n, cols):
+        b0, b1 = e0 // BLOCK, e1 // BLOCK
+        nb = st["v_scale"][b0:b1].repeat_interleave(BLOCK)
+        if cols:
+            nb = torch.minimum(nb.view(-1, cols), st["v_col"][None, :]).reshape(-1)
+        sq = lv[_unpack(st["v_codes"][e0 // 2 : e1 // 2])].reshape(-1) * nb
+        mq = nf4[_unpack(st["m_codes"][e0 // 2 : e1 // 2])].reshape(-1)
+        m[e0:e1] = mq * st["m_scale"][b0:b1].repeat_interleave(BLOCK) * (sq + eps)
+        v[e0:e1] = sq * sq
+    return m, v
+
+
+def _quantize_4bit(m, v, st, table, eps, seed):
+    tab = table.to(st["m_scale"].device)
+    lv = tab[32:48]
+    n = m.numel()
+    m = m.reshape(-1).to(device = tab.device, dtype = torch.float32)
+    s = v.reshape(-1).to(device = tab.device, dtype = torch.float32).clamp_min(0).sqrt()
+    cols = st["v_col"].numel() if "v_col" in st else 0
+    if cols:
+        col = torch.zeros(cols, dtype = torch.float32, device = tab.device)
+        for e0, e1 in _chunks(n, cols):
+            col = torch.maximum(col, s[e0:e1].view(-1, cols).amax(0))
+        st["v_col"].copy_(col)
+    for e0, e1 in _chunks(n, cols):
+        b0, b1 = e0 // BLOCK, e1 // BLOCK
+        sc = s[e0:e1]
+        vsn = sc.view(-1, BLOCK).amax(1)
+        nn = vsn.repeat_interleave(BLOCK)
+        if cols:
+            nn = torch.minimum(nn.view(-1, cols), st["v_col"][None, :]).reshape(-1)
+        idx = torch.arange(e0, e1, dtype = torch.int64, device = tab.device)
+        q = _sr_code(sc, nn, lv, idx, seed)
+        st["v_codes"][e0 // 2 : e1 // 2] = _pack(q)
+        st["v_scale"][b0:b1] = vsn
+        r = (m[e0:e1] / (lv[q] * nn + eps)).view(-1, BLOCK)
+        msn = r.abs().amax(1)
+        st["m_codes"][e0 // 2 : e1 // 2] = _pack(_nf4_code(r, msn[:, None], tab[16:31]))
+        st["m_scale"][b0:b1] = msn
+
+
 _CAPABILITY = {}
 
 
@@ -224,15 +300,27 @@ class AdamW4bit(torch.optim.Optimizer):
         self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
         self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
 
-    def _quantized(self, p, group):
+    def _quantized(
+        self,
+        p,
+        group,
+        full_numel = None,
+    ):
         if int(group.get("optim_bits", 4)) == 32:
             return False
-        return p.numel() >= self.min_4bit_numel and p.numel() % BLOCK == 0
+        full = p.numel() if full_numel is None else full_numel
+        return full >= self.min_4bit_numel and p.numel() % BLOCK == 0
 
-    def _init_state(self, p, st, group):
+    def _init_state(
+        self,
+        p,
+        st,
+        group,
+        full_numel = None,
+    ):
         st["step"] = torch.zeros((), dtype = torch.float32)
         dev, n = p.device, p.numel()
-        if not self._quantized(p, group):
+        if not self._quantized(p, group, full_numel):
             st["exp_avg"] = torch.zeros(p.shape, dtype = torch.float32, device = dev)
             st["exp_avg_sq"] = torch.zeros(p.shape, dtype = torch.float32, device = dev)
             return
@@ -312,6 +400,9 @@ class AdamW4bit(torch.optim.Optimizer):
             )
         plan.launch(self._table_on(items[0][0].device), b1, b2, first["eps"], inv_sqrt_bc2, step_sizes,
                     wd_factors, self._seed(t, 0))  # fmt: skip
+        from ..kernels.adam8bit_blockwise import bump_versions
+
+        bump_versions([it[0] for it in items])
         self.kernel_calls += 1
 
     @torch.no_grad()
@@ -322,18 +413,32 @@ class AdamW4bit(torch.optim.Optimizer):
                 loss = closure()
         batches = {}
         index = -1
+        order = self.__dict__.get("_param_order", {})
         for gi, group in enumerate(self.param_groups):
             for p in group["params"]:
                 if p.grad is None:
                     continue
-                index += 1
+                # Position among all weights, so a subset step (in-backward tier) seeds as the full step does.
+                index = order.get(id(p), index + 1)
                 if p.grad.is_sparse:
                     raise RuntimeError("Unsloth: AdamW4bit does not support sparse gradients.")
                 st = self.state[p]
+                full_numel = p.numel()
+                # A pending Partial grad is placed like its weight first, or the replicas would step apart.
+                grad = p.grad
+                if (
+                    _is_dtensor(grad)
+                    and _is_dtensor(p)
+                    and tuple(grad.placements) != tuple(p.placements)
+                ):
+                    grad = grad.redistribute(p.device_mesh, p.placements)
+                p, grad = _local(p), _local(grad)
                 if not st:
-                    self._init_state(p, st, group)
+                    self._init_state(p, st, group, full_numel)
                 st["step"] += 1
-                g = p.grad if p.grad.is_contiguous() else p.grad.contiguous()
+                if p.numel() == 0:
+                    continue
+                g = grad if grad.is_contiguous() else grad.contiguous()
                 if (
                     "v_codes" in st
                     and self._use_triton
@@ -375,6 +480,14 @@ class AdamW4bit(torch.optim.Optimizer):
                         self._step_one(p, g, st, self.param_groups[gi], index)
         return loss
 
+    _unsloth_per_weight_step = True  # auto_fit's in-backward tier may step any subset
+
+    def add_param_group(self, param_group):
+        super().add_param_group(param_group)
+        order = self.__dict__.setdefault("_param_order", {})
+        for p in self.param_groups[-1]["params"]:
+            order.setdefault(id(p), len(order))
+
     def state_bytes(self):
         return sum(
             t.numel() * t.element_size()
@@ -383,7 +496,79 @@ class AdamW4bit(torch.optim.Optimizer):
             if torch.is_tensor(t) and k != "step"
         )
 
+    # Read by fsdp2_bnb_optim.full_cpu_state_export: state_dict() exports each DTensor param's state per shard.
+    _unsloth_exports_local_shards = True
+
+    def _slots(self):
+        return [(p, group) for group in self.param_groups for p in group["params"]]
+
+    def state_dict(self):
+        """DTensor params export float32 moments sharded like the param (not tied to the world size)."""
+        state_dict = super().state_dict()
+        DTensor = _dtensor_class()
+        slots = self._slots()
+        if DTensor is None or not any(isinstance(p, DTensor) for p, _ in slots):
+            return state_dict
+        to_cpu = getattr(self, "_unsloth_full_cpu_export", False)
+        writer_rank = getattr(self, "_unsloth_full_cpu_export_rank", 0)
+        exported = {}
+        for index, raw in state_dict["state"].items():
+            p, group = slots[index]
+            if isinstance(p, DTensor):
+                raw = self._export_shard(p, raw, group)
+                if to_cpu:
+                    from ..models.fsdp2_bnb_optim import _gather_to_cpu
+                    raw = _gather_to_cpu(raw, writer_rank)
+            exported[index] = raw
+        state_dict["state"] = exported
+        return state_dict
+
+    def _export_shard(self, p, raw, group):
+        DTensor = _dtensor_class()
+        local = p._local_tensor
+        if "m_codes" in raw:
+            m, v = _dequantize_4bit(raw, local.numel(), self._table, group["eps"])
+        elif "exp_avg" in raw:
+            m, v = raw["exp_avg"], raw["exp_avg_sq"]
+        else:
+            m = v = torch.zeros(local.numel(), dtype = torch.float32, device = local.device)
+        out = {"step": raw["step"]}
+        for key, value in (("exp_avg", m), ("exp_avg_sq", v)):
+            out[key] = DTensor.from_local(
+                value.reshape(local.shape).to(local.device),
+                p.device_mesh,
+                p.placements,
+                run_check = False,
+                shape = p.shape,
+                stride = p.stride(),
+            )
+        return out
+
+    def _load_dense(self, p, group, index, m, v):
+        local = _local(p)
+        m, v = _local(m), _local(v)
+        if m.numel() != local.numel() or v.numel() != local.numel():
+            raise ValueError(
+                f"Unsloth: AdamW4bit state for a parameter of {local.numel()} elements on this rank has "
+                f"{m.numel()} / {v.numel()} elements (exp_avg / exp_avg_sq)."
+            )
+        step = float(self.state[p].get("step", 0))
+        self.state[p]["step"] = torch.tensor(step, dtype = torch.float32)
+        # Returned unplaced: the caller's state policy (state offload) decides where they live.
+        if not self._quantized(local, group, p.numel()):
+            return {
+                "exp_avg": m.reshape(local.shape).to(torch.float32, copy = True),
+                "exp_avg_sq": v.reshape(local.shape).to(torch.float32, copy = True),
+            }
+        st = {}
+        self._init_state(local, st, group, p.numel())
+        st.pop("step")
+        if local.numel():
+            _quantize_4bit(m, v, st, self._table, group["eps"], self._seed(step, index))
+        return st
+
     def load_state_dict(self, state_dict):
+        """float32 moments are copied or requantized (not bitwise: v rounds stochastically)."""
         # torch would cast float32 scales / moments to the weight dtype: load only the steps, then place each
         # tensor via torch's state policy (state offload swaps it to keep state on the host). Hooks run here so
         # pre hooks see the full dict and post hooks the full state.
@@ -396,11 +581,14 @@ class AdamW4bit(torch.optim.Optimizer):
                 state_dict = result
         ids = [i for g in state_dict["param_groups"] for i in g["params"]]
         id_set = set(ids)
-        saved = {}
+        saved, dense = {}, {}
         light = dict(state_dict)
         light["state"] = {}
         for key, st in state_dict["state"].items():
-            if key in id_set and isinstance(st, dict):
+            if key in id_set and isinstance(st, dict) and "exp_avg" in st and "exp_avg_sq" in st:
+                dense[key] = (st["exp_avg"], st["exp_avg_sq"])
+                light["state"][key] = {k: v for k, v in st.items() if k == "step"}
+            elif key in id_set and isinstance(st, dict):
                 saved[key] = {k: v for k, v in st.items() if torch.is_tensor(v) and k != "step"}
                 light["state"][key] = {k: v for k, v in st.items() if k not in saved[key]}
             else:
@@ -415,11 +603,14 @@ class AdamW4bit(torch.optim.Optimizer):
             for n, hooks in held.items():
                 setattr(self, n, hooks)
         policy = torch.optim.Optimizer._process_value_according_to_param_policy
-        params = [p for g in self.param_groups for p in g["params"]]
-        for i, p in zip(ids, params):
-            for k, v in saved.get(i, {}).items():
-                # Copy before the policy: the step writes in place, and state offload tracks the object it returns.
-                v = v.clone()
+        slots = self._slots()
+        for index, (i, (p, group)) in enumerate(zip(ids, slots)):
+            if i in dense:
+                values = self._load_dense(p, group, index, *dense[i])
+            else:
+                values = {k: v.clone() for k, v in saved.get(i, {}).items()}
+            for k, v in values.items():
+                # Fresh copies: the step writes in place, and state offload tracks the object the policy returns.
                 stand_in = torch.empty(0, dtype = v.dtype, device = p.device)
                 out = policy(stand_in, v, i, state_dict["param_groups"], k)
                 if out.dtype != v.dtype:
@@ -522,8 +713,12 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
     original = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
     original = getattr(original, "__func__", original)
-    if getattr(original, "_unsloth_adamw_4bit", False):
-        return
+    seen, fn = set(), original
+    while fn is not None and id(fn) not in seen:
+        seen.add(id(fn))
+        if getattr(fn, "_unsloth_adamw_4bit", False):
+            return
+        fn = getattr(fn, "__wrapped__", None)
 
     def get_optimizer_cls_and_kwargs(args, *other, **kwargs):
         if is_adamw_4bit_marked(args):

@@ -6405,6 +6405,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
     from .bnb_sharded_load import (
         bnb4_quantization,
         checkpoint_quantization,
+        meta_load_kwargs,
         meta_state_dict,
         prequantized_skeleton,
     )
@@ -6602,7 +6603,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
                 original, cls, name, args, kwargs, kwargs["config"], meta_state_dict(reader)
             )
         else:
-            kwargs = dict(kwargs, device_map = "meta")
+            kwargs = meta_load_kwargs(dict(kwargs, device_map = "meta"))
             with torch.random.fork_rng(devices = []):
                 loaded = original(cls, name, *args, **kwargs)
     finally:

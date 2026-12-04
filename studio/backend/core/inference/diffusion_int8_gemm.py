@@ -2636,6 +2636,11 @@ def cancel_deferred_race(owner: Any = None) -> None:
     from . import diffusion_int8_cutlass_defer as defer
 
     defer.cancel(owner = owner)
+    try:
+        from . import diffusion_int8_cutlass as cut
+        cut.native_cancel(owner)  # the sm75 native tile race's queued shapes
+    except Exception:  # noqa: BLE001 - teardown is best effort
+        pass
     if owner is None:
         _CUT_DEFER_KEYS.clear()
         return

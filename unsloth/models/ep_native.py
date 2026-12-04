@@ -535,6 +535,10 @@ _PAD_HOOKED = "_unsloth_ep_pad_mask_hook"
 EP_PADDING_STATS = {"masked_calls": 0, "pairs_sent": 0, "pad_rows": 0, "replayed": 0}
 _LIVE_MASKS = threading.local()
 _PAD_KEEP = weakref.WeakKeyDictionary()
+# Plain reentrant checkpoint: its no_grad first pass stores kept rows under that call's autograd node, which runs the
+# recompute; two outstanding forwards cannot read each other's rows. No checkpoint function is rebound.
+_PAD_PENDING = "_unsloth_ep_pad_pending"
+_MISSING_KEEP = object()
 
 
 def _drop_padding_enabled():
@@ -553,6 +557,23 @@ def _mask_position(module):
     except (TypeError, ValueError):
         return None
     return names.index("attention_mask") if "attention_mask" in names else None
+
+
+def _checkpoint_call():
+    """The autograd node of the innermost torch reentrant checkpoint running (first pass or recompute), else None."""
+    import sys
+    from torch.utils import checkpoint as ck
+
+    path = ck.__file__
+    f = sys._getframe(2)
+    while f is not None:
+        code = f.f_code
+        if code.co_filename == path and code.co_name in ("forward", "backward"):
+            ctx = f.f_locals.get("ctx")
+            if ctx is not None and hasattr(ctx, "run_function"):
+                return ctx
+        f = f.f_back
+    return None
 
 
 def _install_padding_mask(model):
@@ -578,7 +599,7 @@ def _install_padding_mask(model):
         stack = getattr(_LIVE_MASKS, "stack", None)
         if stack is None:
             stack = _LIVE_MASKS.stack = []
-        stack.append([mask, None])
+        stack.append([mask, None, torch.is_grad_enabled()])
 
     @_compiler_disable
     def post(module, args, kwargs, output):
@@ -613,7 +634,11 @@ def _routing_call():
     return frame, frame.current
 
 
-def _kept_rows(tokens, device):
+def _kept_rows(
+    tokens,
+    device,
+    owner = None,
+):
     """Bool [tokens] of rows to dispatch, or None for all. A checkpoint replay reuses the first pass's choice."""
     call = _routing_call()
     if call is not None and call[0].replaying:
@@ -624,6 +649,14 @@ def _kept_rows(tokens, device):
         return keep
     stack = getattr(_LIVE_MASKS, "stack", None)
     live = stack[-1] if stack else None
+    pending = owner.__dict__.get(_PAD_PENDING) if owner is not None else None
+    if live is None and pending and call is None and torch.is_grad_enabled():
+        # Plain reentrant recompute: replay the first pass's rows; another row set draws other dropout masks.
+        keep = pending.pop(_checkpoint_call(), _MISSING_KEEP)
+        if keep is _MISSING_KEEP or keep is None or keep.shape[0] != tokens:
+            return None
+        EP_PADDING_STATS["replayed"] += 1
+        return keep
     mask = live[0] if live else None
     keep = None
     if (
@@ -638,6 +671,13 @@ def _kept_rows(tokens, device):
             keep = live[1] = _trailing_kept(mask.to(device = device, non_blocking = True))
     if call is not None:
         _PAD_KEEP.setdefault(call[0], {})[call[1]] = keep
+    elif owner is not None and live is not None and live[2] and not torch.is_grad_enabled():
+        ckpt = _checkpoint_call()
+        if ckpt is None:
+            return keep
+        # Weak keys: a forward whose backward never runs frees its graph and the entry with it.
+        pending = owner.__dict__.setdefault(_PAD_PENDING, weakref.WeakKeyDictionary())
+        pending[ckpt] = keep
     return keep
 
 
@@ -765,7 +805,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     # Each token goes once to every rank owning one of its experts.
     owner = torch.div(index, shard.per_rank, rounding_mode = "floor").clamp_(0, ep - 1)
     need = _destinations(owner, ep)
-    keep = _kept_rows(tokens, need.device)
+    keep = _kept_rows(tokens, need.device, shard)
     if keep is not None:
         need &= keep.unsqueeze(1)
         EP_PADDING_STATS["masked_calls"] += 1
