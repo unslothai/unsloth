@@ -31272,11 +31272,11 @@ class LlamaCppBackend:
                                 _compute_buffer_tensor,
                             )
                             _searched_ctx = effective_ctx
-                            _lo, _hi = _spilled_ctx_floor // 256, _searched_ctx // 256
-                            _probe = _lo
-                            _kept_ctx = None
-                            while True:
-                                effective_ctx = _probe * 256
+
+                            def _raise_passes(ctx: int) -> bool:
+                                nonlocal effective_ctx, n_batch, n_ubatch, _effective_ubatch
+                                nonlocal _compute_buffer_pipeline, _compute_buffer_tensor
+                                effective_ctx = ctx
                                 (
                                     n_batch,
                                     n_ubatch,
@@ -31292,21 +31292,25 @@ class LlamaCppBackend:
                                     _compute_buffer_pipeline,
                                     _compute_buffer_tensor,
                                 ) = _raised
-                                _after = _moe_resident_share_now()
-                                if _moe_spill_raise_keeps_experts(
-                                    _before, _after, switch = _moe_ub_switch
-                                ):
-                                    _kept_ctx = effective_ctx
-                                    _lo = _probe
-                                elif _probe == _spilled_ctx_floor // 256:
-                                    break
-                                else:
-                                    _hi = _probe
-                                if _hi - _lo <= 1:
-                                    break
-                                _probe = (_lo + _hi) // 2
+                                return _moe_spill_raise_keeps_experts(
+                                    _before, _moe_resident_share_now(), switch = _moe_ub_switch
+                                )
+
+                            _kept_ctx = None
+                            if _raise_passes(_spilled_ctx_floor):
+                                # Largest passing context on a 256 grid in (floor, searched).
+                                _kept_ctx = _spilled_ctx_floor
+                                _lo = _spilled_ctx_floor // 256 + 1
+                                _hi = -(-_searched_ctx // 256)
+                                while _lo < _hi:
+                                    _mid = (_lo + _hi) // 2
+                                    if _raise_passes(_mid * 256):
+                                        _kept_ctx = _mid * 256
+                                        _lo = _mid + 1
+                                    else:
+                                        _hi = _mid
                             if _kept_ctx is not None:
-                                effective_ctx = max(_spilled_ctx_floor, _kept_ctx)
+                                effective_ctx = _kept_ctx
                                 logger.info(
                                     "MoE experts are offloaded to system RAM; raising "
                                     "--ubatch-size %s -> %s for faster prompt processing, with "
