@@ -2,7 +2,10 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Stages cast-cache misses too big for host RAM onto the card, same bits;
-UNSLOTH_VIDEO_SMALL_HOST=0 turns off, =1 stages every miss that fits the card"""
+UNSLOTH_VIDEO_SMALL_HOST=0 turns off, =1 stages every miss that fits the card.
+When the rest of the load still overruns host RAM, a bf16 encoder converted to float16 is written to the cast cache
+from its shards and mapped (same bits); a plan that still does not fit refuses before the load.
+UNSLOTH_VIDEO_SMALL_HOST_FIT=0 turns both off."""
 
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 SMALL_HOST_ENV = "UNSLOTH_VIDEO_SMALL_HOST"
+FIT_ENV = "UNSLOTH_VIDEO_SMALL_HOST_FIT"
 _MIB = 1024 * 1024
 # device bytes the staged load needs above its own weights (CUDA context grows, allocator rounding)
 _DEVICE_MARGIN_MIB = 768
@@ -35,6 +39,14 @@ def stage_forced() -> bool:
     return _env() in ("1", "on", "true", "yes", "force")
 
 
+def fit_enabled() -> bool:
+    return (os.environ.get(FIT_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+class HostRamRefusal(RuntimeError):
+    """The load cannot fit host RAM even after staging; raised before the pipeline loads."""
+
+
 def _keep_regex(patterns: Any) -> Optional[Any]:
     pats = [str(p) for p in (patterns or ()) if p]
     if not pats:
@@ -47,7 +59,10 @@ def loaded_mib(cand: Any) -> Optional[int]:
     """MiB ``cand`` occupies once loaded at its half dtype: fp32 tensors halve except ``_keep_in_fp32_modules``."""
     from .diffusion_cast_cache import _shard_header
 
-    keep = _keep_regex((getattr(cand, "parts", None) or {}).get("keep_in_fp32"))
+    parts = getattr(cand, "parts", None) or {}
+    keep = _keep_regex(parts.get("keep_in_fp32"))
+    # a bf16 source loading at float16 (diffusion_cast_cache narrow candidate): kept modules widen to fp32
+    narrow = parts.get("from") == "bfloat16"
     total = 0
     for shard in getattr(cand, "shards", None) or ():
         header = _shard_header(shard)
@@ -66,6 +81,8 @@ def loaded_mib(cand: Any) -> Optional[int]:
                 size = size // 4 if keep is None or not keep.search(name) else size // 2
             elif tag == "F32" and (keep is None or not keep.search(name)):
                 size //= 2
+            elif narrow and tag in ("F16", "BF16") and keep is not None and keep.search(name):
+                size *= 2
             total += size
     return -(-total // _MIB)
 
@@ -83,6 +100,12 @@ class StagePlan:
     split: dict = field(default_factory = dict)
     # MiB the same load converts in host RAM outside the cast cache (a bf16 encoder cast to fp16)
     others_mib: int = 0
+    # of those, the components written to the cast cache from their shards and mapped instead
+    backed: tuple = ()
+    # MiB of converted weights the plan leaves in host RAM (None: not priced)
+    host_mib: Optional[int] = None
+    # why the load cannot fit host RAM even so (only when asked to refuse)
+    refusal: Optional[str] = None
 
 
 def plan_stage(
@@ -95,16 +118,22 @@ def plan_stage(
     disabled: bool = False,
     others_mib: int = 0,
     source_castable: Optional[Iterable] = None,
+    backable: Optional[dict] = None,
+    refuse: bool = False,
+    label: str = "this model",
 ) -> StagePlan:
     """Stage largest misses first until the rest fits host RAM; a miss over the card is split
-    card-then-host (when the rest fits) only if in source_castable (None = all), else skipped;
-    others_mib is priced, never moved."""
+    card-then-host (when the rest fits) only if in source_castable (None = all), else skipped (and cast
+    from its shards). others_mib is priced; ``backable`` ({component: MiB} within others_mib) are
+    then written from their shards and mapped, largest first, while the rest overruns host RAM.
+    ``refuse``: a plan whose host RAM still overruns carries a refusal."""
     if disabled:
         return StagePlan(False, f"{SMALL_HOST_ENV}=0")
     sizes = {k: int(v) for k, v in misses.items() if v is not None}
     dense = sum(sizes.values())
     others = max(0, int(others_mib or 0))
-    if not sizes:
+    backable = {k: int(v) for k, v in (backable or {}).items() if v}
+    if not sizes and not backable:
         return StagePlan(False, "no cast-cache miss to convert", dense_mib = 0, others_mib = others)
     if available_mib is None and not forced:
         return StagePlan(False, "host RAM unreadable", dense_mib = dense, others_mib = others)
@@ -165,8 +194,43 @@ def plan_stage(
         else f"dense conversion needs ~{dense} MiB{beside} + {reserve_mib} MiB reserve of host RAM, "
         f"{available_mib} MiB available"
     )
+    # What stays in host RAM: misses neither staged nor cast from their shards (the small ones), and the others.
+    host = sum(sizes[n] for n, w in skipped.items() if w == "small") + (
+        left - sum(sizes[n] for n in skipped)
+    )
+    rest = others
+    backed = []
+    if available_mib is not None:
+        for name, mib in sorted(backable.items(), key = lambda kv: (-kv[1], kv[0])):
+            if host + rest + reserve_mib <= int(available_mib):
+                break
+            backed.append(name)
+            rest = max(0, rest - mib)
+    host += rest
+    refusal = None
+    # Refuse only over weights the load would convert in host RAM: with none left, refusing changes nothing.
+    if (
+        refuse
+        and not forced
+        and available_mib is not None
+        and host > 0
+        and host + reserve_mib > int(available_mib)
+    ):
+        from .diffusion_small_host import _refusal
+        refusal = _refusal(host, reserve_mib, available_mib, label)
     return StagePlan(
-        bool(stage), why, tuple(stage), dense, available_mib, reserve_mib, skipped, split, others
+        bool(stage) or bool(backed),
+        why,
+        tuple(stage),
+        dense,
+        available_mib,
+        reserve_mib,
+        skipped,
+        split,
+        others,
+        tuple(backed),
+        host,
+        refusal,
     )
 
 
@@ -298,9 +362,13 @@ def stage_misses(
     logger: Any = None,
     cancel_check: Optional[Callable[[], None]] = None,
     others_mib: int = 0,
+    narrow: Iterable = (),
+    label: str = "this model",
 ) -> list:
-    """Stages cands a dense load would not fit, returning them; never raises except on cancel."""
-    if not cands or device is None:
+    """Stages cands a dense load would not fit, returning them plus the ``narrow`` candidates (bf16 encoders loading at
+    float16, priced inside others_mib) written or found in the cast cache to be mapped instead; never raises except on
+    cancel and HostRamRefusal (the load cannot fit host RAM even so; before it, unless the host RAM check is off)."""
+    if (not cands and not narrow) or device is None:
         return []
     try:
         import torch
@@ -308,10 +376,16 @@ def stage_misses(
         if torch.device(device).type != "cuda":
             return []
         from .diffusion_cast_cache import cached_components
-        from .diffusion_small_host import host_ram_mib, host_reserve_mib
+        from .diffusion_small_host import host_ram_check_disabled, host_ram_mib, host_reserve_mib
 
         cached = set(cached_components(cands))
         misses = {c.component: loaded_mib(c) for c in cands if c.component not in cached}
+        fit = fit_enabled() and not stage_disabled()
+        names = {c.component for c in cands}
+        narrow = [c for c in narrow or () if c.component not in names] if fit else []
+        narrow_cached = set(cached_components(narrow))
+        backable = {c.component: loaded_mib(c) for c in narrow}
+        refuse = fit and not host_ram_check_disabled()
         total, available = host_ram_mib()
         plan = plan_stage(
             misses,
@@ -324,15 +398,23 @@ def stage_misses(
             source_castable = {
                 c.component for c in cands if getattr(c, "library", None) == "diffusers"
             },
+            backable = backable,
+            refuse = refuse,
+            label = label,
         )
-        if logger is not None and (plan.engaged or plan.skipped or misses):
+        if logger is not None and (plan.engaged or plan.skipped or misses or plan.refusal):
             logger.info(
-                "video.small_host: engaged=%s (%s); stage=%s%s",
+                "video.small_host: engaged=%s (%s); stage=%s%s%s",
                 plan.engaged,
                 plan.reason,
                 list(plan.stage),
                 f" skipped={json.dumps(plan.skipped)}" if plan.skipped else "",
+                f" mapped={list(plan.backed)} host={plan.host_mib} MiB" if plan.backed else "",
             )
+        if plan.refusal is not None:
+            if logger is not None:
+                logger.error("video.small_host: refusing load: %s", plan.refusal)
+            raise HostRamRefusal(plan.refusal)
         done = []
         by_name = {c.component: c for c in cands}
         from .diffusion_cast_cache import save_from_source
@@ -376,7 +458,40 @@ def stage_misses(
                             name,
                             time.perf_counter() - t0,
                         )
+        by_narrow = {c.component: c for c in narrow}
+        for name in plan.backed:
+            if cancel_check is not None:
+                cancel_check()
+            if name in narrow_cached:
+                done.append(name)
+                continue
+            t0 = time.perf_counter()
+            if save_from_source(by_narrow[name], logger = logger, check = cancel_check) is not None:
+                done.append(name)
+                if logger is not None:
+                    logger.info(
+                        "video.small_host: %s float16 cast written from its bf16 shards in %.1f s (host RAM: one "
+                        "tensor at a time); the load maps it",
+                        name,
+                        time.perf_counter() - t0,
+                    )
+        if refuse and available is not None and plan.host_mib is not None:
+            # Re-price on what was actually staged or written: a failed one converts in host RAM after all.
+            planned = set(plan.stage) | {
+                n for n, w in plan.skipped.items() if w != "small" and n in misses
+            }
+            host = plan.host_mib + sum(misses[n] or 0 for n in planned if n not in done)
+            host += sum(backable[n] for n in plan.backed if n not in done)
+            if host > plan.host_mib and host + plan.reserve_mib > int(available):
+                from .diffusion_small_host import _refusal
+
+                why = _refusal(host, plan.reserve_mib, available, label)
+                if logger is not None:
+                    logger.error("video.small_host: refusing load: %s", why)
+                raise HostRamRefusal(why)
         return done
+    except HostRamRefusal:
+        raise
     except Exception as exc:  # noqa: BLE001 - the dense load still runs
         if cancel_check is not None:
             cancel_check()

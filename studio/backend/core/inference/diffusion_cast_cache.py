@@ -163,6 +163,33 @@ def _cast_bytes(shards: list) -> Optional[int]:
     return total if seen else None
 
 
+def _narrow_cast_bytes(shards: list, want: str) -> Optional[int]:
+    """Bytes at ``want`` (``F16``) if a floating tensor is the other 16-bit dtype and every one is 16 or 32 bit, else
+    None. The small-host route writes these from the source one tensor at a time so the load maps the file."""
+    other = {"F16": "BF16", "BF16": "F16"}.get(want)
+    if other is None:
+        return None
+    seen = False
+    total = 0
+    for shard in shards:
+        header = _shard_header(shard)
+        if header is None:
+            return None
+        for entry in header.values():
+            if not isinstance(entry, dict):
+                continue
+            tag = entry.get("dtype")
+            try:
+                begin, end = (int(v) for v in entry.get("data_offsets") or (0, 0))
+            except (TypeError, ValueError):
+                return None
+            if tag in _FLOAT_TAGS and tag not in (want, other, "F32"):
+                return None
+            seen = seen or tag == other
+            total += end - begin
+    return total if seen else None
+
+
 def _fit_budget(cands: list, logger: Any = None) -> list:
     """A set over the LRU budget would evict its own entries every load. Greedy largest-first, so it is deterministic."""
     budget = _cache.max_cache_bytes()
@@ -203,8 +230,10 @@ def candidates(
     skip: Iterable[str] = (),
     base_repo: Optional[str] = None,
     logger: Any = None,
+    narrow: bool = False,
 ) -> list:
-    """Fp32-shard components at source that load at float16 or bfloat16; local reads only, never raises."""
+    """Fp32-shard components at source that load at float16 or bfloat16; local reads only, never raises.
+    ``narrow``: instead, the bf16-shard components that load at float16 (video small-host route only)."""
     if not enabled() or not source:
         return []
     out: list = []
@@ -232,6 +261,10 @@ def candidates(
                 continue
             shards = _shards_of(source, component, _STEMS[library], cache_dir, revision)
             nbytes = _cast_bytes(shards) if shards else None
+            if narrow:
+                if nbytes is not None or not shards or dtype != torch.float16:
+                    continue
+                nbytes = _narrow_cast_bytes(shards, "F16")
             if nbytes is None:
                 continue
             config_path = _cache._local_file(
@@ -259,6 +292,8 @@ def candidates(
                 "torch": _cache._minor(torch.__version__),
                 library: _minor(library),
             }
+            if narrow:
+                parts["from"] = "bfloat16"
             if class_name == "AutoencoderKL":
                 # Retires entries written from an fp16-decode-rescaled VAE.
                 parts["vae_fp16_decode"] = 1
@@ -927,16 +962,28 @@ class _ShardReader:
 
 def _source_names(cand: CastCandidate) -> tuple[Optional[list], dict]:
     """``([(name, dtype, shape)], {name: shard})`` a ``from_pretrained(torch_dtype = cand.dtype)`` load would hold, from
-    an empty-weights instance of the class (diffusers only) and the shard headers; (None, {}) when they disagree."""
+    an empty-weights instance of the class (diffusers; a narrow transformers candidate) and the shard headers; (None, {}) when they disagree."""
     import torch
 
-    if cand.library != "diffusers":
-        return None, {}
     from accelerate import init_empty_weights
 
-    config = cand.cls.load_config(os.path.dirname(cand.config_path))
-    with init_empty_weights():
-        model = cand.cls.from_config(config)
+    folder = os.path.dirname(cand.config_path)
+    if cand.library == "diffusers":
+        config = cand.cls.load_config(folder)
+        with init_empty_weights():
+            model = cand.cls.from_config(config)
+    elif (
+        cand.library == "transformers"
+        and cand.dtype == torch.float16
+        and cand.parts.get("from") == "bfloat16"
+    ):
+        # A bf16 encoder loading at float16 (narrow candidate), whose dense conversion is the large one. transformers
+        # keeps _keep_in_fp32_modules wide at float16, as listed here.
+        config = cand.cls.config_class.from_pretrained(folder)
+        with init_empty_weights():
+            model = cand.cls(config)
+    else:
+        return None, {}
     keep = tuple(str(m) for m in (getattr(cand.cls, "_keep_in_fp32_modules", None) or ()))
     tied = _tied_keys(model)
     where: dict = {}

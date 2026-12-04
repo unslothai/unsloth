@@ -4630,14 +4630,16 @@ def _read_cast_cache(
     base: Optional[str],
     cancel_check: Any = None,
     device: Any = None,
+    label: str = "this model",
 ) -> list:
-    """Inject cached float16 / bfloat16 casts into ``pipe_kwargs``; returns the unserved candidates. Never raises.
-    ``device``: a miss whose dense conversion would not fit host RAM is first staged there (``video_small_host``)."""
+    """Inject cached float16 / bfloat16 casts into ``pipe_kwargs``; returns the unserved candidates. Never raises,
+    except HostRamRefusal. ``device``: a miss whose dense conversion would not fit host RAM is first staged there, and
+    a bf16 encoder converted beside it is written from its shards and mapped (``video_small_host``)."""
+    from .video_small_host import HostRamRefusal
     try:
         from .diffusion_cast_cache import candidates, read_all
 
-        cands = candidates(
-            source,
+        cand_kwargs = dict(
             torch_dtype = pipe_kwargs.get("torch_dtype"),
             cache_dir = None
             if source and os.path.isdir(str(source))
@@ -4647,10 +4649,18 @@ def _read_cast_cache(
             base_repo = base,
             logger = logger,
         )
-        if not cands:
+        cands = candidates(source, **cand_kwargs)
+        narrow: list = []
+        if device is not None:
+            from .video_small_host import fit_enabled
+            if fit_enabled():
+                narrow = candidates(source, narrow = True, **cand_kwargs)
+        if not cands and not narrow:
             return []
+        mapped: list = []
         if device is not None:
             from .video_small_host import converted_others_mib, stage_misses
+
             others = converted_others_mib(
                 source,
                 cands,
@@ -4661,8 +4671,17 @@ def _read_cast_cache(
                 revision = revision,
                 skip = tuple(pipe_kwargs),
             )
-            stage_misses(cands, device, logger = logger, cancel_check = cancel_check, others_mib = others)
-        hits = read_all(cands, logger = logger, cancel_check = cancel_check)
+            done = stage_misses(
+                cands,
+                device,
+                logger = logger,
+                cancel_check = cancel_check,
+                others_mib = others,
+                narrow = narrow,
+                label = label,
+            )
+            mapped = [c for c in narrow if c.component in set(done or ())]
+        hits = read_all(cands + mapped, logger = logger, cancel_check = cancel_check)
         pipe_kwargs.update(hits)
         if hits:
             logger.info(
@@ -4670,6 +4689,8 @@ def _read_cast_cache(
                 ", ".join(sorted(hits)),
             )
         return [c for c in cands if c.component not in hits]
+    except HostRamRefusal:
+        raise
     except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
         if cancel_check is not None:
             cancel_check()
@@ -12576,6 +12597,7 @@ class VideoBackend:
                 base = base,
                 cancel_check = lambda: self._raise_if_video_load_superseded(_load_token),
                 device = target.torch_device if target.device == "cuda" else None,
+                label = getattr(fam, "label", None) or "this model",
             )
             # The pre-downloaded snapshot dir keeps from_pretrained off the hub; hub id when pre-download was skipped.
             if fam.name in COSMOS3_FAMILIES:
