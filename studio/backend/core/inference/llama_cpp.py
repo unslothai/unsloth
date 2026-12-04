@@ -7887,6 +7887,8 @@ def _embedding_batch_ubatch(
 
 # With MoE experts in host RAM, a larger micro-batch cuts PCIe expert copies; 4096 was slower.
 _MOE_SPILL_N_UBATCH = 2048
+# Smaller raises tried, largest first, when the full one would evict too many resident experts.
+_MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
 
 
 def _moe_spill_batch_ubatch(
@@ -31266,6 +31268,86 @@ class LlamaCppBackend:
                             if _moe_ub_switch == "auto" and _share_before is not None
                             else None
                         )
+                        _raised_ubatch = _spill_n_ubatch
+                        # Experts the larger compute buffer evicts are served by the expert cache, at
+                        # about the same decode hit rate, so its residency loss is not a decode loss.
+                        _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
+                        _cache_serves_raise = bool(
+                            _moe_ub_switch == "auto"
+                            and _share_after is not None
+                            and _cache_switch_now != "off"
+                            and self._moe_cache_auto_eligible(
+                                caps = server_caps,
+                                gpu_memory_mode = gpu_memory_mode,
+                                use_fit = use_fit,
+                                experts_on_host = _moe_experts_on_host,
+                                discrete_gpu = _moe_spill_discrete_gpu,
+                                gpu_indices = gpu_indices,
+                                detected_gpus = _detected_gpus,
+                                is_vulkan_backend = is_vulkan_backend,
+                                tensor_parallel = tensor_parallel,
+                                extra_args = extra_args,
+                                env = os.environ,
+                            )
+                            and _moe_cache_share_admits(
+                                _share_after,
+                                drafter = _mtp_will_engage,
+                                switch = _cache_switch_now,
+                                any_spill = self._moe_cache_on_any_spill(model_path),
+                            )
+                        )
+                        if _cache_serves_raise:
+                            _share_after = _share_before
+                        _full_raise = (
+                            n_batch,
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        )
+                        if (
+                            _moe_ub_switch == "auto"
+                            and _share_before is not None
+                            and not _moe_spill_raise_keeps_experts(
+                                _share_before, _share_after, switch = _moe_ub_switch
+                            )
+                        ):
+                            # A smaller raise grows the compute buffer less: keep the context and
+                            # most of the prompt speed-up before trading context for the full one.
+                            _default_ub = (
+                                _pre_raise[1]
+                                if _pre_raise[1] is not None
+                                else _DEFAULT_LLAMA_N_UBATCH
+                            )
+                            for _ub in _MOE_SPILL_PARTIAL_N_UBATCHES:
+                                if not _default_ub < _ub < _spill_n_ubatch:
+                                    continue
+                                n_ubatch = _ub
+                                _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
+                                    n_ubatch = _effective_ubatch,
+                                    n_parallel = n_parallel,
+                                    per_device_tensor = False,
+                                ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                                    n_ubatch = _effective_ubatch,
+                                    n_parallel = n_parallel,
+                                    per_device_tensor = True,
+                                ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                _partial_after = _moe_resident_share_now()
+                                if _moe_spill_raise_keeps_experts(
+                                    _share_before, _partial_after, switch = _moe_ub_switch
+                                ):
+                                    _raised_ubatch, _share_after = _ub, _partial_after
+                                    break
+                            else:
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _full_raise
                         if _moe_spill_raise_keeps_experts(
                             _share_before, _share_after, switch = _moe_ub_switch
                         ):
@@ -31277,7 +31359,7 @@ class LlamaCppBackend:
                                     if _pre_raise[1] is not None
                                     else _DEFAULT_LLAMA_N_UBATCH
                                 ),
-                                _spill_n_ubatch,
+                                _raised_ubatch,
                             )
                             self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
                         elif _spilled_ctx_floor and effective_ctx > _spilled_ctx_floor:

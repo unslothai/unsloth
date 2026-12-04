@@ -449,6 +449,10 @@ def test_an_explicit_depth_keeps_mtp_below_the_residency_floor(tmp_path, monkeyp
 def test_the_spilled_context_never_costs_the_ubatch_raise(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, kept
 ):
+    # Without the expert cache, evicted experts run from host RAM: the residency limit decides.
+    # No smaller raise fits here either, so only the context can give way.
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
+    monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
     for sub in ("off", "auto"):
         (tmp_path / sub).mkdir()
@@ -465,3 +469,36 @@ def test_the_spilled_context_never_costs_the_ubatch_raise(
         # Not even the floor keeps it: the context is not traded for nothing.
         assert placement._ubatch_values(cmd) == [], cmd
         assert _ctx(cmd) == searched, cmd
+
+
+@pytest.mark.parametrize("raise_cost_gib", [1.5, 2.0])
+def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
+):
+    # The cache serves the experts the larger compute buffer evicts, so neither gives way.
+    placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    assert placement._has_moe_cache(cmd), cmd
+    assert placement._ubatch_values(cmd) == ["2048"], cmd
+    assert _ctx(cmd) == searched, cmd
+
+
+def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_host, monkeypatch):
+    # Only the full micro-batch grows the compute buffer here: 1536 keeps the experts and the context.
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
+    placement._ubatch_sized_compute_buffer(monkeypatch, 2.0)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    assert placement._ubatch_values(cmd) == [str(lc._MOE_SPILL_PARTIAL_N_UBATCHES[0])], cmd
+    assert _ctx(cmd) == searched, cmd

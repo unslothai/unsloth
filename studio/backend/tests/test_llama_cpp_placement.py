@@ -5478,28 +5478,41 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
 
 
 @pytest.mark.parametrize(
-    "free_mib, raised, cached",
+    "free_mib, ubatch, cached",
     [
-        # ~25% resident, raise costs ~27%: default micro-batch, split.
-        (11_000, False, False),
-        # ~44% resident, the raise would cost ~15%: the cache at the default micro-batch.
-        (14_000, False, True),
+        # ~25% resident, the full raise costs ~27% and no cache would serve it: the smaller raise
+        # (only the full one grows this compute buffer) keeps the experts, split.
+        (11_000, "1536", False),
+        # ~44% resident, the full raise would cost ~15%, but the expert cache serves what it evicts.
+        (14_000, "2048", True),
         # ~70% resident, the raise costs ~10% or less: raised, and 63% is in the band.
-        (18_000, True, True),
+        (18_000, "2048", True),
         # ~83% resident, the raise costs ~8%: raised, 77% is above the band, so split.
-        (20_000, True, False),
+        (20_000, "2048", False),
     ],
     ids = ["tight_split", "tight_cache", "roomy_cache", "roomy_split"],
 )
 def test_the_spill_raise_is_priced_against_the_resident_experts(
-    tmp_path, _moe_cache_host, monkeypatch, free_mib, raised, cached
+    tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch, cached
 ):
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
 
-    assert _ubatch_values(cmd) == (["2048"] if raised else []), cmd
-    assert (backend._moe_spill_batch_restore is not None) is raised
+    assert _ubatch_values(cmd) == [ubatch], cmd
+    assert backend._moe_spill_batch_restore is not None
     assert _has_moe_cache(cmd) is cached, cmd
+
+
+def test_no_raise_when_neither_a_smaller_one_nor_the_cache_keeps_the_experts(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
+
+    assert _ubatch_values(cmd) == [], cmd
+    assert backend._moe_spill_batch_restore is None
+    assert not _has_moe_cache(cmd), cmd
 
 
 @pytest.mark.parametrize(
@@ -5522,7 +5535,7 @@ def test_a_cache_launch_keeps_a_raise_the_resident_rule_allows(
 
 @pytest.mark.parametrize(
     "free_mib, ubatch",
-    [(11_000, ["1120"]), (14_000, ["1120"]), (18_000, ["2048"])],
+    [(11_000, ["1120"]), (14_000, ["2048"]), (18_000, ["2048"])],
     ids = ["tight_split", "tight_cache", "roomy"],
 )
 def test_a_skipped_raise_keeps_the_projector_micro_batch(
@@ -5530,6 +5543,7 @@ def test_a_skipped_raise_keeps_the_projector_micro_batch(
 ):
     """gemma-4's vision projector needs -ub 1120; a skipped 2048 raise must hand it back."""
     monkeypatch.setattr(llama_cpp_module, "_launch_required_ubatch", lambda *a, **k: 1120)
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     _backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
 
