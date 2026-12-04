@@ -857,6 +857,45 @@ def test_a_quota_unit_held_off_past_the_deadline_gives_up_for_the_load(monkeypat
     assert defer.status()["gave_up"] == 1
 
 
+def test_the_finalizer_runs_before_the_render_after_the_last_quota_shape(monkeypatch):
+    """The finalizer applies stored whole-step vetoes: the render that re-records on the last shape's winner waits
+    for it, so it never records graphs on a tile a stored veto sends back."""
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    done = []
+
+    def after():
+        done.append(len(done))
+        defer.request_refresh()
+
+    defer.schedule(0, [lambda: 1, lambda: 1], None, before = lambda: 0, after = after)
+    assert defer.render_begin() is False
+    defer.render_end()
+    assert defer.render_begin() is False and done == []
+    defer.render_end()
+    assert defer.render_begin() is True and done == [0]
+    defer.render_end()
+    assert defer.render_begin() is False
+    defer.render_end()
+    assert _wait_state("done")["trickled"] == 2
+
+
+def test_a_scoped_cancel_releases_another_owner_s_staged_refresh(monkeypatch):
+    """A failed load's rollback drops the last quota units: the winners another load staged re-record at once."""
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    defer.schedule(0, [lambda: 1], None, before = lambda: 0, after = lambda: None, owner = "a")
+    defer.schedule(0, [lambda: 1, lambda: 1], None, before = lambda: 0, after = lambda: None, owner = "b")
+    for _ in range(2):
+        assert defer.render_begin() is False
+        defer.render_end()
+    with defer._COND:
+        while defer._STATE["running"] or defer._STATE["quota"]:
+            defer._COND.wait(0.05)
+        assert defer._STATE["staged"] and defer._quota_units()
+    defer.cancel(owner = "b")
+    assert defer.render_begin() is True
+    defer.render_end()
+
+
 def test_an_idle_spell_runs_the_rest_and_re_records_at_once(monkeypatch):
     _back_to_back(monkeypatch, bound = None, per_render = None)
     raced = _env(monkeypatch, {})

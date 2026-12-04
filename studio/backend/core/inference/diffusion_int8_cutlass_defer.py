@@ -253,8 +253,9 @@ def _drain_jobs() -> bool:
 
 
 def _quota_units() -> bool:
-    """Caller holds ``_COND``: a queued unit the render-end quota could still race."""
-    return any(job.units for job in _JOBS.values() if job.drain)
+    """Caller holds ``_COND``: a drain job the render-end quota still owes (a unit, or its finalizer, which applies
+    stored whole-step vetoes before a render records graphs on the winners)."""
+    return any(job.drain for job in _JOBS.values())
 
 
 def _starved() -> bool:
@@ -488,9 +489,17 @@ def _worker() -> None:
                 if not job.units:
                     _JOBS.pop(key)
                     unit = None
+                    if trickle and job.drain and _STATE["quota"] > 0:
+                        _STATE["quota"] -= 1  # the finalizer closes the quota its last unit opened
                 else:
                     unit = job.units.pop(0)
-                    owed = job.drain and unit is not job.before and _STATE["quota"] > 0
+                    # the last unit leaves the quota to the finalizer, so a waiting render sees the vetoes too
+                    owed = (
+                        job.drain
+                        and unit is not job.before
+                        and _STATE["quota"] > 0
+                        and bool(job.units)
+                    )
                     if owed:
                         _STATE["quota"] -= 1
                     if trickle and unit is not job.before:
@@ -540,7 +549,7 @@ def _worker() -> None:
                                 _STATE["staged"] = True
                             else:
                                 _STATE["refresh"] = True
-                    if _STATE["staged"] and not any(j.units for j in _JOBS.values() if j.drain):
+                    if _STATE["staged"] and not _quota_units():
                         _STATE["staged"], _STATE["refresh"] = False, True
                 _COND.notify_all()
     finally:
@@ -571,7 +580,7 @@ def _finish(job: _Job) -> None:
             _STATE["job"] = None
             _STATE["trickle"] = False
             cancelled = job.cancelled
-            if _STATE["staged"] and not any(j.units for j in _JOBS.values() if j.drain):
+            if _STATE["staged"] and not _quota_units():
                 _STATE["staged"], _STATE["refresh"] = False, True
             if not cancelled and not _JOBS:
                 _STATE["drain"] = False
@@ -621,6 +630,9 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             _STATE["ended"] = 0
             _STATE["drain"] = False
             _STATE["gave_up"] = False
+        elif _STATE["staged"] and not _quota_units():
+            # the dropped owner held the last quota units: another load's staged winners re-record now
+            _STATE["staged"], _STATE["refresh"] = False, True
         if had and not _JOBS and _STATUS["state"] in ("pending", "running"):
             _STATUS["state"] = "cancelled"
         _COND.notify_all()
