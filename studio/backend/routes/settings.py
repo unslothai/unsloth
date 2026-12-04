@@ -5027,6 +5027,7 @@ def update_keyless_api_access(
 
 class CorsBlockedOrigin(BaseModel):
     origin: str
+    since: float
     last_seen: float
 
 

@@ -128,6 +128,21 @@ def test_a_refused_origin_is_offered_once_then_disappears_when_admitted():
     assert [item["origin"] for item in cors_settings.blocked_origins()] == ["http://other.example"]
 
 
+def test_a_retrying_page_is_one_incident_until_it_pauses(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(cors_settings.time, "time", lambda: clock[0])
+    for at in (1000, 1100, 1400, 1700):
+        clock[0] = at
+        cors_settings.note_blocked("http://localhost:3000")
+    (item,) = cors_settings.blocked_origins()
+    assert (item["since"], item["last_seen"]) == (1000, 1700)
+
+    clock[0] = 1700 + cors_settings.INCIDENT_GAP_SECONDS + 1
+    cors_settings.note_blocked("http://localhost:3000")
+    (item,) = cors_settings.blocked_origins()
+    assert item["since"] == clock[0]
+
+
 def test_a_page_studio_served_is_not_offered_as_a_refusal():
     from fastapi.testclient import TestClient
     from starlette.applications import Starlette

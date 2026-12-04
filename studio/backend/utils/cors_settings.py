@@ -23,6 +23,8 @@ CORS_LOOPBACK_KEY = "cors_allow_loopback"
 
 MAX_ALLOWED_ORIGINS = 50
 MAX_BLOCKED_ORIGINS = 8
+# A page that keeps retrying is one incident; a refusal after this long a pause starts a new one.
+INCIDENT_GAP_SECONDS = 5 * 60
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _LOOPBACK_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?$")
@@ -32,7 +34,9 @@ _lock = threading.Lock()
 _write_lock = threading.Lock()
 _saved: Optional[tuple[tuple[str, ...], bool]] = None
 _saved_set: frozenset[str] = frozenset()
-_blocked: "OrderedDict[str, float]" = OrderedDict()
+_blocked: "OrderedDict[str, tuple[float, float]]" = (
+    OrderedDict()
+)  # origin -> (incident start, last refusal)
 
 
 def normalize_origin(value: Any) -> Optional[str]:
@@ -178,8 +182,10 @@ def note_blocked(origin: str, *, request_host: Optional[str] = None) -> None:
     ):
         return
     with _lock:
-        _blocked.pop(canonical, None)
-        _blocked[canonical] = time.time()
+        now = time.time()
+        previous = _blocked.pop(canonical, None)
+        since = previous[0] if previous and now - previous[1] <= INCIDENT_GAP_SECONDS else now
+        _blocked[canonical] = (since, now)
         while len(_blocked) > MAX_BLOCKED_ORIGINS:
             _blocked.popitem(last = False)
 
@@ -191,8 +197,8 @@ def blocked_origins() -> list[dict[str, Any]]:
     with _lock:
         items = list(_blocked.items())
     return [
-        {"origin": origin, "last_seen": stamp}
-        for origin, stamp in reversed(items)
+        {"origin": origin, "since": since, "last_seen": last}
+        for origin, (since, last) in reversed(items)
         if origin not in saved
         and origin not in env
         and not (allow_loopback and _LOOPBACK_ORIGIN.match(origin))
