@@ -77,9 +77,15 @@ async def _synthesize_pcm(
     if speed is not None:
         audio_output["speed"] = speed
 
+    from utils.account_context import is_owner_context
+
     pcm = bytearray()
     async with _open_realtime_socket(
-        _REALTIME_URL, additional_headers = headers, close_timeout = 1
+        _REALTIME_URL,
+        additional_headers = headers,
+        close_timeout = 1,
+        # Like the HTTP provider client: managed accounts ignore environment proxies.
+        proxy = True if is_owner_context() else None,
     ) as socket:
         await socket.send(
             json.dumps(

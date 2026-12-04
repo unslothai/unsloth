@@ -24,6 +24,7 @@ def socket(monkeypatch):
         def connect(self, url, **kwargs):
             self.url = url
             self.headers = kwargs["additional_headers"]
+            self.proxy = kwargs["proxy"]
             return self
 
         async def __aenter__(self):
@@ -72,6 +73,7 @@ def test_realtime_speech_uses_requested_settings_and_returns_a_complete_wav(sock
 
     assert socket.url == "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini"
     assert socket.headers == {"Authorization": "Bearer test-key"}
+    assert socket.proxy is True
     configure, message, generate = socket.sent
     assert configure["type"] == "session.update"
     assert configure["session"]["output_modalities"] == ["audio"]
@@ -187,3 +189,11 @@ def test_only_direct_openai_connections_use_realtime_speech(
     provider_type, base_url, model, expected
 ):
     assert realtime.uses_openai_realtime_speech(provider_type, base_url, model) is expected
+
+
+def test_managed_account_realtime_speech_ignores_environment_proxies(socket, monkeypatch):
+    monkeypatch.setattr("utils.account_context.is_owner_context", lambda: False)
+    socket.events = [{"type": "error", "error": {"message": "stop"}}]
+    with pytest.raises(httpx.RequestError):
+        asyncio.run(_synthesize())
+    assert socket.proxy is None
