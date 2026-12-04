@@ -205,6 +205,18 @@ def test_header_reads_family_and_spec_past_embedded_data():
     assert acm.parse_header(io.BytesIO(b"not a gguf at all, just bytes...")) is None
 
 
+def test_a_header_whose_architecture_is_its_own_audio_cpp_family_is_audio_cpp():
+    # kokoro-82m-multilingual-q8_0.gguf writes its family as general.architecture (#21375).
+    own = acm.parse_header(io.BytesIO(_gguf_bytes(arch = "kokoro_tts", family = "kokoro_tts")))
+    assert own.is_audio_cpp and own.family == "kokoro_tts"
+    spec_only = _gguf_bytes(arch = "Kokoro_TTS", spec = {"family": "kokoro_tts"})
+    assert acm.parse_header(io.BytesIO(spec_only)).is_audio_cpp
+    # A family name alone, or a family key beside another model's architecture, is no audio.cpp GGUF.
+    assert not acm.parse_header(io.BytesIO(_gguf_bytes(arch = "kokoro_tts"))).is_audio_cpp
+    other = acm.parse_header(io.BytesIO(_gguf_bytes(arch = "llama", family = "kokoro_tts")))
+    assert not other.is_audio_cpp
+
+
 def test_quant_labels():
     assert acm.quant_label("kokoro-82m-q8_0.gguf") == "Q8_0"
     assert acm.quant_label("kitten-tts-mini-0.8-orig.gguf") == "orig"
