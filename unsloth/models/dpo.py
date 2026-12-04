@@ -991,9 +991,7 @@ def unsloth_fused_dpo_compute_loss_v1(
             logits = delta_score * self.beta
             log_ratio_modulation = torch.sigmoid(logits / self.args.discopop_tau)
             logistic_component = -F.logsigmoid(logits)
-            # exp(-logits) * sigmoid(logits / tau) is inf * 0 = NaN (loss and gradient) once exp(-logits)
-            # overflows (logits < -88.7 in float32); take that range in log space. Each branch gets an input
-            # the other side cannot overflow on, so neither leaks a NaN gradient through torch.where.
+            # exp(-logits) overflows to inf * 0 = NaN; log space there, each where-branch fed a safe input (NaN grads).
             overflow = logits < -0.9 * math.log(torch.finfo(logits.dtype).max)
             direct = torch.where(overflow, torch.zeros_like(logits), logits)
             log_space = torch.where(overflow, logits, torch.full_like(logits, -1.0))
