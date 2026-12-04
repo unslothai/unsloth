@@ -539,16 +539,20 @@ class AdamW4bit(torch.optim.Optimizer):
                 f"Unsloth: AdamW4bit state for a parameter of {local.numel()} elements on this rank has "
                 f"{m.numel()} / {v.numel()} elements (exp_avg / exp_avg_sq)."
             )
+        step = float(self.state[p].get("step", 0))
+        self.state[p]["step"] = torch.tensor(step, dtype = torch.float32)
+        # Returned unplaced: the caller's state policy (state offload) decides where they live.
+        if not self._quantized(local, group, p.numel()):
+            return {
+                "exp_avg": m.reshape(local.shape).to(torch.float32, copy = True),
+                "exp_avg_sq": v.reshape(local.shape).to(torch.float32, copy = True),
+            }
         st = {}
         self._init_state(local, st, group, p.numel())
-        step = self.state[p].get("step", 0)
-        st["step"] = torch.tensor(float(step), dtype = torch.float32)
-        if "exp_avg" in st:
-            st["exp_avg"].copy_(m.reshape(local.shape))
-            st["exp_avg_sq"].copy_(v.reshape(local.shape))
-        elif local.numel():
-            _quantize_4bit(m, v, st, self._table, group["eps"], self._seed(st["step"], index))
-        self.state[p] = st
+        st.pop("step")
+        if local.numel():
+            _quantize_4bit(m, v, st, self._table, group["eps"], self._seed(step, index))
+        return st
 
     def load_state_dict(self, state_dict):
         """float32 moments are copied or requantized (not bitwise: v rounds stochastically)."""
@@ -589,10 +593,11 @@ class AdamW4bit(torch.optim.Optimizer):
         slots = self._slots()
         for index, (i, (p, group)) in enumerate(zip(ids, slots)):
             if i in dense:
-                self._load_dense(p, group, index, *dense[i])
-            for k, v in saved.get(i, {}).items():
-                # Copy before the policy: the step writes in place, and state offload tracks the object it returns.
-                v = v.clone()
+                values = self._load_dense(p, group, index, *dense[i])
+            else:
+                values = {k: v.clone() for k, v in saved.get(i, {}).items()}
+            for k, v in values.items():
+                # Fresh copies: the step writes in place, and state offload tracks the object the policy returns.
                 stand_in = torch.empty(0, dtype = v.dtype, device = p.device)
                 out = policy(stand_in, v, i, state_dict["param_groups"], k)
                 if out.dtype != v.dtype:

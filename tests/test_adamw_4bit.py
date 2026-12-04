@@ -562,3 +562,48 @@ def test_load_state_dict_hooks_see_full_state_and_unmapped_state_is_kept():
     assert torch.equal(opt2.state["global"]["extra_tensor"], torch.arange(3))
     opt2.load_state_dict(copy.deepcopy(sd))  # hooks stay registered and run once per load
     assert len(seen) == 2
+
+
+def test_dense_moments_load_through_the_policy(monkeypatch):
+    """float32 exp_avg / exp_avg_sq (32-bit kept or requantized) are placed by the state policy, as state offload's
+    host policy needs, and the state keeps the object it returned."""
+    torch.manual_seed(0)
+    big, small = torch.nn.Parameter(torch.randn(64, 256)), torch.nn.Parameter(torch.randn(8))
+    ref = torch.optim.AdamW([big, small], lr = 1e-3)
+    big.grad, small.grad = torch.randn_like(big), torch.randn_like(small)
+    ref.step()
+    dense = copy.deepcopy(ref.state_dict())
+    original = torch.optim.Optimizer._process_value_according_to_param_policy
+    returned = {}
+
+    def host_policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        if key == "step":
+            return original(param, value, param_id, param_groups, key)
+        returned[(param_id, key)] = value
+        return value
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(host_policy)
+    )
+    p, q = torch.nn.Parameter(big.detach().clone()), torch.nn.Parameter(small.detach().clone())
+    opt = A.AdamW4bit([p, q], lr = 1e-3)
+    opt.load_state_dict(dense)
+    assert {k for i, k in returned if i == 0} == {
+        "m_codes",
+        "m_scale",
+        "v_codes",
+        "v_scale",
+        "v_col",
+    }
+    assert {k for i, k in returned if i == 1} == {"exp_avg", "exp_avg_sq"}
+    for (i, k), v in returned.items():
+        assert opt.state[(p, q)[i]][k] is v
+    assert torch.equal(opt.state[q]["exp_avg"], dense["state"][1]["exp_avg"])
+    assert opt.state[q]["exp_avg"].data_ptr() != dense["state"][1]["exp_avg"].data_ptr()
+    assert int(opt.state[p]["step"]) == 1 and opt.state[p]["step"].dtype == torch.float32
