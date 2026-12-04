@@ -29358,6 +29358,7 @@ class LlamaCppBackend:
                             _probe_orders.append(_ranked_w)
                         _target_fits_somewhere = False
                         _both_fit_somewhere = False
+                        _qwen4_ctx_shrink: Optional[tuple] = None
                         _probe_ctx = 0
                         _probe_need = _probe_have = 0.0
                         # (GPU count, target-only ctx, budget with drafter, checkpoints) per
@@ -29587,15 +29588,12 @@ class LlamaCppBackend:
                                     <= _budget_w
                                 ):
                                     # A NextN-only head is the main decode speedup: pay context.
-                                    # Qwen4 (by name, as for the expert cache) always pays it.
-                                    if _engaged_is_mtp and (
-                                        (
-                                            _arch_has_fast_mla_mtp(
-                                                getattr(self, "_architecture", None)
-                                            )
-                                            and _ctx_w >= min(_ctx_wo, _FAST_MTP_MIN_CTX)
+                                    if (
+                                        _engaged_is_mtp
+                                        and _arch_has_fast_mla_mtp(
+                                            getattr(self, "_architecture", None)
                                         )
-                                        or self._moe_cache_on_any_spill(model_path)
+                                        and _ctx_w >= min(_ctx_wo, _FAST_MTP_MIN_CTX)
                                     ):
                                         _both_fit_somewhere = True
                                         logger.info(
@@ -29605,6 +29603,11 @@ class LlamaCppBackend:
                                             _ctx_w,
                                             _budget_w / 1024,
                                         )
+                                    elif _engaged_is_mtp and self._moe_cache_on_any_spill(
+                                        model_path
+                                    ):
+                                        # Qwen4 (by name, like the expert cache): slots shrink first, then context.
+                                        _qwen4_ctx_shrink = (_ctx_wo, _ctx_w, _budget_w)
                                     break
                         # Fewer slots before no drafter; the first drafter subset keeps target-only
                         # ctx less one-slot trim; extras --parallel kept, env twin scrubbed.
@@ -29647,6 +29650,15 @@ class LlamaCppBackend:
                                         _n_ubatch = _effective_ubatch,
                                     )
                                 _both_fit_somewhere = True
+                        if _target_fits_somewhere and not _both_fit_somewhere and _qwen4_ctx_shrink:
+                            _both_fit_somewhere = True
+                            logger.info(
+                                "Auto: keeping the embedded MTP head; context %d -> %d so it fits "
+                                "(%.1f GB budget).",
+                                _qwen4_ctx_shrink[0],
+                                _qwen4_ctx_shrink[1],
+                                _qwen4_ctx_shrink[2] / 1024,
+                            )
                         if _target_fits_somewhere and not _both_fit_somewhere:
                             _spec_dropped_no_vram = True
                             _mtp_will_engage = False
