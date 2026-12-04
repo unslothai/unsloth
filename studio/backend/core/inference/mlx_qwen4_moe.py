@@ -452,10 +452,14 @@ def _patch_mlx_vlm() -> bool:
     except Exception:  # noqa: BLE001
         pass
     try:
-        importlib.import_module("mlx_vlm.models.qwen4_moe")
-        return True
+        native = importlib.import_module("mlx_vlm.models.qwen4_moe")
     except ImportError:
-        pass
+        native = None
+    if native is not None:
+        # Native qwen4_moe still reads only its own layout, not mlx-lm's.
+        if (model_cls := getattr(native, "Model", None)) is not None:
+            _patch_vlm_sanitize(model_cls)
+        return True
     remap = getattr(vlm_utils, "MODEL_REMAPPING", None)
     if not isinstance(remap, dict):
         return False
