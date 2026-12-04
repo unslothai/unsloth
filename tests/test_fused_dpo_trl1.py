@@ -422,3 +422,36 @@ def test_semantics_for_recorded_release_spellings():
         is True
     )
     assert sem(modern.replace("// self._tp_size", ""))["tp_size"] is False
+
+
+@needs_hook
+def test_discopop_stays_finite_past_exp_overflow(dpo_module, monkeypatch):
+    """discopop's exp(-logits) * sigmoid(logits / tau) is inf * 0 = NaN once -logits passes exp's overflow (709 in
+    float64, 88.7 in float32), in the loss and every gradient. There sigmoid(logits / tau) is 0, so the loss is the
+    sigmoid loss: the guarded term must reproduce it, not NaN."""
+    if not _loss_type_known(dict(loss_types = ["discopop"])):
+        pytest.skip("loss type not in this TRL")
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _batch(seed = 5)
+    beta = 1e5  # every pair's |beta * delta| here is past 709
+    model = _model(0)
+    fused = _run(
+        _trainer(model, _model(1), loss_types = ["discopop"], beta = beta),
+        model,
+        batch,
+        True,
+        dpo_module,
+    )
+    loss, _, grads = fused
+    assert torch.isfinite(loss) and all(torch.isfinite(g).all() for g in grads.values())
+    model = _model(0)
+    sigmoid = _run(
+        _trainer(model, _model(1), loss_types = ["sigmoid"], beta = beta),
+        model,
+        batch,
+        False,
+        dpo_module,
+    )
+    torch.testing.assert_close(loss, sigmoid[0], rtol = 1e-9, atol = 1e-9)
+    for name in sigmoid[2]:
+        torch.testing.assert_close(grads[name], sigmoid[2][name], rtol = 1e-9, atol = 1e-9, msg = name)

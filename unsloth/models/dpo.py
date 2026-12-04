@@ -991,10 +991,19 @@ def unsloth_fused_dpo_compute_loss_v1(
             logits = delta_score * self.beta
             log_ratio_modulation = torch.sigmoid(logits / self.args.discopop_tau)
             logistic_component = -F.logsigmoid(logits)
-            exp_component = torch.exp(-logits)
+            # exp(-logits) * sigmoid(logits / tau) is inf * 0 = NaN (loss and gradient) once exp(-logits)
+            # overflows (logits < -88.7 in float32); take that range in log space. Each branch gets an input
+            # the other side cannot overflow on, so neither leaks a NaN gradient through torch.where.
+            overflow = logits < -0.9 * math.log(torch.finfo(logits.dtype).max)
+            direct = torch.where(overflow, torch.zeros_like(logits), logits)
+            log_space = torch.where(overflow, logits, torch.full_like(logits, -1.0))
+            modulated_exp_component = torch.where(
+                overflow,
+                torch.exp(F.logsigmoid(log_space / self.args.discopop_tau) - log_space),
+                torch.exp(-direct) * log_ratio_modulation,
+            )
             per_sequence_loss = (
-                logistic_component * (1 - log_ratio_modulation)
-                + exp_component * log_ratio_modulation
+                logistic_component * (1 - log_ratio_modulation) + modulated_exp_component
             )
         elif loss_type == "sft":
             # F.cross_entropy over the chosen completion tokens == -mean of their logps.
