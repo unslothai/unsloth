@@ -1191,16 +1191,13 @@ def _is_quantizable(key, shape):
     )
 
 
-# Frozen table keys as unsloth_zoo places them (released and converted engram names): off the GPU unless
-# UNSLOTH_FROZEN_TABLE=gpu, a full finetune trains the Qwen4 table unless disk / ram, DSV41_FROZEN_ENGRAM=0 loads engrams.
-# auto also keeps a table of at most 256 MiB on the GPU (frozen_table_store._SMALL_TABLE_BYTES); its other GPU branch,
-# under 5% of the free VRAM at load, needs the device and 20x the table free.
 _NGRAM_TABLE_KEY = re.compile(
     r"^(?P<table>(?:.*\.)?ple_embedding\.ngram_embedding)\.(?:shard_\d+\.)?(?:weight|weight_scale)$"
 )
 _ENGRAM_TABLE_KEY = re.compile(
     r"^(?P<table>(?:.*\.)?(?:engram_tables\.\d+|layers\.\d+\.engram\.embed))\.(?:weight|weight_scale_inv|scale)$"
 )
+# Auto's on-GPU size threshold; mirrors unsloth_zoo's frozen_table_store._SMALL_TABLE_BYTES.
 _SMALL_TABLE_BYTES = 256 << 20
 
 

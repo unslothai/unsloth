@@ -886,9 +886,7 @@ def _cfg_get(
 
 
 def frozen_table_params(hf_config, full_finetuning = False) -> int:
-    """Params of the frozen n-gram / engram tables Unsloth keeps off the GPU; 0 for models without them.
-    Mirrors unsloth_zoo's placement: UNSLOTH_FROZEN_TABLE=gpu loads both on the device, a full finetune trains the
-    Qwen4 table unless the mode is disk / ram, UNSLOTH_DSV41_FROZEN_ENGRAM=0 loads the engram tables as weights."""
+    """Params of the frozen n-gram / engram tables kept off the GPU, as unsloth_zoo places them; 0 when none."""
     if hf_config is None:
         return 0
     mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
@@ -898,10 +896,10 @@ def frozen_table_params(hf_config, full_finetuning = False) -> int:
     total = 0
 
     def small(params):
-        # auto keeps a table of at most 256 MiB on the GPU; 1 byte / param counts fp8 tables there too.
+        # auto keeps tables up to 256 MiB on the GPU, counting 1 byte per param.
         return 0 if mode == "auto" and params <= (256 << 20) else params
 
-    # Per-head vocabs are primes just above the base in the checkpoint; the base stands in for them.
+    # Checkpoint per-head vocabs are primes just above base; base stands in for them.
     base = _cfg_get(text, "ngram_vocab_size_base")
     ngram_size = _cfg_get(text, "ngram_size")
     heads_per_ngram = _cfg_get(text, "heads_per_ngram")
@@ -917,7 +915,6 @@ def frozen_table_params(hf_config, full_finetuning = False) -> int:
         layers = layers if isinstance(layers, (list, tuple)) else ()
         rows = -(-(heads * base) // divisor) * divisor
         total += sum(small(rows * (int(dim) // heads)) for _ in layers)
-    # One engram table per engram_layer_ids entry (none when the list is empty or absent).
     rows = _cfg_get(text, "engram_num_embeddings")
     layer_ids = _cfg_get(text, "engram_layer_ids")
     head_dim = _cfg_get(text, "engram_head_dim")

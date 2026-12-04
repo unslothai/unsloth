@@ -8,7 +8,6 @@ import pytest
 from utils.hardware import hardware
 from utils.hardware.vram_estimation import frozen_table_params
 
-# text_config from Qwen/Qwen4-35B-A3B-FP8's config.json, trimmed to the fields the estimate reads.
 QWEN4_TEXT = dict(
     model_type = "qwen4_moe_text",
     hidden_size = 2048,
@@ -79,7 +78,6 @@ def test_other_models_have_no_frozen_table(cfg):
 @pytest.mark.parametrize("load_in_4bit", [True, False])
 def test_training_estimate_does_not_price_the_table_on_the_gpu(monkeypatch, load_in_4bit):
     config = _ns({"model_type": "qwen4_moe", "text_config": QWEN4_TEXT})
-    # 35.95 B repo params, including the 20.48 B frozen table.
     repo_params = 35_950_000_000
     monkeypatch.setattr(
         hardware, "estimate_fp16_model_size_bytes", lambda *a, **k: (repo_params * 2, "safetensors")

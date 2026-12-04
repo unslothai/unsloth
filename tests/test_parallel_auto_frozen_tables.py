@@ -104,7 +104,6 @@ def test_dsv41_frozen_engram_opt_out_counts_the_table(monkeypatch):
         _DENSE + [("model.engram_tables.0.weight", "BF16", (64, 64))], dtype_bytes = 2
     )[0]
     assert got == dense + 64 * 64 * 2
-    # The Qwen4 table is still off the GPU.
     assert checkpoint_estimate(_DENSE + _qwen4("BF16", shards = 2), dtype_bytes = 2)[0] == dense
 
 
