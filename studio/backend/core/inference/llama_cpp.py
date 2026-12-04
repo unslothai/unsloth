@@ -6484,7 +6484,7 @@ def _spec_start_failure(output: str) -> tuple[str, str]:
     )
 
 
-# llama.cpp's graph_reserve failure: the compute buffer did not fit.
+# llama.cpp's graph_reserve failure: the compute buffer, which grows with the micro-batch, did not fit.
 _COMPUTE_BUFFER_ALLOC_FAILED_RE = re.compile(
     r"failed to allocate compute (?:pp )?buffers", re.IGNORECASE
 )
@@ -8051,10 +8051,6 @@ _MOE_SPILL_CACHE_MIN_KEPT = 0.5
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
 # most this share of the smallest card's free memory.
 _MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
-# llama.cpp's graph_reserve failure: the compute buffer, which grows with the micro-batch, did not fit.
-_COMPUTE_BUFFER_ALLOC_FAILED_RE = re.compile(
-    r"failed to allocate compute (?:pp )?buffers", re.IGNORECASE
-)
 
 
 def _moe_spill_batch_ubatch(
