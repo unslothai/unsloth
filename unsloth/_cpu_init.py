@@ -37,6 +37,12 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+# FP8 checkpoints dequantize on CPU: cast their tensors to the requested dtype, as the GPU route does.
+from .import_fixes import fix_transformers_fp8_modulelist_experts
+
+fix_transformers_fp8_modulelist_experts()
+del fix_transformers_fp8_modulelist_experts
+
 # Tokenizer files naming host paths (vocab_file, vocab, merges, ...); the GPU route installs it in _gpu_init.
 from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 
@@ -375,10 +381,12 @@ except ImportError:
 
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
+import unsloth.optimizers.adamw_4bit  # noqa: E402,F401
 
 
 class UnslothTrainingArguments(_SFTConfig):
     _unsloth_accepts_muon = True
+    _unsloth_accepts_adamw_4bit = True
 
     def __init__(
         self,
@@ -402,10 +410,30 @@ class UnslothTrainingArguments(_SFTConfig):
             unmark_muon,
         )
 
+        from unsloth.optimizers.adamw_4bit import (
+            is_adamw_4bit,
+            is_adamw_4bit_marked,
+            mark_adamw_4bit,
+            unmark_adamw_4bit,
+        )
+
+        from types import SimpleNamespace
+
+        # Read the marker before super().__init__, where the CPU normalization turns adamw_torch into adamw_torch_fused.
+        incoming = SimpleNamespace(
+            optim = kwargs.get("optim", None), optim_args = kwargs.get("optim_args", None)
+        )
+        adamw_4bit = is_adamw_4bit(incoming.optim) or is_adamw_4bit_marked(incoming)
+        if adamw_4bit:
+            kwargs["optim"] = "adamw_torch"
         muon = is_muon(kwargs.get("optim", None))
         if muon:
             kwargs["optim"] = _MUON_PLACEHOLDER
         super().__init__(*args, **kwargs)
+        if adamw_4bit or is_adamw_4bit_marked(self):
+            mark_adamw_4bit(self)
+        else:
+            unmark_adamw_4bit(self)
         if muon or is_muon_marked(self):
             mark_muon(self)
         else:

@@ -1419,6 +1419,23 @@ _INTERNAL_MTP_SAVE = contextvars.ContextVar("unsloth_internal_mtp_save", default
 
 
 @contextmanager
+def _dtensor_state_dict_outside_inference_mode(model):
+    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather, so save with it off."""
+    sharded = False
+    if torch.is_inference_mode_enabled() and isinstance(model, torch.nn.Module):
+        try:
+            from torch.distributed.tensor import DTensor
+        except Exception:
+            DTensor = None
+        sharded = DTensor is not None and any(isinstance(p, DTensor) for p in model.parameters())
+    if not sharded:
+        yield
+        return
+    with torch.inference_mode(False), torch.no_grad():
+        yield
+
+
+@contextmanager
 def _internal_mtp_save():
     token = _INTERNAL_MTP_SAVE.set(True)
     try:
@@ -1980,7 +1997,7 @@ def unsloth_save_model(
         if save_method == "lora":
             save_pretrained_settings["selected_adapters"] = None
 
-        with _internal_mtp_save():
+        with _internal_mtp_save(), _dtensor_state_dict_outside_inference_mode(model):
             model.save_pretrained(**save_pretrained_settings)
         if save_method == "lora":
             _save_mtp_head_beside_adapter(model, save_pretrained_settings["save_directory"])
@@ -5293,6 +5310,16 @@ def _model_basename(name_or_path, default = "model") -> str:
         text = str(name_or_path)
     if not isinstance(text, str) or not text.strip():
         return default
+
+    # HF cache snapshot (models--org--repo/snapshots/<commit>, e.g. a model trained on a cached GGUF): name it after the repo.
+    parts = text.replace("\\", "/").rstrip("/").split("/")
+    if len(parts) >= 3 and parts[-2] == "snapshots" and parts[-3].startswith("models--"):
+        commit = parts[-1].lower()
+        repo = parts[-3][len("models--") :].split("--", 1)[-1]
+        if len(commit) == 40 and all(c in "0123456789abcdef" for c in commit) and repo:
+            if repo.lower().endswith("-gguf") and len(repo) > len("-gguf"):
+                repo = repo[: -len("-gguf")]
+            return repo
 
     # A real directory wins: a POSIX directory name may legally contain a backslash.
     try:

@@ -4623,7 +4623,7 @@ export const ko = {
       memory: "메모리",
       optimizer: "옵티마이저",
       optimizerTooltip:
-        "최적화 알고리즘입니다. 8비트 변형은 메모리 사용량을 줄입니다. 비전 모델에는 Fused가 권장됩니다.",
+        "최적화 알고리즘입니다. 8비트 변형은 메모리 사용량을 줄입니다. 비전 모델에는 Fused가 권장됩니다. Lion과 AdEMAMix는 보통 AdamW보다 낮은 학습률이 필요합니다.",
       optimizerTooltipMlx:
         "최적화 알고리즘입니다. 기본값은 AdamW입니다. Lion은 메모리를 적게 사용하지만 일반적으로 더 낮은 학습률이 필요합니다.",
       lrScheduler: "LR 스케줄러",
@@ -4632,10 +4632,17 @@ export const ko = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "Linear",

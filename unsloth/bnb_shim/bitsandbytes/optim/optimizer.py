@@ -427,6 +427,7 @@ def _multi_tensor_step(
             plan.set_seeds(seeds)
             rounded = rounded or seeds is not None
             plan.launch(group_scalars)
+            kernels.bump_versions([p for _, p, _ in members])
         except Exception as error:
             # A failed launch leaves this plan's device step counts unknown: rebuild next time.
             plans.clear()
@@ -474,8 +475,10 @@ def _overlapping(params):
 
 
 def _state_ids(st):
+    # address too: Tensor.set_ / `.data =` keep the object but move the memory the plan points at
     return tuple(
-        id(st.get(k)) for k in ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2")
+        (id(t), t.data_ptr() if torch.is_tensor(t) else None)
+        for t in (st.get(k) for k in ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2"))
     )
 
 

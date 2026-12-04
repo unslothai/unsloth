@@ -981,7 +981,7 @@ def apply_expert_parallel(model, mesh = None):
             if frozen:
                 p.requires_grad_(False)
     tpn._drop_remote_device_map(model, ep, rank)
-    if sharded:
+    if sharded or fused_lists:  # both dispatch through _ep_experts, which reads the mask
         _install_padding_mask(model)
     for level in _levels(model):
         level.__dict__[_EP] = ep_mesh

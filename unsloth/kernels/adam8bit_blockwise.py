@@ -652,6 +652,23 @@ def _run(kernel, grid, args, **constexprs):
 _S2_PRODUCT_FMA = {torch.float32: True, torch.float16: False, torch.bfloat16: False}
 
 
+def bump_versions(tensors):
+    """Bump autograd versions of weights the kernels wrote through raw pointers, as an in-place op would."""
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    if increment is None:
+        return
+    try:
+        increment(list(tensors))  # torch >= 2.5 takes a list
+        return
+    except Exception:
+        pass
+    for t in tensors:
+        try:
+            increment(t)
+        except Exception:  # no counter (inference tensor)
+            pass
+
+
 class Adam8bitUsageError(ValueError):
     """Operands on another device, or a capture the step cannot be recorded in: the caller's to fix
     (raised as is; the stand-in does not switch to the torch path over it)."""
@@ -754,6 +771,7 @@ def adam_8bit_blockwise_step(
             BLOCK = BLOCKSIZE,
             EXACT = _EXACT,
         )
+    bump_versions((p,))
 
 
 def adam_32bit_step(
@@ -804,6 +822,7 @@ def adam_32bit_step(
             BLOCK = _ELEMS_32,
             EXACT = _EXACT,
         )
+    bump_versions((p,))
 
 
 _MULTI_BLOCK_32 = 1024  # elements per program, 32-bit state multi-tensor launch

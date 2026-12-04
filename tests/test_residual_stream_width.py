@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Layer boundaries of Qwen4 hyper-connection models are hidden_size * hc_count wide: the layer-major GA fit check
+and the pipeline stage width size them with one helper."""
+
+import types
+
+import pytest
+import torch
+
+from unsloth.models._residual_width import residual_stream_width
+
+
+def _cfg(
+    model_type,
+    hidden = 2048,
+    hc_count = 4,
+):
+    return types.SimpleNamespace(model_type = model_type, hidden_size = hidden, hc_count = hc_count)
+
+
+@pytest.mark.parametrize(
+    "model_type",
+    ["qwen4", "qwen4_text", "qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text"],
+)
+def test_qwen4_families_carry_hc_count_streams(model_type):
+    assert residual_stream_width(_cfg(model_type)) == 2048 * 4
+    assert residual_stream_width(_cfg(model_type), hidden = 256) == 256 * 4
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        _cfg("llama"),
+        _cfg("qwen3_moe"),
+        _cfg("qwen4_moe_text", hc_count = 1),
+        _cfg("qwen4_moe_text", hc_count = None),
+        _cfg("qwen4_moe_text", hc_count = True),
+        types.SimpleNamespace(model_type = "qwen4_moe_text", hidden_size = 64),
+    ],
+)
+def test_everything_else_is_hidden_size(config):
+    assert residual_stream_width(config) == config.hidden_size
+
+
+def test_missing_hidden_size_is_none():
+    assert (
+        residual_stream_width(types.SimpleNamespace(model_type = "qwen4_moe_text", hc_count = 4))
+        is None
+    )
+
+
+class _Text(types.SimpleNamespace):
+    pass
+
+
+class _Config:
+    def __init__(self, text):
+        self.text = text
+
+    def get_text_config(self):
+        return self.text
+
+
+class _Model(torch.nn.Module):
+    def __init__(self, text):
+        super().__init__()
+        self.config = _Config(text)
+        self.embed = torch.nn.Embedding(8, 4, dtype = torch.bfloat16)
+
+    def get_input_embeddings(self):
+        return self.embed
+
+
+@pytest.mark.parametrize(
+    "model_type, streams", [("qwen4_moe_text", 4), ("qwen4_exp_text", 4), ("qwen3_moe", 1)]
+)
+def test_layer_major_fit_prices_every_stream(monkeypatch, model_type, streams):
+    from unsloth.models import _layer_major_ga as lmga
+    from unsloth_zoo.block_swap_layer_major import boundary_bytes
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    text = _Text(
+        model_type = model_type,
+        hidden_size = 2048,
+        hc_count = 4,
+        num_experts = 256,
+        output_router_logits = False,
+    )
+    layers = torch.nn.ModuleList([torch.nn.Linear(2, 2) for _ in range(40)])
+    samples = [{"input_ids": torch.zeros(2, 2048, dtype = torch.long)} for _ in range(4)]
+    ok, need = lmga._fits(_Model(text), layers, samples)
+    assert ok is True
+    assert need == boundary_bytes([2 * 2048] * 4, 2048 * streams, 40, 2)
+    if streams > 1:
+        # Qwen4-35B-A3B, GA 4, batch 2, seq 2048: 10.25 GiB of held layer inputs, not 2.56.
+        assert round(need / 2**30, 2) == 10.25
+
+
+def test_pp_stage_width_uses_the_same_helper():
+    from unsloth.models import pp_native
+
+    text = _Text(model_type = "qwen4_moe_text", hidden_size = 2048, hc_count = 4)
+    model = _Model(text)
+    assert pp_native._stage_width(model, 2048) == residual_stream_width(text, 2048) == 8192

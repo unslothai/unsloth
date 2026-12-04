@@ -63,11 +63,15 @@ class _ClampedExperts(torch.nn.Module):
 
 def _transformers_experts(model_type):
     transformers = pytest.importorskip("transformers")
+    name = f"transformers.models.{model_type}"
     try:
-        module = importlib.import_module(f"transformers.models.{model_type}.modeling_{model_type}")
-        config = transformers.AutoConfig.for_model(model_type)
-    except Exception:
+        module = importlib.import_module(f"{name}.modeling_{model_type}")
+    except ModuleNotFoundError as exc:
+        # Only an absent model skips; a model that is present but fails to import or configure is a failure.
+        if exc.name not in (name, f"{name}.modeling_{model_type}"):
+            raise
         pytest.skip(f"transformers {transformers.__version__} has no {model_type}")
+    config = transformers.AutoConfig.for_model(model_type)
     cls = next(
         (
             getattr(module, name)
