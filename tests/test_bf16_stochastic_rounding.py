@@ -12,6 +12,7 @@ import torch
 
 from real_accelerator import (
     accelerator_device_type,
+    has_real_cuda,
     has_real_cuda_or_xpu,
 )  # tests/_shared, on sys.path via tests/conftest.py
 

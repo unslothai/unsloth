@@ -48,7 +48,7 @@ def test_fastmodel_keeps_added_token_rows_across_reload(tmp_path):
 
 
 def test_fastmodel_leaves_trainable_token_indices_alone():
-    torch = pytest.importorskip("torch")
+    pytest.importorskip("torch")
     if not has_real_cuda_or_xpu():
         pytest.skip("needs CUDA or XPU")
     from unsloth import FastModel, add_new_tokens
