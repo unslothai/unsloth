@@ -347,7 +347,6 @@ def test_denoise_keep_fills_only_the_room_past_the_working_set_and_window(h3i):
     gb = 10**9
     block = int(0.389 * gb)
     kw = dict(working_bytes = int(1.75 * gb), window_bytes = 2 * block, block_bytes = block, streamed = 42)
-    # 4.1 GB free at the denoise: 4 blocks past a 1.75 GB working set and a 2-block window
     assert h3i.denoise_keep_blocks(available_bytes = int(4.1 * gb), **kw) == 4
     assert h3i.denoise_keep_blocks(available_bytes = int(2.0 * gb), **kw) == 0
     assert h3i.denoise_keep_blocks(available_bytes = 100 * gb, **kw) == 42
@@ -423,13 +422,11 @@ def test_a_denoise_keeps_what_fits_and_gives_it_back(h3i, monkeypatch):
     assert job["stats"]["denoise_keep_armed"] == want
     assert pipe._release_denoise_keep([job]) == want
     assert job["stats"]["denoise_kept"] == want and emptied
-    # forced count (A/B) and the kill switch
     monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, "7")
     assert pipe._keep_for_denoise([job]) == 7
     pipe._release_denoise_keep([job])
     monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, "0")
     assert pipe._keep_for_denoise([job]) == 0
-    # only the stream tier keeps anything
     monkeypatch.delenv(h3i.DENOISE_KEEP_ENV)
     assert (
         _keep_pipe(h3i, h3i.PLACE_DIT_RESIDENT, _FakeKeepStreamer())._keep_for_denoise([job]) == 0
@@ -440,7 +437,7 @@ def test_an_oom_with_blocks_kept_turns_keeping_off_for_the_session(h3i, monkeypa
     monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, "5")
     pipe = _keep_pipe(h3i, h3i.PLACE_STREAM, _FakeKeepStreamer())
     job = {"stats": {"canvas": (2048, 2048)}, "ref_images": 0}
-    assert not pipe._keep_oom()  # nothing armed: the old demotion path
+    assert not pipe._keep_oom()
     assert pipe._keep_for_denoise([job]) == 5
     assert pipe._keep_oom() is True
     assert pipe._keep_for_denoise([job]) == 0
@@ -458,21 +455,21 @@ A100_LINK = dict(h2d_gib_s = 11.5, block_tops = 271)
             ADA,
             7.72,
             "parked+vae",
-        ),  # was parked (2 resident): spread pricing with the kept blocks moves it
+        ),
         (ADA, 11.6, "parked+vae"),
         (ADA, 15.6, "parked"),
         (ADA, 23.6, "parked"),
         (A100_LINK, 7.72, "parked+vae"),
         (A100_LINK, 23.6, "parked"),
         (dict(h2d_gib_s = 11.5, block_tops = 100), 7.72, "parked"),  # L4: compute-bound, the VAE stays
-        (dict(h2d_gib_s = 53.0, block_tops = 446), 15.6, "today"),  # G4: fast link
+        (dict(h2d_gib_s = 53.0, block_tops = 446), 15.6, "today"),
     ],
 )
 def test_spread_pricing_only_moves_copy_bound_cards_to_more_parked_layouts(
     h3i, monkeypatch, card, vram, want
 ):
     monkeypatch.delenv(h3i.DENOISE_KEEP_ENV, raising = False)
-    monkeypatch.delenv(h3i.MEASURED_WORKING_SET_ENV)  # Studio's default (measured) pricing
+    monkeypatch.delenv(h3i.MEASURED_WORKING_SET_ENV)
     plan = h3i.plan_placement(vram_gb = vram, host_gb = 86.0, **STREAM, **card)
     assert plan.layout == want, plan.reasons
 
@@ -504,8 +501,7 @@ def test_spread_pricing_never_picks_a_less_parked_layout_than_the_tail_formula(h
 
 
 def test_spread_pricing_matches_the_a100_steps(h3i):
-    # A100-40 at 11.5 GiB/s, 2048x2048: 48 streamed 1.55 s/step, 38 streamed 1.235 s/step; a denoise keeping 4 on top
-    # of 8 resident (parked+vae) 7.71 s for 6 steps (priced 7.31 s: the release and per-step overheads are not priced)
+    # A100-40: 1.55 and 1.235 s/step; 6 steps keeping 4 took 7.71 s (priced 7.31, overheads unpriced).
     priced = dict(
         num_blocks = 50, block_gb = 0.389, h2d_gib_s = 11.5, block_tops = 271, width = 2048, height = 2048
     )

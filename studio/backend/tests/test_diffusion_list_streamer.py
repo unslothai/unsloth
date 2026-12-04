@@ -664,9 +664,7 @@ def test_a_dit_restreamed_after_the_encoder_reserves_the_blocks_it_streams(
 @cuda
 @pytest.mark.parametrize("resident, keep", [(0, 2), (2, 4), (0, 6)])
 def test_a_phase_keeps_streamed_members_and_gives_them_back(monkeypatch, resident, keep):
-    """A phase (one denoise) keeps ``keep`` streamed members on the device after their first forward: later forwards
-    copy only the rest, every forward stays bit-identical, prefetch stays on order, and the release puts the kept ones
-    back on their host copies (the next phase copies them again on order)."""
+    """A phase (one denoise) keeps ``keep`` streamed members on the device across its forwards, then releases them."""
     import core.inference.diffusion_memory as dm
 
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 1 << 20)
@@ -679,7 +677,7 @@ def test_a_phase_keeps_streamed_members_and_gives_them_back(monkeypatch, residen
     x = torch.randn(8, 64, device = "cuda")
     with torch.no_grad():
         want = ref(x)
-        assert torch.equal(stack(x), want)  # records the order
+        assert torch.equal(stack(x), want)
         torch.cuda.synchronize()
         base = torch.cuda.memory_allocated()
         for _phase in range(2):
@@ -708,5 +706,5 @@ def test_a_phase_keeps_streamed_members_and_gives_them_back(monkeypatch, residen
                 } == {"cpu"}
             missed = pf.stats["missed"]
             assert torch.equal(stack(x), want)
-            assert pf.stats["missed"] == missed  # back on order
+            assert pf.stats["missed"] == missed
     streamer.remove()

@@ -171,8 +171,6 @@ TRIM_AFTER_LOAD_ENV = "UNSLOTH_H3_IMAGE_TRIM_AFTER_LOAD"
 PARK_ENV = "UNSLOTH_H3_IMAGE_PARK"
 # Overrides the measured host-to-device GiB/s.
 H2D_ENV = "UNSLOTH_H3_IMAGE_H2D_GIBS"
-# Stream tier: streamed DiT blocks a denoise keeps on the device after their first step (in the room the encoder and
-# VAE phases use); "0" off, a count forces it (A/B), unset / "auto" what the free memory holds.
 DENOISE_KEEP_ENV = "UNSLOTH_H3_IMAGE_DENOISE_KEEP"
 # "0": old stream pricing (activation_gb + 1.5 GB margin, no per-render fit)
 MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
@@ -1748,7 +1746,6 @@ def render_resident_blocks(
 
 
 def denoise_keep_setting() -> Optional[int]:
-    """None = auto, 0 = off, n = keep n streamed DiT blocks through each denoise."""
     raw = (os.environ.get(DENOISE_KEEP_ENV) or "auto").strip().lower()
     if raw in ("", "auto", "on", "true", "yes"):
         return None
@@ -1763,9 +1760,6 @@ def denoise_keep_setting() -> Optional[int]:
 def denoise_keep_blocks(
     *, available_bytes: int, working_bytes: int, window_bytes: int, block_bytes: int, streamed: int
 ) -> int:
-    """Streamed DiT blocks a denoise can keep on the device after their first step: what the free memory holds past
-    the render's working set (``stream_working_gb``, reserve included) and the prefetch window. The encoder and VAE
-    phases take that room back when the denoise ends."""
     if block_bytes <= 0 or streamed <= 0:
         return 0
     room = int(available_bytes) - int(working_bytes) - int(window_bytes)
@@ -1891,8 +1885,7 @@ BLOCK_PARAMS = 385e6
 INT8_BLOCK_EFFICIENCY = 0.67
 # Extra decode seconds per 4 MP without tile graphs (A100: 0.47 against 0.33 s).
 UNGRAPHED_DECODE_S = 0.15
-# Minimum priced per-render saving for a more parked layout to win: the tail formula, and spread pricing with the
-# blocks a denoise keeps (A100-40, 8 GB: parked+vae priced 9.2% faster, measured 5.6% faster per image).
+# Priced saving a more parked layout needs: 10%, or 5% under spread (A100-40: 9.2% priced, 5.6% measured).
 PARK_MIN_SAVING = 0.10
 PARK_MIN_SAVING_SPREAD = 0.05
 
@@ -1921,12 +1914,8 @@ def stream_render_seconds(
     kept: int = 0,
     spread: bool = False,
 ) -> float:
-    """Priced seconds of one stream-tier render. Streamed blocks at the tail (``spread`` False): each costs
-    max(compute, copy) after the resident ones run with the copy engine idle (one-ahead prefetch; A100: 30 + 20
-    streamed price 0.98 s/step against 0.953 measured). Spread among the resident ones, the copies overlap all the
-    compute, so a step costs max(all blocks' compute, the streamed copies) (A100-40 at 11.5 GiB/s: 38 streamed
-    1.235 s/step measured, 1.23 priced; the tail formula prices 1.36). ``kept``: streamed blocks a denoise keeps on
-    the device after its first step (``denoise_keep_blocks``), so steps 2.. stream that many fewer."""
+    """Priced seconds of one stream-tier render. ``spread`` overlaps the copies with all compute (the tail formula
+    misprices A100-40 at 11.5 GiB/s: 1.36 vs 1.235 s/step measured); ``kept`` blocks skip the copy after step 1."""
     tokens = max(1, int(width) * int(height) // (H3_IMAGE_VAE_SCALE * 2) ** 2)
     compute = 2.0 * BLOCK_PARAMS * tokens / (max(float(block_tops), 1e-6) * 1e12)
     bandwidth = max(float(h2d_gib_s), 1e-6) * 2**30
@@ -1948,8 +1937,7 @@ def stream_render_seconds(
 def _choose_layout(
     candidates: list, *, park: Optional[bool], priced: Optional[dict]
 ) -> tuple[Optional[tuple], str]:
-    """``candidates``: (layout, spare GB, resident blocks, GB uploaded per render, extra s[, blocks a denoise keeps]),
-    least parked first."""
+    """``candidates``: (layout, spare GB, resident blocks, GB uploaded, extra s[, kept blocks]), least parked first."""
     fitting = [c for c in candidates if c[1] >= 0]
     if park is True:
         fitting = fitting[-1:]
@@ -1982,9 +1970,7 @@ def _choose_layout(
         )
         for c in fitting
     }
-    # The tail formula's pick stands; spread pricing (with the blocks a denoise keeps) may only move to a more parked
-    # layout, at PARK_MIN_SAVING_SPREAD: it prices the copies the card actually overlaps, while its compute side reads
-    # the GEMM rate, which overstates a power-capped card's sustained step (an all-resident pick stays measured).
+    # Spread pricing only moves the pick to a more parked layout: its GEMM-rate compute overstates power-capped cards.
     chosen = {best[0]: best}
     for prices, floor in ((cost_tail, PARK_MIN_SAVING), (cost, PARK_MIN_SAVING_SPREAD)):
         pick = fitting[0]
@@ -2107,8 +2093,7 @@ def plan_placement(
         ungraphed = (
             UNGRAPHED_DECODE_S * max(width * height, H3_IMAGE_MIN_GENERATION_AREA) / (2048 * 2048)
         )
-        # The room a parked layout keeps for its largest once-per-render phase sits idle through the denoise (past
-        # the in-flight blocks): a denoise keeps that many streamed blocks after its first step.
+        # The largest phase's room (past in-flight blocks) sits idle through the denoise: keep streamed blocks in it.
         keep_setting = denoise_keep_setting() if pinned_stream_enabled() else 0
         keep_room = {
             LAYOUT_TODAY: 0.0,
@@ -2604,9 +2589,6 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         return demote_dit_blocks(self, max(0, resident - step), "out of memory")
 
     def _keep_for_denoise(self, jobs: list) -> int:
-        """Stream tier: arm the DiT streamer to keep what fits of its streamed blocks on the device after their
-        first step of this denoise (``denoise_keep_blocks``); ``_release_denoise_keep`` gives the room back to the
-        decode and the next encode. Returns the blocks armed."""
         plan = self._unsloth_h3_plan
         setting = denoise_keep_setting()
         if (
@@ -2657,8 +2639,6 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         return armed
 
     def _keep_oom(self) -> bool:
-        """After an OOM: True (and no more kept blocks this session) when the failed render had blocks armed to
-        keep, so the retry first gives that room back instead of streaming more blocks."""
         if not self.__dict__.pop("_unsloth_h3_keep_armed", 0):
             return False
         self.__dict__["_unsloth_h3_keep_off"] = True
@@ -3107,7 +3087,6 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         return _image_output(images)
 
     def _render_one_retrying(self, args: tuple, batch_index: int) -> Optional[list]:
-        """``_render_one``; an OOM with blocks kept retries with keeping off, any other (or a second) OOM demotes."""
         import torch
 
         oom = None

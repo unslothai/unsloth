@@ -410,7 +410,6 @@ def _group_nbytes(group: Any) -> int:
 
 
 def _kept_noop(*_a: Any, **_k: Any) -> None:
-    """A kept group's onload / offload while a phase holds it on the device: nothing to copy or release."""
     return None
 
 
@@ -766,9 +765,8 @@ class GroupPrefetcher:
         return n
 
     def keep_through_phase(self, gids: Sequence[int]) -> int:
-        """Keep these streamed groups on the device after their next run, until ``release_kept``: a phase (one
-        denoise) that runs them again copies each once instead of once per forward. Outside a forward, never under a
-        slot ring or a capture (their copies land in shared slots / graph pools). Returns how many are armed."""
+        """Keep these streamed groups on the device after their next run (one copy per phase), until ``release_kept``.
+        Only between forwards, never under a slot ring or capture (copies land in shared slots / graph pools)."""
         if (
             getattr(self, "active", False)
             or getattr(self, "slot_of", None)
@@ -780,8 +778,7 @@ class GroupPrefetcher:
         return len(wanted)
 
     def _keep(self, group: Any) -> bool:
-        """Retain ``group`` (just run, its copy waited on) on the device: it leaves the window and the forward
-        order like a group made resident, so later forwards neither copy nor wait for it."""
+        """Retain ``group`` on the device: it leaves the window and forward order like a group made resident."""
         gid = id(group)
         self.keep_wanted.discard(gid)
         if (
@@ -811,8 +808,6 @@ class GroupPrefetcher:
         return sum(self.nbytes.get(gid, 0) for gid in getattr(self, "kept", {}) or {})
 
     def release_kept(self) -> int:
-        """Send every kept group back to its host copy (between forwards) and put it back in the forward order at
-        its list position. Returns how many were released."""
         self.keep_wanted = set()
         kept = getattr(self, "kept", None)
         if not kept:
@@ -1613,8 +1608,6 @@ class PrefetchedListStreamer:
         return out
 
     def keep_for_phase(self, count: int) -> int:
-        """Keep ``count`` streamed members (spaced through the list) on the device after their next run, until
-        ``release_phase``. Returns how many are armed."""
         pf = self.prefetcher
         count = max(0, min(len(self.groups), int(count)))
         if pf is None or not count:
@@ -1636,7 +1629,7 @@ class PrefetchedListStreamer:
         if pf is not None and getattr(pf, "active", False):
             pf.end()
         if pf is not None and getattr(pf, "kept", None):
-            pf.release_kept()  # kept members go back to their host copies with the rest
+            pf.release_kept()
         if offload and pf is not None and callable(getattr(pf, "drop_carried", None)):
             pf.drop_carried()  # a copy carried into the next forward goes back with the rest
         out = {}
