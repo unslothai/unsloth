@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 VAE_FUSED_ENV = "UNSLOTH_VAE_FUSED"
 DEVICE_SCOPE_ENV = "UNSLOTH_DIFFUSION_TRITON_DEVICE_SCOPE"
@@ -562,7 +563,7 @@ _NO_SCOPE = contextlib.nullcontext()
 def _on_card(t: Any) -> Any:
     """Triton launches on the current device: a tensor on another card fails the launch."""
     torch = _torch()
-    if not t.is_cuda or torch.compiler.is_compiling():
+    if not t.is_cuda or _thread_compiling():
         return _NO_SCOPE
     index = t.device.index
     # same card (every single-card render): no device switch, ~1 us instead of ~4 us per launch
@@ -659,7 +660,7 @@ def group_norm_act(
             CPG = cpg, ACT = bool(act), HAS_IN_BIAS = in_bias is not None, BLOCK_P = block_p2, BLOCK_C = block_c,
             num_warps = 4,
         )  # fmt: skip
-    if on_kernel is not None and not torch.compiler.is_compiling():
+    if on_kernel is not None and not _thread_compiling():
         on_kernel()  # read by the structural calibration: only a completed Triton launch counts
     out = out.permute(0, 4, 1, 2, 3)  # B, C, T', H', W'
     shape = x.shape
@@ -875,7 +876,7 @@ def lever_on(env: str) -> bool:
 
 
 def _count(name: str) -> None:
-    if not _torch().compiler.is_compiling():
+    if not _thread_compiling():
         ENGAGED[name] = ENGAGED.get(name, 0) + 1
 
 
@@ -1605,7 +1606,7 @@ def _wan_folded_upsample(
     """Per-frame ``conv(nearest_2x(x))`` via diffusion_vae_strips' folded ConvTranspose2d. None = use the 2x path; also
     under torch.compile (the mutable fold cache would add guards) and when autograd needs the detached folded weight."""
     torch = _torch()
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return None
     if torch.is_grad_enabled() and (conv.weight.requires_grad or x.requires_grad):
         return None
@@ -3406,7 +3407,7 @@ def _plain(t: Any) -> Any:
 
 def _compiling() -> bool:
     try:
-        return bool(_torch().compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

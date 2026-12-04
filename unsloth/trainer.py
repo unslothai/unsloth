@@ -36,6 +36,12 @@ from unsloth.optimizers.flash_adamw import (
     mark_flash_adamw,
     unmark_flash_adamw,
 )
+from unsloth.optimizers.adamw_4bit import (  # also registers the HfArgumentParser name
+    is_adamw_4bit,
+    is_adamw_4bit_marked,
+    mark_adamw_4bit,
+    unmark_adamw_4bit,
+)
 from unsloth.utils import (
     configure_padding_free,
     configure_sample_packing,
@@ -986,8 +992,10 @@ def _install_text_prepended_position_ids(model):
 
 # mRoPE families whose text model expands 2D position_ids into the text row (transformers 5.2+),
 # so packed text rows get the per-document mask, exactly as with processing_class=processor.tokenizer.
-# qwen4_exp (Qwen3.8-Flash-Next): its QSA indexer reads that mask, so block selection stays per document.
-_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset({"qwen3_5", "qwen3_5_moe", "qwen4_exp"})
+# qwen4_exp / qwen4_moe: their QSA indexer reads that mask, so block selection stays per document.
+_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset(
+    {"qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"}
+)
 
 _PROCESSOR_TEXT_PACKING_MODELS = (
     frozenset(
@@ -1451,6 +1459,16 @@ class UnslothTrainingArguments(TrainingArguments):
         flash_adamw = is_flash_adamw(kwargs.get("optim", None))
         if flash_adamw:
             kwargs["optim"] = _FLASH_ADAMW_PLACEHOLDER
+        from unsloth.optimizers.adamw_4bit import (
+            is_adamw_4bit,
+            is_adamw_4bit_marked,
+            mark_adamw_4bit,
+            unmark_adamw_4bit,
+        )
+
+        adamw_4bit = is_adamw_4bit(kwargs.get("optim", None))
+        if adamw_4bit:
+            kwargs["optim"] = "adamw_torch"
         muon = is_muon(kwargs.get("optim", None))
         if muon:
             kwargs["optim"] = _MUON_PLACEHOLDER
@@ -1471,6 +1489,10 @@ class UnslothTrainingArguments(TrainingArguments):
             mark_flash_adamw(self)
         else:
             unmark_flash_adamw(self)
+        if adamw_4bit or is_adamw_4bit_marked(self):
+            mark_adamw_4bit(self)
+        else:
+            unmark_adamw_4bit(self)
         if muon or is_muon_marked(self):
             mark_muon(self)
         else:
@@ -1902,7 +1924,9 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_kwargs.setdefault("lr", self.args.learning_rate)
             else:
                 from unsloth.optimizers.muon import is_muon_marked
-                if is_muon_marked(self.args):
+
+                # Both pick embedding weights off the model.
+                if is_muon_marked(self.args) or is_adamw_4bit_marked(self.args):
                     optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
                         self.args, target_model
                     )

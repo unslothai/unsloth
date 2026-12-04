@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ENABLE_ENV = "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D"
 LEGACY_ENABLE_ENV = "UNSLOTH_DIFFUSION_ROCM_AITER_CONV3D"
@@ -313,7 +314,7 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
 
     def _conv_forward(input, weight, bias):
         if (
-            torch.compiler.is_compiling()
+            _thread_compiling()
             or not _on_gpu(input)
             or _capturing(torch)
             or input.dim() != 5

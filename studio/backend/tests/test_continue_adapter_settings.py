@@ -105,7 +105,7 @@ def _tokenizer_loader(fake_auto, base):
         for n in tree.body
         if isinstance(n, ast.FunctionDef) and n.name == "_load_adapter_aware_tokenizer"
     )
-    namespace = {}
+    namespace = {"_with_compat_chat_template": lambda tokenizer, *args, **kwargs: tokenizer}
     exec(compile(ast.Module(body = [fn], type_ignores = []), TRAINER, "exec"), namespace)
     transformers = types.SimpleNamespace(AutoTokenizer = fake_auto)
     model_config = types.SimpleNamespace(

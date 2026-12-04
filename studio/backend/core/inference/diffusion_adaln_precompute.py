@@ -17,6 +17,7 @@ import time
 import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ENV = "UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE"
 VERIFY_ENV = "UNSLOTH_DIFFUSION_ADALN_VERIFY"
@@ -102,7 +103,7 @@ class AdaLNTable(_torch().nn.Module):
             )
         if self.unsloth_adaln_ref is not None:
             torch = _torch()
-            if not torch.compiler.is_compiling():
+            if not _thread_compiling():
                 COUNTS["verify_checks"] += 1
                 if x.shape != self.unsloth_adaln_ref.shape or not torch.equal(
                     x, self.unsloth_adaln_ref
@@ -112,7 +113,7 @@ class AdaLNTable(_torch().nn.Module):
                     )
         if cur.device != x.device:
             # A block placed on another card (layer split, a replica): its row follows its own input.
-            if not _torch().compiler.is_compiling():
+            if not _thread_compiling():
                 # Under compile a counter read is a value guard: every call would recompile.
                 COUNTS["cross_device"] += 1
             return cur.to(x.device, non_blocking = True)
