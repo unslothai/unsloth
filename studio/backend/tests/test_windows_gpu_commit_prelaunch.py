@@ -27,6 +27,12 @@ _MIB = 1024
 _CARD = [(0, int(15.5 * _MIB))]
 
 
+@pytest.fixture(autouse = True)
+def _legacy_warn_threshold(monkeypatch):
+    # These scenarios were written against the 4 GiB threshold; the shipped 1 GiB one is pinned below.
+    monkeypatch.setattr(llama_cpp_module, "_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB", 4096)
+
+
 def _backend(
     model_gb = 20.0,
     kv_gb = 1.5,
@@ -114,7 +120,7 @@ class TestPreLaunchWarning:
     def test_room_left_means_no_warning(self, windows):
         # Fully resident: 10 GiB on the GPU and nothing private, so the boundary is exact.
         backend, gpus = _backend(model_gb = 8.0), [(0, 31 * _MIB)]
-        room = 10 * _MIB + _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
+        room = 10 * _MIB + llama_cpp_module._WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
         assert _notice(backend, room, gpus = gpus) is None
         assert _notice(backend, room - 1, gpus = gpus) is not None
 
@@ -444,3 +450,78 @@ def test_load_progress_carries_the_prelaunch_warning_while_loading(
     resp = asyncio.run(route.get_load_progress(current_subject = "user"))
     assert resp.phase == phase
     assert resp.warning == expected
+
+
+class TestDiscreteCommitCap:
+    """The report: a 16 GB card, a fixed page file and about 15.2 GiB of commit before the load. The
+    load took 14.6 GiB of GPU memory and left 0.6 GiB; the cap keeps 1 GiB of commit free instead."""
+
+    def _cap(
+        self,
+        monkeypatch,
+        rows,
+        headroom,
+        growth = 0,
+        integrated = (),
+        platform = "win32",
+    ):
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: set(integrated))
+        )
+        monkeypatch.setattr(llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: headroom)
+        monkeypatch.setattr(
+            llama_cpp_module,
+            "_windows_pagefile_state",
+            lambda: _WindowsPagefile("custom" if growth else "none", growth),
+        )
+        monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", {})
+        monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", {})
+        return LlamaCppBackend._cap_windows_discrete_commit_rows(list(rows))
+
+    def test_reported_load_is_capped_to_leave_commit_free(self, monkeypatch):
+        headroom = int(15.2 * _MIB)
+        rows = self._cap(monkeypatch, [(0, 15_872, 16_303)], headroom)
+        budget = headroom - llama_cpp_module._WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB
+        assert rows == [(0, budget, 16_303)]
+        # llama.cpp's fitter reads the driver's free memory: the gap goes to --fit-target.
+        assert LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB == {0: 15_872 - budget}
+        assert LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB == {0: budget}
+
+    def test_room_or_page_file_growth_leaves_the_rows_alone(self, monkeypatch):
+        assert self._cap(monkeypatch, [(0, 15_872, 16_303)], 17_000) == [(0, 15_872, 16_303)]
+        assert LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB == {}
+        # A system managed page file that can still grow counts as room.
+        rows = self._cap(monkeypatch, [(0, 15_872, 16_303)], int(15.2 * _MIB), growth = 20_000)
+        assert rows == [(0, 15_872, 16_303)]
+
+    def test_each_card_is_capped_on_its_own(self, monkeypatch):
+        # The probe runs before the load picks its cards: a card chosen alone keeps the full budget.
+        budget = 12_096 - llama_cpp_module._WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB
+        rows = self._cap(monkeypatch, [(0, 16_000, 16_303), (1, 6_000, 8_000)], 12_096)
+        assert rows == [(0, budget, 16_303), (1, 6_000, 8_000)]
+        assert LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB == {0: 16_000 - budget}
+
+    def test_integrated_rows_linux_and_opt_out_are_untouched(self, monkeypatch):
+        rows = [(0, 15_872, 16_303)]
+        assert self._cap(monkeypatch, rows, 1_000, integrated = {0}) == rows
+        assert self._cap(monkeypatch, rows, 1_000, platform = "linux") == rows
+        monkeypatch.setenv("UNSLOTH_WINDOWS_GPU_COMMIT_CAP", "0")
+        assert self._cap(monkeypatch, rows, 1_000) == rows
+
+    def test_unread_commit_keeps_the_rows(self, monkeypatch):
+        rows = [(0, 15_872, 16_303)]
+        assert self._cap(monkeypatch, rows, None) == rows
+
+
+def test_every_nvidia_probe_path_applies_the_commit_cap():
+    src = inspect.getsource(LlamaCppBackend._get_gpu_memory)
+    assert src.count("_cap_windows_discrete_commit_rows(") == 3
+    assert src.count("_widen_integrated_cuda_rows(") == 3
+
+
+def test_shipped_threshold_and_cap_reserve_are_1_gib():
+    # The fixture above patches only the notice threshold; read the shipped values from the source.
+    src = Path(llama_cpp_module.__file__).read_text()
+    assert "\n_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024\n" in src
+    assert llama_cpp_module._WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB == 1024
