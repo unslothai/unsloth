@@ -10,7 +10,7 @@ import math
 import os
 import tempfile
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -2172,6 +2172,9 @@ class MiniMaxH3NativeRuntime:
     # Free VRAM now (bytes or ``{device: bytes}``), read per launch for the explicit ``--max-vram`` budget.
     vram_free_probe: Optional[Callable[[], Any]] = None
     vram_reserve_probe: Optional[Callable[[], Optional[int]]] = None
+    # The two-card placement (sd_cpp_multigpu.H3EncoderCard.describe()) or the one-card reason, for status(); out of
+    # the hash, so the runtime stays usable as a key
+    multi_gpu: Optional[dict] = field(default = None, compare = False, hash = False)
 
 
 # 0 / false / off: every render on a fresh one-shot sd-cli.

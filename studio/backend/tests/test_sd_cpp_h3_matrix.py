@@ -73,6 +73,7 @@ def h3_host(monkeypatch, tmp_path):
         managed: bool = False,
         lists_accelerator: bool = True,
         paravirtual: bool = False,
+        listing: str | None = None,
     ):
         monkeypatch.setattr(
             sd_cpp_engine.sys, "platform", "linux" if platform == "wsl" else platform
@@ -97,6 +98,8 @@ def h3_host(monkeypatch, tmp_path):
         def _probe(_binary, *args):
             if args == ("--list-devices",):
                 device_probes.append(_binary)
+                if listing is not None:
+                    return listing
                 if lists_accelerator:
                     return "CUDA0\tNVIDIA H100 PCIe\nCPU\tIntel(R) Xeon(R)\n"
                 return "CPU\tIntel(R) Xeon(R)\n"
@@ -181,6 +184,89 @@ def test_h3_preflight_admits_a_capable_build_and_downloads_once(
     assert len(host.downloads) == 4
     assert backend_obj._state is not None
     assert backend_obj._state.device == device
+
+
+_TWO_T4 = "CUDA0\tTesla T4\nCUDA1\tTesla T4\nCPU\tIntel(R) Xeon(R)\n"
+_PARAMS_BACKEND_HELP = (
+    _H3_HELP + "  --params-backend   parameter backend assignment, e.g. disk, cpu\n"
+)
+
+
+def _two_card_h3(
+    h3_host,
+    monkeypatch,
+    *,
+    help_text = _PARAMS_BACKEND_HELP,
+    te_mib = 12_495,
+    selected = True,
+):
+    """An Automatic H3 Q2_K load on two idle T4s: (status, the runtime's committed flags)."""
+    import dataclasses
+
+    from core.inference import diffusion_multigpu as mg
+    from core.inference import sd_cpp_multigpu as smg
+
+    monkeypatch.setattr(mg, "_rocm_torch", lambda: False)
+    monkeypatch.setattr(mg, "_capability", lambda o: (7, 5))
+    # file sizes of minimax_h3_fl2va_pruned-Q2_K + qwen3vl_32b_minimax_h3-Q2_K_M; nvidia-smi free on an idle T4
+    monkeypatch.setattr(
+        smg,
+        "file_mib",
+        lambda path: 0 if not path else te_mib if "qwen" in str(path).lower() else 6_413,
+    )
+    monkeypatch.setattr(
+        smg, "h3_encoder_card_limit_mib", lambda o: 14_900 - smg.H3_ENCODER_CARD_RESERVE_MIB
+    )
+    host = h3_host(
+        platform = "linux", backend = "cuda", device = "cuda", help_text = help_text, listing = _TWO_T4
+    )
+    from core.inference import sd_cpp_args
+
+    # the real probe stats the binary first; this host's sd-cli is a name only
+    monkeypatch.setattr(
+        sd_cpp_args, "sd_cpp_supports_flag", lambda _binary, flag: flag in help_text
+    )
+    selection = (
+        dataclasses.replace(mg.make_selection(0, [0, 1]), automatic = True) if selected else None
+    )
+    with mg.selection_scope(selection):
+        backend_obj = host.run()
+    runtime = backend_obj._state.pipe
+    return backend_obj.status(), list(runtime.offload_flags), runtime
+
+
+def test_h3_on_two_cards_keeps_its_text_encoder_on_the_second(h3_host, monkeypatch):
+    status, flags, runtime = _two_card_h3(h3_host, monkeypatch)
+    i = flags.index("--backend")
+    assert flags[i + 1] == "diffusion=CUDA0,te=CUDA1,vae=CUDA0"
+    assert flags[flags.index("--params-backend") + 1] == "te=CUDA1"
+    assert flags.count("--backend") == 1
+    placement = status["multi_gpu"]
+    assert (
+        placement["chosen"] == "companion_split"
+        and placement["placement"]["text_encoders"] == "cuda:1"
+    )
+    # the --max-vram budget names the denoiser's card only
+    assert runtime.vram_free_probe.func.__name__ == "_h3_split_card_free_bytes"
+
+
+@pytest.mark.parametrize(
+    "kw, why",
+    [
+        (dict(selected = False), None),
+        (dict(help_text = _H3_HELP), "no --params-backend"),
+        (dict(te_mib = 17_374), "needs 18398 MiB resident"),
+    ],
+)
+def test_h3_on_two_cards_stays_on_one_when_the_encoder_cannot_move(h3_host, monkeypatch, kw, why):
+    status, flags, _runtime = _two_card_h3(h3_host, monkeypatch, **kw)
+    assert "--params-backend" not in flags
+    assert all("te=CUDA1" not in f for f in flags)
+    placement = status["multi_gpu"]
+    if why is None:
+        assert placement is None
+    else:
+        assert placement["chosen"] == "one_card" and why in placement["summary"]
 
 
 def test_h3_on_a_paravirtual_mac_commits_cpu_and_drops_the_video_claim(h3_host, monkeypatch):
