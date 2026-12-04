@@ -468,8 +468,7 @@ def _gguf_dense_blocks(tensors: dict) -> set:
     return dense
 
 
-# Core's GGUF_ARCH_LOAD_HOOKS (unsloth/models/gguf_packed_archs.py): tables the packed load leaves in the GGUF and
-# binds to a FrozenTableStore, which keeps them in host RAM or on disk unless it places them on the GPU.
+# Core's GGUF_ARCH_LOAD_HOOKS tables: left in the GGUF and bound to a FrozenTableStore (host RAM / disk / GPU).
 _GGUF_FROZEN_TABLES = {
     "deepseek41": ("per_layer_token_embd.weight",),
     "qwen4exp": ("per_layer_token_embd.weight",),
@@ -483,9 +482,8 @@ def _frozen_table_mode() -> str:
 
 
 def _gguf_table_placement(architecture: Optional[str], tensors: dict) -> dict:
-    """{table tensor: True when the store puts its packed rows on the GPU} for this architecture's frozen tables.
-    Auto may also place a table on the GPU when it is under 5% of free VRAM, which a plan cannot know: such a
-    table counts as off the GPU, as in Studio's HF estimate."""
+    """{table tensor: True when the store puts its packed rows on the GPU}. Auto's under-5%-of-free-VRAM rule is
+    unknowable here, so such a table counts as off the GPU, as in Studio's HF estimate."""
     mode = _frozen_table_mode()
     placement = {}
     for name in _GGUF_FROZEN_TABLES.get(architecture or "", ()):
