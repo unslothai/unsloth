@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 from typing import Any, Callable, Optional
 
 # ``0`` widens a whole layer at once again (two float32 matrices per call).
 FP8_DEQUANT_FUSED_ENV = "UNSLOTH_DIFFUSION_FP8_DEQUANT_FUSED"
+# ``0`` keeps the chunked float32 widen for int8 codes on a Windows ROCm GPU the Triton kernel does not serve.
+INT8_ONE_PASS_ENV = "UNSLOTH_DIFFUSION_INT8_DEQUANT_ONE_PASS"
 # float32 scratch per chunk; a layer whose whole widen fits stays one expression.
 CHUNK_SCRATCH_BYTES_CPU = 16 << 20
 CHUNK_SCRATCH_BYTES_ACCEL = 64 << 20
@@ -113,6 +116,33 @@ def _triton_failed(exc: BaseException) -> None:
     )
 
 
+def int8_one_pass_ok(codes: Any, dtype: Any, fmt: Optional[str]) -> bool:
+    """Windows ROCm, 2-D int8 codes on the GPU, Triton kernel not serving them (a venv without Triton): widen in one
+    ``torch.mul`` instead of float32 row chunks. Everywhere else (Linux, NVIDIA, MPS, CPU, fp8 codes) False."""
+    import torch
+
+    if fmt is not None or getattr(codes, "dtype", None) is not torch.int8:
+        return False
+    if not getattr(codes, "is_cuda", False) or codes.dim() != 2:
+        return False
+    if dtype not in (torch.bfloat16, torch.float16, torch.float32):
+        return False
+    if (os.environ.get(INT8_ONE_PASS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    return sys.platform == "win32" and bool(getattr(torch.version, "hip", None))
+
+
+def int8_one_pass(codes: Any, scale: Any, dtype: Any) -> Any:
+    """``(codes.float() * scale[:, None]).to(dtype)`` as one kernel: the int8 -> float32 load is exact, the multiply
+    is the same float32 one and the store rounds once, so the bits match; no float32 matrix is written (3 bytes of
+    traffic per weight for a bf16 output, not 19)."""
+    import torch
+
+    out = torch.empty(codes.shape, dtype = dtype, device = codes.device)
+    torch.mul(codes, scale.reshape(-1, 1), out = out)
+    return out
+
+
 def dequant_rows(
     codes: Any,
     scale: Any,
@@ -146,6 +176,8 @@ def dequant_rows(
                 except Exception as exc:  # noqa: BLE001 - no Triton / launch failure: chunked torch below
                     _triton_failed(exc)
                 del out
+    if int8_one_pass_ok(codes, dtype, fmt):
+        return int8_one_pass(codes, scale, dtype)
     cols = codes.numel() // max(1, rows)
     step = chunk_rows(rows, cols, codes.device, 8 if codes.device.type == "mps" else 4)
     if not step:
