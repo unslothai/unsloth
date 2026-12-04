@@ -448,6 +448,26 @@ _GGUF_EXPERTS = re.compile(r"blk\.\d+\.ffn_(?:gate|up|down|gate_up)_exps\.")
 _GGUF_SIZES: dict = {}
 
 
+def _gguf_dense_blocks(tensors: dict) -> set:
+    """Block tensors the packed load makes dense (Core's gguf_layer_bytes): gate / up expert stacks of differing
+    types (merged into one gate_up_proj) and 2-D weights with a folded F32 `.scale`."""
+    dense = set()
+    for name, (elements, _n_bytes, ggml_type, _rank) in tensors.items():
+        if name.endswith(".ffn_gate_exps.weight"):
+            up = tensors.get(name.replace(".ffn_gate_exps.", ".ffn_up_exps."))
+            if (
+                up is not None
+                and up[2] != ggml_type
+                and not {up[2], ggml_type} <= _GGUF_UNPACKED_TYPES
+            ):
+                dense |= {name, name.replace(".ffn_gate_exps.", ".ffn_up_exps.")}
+        elif name.endswith(".scale") and ggml_type == 0 and elements == 1:
+            weight = tensors.get(name[: -len(".scale")] + ".weight")
+            if weight is not None and weight[3] == 2:
+                dense.add(name[: -len(".scale")] + ".weight")
+    return dense
+
+
 def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
     """Bytes a gguf_packed load holds, from the header of every shard, by Core's gguf_layer_bytes rule:
     quantized block tensors stay packed, the rest (embeddings, lm_head, F32 / F16 / BF16) costs at least 16 bit."""
@@ -471,20 +491,31 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         from hub.utils.gguf_header_delta import _MAX_HEADER_BYTES, _layout_of_local
 
         # Not gguf.GGUFReader: it decodes every tokenizer KV (~7 s on an 8B).
+        tensors = {}
         for shard in shards:
             for raw_name, dims, ggml_type, _offset in _layout_of_local(
                 shard, _MAX_HEADER_BYTES
             ).tensors:
-                name = raw_name.decode("utf-8", "replace")
                 elements = 1
                 for dim in dims:
                     elements *= int(dim)
                 block, type_size = GGML_QUANT_SIZES[ggml_type]
-                n_bytes, dense = elements // block * type_size, elements * 2
-                packed = _GGUF_BLOCK.match(name) and ggml_type not in _GGUF_UNPACKED_TYPES
-                sizes["held_bytes"] += n_bytes if packed else max(n_bytes, dense)
-                sizes["elements"] += elements
-                sizes["is_moe"] = sizes["is_moe"] or bool(_GGUF_EXPERTS.match(name))
+                tensors[raw_name.decode("utf-8", "replace")] = (
+                    elements,
+                    elements // block * type_size,
+                    ggml_type,
+                    len(dims),
+                )
+        dense = _gguf_dense_blocks(tensors)
+        for name, (elements, n_bytes, ggml_type, _rank) in tensors.items():
+            packed = (
+                _GGUF_BLOCK.match(name)
+                and ggml_type not in _GGUF_UNPACKED_TYPES
+                and name not in dense
+            )
+            sizes["held_bytes"] += n_bytes if packed else max(n_bytes, elements * 2)
+            sizes["elements"] += elements
+            sizes["is_moe"] = sizes["is_moe"] or bool(_GGUF_EXPERTS.match(name))
     except Exception:  # noqa: BLE001 -- unreadable header or unknown quant type: plan without a size
         sizes = None
     if sizes is not None and not sizes["elements"]:

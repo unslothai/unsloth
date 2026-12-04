@@ -24,17 +24,20 @@ from utils.hardware import hardware as hw  # noqa: E402
 VOCAB, HIDDEN = 64, 32
 
 
-def _write_gguf(path):
-    q8 = gguf.GGMLQuantizationType.Q8_0
+Q8, Q4 = gguf.GGMLQuantizationType.Q8_0, gguf.GGMLQuantizationType.Q4_0
+
+
+def _write_gguf(path, extra = ()):
     writer = gguf.GGUFWriter(str(path), "llama")
     writer.add_block_count(1)
     writer.add_embedding_length(HIDDEN)
     rng = np.random.default_rng(0)
     tensors = (
-        ("token_embd.weight", (VOCAB, HIDDEN), q8),
-        ("blk.0.attn_q.weight", (HIDDEN, HIDDEN), q8),
+        ("token_embd.weight", (VOCAB, HIDDEN), Q8),
+        ("blk.0.attn_q.weight", (HIDDEN, HIDDEN), Q8),
         ("blk.0.attn_norm.weight", (HIDDEN,), None),
-        ("output.weight", (VOCAB, HIDDEN), q8),
+        ("output.weight", (VOCAB, HIDDEN), Q8),
+        *extra,
     )
     for name, shape, qtype in tensors:
         data = rng.standard_normal(shape).astype(np.float32)
@@ -89,6 +92,25 @@ def test_gguf_packed_sizes_follow_the_packed_load(gguf_dir):
     assert sizes["held_bytes"] == 2 * VOCAB * HIDDEN * 2 + q8_block + HIDDEN * 4
     assert sizes["elements"] == 2 * VOCAB * HIDDEN + HIDDEN * HIDDEN + HIDDEN
     assert sizes["is_moe"] is False
+
+
+def test_gguf_packed_sizes_charge_what_the_load_makes_dense(tmp_path):
+    """As Core's gguf_layer_bytes: mixed-type gate / up expert stacks and 2-D weights with an F32 .scale."""
+    base = parallel_plan.gguf_packed_sizes(str(_write_gguf(tmp_path / "base.gguf")))
+    experts = (
+        ("blk.0.ffn_gate_exps.weight", (4, HIDDEN, HIDDEN), Q8),
+        ("blk.0.ffn_up_exps.weight", (4, HIDDEN, HIDDEN), Q4),
+    )
+    mixed = parallel_plan.gguf_packed_sizes(str(_write_gguf(tmp_path / "mixed.gguf", experts)))
+    assert mixed["held_bytes"] - base["held_bytes"] == 2 * 4 * HIDDEN * HIDDEN * 2
+    assert mixed["is_moe"] is True
+    same = ((experts[0][0], experts[0][1], Q4), experts[1])
+    packed = parallel_plan.gguf_packed_sizes(str(_write_gguf(tmp_path / "same.gguf", same)))
+    assert packed["held_bytes"] - base["held_bytes"] == 2 * 4 * HIDDEN * HIDDEN // 32 * 18
+    scaled = (("blk.0.attn_q.scale", (1,), None),)
+    folded = parallel_plan.gguf_packed_sizes(str(_write_gguf(tmp_path / "scaled.gguf", scaled)))
+    q8_block = HIDDEN * HIDDEN // 32 * 34
+    assert folded["held_bytes"] - base["held_bytes"] == HIDDEN * HIDDEN * 2 - q8_block + 4
 
 
 def test_start_plan_input_carries_the_gguf_file():
