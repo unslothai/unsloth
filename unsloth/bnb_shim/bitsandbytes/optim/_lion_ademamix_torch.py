@@ -139,7 +139,6 @@ def _corrections(step, beta1, beta2, cd, dev):
 
 
 def _ademamix_p(p, s1, s2, s3, c1, c2, lr, alpha, eps, weight_decay, has_decay, dtype):
-    # decay before the step (bitsandbytes >= 0.51), or after it with UNSLOTH_BNB_DECAY_AFTER_STEP=1
     first = has_decay and decay_first()
     base = p.to(s1.dtype)
     if first:

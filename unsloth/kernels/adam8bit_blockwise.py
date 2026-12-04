@@ -67,7 +67,6 @@ def decay_first():
 
 
 def reset_decay_order():
-    """Re-read UNSLOTH_BNB_DECAY_AFTER_STEP on the next launch."""
     _DECAY_FIRST.clear()
 
 

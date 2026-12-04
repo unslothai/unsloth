@@ -16,7 +16,6 @@ __all__ = [
 
 _MARK = "_unsloth_own_8bit"
 ROUTED = {"8bit": 0, "32bit": 0, "multi_tensor": 0}
-# read by unsloth/kernels/adam8bit_blockwise.py decay_first
 _DECAY_ENV = "UNSLOTH_BNB_DECAY_AFTER_STEP"
 _ORIGINAL_32BIT = []
 _DECAY_ORDER = []

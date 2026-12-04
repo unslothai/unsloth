@@ -58,8 +58,6 @@ def quantize_2d_torch(code, x, signed):
 
 
 def decay_first():
-    """unsloth/kernels/adam8bit_blockwise.py decay_first: decay the weight before the step (bitsandbytes >= 0.51,
-    torch.optim.AdamW) unless UNSLOTH_BNB_DECAY_AFTER_STEP=1 (bitsandbytes <= 0.50)."""
     return os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP", "0").strip() != "1"
 
 
