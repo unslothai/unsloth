@@ -228,9 +228,17 @@ def _case_two_forwards(rank, world, tmp, repo):
             model.enable_input_require_grads()
         epn.apply_expert_parallel(model, mesh)
         epn.EP_PADDING_STATS.update(masked_calls = 0, pairs_sent = 0, pad_rows = 0, replayed = 0)
+        funcs = {
+            n: m.__dict__.get("_gradient_checkpointing_func") for n, m in model.named_modules()
+        }
         losses = [_loss(model, *b)[0] for b in batches]
         for loss in losses:
             loss.backward()
+        # Checkpoint functions stay as installed: other code inspects and rebinds them (router aux switch).
+        assert all(
+            m.__dict__.get("_gradient_checkpointing_func") is funcs.get(n)
+            for n, m in model.named_modules()
+        )
         out[arm] = {
             "grads": {
                 k: p.grad.detach().clone()

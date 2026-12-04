@@ -535,11 +535,11 @@ _PAD_HOOKED = "_unsloth_ep_pad_mask_hook"
 EP_PADDING_STATS = {"masked_calls": 0, "pairs_sent": 0, "pad_rows": 0, "replayed": 0}
 _LIVE_MASKS = threading.local()
 _PAD_KEEP = weakref.WeakKeyDictionary()
-# Plain reentrant checkpoint: its no_grad first pass stores kept rows under a token owned by that checkpoint call's
-# function, which the recompute runs again; two outstanding forwards cannot read each other's rows.
+# Plain reentrant checkpoint: its no_grad first pass stores kept rows under that call's autograd node, which runs the
+# recompute; two outstanding forwards cannot read each other's rows. No checkpoint function is rebound.
 _PAD_PENDING = "_unsloth_ep_pad_pending"
 _PAD_PENDING_MAX = 64
-_LIVE_CHECKPOINTS = threading.local()
+_MISSING_KEEP = object()
 
 
 def _drop_padding_enabled():
@@ -560,35 +560,21 @@ def _mask_position(module):
     return names.index("attention_mask") if "attention_mask" in names else None
 
 
-def _token_checkpoint_calls(module):
-    """Wrap a module's plain reentrant torch checkpoint so each call's function carries its own token."""
-    func = module.__dict__.get("_gradient_checkpointing_func")
-    # torch's own checkpoint only: zoo's checkpoints inspect the function they get and keep their own record.
-    if (
-        not isinstance(func, functools.partial)
-        or getattr(func.func, "__module__", None) != "torch.utils.checkpoint"
-        or getattr(func.func, "__name__", None) != "checkpoint"
-        or not func.keywords.get("use_reentrant", True)
-    ):
-        return
+def _checkpoint_call():
+    """The autograd node of the innermost torch reentrant checkpoint running (first pass or recompute), else None."""
+    import sys
+    from torch.utils import checkpoint as ck
 
-    @functools.wraps(func)
-    def tokened(function, *args, **kwargs):
-        token = object()
-
-        def run(*a, **k):
-            stack = getattr(_LIVE_CHECKPOINTS, "stack", None)
-            if stack is None:
-                stack = _LIVE_CHECKPOINTS.stack = []
-            stack.append(token)
-            try:
-                return function(*a, **k)
-            finally:
-                stack.pop()
-
-        return func(run, *args, **kwargs)
-
-    module._gradient_checkpointing_func = tokened
+    path = ck.__file__
+    f = sys._getframe(2)
+    while f is not None:
+        code = f.f_code
+        if code.co_filename == path and code.co_name in ("forward", "backward"):
+            ctx = f.f_locals.get("ctx")
+            if ctx is not None and hasattr(ctx, "run_function"):
+                return ctx
+        f = f.f_back
+    return None
 
 
 def _install_padding_mask(model):
@@ -615,10 +601,6 @@ def _install_padding_mask(model):
         if stack is None:
             stack = _LIVE_MASKS.stack = []
         stack.append([mask, None, torch.is_grad_enabled()])
-        if torch.is_grad_enabled():
-            layers = module._modules.get("layers")
-            for m in (module, *(layers if isinstance(layers, nn.ModuleList) else ())):
-                _token_checkpoint_calls(m)
 
     @_compiler_disable
     def post(module, args, kwargs, output):
@@ -668,13 +650,11 @@ def _kept_rows(
         return keep
     stack = getattr(_LIVE_MASKS, "stack", None)
     live = stack[-1] if stack else None
-    ckpts = getattr(_LIVE_CHECKPOINTS, "stack", None)
-    ckpt = ckpts[-1] if ckpts else None
     pending = owner.__dict__.get(_PAD_PENDING) if owner is not None else None
-    if live is None and pending and ckpt in pending and call is None and torch.is_grad_enabled():
+    if live is None and pending and call is None and torch.is_grad_enabled():
         # Plain reentrant recompute: replay the first pass's rows; another row set draws other dropout masks.
-        keep = pending.pop(ckpt)
-        if keep is None or keep.shape[0] != tokens:
+        keep = pending.pop(_checkpoint_call(), _MISSING_KEEP)
+        if keep is _MISSING_KEEP or keep is None or keep.shape[0] != tokens:
             return None
         EP_PADDING_STATS["replayed"] += 1
         return keep
@@ -692,13 +672,10 @@ def _kept_rows(
             keep = live[1] = _trailing_kept(mask.to(device = device, non_blocking = True))
     if call is not None:
         _PAD_KEEP.setdefault(call[0], {})[call[1]] = keep
-    elif (
-        owner is not None
-        and ckpt is not None
-        and live is not None
-        and live[2]
-        and not torch.is_grad_enabled()
-    ):
+    elif owner is not None and live is not None and live[2] and not torch.is_grad_enabled():
+        ckpt = _checkpoint_call()
+        if ckpt is None:
+            return keep
         pending = owner.__dict__.setdefault(_PAD_PENDING, {})
         pending[ckpt] = keep
         while len(pending) > _PAD_PENDING_MAX:  # forwards whose backward never ran
