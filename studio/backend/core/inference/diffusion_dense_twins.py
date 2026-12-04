@@ -206,8 +206,10 @@ def _cached_copy_folder(group: TwinGroup, copy: TwinCopy) -> Optional[str]:
     return None
 
 
-def _own_weights_present(source: Any, repo: str, component: str) -> bool:
-    """Whether the load's own folder holds any weight file of ``component`` (whatever the repo ships now)."""
+def _own_weights_present(source: Any, repo: str, component: str, own: TwinCopy) -> bool:
+    """Whether the load's own folder holds a usable ``component``: a weight file the pin does not name (the repo ships
+    another layout now), or every pinned file. A partial pinned copy does not count: the plan left it to the twin."""
+    pinned = {name for name, _s, _h, _x in own.files}
     folders: list[Path] = []
     if os.path.isdir(str(source)):
         folders.append(Path(str(source)) / component)
@@ -218,10 +220,15 @@ def _own_weights_present(source: Any, repo: str, component: str) -> bool:
                 folders.append(Path(hit).parent / component)
     for folder in folders:
         try:
-            if any(p.suffix in (".safetensors", ".bin") for p in folder.iterdir() if p.is_file()):
-                return True
+            names = {
+                p.name
+                for p in folder.iterdir()
+                if p.is_file() and p.suffix in (".safetensors", ".bin")
+            }
         except OSError:
             continue
+        if names - pinned or (names and names >= pinned):
+            return True
     return False
 
 
@@ -234,7 +241,7 @@ def dense_twin_folder(source: Any, component: str) -> Optional[str]:
     if found is None:
         return None
     group, own = found
-    if _own_weights_present(source, str(repo), component):
+    if _own_weights_present(source, str(repo), component, own):
         return None
     for copy in group.copies:
         if copy is own:

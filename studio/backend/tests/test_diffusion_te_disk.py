@@ -507,3 +507,27 @@ def test_the_real_pins_carry_both_hashes():
     for copy in group.copies:
         for _name, _size, sha, xet in copy.files:
             assert len(sha) == len(xet) == 64 and sha != xet
+
+
+def test_a_partly_cached_own_copy_reads_the_twin_the_plan_left_it_to(tiny, _hub_cache):
+    # An interrupted earlier download left one of the two shards: the plan drops both, so the load must read the twin.
+    _snapshot(_hub_cache, "o/Turbo", tiny.turbo_files)
+    partial = {
+        k: v for k, v in tiny.base_files.items() if not k.endswith("00002-of-00002.safetensors")
+    }
+    base = _snapshot(_hub_cache, "o/Base", partial)
+    listed = _listing(tiny.base_files, None)
+    base_files = list(listed)
+    sizes = {n: s for n, (s, _k) in listed.items()}
+    keys = {n: k for n, (_s, k) in listed.items() if k}
+    dmod._drop_dense_twin_files("o/Base", base_files, sizes, keys, sum(sizes.values()))
+    assert not any(n.endswith(".safetensors") for n in base_files)
+    assert twins.dense_twin_folder(str(base), "text_encoder") is not None
+    # Weight files the pin does not name (the repo changed its layout) still win.
+    _snapshot(_hub_cache, "o/Base", {**partial, "text_encoder/other.safetensors": b"x"}, rev = "r2")
+    assert (
+        twins.dense_twin_folder(
+            str(_hub_cache / "models--o--Base" / "snapshots" / "r2"), "text_encoder"
+        )
+        is None
+    )
