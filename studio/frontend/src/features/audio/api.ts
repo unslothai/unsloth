@@ -568,11 +568,9 @@ export async function runSpeechOnConnection(
 
 export async function fetchOpenAISpeechModels(
   providerId: string,
-  signal: AbortSignal,
 ): Promise<ConnectionSpeechModel[]> {
   const response = await authFetch(
     `/api/providers/${encodeURIComponent(providerId)}/speech-models`,
-    { signal },
   );
   return parseJson<ConnectionSpeechModel[]>(response);
 }

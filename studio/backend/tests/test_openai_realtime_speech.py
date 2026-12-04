@@ -105,6 +105,19 @@ def test_realtime_speech_uses_requested_settings_and_returns_a_complete_wav(sock
             "incomplete",
         ),
         (
+            [
+                {
+                    "type": "response.done",
+                    "response": {
+                        "status": "failed",
+                        "status_details": {"error": {"message": "Rate limit reached"}},
+                    },
+                }
+            ],
+            httpx.RequestError,
+            "'failed': Rate limit reached",
+        ),
+        (
             [{"type": "response.done", "response": {"status": "completed"}}],
             httpx.DecodingError,
             "missing or malformed PCM",

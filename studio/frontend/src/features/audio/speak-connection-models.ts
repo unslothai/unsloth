@@ -14,7 +14,7 @@ export interface ConnectionSpeechModel {
   shutdown_date?: string | null;
 }
 
-// For when the Models API fails, e.g. a restricted key without Models: Read.
+// Until the live catalog loads, or when it fails (e.g. a key without Models: Read).
 // Dates from https://developers.openai.com/api/docs/deprecations
 export const OPENAI_FALLBACK_SPEECH_MODELS: readonly ConnectionSpeechModel[] = [
   { id: "gpt-realtime-2.1-mini", max_speed: 1.5 },
@@ -43,7 +43,7 @@ export function isDirectOpenAISpeechProvider(connection: SpeechProvider): boolea
 
 export function connectionSpeechModels(
   connection: SpeechProvider,
-  openAIModels: readonly ConnectionSpeechModel[] = [],
+  openAIModels: readonly ConnectionSpeechModel[] = OPENAI_FALLBACK_SPEECH_MODELS,
   now = Date.now(),
 ): ConnectionSpeechModel[] {
   if (isDirectOpenAISpeechProvider(connection)) {

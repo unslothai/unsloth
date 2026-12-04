@@ -3792,7 +3792,6 @@ export function HubModelPicker({
   loadedGgufVariantOverride,
   loraModels = [],
   externalModels = [],
-  connectedModelNotice,
   value,
   valueLoaded,
   onSelect: onSelectProp,
@@ -3828,7 +3827,6 @@ export function HubModelPicker({
   /** Fine-tuned models, shown as a section in the On Device view. */
   loraModels?: LoraModelOption[];
   externalModels?: ExternalModelOption[];
-  connectedModelNotice?: string;
   value?: string;
   /** Whether `value` is resident; false keeps it from being stamped as a load. */
   valueLoaded?: boolean;
@@ -6983,7 +6981,7 @@ export function HubModelPicker({
   const ejectsAll = Boolean(onEjectAll) && severalLoaded;
   const ejectsKept = Boolean(onEject) && severalLoaded;
   // The wider Connected box drops the search inset to keep Search Hub aligned.
-  const hasConnected = externalModels.length > 0 || Boolean(connectedModelNotice);
+  const hasConnected = externalModels.length > 0;
   const hasOtherModels =
     otherCachedGguf.length > 0 ||
     otherCachedModelRows.length > 0 ||
@@ -7993,23 +7991,13 @@ export function HubModelPicker({
                 <div className="mx-2.5 mt-1.5 border-t border-border/50" />
               </div>
             ) : null}
-            {showConnected && connectedModelNotice ? (
-              <div
-                role="status"
-                className="px-2.5 py-2 text-xs leading-relaxed text-muted-foreground"
-              >
-                {connectedModelNotice}
-              </div>
-            ) : null}
             {showConnected ? (
               connectedMatches.length === 0 ? (
-                !connectedModelNotice && (
-                  <div className="px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
-                    {externalModels.length === 0
-                      ? "No models from your connections. Set up in Settings then Connections."
-                      : "No models match your search."}
-                  </div>
-                )
+                <div className="px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
+                  {externalModels.length === 0
+                    ? "No models from your connections. Set up in Settings then Connections."
+                    : "No models match your search."}
+                </div>
               ) : (
                 <>
                   {pinnedConnectedRows.length > 0 ? (

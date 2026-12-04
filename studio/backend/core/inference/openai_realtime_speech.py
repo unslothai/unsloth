@@ -117,8 +117,11 @@ async def _synthesize_pcm(
             elif event_type == "response.done":
                 status = event["response"]["status"]
                 if status != "completed":
+                    details = event["response"].get("status_details") or {}
+                    reason = (details.get("error") or {}).get("message") or details.get("reason")
                     raise httpx.RequestError(
-                        f"OpenAI Realtime speech ended with status {status!r}."
+                        f"OpenAI Realtime speech ended with status {status!r}"
+                        + (f": {str(reason)[:300]}" if reason else ".")
                     )
                 if not pcm or len(pcm) % 2:
                     raise httpx.DecodingError(

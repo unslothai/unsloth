@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   buildExternalModelId,
   type ExternalProviderConfig,
@@ -26,8 +26,22 @@ export interface SpeakConnection {
   maxSpeed: number;
 }
 
-function catalogRevision(connection: ExternalProviderConfig): string {
-  return `${connection.updatedAt}:${connection.hasApiKey}:${connection.sharedByOwner}:${connection.baseUrl}`;
+// One fetch per connection revision for the whole tab; a failure is retried on the next mount.
+const speechCatalogs = new Map<string, Promise<readonly ConnectionSpeechModel[]>>();
+
+function speechCatalog(
+  connection: ExternalProviderConfig,
+): Promise<readonly ConnectionSpeechModel[]> {
+  const key = `${connection.id}:${connection.updatedAt}:${connection.hasApiKey}:${connection.sharedByOwner}:${connection.baseUrl}`;
+  let catalog = speechCatalogs.get(key);
+  if (!catalog) {
+    catalog = fetchOpenAISpeechModels(connection.id).catch(() => {
+      speechCatalogs.delete(key);
+      return OPENAI_FALLBACK_SPEECH_MODELS;
+    });
+    speechCatalogs.set(key, catalog);
+  }
+  return catalog;
 }
 
 export function useSpeakConnection(active: boolean) {
@@ -35,43 +49,25 @@ export function useSpeakConnection(active: boolean) {
   const connectionsEnabled = useExternalProvidersStore(
     (s) => s.connectionsEnabled,
   );
-  const openAIConnections = useMemo(
-    () => connections.filter((c) => !isDecisionConnection(c) && isDirectOpenAISpeechProvider(c)),
-    [connections],
-  );
   const [catalogs, setCatalogs] = useState<
-    Record<string, { revision: string; models: readonly ConnectionSpeechModel[] }>
+    Record<string, readonly ConnectionSpeechModel[]>
   >({});
-  const [refreshCount, setRefreshCount] = useState(0);
-  const refreshModels = useCallback(() => setRefreshCount((count) => count + 1), []);
   useEffect(() => {
     if (!active || !connectionsEnabled) return;
-    const controller = new AbortController();
-    for (const connection of openAIConnections) {
-      const revision = catalogRevision(connection);
-      void fetchOpenAISpeechModels(connection.id, controller.signal)
-        .then((models) => {
-          if (controller.signal.aborted) return;
-          setCatalogs((current) => ({
-            ...current,
-            [connection.id]: { revision, models },
-          }));
-        })
-        .catch(() => {
-          if (controller.signal.aborted) return;
-          setCatalogs((current) => ({
-            ...current,
-            [connection.id]: {
-              revision,
-              models: current[connection.id]?.revision === revision
-                ? current[connection.id].models
-                : OPENAI_FALLBACK_SPEECH_MODELS,
-            },
-          }));
-        });
+    let cancelled = false;
+    for (const connection of connections) {
+      if (isDecisionConnection(connection) || !isDirectOpenAISpeechProvider(connection)) continue;
+      void speechCatalog(connection).then((models) => {
+        if (cancelled) return;
+        setCatalogs((current) =>
+          current[connection.id] === models ? current : { ...current, [connection.id]: models },
+        );
+      });
     }
-    return () => controller.abort();
-  }, [active, connectionsEnabled, openAIConnections, refreshCount]);
+    return () => {
+      cancelled = true;
+    };
+  }, [active, connectionsEnabled, connections]);
 
   const day = new Date().toISOString().slice(0, 10);
   const models = useMemo<(ExternalModelOption & { maxSpeed: number })[]>(
@@ -79,28 +75,19 @@ export function useSpeakConnection(active: boolean) {
       connectionsEnabled
         ? connections
             .filter((c) => !isDecisionConnection(c))
-            .flatMap((c) => {
-              // Stale while revalidating: a null selection would let Generate use a local model.
-              return connectionSpeechModels(c, catalogs[c.id]?.models, Date.parse(day)).map((model) => ({
+            .flatMap((c) =>
+              connectionSpeechModels(c, catalogs[c.id], Date.parse(day)).map((model) => ({
                 id: buildExternalModelId(c.id, model.id),
                 name: model.id,
                 providerId: c.id,
                 providerName: c.name,
                 providerType: c.providerType,
                 maxSpeed: model.max_speed,
-              }));
-            })
+              })),
+            )
         : [],
     [catalogs, connections, connectionsEnabled, day],
   );
-  let modelNotice: string | undefined;
-  if (active && connectionsEnabled && openAIConnections.length > 0) {
-    if (openAIConnections.some((c) => !catalogs[c.id])) {
-      modelNotice = "Loading OpenAI speech models…";
-    } else if (models.length === 0) {
-      modelNotice = "This connection has no available OpenAI speech models.";
-    }
-  }
   const [modelId, setModelId] = useState<string | null>(null);
   const [voice, setVoice] = useState("");
   const [speed, setSpeed] = useState(1);
@@ -116,5 +103,5 @@ export function useSpeakConnection(active: boolean) {
       maxSpeed: option.maxSpeed,
     };
   }, [models, modelId, voice, speed]);
-  return { models, modelNotice, modelId, setModelId, connection, setVoice, setSpeed, refreshModels };
+  return { models, modelId, setModelId, connection, setVoice, setSpeed };
 }
