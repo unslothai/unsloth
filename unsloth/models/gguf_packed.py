@@ -521,8 +521,7 @@ def choose_shared_graph(
         shared = len(mixes) > _SHARED_GRAPH_MIXES or _GRAPHS_PER_MIX * len(mixes) > budget
     else:
         shared = _SHARED_GRAPH_MODE == "on"
-    # Shared only if some Linear can run the shared ops (none can on UNSLOTH_GGUF_KERNELS=reference or an older
-    # zoo): else Dynamo still compiles one graph per mix, so neither claim it nor relax the parameter guards.
+    # No Linear can run the shared ops (reference kernels, older zoo): Dynamo compiles per mix anyway.
     if shared and not any(_shared_eligible(m) for ms in linears.values() for m in ms):
         shared = False
     for layer in layers:

@@ -42,8 +42,7 @@ class _Layer(nn.Module):
 
 @pytest.mark.parametrize("mode", ["auto", "on"])
 def test_no_shared_graph_claim_without_the_shared_ops(mode, monkeypatch):
-    # UNSLOTH_GGUF_KERNELS=reference (or a zoo without the ops): no Linear can share, so Dynamo still compiles one
-    # graph per mix. Neither report sharing nor relax the parameter shape guards.
+    # UNSLOTH_GGUF_KERNELS=reference: no Linear can share, so neither claim it nor relax the parameter guards.
     monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", mode)
     monkeypatch.setattr(gp, "_SHARED_OPS", [None])
     pairs = [(a, b) for a in _NAMES for b in _NAMES][:5]
