@@ -46,7 +46,7 @@ function PreviewImage({ file, source }: { file: ChatFile; source: string }) {
   return (
     <div
       ref={ref}
-      className="grid h-[min(35dvh,calc(16rem*var(--ui-space-scale,1)))] grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center overflow-hidden rounded-md bg-muted/50 sm:h-[min(48dvh,calc(23rem*var(--ui-space-scale,1)))]"
+      className="grid h-[min(35dvh,calc(16rem*var(--ui-space-scale,1)))] grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center overflow-hidden rounded-md bg-muted/50 sm:h-auto sm:flex-1"
     >
       {src && !message ? (
         <img
@@ -86,7 +86,10 @@ export function ChatFilePreview({
   if (source === null) return null;
 
   return (
-    <section aria-label={file.name} className="flex min-w-0 flex-col gap-1 p-1">
+    <section
+      aria-label={file.name}
+      className="flex min-w-0 flex-col gap-1 p-1 sm:absolute sm:inset-0 sm:overflow-y-auto"
+    >
       <div className="flex items-center gap-2 ps-2">
         <p
           title={file.name}

@@ -202,7 +202,8 @@ function ChatFileRow({
     <li
       className={cn(
         "flex items-center gap-1 rounded-full hover:bg-accent",
-        active && "bg-accent",
+        active &&
+          "group-not-has-[li:hover]/files:bg-accent [@media(hover:none)]:bg-accent",
       )}
       onPointerMove={(event) => {
         // A layout shift or scroll under a still mouse also sends pointermove, with no movement.
@@ -311,7 +312,10 @@ function ChatFilesContents({
     previewId === null ? -1 : images.findIndex((file) => file.id === previewId);
   const preview = images[index];
 
-  const cancelHover = () => clearTimeout(hoverTimer.current);
+  const cancelHover = () => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = undefined;
+  };
   // Stop pending mouse input as soon as dismissal starts, including outside clicks.
   useLayoutEffect(() => {
     if (open) {
@@ -337,18 +341,25 @@ function ChatFilesContents({
     selectPreview(null);
   };
   const hover = (id: string | null) => {
-    cancelHover();
     if (!open || id === previewId) {
+      cancelHover();
       return;
     }
-    hoverTimer.current = setTimeout(() => {
-      if (id === null) {
-        closePreview();
-      } else {
-        openedByHover.current = true;
-        setPreviewId(id);
-      }
-    }, 250);
+    if (id === null) {
+      closePreview();
+      return;
+    }
+    const show = () => {
+      hoverTimer.current = undefined;
+      openedByHover.current = true;
+      setPreviewId(id);
+    };
+    // Delay only the first image. Once open, follow the mouse as it browses the list.
+    if (preview) {
+      show();
+    } else if (hoverTimer.current === undefined) {
+      hoverTimer.current = setTimeout(show, 250);
+    }
   };
   const stepPreview = (delta: number) => {
     const next = images[index + delta];
@@ -414,7 +425,7 @@ function ChatFilesContents({
       className={cn(
         "flex w-80 max-w-[calc(100vw-1rem)] max-h-(--radix-popover-content-available-height) flex-col overflow-y-auto",
         preview &&
-          "sm:w-[min(calc(45rem*var(--ui-space-scale,1)),calc(100vw-2rem))] sm:flex-row-reverse sm:items-stretch",
+          "sm:w-(--chat-files-expanded-width) sm:flex-row-reverse sm:items-stretch",
       )}
     >
       <div
@@ -473,7 +484,7 @@ function ChatFilesContents({
           onScroll={cancelHover}
           onKeyDown={navigateRows}
           className={cn(
-            "mt-1 min-h-0 max-h-80 overflow-y-auto overscroll-contain",
+            "group/files mt-1 min-h-0 max-h-80 overflow-y-auto overscroll-contain",
             preview && "max-sm:max-h-[26dvh]",
           )}
         >
@@ -533,7 +544,7 @@ function ChatFilesContents({
       {preview && (
         <div
           ref={previewPanel}
-          className="min-h-0 min-w-0 border-t sm:flex-1 sm:border-t-0 sm:border-e"
+          className="min-h-0 min-w-0 border-t sm:relative sm:flex-1 sm:border-t-0 sm:border-e"
         >
           <ChatFilePreview
             file={preview}
@@ -624,7 +635,7 @@ export function ChatFilesMenu() {
         }}
         onEscapeKeyDown={(event) => escapeHandler.current?.(event)}
         // Only animate opening and closing. A width transition slides rows under the mouse.
-        className="w-fit max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 transition-none"
+        className="chat-files-popover w-fit max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 transition-none sm:ms-auto sm:pointer-events-auto"
       >
         <ChatFilesContents
           files={files}
