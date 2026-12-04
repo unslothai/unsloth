@@ -61,6 +61,7 @@ __all__ = [
     "stamp_lora_gguf_base",
     "lora_gguf_base_note",
     "fuse_hf_lora_gguf_halves",
+    "fused_lora_gguf_sibling",
     "densify_gguf_packed_model",
 ]
 
@@ -2206,7 +2207,18 @@ _HF_FUSED_HALVES = {
             False,
         ),
     ),
+    # Fused by llama.cpp converters from 2026-11-12; older published Qwen3.5 GGUFs keep them split.
+    "qwen35": (
+        ("attn_qkv_gate.weight", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"), True),
+        ("ssm_beta_alpha.weight", ("linear_attn.in_proj_b", "linear_attn.in_proj_a"), True),
+    ),
 }
+_HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35",))
+
+
+def fused_lora_gguf_sibling(path):
+    stem, ext = os.path.splitext(os.fspath(path))
+    return f"{stem}-fused{ext or '.gguf'}"
 
 
 def _hf_fused_rows(model, arch):
@@ -2247,12 +2259,25 @@ def _gguf_arch_and_tensor_names(gguf, path):
     return arch, {str(t.name) for t in reader.tensors}
 
 
-def fuse_hf_lora_gguf_halves(path, model):
+def fuse_hf_lora_gguf_halves(
+    path,
+    model,
+    sibling = False,
+):
     if os.environ.get("UNSLOTH_LORA_GGUF_FUSE", "1") == "0":
         return 0
     import gguf
 
     arch, names = _gguf_arch_and_tensor_names(gguf, path)
+    if (arch in _HF_FUSED_SIBLING_ARCHS) != bool(sibling):
+        return 0
+    dest = fused_lora_gguf_sibling(path) if sibling else path
+    if sibling:
+        # Drop a sibling from an earlier save; it would pair stale weights with this split LoRA.
+        try:
+            os.remove(dest)
+        except FileNotFoundError:
+            pass
     fused = _hf_fused_rows(model, arch)
     if not fused:
         return 0
@@ -2271,15 +2296,15 @@ def fuse_hf_lora_gguf_halves(path, model):
     import tempfile
 
     fd, tmp = tempfile.mkstemp(
-        prefix = "." + os.path.basename(os.fspath(path)) + ".",
+        prefix = "." + os.path.basename(os.fspath(dest)) + ".",
         suffix = ".fused",
-        dir = os.path.dirname(os.path.abspath(os.fspath(path))),
+        dir = os.path.dirname(os.path.abspath(os.fspath(dest))),
     )
     os.close(fd)
     try:
         _write_stamped_gguf(gguf, path, tmp, None, None, None, fused = fused)
         shutil.copymode(path, tmp)
-        os.replace(tmp, path)
+        os.replace(tmp, dest)
     except Exception:
         try:
             os.remove(tmp)
