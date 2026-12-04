@@ -6895,7 +6895,7 @@ def estimate_required_model_memory_gb(
         breakdown = estimate_training_vram(arch, vram_config)
         # extract_arch_config only sees text_config; add the vision/audio tower bytes the text-arch fp16 total misses.
         arch_fp16_bytes = compute_total_params(arch) * 2
-        # Frozen n-gram / engram tables stay in host RAM or on disk (Unsloth's frozen table store), never on the GPU.
+        # Host/disk-resident, not GPU weights: subtract them from the repo total.
         table_bytes = frozen_table_params(config) * 2
         if table_bytes:
             metadata["frozen_table_gb"] = round(table_bytes / (1024**3), 2)

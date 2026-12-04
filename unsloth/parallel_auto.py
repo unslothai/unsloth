@@ -1191,9 +1191,7 @@ def _is_quantizable(key, shape):
     )
 
 
-# Frozen hashed n-gram tables the frozen table store keeps in host RAM or on disk (never GPU weights): Qwen4 /
-# Qwen4Exp's PLE n-gram table (shards + its fp8 weight_scale) and DeepSeek-V4.1's engram tables (released and
-# converted names). UNSLOTH_FROZEN_TABLE=gpu materializes them on the device, so they count again.
+# Frozen n-gram/engram keys, not GPU weights unless UNSLOTH_FROZEN_TABLE=gpu; released and converted names both match.
 _FROZEN_TABLE_KEY = re.compile(
     r"(?:(?:^|\.)ple_embedding\.ngram_embedding\.(?:shard_\d+\.)?(?:weight|weight_scale)"
     r"|(?:^|\.)engram_tables\.\d+\.(?:weight|weight_scale_inv|scale)"

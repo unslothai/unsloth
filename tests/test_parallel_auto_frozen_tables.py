@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""parallel_auto's checkpoint sizing skips the frozen n-gram / engram tables: the frozen table store keeps them in
-host RAM or on disk, so they are not GPU weights (Qwen4-35B-A3B: 160,003,584 x 128 rows, 38 GiB in bf16)."""
-
 import pytest
 
 from unsloth.parallel_auto import checkpoint_estimate
