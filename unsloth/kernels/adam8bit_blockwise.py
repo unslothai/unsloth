@@ -29,13 +29,14 @@ The step count and the learning rate are scalar arguments (as in bitsandbytes), 
 capture, read from device tensors (CAPTURABLE). Imported lazily on the first step on a GPU."""
 
 import os
+import weakref
 
 import torch
 import triton
 import triton.language as tl
 
 from ..rocm_build import is_rocm_torch
-from .triton_launch import tag_compile_cache
+from .triton_launch import _hooks_set, tag_compile_cache
 
 __all__ = [
     "BLOCKSIZE",
@@ -607,9 +608,15 @@ def _adam32bit_multi_kernel(
 tag_compile_cache(__file__)
 
 # Compiled kernels by specialization: one step launches a kernel per weight (hundreds per step for
-# LoRA adapters), so later launches skip JITFunction's argument binding and specialization.
+# LoRA adapters), so later launches skip JITFunction's argument binding and specialization and, where the
+# Triton build allows, CompiledKernel's per-call launcher setup (device / stream queries, launch metadata).
 _LAUNCHERS = {}
 _FAST_LAUNCH = None  # None: untried, True: works, False: this Triton's CompiledKernel differs
+# Whether a CompiledKernel launcher takes the constexpr values after the runtime arguments (Triton 3.3 - 3.6 do)
+_TAIL = None
+_raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+_DIRECT = _raw_stream is not None and not is_rocm_torch(torch)
+_INT32 = 1 << 31
 
 
 def _spec(arg):
@@ -622,29 +629,169 @@ def _spec(arg):
     return (type(arg),)
 
 
-def _run(kernel, grid, args, **constexprs):
-    global _FAST_LAUNCH
+def _key(kernel, device, args, constexprs):
+    # _spec inlined: this runs once per weight per step
+    return (
+        kernel,
+        device,
+        *constexprs.values(),
+        *[
+            (a.dtype, a.data_ptr() % 16 == 0)
+            if isinstance(a, torch.Tensor)
+            else ((-_INT32 <= a < _INT32, a == 1, a % 16 == 0) if type(a) is int else type(a))
+            for a in args
+        ],
+    )
+
+
+def _new_entry(kernel, grid, args, constexprs):
+    compiled = kernel.warmup(*args, grid = grid, **constexprs, enable_fp_fusion = True)
+    names = kernel.arg_names[len(args) :]
+    tail = tuple(constexprs[name] for name in names) if len(names) == len(constexprs) else ()
+    direct = _DIRECT and hasattr(compiled, "packed_metadata")
+    if direct:
+        init = getattr(compiled, "_init_handles", None)
+        if init is not None:
+            init()
+        direct = getattr(compiled, "function", None) is not None
+    return [compiled, tail, direct]
+
+
+def _launch_entry(entry, grid, device, args, tail):
+    compiled, _, direct = entry
+    if direct and not _hooks_set():
+        compiled.run(grid[0], grid[1], grid[2], _raw_stream(device), compiled.function,
+                     compiled.packed_metadata, None, None, None, *args, *tail)  # fmt: skip
+    else:
+        compiled[grid](*args, *tail)
+
+
+def _run(
+    kernel,
+    grid,
+    args,
+    device = None,
+    **constexprs,
+):
+    """kernel[grid](*args, **constexprs) on the current device (`device`: its index, when the caller has it)."""
+    global _FAST_LAUNCH, _TAIL
     if _FAST_LAUNCH is not False:
-        key = (
-            kernel,
-            torch.cuda.current_device(),
-            tuple(constexprs.items()),
-            tuple(map(_spec, args)),
-        )
-        compiled = _LAUNCHERS.get(key)
-        if compiled is None:
-            compiled = _LAUNCHERS[key] = kernel.warmup(
-                *args, grid = grid, **constexprs, enable_fp_fusion = True
-            )
-        try:
-            compiled[tuple(grid) + (1,) * (3 - len(grid))](*args)  # CompiledKernel takes a 3-D grid
-            _FAST_LAUNCH = True
-            return
-        except TypeError:
-            if _FAST_LAUNCH:
-                raise
-            _FAST_LAUNCH = False
+        if device is None:
+            device = torch.cuda.current_device()
+        key = _key(kernel, device, args, constexprs)
+        entry = _LAUNCHERS.get(key)
+        if entry is None:
+            entry = _LAUNCHERS[key] = _new_entry(kernel, grid, args, constexprs)
+        grid = (grid[0], grid[1] if len(grid) > 1 else 1, grid[2] if len(grid) > 2 else 1)
+        if _TAIL is not None:
+            _launch_entry(entry, grid, device, args, entry[1] if _TAIL else ())
+            return entry
+        # First launch of the process: which calling convention this Triton's launcher takes. A launcher given
+        # the wrong argument count raises TypeError before launching.
+        for tail in (False, True):
+            try:
+                _launch_entry(entry, grid, device, args, entry[1] if tail else ())
+                _TAIL, _FAST_LAUNCH = tail, True
+                return entry
+            except TypeError:
+                pass
+        _FAST_LAUNCH = False
     kernel[grid](*args, **constexprs, enable_fp_fusion = True)
+    return None
+
+
+def _run_on(device, kernel, grid, args, **constexprs):
+    """_run on `device` (a torch.device), entering it only when it is not the current device. Returns the
+    launcher cache entry used (None: Triton's own launch)."""
+    index = device.index
+    current = torch.cuda.current_device()
+    if index is None or index == current:
+        return _run(kernel, grid, args, current, **constexprs)
+    with torch.cuda.device(index):
+        return _run(kernel, grid, args, index, **constexprs)
+
+
+# Per weight launch plans. The per weight step runs once per weight per optimizer step with the same weight and
+# state tensors every time; after the first launch a plan remembers them (weak references and data pointers), the
+# compiled kernel and its grid, so later steps with the same tensors at the same addresses, a gradient of the same
+# dtype / size / alignment / device and the same compile-time options launch straight away, without the operand
+# checks and the specialization key. Keyed by the first state tensor; dropped with it. Not with Triton launch hooks
+# (profilers), nor for device-tensor step / lr (CUDA graph capture).
+_PLANS = {}
+PLANNED_LAUNCHES = [0]  # launches that went through a plan (engagement count)
+# UNSLOTH_OPTIM_LAUNCH_PLANS=0: every per weight launch takes the checked path (read once, at import)
+_PLANS_ON = os.environ.get("UNSLOTH_OPTIM_LAUNCH_PLANS", "1") != "0"
+
+
+class _LaunchPlan:
+    __slots__ = ("owner", "refs", "ptrs", "mode", "dtype", "n", "sizes", "device", "galign", "grid", "run",
+                 "function", "packed", "tail")  # fmt: skip
+
+
+def _plan(owner, tensors, g, mode):
+    """The launch plan for these operands (weight first), or None."""
+    if not _PLANS_ON:
+        return None
+    plan = _PLANS.get(id(owner))
+    if plan is None or plan.mode != mode or plan.owner() is not owner:
+        return None
+    for ref, t, ptr in zip(plan.refs, tensors, plan.ptrs):
+        if ref() is not t or t.data_ptr() != ptr:
+            return None
+    if (
+        tensors[0].numel() != plan.n
+        or g.dtype != plan.dtype
+        or g.numel() != plan.n
+        or not g.is_contiguous()
+        or g.get_device() != plan.device
+        or (g.data_ptr() % 16 == 0) != plan.galign
+        or torch.cuda.current_device() != plan.device
+        or _hooks_set()
+    ):
+        return None
+    return plan
+
+
+def _remember(owner, tensors, g, mode, entry, grid, sizes):
+    """Keep a plan for the launch that just went through `entry` (a direct-launch cache entry)."""
+    if not _PLANS_ON or entry is None or not entry[2] or _TAIL is None:
+        return
+    compiled = entry[0]
+    plan = _LaunchPlan()
+    key = id(owner)
+
+    def drop(ref, key = key):
+        old = _PLANS.get(key)
+        if old is not None and old.owner is ref:
+            del _PLANS[key]
+
+    plan.owner = weakref.ref(owner, drop)
+    plan.refs = tuple(weakref.ref(t) for t in tensors)
+    plan.ptrs = tuple(t.data_ptr() for t in tensors)
+    plan.mode, plan.dtype, plan.n, plan.sizes = mode, g.dtype, tensors[0].numel(), sizes
+    plan.device = tensors[0].get_device()
+    plan.galign = g.data_ptr() % 16 == 0
+    plan.grid = (grid[0], grid[1] if len(grid) > 1 else 1, grid[2] if len(grid) > 2 else 1)
+    plan.run, plan.function, plan.packed = compiled.run, compiled.function, compiled.packed_metadata
+    plan.tail = entry[1] if _TAIL else ()
+    _PLANS[key] = plan
+
+
+def _relaunch(plan, args):
+    """Launch through a plan; args[0] is the weight."""
+    PLANNED_LAUNCHES[0] += 1
+    plan.run(
+        *plan.grid,
+        _raw_stream(plan.device),
+        plan.function,
+        plan.packed,
+        None,
+        None,
+        None,
+        *args,
+        *plan.tail,
+    )
+    bump_versions((args[0],))
 
 
 # Where nvcc fused s2 = s2 * beta2 + (1 - beta2) * g * g in the 8-bit kernel, per weight dtype:
@@ -728,6 +875,16 @@ def adam_8bit_blockwise_step(
 ):
     """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. step / lr: Python
     numbers, or device tensors (CUDA graph capture)."""
+    planned = s2_product_fma is None and type(step) is int and type(lr) is float
+    if planned:
+        tensors = (p, state1, state2, qmap1, qmap2, absmax1, absmax2)
+        mode = (float(weight_decay) > 0.0, decay_first())
+        plan = _plan(state1, tensors, g, mode)
+        if plan is not None:
+            _relaunch(plan, (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, plan.n, plan.sizes, step,
+                             lr, float(beta1), float(beta2), float(eps), float(weight_decay),
+                             float(gnorm_scale)))  # fmt: skip
+            return
     _check(p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, step, lr)
     n = p.numel()
     if n == 0:
@@ -740,37 +897,40 @@ def adam_8bit_blockwise_step(
         lr = lr if torch.is_tensor(lr) else torch.tensor(lr, dtype = torch.float32, device = p.device)
     if s2_product_fma is None:
         s2_product_fma = _S2_PRODUCT_FMA[p.dtype]
-    with torch.cuda.device(p.device):
-        _run(
-            _adam8bit_blockwise_kernel,
-            (-(blocks // -_ROWS),),
-            (
-                p,
-                g,
-                state1,
-                state2,
-                qmap1,
-                qmap2,
-                absmax1,
-                absmax2,
-                n,
-                blocks,
-                step,
-                lr,
-                float(beta1),
-                float(beta2),
-                float(eps),
-                float(weight_decay),
-                float(gnorm_scale),
-            ),
-            HAS_DECAY = float(weight_decay) > 0.0,
-            DECAY_FIRST = decay_first(),
-            S2_PRODUCT_FMA = bool(s2_product_fma),
-            CAPTURABLE = capturable,
-            ROWS = _ROWS,
-            BLOCK = BLOCKSIZE,
-            EXACT = _EXACT,
-        )
+    grid = (-(blocks // -_ROWS),)
+    entry = _run_on(
+        p.device,
+        _adam8bit_blockwise_kernel,
+        grid,
+        (
+            p,
+            g,
+            state1,
+            state2,
+            qmap1,
+            qmap2,
+            absmax1,
+            absmax2,
+            n,
+            blocks,
+            step,
+            lr,
+            float(beta1),
+            float(beta2),
+            float(eps),
+            float(weight_decay),
+            float(gnorm_scale),
+        ),
+        HAS_DECAY = float(weight_decay) > 0.0,
+        DECAY_FIRST = decay_first(),
+        S2_PRODUCT_FMA = bool(s2_product_fma),
+        CAPTURABLE = capturable,
+        ROWS = _ROWS,
+        BLOCK = BLOCKSIZE,
+        EXACT = _EXACT,
+    )
+    if planned:
+        _remember(state1, tensors, g, mode, entry, grid, blocks)
     bump_versions((p,))
 
 
@@ -788,6 +948,16 @@ def adam_32bit_step(
     gnorm_scale = 1.0,
 ):
     """bitsandbytes optimizer_update_32bit("adam", ...) in place (no max_unorm, no skip_zeros)."""
+    planned = type(step) is int and type(lr) is float
+    if planned:
+        tensors = (p, state1, state2)
+        wd = float(weight_decay)
+        mode = (wd > 0.0, decay_first(), wd > 0.0 and _fused_decay(p.device, p.dtype))
+        plan = _plan(state1, tensors, g, mode)
+        if plan is not None:
+            _relaunch(plan, (p, g, state1, state2, plan.n, step, lr, float(beta1), float(beta2),
+                             float(eps), wd, float(gnorm_scale)))  # fmt: skip
+            return
     _check(p, g, state1, state2, step, lr)
     n = p.numel()
     if n == 0:
@@ -797,31 +967,34 @@ def adam_32bit_step(
         _no_temporary_in_capture(step, lr)
         step = step if torch.is_tensor(step) else torch.tensor(step, device = p.device)
         lr = lr if torch.is_tensor(lr) else torch.tensor(lr, dtype = torch.float32, device = p.device)
-    with torch.cuda.device(p.device):
-        _run(
-            _adam32bit_kernel,
-            (-(n // -_ELEMS_32),),
-            (
-                p,
-                g,
-                state1,
-                state2,
-                n,
-                step,
-                lr,
-                float(beta1),
-                float(beta2),
-                float(eps),
-                float(weight_decay),
-                float(gnorm_scale),
-            ),
-            HAS_DECAY = float(weight_decay) > 0.0,
-            DECAY_FIRST = decay_first(),
-            FUSED_DECAY = float(weight_decay) > 0.0 and _fused_decay(p.device, p.dtype),
-            CAPTURABLE = capturable,
-            BLOCK = _ELEMS_32,
-            EXACT = _EXACT,
-        )
+    grid = (-(n // -_ELEMS_32),)
+    entry = _run_on(
+        p.device,
+        _adam32bit_kernel,
+        grid,
+        (
+            p,
+            g,
+            state1,
+            state2,
+            n,
+            step,
+            lr,
+            float(beta1),
+            float(beta2),
+            float(eps),
+            float(weight_decay),
+            float(gnorm_scale),
+        ),
+        HAS_DECAY = float(weight_decay) > 0.0,
+        DECAY_FIRST = decay_first(),
+        FUSED_DECAY = float(weight_decay) > 0.0 and _fused_decay(p.device, p.dtype),
+        CAPTURABLE = capturable,
+        BLOCK = _ELEMS_32,
+        EXACT = _EXACT,
+    )
+    if planned:
+        _remember(state1, tensors, g, mode, entry, grid, None)
     bump_versions((p,))
 
 
