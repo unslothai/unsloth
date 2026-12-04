@@ -111,7 +111,10 @@ def _video_backend():
 
 
 async def _fill_default_gguf(request, kind: str, *, local_files_only: bool) -> str:
-    if kind != "pipeline" or request.gguf_filename or request.model_kind:
+    # An explicit gguf kind with no file named gets the same default begin_load fills.
+    if request.gguf_filename or kind not in ("pipeline", "gguf"):
+        return kind
+    if request.model_kind and request.model_kind != "gguf":
         return kind
     from core.inference.video import resolve_video_model_kind
     from core.inference.video_gguf_default import fill_default_video_gguf

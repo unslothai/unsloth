@@ -137,6 +137,15 @@ def test_route_fills_the_default_before_validation(monkeypatch):
     assert (
         asyncio.run(rv._fill_default_gguf(pinned, "pipeline", local_files_only = False)) == "pipeline"
     )
+    as_gguf = SimpleNamespace(
+        model_path = "unsloth/MiniMax-H3-GGUF",
+        gguf_filename = None,
+        model_kind = "gguf",
+        hf_token = None,
+        h3_task = None,
+    )
+    assert asyncio.run(rv._fill_default_gguf(as_gguf, "gguf", local_files_only = False)) == "gguf"
+    assert as_gguf.gguf_filename == "minimax_h3_fl2va_pruned-Q4_K.gguf"
 
 
 def test_begin_load_validates_the_filled_pick(monkeypatch):
