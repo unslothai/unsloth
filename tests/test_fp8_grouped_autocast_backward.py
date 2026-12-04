@@ -14,8 +14,6 @@ if not hasattr(fp8, "_FP8GroupedMM") or not hasattr(torch, "float8_e4m3fn"):
 @pytest.mark.parametrize("autocast", [None, torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("x_dtype", [torch.float32, torch.bfloat16])
 def test_grouped_fp8_backward_under_autocast(autocast, x_dtype):
-    if autocast is torch.float16 and x_dtype is torch.bfloat16:
-        pytest.skip("autocast leaves a bf16 input in bf16 either way")
     g = torch.Generator().manual_seed(0)
     n_groups, out_per, hidden = 2, 8, 16
     weight = (torch.randn(n_groups * out_per, hidden, generator = g) * 0.5).to(torch.float8_e4m3fn)
