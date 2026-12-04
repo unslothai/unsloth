@@ -409,10 +409,9 @@ def _mirror_checkpoint_recompute():
 
 
 # Under torch.compile, a shared-graph Linear passes the ggml type from `_ggml_tag`'s shape to the zoo ops, not as a
-# constant. The zoo ops cost CPU time per call, which a small host-bound model feels in steady state (Qwen3-0.6B UD,
-# 4 mixes: +2.5% s/step on gfx1151), while every extra mix compiles the block again (Qwen3.5 UD, 7 to 8 mixes: one
-# shared graph cuts step 0 by 30 to 60% at the same steady state). So "auto" shares above 4 mixes, or where per-type
-# graphs would not fit (`choose_shared_graph`); "1" always shares, "0" never.
+# constant. Those ops cost CPU per call (small host-bound models step slower), while every extra mix compiles the block
+# again, so "auto" shares above 4 mixes or where per-type graphs would not fit (`choose_shared_graph`); "1" always
+# shares, "0" never.
 def _shared_graph_mode(raw):
     raw = (raw or "auto").strip().lower()
     if raw in ("0", "false", "no", "off"):
