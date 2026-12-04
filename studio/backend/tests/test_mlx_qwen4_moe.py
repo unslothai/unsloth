@@ -631,3 +631,11 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     save_weights(tmp_path / "saved", converted)
     shutil.copy(tmp_path / "lm" / "config.json", tmp_path / "saved")
     np.testing.assert_array_equal(logits(load_model(tmp_path / "saved")), ref)
+
+
+@needs_vlm
+def test_offload_pricing_takes_the_route_the_load_takes():
+    from core.inference import mlx_memory as mm
+    with mm._on_route(False):
+        assert mm._builds_on_mlx_vlm(_config()) is (not _has("mlx_lm.models.qwen4_exp"))
+        assert not mm._builds_on_mlx_vlm({"model_type": "llama"})
