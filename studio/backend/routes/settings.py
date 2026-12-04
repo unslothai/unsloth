@@ -208,6 +208,7 @@ from utils.openai_auto_switch_settings import (
     set_model_override,
     set_openai_auto_switch,
 )
+from utils import cors_settings
 from utils.keyless_api_access import (
     access_exposure,
     get_keyless_api_access_settings,
@@ -5022,6 +5023,77 @@ def update_keyless_api_access(
         access_exposure(request.app.state),
     )
     return _keyless_api_access_response(request)
+
+
+class CorsBlockedOrigin(BaseModel):
+    origin: str
+    last_seen: float
+
+
+class CorsOriginsPayload(BaseModel):
+    origins: list[StrictStr]
+    allow_loopback: StrictBool
+
+
+class CorsOriginsResponse(BaseModel):
+    # False when every origin is already admitted (a web launch), so nothing here applies.
+    restricted: bool
+    origins: list[str]
+    allow_loopback: bool
+    env_origins: list[str]
+    env_allow_loopback: bool
+    blocked: list[CorsBlockedOrigin]
+
+
+def _require_ui_session_for_cors(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
+    """Admitting a website lets it call the API from a browser, so an API key or keyless caller must not do it."""
+    if via_api_key:
+        raise HTTPException(
+            status_code = 403,
+            detail = "Allowed web origins can only be changed from the Unsloth UI.",
+        )
+
+
+def _cors_origins_response(request: Request) -> CorsOriginsResponse:
+    origins, allow_loopback = cors_settings.saved_settings()
+    return CorsOriginsResponse(
+        restricted = bool(getattr(request.app.state, "cors_restricted", False)),
+        origins = list(origins),
+        allow_loopback = allow_loopback,
+        env_origins = cors_settings.env_origins(),
+        env_allow_loopback = cors_settings.env_allow_loopback(),
+        blocked = [CorsBlockedOrigin(**item) for item in cors_settings.blocked_origins()],
+    )
+
+
+@_owner_settings_router.get("/cors-origins", response_model = CorsOriginsResponse)
+def get_cors_origins(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session_for_cors),
+) -> CorsOriginsResponse:
+    return _cors_origins_response(request)
+
+
+@_owner_settings_router.put("/cors-origins", response_model = CorsOriginsResponse)
+def update_cors_origins(
+    request: Request,
+    payload: CorsOriginsPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session_for_cors),
+) -> CorsOriginsResponse:
+    """Choose which web pages may call this backend from a browser, beyond the desktop app itself."""
+    try:
+        origins, allow_loopback = cors_settings.save_settings(payload.origins, payload.allow_loopback)
+    except ValueError as exc:
+        raise HTTPException(status_code = 422, detail = str(exc))
+    logger.info(
+        "settings.cors_origins_updated subject=%s origins=%d allow_loopback=%s",
+        current_subject,
+        len(origins),
+        allow_loopback,
+    )
+    return _cors_origins_response(request)
 
 
 def _require_ui_session_for_mcp(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:

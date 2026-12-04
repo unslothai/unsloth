@@ -2194,6 +2194,7 @@ from utils.host_policy import (
     cors_origin_regex_for_mode,
     cors_origins_for_mode,
 )  # noqa: E402
+from utils import cors_settings as _cors_settings  # noqa: E402
 
 
 class RemoteAccessCORSMiddleware(CORSMiddleware):
@@ -2210,7 +2211,13 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
             tunnel_origin = _origin_of(published)
             if tunnel_origin is not None and tunnel_origin == _origin_of(origin):
                 return True
-        return super().is_allowed_origin(origin)
+        if super().is_allowed_origin(origin):
+            return True
+        # Settings > Remote & LAN > Browser access; only a locked-down desktop backend refuses origins.
+        if _cors_settings.origin_allowed(origin):
+            return True
+        _cors_settings.note_blocked(origin)
+        return False
 
 
 _cors_origins = cors_origins_for_mode(
@@ -2221,6 +2228,8 @@ _cors_origin_regex = cors_origin_regex_for_mode(
     api_only = os.environ.get("UNSLOTH_API_ONLY") == "1",
     secure = os.environ.get("UNSLOTH_SECURE") == "1",
 )
+
+app.state.cors_restricted = "*" not in _cors_origins
 
 app.add_middleware(
     RemoteAccessCORSMiddleware,
