@@ -765,8 +765,7 @@ class GroupPrefetcher:
         return n
 
     def keep_through_phase(self, gids: Sequence[int]) -> int:
-        """Keep these streamed groups on the device after their next run (one copy per phase), until ``release_kept``.
-        Only between forwards, never under a slot ring or capture (copies land in shared slots / graph pools)."""
+        """Keep streamed groups until ``release_kept``; only between forwards, never under a slot ring or capture."""
         if (
             getattr(self, "active", False)
             or getattr(self, "slot_of", None)
@@ -778,7 +777,6 @@ class GroupPrefetcher:
         return len(wanted)
 
     def _keep(self, group: Any) -> bool:
-        """Retain ``group`` on the device: it leaves the window and forward order like a group made resident."""
         gid = id(group)
         self.keep_wanted.discard(gid)
         if (

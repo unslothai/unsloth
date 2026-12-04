@@ -443,7 +443,6 @@ def test_an_oom_with_blocks_kept_turns_keeping_off_for_the_session(h3i, monkeypa
     assert pipe._keep_for_denoise([job]) == 0
 
 
-# RTX 6000 Ada (tester r12: 18.3 GiB/s, 324 TOPS) and Colab A100-40 (11.5 GiB/s, 271 TOPS) at simulated caps.
 ADA = dict(h2d_gib_s = 18.3, block_tops = 324)
 A100_LINK = dict(h2d_gib_s = 11.5, block_tops = 271)
 
@@ -461,7 +460,7 @@ A100_LINK = dict(h2d_gib_s = 11.5, block_tops = 271)
         (ADA, 23.6, "parked"),
         (A100_LINK, 7.72, "parked+vae"),
         (A100_LINK, 23.6, "parked"),
-        (dict(h2d_gib_s = 11.5, block_tops = 100), 7.72, "parked"),  # L4: compute-bound, the VAE stays
+        (dict(h2d_gib_s = 11.5, block_tops = 100), 7.72, "parked"),
         (dict(h2d_gib_s = 53.0, block_tops = 446), 15.6, "today"),
     ],
 )
@@ -489,9 +488,7 @@ def test_spread_pricing_never_picks_a_less_parked_layout_than_the_tail_formula(h
             for vram in (7.72, 9.0, 11.6, 13.5, 15.6, 19.0, 23.6):
                 plan = h3i.plan_placement(vram_gb = vram, host_gb = 86.0, **STREAM, **card)
                 with monkeypatch.context() as m:
-                    m.setattr(
-                        h3i, "PARK_MIN_SAVING_SPREAD", 10.0
-                    )  # spread pricing never moves the pick
+                    m.setattr(h3i, "PARK_MIN_SAVING_SPREAD", 10.0)
                     tail = h3i.plan_placement(vram_gb = vram, host_gb = 86.0, **STREAM, **card)
                 assert order.index(plan.layout) >= order.index(tail.layout), (
                     card,
@@ -501,7 +498,6 @@ def test_spread_pricing_never_picks_a_less_parked_layout_than_the_tail_formula(h
 
 
 def test_spread_pricing_matches_the_a100_steps(h3i):
-    # A100-40: 1.55 and 1.235 s/step; 6 steps keeping 4 took 7.71 s (priced 7.31, overheads unpriced).
     priced = dict(
         num_blocks = 50, block_gb = 0.389, h2d_gib_s = 11.5, block_tops = 271, width = 2048, height = 2048
     )

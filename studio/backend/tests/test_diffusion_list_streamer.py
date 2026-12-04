@@ -664,7 +664,6 @@ def test_a_dit_restreamed_after_the_encoder_reserves_the_blocks_it_streams(
 @cuda
 @pytest.mark.parametrize("resident, keep", [(0, 2), (2, 4), (0, 6)])
 def test_a_phase_keeps_streamed_members_and_gives_them_back(monkeypatch, resident, keep):
-    """A phase (one denoise) keeps ``keep`` streamed members on the device across its forwards, then releases them."""
     import core.inference.diffusion_memory as dm
 
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 1 << 20)

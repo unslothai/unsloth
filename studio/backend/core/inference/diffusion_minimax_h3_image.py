@@ -1914,8 +1914,7 @@ def stream_render_seconds(
     kept: int = 0,
     spread: bool = False,
 ) -> float:
-    """Priced seconds of one stream-tier render. ``spread`` overlaps the copies with all compute (the tail formula
-    misprices A100-40 at 11.5 GiB/s: 1.36 vs 1.235 s/step measured); ``kept`` blocks skip the copy after step 1."""
+    """``spread`` overlaps copies with compute (the tail formula misprices A100-40: 1.36 vs 1.235 s/step measured)."""
     tokens = max(1, int(width) * int(height) // (H3_IMAGE_VAE_SCALE * 2) ** 2)
     compute = 2.0 * BLOCK_PARAMS * tokens / (max(float(block_tops), 1e-6) * 1e12)
     bandwidth = max(float(h2d_gib_s), 1e-6) * 2**30
@@ -1937,7 +1936,6 @@ def stream_render_seconds(
 def _choose_layout(
     candidates: list, *, park: Optional[bool], priced: Optional[dict]
 ) -> tuple[Optional[tuple], str]:
-    """``candidates``: (layout, spare GB, resident blocks, GB uploaded, extra s[, kept blocks]), least parked first."""
     fitting = [c for c in candidates if c[1] >= 0]
     if park is True:
         fitting = fitting[-1:]
@@ -1970,7 +1968,6 @@ def _choose_layout(
         )
         for c in fitting
     }
-    # Spread pricing only moves the pick to a more parked layout: its GEMM-rate compute overstates power-capped cards.
     chosen = {best[0]: best}
     for prices, floor in ((cost_tail, PARK_MIN_SAVING), (cost, PARK_MIN_SAVING_SPREAD)):
         pick = fitting[0]
@@ -2093,7 +2090,6 @@ def plan_placement(
         ungraphed = (
             UNGRAPHED_DECODE_S * max(width * height, H3_IMAGE_MIN_GENERATION_AREA) / (2048 * 2048)
         )
-        # The largest phase's room (past in-flight blocks) sits idle through the denoise: keep streamed blocks in it.
         keep_setting = denoise_keep_setting() if pinned_stream_enabled() else 0
         keep_room = {
             LAYOUT_TODAY: 0.0,
@@ -2658,7 +2654,6 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             job["stats"]["denoise_kept"] = kept
         released = streamer.release_phase()
         if released:
-            # the kept copies were made on the copy stream: hand their blocks to the decode's allocations
             _empty_cache()
         return released
 
