@@ -75,6 +75,7 @@ def test_int8_recipes_take_the_fused_residual(scheme, group, monkeypatch):
 
 
 def test_symmetric_reciprocal_traces_in_one_graph():
+    pytest.importorskip("triton")
     from unsloth.kernels import qat_int4
 
     def f(x):
@@ -88,11 +89,15 @@ def test_symmetric_reciprocal_traces_in_one_graph():
     assert qat_int4._symmetric_rcp(8) == float(torch.tensor(1.0) / torch.tensor(127.5))
 
 
-def test_per_row_kernel_needs_two_columns_like_torchao():
+def test_per_row_kernel_needs_two_columns_like_torchao(monkeypatch):
+    pytest.importorskip("triton")
     from torch._subclasses.fake_tensor import FakeTensorMode
 
     from unsloth.kernels import qat_int4
 
+    monkeypatch.setattr(
+        qat_int4, "is_rocm_torch", lambda torch: False
+    )  # the NVIDIA shape predicate
     with FakeTensorMode():
         cases = {
             cols: (
@@ -103,3 +108,5 @@ def test_per_row_kernel_needs_two_columns_like_torchao():
         }
     assert not qat_int4.supported(*cases[1], 0)
     assert qat_int4.supported(*cases[2], 0)
+    monkeypatch.setattr(qat_int4, "is_rocm_torch", lambda torch: True)  # ROCm keeps the eager path
+    assert not qat_int4.supported(*cases[2], 0)
