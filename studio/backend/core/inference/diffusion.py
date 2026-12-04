@@ -4048,6 +4048,16 @@ def _edit_vae_park_credit(
         return 0
 
 
+def _chain_restores(
+    first: Optional[Callable[[], None]], second: Optional[Callable[[], None]]
+) -> Optional[Callable[[], None]]:
+    if first is None:
+        return second
+    if second is None:
+        return first
+    return chained_restore(first, second)
+
+
 def _release_graphs_for_guard(
     state: Any, guard_kwargs: dict, rebuild: Callable[[], dict], logger: Any
 ) -> dict:
@@ -18295,6 +18305,29 @@ class DiffusionBackend:
                     # still streamed after an edit: this request streams them (as without residency), then they
                     # go back to the background re-pin with whatever it yields itself
                     te_bg_left = take_background_restore(state.pipe)
+                    if (
+                        extra_mib > 0
+                        and (
+                            guard_condition_pixels > 0
+                            or guard_reference_pixels > 0
+                            or guard_unpriced_refs
+                        )
+                        and te_yields_to_edit(state.pipe)
+                    ):
+                        # An edit on a load whose encoder groups are resident only because they can yield: stream
+                        # every one first, so the guard below decides on the card a streaming load holds (it parks
+                        # the idle VAE there, rather than releasing the step graph's memory)
+                        te_bg_left = _chain_restores(
+                            te_bg_left,
+                            release_resident_groups(
+                                state.pipe,
+                                resident_group_mib(state.pipe),
+                                logger,
+                                reason = "an edit (the encoder yields to it)",
+                                device = guard_target.torch_device,
+                                encoders_only = True,
+                            ),
+                        )
 
                     # The measured row the placement was sized from: the load's reserve, else the same row the plan read.
                     guard_flux3_denoise = _flux3_guard_denoise_mib(

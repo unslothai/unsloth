@@ -225,3 +225,7 @@ def test_generate_hands_yielded_groups_to_the_background_and_takes_them_back_at_
     # the yield streams every resident encoder group, so the request sees the card a streaming load would
     at = src.index('reason = "a request the guard would refuse beside them"')
     assert "int(residency.resident_mib())\n" in src[at - 600 : at]
+    # an edit streams every yielding encoder group before the guard prices it (the VAE-park branch then decides as
+    # on a streaming load, instead of releasing the step graph's memory)
+    early = src.index('reason = "an edit (the encoder yields to it)"')
+    assert guard < early < src.index("if extra_mib > 0 and guard_reference_pixels > 0:", guard)
