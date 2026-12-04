@@ -3583,7 +3583,7 @@ def test_incident_r8_19547_deferred_race_serves_back_to_back_renders(monkeypatch
     p = PROFILES["rtx6000_ada"]
     with clean_policy_env(), mock_profile(p):
         cell = _race_schedule_cell(p)
-    # #21047 option 2: the render-end quota races this one shape; render 2 serves it
+    # #21047 option 2: the render-end quota races this one shape
     assert cell == lever(
         True,
         cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 0, "per_render": 1},

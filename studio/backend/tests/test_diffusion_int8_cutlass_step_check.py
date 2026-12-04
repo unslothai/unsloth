@@ -150,7 +150,6 @@ def _ns(*shape, dtype = torch.int8):
 
 
 def _all_state():
-    """Every ``_CUT_*`` dict, the probe cache and the clock verdicts (a verdict kept in memory skips the next disk write)."""
     return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)] + [
         cut._PROBED,
         cut._CLOCK_STABLE,

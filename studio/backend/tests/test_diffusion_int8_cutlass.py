@@ -856,12 +856,12 @@ def _clock_card(
 
 
 def _large_weight():
-    n = k = 3072  # at the clock check's weight floor
+    n = k = 3072
     return torch.zeros(n, k, dtype = torch.int8), torch.ones(n, dtype = torch.bfloat16)
 
 
 def test_a_clock_stable_card_times_sustained_once(monkeypatch):
-    """r32-neon8#1: on a clock-stable card the sustained timings decide nothing; later races below _HUGE_M skip them."""
+    """r32-neon8#1."""
     _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 101.0)
     table: dict = {}
     _clock_card(monkeypatch, table)
@@ -871,10 +871,8 @@ def test_a_clock_stable_card_times_sustained_once(monkeypatch):
     assert table["ck|clock"] == {"stable": True, "drift": 0.01, "m": 4096, "nk": 3072 * 3072}
     second = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, 4224)
     assert second["tile"] == 0 and second["clock"] == "stable" and len(sustained) == 1
-    # the 16384-row race always times sustained
     huge = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, cut._RACE_M_HUGE)
     assert huge["sustained"] is True and len(sustained) == 2
-    # a new process reads the stored verdict
     monkeypatch.setattr(cut, "_CLOCK_STABLE", {})
     third = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
     assert third["clock"] == "stable" and len(sustained) == 2

@@ -653,15 +653,12 @@ def sustained_for(m: int) -> bool:
 _CLOCK_DRIFT = 0.05
 
 
-# A large race drifting at most _CLOCK_DRIFT / 2 marks the card clock-stable; later races below _HUGE_M
-# on it skip the sustained timings.
 _CLOCK_PROBE_NK = 3072 * 3072
 # clock key -> True (stable) / False / None (not probed)
 _CLOCK_STABLE: dict = {}
 
 
 def _clock_key(index: Any) -> Optional[str]:
-    """Per (card, power limit, driver, toolchain, race sources): the race cache key's fields."""
     try:
         from . import diffusion_int8_gemm as g8
         ckey = g8._cut_cache_key(index)

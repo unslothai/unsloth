@@ -880,7 +880,6 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
 
 
 def _keep_rows(rows: list) -> None:
-    """The last ``_CUT_ROWS_MAX`` row buckets in place, plus the marker of a call of ``_HUGE_M`` rows or more."""
     from . import diffusion_int8_cutlass as cut
 
     huge = cut._RACE_M_HUGE in rows
@@ -1417,7 +1416,7 @@ def _cutlass_plan(
             key = _cut_key(n, k, xs_dt, ws.dtype, bias is not None)
             unseen = _CUT_HUGE_UNSEEN.get(index) or {}
             if (key in plan or key in done) and (gated or key not in unseen):
-                continue  # video re-plans shapes an image load left without their 16384-row point
+                continue  # video re-plans what an image load left without its 16384-row point
             done.add(key)
             unseen.pop(key, None)
             skey = repr(key)
@@ -1532,14 +1531,13 @@ _CUT_UNSEEN = "unseen"
 _CUT_HUGE_M = 8192
 _CUT_HUGE_UNSEEN: dict = {}
 _CUT_HUGE_SEEN: dict = {}
-# image loads only (plan and deferred units): the 16384-row point waits for a call that needs it; else raced at load
+# image loads only: the 16384-row point waits for a call that needs it; else raced at load
 _HUGE_GATE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "unsloth_int8_cutlass_huge_gate", default = False
 )
 
 
 def _huge_waits(index: int, key: tuple, hit: dict, rows: Any, points: tuple) -> bool:
-    """Whether an image load leaves ``key``'s 16384-row point unraced: no 8192+-row call seen, no stored verdict."""
     from . import diffusion_int8_cutlass as cut
 
     if cut._RACE_M_HUGE not in points:
@@ -1551,7 +1549,7 @@ def _huge_waits(index: int, key: tuple, hit: dict, rows: Any, points: tuple) -> 
     return hit.get(cut._RACE_M_HUGE, _CUT_UNSEEN) in (_CUT_UNSEEN, _CUT_SKIPPED)
 
 
-# huge-race free memory, in (operand + output) units: today's output, cached candidate outputs, streaming slack
+# huge-race free memory in (operand + output) units: today's output, cached outputs, streaming slack
 _HUGE_RACE_HEADROOM = 4.0
 
 
@@ -1717,7 +1715,7 @@ def _plan_or_defer(
         _HUGE_GATE.reset(gate)
     from functools import partial
 
-    # the arming load / render owns these shapes: its failed-load rollback drops them, and only them
+    # the arming load owns these shapes: its failed-load rollback drops only them
     owner = defer.current_owner() or 0
     keys = _CUT_DEFER_KEYS.setdefault(index, {})
     units = []
@@ -2446,14 +2444,13 @@ def _live_unit_run(index: int, key: tuple, b: int, n: int, k: int) -> Any:
 
 
 def _huge_later(index: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
-    """An image load's first 8192+-row call on a waiting shape: today's path serves it, the point races after the render."""
     from . import diffusion_int8_cutlass as cut
 
     key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
     if key not in (_CUT_HUGE_UNSEEN.get(index) or {}):
         return
     later = _CUT_LIVE_LATER.get(index)
-    # asked once per load: a load after an unload that dropped the queued race asks again
+    # asked once per load; a load after an unload that dropped the race asks again
     asked = later.setdefault("huge", set()) if later is not None else _CUT_HUGE_SEEN.get(index, ())
     if key in asked:
         return
@@ -2467,8 +2464,7 @@ def _huge_later(index: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
 
 
 def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
-    """The 16384-row race an image load left for later, stored in the same cache entry.
-    Returns 1 if a tile won (graphs re-record), else 0 (today's path keeps 8192+ rows)."""
+    """The deferred 16384-row race: 1 if a tile won (graphs re-record), else 0 (today's path keeps 8192+ rows)."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -2481,7 +2477,7 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
     dev = torch.device("cuda", index)
     if not _huge_race_fits(dev, m, n, k):
         return (
-            0  # no room: today's path at that size, the next load races it (the marker is stored)
+            0  # no room: today's path at that size; the stored marker makes the next load race it
         )
     fam = _CUT_FAMILY.get(index) or cut.family(torch.cuda.get_device_capability(index))
     act = cut.out_dtype_for(fam)
@@ -2499,7 +2495,7 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
         r = cut.race(index, w, wsr, br, xs_dt, today, m)
     finally:
         del w, wsr, br
-        # outside capture (``_live_unit``): frees the race's operands
+        # outside capture: frees the race's operands
         torch.cuda.synchronize(dev)
         torch.cuda.empty_cache()
     if not r.get("us"):
@@ -2509,7 +2505,7 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
         r["tile"] = int(best) if best is not None else None
     skey = repr(key)
     _CUT_RACES.setdefault(index, {}).setdefault(skey, {})[m] = r
-    # the live plan, not the snapshot: later bucket verdicts and step vetoes (a dropped key) must stand
+    # the live plan, not the snapshot: later verdicts and step vetoes must stand
     cur = (_CUT_PLAN.get(index) or {}).get(key)
     entry = dict(cur) if cur is not None else {p: None for p in entry}
     entry[m] = r["tile"]
@@ -2550,8 +2546,7 @@ def _defer_after_then_step(index: int, owner: Any, logger: Any) -> int:
 
 
 def _defer_note_rows(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
-    """A deferred shape's large-call row bucket, recorded as ``_cutlass_tile`` records a planned one's: the deferred
-    race then times the real row count (4176 rows for a 1024^2 FLUX.3 joint call), as the live race would have."""
+    """Record a deferred shape's large-call rows, so the race times the real count (4176 for a 1024^2 FLUX.3 joint call)."""
     from . import diffusion_int8_cutlass as cut
 
     m = int(a.shape[0])
@@ -2573,7 +2568,7 @@ def _defer_before(index: int) -> bool:
 
 
 def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> Any:
-    """Race one deferred weight shape outside captures on card ``index`` (the capture lock is never held across the sustained timings): 1 = its tile won (graphs re-record), 0 = lost, False = a capture held it off (retried)."""
+    """1 = a tile won (graphs re-record), 0 = lost, False = a capture held it off (retried)."""
     import torch
 
     from .diffusion_cuda_graph import hold_device_off_capture
@@ -2594,7 +2589,7 @@ def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> A
 
 @contextlib.contextmanager
 def _empty_cache_outside_capture():
-    """While a deferred unit runs, ``empty_cache`` (frees blocks on every card) runs only when no graph records anywhere. ``_cutlass_plan`` stays as is: its source is in ``_RACE_SOURCES``, which keys the stored verdicts."""
+    """``empty_cache`` runs only when no graph records anywhere; editing ``_cutlass_plan`` invalidates stored verdicts."""
     import torch
 
     from .diffusion_cuda_graph import device_held_here, run_if_capture_idle

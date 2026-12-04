@@ -357,8 +357,7 @@ def test_deferred_cutlass_race_lands_before_render_3_back_to_back(c, monkeypatch
     """The tester's client sends the next render 0.00-0.06 s after the last returns. r8 (#19308) logged the race
     queued and never run in every image cell (the timed renders all ran Triton); r9 / r10 logged
     ``deferred CUTLASS race done ... `` after render 1 (#19547). Replayed on the logged card with no idle spell
-    ever (a 600 s idle threshold): by default each render's end races one weight shape, so render 2 waits for that
-    shape alone (#21047); ``PER_RENDER=0`` races only in idle spells, ``MAX_RENDERS=1`` drains it all into render 2."""
+    ever (a 600 s idle threshold). Default: each render's end races one weight shape (#21047)."""
     d = c["dec"]
     if c["r"] in DEFER_GOOD:
         assert d["defer_done"]["renders_before"] == 1, d
