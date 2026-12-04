@@ -107,18 +107,15 @@ def _local_names(root: Path) -> list[str]:
 
 
 def _cached_names(repo_id: str) -> list[str]:
+    # Every Studio cache root, not the import-time HF_HUB_CACHE: the cache folder can be moved at runtime.
     try:
-        from huggingface_hub import constants
+        from hub.utils.gguf import iter_hf_cache_snapshots
 
-        folder = (
-            Path(constants.HF_HUB_CACHE) / ("models--" + repo_id.replace("/", "--")) / "snapshots"
-        )
         out: list[str] = []
-        if folder.is_dir():
-            for snap in folder.iterdir():
-                for name in _local_names(snap):
-                    if name not in out:
-                        out.append(name)
+        for snap in iter_hf_cache_snapshots(repo_id):
+            for name in _local_names(snap):
+                if name not in out:
+                    out.append(name)
         return out
     except Exception:  # noqa: BLE001
         return []

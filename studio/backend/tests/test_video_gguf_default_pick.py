@@ -84,7 +84,13 @@ def test_offline_lists_the_cache(monkeypatch, tmp_path):
     snap.mkdir(parents = True)
     for name in ("minimax_h3_fl2va_pruned-Q2_K.gguf", "qwen3vl_32b_minimax_h3-Q2_K_M.gguf"):
         (snap / name).write_bytes(b"GGUF")
-    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+    # A Studio-configured cache root, not the import-time HF_HUB_CACHE.
+    import hub.utils.hf_cache_state as cs
+
+    monkeypatch.setattr(cs, "hf_cache_roots", lambda scan_errors = None: [tmp_path])
+    stale = tmp_path / "stale"
+    stale.mkdir()
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(stale))
 
     def _no_listing(*a, **k):
         raise AssertionError("an offline load must not list the Hub")
@@ -101,6 +107,9 @@ def test_offline_lists_the_cache(monkeypatch, tmp_path):
 def test_unlistable_repo_keeps_the_request(monkeypatch, tmp_path):
     from huggingface_hub import constants
 
+    import hub.utils.hf_cache_state as cs
+
+    monkeypatch.setattr(cs, "hf_cache_roots", lambda scan_errors = None: [tmp_path])
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
 
     def _fail(*a, **k):
