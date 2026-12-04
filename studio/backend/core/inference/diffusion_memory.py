@@ -6043,6 +6043,7 @@ def release_resident_groups(
     ``encoders_only`` streams only theirs (``diffusion_te_residency``). ``device``: only modules resident on that card."""
     released: list = []
     streamed: set = set()
+    by_module: dict = {}
 
     def restore(strict: bool = False) -> None:
         """Re-pin; strict raises if a group stays streamed, since re-pin catches its failures."""
@@ -6128,6 +6129,7 @@ def release_resident_groups(
                         continue
                     # Recorded before demoting: a release that fails part way is still re-pinned by ``restore``.
                     streamed.add(id(member))
+                    by_module.setdefault(module, set()).add(id(member))
                     _release_group(member)
                     _release_group_range(module, member)
                     left -= int(getattr(member, "_unsloth_resident_bytes", 0))
@@ -6149,7 +6151,7 @@ def release_resident_groups(
             )
         restore.released_mib = (int(need_mib) * 1024 * 1024 - left) >> 20  # take_deferred_restore
         # For restore_in_background: what to pin back, and whether only text encoders yielded.
-        restore.parts = [(module, frozenset(streamed)) for module in released]
+        restore.parts = [(module, frozenset(by_module.get(module, ()))) for module in released]
         restore.encoders_only = all(_is_text_encoder_module(pipe, m) for m in released)
         return restore
     except Exception as exc:  # noqa: BLE001 - the guard still refuses what cannot fit
@@ -6254,15 +6256,22 @@ class _BackgroundRestore:
                 synchronize_outside_capture(device)
                 torch.cuda.empty_cache()
         module, ids = left[0]
+        groups = _offload_groups(module) or ()
+        ids.intersection_update(id(g) for g in groups)
         budget = _BG_RESTORE_CHUNK_MIB << 20
         chunk: set = set()
-        for group in _offload_groups(module) or ():
-            if id(group) not in ids:
+        for group in groups:
+            if id(group) not in ids or id(group) in chunk:
                 continue
-            chunk.add(id(group))
-            budget -= sum(sum(_storage_nbytes(t)) for t in _resident_tensors(group))
+            # a tied set is one unit: _keep_groups_resident skips a partial one
+            members = (group, *(getattr(group, "_unsloth_tied_groups", None) or ()))
+            chunk.update(id(m) for m in members)
+            tensors = {id(t): t for m in members for t in _resident_tensors(m)}
+            budget -= sum(sum(_storage_nbytes(t)) for t in tensors.values())
             if budget <= 0:
                 break
+        if not chunk:
+            return True
         device = module._unsloth_resident_device
         free = _bg_restore_free_mib(device) if torch.device(device).type == "cuda" else None
         if free is not None:

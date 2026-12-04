@@ -303,3 +303,54 @@ def test_the_re_pin_pauses_when_another_consumer_takes_the_room(te, monkeypatch)
     with lock:
         left = dm.take_background_restore(te.pipe)
     assert left is not None and sum(len(ids) for _m, ids in left.parts) == 2
+
+
+def test_two_encoders_each_re_pin_only_their_own_groups(te, monkeypatch):
+    second = [_Group(128 << 20) for _ in range(2)]
+    encoder_2 = torch.nn.Linear(1, 1)
+    encoder_2._unsloth_resident_room = 256
+    encoder_2._unsloth_resident_device = torch.device("cpu")
+    te.pipe.components["text_encoder_2"] = encoder_2
+    for g in second:
+        g.parameters[0]._unsloth_nbytes = g.nbytes
+    every = {id(te.encoder): te.groups, id(encoder_2): second}
+    monkeypatch.setattr(dm, "_offload_groups", lambda m: every.get(id(m), []))
+
+    def keep(
+        module,
+        room,
+        device,
+        logger = None,
+        only = None,
+        last = None,
+    ):
+        kept = 0
+        for g in every[id(module)]:
+            if id(g) in only and not g._unsloth_resident:
+                g._unsloth_resident = True
+                kept += g.nbytes
+        te.repinned.append(len(only))
+        return kept >> 20
+
+    monkeypatch.setattr(dm, "_keep_groups_resident", keep)
+    restore = dm.release_resident_groups(te.pipe, 2048, encoders_only = True)
+    parts = {id(m): ids for m, ids in restore.parts}
+    assert parts[id(te.encoder)] == {id(g) for g in te.groups if not g._unsloth_resident}
+    assert parts[id(encoder_2)] == {id(g) for g in second}
+    lock = threading.Lock()
+    assert dm.restore_in_background(te.pipe, restore, lock = lock, busy = lambda: False)
+    _wait(getattr(te.pipe, dm._BG_RESTORE_ATTR))
+    assert all(g._unsloth_resident for g in te.groups + second)
+    assert 0 not in te.repinned
+
+
+def test_a_tied_pair_re_pins_in_one_chunk(te, monkeypatch):
+    monkeypatch.setattr(dm, "_BG_RESTORE_CHUNK_MIB", 128)
+    a, b = te.groups[2], te.groups[3]
+    a._unsloth_tied_groups, b._unsloth_tied_groups = [b], [a]
+    restore = dm.release_resident_groups(te.pipe, 512, encoders_only = True)
+    lock = threading.Lock()
+    assert dm.restore_in_background(te.pipe, restore, lock = lock, busy = lambda: False)
+    _wait(getattr(te.pipe, dm._BG_RESTORE_ATTR))
+    assert all(g._unsloth_resident for g in te.groups)
+    assert [len(r) for r in te.repinned] == [1, 1, 2]
