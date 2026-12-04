@@ -773,6 +773,7 @@ def test_eager_gate(eager_cr, monkeypatch):
     cr = eager_cr
     ready = {0: True}
     monkeypatch.setattr(cr, "eager_ready", lambda index: ready.get(index, False))
+    cr._STATE["gemm"] = {0: True}
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     m = _linear()
     assert m._cuda_eager_on(_fake_x())
@@ -789,6 +790,34 @@ def test_eager_gate(eager_cr, monkeypatch):
     assert not m._cuda_eager_on(_fake_x())  # traced forwards take the custom ops instead
 
 
+def test_eager_defers_to_the_compiled_rows_without_the_fused_gemm(eager_cr, monkeypatch):
+    """No fused-dequant GEMM on the card (or for the layer): the cuBLAS epilogue would run unfused, so the compiled
+    ``_w8a8_rows`` keeps the call where inductor serves it; with no inductor the eager kernels still beat stock."""
+    import torch
+
+    from core.inference import diffusion_native_quant as nq
+
+    cr = eager_cr
+    monkeypatch.setattr(cr, "eager_ready", lambda index: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    fused = [object()]
+    monkeypatch.setattr(nq, "_fused_w8a8", lambda device = None: fused[0])
+    m = _linear()
+    cr._STATE["gemm"] = {0: True}
+    assert m._cuda_eager_on(_fake_x())
+    cr._STATE["gemm"] = {0: False}
+    assert not m._cuda_eager_on(_fake_x())
+    fused[0] = None  # no inductor runtime
+    assert m._cuda_eager_on(_fake_x())
+    fused[0] = object()
+    cr._STATE["gemm"] = {0: True}
+    m._cuda_gemm_load = False  # UNSLOTH_NATIVE_INT8_GEMM=0 at load
+    assert not m._cuda_eager_on(_fake_x())
+    odd = _linear(o = 100)  # N off the GEMM grid
+    odd._cuda_gemm_load = True
+    assert not odd._cuda_eager_on(_fake_x())
+
+
 @pytest.mark.parametrize(
     "env",
     ["UNSLOTH_NATIVE_INT8_EAGER", "UNSLOTH_NATIVE_INT8_ROTQ", "UNSLOTH_DIFFUSION_INT8_ROTQUANT"],
@@ -799,6 +828,7 @@ def test_eager_kill_switches_are_read_per_load(eager_cr, monkeypatch, env):
     cr = eager_cr
     monkeypatch.setattr(cr, "eager_ready", lambda index: True)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    cr._STATE["gemm"] = {0: True}
     on = _linear()
     monkeypatch.setenv(env, "0")
     off = _linear()

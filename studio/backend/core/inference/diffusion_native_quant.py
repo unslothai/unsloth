@@ -836,10 +836,19 @@ def native_linear_class():
                 return False
             rows = x.numel() // max(1, self.in_features)
             index = x.device.index
+            if not (self._int_mm_ok(rows) and cuda_rotq.eager_ready(index)):
+                return False
+            # Without the fused-dequant GEMM the cuBLAS epilogue runs as separate passes, which the compiled
+            # ``_w8a8_rows`` fuses: where inductor serves that function it stays in charge, as before.
+            if not self._eager_gemm_on(index) and _fused_w8a8(x.device) is not None:
+                return False
+            return cuda_rotq.eager_shape_warm((index, rows, self.in_features, self.out_features))
+
+        def _eager_gemm_on(self, index: Any) -> bool:
             return (
-                self._int_mm_ok(rows)
-                and cuda_rotq.eager_ready(index)
-                and cuda_rotq.eager_shape_warm((index, rows, self.in_features, self.out_features))
+                getattr(self, "_cuda_gemm_load", True)
+                and bool(cuda_rotq._STATE["gemm"].get(index))
+                and cuda_rotq.gemm_shape_ok(self.in_features, self.out_features)
             )
 
         def _forward_cuda_eager(self, x: Any) -> Any:
@@ -848,11 +857,7 @@ def native_linear_class():
             index = x.device.index
             xq, xs = cuda_rotq._launch(x2, self.rot_group)
             ws = self.weight_scale.view(torch.float32)
-            gemm_on = (
-                getattr(self, "_cuda_gemm_load", True)
-                and bool(cuda_rotq._STATE["gemm"].get(index))
-                and cuda_rotq.gemm_shape_ok(self.in_features, self.out_features)
-            )
+            gemm_on = self._eager_gemm_on(index)
             cuda_rotq.eager_note(index, gemm_on)
             if gemm_on:
                 out = cuda_rotq._gemm_launch(xq, self.weight_q, xs, ws, self.bias)
