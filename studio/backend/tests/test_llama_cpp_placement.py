@@ -5807,6 +5807,112 @@ def test_a_cache_crash_retries_once_without_the_cache(
         assert len(spawned) < 2 or spawned[1] != _without_cache(spawned[0])
 
 
+def test_a_compute_buffer_failure_retries_at_the_default_ubatch(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    """The raised micro-batch's compute buffer did not fit: same launch at the default first."""
+    _ubatch_sized_compute_buffer(monkeypatch, 0.4)
+    crash_line = "llama_init_from_model: failed to initialize the context: failed to allocate compute pp buffers"
+    spawned = []
+
+    def fake_popen(cmd, **kwargs):
+        if not cmd or str(cmd[0]) != "/fake/llama-server":
+            return _REAL_POPEN(cmd, **kwargs)
+        spawned.append(list(cmd))
+        crashed = len(spawned) == 1
+        return type(
+            "Process",
+            (),
+            {
+                "pid": 100 + len(spawned),
+                "stdout": iter([crash_line + "\n"]) if crashed else iter(()),
+                "returncode": 1 if crashed else None,
+                "poll": lambda self: 1 if crashed else None,
+                "terminate": lambda self: None,
+                "wait": lambda self, timeout = None: 1 if crashed else 0,
+                "kill": lambda self: None,
+            },
+        )()
+
+    backend, gguf = _moe_backend(tmp_path, size_gib = 20, memory = [(0, 15_000, 32_000)])
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda *a, **k: _GIB // 4
+    backend._available_system_memory_mib = lambda: 256 * 1024
+    backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 15 * _GIB)
+    full_caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    full_caps.update(_CACHE_CAPS_ON)
+    backend.probe_server_capabilities = lambda _binary = None: full_caps
+
+    def health(timeout, **_kw):
+        if len(spawned) == 1:
+            backend._stdout_lines = [crash_line]
+            return False
+        return True
+
+    backend._wait_for_health = health
+    with patch.object(subprocess, "Popen", side_effect = fake_popen):
+        try:
+            backend.load_model(GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test"))
+        except Exception:
+            pass
+
+    assert _ubatch_values(spawned[0]) == ["2048"], spawned[0]
+    assert len(spawned) >= 2, spawned
+    assert _ubatch_values(spawned[1]) == [], spawned[1]
+    # Only the micro-batch changes: the expert cache and the rest of the launch stay.
+    assert _has_moe_cache(spawned[1]), spawned[1]
+
+
+@pytest.mark.parametrize(
+    "raise_cost_gib, ubatch",
+    [(0.3, ["2048"]), (1.5, ["1024"]), (6.0, [])],
+    ids = ["full_fits", "smaller_fits", "none_fits"],
+)
+def test_an_unpriced_raise_is_priced_against_the_card(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, ubatch
+):
+    """No resident-share price (manual layers, several cards): the raise's extra compute buffer
+    must fit a slice of the card; the largest micro-batch that does wins."""
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        n_parallel = 1,
+        per_device_tensor = False,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int(raise_cost_gib * _GIB * max(0, ub - 512) / 1536)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    monkeypatch.setattr(llama_cpp_module, "_moe_resident_expert_share", lambda *a, **k: None)
+    _backend, cmd = _cache_launch(tmp_path, memory = [(0, 8_000, 32_000)])
+
+    assert _ubatch_values(cmd) == ubatch, cmd
+
+
+def test_no_raise_pushes_the_dense_weights_off_the_card(tmp_path, _moe_cache_host, monkeypatch):
+    """Nothing resident before or after reads as no loss; the raise must still leave the dense
+    weights room (a 1M context's ub 2048 buffer did not, and the load failed)."""
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        n_parallel = 1,
+        per_device_tensor = False,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int(3 * _GIB * max(0, ub - 512) / 1536)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    _backend, cmd = _cache_launch(tmp_path, memory = [(0, 6_000, 32_000)])
+
+    assert _ubatch_values(cmd) == [], cmd
+
+
 def _without_cache(cmd):
     for i in range(len(cmd) - 1):
         if cmd[i : i + 2] == _MOE_CACHE:

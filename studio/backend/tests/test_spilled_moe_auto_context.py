@@ -502,3 +502,20 @@ def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_ho
     _backend, cmd = _spilled_moe(tmp_path / "auto")
     assert placement._ubatch_values(cmd) == [str(lc._MOE_SPILL_PARTIAL_N_UBATCHES[0])], cmd
     assert _ctx(cmd) == searched, cmd
+
+
+@pytest.mark.parametrize(
+    "n_ctx, ubatch", [(1048576, []), (0, ["2048"])], ids = ["explicit_1m", "auto"]
+)
+def test_the_raise_is_priced_at_the_loads_own_context(
+    tmp_path, _moe_cache_host, monkeypatch, n_ctx, ubatch
+):
+    # Qwen4's context scratch grows with micro-batch x context (about 6 bytes per pair): at a 1M
+    # context the 2048 buffer leaves no room for the dense weights, at the Auto context it fits.
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_compute_buffer_ctx_bytes",
+        lambda self, n_ctx, n_ubatch = None, *a, **k: 6 * int(n_ubatch or 512) * int(n_ctx),
+    )
+    _backend, cmd = _spilled_moe(tmp_path, n_ctx = n_ctx)
+    assert placement._ubatch_values(cmd) == ubatch, cmd

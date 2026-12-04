@@ -7889,6 +7889,15 @@ def _embedding_batch_ubatch(
 _MOE_SPILL_N_UBATCH = 2048
 # Smaller raises tried, largest first, when the full one would evict too many resident experts.
 _MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
+# The expert cache serves what a raise evicts only while it keeps this share of its resident room.
+_MOE_SPILL_CACHE_MIN_KEPT = 0.5
+# Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
+# most this share of the smallest card's free memory.
+_MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
+# llama.cpp's graph_reserve failure: the compute buffer, which grows with the micro-batch, did not fit.
+_COMPUTE_BUFFER_ALLOC_FAILED_RE = re.compile(
+    r"failed to allocate compute (?:pp )?buffers", re.IGNORECASE
+)
 
 
 def _moe_spill_batch_ubatch(
@@ -31291,12 +31300,63 @@ class LlamaCppBackend:
                             else None
                         )
                         _raised_ubatch = _spill_n_ubatch
+
+                        def _ctx_compute(ub: Optional[int]) -> int:
+                            # The context-scaled scratch grows with the micro-batch too (Qwen4's
+                            # indexer scores are ub x context): price it at this load's context.
+                            return self._compute_buffer_ctx_bytes(
+                                effective_ctx,
+                                ub,
+                                _scratch_cache_type_kv,
+                                flash_attn = planned_flash_attn,
+                                n_parallel = n_parallel,
+                                swa_full = swa_full,
+                            )
+
+                        # Unpriced placement (manual layers, several cards, no KV dims): the raise's
+                        # extra compute buffer must fit a slice of the smallest card instead.
+                        _cards_mib = [
+                            free
+                            for idx, free in _detected_gpus
+                            if gpu_indices is None or idx in gpu_indices
+                        ]
+                        _unpriced_room = (
+                            min(_cards_mib) * 1024 * 1024 * _MOE_SPILL_UB_UNPRICED_ROOM_SHARE
+                            if _cards_mib
+                            else 0
+                        )
+                        _pre_compute = _pre_raise[3] + _ctx_compute(_pre_raise[2])
+
+                        def _raise_fits_now() -> bool:
+                            # A share of zero also reads "nothing resident" when the raise pushes
+                            # the dense weights off the card: price that by the shortfall.
+                            if _moe_ub_switch != "auto":
+                                return True
+                            if _share_before is None:
+                                return (
+                                    _compute_buffer_pipeline
+                                    + _ctx_compute(_effective_ubatch)
+                                    - _pre_compute
+                                    <= _unpriced_room
+                                )
+                            try:
+                                _short = _fitter_vram_shortfall()
+                                _experts = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+                            except Exception:
+                                return True
+                            return _short is None or not _experts or _short <= _experts
+
+                        _full_fits = _raise_fits_now()
                         # Experts the larger compute buffer evicts are served by the expert cache, at
                         # about the same decode hit rate, so its residency loss is not a decode loss.
                         _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
                         _cache_serves_raise = bool(
                             _moe_ub_switch == "auto"
+                            and _full_fits
                             and _share_after is not None
+                            and _share_before is not None
+                            # The cache keeps at least half its room, or it no longer serves them.
+                            and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT * _share_before
                             and _cache_switch_now != "off"
                             and self._moe_cache_auto_eligible(
                                 caps = server_caps,
@@ -31359,20 +31419,21 @@ class LlamaCppBackend:
                                     per_device_tensor = True,
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
-                                if _moe_spill_raise_keeps_experts(
-                                    _share_before, _partial_after, switch = _moe_ub_switch
+                                if (
+                                    _moe_spill_raise_keeps_experts(
+                                        _share_before, _partial_after, switch = _moe_ub_switch
+                                    )
+                                    and _raise_fits_now()
                                 ):
                                     return _ub, _partial_after
                             return None
 
-                        if (
-                            _moe_ub_switch == "auto"
-                            and _share_before is not None
-                            and not _moe_spill_raise_keeps_experts(
-                                _share_before, _share_after, switch = _moe_ub_switch
-                            )
-                        ):
+                        _raise_ok = _full_fits and _moe_spill_raise_keeps_experts(
+                            _share_before, _share_after, switch = _moe_ub_switch
+                        )
+                        if _moe_ub_switch == "auto" and not _raise_ok:
                             _partial = _partial_raise()
+                            _raise_ok = _partial is not None
                             if _partial is not None:
                                 _raised_ubatch, _share_after = _partial
                             else:
@@ -31383,9 +31444,7 @@ class LlamaCppBackend:
                                     _compute_buffer_pipeline,
                                     _compute_buffer_tensor,
                                 ) = _full_raise
-                        if _moe_spill_raise_keeps_experts(
-                            _share_before, _share_after, switch = _moe_ub_switch
-                        ):
+                        if _raise_ok:
                             logger.info(
                                 "MoE experts are offloaded to system RAM; raising "
                                 "--ubatch-size %s -> %s for faster prompt processing.",
@@ -31397,7 +31456,11 @@ class LlamaCppBackend:
                                 _raised_ubatch,
                             )
                             self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
-                        elif _spilled_ctx_floor and effective_ctx > _spilled_ctx_floor:
+                        elif (
+                            _spilled_ctx_floor
+                            and effective_ctx > _spilled_ctx_floor
+                            and _share_before is not None
+                        ):
                             # The spilled Auto context must not cost the raise: keep the largest
                             # context at which it still passes, if it passes at the search's floor.
                             _raised = (
@@ -35151,6 +35214,7 @@ class LlamaCppBackend:
                     _fit_retry_allowed = self._fit_off_retry_eligible(run_cmd, use_fit)
                     _did_fit_retry = False
                     _did_moe_cache_retry = False
+                    _did_ubatch_retry = False
                     _ctx_halvings = 0
                     for _spawn_attempt in range(5 + _CTX_HALVE_MAX):
                         if _spawn_attempt:
@@ -35653,6 +35717,27 @@ class LlamaCppBackend:
                                     )
                                 env["LD_LIBRARY_PATH"] = _retry_ld
                                 _did_rocm_retry = True
+                                continue
+                        if (
+                            not _did_ubatch_retry
+                            and _startup_crashed
+                            and not _capability_crash
+                            and not _hip_rocr_mismatch
+                        ):
+                            # The compute buffer of the micro-batch Unsloth raised did not fit:
+                            # same launch at the micro-batch it replaced, before anything else.
+                            _unraised = self._undo_moe_spill_batch(run_cmd)
+                            if _unraised != run_cmd and _COMPUTE_BUFFER_ALLOC_FAILED_RE.search(
+                                "\n".join(self._stdout_lines[-200:])
+                            ):
+                                logger.warning(
+                                    "llama-server could not allocate its compute buffer at the "
+                                    "raised --ubatch-size; retrying once at the default. "
+                                    "Crash log: %s",
+                                    self._llama_log_path,
+                                )
+                                run_cmd = _unraised
+                                _did_ubatch_retry = True
                                 continue
                         if (
                             not _did_moe_cache_retry
