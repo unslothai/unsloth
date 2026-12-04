@@ -81,6 +81,7 @@ def _train(
     ga = 1,
     save_steps = 0,
     resume = None,
+    optim_args = None,
 ):
     from transformers import Trainer, TrainingArguments
 
@@ -97,6 +98,7 @@ def _train(
         max_steps = steps,
         learning_rate = 1e-3,
         optim = optim,
+        optim_args = optim_args,
         max_grad_norm = clip,
         lr_scheduler_type = "cosine",
         warmup_steps = 1,
@@ -1829,3 +1831,72 @@ def test_muon_pricing_honours_explicit_adamw_param_ids(af):
     trainer.optimizer_cls_and_kwargs = (M.UnslothMuon, kwargs)
     plan = af.plan_auto_fit(trainer, model, usable_bytes = 0)
     assert plan["states"] == real, (plan["states"], real)
+
+
+def _tiny_model_low_bit():
+    # Linear weights of 8192 elements: whole 256-element blocks over torchao's 4096 floor, so the moments quantize.
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    config = LlamaConfig(
+        vocab_size = 96,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        max_position_embeddings = 32,
+        tie_word_embeddings = True,
+    )
+    torch.manual_seed(0)
+    model = LlamaForCausalLM(config).to(torch.bfloat16)
+    model._unsloth_full_finetuning = True
+    return model
+
+
+@pytest.mark.parametrize("optim", ["adamw_torch_8bit", "adamw_torch_4bit", "adamw_4bit_unsloth"])
+@pytest.mark.parametrize("sr_on", ["0", "1"])
+def test_in_backward_steps_low_bit_adamw(af, sr, monkeypatch, optim, sr_on, tmp_path):
+    """torchao AdamW8bit / AdamW4bit and Unsloth's AdamW4bit used to be refused by the in-backward tier. Stepped per
+    weight from its hook they give the standard step bit for bit with rounding off (each weight steps on its own,
+    AdamW4bit seeds each by its position), and train alike with torchao's stochastic rounding on (a per-weight call
+    draws other noise than one call over every weight)."""
+    optim_args = None
+    if optim == "adamw_4bit_unsloth":
+        from transformers import Trainer
+
+        A = _load("_test_auto_fit_adamw4bit_ib", "unsloth/optimizers/adamw_4bit.py")
+        # Restored at teardown: later tests must see the real module's AdamW4bit, not this copy.
+        monkeypatch.setattr(
+            Trainer,
+            "get_optimizer_cls_and_kwargs",
+            Trainer.__dict__["get_optimizer_cls_and_kwargs"],
+        )
+        A._patch_trainer_get_optimizer_cls_and_kwargs()
+        optim, optim_args = "adamw_torch", "unsloth_adamw_4bit=1"
+    else:
+        pytest.importorskip("torchao.optim")
+    monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", sr_on)
+    run = lambda model, mode: _train(
+        af, sr, model, monkeypatch, mode, 0.0, optim = optim, optim_args = optim_args, tmp_path = tmp_path
+    )
+    base = _tiny_model_low_bit()
+    standard = copy.deepcopy(base)
+    try:
+        reference = run(standard, "0")
+    except (RuntimeError, NotImplementedError, ImportError) as error:
+        pytest.skip(f"{optim} does not train on this CPU ({error})")
+    head = copy.deepcopy(base)
+    trainer = run(head, "in_backward")
+    wrapper = trainer._unsloth_in_backward_optimizer
+    n = len([p for p in head.parameters() if p.requires_grad])
+    assert type(wrapper.optimizer).__name__ in ("AdamW8bit", "AdamW4bit", "AdamW4bitFromTrainer")
+    assert wrapper.hook_steps == 4 * n and wrapper.late_steps == 0
+    low_bit = lambda v: type(v).__name__ != "Tensor" or v.dtype == torch.uint8
+    assert any(low_bit(v) for st in wrapper.optimizer.state.values() for v in st.values())
+    assert not _weights_equal(base, head)
+    if sr_on == "0" or optim_args:  # AdamW4bit's own rounding is seeded per weight
+        assert _weights_equal(standard, head)
+    else:
+        a = [h["loss"] for h in reference.state.log_history if "loss" in h]
+        b = [h["loss"] for h in trainer.state.log_history if "loss" in h]
+        assert len(a) == len(b) == 4 and max(abs(x - y) for x, y in zip(a, b)) < 0.05, (a, b)

@@ -1637,10 +1637,15 @@ def _wrap_torchao(optimizer, tracked, seed):
     devices = sorted({p.device.index or 0 for p in params if p.device.type == "cuda"})
 
     def step(self, closure = None):
-        # The furthest step any weight reached (torchao keeps it on the CPU): a weight left without a gradient
-        # on later steps does not hold the draws back.
-        count = max((_step_of(self, p) for p in params if self.state.get(p)), default = 0)
-        draw = (int(seed) + 0x5EED + count * 2654435761) & 0x7FFFFFFFFFFFFFFF
+        # The furthest step any weight being stepped reached (torchao keeps it on the CPU): a weight left without a
+        # gradient on later steps does not hold the draws back. A step over a subset (the in-backward tier) mixes in
+        # its first weight's position, so its calls draw apart; a full step starts at position 0, as before.
+        current = [p for group in self.param_groups for p in group["params"] if id(p) in tracked]
+        count = max((_step_of(self, p) for p in current if self.state.get(p)), default = 0)
+        first = tracked[id(current[0])] if current else 0
+        draw = (
+            int(seed) + 0x5EED + count * 2654435761 + first * 0x9E3779B97F4A7C15
+        ) & 0x7FFFFFFFFFFFFFFF
         with torch.random.fork_rng(devices = devices):
             torch.random.default_generator.manual_seed(draw)
             for index in devices:

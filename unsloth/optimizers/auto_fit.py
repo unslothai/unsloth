@@ -142,6 +142,9 @@ _TORCH_PER_PARAM = (
 )
 
 
+_TORCHAO_PER_PARAM = ("Adam8bit", "AdamW8bit", "Adam4bit", "AdamW4bit", "AdamFp8", "AdamWFp8")
+
+
 def _step_kind(optimizer):
     if _bnb_kind(optimizer):
         return "bitsandbytes"
@@ -150,6 +153,12 @@ def _step_kind(optimizer):
         return "torch"
     # transformers' Adafactor (optim="adafactor") factors each weight on its own as well.
     if cls.__module__.startswith("transformers.") and cls.__name__ == "Adafactor":
+        return "torch"
+    # torchao's low-bit Adam / AdamW (optim = "adamw_torch_8bit" / "adamw_torch_4bit") and Unsloth's 4-bit AdamW
+    # step each weight on its own (their state is per weight; AdamW4bit seeds each weight by its position).
+    if cls.__module__.startswith("torchao.optim") and cls.__name__ in _TORCHAO_PER_PARAM:
+        return "torch"
+    if getattr(cls, "_unsloth_per_weight_step", False) is True:
         return "torch"
     return None
 
@@ -1798,9 +1807,6 @@ def _blocker(
             "layerwise",
             "lomo",
             "schedule_free",
-            "torchao",
-            "torch_4bit",
-            "torch_8bit",
             "flash",
         )
     ):
