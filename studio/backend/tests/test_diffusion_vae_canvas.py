@@ -422,6 +422,33 @@ def test_graph_arms_off_cpu_and_by_switch(monkeypatch):
     assert C._graph_arms(vae, cuda) == (3,)
 
 
+def test_windows_rocm_takes_no_tile_graphs_unless_forced(monkeypatch):
+    import sys
+
+    vae = _tiny_image_vae()
+    vae._unsloth_canvas_graphs = True
+    cuda = torch.device("cuda")
+    monkeypatch.setattr(C, "_is_rocm", lambda: True)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert C._graph_arms(vae, cuda) == ()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    fresh = _tiny_image_vae()
+    assert C.LEVER_TILE_GRAPHS not in C.install(
+        fresh, "cuda"
+    ), "status never reports a lever that cannot engage"
+    C.uninstall(fresh)
+    monkeypatch.setenv(C.TILE_GRAPHS_ENV, "1")
+    assert C._graph_arms(vae, cuda) == (1,), "a forced setting still opts in"
+    monkeypatch.setenv(C.TILE_GRAPHS_ENV, "0")
+    assert C._graph_arms(vae, cuda) == ()
+    monkeypatch.delenv(C.TILE_GRAPHS_ENV)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert C._graph_arms(vae, cuda) == C.GRAPH_REPLICAS_ROCM
+    monkeypatch.setattr(C, "_is_rocm", lambda: False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert C._graph_arms(vae, cuda) == C.GRAPH_REPLICAS
+
+
 @pytest.mark.parametrize(
     "env, value", [("UNSLOTH_DIFFUSION_CUDA_GRAPHS", "0"), ("UNSLOTH_DISABLE_CUDA_GRAPH", "1")]
 )

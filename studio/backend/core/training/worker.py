@@ -192,7 +192,7 @@ def _escaping_weights_error(config: dict) -> str | None:
 
 def _untrainable_model_format_error(config: dict) -> str | None:
     model_format = str(config.get("model_format") or "").strip().lower()
-    if model_format == "gguf":
+    if model_format == "gguf" and not config.get("gguf_file"):
         return "GGUF models are inference-only and cannot be trained."
     if model_format == "adapter":
         # LoRA / CPT may continue from a saved adapter; full finetune still cannot (#13140).
@@ -215,6 +215,25 @@ def _untrainable_model_format_error(config: dict) -> str | None:
             return None
         return "Adapter models are inference-only and cannot be trained as base models."
     return None
+
+
+def _cpt_target_modules_error(config: dict) -> str | None:
+    targets = config.get("target_modules") or []
+    if (
+        config.get("training_type") != "Continued Pretraining"
+        or not targets
+        or config.get("is_embedding")
+        or str(config.get("model_format") or "").strip().lower() == "adapter"
+        or config.get("adapter_base_pin") is not None
+        or config.get("resume_from_checkpoint")
+    ):
+        return None
+    if any(str(module).rsplit(".", 1)[-1] not in _CPT_TARGET_NAMES for module in targets):
+        return None
+    return (
+        "Continued pretraining trains embed_tokens and lm_head alongside LoRA adapters, not on "
+        "their own. Select at least one projection module, such as q_proj, in Target Modules."
+    )
 
 
 def _lora_uses_loftq(config: dict) -> bool:
@@ -580,7 +599,11 @@ def _mlx_diffusion_lm_error(config: dict, model_load_target: str) -> str | None:
 def _validate_training_worker_config(config: dict, event_queue: Any) -> bool:
     if not _verify_config_pins(config, event_queue):
         return False
-    format_error = _untrainable_model_format_error(config) or _adapter_base_changed_error(config)
+    format_error = (
+        _untrainable_model_format_error(config)
+        or _adapter_base_changed_error(config)
+        or _cpt_target_modules_error(config)
+    )
     if format_error:
         event_queue.put(
             {
@@ -2811,6 +2834,7 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "adamw_hf",
         "adamw_anyprecision",
         "adamw_apex_fused",
+        "adamw_4bit_unsloth",
     )
 )
 _MLX_STUDIO_NATIVE_OPTIMIZERS = ("adafactor", "adamw", "adam", "sgd", "muon", "lion")
@@ -3584,8 +3608,9 @@ def _run_mlx_training(
         raise ValueError(_MLX_AUDIO_NEEDS_AUDIO_INPUT_MODEL)
     vision_image_size = config.get("vision_image_size")
     # DeepSeek OCR uses a coupled preset tuple; skip resize like the Torch path.
-    _model_name_lower = str(config.get("model_name", "")).lower()
-    _is_deepseek_ocr = "deepseek" in _model_name_lower and "ocr" in _model_name_lower
+    from core.inference.model_ids import trains_as_deepseek_ocr
+
+    _is_deepseek_ocr = trains_as_deepseek_ocr(model, config.get("model_name"))
     if is_vlm and vision_image_size is not None and _is_deepseek_ocr:
         _send(
             "status",
@@ -3798,6 +3823,7 @@ def _run_mlx_training(
                 dataset_revision = config.get("dataset_revision"),
                 custom_format_mapping = custom_format_mapping,
                 progress_callback = _fmt_progress,
+                seed = mlx_max_train_rows_seed,
             )
             if vlm_info.get("success"):
                 vision_image_layout = (
@@ -3825,6 +3851,7 @@ def _run_mlx_training(
                     dataset_name = hf_dataset or "local",
                     dataset_revision = config.get("dataset_revision"),
                     custom_format_mapping = custom_format_mapping,
+                    seed = mlx_max_train_rows_seed,
                 )
                 if ev_info.get("success"):
                     vision_image_layout = (
@@ -4624,10 +4651,22 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     try:
-        _activate_transformers_version(
-            model_load_target,
-            _worker_hf_token(config),
-        )
+        if config.get("gguf_file"):
+            from utils.transformers_version import (
+                TRANSFORMERS_GGUF_VERSION,
+                activate_transformers_for_gguf_training,
+            )
+            _send_status(
+                event_queue,
+                f"Preparing transformers {TRANSFORMERS_GGUF_VERSION} for GGUF training "
+                "(installed once, on the first GGUF run)...",
+            )
+            activate_transformers_for_gguf_training()
+        else:
+            _activate_transformers_version(
+                model_load_target,
+                _worker_hf_token(config),
+            )
     except Exception as exc:
         event_queue.put(
             {
@@ -5270,6 +5309,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     trainer = UnslothTrainer()
+    trainer.gguf_file = config.get("gguf_file") or None
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))
 
@@ -6245,6 +6285,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
 
         ensure_real_packages("unsloth_zoo", "unsloth")
         from unsloth import FastSentenceTransformer, is_bfloat16_supported
+        from unsloth.optimizers.muon import build_training_args
         from sentence_transformers import (
             SentenceTransformerTrainer,
             SentenceTransformerTrainingArguments,
@@ -6688,7 +6729,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
-    args = SentenceTransformerTrainingArguments(**training_args_kwargs)
+    args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:
         total_steps = max_steps_val

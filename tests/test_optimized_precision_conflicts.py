@@ -67,22 +67,52 @@ def _loader_utils_functions(
 def _real_function(path, name):
     """One self-contained function compiled from its module's source, so the fixture runs the real code without
     importing the module (unsloth.models._utils pulls in torch). Module-level literal constants the function
-    reads (gguf_packed.GGUF_PACKED_KWARG) come with it."""
+    reads (gguf_packed.GGUF_PACKED_KWARG) come with it, and so do globals built only from standard-library modules
+    (gguf_packed._HUB_OPTIONS, a contextvars.ContextVar since #21326) together with those imports."""
     body = ast.parse(path.read_text(encoding = "utf-8")).body
     node = next(n for n in body if isinstance(n, ast.FunctionDef) and n.name == name)
     reads = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-    constants = [
-        n
-        for n in body
-        if isinstance(n, ast.Assign)
-        and len(n.targets) == 1
-        and isinstance(n.targets[0], ast.Name)
-        and n.targets[0].id in reads
-        and _is_literal(n.value)
-    ]
+    stdlib = _stdlib_imports(body)
+    imports, constants = {}, []
+    for n in body:
+        if not (
+            isinstance(n, ast.Assign)
+            and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name)
+            and n.targets[0].id in reads
+        ):
+            continue
+        if _is_literal(n.value):
+            constants.append(n)
+            continue
+        refs = {r.id for r in ast.walk(n.value) if isinstance(r, ast.Name)}
+        if refs and refs <= stdlib.keys():
+            constants.append(n)
+            imports.update((r, stdlib[r]) for r in refs)
+    imports.update((r, stdlib[r]) for r in reads & stdlib.keys())
     namespace = {}
-    exec(compile(ast.Module([*constants, node], type_ignores = []), str(path), "exec"), namespace)
+    module = ast.Module([*dict.fromkeys(imports.values()), *constants, node], type_ignores = [])
+    exec(compile(module, str(path), "exec"), namespace)
     return namespace[name]
+
+
+def _stdlib_imports(body):
+    """Module-level `import x` / `from x import y` statements of standard-library modules, by bound name."""
+    bound = {}
+    for n in body:
+        if isinstance(n, ast.Import):
+            for alias in n.names:
+                if alias.name.split(".")[0] in sys.stdlib_module_names:
+                    bound[alias.asname or alias.name.split(".")[0]] = ast.Import(names = [alias])
+        elif isinstance(n, ast.ImportFrom) and n.level == 0 and n.module:
+            if n.module.split(".")[0] in sys.stdlib_module_names:
+                for alias in n.names:
+                    bound[alias.asname or alias.name] = ast.ImportFrom(
+                        module = n.module, names = [alias], level = 0
+                    )
+    for stmt in bound.values():
+        ast.fix_missing_locations(stmt)
+    return bound
 
 
 def _is_literal(node):

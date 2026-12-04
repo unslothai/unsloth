@@ -11,6 +11,7 @@ import contextlib
 import os
 
 import torch
+from transformers import StoppingCriteria, StoppingCriteriaList
 
 __all__ = [
     "fused_head",
@@ -18,6 +19,7 @@ __all__ = [
     "score_hidden_states",
     "ppo_route",
     "ppo_batch_generation",
+    "PPOSampledLogprobs",
     "ppo_forward",
     "ppo_score",
     "rloo_fused_logps",
@@ -222,6 +224,106 @@ def _ppo_scores_are_tempered_logits(model, queries, generation_config):
     )
 
 
+class PPOSampledLogprobs:
+    __slots__ = ("logprobs",)
+
+    def __init__(self, logprobs):
+        self.logprobs = logprobs
+
+
+def _select_logprob(scores, tokens):
+    # Bit-matches TRL's selective_log_softmax, which also branches on dtype.
+    if scores.dtype in (torch.float32, torch.float64):
+        return scores.gather(-1, tokens[:, None]).squeeze(-1) - torch.logsumexp(scores, dim = -1)
+    return torch.log_softmax(scores, dim = -1).gather(-1, tokens[:, None]).squeeze(-1)
+
+
+class _SampledScores(StoppingCriteria):
+    """Keeps each step's sampled log-prob, frees its scores; a one-step tuple starts a new decode (eager OOM redo)."""
+
+    _unsloth_restartable = True
+
+    def __init__(self):
+        self.steps = []
+        self.vocab = None
+
+    def __call__(self, input_ids, scores, **kwargs):
+        if scores:
+            if len(scores) == 1:
+                self.steps = []
+            step = scores[-1]
+            if step.numel() != 0:
+                self.vocab = (step.shape[-1], step.dtype)
+                self.steps.append(_select_logprob(step, input_ids[:, -1]))
+                step.set_()
+        return torch.zeros(input_ids.shape[0], dtype = torch.bool, device = input_ids.device)
+
+
+def _ppo_single_sequence_sampling(model, queries, generation_config):
+    """Only _sample modes (sampling or greedy, one sequence per row) give one (rows, vocab) score tensor per step."""
+    from transformers.generation.configuration_utils import GenerationMode
+
+    kwargs = {"generation_config": generation_config}
+    if getattr(getattr(model, "generate", None), "_unsloth_caller_sampling_only", False):
+        from unsloth.models.rl import _caller_sampling_only
+        kwargs = _caller_sampling_only(model, kwargs)
+    config, _ = model._prepare_generation_config(kwargs.pop("generation_config"), **kwargs)
+    if getattr(config, "num_return_sequences", 1) not in (None, 1):
+        return False
+    return config.get_generation_mode() in (GenerationMode.SAMPLE, GenerationMode.GREEDY_SEARCH)
+
+
+@torch.no_grad()
+def _ppo_sampled_generation(
+    model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
+):
+    if os.environ.get("UNSLOTH_PPO_SAMPLED_LOGPROBS", "1") == "0" or generation_config is None:
+        return None
+    try:
+        if not _ppo_single_sequence_sampling(model, queries, generation_config):
+            return None
+    except Exception:
+        return None
+    query_responses, logprobs, vocab = [], [], None
+    for i in range(0, queries.shape[0], local_rollout_forward_batch_size):
+        query = queries[i : i + local_rollout_forward_batch_size]
+        context_length = query.shape[1]
+        attention_mask = query != pad_token_id
+        input_ids = torch.masked_fill(query, ~attention_mask, 0)
+        recorder = _SampledScores()
+        output = model.generate(
+            input_ids = input_ids,
+            attention_mask = attention_mask,
+            generation_config = generation_config,
+            return_dict_in_generate = True,
+            output_scores = True,
+            stopping_criteria = StoppingCriteriaList([recorder]),
+        )
+        response = output.sequences[:, context_length:]
+        del output
+        width = response.shape[1]
+        if len(recorder.steps) < width:
+            raise RuntimeError(
+                "Unsloth: PPO generation recorded fewer decoding steps than it returned tokens; "
+                "set UNSLOTH_PPO_SAMPLED_LOGPROBS=0 to keep TRL's generation scores."
+            )
+        # transformers 5.x may record extra steps past the stop; the slice drops them.
+        logprobs.append(torch.stack(recorder.steps[:width], dim = 1))
+        vocab = recorder.vocab or vocab
+        query_responses.append(torch.cat((query, response), dim = 1))
+    query_responses = _right_pad_cat(query_responses, pad_token_id)
+    # TRL pads scores with zeros, so padded positions hold log_softmax(0)[pad].
+    width = max(t.shape[1] for t in logprobs)
+    if any(t.shape[1] < width for t in logprobs):
+        zeros = torch.zeros((1, vocab[0]), dtype = vocab[1], device = queries.device)
+        fill = _select_logprob(zeros, torch.full((1,), pad_token_id, device = queries.device))
+        logprobs = [
+            torch.cat((t, fill.to(t.dtype).expand(t.shape[0], width - t.shape[1])), dim = 1)
+            for t in logprobs
+        ]
+    return query_responses, PPOSampledLogprobs(torch.cat(logprobs, dim = 0))
+
+
 @torch.no_grad()
 def ppo_batch_generation(
     route,
@@ -245,6 +347,11 @@ def ppo_batch_generation(
                 "generation logits processors besides temperature",
             )
     if route is None or not tempered:
+        out = _ppo_sampled_generation(
+            model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
+        )
+        if out is not None:
+            return out
         return batch_generation(
             model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
         )
@@ -363,6 +470,163 @@ def rloo_stock_traits(source):
     }
 
 
+_OFF = ("0", "false", "no", "off")
+
+
+def _rloo_packing_on():
+    value = os.environ.get("UNSLOTH_RLOO_SEQ_PACKING")
+    if value is None:
+        value = os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1")
+    return value.strip().lower() not in _OFF
+
+
+def _rloo_packing_allowed(self, model, unwrapped):
+    """Collective (TP/EP/CP) forwards are refused: their rank-local verify would hang."""
+    from .rl_replacements import _unsloth_grpo_refuse_boundary_blind_packing
+
+    try:
+        from unsloth_zoo.rl_replacements import grpo_forwards_are_collective
+        if grpo_forwards_are_collective(unwrapped):
+            return False
+    except Exception:
+        pass
+    _unsloth_grpo_refuse_boundary_blind_packing(self, model)
+    if getattr(unwrapped, "_unsloth_seq_packing_nograd_ok", None) is False:
+        return False
+    if getattr(unwrapped, "_unsloth_seq_packing_grad_ok", None) is False:
+        return False
+    return getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not False
+
+
+def _rloo_packed_layout(input_ids, attention_mask, logits_to_keep, unwrapped):
+    """Varlen [1, T] plan, or None: each row must be one prompt-started run, so positions stay a constant shift."""
+    rows, width = input_ids.shape
+    start = width - logits_to_keep
+    keep = attention_mask.to(torch.bool)
+    live = keep[:, start:].any(dim = 1)
+    runs = keep[:, :1].sum(dim = 1) + (keep[:, 1:] & ~keep[:, :-1]).sum(dim = 1)
+    first = torch.where(keep.any(dim = 1), keep.int().argmax(dim = 1), width)
+    stats = torch.stack((keep.sum(dim = 1), live.long(), runs, first)).tolist()
+    lengths, active, n_runs, firsts = stats
+    used = [i for i in range(rows) if active[i]]
+    if len(used) == 0:
+        return None
+    for i in used:
+        if n_runs[i] != 1 or firsts[i] >= start:
+            return None
+    seq_lengths = [lengths[i] for i in used]
+    total, longest = sum(seq_lengths), max(seq_lengths)
+    window = getattr(getattr(unwrapped, "config", None), "sliding_window", None)
+    if isinstance(window, int) and window > 0 and longest > window:
+        return None
+    unsafe = getattr(unwrapped, "_unsloth_seq_packing_rloo_unsafe_T", None)
+    if total < 2 or (unsafe is not None and total >= unsafe):
+        return None
+    if len(used) < rows:
+        keep = keep & live.unsqueeze(1)
+    return keep, seq_lengths, total, longest, len(used)
+
+
+def _rloo_packed_scores(
+    self, forward_model, unwrapped, head_info, input_ids, layout, logits_to_keep, compute_entropy
+):
+    keep, seq_lengths = layout[0], layout[1]
+    rows, width = input_ids.shape
+    start = width - logits_to_keep
+    flat = input_ids[keep].unsqueeze(0)
+    position_ids = (keep.cumsum(dim = 1) - 1)[keep].unsqueeze(0)
+    where = keep.nonzero(as_tuple = False)
+    scored = (where[1:, 0] == where[:-1, 0]) & (where[1:, 1] >= start)
+    with hidden_states_forward():
+        hidden = forward_model(
+            input_ids = flat,
+            position_ids = position_ids,
+            packed_seq_lengths = torch.tensor(
+                seq_lengths, dtype = torch.int32, device = input_ids.device
+            ),
+            use_cache = False,
+        ).logits
+    hidden = hidden[0, :-1][scored].unsqueeze(0)
+    targets = flat[0, 1:][scored].unsqueeze(0)
+    out = score_hidden_states(
+        unwrapped,
+        hidden,
+        targets,
+        self.temperature,
+        entropy = compute_entropy,
+        head_info = head_info,
+    )
+    if out is None:
+        return None
+    index = where[1:, 0][scored] * logits_to_keep + (where[1:, 1][scored] - start)
+
+    def scatter(values):
+        return (
+            values.new_zeros(rows * logits_to_keep)
+            .index_put((index,), values[0])
+            .view(rows, logits_to_keep)
+        )
+
+    return scatter(out[0]), (scatter(out[1]) if compute_entropy else None)
+
+
+def _rloo_verify(unwrapped, layout, packed, reference, cmask):
+    from .rl_replacements import (
+        _unsloth_seq_packing_moe_noise,
+        _unsloth_seq_packing_shape_noise,
+        _unsloth_seq_packing_trusted_bound,
+        _unsloth_seq_packing_verify_verdict,
+        UNSLOTH_ENABLE_LOGGING,
+    )
+
+    total, longest, active = layout[2], layout[3], layout[4]
+    diff = float(((packed.float() - reference.float()).abs() * cmask).max())
+    if UNSLOTH_ENABLE_LOGGING:
+        print(
+            f"[Unsloth] RLOO seq-packing verify: T={total} maxseg={longest} packed-vs-padded max|d|={diff:.4f}",
+            flush = True,
+        )
+    if (
+        diff < 7e-1
+        or _unsloth_seq_packing_moe_noise(unwrapped, packed, reference, cmask)
+        or _unsloth_seq_packing_shape_noise(unwrapped, packed, reference, cmask)
+    ):
+        unwrapped._unsloth_seq_packing_rloo_ok = True
+        unwrapped._unsloth_seq_packing_rloo_strikes = 0
+        # One scored row cannot show a cross-document leak, so it does not widen the trusted shape.
+        if active >= 2:
+            for name, value in (("T", total), ("seg", longest)):
+                attr = f"_unsloth_seq_packing_rloo_verified_{name}"
+                setattr(
+                    unwrapped,
+                    attr,
+                    max(
+                        int(getattr(unwrapped, attr, 0) or 0),
+                        _unsloth_seq_packing_trusted_bound(unwrapped, value),
+                    ),
+                )
+        return True
+    verdict = _unsloth_seq_packing_verify_verdict(unwrapped, "rloo", diff, packed, reference, cmask)
+    if verdict == "kill":
+        unwrapped._unsloth_seq_packing_rloo_ok = False
+    elif verdict == "cap":
+        unsafe = getattr(unwrapped, "_unsloth_seq_packing_rloo_unsafe_T", None)
+        unwrapped._unsloth_seq_packing_rloo_unsafe_T = (
+            total if unsafe is None else min(unsafe, total)
+        )
+    if UNSLOTH_ENABLE_LOGGING:
+        print(f"[Unsloth] RLOO seq-packing fell back at T={total} (diff={diff:.3f})", flush = True)
+    return False
+
+
+def _rloo_trusted(unwrapped, layout):
+    return (
+        getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is True
+        and layout[2] <= int(getattr(unwrapped, "_unsloth_seq_packing_rloo_verified_T", 0) or 0)
+        and layout[3] <= int(getattr(unwrapped, "_unsloth_seq_packing_rloo_verified_seg", 0) or 0)
+    )
+
+
 def rloo_fused_logps(
     self,
     traits,
@@ -410,10 +674,8 @@ def rloo_fused_logps(
         return None
 
     batch_size = batch_size or input_ids.size(0)
-    all_logps, all_entropies = [], []
-    for start in range(0, input_ids.size(0), batch_size):
-        input_ids_batch = input_ids[start : start + batch_size]
-        attention_mask_batch = attention_mask[start : start + batch_size]
+
+    def padded(input_ids_batch, attention_mask_batch):
         model_inputs = {"input_ids": input_ids_batch, "attention_mask": attention_mask_batch}
         # One chunk holds every row, so TRL's per-chunk slices of the image inputs are the inputs themselves.
         model_inputs.update({k: v for k, v in vision.items() if k not in _RLOO_CHUNK_ONLY_KEYS})
@@ -425,7 +687,7 @@ def rloo_fused_logps(
         hidden = hidden[:, :-1, :][:, -logits_to_keep:, :]
         completion_ids = input_ids_batch[:, -logits_to_keep:]
         mask = attention_mask_batch[:, -logits_to_keep:] if traits["row_mask"] else None
-        out = score_hidden_states(
+        return score_hidden_states(
             unwrapped,
             hidden,
             completion_ids,
@@ -434,6 +696,73 @@ def rloo_fused_logps(
             entropy = compute_entropy,
             head_info = head_info,
         )
+
+    pack = not vision and _rloo_packing_on()
+    if pack:
+        try:
+            pack = _rloo_packing_allowed(self, model, unwrapped)
+        except Exception:
+            pack = False
+    grad = torch.is_grad_enabled()
+    if grad and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not True:
+        pack = False
+    all_logps, all_entropies = [], []
+    for start in range(0, input_ids.size(0), batch_size):
+        input_ids_batch = input_ids[start : start + batch_size]
+        attention_mask_batch = attention_mask[start : start + batch_size]
+        out = None
+        layout = None
+        # A kill verdict or non-OOM packed failure on an earlier chunk holds for the rest of this call.
+        if pack and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is False:
+            pack = False
+        if pack:
+            try:
+                layout = _rloo_packed_layout(
+                    input_ids_batch, attention_mask_batch, logits_to_keep, unwrapped
+                )
+            except Exception:
+                layout = None
+        if layout is not None and (_rloo_trusted(unwrapped, layout) or not grad):
+            trusted = _rloo_trusted(unwrapped, layout)
+            try:
+                # No-grad passes run the unwrapped model (no DDP buffer sync), like GRPO's.
+                out = _rloo_packed_scores(
+                    self,
+                    model if grad else unwrapped,
+                    unwrapped,
+                    head_info,
+                    input_ids_batch,
+                    layout,
+                    logits_to_keep,
+                    compute_entropy,
+                )
+                packed_used = out is not None and trusted
+                if out is not None and not trusted:
+                    reference = padded(input_ids_batch, attention_mask_batch)
+                    cmask = attention_mask_batch[:, -logits_to_keep:].float()
+                    packed_used = reference is not None and _rloo_verify(
+                        unwrapped, layout, out[0], reference[0], cmask
+                    )
+                    if not packed_used:
+                        out = reference
+                if packed_used:
+                    self.__dict__["_unsloth_rloo_packed_chunks"] = (
+                        self.__dict__.get("_unsloth_rloo_packed_chunks", 0) + 1
+                    )
+            except Exception as error:
+                out = None
+                if isinstance(error, torch.cuda.OutOfMemoryError):
+                    torch.cuda.empty_cache()
+                    unsafe = getattr(unwrapped, "_unsloth_seq_packing_rloo_unsafe_T", None)
+                    total = layout[2]
+                    unwrapped._unsloth_seq_packing_rloo_unsafe_T = (
+                        total if unsafe is None else min(unsafe, total)
+                    )
+                else:
+                    unwrapped._unsloth_seq_packing_rloo_ok = False
+                _note(self, "_unsloth_rloo_packing_fallbacks", f"packed forward failed: {error!r}")
+        if out is None:
+            out = padded(input_ids_batch, attention_mask_batch)
         if out is None:
             # The forward ignored the flag: hand this model to TRL from now on (one wasted forward).
             self.__dict__["_unsloth_rloo_fused_off"] = True

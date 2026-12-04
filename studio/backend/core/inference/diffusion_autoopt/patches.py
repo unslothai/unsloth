@@ -381,6 +381,15 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_eager_patches import uninstall_patches
         uninstall_patches()
 
+    def video_rmsnorm(ctx: PatchContext) -> int:
+        from ..diffusion_eager_patches import install_video_rmsnorm
+        from .targets import denoiser_dits
+        return install_video_rmsnorm(denoiser_dits(ctx.pipe), ctx.speed_mode, ctx.logger)
+
+    def video_rmsnorm_uninstall() -> None:
+        from ..diffusion_eager_patches import uninstall_video_rmsnorm
+        uninstall_video_rmsnorm()
+
     def fp16_rmsnorm(ctx: PatchContext) -> bool:
         from ..diffusion_eager_patches import (
             fp16_rmsnorm_wanted,
@@ -416,6 +425,14 @@ def _builtin_specs() -> list[PatchSpec]:
 
     def krea2_text_trim(ctx: PatchContext) -> bool:
         from ..diffusion_krea2_text_trim import install_for_pipe
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        return install_for_pipe(ctx.pipe, ctx.logger, explicit_off = bool(off))
+
+    def hunyuanimage_text_trim(ctx: PatchContext) -> bool:
+        from ..diffusion_hunyuanimage_text_trim import install_for_pipe
 
         off = ctx.explicit_off
         if off is None:
@@ -616,6 +633,14 @@ def _builtin_specs() -> list[PatchSpec]:
             env = "UNSLOTH_DIFFUSION_KREA2_TEXT_TRIM",
         ),
         PatchSpec(
+            "hunyuanimage_text_trim",
+            STAGE_LOAD,
+            hunyuanimage_text_trim,
+            classes = ("HunyuanImageTransformer2DModel",),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_HUNYUANIMAGE_TEXT_TRIM",
+        ),
+        PatchSpec(
             "flux2_rope",
             STAGE_LOAD,
             flux2_rope,
@@ -679,6 +704,16 @@ def _builtin_specs() -> list[PatchSpec]:
             backends = ("video",),
             speed_only = True,
             env = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN",
+        ),
+        # Per-instance forwards on every tier (not speed_only), so the image class patch never reaches video.
+        PatchSpec(
+            "video_rmsnorm",
+            STAGE_LOAD,
+            video_rmsnorm,
+            video_rmsnorm_uninstall,
+            group = GROUP_VIDEO_FUSED,
+            backends = ("video",),
+            env = "UNSLOTH_DIFFUSION_VIDEO_RMSNORM",
         ),
         # Inside the regional compile, before the int8 swaps.
         PatchSpec(

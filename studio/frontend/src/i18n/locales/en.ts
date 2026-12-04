@@ -4328,7 +4328,10 @@ export const en = {
       reasonTypeMismatch:
         "This model doesn't match the training type selected in the previous step.",
       reasonEmptyId: "Enter a model id or local model path.",
-      reasonGguf: "GGUF models cannot be used for training.",
+      reasonGguf:
+        "Only a GGUF already downloaded on this device can be trained. Download it in Chat first.",
+      reasonGgufNeedsLora:
+        "Training on a GGUF trains a LoRA on the GGUF's own weights. Choose LoRA as the training method.",
       reasonAdapter: "Adapter outputs cannot be used as base training models.",
       reasonNotTrainable: "This on-device model is not trainable.",
       reasonUnsupportedFormat:
@@ -4747,6 +4750,8 @@ export const en = {
         learningRatePositive: "Enter a learning rate greater than zero.",
         embeddingLearningRateRange:
           "Enter an embedding learning rate greater than 0 and less than 1.",
+        cptLoraTargetRequired:
+          "Select at least one projection module, such as q_proj. embed_tokens and lm_head train alongside LoRA, not on their own.",
         decisionColumnsMissing:
           "Decision models need state, questions and gold (or answers) columns. Missing: {columns}.",
         decisionOwnerOnly:
@@ -5290,12 +5295,11 @@ export const en = {
       projectNone: "None",
       model: "Model",
       modelLoaded: "Whichever model is loaded",
-      modelOnDevice: "On this device",
       modelNote: "If this model isn't loaded when the task runs, Unsloth asks first.",
       modelNoteAllowed: "Loads this model only while you're away from Unsloth, then puts back what you had.",
-      modelEmpty: "Download a model in Model hub or add a connection to choose another.",
       modelMissing: "{model} (not on this device)",
       modelIncompatible: "{model} requires a text-capable replacement",
+      modelAdapter: "{model} is an adapter. Pick the model you merged or exported it to.",
       allowLoad: "Switch automatically when I'm away",
       allowLoadHint:
         "When this task is due and you haven't used Unsloth for 5 minutes, it loads this model without asking, runs the task, then switches back to the model you had. If you're using Unsloth or training at that time, the run is skipped and your model is left alone. Off, Unsloth asks before loading.",

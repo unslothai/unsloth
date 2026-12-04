@@ -114,6 +114,9 @@ def _load(
             self.indices = []
 
     ns = {
+        # _utils.py's identity, so the exec'd functions' relative imports resolve.
+        "__name__": "unsloth.models._utils",
+        "__package__": "unsloth.models",
         "is_moe_model": lambda m: False,
         "is_integrated_unified_memory_gpu": lambda: False,
         "BlockSwap": FakeSwap,
@@ -151,6 +154,9 @@ class _Model:
 
     def parameters(self):
         return []
+
+    def modules(self):
+        return [self]
 
 
 def _trainer(
@@ -436,3 +442,17 @@ def test_preference_trainers_plan_for_both_rows_of_a_pair():
     assert state.estimates[-1][1] == 6
     ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 3))
     assert state.estimates[-1][1] == 3
+
+
+def test_an_installed_swap_moves_merged_qat_masters_to_follow_it(monkeypatch):
+    import unsloth.models._qat_lora_merged_experts as merged
+
+    seen = []
+    monkeypatch.setattr(merged, "place_masters_for_offload", lambda model: seen.append(model) or 0)
+    ns, state = _load(free = 1)
+    model = _Model()
+    ns["install_block_swap"](model, 2)
+    assert state.swaps and seen == [model]
+    seen.clear()
+    ns["install_block_swap"](_Model(), 0)
+    assert seen == []

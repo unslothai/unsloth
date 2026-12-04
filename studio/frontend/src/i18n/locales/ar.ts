@@ -4315,7 +4315,10 @@ export const ar = {
       reasonEmptyId: "أدخل معرّف نموذج أو مسار نموذج محلي.",
       reasonInvalidHubId:
         "أدخل معرّفًا صالحًا لنموذج Hugging Face بصيغة مستودع أو مالك/مستودع، دون نقاط أو شرطات متتالية ودون اللاحقة .git (بحد أقصى 96 حرفًا لكل جزء).",
-      reasonGguf: "لا يمكن استخدام نماذج GGUF للتدريب.",
+      reasonGguf:
+        "لا يمكن تدريب إلا ملف GGUF تم تنزيله بالفعل على هذا الجهاز. نزّله في المحادثة أولًا.",
+      reasonGgufNeedsLora:
+        "التدريب على GGUF يدرّب LoRA على أوزان GGUF نفسها. اختر LoRA كطريقة للتدريب.",
       reasonAdapter:
         "لا يمكن استخدام مخرجات المهايئ كنماذج أساسية للتدريب.",
       reasonNotTrainable: "هذا النموذج الموجود على الجهاز غير قابل للتدريب.",
@@ -4748,6 +4751,8 @@ export const ar = {
         learningRatePositive: "أدخل معدل تعلم أكبر من صفر.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        cptLoraTargetRequired:
+          "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:
           "تحتاج نماذج القرارات إلى الأعمدة state وquestions وgold (أو answers). الأعمدة الناقصة: {columns}.",
         decisionOwnerOnly: "يمكن لمالك Unsloth فقط ضبط نماذج القرارات.",
@@ -5253,12 +5258,11 @@ export const ar = {
       projectNone: "بلا",
       model: "النموذج",
       modelLoaded: "أي نموذج محمّل",
-      modelOnDevice: "على هذا الجهاز",
       modelNote: "إذا لم يكن هذا النموذج محمّلًا عند تشغيل المهمة، يسألك Unsloth أولًا.",
       modelNoteAllowed: "ينتقل إلى هذا النموذج فقط أثناء ابتعادك عن Unsloth، ثم يعود إلى ما كان لديك.",
-      modelEmpty: "نزّل نموذجًا من مركز النماذج أو أضف اتصالًا لاختيار نموذج آخر.",
       modelMissing: "{model} (ليس على هذا الجهاز)",
       modelIncompatible: "{model} (لا يدعم إخراج النص)",
+      modelAdapter: "{model} محوّل (adapter). اختر النموذج الذي دمجته فيه أو صدّرته إليه.",
       allowLoad: "التبديل تلقائيًا أثناء ابتعادي",
       allowLoadHint:
         "عندما يحين موعد هذه المهمة ولم تستخدم Unsloth منذ 5 دقائق، تحمّل هذا النموذج دون سؤال وتنفّذ المهمة ثم تعود إلى النموذج الذي كان لديك. إذا كنت تستخدم Unsloth أو يجري تدريب في ذلك الوقت، يتم تخطي التشغيل ويبقى نموذجك كما هو. عند إيقاف الخيار، يسأل Unsloth قبل التحميل.",

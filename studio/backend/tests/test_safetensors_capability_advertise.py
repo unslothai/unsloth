@@ -256,6 +256,7 @@ def test_detect_safetensors_features_none_template_returns_all_false():
         "reasoning_effort_levels": [],
         "supports_preserve_thinking": False,
         "preserve_thinking_default": False,
+        "reasoning_effort_default": None,
         "supports_tools": False,
     }
 

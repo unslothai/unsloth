@@ -11,6 +11,7 @@ through the real VideoBackend; they skip where this Diffusers has no Wan pipelin
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import pickle
 import threading
 import time
@@ -504,6 +505,29 @@ def test_auto_batches_a_guided_clip_on_a_low_vram_load(monkeypatch, saved):
     assert {"l2", "r2"} <= set(saved)
 
 
+def test_auto_step_cache_judges_a_blank_step_count_on_the_load_default(monkeypatch, saved):
+    backend = _backend(monkeypatch)
+    monkeypatch.setattr(video_module, "maybe_toggle_step_cache", lambda view, **kw: None)
+    monkeypatch.setattr(
+        "core.inference.diffusion_autoopt.runtime.auto_cache_steps",
+        lambda base, runner, steps: (steps, None),
+    )
+    monkeypatch.setattr(backend, "_reset_step_cache", lambda pipe: None)
+    monkeypatch.setattr(video_module, "_generation_defaults", lambda state: (3, 4.0), raising = False)
+    object.__setattr__(backend._state, "cache_auto", True)
+    object.__setattr__(
+        backend._state, "family", dataclasses.replace(backend._state.family, default_steps = 50)
+    )
+    blank = {k: v for k, v in _SHAPE.items() if k != "steps"}
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **blank)
+    backend.begin_generate(prompt = "b", seed = 2, video_id = "ride", join = True, **_SHAPE)
+    assert backend.seal_batch() == 2
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead", "ride"}
+
+
 def test_auto_step_cache_keeps_clips_apart(monkeypatch, saved):
     """FBCache's residual test spans the whole batch: Auto's cache refuses a join at its step count, and a cache
     that engages anyway renders the clips one at a time, each its own solo render."""
@@ -649,6 +673,27 @@ def test_join_is_refused_without_a_gathering_batch_or_with_another_shape(monkeyp
     release.set()
     _wait_idle(backend)
     assert set(saved) == {"lead"}
+
+
+@pytest.mark.parametrize("lead_blank", [False, True])
+def test_a_blank_guidance_joins_a_batch_at_its_explicit_default(monkeypatch, saved, lead_blank):
+    backend = _backend(monkeypatch)
+    default = float(backend.status()["defaults"]["guidance"])
+    explicit = {**_SHAPE, "guidance": default}
+    blank = {k: v for k, v in _SHAPE.items() if k != "guidance"}
+    lead, ride = (blank, explicit) if lead_blank else (explicit, blank)
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **lead)
+    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+        backend.begin_generate(
+            prompt = "c", video_id = "other", join = True, **{**_SHAPE, "guidance": default + 1.0}
+        )
+    backend.begin_generate(prompt = "b", seed = 2, video_id = "ride", join = True, **ride)
+    assert backend.seal_batch() == 2
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead", "ride"}
+    assert saved["lead"][1]["guidance"] == saved["ride"][1]["guidance"] == default
 
 
 def test_a_single_clip_never_waits_or_forms_a_batch(monkeypatch, saved):
@@ -981,6 +1026,48 @@ def test_batch_mates_are_the_compatible_clips_right_behind_the_head(monkeypatch)
     assert routes._batch_mates(ltx, [ltx, same]) == []
 
 
+_CFG = types.SimpleNamespace(supports_cfg = True, default_guidance = 4.0)
+_NO_CFG = types.SimpleNamespace(supports_cfg = False, default_guidance = 1.0)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "fam, a, b, together",
+    [
+        (_CFG, None, 5.0, True),
+        (_CFG, None, None, True),
+        (_CFG, 5.0, 5.0, True),
+        (_CFG, None, 3.0, False),
+        (_NO_CFG, None, 3.0, True),
+    ],
+    ids = ["blank_vs_default", "both_blank", "both_explicit", "blank_vs_other", "guidance_free"],
+)
+def test_batch_mates_key_on_the_guidance_the_clip_runs(
+    monkeypatch, fam, a, b, together, reverse, kind
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    defaults = {"steps": 30, "guidance": 5.0}
+    entries = []
+    for name, guidance in (("h", a), ("m", b)):
+        entry, routes = _entry(name, name, kind = kind, guidance = guidance)
+        if kind == "api":
+            entry.body = types.SimpleNamespace(
+                last_frame = None, reference_images = None, guidance = guidance, fps = 24, model = None
+            )
+            entry.inputs = types.SimpleNamespace(reference_audios = None, decoded_images = None)
+        resolve = getattr(routes, "_queued_guidance", None)
+        if resolve is not None:
+            entry.batch_guidance = resolve(fam, defaults, guidance)
+        entries.append(entry)
+    head, mate = entries[::-1] if reverse else entries
+    assert routes._batch_mates(head, [head, mate]) == ([mate] if together else [])
+
+
+@pytest.fixture(params = ["page", "api"])
+def kind(request):
+    return request.param
+
+
 def test_the_drainer_opens_a_batch_hands_over_its_mates_and_seals(monkeypatch):
     head, routes = _entry("h")
     mate, _ = _entry("m", "b")
@@ -1029,3 +1116,153 @@ def test_a_refused_seat_keeps_the_clip_queued_and_still_seals(monkeypatch):
     asyncio.run(routes._drain_video_queue_once())
     assert calls == [("h", "open"), ("m", "join")]
     assert sealed and routes._VIDEO_QUEUE == [mate]
+
+
+def _burst(
+    monkeypatch,
+    entries,
+    arrivals = None,
+):
+    """Returns the denoise groups in start order; ``arrivals`` maps a group index to clips queued while it renders."""
+    from core.inference import video_queue
+
+    _, routes = _entry("probe")
+    order = video_queue.FairOrder()
+    monkeypatch.setattr(video_queue, "order", order)
+    monkeypatch.setattr(routes, "_VIDEO_QUEUE", [])
+    for entry in entries:
+        order.joined(entry.account.account_id, routes._VIDEO_QUEUE, routes._entry_account_id)
+        routes._VIDEO_QUEUE.append(entry)
+    groups: list = []
+    forming: list = []
+    opened: list = []
+
+    async def _start(entry, batch = None):
+        if batch == "join":
+            if not forming:
+                return routes._QUEUE_WAIT
+            groups[-1].append(entry.id)
+        else:
+            assert batch in (None, "open")
+            opened.append(entry.id)
+            groups.append([entry.id])
+            forming[:] = [True] if batch == "open" else []
+        routes._VIDEO_QUEUE.remove(entry)
+        order.started(entry.account.account_id)
+        return routes._QUEUE_MOVED
+
+    def _seal():
+        forming.clear()
+        state = types.SimpleNamespace(family = types.SimpleNamespace(name = "wan2.2-ti2v-5b"))
+        if video_batch.auto_size_decline(state, len(groups[-1])):
+            groups[-1:] = [[clip] for clip in groups[-1]]
+        return len(groups[-1])
+
+    fake = types.SimpleNamespace(forming_batch = lambda: bool(forming), seal_batch = _seal)
+    monkeypatch.setattr(video_module, "get_video_backend", lambda: fake)
+    monkeypatch.setattr(routes, "_start_queued_video", _start)
+    heads = []
+    while routes._VIDEO_QUEUE:
+        heads.append(routes._ordered_queue()[0].id)
+        assert asyncio.run(routes._drain_video_queue_once()) is True
+        for entry in (arrivals or {}).get(len(groups) - 1, []):
+            order.joined(entry.account.account_id, routes._VIDEO_QUEUE, routes._entry_account_id)
+            routes._VIDEO_QUEUE.append(entry)
+    # Each group opens with the fair-order head: no clip is passed over.
+    assert opened == heads
+    return groups
+
+
+def _clips(count, accounts = "abcdefgh"):
+    return [_entry(f"c{i}", accounts[i % len(accounts)])[0] for i in range(count)]
+
+
+def test_auto_splits_a_count_it_does_not_batch_into_the_sizes_it_does_largest_first():
+    for waiting, rows in {1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 4, 8: 4}.items():
+        assert video_batch.admitted_rows("wan2.2-ti2v-5b", waiting) == rows, waiting
+
+
+def test_three_waiting_clips_render_as_a_pair_then_the_third_alone(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_VIDEO_BATCH_SPLIT", raising = False)
+    assert _burst(monkeypatch, _clips(3)) == [["c0", "c1"], ["c2"]]
+
+
+@pytest.mark.parametrize(
+    "count, groups",
+    [
+        (1, [["c0"]]),
+        (2, [["c0", "c1"]]),
+        (4, [["c0", "c1", "c2", "c3"]]),
+        (5, [["c0", "c1", "c2", "c3"], ["c4"]]),
+        (7, [["c0", "c1", "c2", "c3"], ["c4", "c5"], ["c6"]]),
+    ],
+)
+def test_any_waiting_count_splits_largest_first_in_fair_order(monkeypatch, count, groups):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_VIDEO_BATCH_SPLIT", raising = False)
+    assert _burst(monkeypatch, _clips(count)) == groups
+
+
+def test_the_split_follows_the_fair_order_across_accounts(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    # Round robin over accounts gives a0, b, c, a1, a2.
+    a0, a1, a2 = (_entry(f"a{i}", "a")[0] for i in range(3))
+    b, c = _entry("b", "b")[0], _entry("c", "c")[0]
+    assert _burst(monkeypatch, [a0, a1, a2, b, c]) == [["a0", "b", "c", "a1"], ["a2"]]
+    a0, a1 = (_entry(f"a{i}", "a")[0] for i in range(2))
+    b = _entry("b", "b")[0]
+    assert _burst(monkeypatch, [a0, a1, b]) == [["a0", "b"], ["a1"]]
+
+
+def test_the_clip_left_over_starts_next_and_pairs_with_a_clip_that_arrived_meanwhile(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    late = _entry("late", "z")[0]
+    groups = _burst(monkeypatch, _clips(3), arrivals = {0: [late]})
+    assert groups == [["c0", "c1"], ["c2", "late"]]
+
+
+def test_an_incompatible_clip_still_ends_the_batch_before_the_split(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    c0, c1, c2 = _clips(3)
+    other = _entry("x", "x", frames = 81)[0]
+    assert _burst(monkeypatch, [c0, c1, other, c2]) == [["c0", "c1"], ["x"], ["c2"]]
+    c0, c1, c2 = _clips(3)
+    other = _entry("x", "x", frames = 81)[0]
+    assert _burst(monkeypatch, [c0, other, c1, c2]) == [["c0"], ["x"], ["c1", "c2"]]
+
+
+def test_force_the_kill_switch_and_unsplit_families_keep_todays_batches(monkeypatch):
+    head, routes = _entry("h")
+    mates = [_entry(f"m{i}", "b")[0] for i in range(2)]
+    ordered = [head, *mates]
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    assert routes._batch_mates(head, ordered) == mates[:1]
+    monkeypatch.setenv(video_batch.SPLIT_ENV, "off")
+    assert routes._batch_mates(head, ordered) == mates
+    monkeypatch.delenv(video_batch.SPLIT_ENV)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert routes._batch_mates(head, ordered) == mates
+    monkeypatch.delenv(video_batch.ENV)
+    monkeypatch.setattr(
+        routes, "_batch_shape", lambda entry: (("ltx-2.5", 768, 512, 49), 8, (), False)
+    )
+    assert routes._batch_mates(head, ordered) == mates
+    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+    monkeypatch.setenv(video_batch.MAX_ENV, "3")
+    monkeypatch.setattr(
+        routes, "_batch_shape", lambda entry: (("wan2.2-ti2v-5b", 960, 544, 33), 12, (), False)
+    )
+    assert routes._batch_mates(head, [*ordered, _entry("m9", "c")[0]]) == mates[:1]
+
+
+def test_a_split_pair_is_still_declined_on_a_card_auto_has_not_admitted(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    state = _state(family = types.SimpleNamespace(name = "wan2.2-ti2v-5b"))
+    assert (
+        video_batch.auto_size_decline(state, video_batch.admitted_rows("wan2.2-ti2v-5b", 3)) is None
+    )
+    assert video_batch.auto_size_decline(state, 3) is not None
+    monkeypatch.setattr(video_batch, "AUTO_SIZES", {"wan2.2-ti2v-5b": frozenset({4})})
+    assert video_batch.admitted_rows("wan2.2-ti2v-5b", 3) == 1
+    assert video_batch.admitted_rows("wan2.2-ti2v-5b", 5) == 4

@@ -323,6 +323,14 @@
       "reason": "Job module and target come from Studio's own spawn spec (account_process_spec callers), not a request."
     },
     {
+      "file": "studio/backend/core/training/parallel_launch.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "eba4bef36e73c808",
+      "count": 1,
+      "reason": "Loads Core's own unsloth/nccl_env.py under a fixed module name: the sibling checkout path built from __file__, else the installed unsloth package found by find_spec. No caller-controlled path."
+    },
+    {
       "file": "studio/backend/core/training/parallel_plan.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -385,6 +393,14 @@
       "digest": "81b2dbc83d544567",
       "count": 1,
       "reason": "Only when the bundled model defaults YAML asks for it and is_trusted_org_repo confirms a first-party repo."
+    },
+    {
+      "file": "studio/backend/utils/core_capabilities.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "3e6c289f1a727078",
+      "count": 1,
+      "reason": "Loads unsloth/model_capabilities.py by its fixed name, from the unsloth/ tree beside Studio or the installed unsloth package (find_spec); no model metadata or request input picks the path."
     },
     {
       "file": "studio/backend/utils/hardware/hardware.py",
@@ -545,6 +561,14 @@
       "digest": "8840de300c0740e6",
       "count": 1,
       "reason": "Loads unsloth/dataprep/ebooks.py from a fixed path derived from this package's __file__ on MLX to avoid importing torch through dataprep; never an ebook-provided or downloaded code path."
+    },
+    {
+      "file": "unsloth/_cpu_init.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "8a43c55c018acccf",
+      "count": 2,
+      "reason": "Imports Unsloth's own unsloth.models.gguf_packed by a name built from __package__ and a constant; on a CPU host without Triton it falls back to loading that same package's kernels/models files from this file's directory. No model or request input picks the module."
     },
     {
       "file": "unsloth/_cpu_init.py",
@@ -839,8 +863,8 @@
       "rule": "dynamic-import",
       "sink": "import_module",
       "digest": "8a43c55c018acccf",
-      "count": 2,
-      "reason": "Two TRL module loads, neither from external input: the async GRPO trainer from a fixed tuple of two literal names (trl.trainer.async_grpo_trainer, trl.experimental.async_grpo.async_grpo_trainer), and the tree gated DeltaNet kernels from the literal trl.kernels.tree_gated_delta_rule or, on TRL 1.17, the sibling of TRL's own packing function module (original.__module__)."
+      "count": 3,
+      "reason": "Three TRL module loads, none from external input: the async GRPO trainer from a fixed tuple of two literal names (trl.trainer.async_grpo_trainer, trl.experimental.async_grpo.async_grpo_trainer), the async distillation trainer from the literal trl.experimental.async_distillation.async_distillation_trainer, and the tree gated DeltaNet kernels from the literal trl.kernels.tree_gated_delta_rule or, on TRL 1.17, the sibling of TRL's own packing function module (original.__module__)."
     },
     {
       "file": "unsloth/models/rl.py",

@@ -620,6 +620,34 @@ class _FixedRouterMoE(torch.nn.Module):
         return out
 
 
+class _CountOps:
+    def __init__(self, op):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        counter = self
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(
+                self,
+                func,
+                types,
+                args = (),
+                kwargs = None,
+            ):
+                if func is op:
+                    counter.n += 1
+                return func(*args, **(kwargs or {}))
+
+        self.n, self.mode = 0, Mode()
+
+    def __enter__(self):
+        self.mode.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.mode.__exit__(*exc)
+
+
 def _case_active_experts(rank, world, tmp, active):
     import copy
 
@@ -642,11 +670,14 @@ def _case_active_experts(rank, world, tmp, active):
     block = model[0]
     shard = block.__dict__[lists._SHARD]
     worst = {"out": 0.0, "x": 0.0, "experts": 0.0}
+    gathers = []
     for step in range(2):
         for p in model.parameters():
             p.grad = None
         x = xs[rank].clone().requires_grad_()
-        out = model(x)
+        with _CountOps(torch.ops.aten.index_select.default) as count:
+            out = model(x)
+        gathers.append(count.n)
         (out * proj).sum().backward()
         worst["out"] = max(worst["out"], float((out - ref_out[rank]).detach().abs().max()))
         worst["x"] = max(worst["x"], float((x.grad - ref_x[rank].grad).abs().max()))
@@ -668,6 +699,7 @@ def _case_active_experts(rank, world, tmp, active):
         "routed": routed,
         "list_calls": getattr(shard, "list_calls", 0),
         "range": (shard.lo, shard.hi),
+        "gathers": gathers,
     }
 
 
@@ -869,6 +901,8 @@ def test_ep_expert_lists_assemble_any_number_of_active_local_experts(active):
     assert results[1]["routed"] == list(range(8, 16)), results[1]
     assert (results[0]["list_calls"] > 0) == bool(active), results[0]
     assert results[1]["list_calls"] > 0, results[1]
+    assert results[0]["gathers"] == [1 if active else 0] * 2, results[0]
+    assert results[1]["gathers"] == [1, 1], results[1]
     for r in results:
         for what, worst in r["worst"].items():
             assert worst <= 1e-6, (what, r)

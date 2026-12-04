@@ -162,6 +162,12 @@ class LoRAInfo(BaseModel):
         False,
         description = "A Decision API model (Clef or Laya), served from Settings > API, not a chat model",
     )
+    gguf_base: Optional[str] = Field(
+        None,
+        description = "Set when adapter_path is a LoRA adapter GGUF whose base GGUF was found: "
+        "that base's path. Chat loads adapter_path directly and llama.cpp applies the adapter "
+        "to this base.",
+    )
 
 
 class LoRAScanResponse(BaseModel):

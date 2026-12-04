@@ -836,6 +836,30 @@ def _h3_pdd_default_steps(fam: Any, pipe: Any, default_steps: int) -> int:
     return H3_PDD_DEFAULT_STEPS if pipe_h3_pdd_heads(pipe) else default_steps
 
 
+def _generation_defaults(state: Any) -> tuple[int, float]:
+    fam = state.family
+    pipe = getattr(state, "pipe", None)
+    default_steps, default_guidance = default_video_generation_params(
+        state.variant_id,
+        state.gguf_filename,
+        state.display_repo_id,
+        state.repo_id,
+        state.base_repo,
+        fallback = (fam.default_steps, fam.default_guidance),
+        family = fam.name,
+    )
+    default_steps = _h3_pdd_default_steps(fam, pipe, default_steps)
+    return video_lora.recommended_params(pipe) or (default_steps, default_guidance)
+
+
+def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int, float]:
+    default_steps, default_guidance = _generation_defaults(state)
+    fam = state.family
+    if not fam.supports_cfg:
+        return int(steps or default_steps), float(fam.default_guidance)
+    return int(steps or default_steps), float(default_guidance if guidance is None else guidance)
+
+
 def _h3_single_file_task(
     fam: Any, kind: str, gguf_filename: Optional[str], h3_task: Optional[str]
 ) -> Optional[str]:
@@ -1585,6 +1609,9 @@ def _assert_video_precision_for_target(
         )
     elif te_effective is not None and not te_quant_supported(target, te_effective):
         te_reason = te_quant_unsupported_reason(te_effective)
+        if normalize_te_quant(te_mode) == "int8" and te_effective != "int8":
+            from .diffusion_te_prequant import explicit_int8_fp8_fallback_reason
+            te_reason = explicit_int8_fp8_fallback_reason(fam, target, te_reason)
     elif te_quant_needs_resident_weights(te_effective) and forces_offload:
         # Encoder: offload rejects these after the resident model is gone; layerwise fp8 is a dtype cast.
         te_reason = (
@@ -6177,6 +6204,11 @@ def _video_sidecar_card_reserve_mib(pipe: Any, plan: Any = None) -> Optional[dic
         return None
 
 
+def _request_uses_cfg(fam: Any, guidance: Any, guidance_2: Any) -> bool:
+    from .video_wan_cfg import request_uses_cfg
+    return request_uses_cfg(guidance, guidance_2 if getattr(fam, "cfg2_kwarg", None) else None)
+
+
 def _note_video_default_request(fam: Any, pipe: Any) -> None:
     try:
         guidance = float(fam.default_guidance)
@@ -7558,6 +7590,16 @@ class VideoBackend:
         # Refuse before the load evicts anything; inside it an unknown name silently runs unoptimised.
         normalize_attention_backend(attention_backend)
         hf_token = (hf_token.strip() if isinstance(hf_token, str) else hf_token) or None
+        if not gguf_filename:
+            from .video_gguf_default import fill_default_video_gguf
+            gguf_filename, model_kind = fill_default_video_gguf(
+                repo_id,
+                gguf_filename,
+                model_kind,
+                hf_token = hf_token,
+                local_files_only = local_files_only,
+                h3_task = h3_task,
+            )
         from .diffusion_nvfp4_route import ROUTE_UNCHANGED, plan_nvfp4_route
 
         if nvfp4_route is ROUTE_UNCHANGED:
@@ -13442,8 +13484,14 @@ class VideoBackend:
                     f"auto: {default_cache_steps}-step default schedule is below "
                     f"{FBCACHE_MIN_STEPS}; re-checked per generation"
                 )
+        elif static_decline:
+            cache_reason = static_decline
+        elif cache_request is not None and not cache_engaged:
+            cache_reason = (
+                "requested, but this model does not support step caching; running uncached"
+            )
         else:
-            cache_reason = static_decline or "requested"
+            cache_reason = "requested"
         attention_engaged = None
         # Hunyuan-1.5 only, once per pipe; before apply_attention_backend so kernel pins; off on SPEED_OFF.
         attention_trim_engaged = (
@@ -14008,6 +14056,11 @@ class VideoBackend:
                     and pending_encoder[1] is ltx25_client
                 ):
                     self._ltx25_pending_encoder = None
+                try:
+                    from . import diffusion_vae_fold_race
+                    diffusion_vae_fold_race.prepare_at_load(pipe, logger)
+                except Exception:  # noqa: BLE001
+                    pass
                 try:
                     # Under the teardown lock, after the token check, so an unload's cancel_all() sees the child.
                     from . import diffusion_vae_prebuild
@@ -15108,6 +15161,8 @@ class VideoBackend:
         h3_int8_reason: Optional[str] = None
         try:
             from .video_minimax_h3_attn import (
+                STRIDED_ATTN_ENV,
+                _enabled,
                 fuse_h3_qkv_,
                 h3_attention_backend,
                 install_strided_attention,
@@ -15181,6 +15236,8 @@ class VideoBackend:
                 target = h3_probe_target,
                 int8_policy = int8_attention.Int8Policy(request = "off", env = h3_policy.env),
                 fallback = h3_fallback,
+                # sm100: auto names native's cuDNN so the strided processors (and Auto INT8 over them) install
+                strided_processors = effective_speed != SPEED_OFF and _enabled(STRIDED_ATTN_ENV),
             )
             h3_denoiser = getattr(pipe, denoiser_component, None)
             strided_installed = False
@@ -15929,6 +15986,7 @@ class VideoBackend:
             if batch_open or join:
                 from . import video_batch
 
+                key_steps, key_guidance = _resolved_steps_guidance(state, steps, guidance)
                 declined = video_batch.request_decline_reason(
                     first_frame = first_pil,
                     last_frame = last_pil,
@@ -15943,15 +16001,15 @@ class VideoBackend:
                         width = canvas_w,
                         height = canvas_h,
                         num_frames = run_num_frames,
-                        steps = steps,
+                        steps = key_steps,
                     )
                 if declined is None:
                     declined = self._batch_engine_decline(state)
                 if declined is None and getattr(state, "cache_auto", False):
                     from .diffusion_cache import FBCACHE_MIN_STEPS
 
-                    # Auto turns FBCache on at this many steps, and its residual test spans the whole batch.
-                    if steps is None or int(steps) >= FBCACHE_MIN_STEPS:
+                    # FBCache's residual test spans the whole batch, so Auto declines here.
+                    if key_steps >= FBCACHE_MIN_STEPS:
                         declined = "Auto engages a step cache at this step count"
                 if declined is None:
                     batch_key = video_batch.request_key(
@@ -15959,8 +16017,8 @@ class VideoBackend:
                         height = canvas_h,
                         num_frames = run_num_frames,
                         fps = fps,
-                        steps = steps,
-                        guidance = guidance,
+                        steps = key_steps,
+                        guidance = key_guidance,
                         guidance_2 = guidance_2,
                         flow_shift = shift,
                         audio_flow_shift = audio_shift,
@@ -17143,28 +17201,8 @@ class VideoBackend:
                 out_fps = (
                     fam.default_fps if fam.name == "minimax-h3" else int(fps or fam.default_fps)
                 )
-                # The same identifiers, in the same order, as the status defaults the UI shows.
-                default_steps, default_guidance = default_video_generation_params(
-                    state.variant_id,
-                    state.gguf_filename,
-                    state.display_repo_id,
-                    state.repo_id,
-                    state.base_repo,
-                    fallback = (fam.default_steps, fam.default_guidance),
-                    family = fam.name,
-                )
-                default_steps = _h3_pdd_default_steps(fam, state.pipe, default_steps)
-                # A baked step-distilled LoRA's recipe (e.g. 4 steps at CFG 1); explicit values still win.
-                default_steps, default_guidance = video_lora.recommended_params(state.pipe) or (
-                    default_steps,
-                    default_guidance,
-                )
-                steps = int(steps or default_steps)
-                guidance = float(default_guidance if guidance is None else guidance)
-                # Guidance-free families ignore CFG and negative prompt on both engines; record the family
-                # default (fam.default_guidance, not the path-derived one).
+                steps, guidance = _resolved_steps_guidance(state, steps, guidance)
                 if not fam.supports_cfg:
-                    guidance = float(fam.default_guidance)
                     negative_prompt = None
                 from .video_dmd import dmd_timesteps
 
@@ -17442,7 +17480,8 @@ class VideoBackend:
                         first_frame = first_pil is not None,
                         last_frame = last_pil is not None,
                         references = len(references or ()),
-                        cfg = bool(getattr(fam, "supports_cfg", True)) and float(guidance) > 1.0,
+                        cfg = bool(getattr(fam, "supports_cfg", True))
+                        and _request_uses_cfg(fam, guidance, guidance_2),
                         **_video_calibration_companions(state.pipe),
                         **_video_calibration_vocoder(state.pipe),
                         # only when engaged, so a lever-off load keeps the key (and the peaks) it had before
@@ -17535,7 +17574,8 @@ class VideoBackend:
                             conditioned = first_pil is not None
                             or last_pil is not None
                             or bool(references),
-                            cfg = bool(getattr(fam, "supports_cfg", True)) and float(guidance) > 1.0,
+                            cfg = bool(getattr(fam, "supports_cfg", True))
+                            and _request_uses_cfg(fam, guidance, guidance_2),
                             fps = out_fps,
                         )
                     )
@@ -17740,6 +17780,9 @@ class VideoBackend:
                 # accepts it (WanPipeline raises with boundary_ratio=None)
                 if fam.cfg2_kwarg and fam.cfg2_kwarg in call_params and guidance_2 is not None:
                     kwargs[fam.cfg2_kwarg] = float(guidance_2)
+                    if fam.supports_cfg and not fam.guidance_via_guider:
+                        from .video_wan_cfg import wan_stage_cfg
+                        i2v_swap.enter_context(wan_stage_cfg(pipe, guidance, guidance_2))
                 if fam.modular_workflow:
                     kwargs["output"] = ["videos", "audio", "sampling_rate"]
                 if riders:
@@ -19381,6 +19424,12 @@ class VideoBackend:
             prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
             if prebuild is not None:
                 prebuild.cancel_all("video")
+            fold_race = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
+            if fold_race is not None:
+                try:
+                    fold_race.cancel_idle()
+                except Exception:  # noqa: BLE001
+                    pass
             restore_backend_flags(state.backend_flags)
             _release_video_expandable()
             _release_rocm_tunableop(getattr(state, "pipe", None))
@@ -19551,20 +19600,7 @@ class VideoBackend:
             if ltx25_fused is not None and ltx25_fused.get("engaged"):
                 # Per request: never part of a calibration key.
                 speed_optims = [*speed_optims, "ltx25_fused_guidance"]
-        default_steps, default_guidance = default_video_generation_params(
-            state.variant_id,
-            state.gguf_filename,
-            state.display_repo_id,
-            state.repo_id,
-            state.base_repo,
-            fallback = (fam.default_steps, fam.default_guidance),
-            family = fam.name,
-        )
-        default_steps = _h3_pdd_default_steps(fam, getattr(state, "pipe", None), default_steps)
-        # The same baked-LoRA recipe the generate defaults take, so the UI shows what a blank field runs.
-        default_steps, default_guidance = video_lora.recommended_params(
-            getattr(state, "pipe", None)
-        ) or (default_steps, default_guidance)
+        default_steps, default_guidance = _generation_defaults(state)
         return {
             "loaded": True,
             "repo_id": state.repo_id,

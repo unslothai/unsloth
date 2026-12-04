@@ -4402,7 +4402,8 @@ export const zhTW = {
       cantUseModel: "無法使用此模型進行訓練",
       reasonTypeMismatch: "此模型與上一步選取的訓練類型不符。",
       reasonEmptyId: "請輸入模型 ID 或本機模型路徑。",
-      reasonGguf: "GGUF 模型無法用於訓練。",
+      reasonGguf: "只能訓練已下載到此裝置上的 GGUF。請先在聊天中下載。",
+      reasonGgufNeedsLora: "在 GGUF 上訓練會以該 GGUF 本身的權重訓練 LoRA。請選擇 LoRA 作為訓練方法。",
       reasonAdapter: "配接器輸出無法作為訓練用的基礎模型。",
       reasonNotTrainable: "此裝置上的模型無法訓練。",
       reasonUnsupportedFormat: "不支援以此模型格式進行訓練。",
@@ -4804,6 +4805,8 @@ export const zhTW = {
         modelRequired: "請先選取基礎模型。",
         learningRatePositive: "請輸入大於零的學習率。",
         embeddingLearningRateRange: "請輸入大於 0 且小於 1 的嵌入學習率。",
+        cptLoraTargetRequired:
+          "請至少選擇一個投影模組，例如 q_proj。embed_tokens 和 lm_head 需要與 LoRA 一起訓練，無法單獨訓練。",
         decisionColumnsMissing:
           "決策模型需要 state、questions 和 gold（或 answers）欄。缺少：{columns}。",
         decisionOwnerOnly: "只有 Unsloth 擁有者可以微調決策模型。",
@@ -5324,13 +5327,12 @@ export const zhTW = {
       projectNone: "無",
       model: "模型",
       modelLoaded: "目前載入的任何模型",
-      modelOnDevice: "在此裝置上",
       modelNote: "如果任務執行時尚未載入此模型，Unsloth 會先詢問。",
       modelNoteAllowed:
         "只在您離開 Unsloth 時載入此模型，之後再換回原本的模型。",
-      modelEmpty: "在模型中心下載模型或新增連線，即可選擇其他模型。",
       modelMissing: "{model}（不在此裝置上）",
       modelIncompatible: "{model}（不支援文字輸出）",
+      modelAdapter: "{model} 是轉接器。請選擇你將其合併或匯出後的模型。",
       allowLoad: "我離開時自動切換",
       allowLoadHint:
         "當此任務到期且您已 5 分鐘未使用 Unsloth 時，會直接載入此模型、執行任務，然後切換回原本的模型。如果當時您正在使用 Unsloth 或正在訓練，就會略過這次執行，不會更動您的模型。關閉時，Unsloth 會在載入前先詢問。",

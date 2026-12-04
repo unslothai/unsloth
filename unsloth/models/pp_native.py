@@ -1240,11 +1240,10 @@ def _refuse_unsupported(
     model,
     parts,
     at_load = False,
-    allow_moe = True,
     text_only = None,
 ):
     """Refusals before anything is cut (at_load: structural only, text-only decided at the split). Returns the
-    _MoEAux whose router aux loss PipelineParallel carries (allow_moe), else None."""
+    _MoEAux whose router aux loss PipelineParallel carries, else None."""
     text = _text_config(model)
     inner = parts.inner
     media = _media_keys(inner)
@@ -1273,13 +1272,10 @@ def _refuse_unsupported(
         # Aux loss off: nothing to carry; the stage forward refuses if it is turned on later.
         marker = None
     if marker is not None:
-        moe = _moe_aux_plan(parts) if allow_moe else None
+        moe = _moe_aux_plan(parts)
         if moe is None:
             how = (
-                "pipeline_sharded_loading does not load mixture-of-experts models yet (load the whole model, "
-                "then apply_pipeline_parallel)"
-                if allow_moe is False and type(inner).__name__ in _PP_MOE_AUX_FAMILIES
-                else "the router auxiliary loss is carried between stages only for "
+                "the router auxiliary loss is carried between stages only for "
                 f"{', '.join(_PP_MOE_AUX_FAMILIES)} when the decoder records router logits (transformers 5.x for "
                 f"OLMoE, Qwen2-MoE and GraniteMoE); {type(inner).__name__} is not proven"
             )
@@ -1466,6 +1462,17 @@ def _weight_elements(p, owner = None):
         and owner._parameters.get("weight_packed") is p
     ):
         shape = owner.shape
+    if (
+        shape is None
+        and p.dtype == torch.uint8
+        and isinstance(getattr(owner, "ggml_type", None), int)
+        and owner._parameters.get("weight") is p
+    ):
+        # transformers' GgufLinear / GgufEmbedding store packed uint8: count the logical elements instead.
+        if isinstance(getattr(owner, "in_features", None), int):
+            shape = (owner.out_features, owner.in_features)
+        elif isinstance(getattr(owner, "num_embeddings", None), int):
+            shape = (owner.num_embeddings, owner.embedding_dim)
     if shape is not None:
         return int(math.prod(shape))
     return p.numel()
@@ -1567,8 +1574,13 @@ def derive_pp_split(
             )
         return bounds
     costs = [_layer_cost(layer) for layer in parts.layers]
-    head = parts.lm_head.weight if hasattr(parts.lm_head, "weight") else None
-    last_extra = float(config.lm_head_cost) * (_weight_elements(head) if head is not None else 0)
+    if getattr(parts.lm_head, "_unsloth_packed_lm_head", False):
+        head = parts.lm_head._parameters["weight_packed"]  # logical size, without decoding the head
+    else:
+        head = parts.lm_head.weight if hasattr(parts.lm_head, "weight") else None
+    last_extra = float(config.lm_head_cost) * (
+        _weight_elements(head, parts.lm_head) if head is not None else 0
+    )
     return split_layers(costs, num_stages, last_extra = last_extra, cut_points = _cut_points(parts))
 
 
@@ -2013,8 +2025,10 @@ def _fused_stage_loss(
     head = getattr(inner, "lm_head", None)
     if head is None or not _is_causal_lm_loss(inner.loss_function):
         return None
-    weight = _fusable_head_weight(head, h)
-    if weight is None:
+    # A packed head is scored through lm_head_module, never decoded whole.
+    packed = getattr(head, "_unsloth_packed_lm_head", False)
+    weight = None if packed else _fusable_head_weight(head, h)
+    if weight is None and not packed:
         return None
     try:
         from unsloth_zoo.fused_losses.cross_entropy_loss import unsloth_fused_ce_loss
@@ -2036,6 +2050,7 @@ def _fused_stage_loss(
         target_gb = None,
         torch_compile = True,
         shift_labels = True,
+        **({"lm_head_module": head} if packed else {}),
     )
 
 

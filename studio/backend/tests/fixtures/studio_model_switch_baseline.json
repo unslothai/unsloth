@@ -41,6 +41,7 @@
  ],
  "core/training/trainer.py": [
   "/LLM",
+  "DeepseekOCR2ForCausalLM",
   "deepseek",
   "ocr"
  ],

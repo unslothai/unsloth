@@ -173,6 +173,8 @@ _OPTIM_STATE_BYTES = {
     "paged_ademamix_32bit": 12,
     "ademamix_8bit": 3,
     "paged_ademamix_8bit": 3,
+    # 4-bit codes for m and v plus a float32 scale per 128 elements each (optimizers/adamw_4bit.py)
+    "adamw_4bit_unsloth": 1.0625,
 }
 
 
@@ -226,6 +228,7 @@ _OFFLOAD_CHUNKED_OPTIMS = frozenset(
     )
     + ("adamw_8bit", "ademamix", "ademamix_8bit", "lion_8bit", "lion_32bit")
     + ("rmsprop_bnb", "rmsprop_bnb_8bit", "rmsprop_bnb_32bit", "custom:chunked")
+    + ("muon",)
 )
 
 
@@ -1657,8 +1660,7 @@ def resolve_for_load(loader, args, kwargs):
         name = call.get("model_name") or call.get("pretrained_model_name_or_path")
         if not isinstance(name, str):
             raise ValueError(f"model_name {name!r} is not a checkpoint name or path")
-        if call.get("gguf_file"):
-            _gguf_route(call)
+        # Before the gguf_file route: native FSDP2 refuses block swap whatever the checkpoint format.
         requested = call.get("offload_layers", call.get("block_swap_layers"))
         if (
             isinstance(requested, int)
@@ -1671,6 +1673,15 @@ def resolve_for_load(loader, args, kwargs):
                 f"offload_layers = {requested} streams decoder layers from host RAM (block swap), which native "
                 "FSDP2 refuses, so DDP",
             )
+        if call.get("gguf_file"):
+            if requested == "auto" and call.get("gguf_packed") and not call.get("full_finetuning"):
+                # The loader sizes the packed layers from the GGUF itself; FSDP2 refuses any "auto" rank.
+                raise _Route(
+                    DDP,
+                    "offload_layers = 'auto' on a gguf_packed = True load streams decoder layers from host RAM "
+                    "(block swap), which native FSDP2 refuses, so DDP",
+                )
+            _gguf_route(call)
         probe["refusal"] = _block_swap_refusal(call)
         if call.get("quantization_config") is not None or call.get("load_in_fp8") not in (
             None,
@@ -1899,7 +1910,12 @@ def _custom_optim(optimizer):
         optimizer = cls
     # Paged bitsandbytes state is not offloaded: a Paged* class, is_paged in its kwargs, or a paged instance.
     paged = "paged" in getattr(cls, "__name__", "").lower() or getattr(optimizer, "is_paged", False)
-    if paged or any(g.get("is_paged") or g.get("weight_quant", False) for g in groups):
+    # Unsloth's bitsandbytes stand-in only claims paging (state_offload._pages_state).
+    if getattr(cls, "_unsloth_state_not_paged", False):
+        paged = False
+    elif any(g.get("is_paged") for g in groups):
+        paged = True
+    if paged or any(g.get("weight_quant", False) for g in groups):
         return "custom"
     try:
         from .optimizers.state_offload import _CHUNK_SAFE_MODULES
@@ -1925,6 +1941,14 @@ def _trainer_optim(training_args, optimizer = None):
         item.partition("=")[0] == "unsloth_adamw_flash" for item in optim_args.split(",")
     ):
         return "adamw_flash"
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_adamw_4bit" for item in optim_args.split(",")
+    ):
+        return "adamw_4bit_unsloth"
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_muon" for item in optim_args.split(",")
+    ):
+        return "muon"
     return optim
 
 

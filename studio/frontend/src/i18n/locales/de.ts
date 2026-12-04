@@ -4367,7 +4367,10 @@ export const de = {
       reasonEmptyId: "Geben Sie eine Modell-ID oder einen lokalen Modellpfad ein.",
       reasonInvalidHubId:
         "Geben Sie eine gültige Hugging Face-Modell-ID ein: Repository oder Besitzer/Repository, ohne aufeinanderfolgende Punkte oder Bindestriche und ohne .git-Endung (maximal 96 Zeichen pro Teil).",
-      reasonGguf: "GGUF-Modelle können nicht trainiert werden.",
+      reasonGguf:
+        "Nur ein bereits auf diesem Gerät heruntergeladenes GGUF kann trainiert werden. Laden Sie es zuerst im Chat herunter.",
+      reasonGgufNeedsLora:
+        "Training auf einem GGUF trainiert eine LoRA auf den eigenen Gewichten des GGUF. Wählen Sie LoRA als Trainingsmethode.",
       reasonAdapter:
         "Adapterausgaben können nicht als Basismodelle für das Training verwendet werden.",
       reasonNotTrainable:
@@ -4811,6 +4814,8 @@ export const de = {
         learningRatePositive: "Geben Sie eine Lernrate größer als null ein.",
         embeddingLearningRateRange:
           "Geben Sie eine Embedding-Lernrate größer als 0 und kleiner als 1 ein.",
+        cptLoraTargetRequired:
+          "Wählen Sie mindestens ein Projektionsmodul aus, etwa q_proj. embed_tokens und lm_head trainieren zusammen mit LoRA, nicht allein.",
         decisionColumnsMissing:
           "Entscheidungsmodelle brauchen die Spalten state, questions und gold (oder answers). Es fehlen: {columns}.",
         decisionOwnerOnly:
@@ -5327,12 +5332,11 @@ export const de = {
       projectNone: "Keins",
       model: "Modell",
       modelLoaded: "Das jeweils geladene Modell",
-      modelOnDevice: "Auf diesem Gerät",
       modelNote: "Ist dieses Modell beim Ausführen nicht geladen, fragt Unsloth zuerst.",
       modelNoteAllowed: "Wechselt nur zu diesem Modell, während Sie Unsloth nicht nutzen, und danach zurück.",
-      modelEmpty: "Laden Sie ein Modell im Model Hub herunter oder fügen Sie eine Verbindung hinzu, um ein anderes zu wählen.",
       modelMissing: "{model} (nicht auf diesem Gerät)",
       modelIncompatible: "{model} (unterstützt keine Textausgabe)",
+      modelAdapter: "{model} ist ein Adapter. Wählen Sie das Modell, in das Sie ihn zusammengeführt oder exportiert haben.",
       allowLoad: "Automatisch wechseln, wenn ich weg bin",
       allowLoadHint:
         "Wenn diese Aufgabe fällig ist und du Unsloth seit 5 Minuten nicht benutzt hast, lädt sie dieses Modell ohne Nachfrage, führt die Aufgabe aus und wechselt dann zurück zu deinem vorherigen Modell. Benutzt du Unsloth gerade oder läuft ein Training, wird der Lauf übersprungen und dein Modell bleibt unverändert. Ist die Option aus, fragt Unsloth vor dem Laden.",

@@ -22,7 +22,6 @@ import time
 from typing import Dict, List, Optional, Tuple, Any
 import torch
 import triton
-import contextlib
 import threading
 
 try:
@@ -339,6 +338,53 @@ def _parse_nvrm_version(line: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def _nvml_driver_version() -> Optional[str]:
+    # cuDriverGetVersion is too coarse: patch releases share its CUDA API level.
+    import ctypes
+
+    names = ["libnvidia-ml.so.1"]
+    if os.name == "nt":
+        names = [
+            "nvml.dll",
+            os.path.join(
+                os.environ.get("ProgramFiles", r"C:\Program Files"),
+                "NVIDIA Corporation",
+                "NVSMI",
+                "nvml.dll",
+            ),
+        ]
+    for name in names:
+        try:
+            lib = ctypes.CDLL(name)
+        except OSError:
+            continue
+        init = getattr(lib, "nvmlInit_v2", None) or lib.nvmlInit
+        if init() != 0:
+            return None
+        try:
+            buf = ctypes.create_string_buffer(96)
+            if lib.nvmlSystemGetDriverVersion(buf, ctypes.c_uint(96)) != 0:
+                return None
+            return buf.value.decode("ascii", "replace").strip() or None
+        finally:
+            lib.nvmlShutdown()
+    return None
+
+
+def _amdgpu_driver_version() -> Optional[str]:
+    try:
+        with open("/sys/module/amdgpu/version", encoding = "utf-8") as f:
+            version = f.read().strip()
+        if version:
+            return f"amdgpu-{version}"
+    except OSError:
+        pass
+    if os.path.isdir("/sys/module/amdgpu"):
+        import platform
+        return f"amdgpu-kernel-{platform.release()}"
+    return None
+
+
 def _driver_version() -> Optional[str]:
     if os.environ.get("UNSLOTH_MOE_AUTOTUNE_DRIVER_KEY", "1").strip().lower() in (
         "0",
@@ -349,21 +395,32 @@ def _driver_version() -> Optional[str]:
         return None
     if not _DRIVER_VERSION:
         version = None
-        try:
-            with open("/proc/driver/nvidia/version", encoding = "utf-8") as f:
-                version = _parse_nvrm_version(f.readline())
-        except Exception:
-            pass
-        if version is None:
+        if is_rocm_torch(torch):
             try:
-                import ctypes
-
-                lib = ctypes.CDLL("nvcuda.dll" if os.name == "nt" else "libcuda.so.1")
-                out = ctypes.c_int(0)
-                if lib.cuDriverGetVersion(ctypes.byref(out)) == 0 and out.value > 0:
-                    version = f"cuda-{out.value}"
+                version = _amdgpu_driver_version()
             except Exception:
                 pass
+        else:
+            try:
+                with open("/proc/driver/nvidia/version", encoding = "utf-8") as f:
+                    version = _parse_nvrm_version(f.readline())
+            except Exception:
+                pass
+            if version is None:
+                try:
+                    version = _nvml_driver_version()
+                except Exception:
+                    pass
+            if version is None:
+                try:
+                    import ctypes
+
+                    lib = ctypes.CDLL("nvcuda.dll" if os.name == "nt" else "libcuda.so.1")
+                    out = ctypes.c_int(0)
+                    if lib.cuDriverGetVersion(ctypes.byref(out)) == 0 and out.value > 0:
+                        version = f"cuda-{out.value}"
+                except Exception:
+                    pass
         _DRIVER_VERSION.append(version)
     return _DRIVER_VERSION[0]
 
@@ -404,28 +461,26 @@ def _run_moe_autotuning(
 ) -> Tuple[Any, Any, Any]:
     """Run the actual auto-tuning for MoE kernels on `device` (default: current)."""
     if device is None:
-        with _fork_tuning_rng():
-            return _run_moe_autotuning_on(
-                "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
-            )
+        return _run_moe_autotuning_on(
+            "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
+        )
     # Tune on the operands' card: the tensors and the benchmarks both belong there.
-    with torch.cuda.device(device), _fork_tuning_rng():
+    with torch.cuda.device(device):
         return _run_moe_autotuning_on(
             device, num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
         )
 
 
-def _fork_tuning_rng():
-    """Roll back RNG state after tuning so cold and warm cache runs draw the same random stream."""
-    if os.environ.get("UNSLOTH_MOE_AUTOTUNE_FORK_RNG", "1") == "0":
-        return contextlib.nullcontext()
-    devices = []
-    try:
-        if torch.cuda.is_available():
-            devices = [torch.cuda.current_device()]
-    except Exception:
-        devices = []
-    return torch.random.fork_rng(devices = devices)
+_TUNING_SEED = 0
+
+
+def _tuning_generator(device) -> torch.Generator:
+    """Private generator: a global fork/restore would rewind other threads' draws."""
+    if isinstance(device, int):
+        device = torch.device("cuda", device)
+    generator = torch.Generator(device = torch.device(device))
+    generator.manual_seed(_TUNING_SEED)
+    return generator
 
 
 def _run_moe_autotuning_on(
@@ -441,7 +496,8 @@ def _run_moe_autotuning_on(
     num_tokens = 4096
     total_tokens = num_tokens * top_k
 
-    hidden_states = torch.randn(num_tokens, hidden_dim, device = device, dtype = dtype)
+    gen = _tuning_generator(device)
+    hidden_states = torch.randn(num_tokens, hidden_dim, device = device, dtype = dtype, generator = gen)
 
     gate_up_weights = torch.randn(
         num_experts,
@@ -449,16 +505,19 @@ def _run_moe_autotuning_on(
         hidden_dim,
         device = device,
         dtype = dtype if weight_dtype is None else weight_dtype,
+        generator = gen,
     )
 
-    m_sizes = torch.randint(1, total_tokens // num_experts + 1, (num_experts,), device = device)
+    m_sizes = torch.randint(
+        1, total_tokens // num_experts + 1, (num_experts,), device = device, generator = gen
+    )
     m_sizes = m_sizes * (total_tokens // m_sizes.sum().item())
     diff = total_tokens - m_sizes.sum().item()
     if diff != 0:
         m_sizes[0] += diff
 
     gather_indices = torch.arange(total_tokens, device = device)
-    torch.randperm(total_tokens, out = gather_indices)
+    torch.randperm(total_tokens, out = gather_indices, generator = gen)
 
     # Autotune via the interface function with autotune=True (lets triton tune)
     from .grouped_gemm.interface import (
@@ -500,7 +559,9 @@ def _run_moe_autotuning_on(
     )
 
     logger.info("Autotuning backward dX kernel...")
-    dummy_grad = torch.randn(total_tokens, 2 * intermediate_dim, device = device, dtype = dtype)
+    dummy_grad = torch.randn(
+        total_tokens, 2 * intermediate_dim, device = device, dtype = dtype, generator = gen
+    )
     _ = grouped_gemm_dX(
         dY = dummy_grad,
         W = gate_up_weights,

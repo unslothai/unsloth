@@ -173,6 +173,11 @@ def _output_head(trainer, model):
     weight = getattr(head, "weight", None)
     if not isinstance(weight, torch.Tensor) or weight.dim() != 2:
         return None, None
+    config = getattr(unwrapped, "config", None)
+    for holder in (config, getattr(config, "text_config", None)):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return None, None
     if weight.dtype not in _FLOAT_HEAD_DTYPES or hasattr(weight, "quant_state"):
         return None, None
     if type(weight).__name__ == "DTensor":
@@ -481,9 +486,8 @@ def unsloth_fused_dpo_concatenated_forward(
             )
 
     if getattr(args, "rpo_alpha", None) is not None or "sft" in loss_type:
-        # F.cross_entropy(chosen logits[:, :-1], labels[:, :-1], ignore_index = 0), mean over kept tokens.
-        chosen_labels = labels[:num_examples, :-1]
-        keep = chosen_labels != 0
+        # Mask by completion, not token id: legacy TRL's ``ignore_index = 0`` dropped real id-0 tokens.
+        keep = loss_mask[:num_examples, :-1]
         output["nll_loss"] = -(unrolled_logps[:num_examples, :-1] * keep).sum() / keep.sum()
 
     if "ipo" in loss_type:
@@ -491,21 +495,22 @@ def unsloth_fused_dpo_concatenated_forward(
 
     ld_alpha = getattr(args, "ld_alpha", None)
     if ld_alpha is not None and not is_ref_model:
-        completion_lengths = loss_mask.sum(dim = 1)
-        chosen_lengths = completion_lengths[:num_examples]
-        rejected_lengths = completion_lengths[num_examples:]
-        public_lengths = torch.min(chosen_lengths, rejected_lengths)
-        public_lengths = torch.cat([public_lengths, public_lengths], dim = 0)
-        seq_len = per_token_logps.size(1)
-        position_ids = torch.arange(seq_len, device = per_token_logps.device).expand_as(
-            per_token_logps
-        )
-        ld_mask = position_ids < public_lengths.unsqueeze(1)
-        mask = position_ids < completion_lengths.unsqueeze(1)
-        front_mask = (ld_mask & mask).float()
-        rear_mask = (~ld_mask & mask).float()
-        front_logps = (per_token_logps * front_mask).sum(dim = 1)
-        rear_logps = (per_token_logps * rear_mask).sum(dim = 1)
+        # LD positions count from the first completion token (TRL 1.x), not absolute position.
+        if padding_free:
+            comp_mask = loss_mask.new_zeros(attention_mask.shape)
+            comp_mask[attention_mask.bool()] = torch.roll(loss_mask, shifts = 1, dims = 1)[0]
+        else:
+            comp_mask = torch.roll(loss_mask, shifts = 1, dims = 1)
+        comp_mask = comp_mask[:, 1:]
+        comp_pos = comp_mask.cumsum(dim = 1)
+        comp_lens = comp_mask.sum(dim = 1)
+        public_lengths = torch.minimum(comp_lens[:num_examples], comp_lens[num_examples:])
+        public_lengths = torch.cat([public_lengths, public_lengths], dim = 0).unsqueeze(1)
+        front_mask = comp_mask & (comp_pos <= public_lengths)
+        rear_mask = comp_mask & (comp_pos > public_lengths)
+        ld_logps = per_token_logps[:, 1:]
+        front_logps = (ld_logps * front_mask).sum(dim = 1)
+        rear_logps = (ld_logps * rear_mask).sum(dim = 1)
         all_logps = front_logps + ld_alpha * rear_logps
 
     output["chosen_logps"] = all_logps[:num_examples]
@@ -991,10 +996,17 @@ def unsloth_fused_dpo_compute_loss_v1(
             logits = delta_score * self.beta
             log_ratio_modulation = torch.sigmoid(logits / self.args.discopop_tau)
             logistic_component = -F.logsigmoid(logits)
-            exp_component = torch.exp(-logits)
+            # exp(-logits) overflows to inf * 0 = NaN; log space there, each where-branch fed a safe input (NaN grads).
+            overflow = logits < -0.9 * math.log(torch.finfo(logits.dtype).max)
+            direct = torch.where(overflow, torch.zeros_like(logits), logits)
+            log_space = torch.where(overflow, logits, torch.full_like(logits, -1.0))
+            modulated_exp_component = torch.where(
+                overflow,
+                torch.exp(F.logsigmoid(log_space / self.args.discopop_tau) - log_space),
+                torch.exp(-direct) * log_ratio_modulation,
+            )
             per_sequence_loss = (
-                logistic_component * (1 - log_ratio_modulation)
-                + exp_component * log_ratio_modulation
+                logistic_component * (1 - log_ratio_modulation) + modulated_exp_component
             )
         elif loss_type == "sft":
             # F.cross_entropy over the chosen completion tokens == -mean of their logps.

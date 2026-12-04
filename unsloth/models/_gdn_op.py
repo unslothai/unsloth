@@ -3,6 +3,7 @@
 
 """fla chunk_gated_delta_rule as opaque op (training backward) so DeltaNet compiles as one graph."""
 
+import functools
 import inspect
 import os
 from typing import Optional
@@ -191,12 +192,18 @@ def varlen_ok() -> bool:
     return _VARLEN[0]
 
 
+# inspect.signature costs ~12 us, otherwise paid on every packed fwd / bwd / recompute call.
+@functools.lru_cache(maxsize = None)
+def _takes_chunk_indices(fn):
+    return "chunk_indices" in inspect.signature(fn).parameters
+
+
 def _varlen_kwargs(fn, cu_seqlens):
     """cu_seqlens (+ the chunk_indices fla's Function derives from it) for fla's fwd / bwd."""
     if cu_seqlens is None:
         return {}
     kwargs = {"cu_seqlens": cu_seqlens}
-    if "chunk_indices" in inspect.signature(fn).parameters:
+    if _takes_chunk_indices(fn):
         from fla.ops.utils.index import prepare_chunk_indices
         kwargs["chunk_indices"] = prepare_chunk_indices(cu_seqlens, 64)
     return kwargs

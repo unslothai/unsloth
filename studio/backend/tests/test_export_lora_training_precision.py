@@ -180,3 +180,75 @@ def test_lora_only_export_reads_precision_from_loaded_hub_revision(tmp_path, mon
     assert ok, message
     exported = json.loads((out / "adapter_config.json").read_text())
     assert {k: exported.get(k) for k in KEYS} == STAMPS[0]
+
+
+@pytest.mark.parametrize("save_directory", ["", "export"])
+def test_lora_export_of_a_gguf_run_names_its_base_only_locally(
+    tmp_path, monkeypatch, save_directory
+):
+    from utils.models.gguf_training import gguf_training_base
+
+    model = _peft_model()
+    source = _trained_adapter(tmp_path / "run", model, STAMPS[1])
+    base = tmp_path / "base" / "Qwen3-0.6B-Q4_K_M.gguf"
+    base.parent.mkdir()
+    base.write_bytes(b"GGUF")
+    pushed = []
+
+    def upload_folder(folder_path, repo_id, repo_type, ignore_patterns):
+        pushed.append(json.loads((Path(folder_path) / "adapter_config.json").read_text()))
+
+    monkeypatch.setattr(
+        export_mod, "HfApi", lambda token = None: SimpleNamespace(upload_folder = upload_folder)
+    )
+    monkeypatch.setattr(export_mod, "_open_hub_repo", lambda hf_api, repo_id, private: repo_id)
+    monkeypatch.setattr(export_mod, "_publish_unsloth_model_card", lambda *a: None)
+    backend = _backend(monkeypatch, tmp_path, model, source)
+    backend._gguf_base = str(base)
+    out = tmp_path / save_directory if save_directory else None
+
+    ok, message, _ = backend.export_lora_adapter(
+        str(out) if out else "", push_to_hub = True, repo_id = "owner/adapter", hf_token = "t"
+    )
+
+    assert ok, message
+    assert pushed and "unsloth_gguf_file" not in pushed[0]
+    if out:
+        assert gguf_training_base(str(out)) == str(base)
+
+
+def test_hub_uploads_skip_the_local_gguf_lora_record():
+    from utils.models.gguf_training import GGUF_LORA_RECORD
+    assert GGUF_LORA_RECORD in export_mod._HUB_UPLOAD_IGNORE
+
+
+@pytest.mark.parametrize("offload_layers, expected", [("auto", None), (6, 6)])
+def test_export_reload_of_a_gguf_run_forwards_a_fixed_offload_count(
+    tmp_path, monkeypatch, offload_layers, expected
+):
+    import sys
+
+    calls = []
+
+    class _FastLanguageModel:
+        @staticmethod
+        def from_pretrained(**kwargs):
+            calls.append(kwargs)
+            return MagicMock(), MagicMock()
+
+    monkeypatch.setitem(
+        sys.modules, "unsloth", SimpleNamespace(FastLanguageModel = _FastLanguageModel)
+    )
+    monkeypatch.setattr(export_mod, "_IS_MLX", False)
+    monkeypatch.setattr(export_mod, "_gguf_training_base", lambda _p: str(tmp_path / "base.gguf"))
+    monkeypatch.setattr(export_mod, "_checkpoint_load_refusal", lambda *a: None)
+    monkeypatch.setattr(export_mod, "_multi_gpu_device_map_kwargs", lambda: {})
+    monkeypatch.setattr("core.export.decision.decision_kind", lambda _p: None)
+    backend = export_mod.ExportBackend.__new__(export_mod.ExportBackend)
+    backend.cleanup_memory = lambda: None
+
+    ok, message = backend.load_checkpoint(str(tmp_path), offload_layers = offload_layers)
+
+    assert ok, message
+    assert calls[0]["gguf_packed"] is True
+    assert calls[0].get("offload_layers") == expected

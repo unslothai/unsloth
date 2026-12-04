@@ -896,6 +896,26 @@ def _version_satisfies(version: str, specifier: str) -> bool:
         return False
 
 
+# torchvision 0.26 dropped io.VideoReader, which datasets < 4.8.4 imports unguarded; the installer
+# swaps the datasets pin for this one under torchvision 0.26+, so boot checks must accept it.
+DATASETS_VIDEOREADER_SAFE_SPEC = "datasets==4.8.4"
+
+
+def torchvision_lacks_videoreader(version: Optional[str]) -> bool:
+    match = re.match(r"\s*(\d+)\.(\d+)", version or "")
+    return bool(match) and (int(match.group(1)), int(match.group(2))) >= (0, 26)
+
+
+def _torchvision_version(installed: Optional[Dict[str, str]]) -> Optional[str]:
+    if installed is not None:
+        return installed.get("torchvision")
+    try:
+        from importlib.metadata import version
+        return version("torchvision")
+    except Exception:
+        return None
+
+
 def missing_requirements(
     req_file: Optional[Path] = None, installed: Optional[Dict[str, str]] = None
 ) -> List[str]:
@@ -917,6 +937,10 @@ def missing_requirements(
         name, marker, specifier = parsed
         if not _marker_applies(marker):
             continue
+        if _canonical(name) == "datasets" and torchvision_lacks_videoreader(
+            _torchvision_version(installed)
+        ):
+            specifier = DATASETS_VIDEOREADER_SAFE_SPEC[len("datasets") :]
         if installed is not None:
             version = installed.get(_canonical(name))
             if version is None or not _version_satisfies(version, specifier):

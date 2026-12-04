@@ -41,6 +41,10 @@ class _STE(torch.autograd.Function):
         return grad, None
 
 
+def nvfp4_nonzero_per_tensor_scale(scale):
+    return torch.where(scale == 0, torch.ones_like(scale), scale)
+
+
 def _qdq_2d_or_3d(w, quantizer):
     """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last and contiguous) with a torchao quantizer / config."""
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
@@ -62,7 +66,7 @@ def _qdq_2d_or_3d(w, quantizer):
                 if dims
                 else torch.max(torch.abs(w))
             )
-            scale = per_tensor_amax_to_scale(amax)
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
         q = NVFP4Tensor.to_nvfp4(w.contiguous(), per_tensor_scale = scale)
         return q.dequantize(w.dtype)
     if name == "MXFakeQuantizeConfig":
@@ -232,6 +236,19 @@ def _expert_stacks(model):
                 continue
             fqn = f"{name}.{attr}" if name else attr
             out.append((fqn, owner, attr, proj, p))
+    return out
+
+
+def _swapped_out_stacks(model):
+    from ._qat_lora_merged_experts import swapped_blocks_of
+
+    out = []
+    for name, owner in model.named_modules():
+        for attr, _ in _STACK_NAMES:
+            p = owner._parameters.get(attr)
+            if p is not None and p.dim() != 3 and p.numel() == 0:
+                if swapped_blocks_of([p]):
+                    out.append(f"{name}.{attr}" if name else attr)
     return out
 
 
@@ -667,6 +684,15 @@ def prepare_expert_stacks_for_qat(
     changes. Stacks without an adapter are rounded as above."""
     if not _enabled():
         return 0
+    swapped_out = _swapped_out_stacks(model)
+    if swapped_out:
+        import warnings
+        warnings.warn(
+            f"Unsloth: offload_layers swapped {len(swapped_out)} MoE expert weight stack(s) to host memory before QAT "
+            f"was applied ({swapped_out[0]}, ...), so QAT leaves them unquantized and the quantized export of those "
+            "experts is not what training saw. Pass offload_layers to get_peft_model instead of from_pretrained.",
+            stacklevel = 3,
+        )
     stacks = _expert_stacks(model)
     if not stacks:
         return 0
@@ -677,7 +703,8 @@ def prepare_expert_stacks_for_qat(
         reason, merged_stacks = _merged_stack_plan(model, torchao_config, stacks)
         if reason is not None:
             raise ValueError(
-                "Unsloth: qat_lora_merged = True cannot train this model: " + reason + "."
+                "Unsloth: qat_lora_mode = 'merged' cannot train this model: " + reason + ". "
+                "Pass qat_lora_mode = 'base' to fake quantize the frozen base only."
             )
         if merged_stacks and refuse_rounding:
             # The merged stacks replace the 16-bit weights with Q(W + delta) - delta: checked before any changes.
@@ -687,9 +714,17 @@ def prepare_expert_stacks_for_qat(
                 "qat_lora_mode = 'base' and set "
                 f"{EXPERT_STACKS_ENV}=0 to leave the expert stacks unquantized, or train without it."
             )
-    merged_count = merged_bytes = 0
+    merged_count = merged_bytes = host_bytes = 0
     skipped, covered, cache, to_round = [], 0, {}, []
-    for fqn, owner, attr, proj, p in stacks:
+    auto_host = False
+    if merged_stacks:
+        from ._qat_lora_merged_experts import auto_masters_on_host
+
+        # One decision over every stack, before any is released: per-stack calls would count only their own bytes.
+        auto_host = auto_masters_on_host(
+            [p for _, owner, attr, _, p in stacks if (id(owner), attr) in merged_stacks]
+        )
+    for i, (fqn, owner, attr, proj, p) in enumerate(stacks):
         quantizer, transposed, why = _stack_quantizer(
             torchao_config, fqn, owner, attr, proj, p, cache
         )
@@ -697,12 +732,17 @@ def prepare_expert_stacks_for_qat(
             _skip(why, fqn, skipped)
             continue
         if (id(owner), attr) in merged_stacks:
-            from ._qat_lora_merged_experts import install_merged_expert_stack
+            from ._qat_lora_merged_experts import install_merged_expert_stack, is_master_on_host
+
+            # Release the old stack first, or each stack is held twice on the GPU.
+            stacks[i] = p = None
 
             wrapper, outermost = merged_stacks[(id(owner), attr)]
-            merged_bytes += install_merged_expert_stack(
-                owner, attr, wrapper, outermost, quantizer, transposed
+            nbytes = install_merged_expert_stack(
+                owner, attr, wrapper, outermost, quantizer, transposed, auto_host = auto_host
             )
+            merged_bytes += nbytes
+            host_bytes += nbytes if is_master_on_host(owner, attr) else 0
             merged_count += 1
         elif not p.requires_grad:
             to_round.append((owner, attr, quantizer, transposed, fqn))
@@ -742,7 +782,7 @@ def prepare_expert_stacks_for_qat(
         )
     if merged_count:
         from ._qat_lora_merged_experts import warn_master_memory
-        warn_master_memory(merged_count, merged_bytes)
+        warn_master_memory(merged_count, merged_bytes, host_bytes)
     _attach_wrappers(model)
     return covered
 

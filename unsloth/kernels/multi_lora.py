@@ -1015,6 +1015,15 @@ def _grouped_disabled() -> bool:
     return os.environ.get("UNSLOTH_MULTI_LORA_MOE_GROUPED", "1") == "0"
 
 
+def _expert_gate(base, gate_up: torch.Tensor) -> torch.Tensor:
+    # The class's own epilogue (DeepSeek V4 / Step 3.7 / Bailing clamp); the parity probe rarely hits a clamp.
+    apply_gate = getattr(base, "_apply_gate", None)
+    if callable(apply_gate):
+        return apply_gate(gate_up)
+    gate, up = gate_up.chunk(2, dim = -1)
+    return base.act_fn(gate) * up
+
+
 _WARNED: set = set()
 
 
@@ -1367,8 +1376,7 @@ class MultiLoraExperts(nn.Module):
                 dtype,
                 pair_slots,
             )
-            gate, up = h.chunk(2, dim = -1)
-            inter = base.act_fn(gate) * up
+            inter = _expert_gate(base, h)
             # From here on as Unsloth Zoo's MoE forward combines routes: its gate-gradient identity when enabled,
             # then its fused weighted unpermute (deterministic fallback without Triton).
             weights = torch.where(valid, top_k_weights, 0).reshape(-1)[order]
@@ -1653,6 +1661,26 @@ def _token_cross_entropy(logits, shift_labels, ignore_index):
     return _ChunkedTokenCrossEntropy.apply(logits, shift_labels, ignore_index, chunk)
 
 
+def _hidden_token_cross_entropy(hidden, head, shift_labels, ignore_index):
+    from unsloth_zoo.fused_losses.fused_linear import fused_linear_logprobs
+
+    weight, bias, (multiply, divide, softcap) = head
+    # No hidden[:, :-1] copy: the padded last position is masked out, so it gets no gradient.
+    labels = F.pad(shift_labels, (0, 1), value = ignore_index)
+    valid = labels != ignore_index
+    logps = fused_linear_logprobs(
+        hidden,
+        weight,
+        torch.where(valid, labels, 0),
+        bias = bias,
+        mask = valid,
+        logit_scale_multiply = multiply,
+        logit_scale_divide = divide,
+        logit_softcapping = softcap,
+    )
+    return -logps[:, :-1]
+
+
 def per_adapter_loss(
     logits: torch.Tensor,
     labels: torch.Tensor,
@@ -1663,6 +1691,7 @@ def per_adapter_loss(
     model: Optional[nn.Module] = None,
     num_items_in_batch: Optional[torch.Tensor] = None,
     grad_scale: Optional[torch.Tensor] = None,
+    head: Optional[tuple] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Causal LM loss averaged within each adapter, summed over adapters.
 
@@ -1670,10 +1699,16 @@ def per_adapter_loss(
     gradient accumulation ``num_items_in_batch`` = per-adapter ``adapter_token_counts`` summed over the window.
     ``grad_scale``: per-row (B,) or per-token (B, T) fp32 factor on each logit's gradient (fp16 loss
     scaling), applied before the gradient is rounded to the logits dtype; values stay unscaled.
+    ``head``: ``(weight, bias, (multiply, divide, softcap))`` of the lm_head; ``logits`` are hidden states (B, T, H).
     Returns (total, this rank's per-adapter losses).
     """
     shift_labels = labels[:, 1:]
-    token_loss = _token_cross_entropy(logits, shift_labels.to(logits.device), ignore_index)
+    if head is None:
+        token_loss = _token_cross_entropy(logits, shift_labels.to(logits.device), ignore_index)
+    else:
+        token_loss = _hidden_token_cross_entropy(
+            logits, head, shift_labels.to(logits.device), ignore_index
+        )
     if grad_scale is not None:
         scale = grad_scale.to(token_loss)
         scale = scale[:, :-1] if scale.dim() == 2 else scale[:, None]
