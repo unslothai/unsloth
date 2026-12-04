@@ -955,6 +955,14 @@
       "reason": "Standalone fallback when loaded without its package (tests): loads the sibling state_size.py beside this shipped file, path built from __file__."
     },
     {
+      "file": "unsloth/optimizers/bf16_stochastic_rounding.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4a0b8c410978c64b",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the sibling own_8bit.py beside this shipped file under a literal module name, path built from __file__."
+    },
+    {
       "file": "unsloth/optimizers/flash_adamw.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
