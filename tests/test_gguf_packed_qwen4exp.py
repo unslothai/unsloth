@@ -955,9 +955,7 @@ def test_tokenizer_reads_without_the_packed_load(fixture, tmp_path):
 
 @pytest.mark.parametrize("pre", ["qwen4", "qwen35"])
 def test_tokenizer_splits_like_qwen35(fixture, tmp_path, pre):
-    """`tokenizer.ggml.pre = qwen4` (Qwen4-35B-A3B) is Qwen3.5's split in llama.cpp and in the model's tokenizer.json.
-    transformers knows no `qwen4` (and older versions no `qwen35`): it fell back to GPT-2's split, which cuts a blank
-    line `\\n\\n` in two, so training and perplexity saw other tokens than llama.cpp and the model's own tokenizer."""
+    """transformers' GPT-2 fallback for an unknown `qwen4` pre-tokenizer cut `\\n\\n` in two."""
     from unsloth._gguf_load import load_gguf_tokenizer_if_missing
 
     tmp, paths, config, model, state, tensors, kv = fixture

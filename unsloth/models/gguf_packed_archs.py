@@ -1805,8 +1805,7 @@ _LLAMA3_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
     r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
-# Qwen3.5's tokenizer.json split (single digits, letters with their marks); llama.cpp maps `qwen35` and `qwen4` (Qwen4,
-# e.g. Qwen4-35B-A3B) to it. Older transformers know neither name; current ones only `qwen35`.
+# Qwen3.5's tokenizer.json split; llama.cpp maps both `qwen35` and `qwen4` to it, transformers lacks `qwen4`.
 _QWEN35_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+"
     r"|\s+(?!\S)|\s+"
