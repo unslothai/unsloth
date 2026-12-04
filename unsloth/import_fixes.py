@@ -4471,8 +4471,7 @@ def _cast_fp8_dequantize_to_model_dtype(op_cls):
             return model.get_parameter(name).dtype
         except Exception:
             pass
-        # A converter chain (fused MoE experts) keys its output by source pattern; the chain fills `layer`.
-        # Unscaled tensors there pass through in the checkpoint dtype: a float32 load kept bf16 experts.
+        # Fused-expert chains key output by source pattern and pass unscaled tensors through uncast.
         if not layer:
             return None
         try:

@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A dequantizing FP8 load (CPU, or a GPU below sm_89) runs fused MoE experts through a converter chain whose
-Fp8Dequantize keys its output by source pattern and passes unscaled tensors through in the checkpoint dtype.
-A float32 load of a checkpoint with bf16 expert stacks kept them bf16 (mixed-dtype model; its own save then
-reloaded as float32 and the logits moved by 2.5e-4). The cast must reach those tensors too."""
+"""A dequantizing FP8 load (CPU, GPU below sm_89) passes unscaled fused-expert tensors through Fp8Dequantize's
+chain path in the checkpoint dtype: a float32 load kept bf16 expert stacks."""
 
 import importlib.util
 import pathlib
@@ -66,7 +64,7 @@ def test_named_output_keeps_every_list_element():
 def test_one_byte_layer_dtype_is_not_a_cast_target():
     fp8 = getattr(torch, "float8_e4m3fn", None)
     if fp8 is None:
-        pytest.skip("no float8 dtype")
+        pytest.skip(reason = "torch build lacks float8_e4m3fn, so no one-byte layer dtype to test")
     stack = [torch.randn(4, 4, dtype = torch.bfloat16)]
     out = _op({"experts.*.gate_proj.weight": stack}).convert(
         {}, full_layer_name = "gate_up_proj", model = _Experts(fp8)
@@ -82,7 +80,9 @@ def test_transformers_fp8_dequantize_chain():
         or not hasattr(op_cls, "_dequantize_one")
         or not hasattr(torch, "float8_e4m3fn")
     ):
-        pytest.skip("transformers without the chained Fp8Dequantize")
+        pytest.skip(
+            reason = "transformers < 5.5 has no chain-path Fp8Dequantize (_dequantize_one) to patch"
+        )
 
     class Dequantize(op_cls):
         pass
