@@ -25,8 +25,6 @@ _OFF_WORDS = ("0", "off", "false", "no", "none")
 _MAX_ELEMS = (1 << 31) - 1
 # Autotune key: rows rounded up to a power of two (capped), so a new resolution reuses a tuned config.
 _MAX_BUCKET = 8192
-# Row bucket of a traced call whose row count is symbolic: one fixed key, no per-M tuning, no guard.
-_TRACED_BUCKET = 0
 # Older Triton: Triton 3.0 compile failures can kill the process; 3.2 is the oldest the kernel was built against.
 _MIN_TRITON = (3, 2)
 # An autotune that hit an OOM retries the shape after this many seconds, doubling up to the cap.
@@ -238,15 +236,11 @@ def source_digest() -> str:
         return "unknown"
 
 
-def _bucket(m: Any) -> int:
-    # A symbolic row count (dynamic-shape trace) gets one fixed key: Inductor tunes a user kernel once per compiled
-    # graph anyway, and a SymInt key would re-tune per M wherever Triton's own autotuner runs it. No guard either way.
-    if isinstance(m, int):
-        b = 1
-        while b < m and b < _MAX_BUCKET:
-            b *= 2
-        return b
-    return _TRACED_BUCKET
+def _bucket(m: int) -> int:
+    b = 1
+    while b < m and b < _MAX_BUCKET:
+        b *= 2
+    return b
 
 
 _ARCH: dict = {}
@@ -322,7 +316,6 @@ def _launch(
         raise
 
     def grid(meta: dict) -> tuple:
-        # -(-x // y): SymInt-safe ceil division
         return (-(-m // meta["BLOCK_M"]) * -(-n // meta["BLOCK_N"]),)
 
     kernel[grid](

@@ -483,7 +483,7 @@ def test_kernel_matches_the_reference_under_the_triton_interpreter(tmp_path):
 def test_traced_op_registers_and_traces_with_fake_tensors():
     # An opaque custom op with a real schema whose fake run gives the right shape / dtype.
     if not tg.available() or not hasattr(torch.library, "custom_op"):
-        pytest.skip("no triton / torch.library.custom_op")
+        pytest.skip(reason = "the op needs Triton and torch.library.custom_op (torch >= 2.4)")
     from torch.fx.experimental.proxy_tensor import make_fx
 
     op = tg._build_op()
@@ -1199,13 +1199,6 @@ def test_autotune_key_names_the_device_arch(monkeypatch):
     a, sa, b, sb, _ = _meta_operands(512, 3072, 3072)
     tg._launch(_Rec(), a, sa, b, sb, None, torch.bfloat16)
     assert seen["ARCH"] == 121 and seen["M_BUCKET"] == 512
-
-
-def test_traced_symbolic_rows_get_one_fixed_bucket():
-    class _Sym:  # a SymInt stand-in: not an int
-        pass
-
-    assert tg._bucket(_Sym()) == tg._TRACED_BUCKET
 
 
 def test_eager_autotune_oom_retries_the_shape_with_backoff(monkeypatch):

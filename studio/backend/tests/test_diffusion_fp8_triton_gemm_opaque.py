@@ -70,7 +70,7 @@ def _clean(monkeypatch):
 
 def _op():
     if not tg.available() or not hasattr(torch.library, "custom_op"):
-        pytest.skip("no triton / torch.library.custom_op")
+        pytest.skip(reason = "the op needs Triton and torch.library.custom_op (torch >= 2.4)")
     op = tg._build_op()
     assert op is not None, tg.describe()
     return op
