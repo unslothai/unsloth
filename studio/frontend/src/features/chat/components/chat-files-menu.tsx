@@ -202,8 +202,7 @@ function ChatFileRow({
     <li
       className={cn(
         "flex items-center gap-1 rounded-full hover:bg-accent",
-        active &&
-          "group-not-has-[li:hover]/files:bg-accent [@media(hover:none)]:bg-accent",
+        active && "bg-[var(--chat-file-selection,var(--accent))]",
       )}
       onPointerMove={(event) => {
         // A layout shift or scroll under a still mouse also sends pointermove, with no movement.
@@ -484,7 +483,7 @@ function ChatFilesContents({
           onScroll={cancelHover}
           onKeyDown={navigateRows}
           className={cn(
-            "group/files mt-1 min-h-0 max-h-80 overflow-y-auto overscroll-contain",
+            "mt-1 min-h-0 max-h-80 overflow-y-auto overscroll-contain [@media(hover:hover)]:has-[li:hover]:[--chat-file-selection:transparent]",
             preview && "max-sm:max-h-[26dvh]",
           )}
         >
