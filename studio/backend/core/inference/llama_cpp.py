@@ -32452,6 +32452,7 @@ class LlamaCppBackend:
                         )
                         if self._moe_cache_on_any_spill(model_path):
                             _spill_mtp_share = _moe_resident_share_now()
+                        _raise_rides_cache = False
                     # Sized last, so it takes only RAM the decisions above (priced at the default) left.
                     if (
                         cache_ram is None
@@ -32535,6 +32536,7 @@ class LlamaCppBackend:
                     _placement_unpriced = True
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                    _raise_rides_cache = False
                     # A half-built snapshot is no price: a throw can leave a partial footprint.
                     _spill_inputs = None
                     # Nor is a ceiling the fallback's own fitter may spill past.
@@ -34147,6 +34149,29 @@ class LlamaCppBackend:
                     logger.info(
                         "MoE experts spill to pinned system RAM on one GPU; adding "
                         "--moe-cache-mib auto so llama.cpp caches hot experts in VRAM."
+                    )
+                elif _raise_rides_cache and self._moe_spill_batch_restore is not None:
+                    # The cache the full raise counted on is not added (not pinned, not the fitter's
+                    # split): residency decides again, on the -ub emitted above.
+                    _partial = _partial_raise()
+                    if _partial is None:
+                        (
+                            _,
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        ) = _pre_raise
+                    _ub_now = str(n_ubatch if n_ubatch is not None else _DEFAULT_LLAMA_N_UBATCH)
+                    cmd[cmd.index("--ubatch-size") + 1] = _ub_now
+                    if self._moe_spill_batch_tokens is not None:
+                        _tok_raised = self._moe_spill_batch_tokens[0]
+                        _tok_raised[_tok_raised.index("--ubatch-size") + 1] = _ub_now
+                    logger.info(
+                        "MoE experts: no expert cache to serve the evicted experts; "
+                        "--ubatch-size %s instead of %s.",
+                        _ub_now,
+                        _spill_n_ubatch,
                     )
 
                 # Without --flash-attn a build cannot run a quantized V cache; reset V before the logged launch, keeping length so _spec_start still indexes the tokens.

@@ -5530,6 +5530,26 @@ def test_a_raise_the_cache_would_serve_falls_back_when_ram_cannot_pin_it(
 
 
 @pytest.mark.parametrize(
+    "load_kwargs",
+    [dict(load_mode = "mmap"), dict(extra_args = ["--load-mode", "mmap"])],
+    ids = ["setting", "extras"],
+)
+@pytest.mark.parametrize("partials, ubatch", [((1536, 1024), "1536"), ((), "512")])
+def test_a_raise_the_cache_would_serve_falls_back_on_an_mmap_load(
+    tmp_path, _moe_cache_host, monkeypatch, load_kwargs, partials, ubatch
+):
+    # The tight_cache plan under mmap: the cache is pinned-only, so it never serves the raise.
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], **load_kwargs)
+
+    assert not _has_moe_cache(cmd), cmd
+    assert _ubatch_values(cmd)[0] == ubatch, cmd
+    assert "--ubatch-size" in backend._moe_spill_batch_tokens[0], backend._moe_spill_batch_tokens
+    assert ubatch in backend._moe_spill_batch_tokens[0]
+
+
+@pytest.mark.parametrize(
     "cache_switch, cached",
     # Raise costs ~5% of experts (under the 10% rule), so it stays with or without the cache.
     [("auto", True), ("off", False)],
