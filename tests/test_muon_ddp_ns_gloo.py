@@ -110,11 +110,11 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
         if stack_bytes is not None:
             M._MAX_STACK_BYTES = stack_bytes
         calls, gathers, live, unreceived = [], [], [], [0]
-        ns, gather, receive = M.zeropower_via_newtonschulz, M._all_gather, M.UnslothMuon._ns_receive
+        ns, gather, receive = M._orthogonalize_owned, M._all_gather, M.UnslothMuon._ns_receive
 
-        def counted(X, *args, **kwargs):
-            calls.append(X.shape[0])
-            return ns(X, *args, **kwargs)
+        def counted(holder, *args, **kwargs):
+            calls.append(holder[0].shape[0])
+            return ns(holder, *args, **kwargs)
 
         def gathered(
             tensor,
@@ -131,7 +131,7 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
             unreceived[0] -= 1
             return receive(self, *args, **kwargs)
 
-        M.zeropower_via_newtonschulz = counted
+        M._orthogonalize_owned = counted
         M._all_gather = gathered
         M.UnslothMuon._ns_receive = received
         subgroups = mode.startswith("subgroups")
