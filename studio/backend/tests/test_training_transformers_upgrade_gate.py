@@ -189,6 +189,27 @@ def test_adapter_without_config_is_judged_by_its_base(monkeypatch):
     assert _call(inf_mod, model = "someone/muse-glimmer-lora").requires_trust_remote_code is False
 
 
+def test_unreadable_base_config_keeps_the_fallback_for_an_adapter(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(
+        "utils.models.model_config.get_base_model_from_lora_identifier",
+        lambda *a, **k: "unsloth/Muse-Glimmer-30B",
+    )
+    # A readable adapter-side config must not stand in for a gated or unreachable base.
+    monkeypatch.setattr(
+        tv,
+        "_load_config_json",
+        lambda target, *a, **kw: None
+        if target == "unsloth/Muse-Glimmer-30B"
+        else {"model_type": "muse_glimmer"},
+    )
+    assert _call(inf_mod, model = "someone/muse-glimmer-lora").requires_trust_remote_code is True
+
+
 def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
     import utils.transformers_version as tv

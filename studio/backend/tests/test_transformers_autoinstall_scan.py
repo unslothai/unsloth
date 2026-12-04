@@ -196,6 +196,28 @@ def test_typosquatted_plan_package_is_flagged(index):
     assert result.status == ps.FLAGGED and "tokenizers" in result.reason
 
 
+def test_shadow_deps_from_compat_plan_are_expected(index):
+    # transformers 5.26 (Qwen4): compat_plan pins hub 2.x, kernels and their deps into the sidecar.
+    from utils.transformers_version import _venv_t5_latest_packages
+
+    index.requires += ["kernels<0.20,>=0.19.1"]
+    extras = (
+        "huggingface-hub==2.6.0",
+        "hf-xet==1.8.0",
+        "tokenizers==0.23.3",
+        "kernels==0.19.1",
+        "tomlkit==0.15.3",
+        "click==8.5.1",
+        "httpx2==2.18.0",
+        "httpcore2==2.18.0",
+    )
+    result = ps.scan_pypi_install(_venv_t5_latest_packages(VERSION, extras))
+    assert result.status == ps.CLEAN, result.reason
+    assert (
+        ps.scan_pypi_install((f"transformers=={VERSION}", "kernals==0.19.1")).status == ps.FLAGGED
+    )
+
+
 def test_typosquatted_dependency_is_flagged(index):
     index.requires.append("requestss>=2")
     result = ps.scan_pypi_install(PLAN)
