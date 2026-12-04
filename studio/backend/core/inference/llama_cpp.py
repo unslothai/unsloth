@@ -4323,13 +4323,17 @@ def _single_file_bundled_table(
     hf_token: Optional[str],
     tables: Sequence[EngramTable],
     offline: bool,
+    load_path: Optional[str] = None,
 ) -> Optional[EngramTable]:
-    """The table inside the single-file quant this load reads: the complete cached copy
-    ``_download_gguf`` reuses (possibly an older revision), else the Hub's current file."""
+    """The table inside the single-file quant this load reads: ``load_path`` for a path load, else
+    the complete cached copy ``_download_gguf`` reuses (possibly an older revision), else the
+    Hub's current file."""
     from core.inference.engram_tables import single_file_bundled_table
     from hub.utils.gguf_lookup_tables import local_lookup_info, remote_lookup_info
 
-    path = cached_gguf_for_load(hf_repo, hf_variant, verify_sizes = True, hf_token = hf_token)
+    path = load_path or cached_gguf_for_load(
+        hf_repo, hf_variant, verify_sizes = True, hf_token = hf_token
+    )
     if path is not None:
         table_bytes = local_lookup_info(path, "auto")[1]
     elif offline:
@@ -4342,7 +4346,11 @@ def _single_file_bundled_table(
 
 
 def _resolve_engram_swap(
-    hf_repo: str, hf_variant: Optional[str], hf_token: Optional[str], precision: str
+    hf_repo: str,
+    hf_variant: Optional[str],
+    hf_token: Optional[str],
+    precision: str,
+    load_path: Optional[str] = None,
 ) -> Optional[EngramSwap]:
     """Engram table for precision, or None if the quant ships it; ValueError if unpublished."""
     gguf_filename, shards = _resolve_variant_gguf_files(hf_repo, hf_variant, hf_token)
@@ -4382,7 +4390,7 @@ def _resolve_engram_swap(
         return None
     if bundled is None and len(split) == 1:
         own = _single_file_bundled_table(
-            hf_repo, hf_variant, split[0], sizes.get(split[0]), hf_token, tables, offline
+            hf_repo, hf_variant, split[0], sizes.get(split[0]), hf_token, tables, offline, load_path
         )
         if own is not None and own.precision == table.precision:
             return None
@@ -26413,7 +26421,12 @@ class LlamaCppBackend:
                 )
             with _hf_offline_if_unreachable():
                 engram_swap = _resolve_engram_swap(
-                    engram_repo, hf_variant, hf_token, engram_precision
+                    engram_repo,
+                    hf_variant,
+                    hf_token,
+                    engram_precision,
+                    # Only a load with no repo opens gguf_path itself.
+                    load_path = None if hf_repo else gguf_path,
                 )
             if engram_swap is None:
                 # The quant's own table: the same load as naming none, so it dedupes like one.

@@ -814,8 +814,14 @@ class TestCachedQuantLoads:
         table = _write(snap / _table_name("Q5_1"), b"x")
         seen = {}
 
-        def resolve(repo, variant, token, precision):
-            seen["repo"] = repo
+        def resolve(
+            repo,
+            variant,
+            token,
+            precision,
+            load_path = None,
+        ):
+            seen["repo"], seen["load_path"] = repo, load_path
             return lc.EngramSwap(EngramTable(precision, _table_name(precision), 1), None)
 
         monkeypatch.setattr(lc, "_resolve_engram_swap", resolve)
@@ -825,6 +831,7 @@ class TestCachedQuantLoads:
         backend.probe_server_capabilities = lambda b: {**probe(b), "supports_ple": True}
         cmd = _launch(backend, gguf, hf_variant = "UD-IQ1_S", engram_precision = "Q5_1")["cmd"]
         assert seen["repo"] == REPO
+        assert seen["load_path"] == gguf
         assert cmd[cmd.index("--ple") + 1] == table
         assert backend._engram_precision == "Q5_1"
 
@@ -1180,6 +1187,26 @@ class TestSingleFileQuants:
         swap = lc._resolve_engram_swap(SINGLE_REPO, "UD-IQ1_S", None, "Q8_0")
         assert swap.table.precision == "Q8_0"
         assert lc._resolve_engram_swap(SINGLE_REPO, "UD-IQ1_S", None, "IQ4_NL") is None
+
+    def test_a_path_load_reads_its_own_file(self, monkeypatch):
+        import hub.utils.gguf_lookup_tables as glt
+
+        # The copy a repo load would reuse carries Q8_0; the file the path load opens, IQ4_NL.
+        self._hub(monkeypatch, 0)
+        monkeypatch.setattr(lc, "cached_gguf_for_load", lambda *a, **k: "/cache/other.gguf")
+        monkeypatch.setattr(
+            glt,
+            "local_lookup_info",
+            lambda path, *a: (
+                "qwen4exp",
+                SINGLE_TABLES["Q8_0" if path == "/cache/other.gguf" else "IQ4_NL"] - 192,
+            ),
+        )
+        swap = lc._resolve_engram_swap(
+            SINGLE_REPO, "UD-IQ1_S", None, "Q8_0", load_path = "/cache/picked.gguf"
+        )
+        assert swap.table.precision == "Q8_0"
+        assert lc._resolve_engram_swap(SINGLE_REPO, "UD-IQ1_S", None, "Q8_0") is None
 
     def test_an_unreadable_header_still_swaps(self, monkeypatch):
         self._hub(monkeypatch, 0)
