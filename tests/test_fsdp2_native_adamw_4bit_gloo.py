@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""optim = "adamw_4bit_unsloth" under native FSDP2 (gloo world of 2, CPU): AdamW4bit steps each rank's local
-shard of the DTensor parameters with 4-bit state per shard, tracks torch AdamW on the same sharded model, and
-native_save_optimizer / native_load_optimizer round trip it (float32 moments in the file, 4-bit codes again
-after the resume)."""
-
 import importlib.util
 import multiprocessing
 import os
@@ -31,7 +26,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def _load_adamw_4bit():
     """unsloth/optimizers/adamw_4bit.py without importing the unsloth package (which needs a GPU)."""
-    _load_native()  # the unsloth / unsloth.models stubs
+    _load_native()
     if "unsloth.optimizers" not in sys.modules:
         pkg = types.ModuleType("unsloth.optimizers")
         pkg.__path__ = [os.path.join(REPO, "unsloth", "optimizers")]
@@ -72,7 +67,6 @@ def _case(native, rank, tmp):
     config = native.FSDP2Config(param_dtype = torch.float32)
     res = {}
 
-    # Same sharded model and data: torch AdamW (float32 moments) against the 4-bit AdamW.
     ref_model = native.shard_model(_model(2), config)
     ref_opt = torch.optim.AdamW(ref_model.parameters(), lr = 1e-3, weight_decay = 0.01)
     ref_losses = [_step(ref_model, ref_opt, step, rank).item() for step in range(1, 7)]
@@ -82,7 +76,6 @@ def _case(native, rank, tmp):
     opt = A.AdamW4bit(model.parameters(), lr = 1e-3, weight_decay = 0.01, min_4bit_numel = 256)
     losses = [_step(model, opt, step, rank).item() for step in (1, 2, 3, 4)]
     res["state_4bit"], res["state_32bit"] = _kinds(opt)
-    # Every state tensor is a plain tensor of this rank's shard, not of the whole parameter.
     shard_sized = all(
         st["m_codes"].numel() * 2 == p._local_tensor.numel()
         for p, st in opt.state.items()
@@ -122,7 +115,6 @@ def _case(native, rank, tmp):
 
 
 def _tp_case(rank):
-    """Tensor parallel (colwise / rowwise DTensor shards, DTensor gradients): the same local-shard stepping."""
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor.parallel import (
         ColwiseParallel,
@@ -162,7 +154,6 @@ def _tp_case(rank):
         abs(a - b) / abs(b) for a, b in zip(out["adamw_4bit"], out["adamw"])
     )
 
-    # A replicated weight with a pending Partial(sum) gradient (a custom loop): replicas must step alike.
     from torch.distributed.tensor import DTensor, Partial, Replicate, distribute_tensor
 
     for name in ("partial", "reduced"):
@@ -211,7 +202,6 @@ def _trainer_run(
 
 
 def _trainer_case(native, rank, tmp):
-    """Trainer with optim = "adamw_4bit_unsloth" under native FSDP2: save_steps checkpoint and resume."""
     import torch.distributed as dist
     from test_fsdp2_native_trainer_ckpt_gloo import _stub_unsloth_save
 
@@ -305,7 +295,6 @@ def test_native_fsdp2_steps_saves_and_resumes_4bit_adamw(tmp_path):
     results = _run(str(tmp_path))
     for rank, r in results.items():
         assert r["state_4bit"] > 0 and r["shard_sized"], r
-        # 4-bit moments track float32 AdamW on the same shards (6 steps, lr 1e-3).
         assert r["max_rel_vs_adamw"] < 2e-2, r
         assert (r["resumed_4bit"], r["resumed_32bit"]) == (r["state_4bit"], r["state_32bit"]), r
         assert r["resumed_step"] == [4], r

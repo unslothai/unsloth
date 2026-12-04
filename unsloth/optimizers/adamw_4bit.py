@@ -199,7 +199,6 @@ def _chunks(n, cols):
 
 
 def _dequantize_4bit(st, n, table, eps):
-    """float32 exp_avg / exp_avg_sq (flat) of n elements: what the next step reads from the 4-bit state."""
     tab = table.to(st["m_scale"].device)
     nf4, lv = tab[0:16], tab[32:48]
     cols = st["v_col"].numel() if "v_col" in st else 0
@@ -218,7 +217,6 @@ def _dequantize_4bit(st, n, table, eps):
 
 
 def _quantize_4bit(m, v, st, table, eps, seed):
-    """Inverse of _dequantize_4bit into st's codes and scales (the step's rounding: stochastic for v)."""
     tab = table.to(st["m_scale"].device)
     lv = tab[32:48]
     n = m.numel()
@@ -308,7 +306,6 @@ class AdamW4bit(torch.optim.Optimizer):
         group,
         full_numel = None,
     ):
-        """p is the tensor stepped (a DTensor's local shard); full_numel the whole parameter's size."""
         if int(group.get("optim_bits", 4)) == 32:
             return False
         full = p.numel() if full_numel is None else full_numel
@@ -422,9 +419,7 @@ class AdamW4bit(torch.optim.Optimizer):
                     raise RuntimeError("Unsloth: AdamW4bit does not support sparse gradients.")
                 st = self.state[p]
                 full_numel = p.numel()
-                # DTensor (native FSDP2 / tensor parallel): step this rank's local shard, state per shard. A
-                # gradient placed otherwise (a pending Partial sum on a replicated weight) is first placed like the
-                # weight, or the replicas would step apart.
+                # A pending Partial grad is placed like its weight first, or the replicas would step apart.
                 grad = p.grad
                 if (
                     _is_dtensor(grad)
@@ -488,17 +483,14 @@ class AdamW4bit(torch.optim.Optimizer):
             if torch.is_tensor(t) and k != "step"
         )
 
-    # native FSDP2's optimizer save gathers each exported DTensor state to the writer as it goes
-    # (models/fsdp2_bnb_optim.full_cpu_state_export).
+    # Read by fsdp2_bnb_optim.full_cpu_state_export: state_dict() exports each DTensor param's state per shard.
     _unsloth_exports_local_shards = True
 
     def _slots(self):
         return [(p, group) for group in self.param_groups for p in group["params"]]
 
     def state_dict(self):
-        """4-bit codes as they are. A DTensor parameter's state is exported dequantized, as float32 exp_avg /
-        exp_avg_sq DTensors sharded like the parameter, so the checkpoint does not depend on the world size
-        (and reads like torch AdamW state)."""
+        """DTensor params export float32 moments sharded like the param (not tied to the world size)."""
         state_dict = super().state_dict()
         DTensor = _dtensor_class()
         slots = self._slots()
@@ -559,9 +551,7 @@ class AdamW4bit(torch.optim.Optimizer):
         self.state[p] = st
 
     def load_state_dict(self, state_dict):
-        """Saved 4-bit codes are restored as saved. float32 exp_avg / exp_avg_sq (a DTensor export, a torch AdamW
-        checkpoint) are quantized into this optimizer's own state for the parameter, or for a DTensor parameter its
-        local shard (not bitwise: v rounds stochastically, as in a step)."""
+        """float32 moments are copied or requantized (not bitwise: v rounds stochastically)."""
         # torch would cast float32 scales / moments to the weight dtype: load only the steps, then place each
         # tensor via torch's state policy (state offload swaps it to keep state on the host). Hooks run here so
         # pre hooks see the full dict and post hooks the full state.

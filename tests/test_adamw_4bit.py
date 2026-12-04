@@ -396,7 +396,6 @@ def test_embedding_learning_rate_keeps_embedding_32bit(tmp_path):
 
 
 def test_native_fsdp2_and_tp_accept_4bit_adamw():
-    """AdamW4bit steps DTensor parameters on their local shards (tests/test_fsdp2_native_adamw_4bit_gloo.py)."""
     from types import SimpleNamespace
 
     from unsloth import parallel_capabilities as PC
@@ -413,8 +412,6 @@ def test_native_fsdp2_and_tp_accept_4bit_adamw():
 
 @pytest.mark.parametrize("columns", ["1", "0"])
 def test_dense_moments_load_into_4bit_state(monkeypatch, columns):
-    """float32 exp_avg / exp_avg_sq (torch AdamW, or a sharded export) are quantized into the 4-bit state, and
-    dequantizing it gives the moments back within the 4-bit grid's error."""
     monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_COLUMNS", columns)
     torch.manual_seed(0)
     w = torch.nn.Parameter(torch.randn(64, 256))
