@@ -1,0 +1,196 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import test_llama_cpp_placement as placement  # noqa: E402, I001
+from test_llama_cpp_placement import (  # noqa: F401, E402 -- fixtures by name
+    _discrete_linux_host,
+    _moe_cache_host,
+    _pinned_host_ram,
+)
+
+import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
+
+MIB = 1024**2
+GIB = 1024**3
+
+
+def test_the_spilled_moe_context_search():
+    auto = lc._spilled_moe_auto_ctx
+    kv = lambda c: c * 30_000
+    assert auto(8192, 1 << 20, 10 * GIB, 10 * GIB, kv, kv) == 8192
+    ctx = auto(8192, 1 << 20, 24 * GIB, 4 * GIB, kv, kv)
+    assert ctx % 256 == 0 and kv(ctx) <= 6 * GIB < kv(ctx + 256)
+    ctx = auto(8192, 1 << 20, 24 * GIB, 21 * GIB, kv, kv)
+    assert 4 * GIB + kv(ctx) <= 24 * GIB + 1 and 21 * GIB + kv(ctx) <= 24 * GIB < 21 * GIB + kv(
+        ctx + 256
+    )
+    assert auto(8192, 65536, 80 * GIB, 1 * GIB, kv, kv) == 65536
+    assert auto(8192, 4096, 80 * GIB, 1 * GIB, kv, kv) == 8192
+
+
+_TABLE_TENSORS = {
+    "per_layer_token_embd.weight": int(11 * GIB),
+    "token_embd.weight": int(0.25 * GIB),
+    "output.weight": int(0.4 * GIB),
+}
+
+
+def _spilled_moe(
+    tmp_path,
+    *,
+    moe = True,
+    expert_gib = 20,
+    n_ctx = 0,
+    kv_per_cell = 25 * 1024,
+):
+    backend, gguf = placement._moe_backend(
+        tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = moe
+    )
+    backend._context_length = 1048576
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * kv_per_cell
+    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._gguf_tensor_scan = lambda _path: (
+        "qwen4exp",
+        dict(_TABLE_TENSORS),
+        int(expert_gib * GIB) if moe else 0,
+    )
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(placement._CACHE_CAPS_ON)
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    cmd = placement._launch(backend, gguf, n_ctx = n_ctx)["cmd"]
+    return backend, cmd
+
+
+def _ctx(cmd):
+    return int(cmd[cmd.index("-c") + 1])
+
+
+def test_a_spilling_moe_gets_a_context_beyond_the_offload_floor(tmp_path, _moe_cache_host):
+    backend, cmd = _spilled_moe(tmp_path)
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    ctx = _ctx(cmd)
+    assert lc._AUTO_OFFLOAD_CTX < ctx <= 1048576, cmd
+    assert ctx * 25 * 1024 <= lc._SPILLED_MOE_CTX_SHARE * 24_576 * MIB
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [dict(moe = False), dict(expert_gib = 0)],
+    ids = ["dense", "experts_unpriced"],
+)
+def test_the_offload_floor_stays_elsewhere(tmp_path, _moe_cache_host, kwargs):
+    _backend, cmd = _spilled_moe(tmp_path, **kwargs)
+    assert _ctx(cmd) == lc._AUTO_OFFLOAD_CTX, cmd
+
+
+def test_an_explicit_context_is_kept(tmp_path, _moe_cache_host):
+    _backend, cmd = _spilled_moe(tmp_path, n_ctx = 16384)
+    assert _ctx(cmd) == 16384, cmd
+
+
+def test_the_share_is_one_constant(tmp_path, _moe_cache_host, monkeypatch):
+    _, wide = _spilled_moe(tmp_path)
+    monkeypatch.setattr(lc, "_SPILLED_MOE_CTX_SHARE", lc._SPILLED_MOE_CTX_SHARE / 2)
+    _, narrow = _spilled_moe(tmp_path)
+    assert lc._AUTO_OFFLOAD_CTX < _ctx(narrow) < _ctx(wide)
+
+
+@pytest.mark.parametrize(
+    "share, admitted",
+    [(0.05, True), (0.17, True), (0.5, True), (0.9, True), (1.0, False), (None, False)],
+)
+def test_any_spill_takes_the_expert_cache_at_every_spilled_share(share, admitted):
+    admits = lc._moe_cache_share_admits
+    assert admits(share, drafter = False, any_spill = True) is admitted
+    # Without it the measured band holds.
+    assert admits(0.05, drafter = False) is False
+    assert admits(0.9, drafter = False) is False
+    # The switch still wins both ways.
+    assert admits(share, drafter = False, switch = "off", any_spill = True) is False
+
+
+@pytest.mark.parametrize(
+    "arch, identifier, path, general_name, expected",
+    [
+        ("qwen4exp", "unsloth/Qwen4-GGUF", None, None, True),
+        ("qwen4exp", "local", "/models/qwen4-gguf/Q-00001-of-00002.gguf", None, True),
+        ("qwen4exp", "local", "/m/model.gguf", "Qwen4-Instruct", True),
+        (
+            "qwen4exp",
+            "unsloth/Qwen3.8-Flash-Next-GGUF",
+            "/m/Qwen3.8-Flash-Next.gguf",
+            "Qwen3.8-Flash-Next",
+            False,
+        ),
+        ("qwen4exp", "local", "/m/model.gguf", None, False),
+        ("qwen3moe", "unsloth/Qwen4-GGUF", None, None, False),
+    ],
+)
+def test_only_qwen4_by_name_takes_the_cache_at_any_spill(
+    arch, identifier, path, general_name, expected
+):
+    b = LlamaCppBackend()
+    b._architecture = arch
+    b._model_identifier = identifier
+    b._gguf_general_name = general_name
+    assert b._moe_cache_on_any_spill(path) is expected
+
+
+@pytest.mark.parametrize(
+    "identifier, cached",
+    [("unsloth/Qwen4-GGUF", True), ("unsloth/Qwen3.8-Flash-Next-GGUF", False)],
+)
+def test_a_low_share_qwen4exp_plan_takes_the_cache_only_for_qwen4(
+    tmp_path, _moe_cache_host, identifier, cached
+):
+    # Most of 15 GiB of experts spill off an 8 GB card: under the band's floor.
+    _backend, cmd = placement._cache_launch(
+        tmp_path,
+        memory = [(0, 8_000, 8_192)],
+        arch = "qwen4exp",
+        model_identifier = identifier,
+    )
+    assert placement._has_moe_cache(cmd) is cached, cmd
+
+
+def test_every_launch_gpu_holds_its_compute_reserve():
+    """The spilling launch keeps every GPU, so a context the pooled budget admits still stops where the smallest
+    card can no longer hold its replicated compute scratch."""
+    gib = 1024**3
+    b = LlamaCppBackend(manages_processes = False)
+    b._n_experts = 256
+    b._gguf_tensor_scan = lambda _p: ("qwen4exp", {}, 20 * gib)
+    kw = dict(
+        subset_bytes = lambda _n, _s: 24 * gib,
+        budget_mib = lambda _s: 48 * 1024,
+        kv_bytes = lambda c: c * 1024,
+        mtp_bytes = lambda c: 0,
+        cc_bytes = lambda c, n: c * 4096 * n,
+    )
+    subsets = [(2, [(0, 0), (1, 0)])]
+    free = b._spilled_moe_context("m.gguf", 8192, 1 << 22, subsets, **kw)
+    small_card_mib = 1024
+    held = b._spilled_moe_context(
+        "m.gguf",
+        8192,
+        1 << 22,
+        subsets,
+        launch_holds = lambda c: c * 4096 <= small_card_mib * 1024 * 1024,
+        **kw,
+    )
+    assert 8192 < held < free
+    assert held * 4096 <= small_card_mib * 1024 * 1024 < (held + 256) * 4096

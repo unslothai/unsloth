@@ -43,12 +43,12 @@ def _load_family_defaults():
         _FAMILY_PATTERNS = []
 
 
-def get_family_inference_params(model_id: str) -> Dict[str, Any]:
-    """Recommended inference params by model family: extracts the family from the identifier (e.g. "unsloth/Qwen3.5-9B-GGUF" to "qwen3.5") and returns matching params from inference_defaults.json, or {}."""
+def get_inference_family(model_id: str) -> Optional[str]:
+    """The inference_defaults.json family an identifier matches (e.g. "unsloth/Qwen3.5-9B-GGUF" to "qwen3.5"), or None."""
     _load_family_defaults()
 
     if not _FAMILY_PATTERNS or not _FAMILY_DEFAULTS:
-        return {}
+        return None
 
     normalized = model_id.lower()
     if "/" in normalized:
@@ -56,12 +56,15 @@ def get_family_inference_params(model_id: str) -> Dict[str, Any]:
 
     # Match patterns, ordered longest-match-first in the JSON.
     for pattern in _FAMILY_PATTERNS:
-        if pattern in normalized:
-            params = _FAMILY_DEFAULTS.get(pattern, {})
-            if params:
-                return dict(params)
+        if pattern in normalized and _FAMILY_DEFAULTS.get(pattern):
+            return pattern
+    return None
 
-    return {}
+
+def get_family_inference_params(model_id: str) -> Dict[str, Any]:
+    """Recommended inference params by model family: extracts the family from the identifier (e.g. "unsloth/Qwen3.5-9B-GGUF" to "qwen3.5") and returns matching params from inference_defaults.json, or {}."""
+    family = get_inference_family(model_id)
+    return dict(_FAMILY_DEFAULTS[family]) if family else {}
 
 
 def _has_specific_yaml(model_identifier: str) -> bool:
