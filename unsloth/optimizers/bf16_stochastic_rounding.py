@@ -87,7 +87,7 @@ if triton is not None:
         OFFSET,  # P[0]'s index in its weight: an expert slice draws the noise the whole stack would.
         DECAY,
         ALPHA,
-        BLOCK: tl.constexpr,
+        BLOCK: tl.constexpr,  # elements per program, fixed at _BLOCK
     ):
         i = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         valid = i < N
