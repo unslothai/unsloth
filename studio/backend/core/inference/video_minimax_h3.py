@@ -2051,7 +2051,6 @@ class H3NativeFitInputs:
     uma: bool = False
     # The build keeps Vulkan-offloaded weights in pageable RAM (sd_cpp_args.vulkan_pageable_offload).
     pageable_offload: bool = False
-    # A two-card load (sd_cpp_multigpu.H3EncoderCard): a re-fit pins with its flags instead of the one-card pin
     split: Any = field(default = None, compare = False, hash = False)
 
 
@@ -2174,8 +2173,7 @@ class MiniMaxH3NativeRuntime:
     # Free VRAM now (bytes or ``{device: bytes}``), read per launch for the explicit ``--max-vram`` budget.
     vram_free_probe: Optional[Callable[[], Any]] = None
     vram_reserve_probe: Optional[Callable[[], Optional[int]]] = None
-    # The two-card placement (sd_cpp_multigpu.H3EncoderCard.describe()) or the one-card reason, for status(); out of
-    # the hash, so the runtime stays usable as a key
+    # status() placement (H3EncoderCard.describe() or the one-card reason); not hashed, so the runtime stays hashable
     multi_gpu: Optional[dict] = field(default = None, compare = False, hash = False)
 
 

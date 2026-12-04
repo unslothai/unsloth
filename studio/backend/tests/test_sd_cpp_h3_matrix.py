@@ -200,7 +200,6 @@ def _two_card_h3(
     te_mib = 12_495,
     selected = True,
 ):
-    """An Automatic H3 Q2_K load on two idle T4s: (status, the runtime's committed flags)."""
     import dataclasses
 
     from core.inference import diffusion_multigpu as mg
@@ -208,7 +207,6 @@ def _two_card_h3(
 
     monkeypatch.setattr(mg, "_rocm_torch", lambda: False)
     monkeypatch.setattr(mg, "_capability", lambda o: (7, 5))
-    # file sizes of minimax_h3_fl2va_pruned-Q2_K + qwen3vl_32b_minimax_h3-Q2_K_M; nvidia-smi free on an idle T4
     monkeypatch.setattr(
         smg,
         "file_mib",
@@ -246,9 +244,7 @@ def test_h3_on_two_cards_keeps_its_text_encoder_on_the_second(h3_host, monkeypat
         placement["chosen"] == "companion_split"
         and placement["placement"]["text_encoders"] == "cuda:1"
     )
-    # the --max-vram budget names the denoiser's card only
     assert runtime.vram_free_probe.func.__name__ == "_h3_split_card_free_bytes"
-    # an offloaded Auto render re-fits from the load's inputs at launch: the two-card pin must survive it
     from core.inference import video as video_mod
     from core.inference import video_minimax_h3 as h3
 

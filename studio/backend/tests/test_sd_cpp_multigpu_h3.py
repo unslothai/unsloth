@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 native (sd.cpp) on two CUDA cards, CPU only: the text encoder's weights go to the second card when they
-fit there resident, the denoiser and both VAEs stay on the first under the one-card flags, and every way it stays one
-card (no selection, kill switch, explicit modes, CPU encoder, no room, an old build without --params-backend)."""
-
 from __future__ import annotations
 
 import types
@@ -17,9 +13,7 @@ from core.inference import sd_cpp_multigpu as smg
 from core.inference.sd_cpp_args import without_device_backend_flags
 
 MIB = 1 << 20
-# minimax_h3_fl2va_pruned-Q2_K + qwen3vl_32b_minimax_h3-Q2_K_M + both VAEs (unsloth/MiniMax-H3-GGUF)
 Q2_DIT, Q2_TE, VIDEO_VAE, AUDIO_VAE = 6_413, 12_495, 4_967, 577
-# nvidia-smi free on an idle Kaggle T4 (no CUDA context yet)
 T4_FREE = 14_900
 OFFLOAD = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1", "--stream-layers")
 
@@ -55,7 +49,6 @@ NAMES = {0: "CUDA0", 1: "CUDA1"}
 
 
 def _automatic():
-    """What Automatic placement selects on two idle T4s: card 0 plus the other visible card."""
     import dataclasses
     return dataclasses.replace(mg.make_selection(0, [0, 1]), automatic = True)
 
@@ -111,8 +104,8 @@ def test_an_explicit_two_card_pick_splits_too(tmp_path):
 @pytest.mark.parametrize(
     "kw, needle",
     [
-        (dict(free = 13_000), "needs 13519 MiB resident"),  # the encoder does not fit the second card
-        (dict(te = 17_374), "needs 18398 MiB resident"),  # Q4_K_M encoder on a T4
+        (dict(free = 13_000), "needs 13519 MiB resident"),
+        (dict(te = 17_374), "needs 18398 MiB resident"),
         (dict(memory_mode = "balanced"), "memory mode 'balanced'"),
         (dict(memory_mode = "low_vram"), "memory mode 'low_vram'"),
         (dict(offload = OFFLOAD + ("--clip-on-cpu",)), "runs on the CPU"),
@@ -142,7 +135,7 @@ def test_no_selection_or_multi_gpu_off_is_the_one_card_load_unchanged(tmp_path, 
         params_backend_ok = True,
         limit_of = lambda o: 20_000,
     )
-    assert smg.h3_split_for_load(files, **kw) == (None, None)  # no multi-GPU selection
+    assert smg.h3_split_for_load(files, **kw) == (None, None)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MULTIGPU_ALL", "0")
     with mg.selection_scope(_automatic()):
         assert smg.h3_split_for_load(files, **kw) == (None, None)

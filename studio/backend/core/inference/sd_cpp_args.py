@@ -1043,7 +1043,7 @@ def without_device_backend_flags(flags: Sequence[str]) -> list[str]:
         f == "--backend" and i + 1 < len(items) and "&" in str(items[i + 1])
         for i, f in enumerate(items)
     )
-    # ``--params-backend`` names a device too (the MiniMax-H3 two-card encoder pin): it goes with the pin
+    # ``--params-backend`` also names a device, so it is stripped with the pin
     paired = (
         ("--backend", "--params-backend", "--auto-fit", "--max-vram")
         if split

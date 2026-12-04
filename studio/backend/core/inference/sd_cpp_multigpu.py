@@ -201,16 +201,12 @@ def split_for_load(
     return split
 
 
-# MiniMax-H3 native (sd.cpp): its text encoder (Qwen3-VL-32B, 12-17 GB) runs once per prompt and is the module that
-# evicts the denoiser on one card. Off with UNSLOTH_H3_NATIVE_MULTI_GPU=0.
 H3_MULTI_GPU_ENV = "UNSLOTH_H3_NATIVE_MULTI_GPU"
-# Held back on the encoder's card: the sd-server's CUDA context (~550 MiB on a T4) plus margin. Its weights are placed
-# by --params-backend (sd.cpp's auto-fit is off), so auto-fit's own 512 MiB (CARD_RESERVE_MIB) does not apply there.
+# sd-server CUDA context (~550 MiB on a T4) + margin. Not CARD_RESERVE_MIB: auto-fit is off, --params-backend places it.
 H3_ENCODER_CARD_RESERVE_MIB = 768
 
 
 def h3_encoder_card_limit_mib(ordinal: int) -> Optional[int]:
-    """Free MiB (nvidia-smi, no CUDA context) less max(H3_ENCODER_CARD_RESERVE_MIB, the VRAM Budget reserve)."""
     from .diffusion_device import smi_free_total_mib
     from .diffusion_memory import _user_budget_reserve_mib
 
@@ -223,9 +219,6 @@ def h3_encoder_card_limit_mib(ordinal: int) -> Optional[int]:
 
 @dataclasses.dataclass(frozen = True)
 class H3EncoderCard:
-    """MiniMax-H3 native on two cards: the text encoder's weights resident on ``secondary`` (``--params-backend``),
-    the denoiser and both VAEs on ``primary`` under the one-card flags."""
-
     primary: int
     secondary: int
     primary_device: str
@@ -233,8 +226,7 @@ class H3EncoderCard:
     reason: str
 
     def flags(self, offload: Sequence[str]) -> list[str]:
-        """``offload`` plus the pin: the encoder computes on the secondary with its weights held there, even under
-        ``--offload-to-cpu`` (sd.cpp prepends ``*=cpu`` to the params assignment, so the later ``te=`` wins)."""
+        """``offload`` plus the pin; sd.cpp prepends ``*=cpu`` under ``--offload-to-cpu``, so the later ``te=`` wins."""
         from .sd_cpp_args import device_backend_flags
         return [
             *device_backend_flags(
@@ -262,8 +254,7 @@ class H3EncoderCard:
 def plan_h3_encoder_card(
     *, text_encoder_mib: int, primary: int, secondary_limits_mib: dict[int, Optional[int]]
 ) -> tuple[Optional[int], str]:
-    """``(secondary, "")`` when the text encoder fits a second card resident with one encode's working memory, else
-    ``(None, why)``. A card it does not fit gains nothing: sd.cpp would stream it there as it does on the primary."""
+    """Pick the second card only if the encoder fits resident there; streaming gains nothing, as on the primary."""
     if text_encoder_mib <= 0:
         return None, "no text encoder to move"
     limits = {
@@ -293,9 +284,6 @@ def h3_split_for_load(
     limit_of: Optional[Callable[[int], Optional[int]]] = None,
     logger: Any = None,
 ) -> tuple[Optional[H3EncoderCard], Optional[str]]:
-    """MiniMax-H3 native: ``(split, None)`` when a multi-GPU selection has a same-capability second card the text
-    encoder fits resident on, else ``(None, why)`` (``why`` None when no multi-GPU selection applies). Only auto and
-    fast: an explicit balanced / low_vram mode keeps one card, as the image route does."""
     from .diffusion_multigpu import current_selection, multigpu_all_enabled, peer_selection
 
     if (os.environ.get(H3_MULTI_GPU_ENV) or "").strip().lower() in ("0", "off", "false", "no"):

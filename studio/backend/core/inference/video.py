@@ -3835,8 +3835,7 @@ def _h3_card_free_bytes(
 
 
 def _h3_split_card_free_bytes(device: Optional[str], split: Any) -> Optional[dict[str, int]]:
-    """``{denoiser card's sd.cpp name: free bytes}`` of a two-card MiniMax-H3 load (sd_cpp_multigpu.H3EncoderCard), so
-    ``--max-vram`` budgets that card alone; None when unread."""
+    """``{sd.cpp name: free bytes}`` of the denoiser card, so ``--max-vram`` budgets only that card; None if unread."""
     free = _h3_card_free_bytes(device, int(split.primary), allow_context = False)
     return None if free is None else {str(split.primary_device): int(free)}
 
@@ -9020,8 +9019,6 @@ class VideoBackend:
             vae = str(resolved[2]),
             audio_vae = str(resolved[3]),
         )
-        # Two cards (a multi-GPU selection): the text encoder's weights stay on the second card, so on the first
-        # it no longer evicts the denoiser and VAEs every render (one card streams all of them through one card).
         h3_split = None
         h3_split_why: Optional[str] = None
         if native_device == "cuda":
@@ -9037,14 +9034,14 @@ class VideoBackend:
                     params_backend_ok = sd_cpp_supports_flag(binary, "--params-backend"),
                     logger = logger,
                 )
-            except Exception as exc:  # noqa: BLE001 - a placement probe never fails a load: one card, as before
+            except Exception as exc:  # noqa: BLE001 - a placement probe never fails a load
                 logger.warning("sd_cpp.multigpu: MiniMax-H3 split skipped (%s)", exc)
                 h3_split, h3_split_why = None, None
         if h3_split is not None:
             native_ordinal = h3_split.primary
             native_device_name = h3_split.primary_device
             if native_fit_inputs is not None:
-                # an offloaded render re-fits from these at launch: it must pin the two cards, not the one-card pin
+                # an offloaded render re-fits from these at launch, so it must pin both cards
                 native_fit_inputs = dataclasses.replace(
                     native_fit_inputs, device_name = h3_split.primary_device, split = h3_split
                 )
@@ -9077,7 +9074,6 @@ class VideoBackend:
             offload_refusal = native_fit_refusal,
             fit_inputs = native_fit_inputs,
             vram_free_probe = (
-                # two cards: the budget names the denoiser's card only; the encoder's card keeps sd.cpp's own reading
                 functools.partial(_h3_split_card_free_bytes, native_device, h3_split)
                 if h3_split is not None
                 else functools.partial(
@@ -19766,7 +19762,6 @@ class VideoBackend:
                 and state.engine != "sd_cpp",
             },
             "multi_gpu": multigpu_placement_status(getattr(state, "pipe", None))
-            # MiniMax-H3 native (sd.cpp) records its own two-card placement on the runtime
             or getattr(getattr(state, "pipe", None), "multi_gpu", None),
             "packed_weights": _grouped_form_status(getattr(state, "pipe", None)),
             "cfg_batch": cfg_batch_status(getattr(state, "pipe", None)),
