@@ -700,8 +700,7 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.to_gpu()
             self.initialized = True
         if self.mng.index2config or self.mng.pid2config:
-            # Every active parameter's effective config before any of them steps: a refusal on a later
-            # parameter must not leave earlier weights stepped (a retry would step them twice).
+            # Refuse before any param steps: a later refusal must not leave earlier weights stepped.
             for gindex, group in enumerate(self.param_groups):
                 for pindex, p in enumerate(group["params"]):
                     if p.grad is not None:
@@ -1160,8 +1159,6 @@ class Optimizer1State(Optimizer8bit):
 
 
 def _refuse_unsupported(config):
-    """The constructors refuse max_unorm / skip_zeros; a per-parameter GlobalOptimManager override reaches update_step
-    instead, before any weight or state changes: refuse it there too rather than silently ignore it."""
     if config.get("max_unorm", 0.0) > 0.0 or config.get("skip_zeros", False):
         raise ValueError(
             "Unsloth: max_unorm and skip_zeros need the bitsandbytes package; the stand-in "
