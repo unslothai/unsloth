@@ -2587,6 +2587,14 @@ def _replay_preserve_thinking(llama_backend, payload, messages):
     )
 
 
+def _without_promoted_thought_echo(llama_backend, payload, messages):
+    """Before admission counts it, so the duplicate is neither reserved for nor forwarded."""
+    strip = getattr(llama_backend, "_without_promoted_thought_echo", None)
+    if strip is None:
+        return messages
+    return strip(messages, _replay_preserve_thinking(llama_backend, payload, messages))
+
+
 def _count_gguf_admission_prompt(
     llama_backend,
     payload,
@@ -36361,6 +36369,7 @@ async def produce_openai_chat_completions(
             _gguf_replayed_image_parts,
         )
         gguf_messages = _set_or_prepend_system_message(gguf_messages, system_prompt)
+        gguf_messages = _without_promoted_thought_echo(llama_backend, payload, gguf_messages)
         image_b64 = None
         for audio_b64, audio_format in prepared_audio:
             _inject_audio_part(gguf_messages, audio_b64, audio_format)
@@ -52034,6 +52043,8 @@ def _build_openai_passthrough_body(
     if llama_backend is not None and not _has_system_turn(payload.messages):
         system_prompt = _resident_ollama_system_prompt(llama_backend)
     messages = _set_or_prepend_system_message(messages, system_prompt)
+    if llama_backend is not None:
+        messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     # Markup is broken in _build_passthrough_payload, shared with both /v1/messages (#7066).
     tool_choice = payload.tool_choice if payload.tool_choice is not None else "auto"
     tools = _passthrough_client_tools(payload)

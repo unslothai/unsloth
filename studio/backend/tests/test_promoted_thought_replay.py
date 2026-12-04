@@ -206,3 +206,42 @@ def test_the_tool_loop_sends_the_thought_once(monkeypatch):
     assistant = [m for m in sent[0] if m.get("role") == "assistant"]
     assert assistant[0]["reasoning_content"] == _THOUGHT
     assert not assistant[0]["content"]
+
+
+def _request():
+    from models.inference import ChatCompletionRequest
+    return ChatCompletionRequest(
+        messages = [
+            {"role": "user", "content": "Build a retro racing game."},
+            {"role": "assistant", "content": _THOUGHT, "reasoning_content": _THOUGHT},
+            {"role": "user", "content": "finish it"},
+        ],
+        tools = [
+            {"type": "function", "function": {"name": "bash", "parameters": {"type": "object"}}}
+        ],
+    )
+
+
+def _assistant(messages):
+    return next(m for m in messages if m.get("role") == "assistant")
+
+
+def test_the_client_tool_passthrough_forwards_the_thought_once():
+    from routes.inference import _build_openai_passthrough_body
+
+    body = _build_openai_passthrough_body(_request(), backend_ctx = 65536, llama_backend = _backend())
+    assert _assistant(body["messages"])["reasoning_content"] == _THOUGHT
+    assert not _assistant(body["messages"])["content"]
+
+
+def test_the_route_cleans_the_history_admission_reserves_for():
+    from routes.inference import _openai_messages_for_gguf_chat, _without_promoted_thought_echo
+
+    payload = _request()
+    messages, _ = _openai_messages_for_gguf_chat(payload, is_vision = False)
+    assert _assistant(messages)["content"] == _THOUGHT
+    cleaned = _without_promoted_thought_echo(_backend(), payload, messages)
+    assert _assistant(cleaned)["reasoning_content"] == _THOUGHT
+    assert not _assistant(cleaned)["content"]
+    kept = _without_promoted_thought_echo(_backend(preserve_default = False), payload, messages)
+    assert _assistant(kept)["content"] == _THOUGHT
