@@ -18,6 +18,7 @@ import {
   sandboxHtmlAutoOpens,
 } from "@/components/assistant-ui/sandbox-html-open";
 import {
+  AUTO_OPEN_MAX_BYTES,
   EXTERNAL_PAGE_MAX_BYTES,
   MAX_HTML_PREVIEW_CARDS,
   type SandboxHtmlAutoOpen,
@@ -186,7 +187,13 @@ function SandboxHtmlCard({
     if (!sandboxHtmlAutoOpens.claim(autoOpenClaim) || autoOpen === "declined") return;
     // Quiet: a page that opens by itself raises no toast when its file is already gone.
     void opener
-      .open({ sessionId, file, view: "preview", stillWanted: whileThisChatShows() })
+      .open({
+        sessionId,
+        file,
+        view: "preview",
+        stillWanted: whileThisChatShows(),
+        maxBytes: AUTO_OPEN_MAX_BYTES,
+      })
       .then((result) => settle(result.ok ? null : result.reason, true));
   }, [autoOpen, autoOpenClaim, file, sessionId, settle]);
 

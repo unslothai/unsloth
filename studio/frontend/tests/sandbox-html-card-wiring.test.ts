@@ -48,7 +48,7 @@ test("a page opens on its own only through its one claim", () => {
   // Quiet: a page that opens by itself never raises a toast.
   assert.match(
     effect,
-    /\.open\(\{ sessionId, file, view: "preview", stillWanted: whileThisChatShows\(\) \}\)\s*\.then\(\(result\) => settle\(result\.ok \? null : result\.reason, true\)\);/,
+    /\.open\(\{\s*sessionId,\s*file,\s*view: "preview",\s*stillWanted: whileThisChatShows\(\),\s*maxBytes: AUTO_OPEN_MAX_BYTES,\s*\}\)\s*\.then\(\(result\) => settle\(result\.ok \? null : result\.reason, true\)\);/,
   );
   // Claimed per tool call, so a second call in the same reply that rewrites the page shows it.
   assert.match(card, /useAuiState\(\(\{ part \}\) => \(part\.type === "tool-call" \? part\.toolCallId : null\)\)/);

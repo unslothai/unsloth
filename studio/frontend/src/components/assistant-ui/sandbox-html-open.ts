@@ -27,7 +27,9 @@ export type SandboxHtmlTarget = { sessionId: string; file: string };
 /** Asked once the bytes are in: false when the chat that asked is no longer the one on screen. */
 export type StillWanted = () => boolean;
 
-export type SandboxHtmlOpenResult = { ok: true } | { ok: false; reason: SandboxOpenFailure };
+export type SandboxHtmlOpenResult =
+  | { ok: true }
+  | { ok: false; reason: SandboxOpenFailure | "too-large" };
 
 export type SandboxHtmlTextResult =
   | { ok: true; text: string }
@@ -49,10 +51,14 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
 
   return {
     async open(
-      target: SandboxHtmlTarget & { view: HtmlView; stillWanted?: StillWanted },
+      target: SandboxHtmlTarget & { view: HtmlView; stillWanted?: StillWanted; maxBytes?: number },
     ): Promise<SandboxHtmlOpenResult> {
       try {
         const blob = await load(target);
+        // For a page opening by itself: the size its tool result gave can be stale or absent.
+        if (target.maxBytes !== undefined && blob.size > target.maxBytes) {
+          return { ok: false, reason: "too-large" };
+        }
         // The browser opens a tab in whichever chat is showing: a page fetched for a chat the
         // reader has left would land in the next one.
         if (target.stillWanted && !target.stillWanted()) return { ok: true };
