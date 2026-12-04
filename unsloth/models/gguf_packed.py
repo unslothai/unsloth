@@ -477,7 +477,8 @@ def _shared_eligible(module):
     # What _shared_graph_args needs at run time: CUDA residency, the logical row count, the SymInt ops if routed.
     if not packed.is_cuda or packed.shape[0] != module.out_features:
         return False
-    if _gguf_route(packed) and not _dequant_cache.GGUF_OPS_SYMBOLIC:
+    routed = _gguf_route(packed) or module._buffers.get("input_permutation") is not None
+    if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
         return False
     ops = _shared_graph_ops()
     return ops is not None and (ops.types is None or int(module.ggml_type) in ops.types)
@@ -538,7 +539,7 @@ def choose_shared_graph(
     for layer in layers:
         layer.__dict__["_unsloth_gguf_shared_graph"] = layer_shared[id(layer)]
         for module in linears[id(layer)]:
-            module.__dict__["_unsloth_gguf_shared_choice"] = shared
+            module.__dict__["_unsloth_gguf_shared_choice"] = layer_shared[id(layer)]
             if "weight_packed" in module._parameters:
                 _set_type_tag(module)
     return len(mixes), shared

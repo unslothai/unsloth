@@ -89,3 +89,30 @@ def test_only_layers_whose_linears_all_share_relax_their_guards(monkeypatch):
         mixes, chosen = gp.choose_shared_graph(layers, 32)
     assert (mixes, chosen) == (3, True)
     assert [layer._unsloth_gguf_shared_graph for layer in layers] == [True, True, False]
+    # The Q4_K Linear of the per-type layer stays per-type too: no shared ops in a layer that compiles per mix.
+    assert [m._unsloth_gguf_shared for m in (layers[2].mlp.up, layers[2].mlp.down)] == [
+        False,
+        False,
+    ]
+    assert layers[0].mlp.up._unsloth_gguf_shared is True
+
+
+def test_permuted_linear_needs_the_symbolic_ops(monkeypatch):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", "on")
+    monkeypatch.setattr(gp, "_SHARED_OPS", [_fake_ops()])
+    monkeypatch.setattr(gp, "_gguf_route", lambda packed: False)
+    monkeypatch.setattr(gp._dequant_cache, "GGUF_OPS_SYMBOLIC", False)
+    with FakeTensorMode(allow_non_fake_inputs = True):
+        layers = [_Layer(mix) for mix in [("Q4_K", "Q6_K"), ("Q5_K", "Q8_0")]]
+        for layer in layers:
+            for m in (layer.mlp.up, layer.mlp.down):
+                m._parameters["weight_packed"] = torch.nn.Parameter(
+                    torch.empty_like(m._parameters["weight_packed"], device = "cuda"),
+                    requires_grad = False,
+                )
+        layers[1].mlp.down._set_input_permutation(torch.arange(512))
+        gp.choose_shared_graph(layers, 32)
+    # _shared_graph_args refuses a permuted Linear without the SymInt ops, so that layer keeps per-type graphs.
+    assert [layer._unsloth_gguf_shared_graph for layer in layers] == [True, False]
