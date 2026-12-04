@@ -384,17 +384,34 @@ class AdamW4bit(torch.optim.Optimizer):
         )
 
     def load_state_dict(self, state_dict):
-        # torch casts state to the weight dtype (uint8 codes would become bfloat16); restore each saved dtype.
+        # torch casts floating state to the weight's dtype (float32 scales and moments would become bfloat16 copies,
+        # made only to be dropped): hand it only the step counts, then place each saved tensor in its own dtype
+        # through torch's state policy, which state offload swaps during a load to keep state on the host.
         saved = {}
         ids = [i for g in state_dict["param_groups"] for i in g["params"]]
-        for i in ids:
-            st = state_dict["state"].get(i, {})
-            saved[i] = {k: v for k, v in st.items() if torch.is_tensor(v) and k != "step"}
-        super().load_state_dict(state_dict)
+        light = dict(state_dict)
+        light["state"] = {}
+        for key, st in state_dict["state"].items():
+            if isinstance(st, dict):
+                saved[key] = {k: v for k, v in st.items() if torch.is_tensor(v) and k != "step"}
+                light["state"][key] = {k: v for k, v in st.items() if k not in saved[key]}
+            else:
+                light["state"][key] = st
+        super().load_state_dict(light)
+        policy = torch.optim.Optimizer._process_value_according_to_param_policy
         params = [p for g in self.param_groups for p in g["params"]]
         for i, p in zip(ids, params):
-            for k, v in saved[i].items():
-                self.state[p][k] = v.to(device = p.device, dtype = v.dtype, copy = True)
+            for k, v in saved.get(i, {}).items():
+                # A 0-element stand-in of the saved dtype: the policy then only picks the device.
+                stand_in = torch.empty(0, dtype = v.dtype, device = p.device)
+                out = policy(stand_in, v, i, state_dict["param_groups"], k)
+                if out.dtype != v.dtype:
+                    out = v.to(device = out.device, dtype = v.dtype)
+                if out.data_ptr() == v.data_ptr() and v.numel():
+                    out = (
+                        out.clone()
+                    )  # never alias the caller's state dict: the step writes in place
+                self.state[p][k] = out
         self._plans.clear()
 
 

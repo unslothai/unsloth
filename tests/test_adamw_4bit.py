@@ -435,3 +435,47 @@ def test_build_training_args_marks_plain_hf_arguments(tmp_path):
         report_to = "none",
     )
     assert not A.is_adamw_4bit_marked(plain)
+
+
+def test_load_state_dict_places_state_through_the_policy_in_its_own_dtype(monkeypatch):
+    """State offload swaps torch's state policy during a load to keep state on the host; the codes and float32
+    scales must go through it in their own dtype (no bfloat16 copy of every scale), not be moved to the weight's
+    device past it, and never alias the caller's state dict."""
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.randn(32, 256).to(torch.bfloat16))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    p.grad = torch.randn_like(p) * 1e-3
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    original = torch.optim.Optimizer._process_value_according_to_param_policy
+    seen, returned = [], {}
+
+    def policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        out = original(param, value, param_id, param_groups, key)
+        seen.append((key, value.dtype, out.dtype))
+        if key != "step":
+            out = out.clone()
+            returned[key] = out
+        return out
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(policy)
+    )
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    opt2.load_state_dict(sd)
+    tensors = {k for k, v in sd["state"][0].items() if k != "step"}
+    assert tensors and set(returned) == tensors
+    for key, src, out in seen:
+        assert src == out, (key, src, out)  # no cast to the weight's bfloat16
+    for k in tensors:
+        assert opt2.state[q][k] is returned[k]
+        assert opt2.state[q][k].data_ptr() != sd["state"][0][k].data_ptr()
+        assert torch.equal(opt2.state[q][k], opt.state[p][k])

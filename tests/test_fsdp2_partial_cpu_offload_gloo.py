@@ -296,3 +296,18 @@ def test_auto_cpu_offload_plan_ignores_optim_under_cls_override():
     assert native._planned_optim(args) == "adamw_8bit"
     assert native._planned_optim(args, (torch.optim.AdamW, {"lr": 1e-3})) is None
     assert native._planned_optim(types.SimpleNamespace()) is None
+
+
+def test_auto_cpu_offload_torchao_low_bit_state_bytes():
+    """torchao AdamW8bit / AdamW4bit keep about 2.03 / 1.06 bytes of state per element (blocks of 256 / 128 with a
+    float32 scale and code map); the planner charged them torch AdamW's 8. Small or odd-sized weights keep
+    zeros_like(weight) moments."""
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    model = torch.nn.Sequential(torch.nn.Linear(128, 64, bias = True))
+    weight, bias = model[0].weight, model[0].bias
+    eight = perf.optimizer_state_bytes(model, "adamw_torch_8bit")
+    four = perf.optimizer_state_bytes(model, "adamw_torch_4bit")
+    assert eight(weight) == 2 * (8192 + 8192 // 256 * 4 + 256 * 4)
+    assert four(weight) == 2 * (8192 // 2 + 8192 // 128 * 4 + 16 * 4)
+    assert eight(bias) == four(bias) == 2 * 64 * 4
+    assert perf.optimizer_state_bytes(model, "adamw_torch_fused") is None

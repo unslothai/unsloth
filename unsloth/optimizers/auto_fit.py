@@ -1049,6 +1049,22 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         return loss
 
 
+def _state_size():
+    """optimizers/state_size.py (by path when this module was loaded without its package, as tests do)."""
+    if __package__:
+        from . import state_size
+        return state_size
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_unsloth_auto_fit_state_size",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "state_size.py"),
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _bitsandbytes_embedding_ids(model):
     ids = set()
     for module in model.modules():
@@ -1067,6 +1083,13 @@ def _state_bytes(optim_name, optimizer_cls, params, model):
         return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
     if "lomo" in label or "sgd" in label or "adafactor" in label:
         return 0
+    # Unsloth Muon / 4-bit AdamW and torchao low-bit AdamW: their own state layouts (optimizers/state_size.py).
+    total_state_bytes = _state_size().total_state_bytes
+    for known in ("muon", "adamw_4bit_unsloth", "adamw_torch_8bit", "adamw_torch_4bit"):
+        if known in label or (known == "muon" and "unslothmuon" in label):
+            return total_state_bytes(known, params, model)
+    if "adamw4bit" in label:  # AdamW4bit / AdamW4bitFromTrainer passed as optimizer_cls
+        return total_state_bytes("adamw_4bit_unsloth", params, model)
     if "8bit" in label or "8_bit" in label:
         embedding = _bitsandbytes_embedding_ids(model) if model is not None else set()
         total = 0
@@ -1195,7 +1218,7 @@ def plan_auto_fit(
     grads = sum(p.numel() * p.element_size() for p in params) // world
     largest = max((p.numel() for p in params), default = 0) // world
     largest_bytes = max((p.numel() * p.element_size() for p in params), default = 0) // world
-    optim_name = _optim_name(args)
+    optim_name = _state_size().resolve_optim_name(args) if args is not None else ""
     custom = getattr(trainer, "optimizer_cls_and_kwargs", None)
     if optimizer_cls is None and custom is not None:
         optimizer_cls = custom[0]
@@ -1206,7 +1229,13 @@ def plan_auto_fit(
     # the standard step peaks at gradients + state + about the activations. torch's foreach AdamW (without the
     # bfloat16 one-pass kernel) also holds a moment-sized temporary over the whole tensor list.
     per_weight = (
-        "8bit" in label or "bnb" in label or "paged" in label or "fused" in label or _sr_on(params)
+        "8bit" in label
+        or "bnb" in label
+        or "paged" in label
+        or "fused" in label
+        or "4bit" in label
+        or "muon" in label
+        or _sr_on(params)
     )
     step_temp = 0 if per_weight else states // 2
     # In backward: the batch of ready gradients being stepped (at most the largest weight's size) and the

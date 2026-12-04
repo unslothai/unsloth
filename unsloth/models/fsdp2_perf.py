@@ -339,13 +339,35 @@ _BNB_8BIT_STATE_BYTES = 2 + 2 * 4 / 256
 _BNB_MIN_8BIT_SIZE = 4096
 
 
+def _state_size_module():
+    """unsloth/optimizers/state_size.py by path: this module is also loaded without the unsloth package."""
+    import importlib.util
+    import sys
+
+    key = "_unsloth_fsdp2_perf_state_size"
+    module = sys.modules.get(key)
+    if module is None:
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "optimizers",
+            "state_size.py",
+        )
+        spec = importlib.util.spec_from_file_location(key, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[key] = module
+    return module
+
+
 def optimizer_state_bytes(model, optim):
     flag = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "1").strip().lower()
     if optim is None or flag in ("0", "false", "no", "off"):
         return None
     name = str(getattr(optim, "value", optim)).strip().lower()
     if name not in _BNB_8BIT_OPTIMS:
-        return None
+        # torchao low-bit AdamW (adamw_torch_8bit about 2.03 B, adamw_torch_4bit about 1.06 B per element) and
+        # Unsloth's own optimizers (optimizers/state_size.py); None keeps the float32 AdamW charge.
+        return _state_size_module().state_bytes_fn(name, model)
     fp32 = {
         id(p)
         for m in model.modules()
