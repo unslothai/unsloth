@@ -606,8 +606,6 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     from mlx_vlm.models import qwen4_exp
     from mlx_vlm.utils import load_model, save_weights
 
-    if _has("mlx_vlm.models.qwen4_moe"):
-        pytest.skip("installed mlx-vlm ships qwen4_moe, so no alias is installed")
     quantization = _save_tiny_mlx_vlm(tmp_path / "vlm")
     assert any(k.endswith("block_inject_weight") for k in quantization)
     assert any(".ngram_embedding.shards." in k for k in quantization)
@@ -666,6 +664,24 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     save_weights(tmp_path / "saved", converted)
     shutil.copy(tmp_path / "lm" / "config.json", tmp_path / "saved")
     np.testing.assert_array_equal(logits(load_model(tmp_path / "saved")), ref)
+
+
+@needs_vlm
+def test_native_mlx_vlm_qwen4_moe_still_converts_the_mlx_lm_layout(monkeypatch):
+    import sys
+    import types
+
+    from mlx_vlm.models import qwen4_exp
+
+    if not _has("mlx_vlm.models.qwen4_moe"):
+        native = types.ModuleType("mlx_vlm.models.qwen4_moe")
+        native.Model = type(
+            "Model", (qwen4_exp.Model,), {"sanitize": qwen4_exp.Model.sanitize.__wrapped__}
+        )
+        monkeypatch.setitem(sys.modules, "mlx_vlm.models.qwen4_moe", native)
+    model_cls = importlib.import_module("mlx_vlm.models.qwen4_moe").Model
+    assert Q._patch_mlx_vlm()
+    assert getattr(model_cls.sanitize, "_unsloth_qwen4_moe", False)
 
 
 @needs_vlm
