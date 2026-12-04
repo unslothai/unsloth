@@ -39,6 +39,7 @@ import {
   type FindMessageTarget,
   type JumpToMessage,
   jumpListeners,
+  messageJumpInset,
 } from "@/components/assistant-ui/message-jump";
 import { restoreWindowedMessage } from "@/components/assistant-ui/message-window-controller";
 import { THREAD_GUTTER_SHIFT_PROPERTY } from "@/components/assistant-ui/thread-gutter";
@@ -156,7 +157,8 @@ async function jumpToMessageIn(
   if (findTarget) {
     restoreWindowedMessage(viewport, target);
   }
-  alignTurnTop(viewport, target, JUMP_ALIGN_FRAMES, findTarget);
+  const inset = messageJumpInset(viewport, Boolean(findTarget));
+  alignTurnTop(viewport, target, JUMP_ALIGN_FRAMES, inset, findTarget);
   if (!findTarget) shineTurn(target);
 }
 
@@ -211,11 +213,11 @@ function alignTurnTop(
   viewport: HTMLElement,
   target: HTMLElement,
   frames: number,
+  inset: number,
   findTarget?: FindMessageTarget,
 ): void {
   if (!target.isConnected) return;
   const destination = findTarget?.(target) ?? target;
-  const inset = Number.parseFloat(getComputedStyle(viewport).paddingTop) || 0;
   const offset =
     destination.getBoundingClientRect().top -
     viewport.getBoundingClientRect().top -
@@ -227,7 +229,7 @@ function alignTurnTop(
   }
   if (frames > 1) {
     // Deferred blocks can replace their placeholder as the viewport reaches them.
-    requestAnimationFrame(() => alignTurnTop(viewport, target, frames - 1, findTarget));
+    requestAnimationFrame(() => alignTurnTop(viewport, target, frames - 1, inset, findTarget));
   }
 }
 
