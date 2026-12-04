@@ -356,6 +356,8 @@ class UnslothMuon(torch.optim.Optimizer):
             grads.append(p.grad)
             bufs.append(state["momentum_buffer"])
         if not params:
+            # Peers may still split: join the layout gather (it then disagrees and every rank steps locally).
+            self._ns_group([], [])
             return
         lr = group["lr"]
         lr = lr.item() if isinstance(lr, torch.Tensor) else lr
@@ -369,6 +371,7 @@ class UnslothMuon(torch.optim.Optimizer):
 
         fp16_acc = self.ns_fp16_accumulate
         if not self.batched or not _foreach_ok(params + grads + bufs):
+            self._ns_group([], [])
             for p, g, buf in zip(params, grads, bufs):
                 buf.lerp_(g, 1 - momentum)
                 update = g.lerp(buf, momentum) if nesterov else buf
@@ -470,46 +473,62 @@ class UnslothMuon(torch.optim.Optimizer):
     def _ns_group(self, params, chunks):
         """The process group to split Newton-Schulz over, or None to run every stack here.
 
-        Only for replicated (DDP) parameters: plain tensors on one device the group's backend carries, the
-        same stacks on every rank, and (checked once per layout) equal parameters and gradients everywhere."""
-        if not self.distributed_ns or not chunks:
+        Every rank-local reason to step locally is decided after the layout all_gather, so no rank is left
+        waiting in a collective its peers skipped. Only for replicated (DDP) parameters: the same stacks on
+        every rank, on the device the group's backend carries, and equal contents (checked once per layout)."""
+        if not self.distributed_ns or not self.batched:
+            return None
+        if _compiling():
+            return None
+        if (
+            self._optimizer_step_pre_hooks
+            or self._optimizer_step_post_hooks
+            or _global_step_hooks()
+            or getattr(self, "_unsloth_state_offloader", None) is not None
+        ):
+            # Hooks (state offloading, TP / PP syncs) may step a subset of the parameters per call.
             return None
         import torch.distributed as dist
 
         if not (dist.is_available() and dist.is_initialized()):
             return None
-        pg = self.process_group or dist.group.WORLD
-        if dist.get_world_size(pg) < 2:
+        pg = self._ns_process_group()
+        if pg is None or dist.get_world_size(pg) < 2:
             return None
-        device = chunks[0][4]
-        backend = str(dist.get_backend(pg)).lower()
-        if any(c[4] != device for c in chunks):
+        device = _collective_device(pg)
+        if device is None:
             return None
-        if not (
-            (device.type == "cpu" and "gloo" in backend)
-            or (device.type == "cuda" and "nccl" in backend)
-        ):
-            return None
+        ok = bool(chunks) and all(c[4] == device for c in chunks)
         layout = repr(
             [(c[1], c[2], c[3], str(c[5]), str(c[6])) for c in chunks]
             + [(tuple(p.shape), str(p.dtype)) for p in params]
         )
-        signature = zlib.crc32(layout.encode())
-        mine = torch.tensor([signature, len(chunks)], dtype = torch.int64, device = device)
-        every = _all_gather(mine, pg).view(-1, 2).tolist()
-        if any(row != every[0] for row in every):
+        mine = [zlib.crc32(layout.encode()) if ok else 0, len(chunks), int(ok)]
+        every = _all_gather(torch.tensor(mine, dtype = torch.int64, device = device), pg)
+        every = every.view(-1, 3).tolist()
+        if not ok or any(row != every[0] for row in every):
+            # Some rank stepped differently: its replicas may have diverged, so check contents again later.
+            self._ns_replicated.clear()
             return None
         key = (every[0][0], every[0][1])
         if key not in self._ns_replicated:
-            # Replicas start equal (DDP broadcasts rank 0's weights) and step on all-reduced gradients.
-            grads = [g for c in chunks for _, g, _ in c[0]]
-            weights = [p for c in chunks for p, _, _ in c[0]]
-            mine = torch.stack(
-                [n.double() for n in torch._foreach_norm(grads) + torch._foreach_norm(weights)]
-            )
+            # Equal norms do not prove equal tensors (sign flips, permutations): compare a positional checksum.
+            tensors = [t for c in chunks for p, g, _ in c[0] for t in (p, g)]
+            mine = _content_checksum(tensors)
             every = _all_gather(mine, pg).view(dist.get_world_size(pg), -1)
             self._ns_replicated[key] = bool((every == every[0]).all())
         return pg if self._ns_replicated[key] else None
+
+    def _ns_process_group(self):
+        """An explicit process_group, else the group of the one DistributedDataParallel model holding every
+        parameter of this optimizer (WORLD alone could join independent DDP replica groups)."""
+        if self.process_group is not None:
+            return self.process_group
+        if "_ns_ddp_group" not in self.__dict__:
+            self._ns_ddp_group = _ddp_group_of(
+                [p for group in self.param_groups for p in group["params"]]
+            )
+        return self._ns_ddp_group
 
     def _ns_owned(self, chunks, ns, lr, weight_decay, pg):
         """Newton-Schulz for the stacks this rank owns (balanced by matmul FLOPs), results all-gathered per round."""
@@ -525,25 +544,27 @@ class UnslothMuon(torch.optim.Optimizer):
         device, dtype = chunks[0][4], chunks[0][5]
         pending = None
         for k in range(max(len(o) for o in owned)):
+            # Newton-Schulz of this round overlaps the previous round's gather, whose buffers are freed
+            # before this round's are allocated.
+            O = self._ns_chunk(chunks[owned[rank][k]], ns) if k < len(owned[rank]) else None
+            if pending is not None:
+                self._ns_receive(pending, chunks, owned, lr, weight_decay)
+                pending = None
             sizes = [
                 chunks[o[k]][1] * chunks[o[k]][2] * chunks[o[k]][3] if k < len(o) else 0
                 for o in owned
             ]
             size = max(sizes)
             send = torch.empty(size, dtype = dtype, device = device)
-            if k < len(owned[rank]):
-                c = chunks[owned[rank][k]]
-                O = self._ns_chunk(c, ns)
+            if O is not None:
                 send[: sizes[rank]].view(O.shape).copy_(O)
-            work = _all_gather(send, pg, async_op = True)
-            if pending is not None:
-                self._ns_receive(pending, chunks, owned, lr, weight_decay)
-            pending = (work, k, size, sizes)
+                O = None
+            pending = (_all_gather(send, pg, async_op = True), send, k, size, sizes)
         if pending is not None:
             self._ns_receive(pending, chunks, owned, lr, weight_decay)
 
     def _ns_receive(self, pending, chunks, owned, lr, weight_decay):
-        (work, recv), k, size, sizes = pending
+        (work, recv), _, k, size, sizes = pending
         work.wait()
         for r, o in enumerate(owned):
             if k < len(o):
@@ -597,6 +618,67 @@ class UnslothMuon(torch.optim.Optimizer):
         )
 
 
+def _compiling():
+    try:
+        return torch.compiler.is_compiling()
+    except Exception:
+        return False
+
+
+def _global_step_hooks():
+    from torch.optim import optimizer as torch_optimizer
+    return bool(
+        getattr(torch_optimizer, "_global_optimizer_pre_hooks", None)
+        or getattr(torch_optimizer, "_global_optimizer_post_hooks", None)
+    )
+
+
+def _collective_device(pg):
+    import torch.distributed as dist
+
+    backend = str(dist.get_backend(pg)).lower()
+    if "nccl" in backend and torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    if "gloo" in backend:
+        return torch.device("cpu")
+    return None
+
+
+def _ddp_group_of(params):
+    import gc
+
+    from torch.nn.parallel import DistributedDataParallel
+
+    ids = {id(p) for p in params}
+    owners = [
+        obj
+        for obj in gc.get_objects()
+        if isinstance(obj, DistributedDataParallel)
+        and ids <= {id(p) for p in obj.module.parameters()}
+    ]
+    return owners[0].process_group if len(owners) == 1 else None
+
+
+_CHECKSUM_SLICE = 1 << 22
+
+
+def _content_checksum(tensors):
+    """Per tensor, fp64 sum of its elements times a fixed per-position pattern: equal on every rank only when
+    the contents are (norms miss sign flips and permutations)."""
+    sums = []
+    for t in tensors:
+        flat = t.detach().reshape(-1)
+        total = torch.zeros((), dtype = torch.float64, device = flat.device)
+        for start in range(0, flat.numel(), _CHECKSUM_SLICE):
+            part = flat[start : start + _CHECKSUM_SLICE].double()
+            pattern = torch.arange(
+                start + 1, start + 1 + part.numel(), dtype = torch.float64, device = flat.device
+            )
+            total += (part * torch.frac(pattern * 0.6180339887498949)).sum()
+        sums.append(total)
+    return torch.stack(sums)
+
+
 def _all_gather(
     tensor,
     pg,
@@ -611,8 +693,7 @@ def _all_gather(
         # gloo: the list form exists on every torch version.
         work = dist.all_gather(list(out.chunk(world)), tensor, group = pg, async_op = async_op)
     else:
-        gather = getattr(dist, "all_gather_single", None) or dist.all_gather_into_tensor
-        work = gather(out, tensor, group = pg, async_op = async_op)
+        work = dist.all_gather_into_tensor(out, tensor, group = pg, async_op = async_op)
     return (work, out) if async_op else out
 
 
