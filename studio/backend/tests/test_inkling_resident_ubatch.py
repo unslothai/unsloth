@@ -75,6 +75,7 @@ def _inkling_launch(
 @pytest.fixture
 def _inkling_host(monkeypatch, _moe_cache_host):
     monkeypatch.delenv("UNSLOTH_INKLING_UBATCH", raising = False)
+    monkeypatch.delenv("UNSLOTH_QWEN4_UBATCH", raising = False)
 
 
 @pytest.fixture
@@ -85,7 +86,7 @@ def _inkling_log(monkeypatch):
 
     def info(msg, *args, **kwargs):
         text = str(msg) % args if args else str(msg)
-        if text.startswith("Inkling 2 on GPU"):
+        if text.startswith(("Inkling 2 on GPU", "Qwen4 on GPU")):
             lines.append(text)
         return real(msg, *args, **kwargs)
 
@@ -201,7 +202,7 @@ def test_the_raise_is_priced_at_the_served_slots(tmp_path, _inkling_host):
 
 
 def test_the_helper_only_raises():
-    from core.inference.llama_cpp import _inkling_resident_batch_ubatch as raise_
+    from core.inference.llama_cpp import _resident_moe_batch_ubatch as raise_
 
     on = dict(architecture = "inkling2", experts_resident = True, user_named_batch = False)
     assert raise_(None, None, **on) == (None, 1024)
@@ -236,3 +237,57 @@ def test_a_context_below_the_target_keeps_the_default(tmp_path, _inkling_host, _
     assert _ubatch_values(cmd) == [], cmd
     assert backend._moe_spill_batch_restore is None
     assert _inkling_log == []
+
+
+def test_an_all_gpu_qwen4_launches_with_micro_batch_2048(tmp_path, _inkling_host, _inkling_log):
+    """--fit off means llama.cpp's own MoE micro-batch growth never runs, so the launch sets it."""
+    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp")
+
+    assert cmd[cmd.index("--fit") + 1] == "off", cmd
+    assert _ubatch_values(cmd) == ["2048"], cmd
+    assert all(int(b) >= 2048 for b in _batch_values(cmd)), cmd
+    assert backend._n_ubatch == 2048
+    assert backend._moe_spill_batch_restore == (None, None)
+    assert _inkling_log == [
+        "Qwen4 on GPU: raising --ubatch-size 512 -> 2048 for faster prompt processing "
+        "(+512 MiB compute buffer)."
+    ], _inkling_log
+
+
+def test_a_qwen4_raise_that_does_not_fit_keeps_512(tmp_path, _inkling_host, _inkling_log):
+    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", **_TIGHT)
+
+    assert _ubatch_values(cmd) == [] and _batch_values(cmd) == [], cmd
+    assert backend._n_ubatch == backend._DEFAULT_N_UBATCH
+    assert len(_inkling_log) == 1 and _inkling_log[0].startswith(
+        "Qwen4 on GPU: keeping --ubatch-size 512; 2048"
+    ), _inkling_log
+
+
+@pytest.mark.parametrize("extra_args", [["-ub", "512"], ["--ubatch-size", "1024"], ["-b", "512"]])
+def test_a_user_batch_pair_beats_the_qwen4_raise(tmp_path, _inkling_host, extra_args):
+    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", extra_args = extra_args)
+
+    assert "2048" not in _ubatch_values(cmd), cmd
+    assert backend._moe_spill_batch_restore is None
+
+
+def test_the_qwen4_switch_is_its_own(tmp_path, _inkling_host, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_QWEN4_UBATCH", "off")
+    _backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp")
+    assert _ubatch_values(cmd) == [], cmd
+
+    monkeypatch.setenv("UNSLOTH_INKLING_UBATCH", "off")
+    monkeypatch.delenv("UNSLOTH_QWEN4_UBATCH")
+    (tmp_path / "b").mkdir()
+    _backend, cmd = _inkling_launch(tmp_path / "b", arch = "qwen4exp")
+    assert _ubatch_values(cmd) == ["2048"], cmd
+
+
+def test_the_helper_raises_qwen4_to_2048():
+    from core.inference.llama_cpp import _resident_moe_batch_ubatch as raise_
+
+    on = dict(architecture = "qwen4exp", experts_resident = True, user_named_batch = False)
+    assert raise_(None, None, **on) == (None, 2048)
+    assert raise_(1024, None, **on) == (2048, 2048)
+    assert raise_(None, 4096, **on) == (None, 4096)
