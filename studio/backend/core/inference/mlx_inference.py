@@ -3089,7 +3089,7 @@ class _ReplyText:
 
     @property
     def stable_text(self):
-        return self._text.stable_text if self._decoder is None else ""
+        return getattr(self._text, "stable_text", "")
 
     def __call__(self, ids) -> str:
         if len(ids) == self._count + 1:

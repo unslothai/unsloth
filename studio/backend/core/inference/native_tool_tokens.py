@@ -331,6 +331,10 @@ class _IncrementalNativeDecode:
     def text(self) -> str:
         return self._text.text
 
+    @property
+    def stable_text(self) -> str:
+        return self._text.stable_text
+
     def reset(self):
         self._text.reset()
 
