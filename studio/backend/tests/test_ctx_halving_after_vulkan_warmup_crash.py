@@ -86,12 +86,16 @@ def test_an_allocation_failure_after_warmup_is_left_to_the_oom_rung():
 def test_no_halving_below_the_floor_or_without_a_context():
     floor = lc._CTX_HALVE_FLOOR
     out = "\n".join(WARMUP_CRASH)
-    assert lc._halved_ctx_after_vulkan_warmup_crash(
-        ["llama-server", "-c", str(floor * 2 - 256)], out, True, _memory_failure
-    ) is None
-    assert lc._halved_ctx_after_vulkan_warmup_crash(
-        ["llama-server"], out, True, _memory_failure
-    ) is None
+    assert (
+        lc._halved_ctx_after_vulkan_warmup_crash(
+            ["llama-server", "-c", str(floor * 2 - 256)], out, True, _memory_failure
+        )
+        is None
+    )
+    assert (
+        lc._halved_ctx_after_vulkan_warmup_crash(["llama-server"], out, True, _memory_failure)
+        is None
+    )
 
 
 def test_the_report_exit_code_is_a_hard_crash():
@@ -101,7 +105,14 @@ def test_the_report_exit_code_is_a_hard_crash():
 # ---- through the load path ----
 
 
-def _load(tmp_path, *, vulkan = True, extra_args = None, auto_derived = True, out = WARMUP_CRASH):
+def _load(
+    tmp_path,
+    *,
+    vulkan = True,
+    extra_args = None,
+    auto_derived = True,
+    out = WARMUP_CRASH,
+):
     backend, gguf = h.cuda_backend(tmp_path, memory = [(0, 400_000, 400_000)], vulkan = vulkan)
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda n_ctx, *a, **kw: n_ctx * 1024
