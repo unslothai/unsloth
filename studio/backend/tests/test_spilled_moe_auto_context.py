@@ -337,15 +337,14 @@ def _qwen4_named(backend):
     def read_qwen4exp(path):
         read(path)
         backend._architecture = "qwen4exp"
-        backend._kv_lora_rank = None  # not an MLA head
+        backend._kv_lora_rank = None
 
     backend._read_gguf_metadata = read_qwen4exp
     return backend
 
 
 def test_qwen4_keeps_its_head_on_fewer_slots_before_less_context(tmp_path):
-    # The head's reserve is per slot and per token: four slots fit it only at half the context,
-    # two slots fit it at the whole context, so serving slots go first.
+    # Four slots fit the head only at half context; two fit at full context, so slots drop first.
     gb = 1024**3
     backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
     backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
@@ -380,7 +379,6 @@ def test_qwen4_keeps_its_head_on_fewer_slots_before_less_context(tmp_path):
 
 
 def test_qwen4_pays_context_when_fewer_slots_cannot_hold_its_head(tmp_path, monkeypatch):
-    # The reserve does not depend on slots here, so only a smaller context keeps the head.
     backend, gguf = placement._tight_embedded_mtp_backend(
         tmp_path, monkeypatch, architecture = "qwen4exp", floor = 8192
     )
