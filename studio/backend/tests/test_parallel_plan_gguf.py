@@ -271,3 +271,39 @@ def test_the_frozen_table_list_matches_cores_gguf_load_hooks():
         if any("token_embd" in n for n in names):
             core[key.value] = names
     assert core == parallel_plan._GGUF_FROZEN_TABLES
+
+
+def test_auto_places_each_deepseek_engram_store_by_its_own_slice(tmp_path, monkeypatch):
+    # Core binds one store per engram layer; auto sizes each slice, not the whole tensor.
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "auto")
+    path = tmp_path / "deepseek41-Q8_0.gguf"
+    writer = gguf.GGUFWriter(str(path), "deepseek41")
+    writer.add_block_count(1)
+    writer.add_array("deepseek41.ple.layers", [0, 1])
+    writer.add_uint32("deepseek41.ple.ngram_size", 2)
+    writer.add_uint32("deepseek41.ple.heads_per_ngram", 2)
+    writer.add_array("deepseek41.ple.head_vocab_sizes", [VOCAB, VOCAB, 2 * VOCAB, 4 * VOCAB])
+    rng = np.random.default_rng(0)
+    for name, shape in (
+        ("token_embd.weight", (VOCAB, HIDDEN)),
+        ("blk.0.attn_q.weight", (HIDDEN, HIDDEN)),
+        ("per_layer_token_embd.weight", (VOCAB * 8, HIDDEN)),
+    ):
+        data = rng.standard_normal(shape).astype(np.float32)
+        writer.add_tensor(name, gguf.quants.quantize(data, Q8), raw_dtype = Q8)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    q8_row = HIDDEN // 32 * 34
+    rest = VOCAB * HIDDEN * 2 + HIDDEN * q8_row
+    layer0, layer1 = 2 * VOCAB * q8_row, 6 * VOCAB * q8_row
+
+    # Both slices fit under the threshold while the whole tensor does not: both stores sit on the GPU.
+    monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", layer1)
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + layer0 + layer1
+    # Only the smaller slice fits.
+    monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", layer1 - 1)
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + layer0

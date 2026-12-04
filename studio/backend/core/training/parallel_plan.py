@@ -481,15 +481,40 @@ def _frozen_table_mode() -> str:
     return os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
 
 
-def _gguf_table_placement(architecture: Optional[str], tensors: dict) -> dict:
-    """{table tensor: True when the store puts its packed rows on the GPU}. Auto's under-5%-of-free-VRAM rule is
-    unknowable here, so such a table counts as off the GPU, as in Studio's HF estimate."""
+def _gguf_table_slices(architecture: Optional[str], path: str, n_bytes: int) -> list:
+    """Packed bytes of each FrozenTableStore the load binds: DeepSeek-V4.1 binds one per engram layer's rows."""
+    if architecture != "deepseek41":
+        return [n_bytes]
+    from utils.models.gguf_metadata import read_gguf_ints
+
+    prefix = "deepseek41.ple."
+    kv = read_gguf_ints(
+        path, [prefix + k for k in ("layers", "ngram_size", "heads_per_ngram", "head_vocab_sizes")]
+    )
+    try:
+        layers, sizes = len(kv[prefix + "layers"]), kv[prefix + "head_vocab_sizes"]
+        per_layer = (kv[prefix + "ngram_size"] - 1) * kv[prefix + "heads_per_ngram"]
+    except (KeyError, TypeError):
+        return [n_bytes]
+    total = sum(sizes)
+    if not layers or per_layer <= 0 or len(sizes) != per_layer * layers or not total:
+        return [n_bytes]
+    return [
+        n_bytes * sum(sizes[i * per_layer : (i + 1) * per_layer]) // total for i in range(layers)
+    ]
+
+
+def _gguf_table_gpu_bytes(architecture: Optional[str], path: str, tensors: dict) -> dict:
+    """{table tensor: packed bytes its stores put on the GPU}. Auto's under-5%-of-free-VRAM rule is unknowable
+    here, so such a store counts as off the GPU, as in Studio's HF estimate."""
     mode = _frozen_table_mode()
     placement = {}
     for name in _GGUF_FROZEN_TABLES.get(architecture or "", ()):
         if name in tensors:
-            n_bytes = tensors[name][1]
-            placement[name] = mode == "gpu" or (mode == "auto" and n_bytes <= _SMALL_TABLE_BYTES)
+            slices = _gguf_table_slices(architecture, path, tensors[name][1])
+            placement[name] = sum(
+                b for b in slices if mode == "gpu" or (mode == "auto" and b <= _SMALL_TABLE_BYTES)
+            )
     return placement
 
 
@@ -539,10 +564,12 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         dense = _gguf_dense_blocks(tensors)
         from utils.models.gguf_metadata import read_gguf_architecture
 
-        tables = _gguf_table_placement(read_gguf_architecture(str(shards[0])), tensors)
+        tables = _gguf_table_gpu_bytes(
+            read_gguf_architecture(str(shards[0])), str(shards[0]), tensors
+        )
         for name, (elements, n_bytes, ggml_type, _rank) in tensors.items():
             if name in tables:
-                sizes["held_bytes"] += n_bytes if tables[name] else 0
+                sizes["held_bytes"] += tables[name]
                 continue
             packed = (
                 _GGUF_BLOCK.match(name)
