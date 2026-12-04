@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Disk use of the dense text encoders.
-
-1. Qwen-Image-2.1 and Qwen-Image-2.1-Turbo ship the same text encoder (4 shards vs 1 file): a load reads the cached
-   twin instead of downloading a second 17.5 GB copy.
-2. An automatic int8 encoder whose download hits a full disk says so (size needed, space free) and still falls back.
-3. The automatic bf16 encoder is not kept when its download would not fit on the disk.
-"""
+"""Dense text encoders: twin reads, full-disk fallback notes, and the bf16 encoder's disk room check."""
 
 from __future__ import annotations
 
@@ -30,7 +24,6 @@ CUDA_BF16 = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16)
 
 @pytest.fixture(autouse = True)
 def _hub_cache(monkeypatch, tmp_path):
-    """An empty Hub cache as both cache roots."""
     import huggingface_hub.constants as hc
 
     root = tmp_path / "hub"
@@ -50,8 +43,7 @@ def _snapshot(
     rev = "r1",
     xet_layout = False,
 ):
-    """A Hub cache snapshot of ``repo`` holding ``files`` ({rfilename: bytes}); blobs named by sha256 as
-    huggingface_hub < 1 does, or (``xet_layout``) by Xet hash in the shared ``<cache>/blobs/<2 hex>/`` store of 1.x."""
+    """A Hub cache snapshot of ``repo`` holding ``files``; blobs are named by sha256, or by Xet hash with ``xet_layout``."""
     repo_dir = root / f"models--{repo.replace('/', '--')}"
     snap = repo_dir / "snapshots" / rev
     (repo_dir / "refs").mkdir(parents = True, exist_ok = True)
@@ -75,7 +67,6 @@ def _snapshot(
 
 
 def _tiny_encoder_files():
-    """A tiny transformers encoder saved one way (one file) and re-split another way (two shards + index)."""
     import transformers
     from safetensors.torch import save_file
 
@@ -121,10 +112,9 @@ def _tiny_encoder_files():
 
 @pytest.fixture
 def tiny(monkeypatch):
-    """A twin group over a tiny encoder: repo ``o/Base`` holds two shards, ``o/Turbo`` one file."""
     model, config, single, shards, index, digest = _tiny_encoder_files()
     sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
-    xet = lambda b: hashlib.sha256(b"xet" + b).hexdigest()  # noqa: E731 - a stand-in Xet file hash
+    xet = lambda b: hashlib.sha256(b"xet" + b).hexdigest()  # noqa: E731
     group = twins.TwinGroup(
         component = "text_encoder",
         tensor_digest = digest,
@@ -173,16 +163,13 @@ def tiny(monkeypatch):
     )
 
 
-# ---- 1. twins ------------------------------------------------------------------------------------------------------
-
-
 def test_the_qwen_image_21_encoder_pins_cover_both_releases_and_their_mirrors():
     fam = next(f for f in _FAMILIES if f.name == "qwen-image-2.1")
     group = next(g for g in twins.TWIN_GROUPS if g.component == "text_encoder")
     repos = {r for c in group.copies for r in c.repos}
     assert {fam.base_repo, *fam.named_variant_bases} <= repos
     assert {"unsloth/Qwen-Image-2.1", "unsloth/Qwen-Image-2.1-Turbo-FP8"} <= repos
-    # Same tensor bytes either way: 750 tensors, 17,534,247,392 bytes of data; only the headers differ in size.
+    # Same tensor bytes; only the safetensors headers differ in size.
     sizes = [sum(size for _n, size, _s, _x in c.files) for c in group.copies]
     assert all(17_534_247_392 < s < 17_534_247_392 + 5 * 2**20 for s in sizes)
 
@@ -194,7 +181,6 @@ def test_a_load_without_its_own_encoder_reads_the_cached_twin(tiny, _hub_cache):
     )
     assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
     assert twins.dense_twin_folder(str(turbo), "text_encoder") == str(base / "text_encoder")
-    # The mirror holds the same copy.
     assert twins.dense_twin_folder("m/Turbo-FP8", "text_encoder") == str(base / "text_encoder")
     out = twins.dense_twin_pipe_kwargs(str(turbo), dtype = torch.float32)
     loaded = out["text_encoder"]
@@ -230,7 +216,7 @@ def test_a_twin_whose_blob_is_not_the_pinned_file_is_not_used(tiny, _hub_cache):
 
 
 def test_a_cache_without_symlinks_is_verified_by_its_tensor_headers(tiny, _hub_cache, monkeypatch):
-    # Windows without symlink rights keeps plain copies under the file names: the headers' tensor digest decides.
+    # Without symlinks the file keeps its name, so the headers' tensor digest decides.
     base = _snapshot(_hub_cache, "o/Base", tiny.base_files, symlinks = False)
     assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
     monkeypatch.setattr(
@@ -260,7 +246,6 @@ def test_the_plan_leaves_out_the_second_copy(tiny, _hub_cache, monkeypatch):
     assert "text_encoder/model.safetensors" not in base_files
     assert "text_encoder/config.json" in base_files and "model_index.json" in base_files
     assert expected == total - len(tiny.single)
-    # The plan preview drops the same files.
     assert "text_encoder/model.safetensors" not in sizes
 
 
@@ -268,13 +253,12 @@ def test_the_plan_keeps_a_listing_that_is_not_the_pinned_copy(tiny, _hub_cache, 
     _snapshot(_hub_cache, "o/Base", tiny.base_files)
     listed = _listing(tiny.turbo_files, None)
     keys = {n: k for n, (_s, k) in listed.items() if k}
-    keys["text_encoder/model.safetensors"] = "f" * 64  # upstream re-uploaded a different encoder
+    keys["text_encoder/model.safetensors"] = "f" * 64
     base_files = list(listed)
     sizes = {n: s for n, (s, _k) in listed.items()}
     total = sum(sizes.values())
     assert dmod._drop_dense_twin_files("o/Turbo", base_files, sizes, keys, total) == total
     assert "text_encoder/model.safetensors" in base_files
-    # No twin cached: nothing changes either.
     other = list(listed)
     assert dmod._drop_dense_twin_files("o/Base", other, dict(sizes), {}, total) == total
 
@@ -298,9 +282,6 @@ def test_the_te_prequant_fallback_counts_a_cached_twin_as_the_dense_encoder(
         str(turbo), ["text_encoder"], hf_token = None, local_files_only = False, twins = True
     )
     assert fetched == []
-
-
-# ---- 2. int8 encoder download on a full disk -----------------------------------------------------------------------
 
 
 def _full_disk(monkeypatch, *, dense_cached: bool):
@@ -403,9 +384,6 @@ def test_disk_full_detection(text, full, monkeypatch):
     assert (tpq.disk_full_detail(text, None) is not None) is full
 
 
-# ---- 3. the automatic bf16 encoder and free disk -------------------------------------------------------------------
-
-
 def _te_listing(monkeypatch, size):
     info = types.SimpleNamespace(
         siblings = [
@@ -441,7 +419,7 @@ def test_the_bf16_encoder_is_not_kept_when_its_download_does_not_fit(
 
 
 def test_a_cached_dense_encoder_or_twin_needs_no_disk(monkeypatch, tiny, _hub_cache):
-    # Turbo's encoder is not cached but its twin is: nothing to download, so the pick stands on a full disk.
+    # Twin cached, so nothing to download: the pick stands even on a full disk.
     _snapshot(_hub_cache, "o/Base", tiny.base_files)
     _snapshot(_hub_cache, "o/Turbo", {"model_index.json": tiny.turbo_files["model_index.json"]})
     _te_listing(monkeypatch, len(tiny.single))
@@ -494,9 +472,6 @@ def test_a_twin_cached_at_a_pinned_commit_without_refs_main_is_found(tiny, _hub_
 
 
 def test_an_hf_xet_writer_error_while_too_little_is_free_counts_as_a_full_disk(monkeypatch):
-    """L4 repro: with 4.0 GB free, the 9.3 GB int8 download failed as "Task error: File reconstruction error: Internal
-    Writer Error: Failed to send data: receiver dropped" (no errno text), and the load said "present but could not be
-    loaded"."""
     import shutil
 
     import huggingface_hub
@@ -517,13 +492,12 @@ def test_an_hf_xet_writer_error_while_too_little_is_free_counts_as_a_full_disk(m
     assert tpq.disk_full_detail(text, src, downloading = False) is None
     note = tpq.disk_full_detail(text, src, downloading = True)
     assert note is not None and "9.3 GB" in note and "4.0 GB is free" in note
-    # enough room: a writer error is not called a full disk
     monkeypatch.setattr(shutil, "disk_usage", lambda p: types.SimpleNamespace(free = 50_000_000_000))
     assert tpq.disk_full_detail(text, src, downloading = True) is None
 
 
 def test_huggingface_hub_1x_xet_named_blobs_are_verified(tiny, _hub_cache):
-    """huggingface_hub 1.x names a cached blob by its Xet file hash (L4 run: the twin was refused on the sha256)."""
+    """Regression (L4 run): the twin was refused on the sha256 of a hub 1.x Xet-named blob."""
     base = _snapshot(_hub_cache, "o/Base", tiny.base_files, xet_layout = True)
     assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
 

@@ -1659,8 +1659,7 @@ def te_prequant_pipe_kwargs(
     config_source: Optional[str] = None,
     dense_twins: bool = False,
 ) -> dict[str, Any]:
-    """``dense_twins``: the caller reads a dense component a cached byte-identical twin holds
-    (diffusion_dense_twins.dense_twin_pipe_kwargs), so that twin counts as the cached dense fallback."""
+    """``dense_twins``: a cached twin the caller reads (dense_twin_pipe_kwargs) counts as the cached dense fallback."""
     supplied = supplied_component_pipe_kwargs(
         base,
         dtype = dtype,
@@ -1708,7 +1707,7 @@ def _te_prequant_pipe_kwargs(
     built_failed: dict[str, str] = {}
     refusal: Optional[str] = None
     failures: list = []
-    # component -> "needs X GB, Y GB free in <dir>" when its file could not be written for lack of disk space
+    # component -> "needs X GB, Y GB free in <dir>" when its file hit a full disk
     disk_full: dict[str, str] = {}
     cause = ""
     try:
@@ -1814,8 +1813,7 @@ def _te_prequant_pipe_kwargs(
         if not unavailable and not unbudgeted:
             full = {c: disk_full[c] for c in built_failed if c in disk_full}
             if full:
-                # Not a broken file: the download ran out of disk. The cached dense encoder still loads (the plan
-                # priced max(file, scanned dense)); say what is missing so the user can free space.
+                # Not a broken file: the download ran out of disk; the dense encoder the plan priced still loads.
                 note = (
                     f"the {mode} text encoder {', '.join(built_failed[c] for c in full)} could not be downloaded: "
                     f"not enough disk space ({'; '.join(full.values())}); the cached dense encoder loaded instead. "
@@ -1917,7 +1915,7 @@ def _fetch_dense_components(
 ) -> bool:
     """Bring the dense shards of ``components`` the plan left out back into ``source`` (a Hub cache snapshot or repo
     id) so assembly can load them. True when there is nothing to fetch or the fetch worked; False offline, for a local
-    folder that is not a cache snapshot, or on any failure. ``twins``: a cached byte-identical twin counts as fetched."""
+    folder that is not a cache snapshot, or on any failure. ``twins``: a cached twin counts as fetched."""
     if not components:
         return True
     try:
@@ -2039,9 +2037,7 @@ def _dense_component_cached(
     *,
     twins: bool = False,
 ) -> bool:
-    """Whether ``component``'s dense shards are on disk for ``source`` (a folder, or a repo id in either cache root).
-    ``twins``: also when a byte-identical twin repo's copy is cached (diffusion_dense_twins), for a caller that reads it.
-    """
+    """Whether ``component``'s dense shards are on disk for ``source``; ``twins``: a cached twin copy also counts."""
     from .media_locality import _component_present, _hosted_component_cached
 
     if twins:
@@ -2049,7 +2045,7 @@ def _dense_component_cached(
             from .diffusion_dense_twins import dense_twin_folder
             if dense_twin_folder(source, component) is not None:
                 return True
-        except Exception:  # noqa: BLE001 - unknown: the folder's own shards decide
+        except Exception:  # noqa: BLE001
             pass
 
     if _hosted_component_cached(source, component, "", ""):
@@ -2469,7 +2465,6 @@ def _record_te_fallback_note(note: str) -> None:
 
 
 def take_te_fallback_notes() -> list:
-    """The notes this load's encoder fallbacks recorded (the status shows them); clears them."""
     notes = list(_TE_FALLBACK_NOTES)
     del _TE_FALLBACK_NOTES[:]
     return notes
@@ -2482,9 +2477,8 @@ def disk_full_detail(
     *,
     downloading: bool = False,
 ) -> Optional[str]:
-    """``"the file needs 9.3 GB, 2.1 GB is free in <dir>"`` when ``failure`` (an error's text) is a full disk, else
-    None. ``downloading``: the file was not on disk, so a failure while less is free than the file needs counts too
-    (hf_xet reports a full disk as "Internal Writer Error: Failed to send data: receiver dropped")."""
+    """Note when ``failure`` (an error's text) is a full disk, else None. ``downloading``: a failure also counts
+    when less is free than the file needs (hf_xet reports a full disk as "receiver dropped")."""
     matched = bool(_DISK_FULL_TEXT.search(str(failure or "")))
     if not matched and not downloading:
         return None
@@ -2497,7 +2491,7 @@ def disk_full_detail(
             )
             if infos:
                 need = int(getattr(infos[0], "size", 0) or 0) or None
-        except Exception:  # noqa: BLE001 - the size only decorates the message
+        except Exception:  # noqa: BLE001
             need = None
     root: Optional[str] = None
     free: Optional[int] = None

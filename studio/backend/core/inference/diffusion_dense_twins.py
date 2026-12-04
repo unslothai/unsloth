@@ -1,15 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dense component folders that hold the same tensors in two repos, so a load reads the cached copy instead of
-downloading the second one.
+"""Read a dense component from a cached twin repo whose files match the pins exactly. Nothing is linked or copied.
 
-Qwen-Image-2.1 and Qwen-Image-2.1-Turbo ship the same Qwen3-VL 8B text encoder: 750 tensors, 17,534,247,392 bytes,
-as four shards in one repo and one file in the other (only the shard layout and ``config.json``'s
-``transformers_version`` differ). A load whose own ``text_encoder/`` weights are not cached reads the twin's cached
-files, with its own ``config.json``. The twin's files are only taken when they are exactly the listed ones: each file's
-size, plus its LFS sha256 when the cache keeps blobs (else the safetensors headers' tensor digest). Nothing is linked
-or copied, so offline loads and Windows caches without symlinks behave the same.
 ``UNSLOTH_DIFFUSION_DENSE_TWINS=0`` turns it off.
 """
 
@@ -28,11 +21,8 @@ DENSE_TWINS_ENV = "UNSLOTH_DIFFUSION_DENSE_TWINS"
 
 @dataclass(frozen = True)
 class TwinCopy:
-    """One stored copy: the repos that hold it byte-identically (upstream and mirror) and its weight files."""
-
     repos: tuple[str, ...]
-    # (name inside the component folder, size, LFS sha256, Xet file hash): huggingface_hub names a cached blob by
-    # the first before 1.x and by the second from 1.x (``<cache>/blobs/<2 hex>/<hash>``)
+    # (name, size, LFS sha256, Xet hash): huggingface_hub names a cached blob by sha256 before 1.x, by Xet hash from 1.x
     files: tuple[tuple[str, int, str, str], ...]
     index: Optional[str] = None
 
@@ -40,7 +30,6 @@ class TwinCopy:
 @dataclass(frozen = True)
 class TwinGroup:
     component: str
-    # sha256 over the sorted (name, dtype, shape, nbytes) rows of every tensor, equal for every copy
     tensor_digest: str
     copies: tuple[TwinCopy, ...]
 
@@ -134,19 +123,18 @@ def _cache_roots() -> tuple[Optional[str], ...]:
     try:
         from utils.hf_cache_settings import active_hf_hub_cache
         roots.append(active_hf_hub_cache())
-    except Exception:  # noqa: BLE001 - outside Studio: huggingface_hub's own root only
+    except Exception:  # noqa: BLE001
         pass
     roots.append(None)
     return tuple(dict.fromkeys(roots))
 
 
 def _cached_file(repo: str, rfilename: str, root: Optional[str]) -> Optional[str]:
-    """``rfilename`` of ``repo`` in the cache at ``root``: the snapshot ``refs/main`` names, else any snapshot that
-    holds it (newest first; a load pinned to a commit leaves no ``refs/main``)."""
+    """``rfilename`` of ``repo``: refs/main's snapshot, else the newest (commit-pinned loads have no refs/main)."""
     try:
         from huggingface_hub import try_to_load_from_cache
         hit = try_to_load_from_cache(repo, rfilename, cache_dir = root)
-    except Exception:  # noqa: BLE001 - not cached there
+    except Exception:  # noqa: BLE001
         hit = None
     if isinstance(hit, str) and os.path.isfile(hit):
         return hit
@@ -238,8 +226,7 @@ def _own_weights_present(source: Any, repo: str, component: str) -> bool:
 
 
 def dense_twin_folder(source: Any, component: str) -> Optional[str]:
-    """The cached twin ``component`` folder ``source`` (a Hub id or its cache snapshot) can read instead of its own,
-    or None: not a twin, its own weights are on disk, or no verified twin is cached."""
+    """A cached twin's verified ``component`` folder, or None (not a twin, own weights on disk, or no twin cached)."""
     if not dense_twins_enabled():
         return None
     repo = _repo_of(source)
@@ -261,9 +248,7 @@ def dense_twin_folder(source: Any, component: str) -> Optional[str]:
 def twin_plan_drop(
     repo: str, listed: dict[str, tuple[int, Optional[str]]], components: Iterable[str]
 ) -> tuple[dict[str, str], list[str]]:
-    """``listed`` maps the files a load would fetch from ``repo`` to (size, blob key). For each component whose listed
-    weight files are exactly the pinned copy for ``repo`` (names, sizes and sha256) and whose twin is cached and
-    verified, returns ``({component: twin folder}, [files to leave out])``. Config files stay listed."""
+    """Components whose listed weights are exactly the pinned copy, with a cached twin; config files stay listed."""
     if not dense_twins_enabled():
         return {}, []
     folders: dict[str, str] = {}
@@ -288,7 +273,6 @@ def twin_plan_drop(
             for n in pinned
         ):
             continue
-        # Already cached: nothing to save.
         if _cached_copy_folder(group, own) is not None:
             continue
         twin = None
@@ -309,8 +293,7 @@ def twin_plan_drop(
 def load_twin_component(
     folder: str, component: str, *, config_dir: Optional[str], class_spec: Any, dtype: Any
 ) -> Any:
-    """Load ``component`` from the twin's weight ``folder`` with the load's own config (``config_dir``) when it has
-    one, the way diffusers loads a transformers component."""
+    """Load ``component`` from the twin's ``folder``, with the load's own config when it has one."""
     import importlib
 
     library, class_name = class_spec[0], class_spec[1]
@@ -346,8 +329,7 @@ def dense_twin_pipe_kwargs(
     supplied: Iterable[str] = (),
     logger: Any = None,
 ) -> dict[str, Any]:
-    """``{component: module}`` read from a cached twin for each component of ``source`` whose own weights are not on
-    disk; empty otherwise. A failure leaves the component to the normal load (which downloads it)."""
+    """Read components whose own weights are not on disk from a cached twin; on failure the normal load runs."""
     out: dict[str, Any] = {}
     skip = set(supplied)
     for component in components:
@@ -388,7 +370,6 @@ def _class_spec(source: Any, folder: str, component: str) -> Optional[tuple[str,
     own_dir = _source_dir(source)
     if own_dir:
         candidates.append(os.path.join(own_dir, "model_index.json"))
-    # The twin's snapshot root: <snapshot>/<component>/
     candidates.append(os.path.join(os.path.dirname(folder), "model_index.json"))
     for path in candidates:
         try:
