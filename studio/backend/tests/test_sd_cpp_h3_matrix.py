@@ -259,6 +259,29 @@ def test_h3_on_two_cards_keeps_its_text_encoder_on_the_second(h3_host, monkeypat
     assert launched[launched.index("--params-backend") + 1] == "te=CUDA1"
 
 
+def test_h3_on_two_cards_fits_host_ram_without_the_encoder(h3_host, monkeypatch):
+    """The encoder's weights sit on the second card, so a host with RAM for the rest keeps it there, not on the CPU."""
+    import dataclasses
+
+    from core.inference import video as video_mod
+    from core.inference import video_minimax_h3 as h3
+
+    _status, _flags, runtime = _two_card_h3(h3_host, monkeypatch)
+    inputs = runtime.fit_inputs
+    assert inputs.split is not None and inputs.te_bytes == 0
+    ram = inputs.dit_bytes + inputs.vae_bytes + h3.H3_NATIVE_HOST_OVERHEAD_BYTES + (1 << 20)
+    # swap covers a CPU encoder, so pinned RAM alone decides
+    monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (ram, 13 << 30))
+    monkeypatch.setattr(video_mod, "_h3_record_admitted_launch", lambda *a, **k: None)
+    # control: the same host with the encoder counted in pinned RAM moves it to the CPU
+    one_card = dataclasses.replace(inputs, te_bytes = 12_495 << 20, split = None)
+    assert "--clip-on-cpu" in h3.h3_native_live_fit(one_card, "auto").flags
+    launched = video_mod._h3_launch_flags(runtime, list(runtime.offload_flags), "auto")
+    assert "--clip-on-cpu" not in launched
+    assert launched[launched.index("--backend") + 1] == "diffusion=CUDA0,te=CUDA1,vae=CUDA0"
+    assert launched[launched.index("--params-backend") + 1] == "te=CUDA1"
+
+
 @pytest.mark.parametrize(
     "kw, why",
     [

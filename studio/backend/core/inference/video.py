@@ -2766,7 +2766,7 @@ def _h3_launch_flags(
         split = getattr(inputs, "split", None)
         pin = (
             split.flags(list(flags))
-            if split is not None and "--clip-on-cpu" not in flags
+            if split is not None
             else device_backend_flags(inputs.device_name, list(flags))
         )
         out = list(flags + tuple(pin))
@@ -8910,6 +8910,33 @@ class VideoBackend:
             .strip()
             not in ("", "0")
         )
+        native_files = SdCppModelFiles(
+            diffusion_model = str(resolved[0]),
+            llm = str(resolved[1]),
+            vae = str(resolved[2]),
+            audio_vae = str(resolved[3]),
+        )
+        h3_split = None
+        h3_split_why: Optional[str] = None
+        if native_device == "cuda":
+            from .sd_cpp_args import sd_cpp_supports_flag
+            from .sd_cpp_multigpu import h3_split_for_load
+            try:
+                h3_split, h3_split_why = h3_split_for_load(
+                    native_files,
+                    primary = native_ordinal,
+                    offload = native_offload,
+                    memory_mode = requested_mode,
+                    device_name_of = lambda o: sd_cpp_device_name_for_ordinal(binary, o),
+                    params_backend_ok = sd_cpp_supports_flag(binary, "--params-backend"),
+                    logger = logger,
+                )
+            except Exception as exc:  # noqa: BLE001 - a placement probe never fails a load
+                logger.warning("sd_cpp.multigpu: MiniMax-H3 split skipped (%s)", exc)
+                h3_split, h3_split_why = None, None
+        if h3_split is not None:
+            native_ordinal = h3_split.primary
+            native_device_name = h3_split.primary_device
         # Before the pin, so a CPU-moved text encoder is pinned there; Auto commits nothing (a render may go resident).
         native_fit_note: Optional[str] = None
         native_fit_flags: Optional[tuple[str, ...]] = None
@@ -8951,12 +8978,14 @@ class VideoBackend:
                 if check_gtt and native_device_name
                 else None,
                 dit_bytes = _size(resolved[0]),
-                te_bytes = _size(resolved[1]),
+                # two cards: the encoder's weights sit on the second card, not in pinned host RAM
+                te_bytes = 0 if h3_split is not None else _size(resolved[1]),
                 vae_bytes = _size(resolved[2]) + _size(resolved[3]),
                 device_name = native_device_name,
                 uma = check_gtt
                 and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
                 pageable_offload = check_gtt and vulkan_pageable_offload(binary),
+                split = h3_split,
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.
             fam_presets = [p for p in (fam.resolution_presets or ()) if len(p) == 2]
@@ -9013,38 +9042,7 @@ class VideoBackend:
                 native_fit_note = fit.note
             if native_fit_note:
                 logger.warning("video.h3_native_memory_fit: %s", native_fit_note)
-        native_files = SdCppModelFiles(
-            diffusion_model = str(resolved[0]),
-            llm = str(resolved[1]),
-            vae = str(resolved[2]),
-            audio_vae = str(resolved[3]),
-        )
-        h3_split = None
-        h3_split_why: Optional[str] = None
-        if native_device == "cuda":
-            from .sd_cpp_args import sd_cpp_supports_flag
-            from .sd_cpp_multigpu import h3_split_for_load
-            try:
-                h3_split, h3_split_why = h3_split_for_load(
-                    native_files,
-                    primary = native_ordinal,
-                    offload = native_offload,
-                    memory_mode = requested_mode,
-                    device_name_of = lambda o: sd_cpp_device_name_for_ordinal(binary, o),
-                    params_backend_ok = sd_cpp_supports_flag(binary, "--params-backend"),
-                    logger = logger,
-                )
-            except Exception as exc:  # noqa: BLE001 - a placement probe never fails a load
-                logger.warning("sd_cpp.multigpu: MiniMax-H3 split skipped (%s)", exc)
-                h3_split, h3_split_why = None, None
         if h3_split is not None:
-            native_ordinal = h3_split.primary
-            native_device_name = h3_split.primary_device
-            if native_fit_inputs is not None:
-                # an offloaded render re-fits from these at launch, so it must pin both cards
-                native_fit_inputs = dataclasses.replace(
-                    native_fit_inputs, device_name = h3_split.primary_device, split = h3_split
-                )
             native_offload += tuple(h3_split.flags(native_offload))
             if native_fit_flags is not None:
                 native_fit_flags += tuple(h3_split.flags(native_fit_flags))

@@ -166,6 +166,14 @@ def test_the_encoder_card_limit_keeps_the_context_and_the_vram_budget_reserve(mo
     assert smg.h3_encoder_card_limit_mib(1) is None
 
 
+def test_a_cpu_text_encoder_gets_the_one_card_pin(tmp_path):
+    split, _why = _split(tmp_path)
+    assert split.flags((*OFFLOAD, "--clip-on-cpu")) == [
+        "--backend",
+        "diffusion=CUDA0,te=cpu,vae=CUDA0",
+    ]
+
+
 def test_a_cpu_restart_drops_the_encoder_pin_with_the_backend():
     split = smg.H3EncoderCard(0, 1, "CUDA0", "CUDA1", "r")
     flags = [*OFFLOAD, *split.flags(OFFLOAD)]

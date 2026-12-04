@@ -226,8 +226,12 @@ class H3EncoderCard:
     reason: str
 
     def flags(self, offload: Sequence[str]) -> list[str]:
-        """``offload`` plus the pin; sd.cpp prepends ``*=cpu`` under ``--offload-to-cpu``, so the later ``te=`` wins."""
+        """``offload`` plus the pin; sd.cpp prepends ``*=cpu`` under ``--offload-to-cpu``, so the later ``te=`` wins.
+        A CPU text encoder (``--clip-on-cpu``) gets the one-card pin: no ``--params-backend`` beside ``te=cpu``."""
         from .sd_cpp_args import device_backend_flags
+
+        if "--clip-on-cpu" in offload:
+            return device_backend_flags(self.primary_device, list(offload))
         return [
             *device_backend_flags(
                 self.primary_device, list(offload), te_device = self.secondary_device
