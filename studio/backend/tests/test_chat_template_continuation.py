@@ -1122,10 +1122,18 @@ class _ThinkCloseTokenizer:
     def __init__(self, stripped):
         self.stripped = stripped
 
-    def encode(self, text, add_special_tokens = False):
+    def encode(
+        self,
+        text,
+        add_special_tokens = False,
+    ):
         return [7]
 
-    def decode(self, ids, skip_special_tokens = True):
+    def decode(
+        self,
+        ids,
+        skip_special_tokens = True,
+    ):
         return "" if self.stripped else "</think>"
 
 
