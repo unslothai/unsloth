@@ -5031,8 +5031,9 @@ class CorsBlockedOrigin(BaseModel):
 
 
 class CorsOriginsPayload(BaseModel):
-    origins: list[StrictStr]
-    allow_loopback: StrictBool
+    add: list[StrictStr] = []
+    remove: list[StrictStr] = []
+    allow_loopback: Optional[StrictBool] = None
 
 
 class CorsOriginsResponse(BaseModel):
@@ -5073,7 +5074,7 @@ def get_cors_origins(
     return _cors_origins_response(request)
 
 
-@_owner_settings_router.put("/cors-origins", response_model = CorsOriginsResponse)
+@_owner_settings_router.patch("/cors-origins", response_model = CorsOriginsResponse)
 def update_cors_origins(
     request: Request,
     payload: CorsOriginsPayload,
@@ -5081,8 +5082,8 @@ def update_cors_origins(
     _ui_session: None = Depends(_require_ui_session_for_cors),
 ) -> CorsOriginsResponse:
     try:
-        origins, allow_loopback = cors_settings.save_settings(
-            payload.origins, payload.allow_loopback
+        origins, allow_loopback = cors_settings.update_settings(
+            add = payload.add, remove = payload.remove, allow_loopback = payload.allow_loopback
         )
     except ValueError as exc:
         raise HTTPException(status_code = 422, detail = str(exc))

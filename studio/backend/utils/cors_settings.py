@@ -11,7 +11,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from urllib.parse import urlsplit
 
 from utils.account_context import OWNER, is_owner_context, run_as
@@ -60,10 +60,16 @@ def normalize_origin(value: Any) -> Optional[str]:
         return None
     if ":" in host:
         try:
-            ipaddress.IPv6Address(host)
+            host = f"[{ipaddress.IPv6Address(host).compressed}]" if "%" not in host else None
         except ValueError:
             return None
-        host = f"[{host}]"
+        if host is None:
+            return None
+    else:
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            return None
     origin = f"{scheme}://{host.lower()}"
     if port is not None and port != _DEFAULT_PORTS[scheme]:
         origin += f":{port}"
@@ -111,30 +117,39 @@ def saved_settings() -> tuple[tuple[str, ...], bool]:
         return _saved
 
 
-def save_settings(origins: list[str], allow_loopback: bool) -> tuple[tuple[str, ...], bool]:
+def update_settings(
+    *,
+    add: Sequence[str] = (),
+    remove: Sequence[str] = (),
+    allow_loopback: Optional[bool] = None,
+) -> tuple[tuple[str, ...], bool]:
+    """Apply a change to the current list under one lock, so concurrent changes cannot overwrite each other."""
     global _saved, _saved_set
-    cleaned: list[str] = []
-    for entry in origins:
+    added: list[str] = []
+    for entry in add:
         origin = normalize_origin(entry)
         if origin is None:
             raise ValueError(
                 f"{str(entry)[:80]!r} is not a web origin. Use the scheme, host and port, like http://localhost:3000."
             )
-        if origin not in cleaned:
-            cleaned.append(origin)
-    if len(cleaned) > MAX_ALLOWED_ORIGINS:
-        raise ValueError(f"At most {MAX_ALLOWED_ORIGINS} origins can be allowed.")
+        added.append(origin)
+    removed = {origin for origin in map(normalize_origin, remove) if origin is not None}
     from storage.studio_db import upsert_app_settings
 
-    values = {CORS_ORIGINS_KEY: cleaned, CORS_LOOPBACK_KEY: bool(allow_loopback)}
     with _write_lock:
+        current, loopback = saved_settings()
+        origins = list(dict.fromkeys([*(o for o in current if o not in removed), *added]))
+        if len(origins) > MAX_ALLOWED_ORIGINS:
+            raise ValueError(f"At most {MAX_ALLOWED_ORIGINS} origins can be allowed.")
+        loopback = loopback if allow_loopback is None else allow_loopback
+        values = {CORS_ORIGINS_KEY: origins, CORS_LOOPBACK_KEY: loopback}
         upsert_app_settings(values) if is_owner_context() else run_as(
             OWNER, upsert_app_settings, values
         )
         with _lock:
-            _saved = (tuple(cleaned), bool(allow_loopback))
-            _saved_set = frozenset(cleaned)
-            for origin in cleaned:
+            _saved = (tuple(origins), loopback)
+            _saved_set = frozenset(origins)
+            for origin in origins:
                 _blocked.pop(origin, None)
             return _saved
 

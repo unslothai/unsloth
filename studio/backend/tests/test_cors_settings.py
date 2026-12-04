@@ -69,6 +69,8 @@ def _preflight(middleware, origin):
         ("  HTTP://LocalHost:3000/ ", "http://localhost:3000"),
         ("https://app.example.com:443", "https://app.example.com"),
         ("http://[::1]:5000", "http://[::1]:5000"),
+        ("http://[0:0:0:0:0:0:0:1]:3000", "http://[::1]:3000"),
+        ("https://bücher.example", "https://xn--bcher-kva.example"),
         ("*", None),
         ("null", None),
         ("localhost:3000", None),
@@ -86,7 +88,7 @@ def test_a_saved_origin_is_admitted_and_a_neighbour_is_not():
     middleware = _middleware()
     assert _preflight(middleware, "http://localhost:3000").status_code == 400
 
-    cors_settings.save_settings(["http://localhost:3000"], False)
+    cors_settings.update_settings(add = ["http://localhost:3000"])
 
     admitted = _preflight(middleware, "http://localhost:3000")
     assert admitted.status_code == 200
@@ -98,7 +100,7 @@ def test_a_saved_origin_is_admitted_and_a_neighbour_is_not():
 
 def test_allow_loopback_admits_any_local_port_only():
     middleware = _middleware()
-    cors_settings.save_settings([], True)
+    cors_settings.update_settings(allow_loopback = True)
     for origin in ("http://localhost:4000", "http://127.0.0.1:9", "http://[::1]:1234"):
         assert _preflight(middleware, origin).status_code == 200
     for origin in (
@@ -121,7 +123,7 @@ def test_a_refused_origin_is_offered_once_then_disappears_when_admitted():
         "http://other.example",
         "http://localhost:3000",
     ]
-    cors_settings.save_settings(["http://localhost:3000"], False)
+    cors_settings.update_settings(add = ["http://localhost:3000"])
     assert [item["origin"] for item in cors_settings.blocked_origins()] == ["http://other.example"]
 
 
@@ -150,7 +152,7 @@ def test_a_page_studio_served_is_not_offered_as_a_refusal():
     ]
 
 
-def test_saves_publish_in_the_order_they_commit(stored, monkeypatch):
+def test_overlapping_changes_apply_in_commit_order(stored, monkeypatch):
     import threading
 
     paused, release = threading.Event(), threading.Event()
@@ -164,11 +166,13 @@ def test_saves_publish_in_the_order_they_commit(stored, monkeypatch):
 
     monkeypatch.setattr(studio_db, "upsert_app_settings", slow_first_readback)
     first = threading.Thread(
-        target = cors_settings.save_settings, args = (["http://first.example"], False)
+        target = cors_settings.update_settings, kwargs = {"add": ["http://first.example"]}
     )
     first.start()
     assert paused.wait(5)
-    second = threading.Thread(target = cors_settings.save_settings, args = ([], False))
+    second = threading.Thread(
+        target = cors_settings.update_settings, kwargs = {"remove": ["http://first.example"]}
+    )
     second.start()
     second.join(0.3)
     release.set()
@@ -201,8 +205,9 @@ def test_the_saved_policy_is_read_from_the_owner_not_the_signed_in_account(monke
 def test_saved_origins_survive_a_restart_and_an_unreadable_store_admits_nothing(
     stored, monkeypatch
 ):
-    cors_settings.save_settings(
-        ["http://localhost:3000", "http://localhost:3000", "https://a.example"], True
+    cors_settings.update_settings(
+        add = ["http://localhost:3000", "http://localhost:3000", "https://a.example"],
+        allow_loopback = True,
     )
     cors_settings._reset_for_tests()
     assert cors_settings.saved_settings() == (("http://localhost:3000", "https://a.example"), True)
@@ -230,7 +235,7 @@ def _client(*, via_api_key = False, restricted = True):
     return TestClient(app)
 
 
-def test_the_route_saves_validates_and_reports_refused_origins():
+def test_the_route_applies_changes_validates_and_reports_refused_origins():
     cors_settings.note_blocked("http://localhost:3000")
     with _client() as client:
         body = client.get("/settings/cors-origins").json()
@@ -239,32 +244,28 @@ def test_the_route_saves_validates_and_reports_refused_origins():
         assert [item["origin"] for item in body["blocked"]] == ["http://localhost:3000"]
 
         for invalid in (
-            {"origins": ["*"], "allow_loopback": False},
-            {"origins": ["not a url"], "allow_loopback": False},
+            {"add": ["*"]},
+            {"add": ["not a url"]},
+            {"add": "http://a.example"},
+            {"allow_loopback": "yes"},
         ):
-            response = client.put("/settings/cors-origins", json = invalid)
-            assert response.status_code == 422, response.text
-        for malformed in (
-            {"origins": "http://a.example", "allow_loopback": False},
-            {"origins": [], "allow_loopback": "yes"},
-        ):
-            assert client.put("/settings/cors-origins", json = malformed).status_code == 422
+            assert client.patch("/settings/cors-origins", json = invalid).status_code == 422
 
-        response = client.put(
-            "/settings/cors-origins",
-            json = {"origins": ["HTTP://localhost:3000/"], "allow_loopback": False},
-        )
-        assert response.status_code == 200, response.text
-        assert response.json()["origins"] == ["http://localhost:3000"]
-        assert response.json()["blocked"] == []
-        assert client.get("/settings/cors-origins").json()["origins"] == ["http://localhost:3000"]
+        patch = lambda **body: client.patch("/settings/cors-origins", json = body)
+        assert patch(add = ["HTTP://localhost:3000/"]).json()["blocked"] == []
+        assert patch(add = ["http://b.example"]).json()["origins"] == [
+            "http://localhost:3000",
+            "http://b.example",
+        ]
+        assert patch(remove = ["http://localhost:3000"]).json()["origins"] == ["http://b.example"]
+        assert client.get("/settings/cors-origins").json()["origins"] == ["http://b.example"]
 
 
 def test_an_api_key_cannot_change_the_allowed_origins():
     with _client(via_api_key = True) as client:
         assert client.get("/settings/cors-origins").status_code == 403
-        response = client.put(
-            "/settings/cors-origins", json = {"origins": ["http://a.example"], "allow_loopback": True}
+        response = client.patch(
+            "/settings/cors-origins", json = {"add": ["http://a.example"], "allow_loopback": True}
         )
         assert response.status_code == 403
     assert cors_settings.saved_settings() == ((), False)
