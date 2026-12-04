@@ -140,33 +140,79 @@ def _bnb_32bit(after):
 def test_routing_follows_the_installed_bitsandbytes_order(monkeypatch, after):
     own = _own_8bit(monkeypatch)
     own._ORIGINAL_32BIT[:] = [_bnb_32bit(after)]
-    own._match_decay_order(torch.device("cpu"))
-    assert own._DECAY_ORDER == [after]
+    assert own.match_installed_decay_order(torch.device("cpu")) is True
+    assert own._DECAY_ORDER == ["after" if after else "first"]
     assert os.environ.get(ENV) == ("1" if after else None)
     own._ORIGINAL_32BIT[:] = [_bnb_32bit(not after)]
-    own._match_decay_order(torch.device("cpu"))  # once per process
-    assert own._DECAY_ORDER == [after]
+    assert own.match_installed_decay_order(torch.device("cpu")) is True  # probed once per process
+    assert own._DECAY_ORDER == ["after" if after else "first"]
 
 
-@pytest.mark.parametrize(
-    "version, after", [("0.50.2", True), ("0.45.5", True), ("0.51.0", False), ("1.0.0", False)]
-)
-def test_routing_order_by_version_when_the_probe_cannot_run(monkeypatch, version, after):
+def test_probe_state_is_float32_under_a_half_default_dtype(monkeypatch):
+    own = _own_8bit(monkeypatch)
+    seen = []
+    fake = _bnb_32bit(True)
+
+    def record(
+        optimizer_name,
+        g,
+        p,
+        state1,
+        *args,
+        state2 = None,
+        **kwargs,
+    ):
+        seen.extend(t.dtype for t in (g, p, state1, state2))
+        return fake(optimizer_name, g, p, state1, *args, state2 = state2, **kwargs)
+
+    own._ORIGINAL_32BIT[:] = [record]
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        assert own.match_installed_decay_order(torch.device("cpu")) is True
+    finally:
+        torch.set_default_dtype(torch.float32)
+    assert seen == [torch.float32] * 4
+
+
+def test_capture_or_oom_keeps_bitsandbytes_until_the_probe_runs(monkeypatch):
+    own = _own_8bit(monkeypatch)
+    own._ORIGINAL_32BIT[:] = [_bnb_32bit(False)]
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    assert (
+        own.match_installed_decay_order(torch.device("cpu")) is False
+    )  # bitsandbytes' own kernel this step
+    assert own._DECAY_ORDER == [] and os.environ.get(ENV) is None  # nothing cached from a capture
+
+    def oom(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("probe")
+
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    own._ORIGINAL_32BIT[:] = [oom]
+    assert own.match_installed_decay_order(torch.device("cpu")) is False
+    assert own._DECAY_ORDER == []
+    own._ORIGINAL_32BIT[:] = [_bnb_32bit(False)]
+    assert own.match_installed_decay_order(torch.device("cpu")) is True
+    assert own._DECAY_ORDER == ["first"]
+
+
+def test_unknown_order_never_routes(monkeypatch):
     own = _own_8bit(monkeypatch)
 
     def broken(*args, **kwargs):
         raise TypeError("unexpected signature")
 
     own._ORIGINAL_32BIT[:] = [broken]
-    import importlib.metadata
-
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: version)
-    assert own._installed_decays_after_step(torch.device("cpu")) is after
+    assert own.match_installed_decay_order(torch.device("cpu")) is False
+    own._ORIGINAL_32BIT[:] = [_bnb_32bit(True)]
+    assert (
+        own.match_installed_decay_order(torch.device("cpu")) is False
+    )  # cached: bitsandbytes' own kernels
+    assert own._DECAY_ORDER == ["unknown"] and os.environ.get(ENV) is None
 
 
 def test_explicit_env_wins_over_the_probe(monkeypatch):
     own = _own_8bit(monkeypatch)
     monkeypatch.setenv(ENV, "0")
     own._ORIGINAL_32BIT[:] = [_bnb_32bit(True)]
-    own._match_decay_order(torch.device("cpu"))
+    assert own.match_installed_decay_order(torch.device("cpu")) is True
     assert os.environ[ENV] == "0"

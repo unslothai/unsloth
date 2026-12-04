@@ -7,7 +7,12 @@ import os
 
 import torch
 
-__all__ = ["own_8bit_enabled", "patch_bitsandbytes_optimizers", "ROUTED"]
+__all__ = [
+    "own_8bit_enabled",
+    "patch_bitsandbytes_optimizers",
+    "match_installed_decay_order",
+    "ROUTED",
+]
 
 _MARK = "_unsloth_own_8bit"
 ROUTED = {"8bit": 0, "32bit": 0, "multi_tensor": 0}
@@ -36,38 +41,51 @@ def _stand_in():
 _PLAIN = (torch.Tensor, torch.nn.Parameter)
 
 
-def _installed_decays_after_step(device):
-    """bitsandbytes <= 0.50's CUDA Adam kernels decay the weight after the step; #2040 (0.51) decays it first, as
-    torch.optim.AdamW. One 1-element step on bitsandbytes' own kernel tells them apart (0.375 vs 0.25); the version
-    decides when that cannot run (CUDA graph capture, an unexpected signature)."""
+def _native_32bit():
+    # bitsandbytes' own optimizer_update_32bit, under the routing wrapper if it is installed
+    if _ORIGINAL_32BIT:
+        return _ORIGINAL_32BIT[0]
+    import sys
+
+    fn = getattr(sys.modules.get("bitsandbytes.functional"), "optimizer_update_32bit", None)
+    return getattr(fn, "__wrapped__", fn) if getattr(fn, _MARK, False) else fn
+
+
+def _installed_decay_order(device):
+    """Which side of the step an installed bitsandbytes' CUDA Adam decays the weight on: "after" (<= 0.50) or
+    "first" (#2040, as torch.optim.AdamW; a version string cannot tell: builds just before and after it share one).
+    One 1-element float32 step on bitsandbytes' own kernel gives 0.375 or 0.25. "retry" while that cannot run now
+    (a CUDA graph capture on that device, out of memory), "unknown" when it cannot run at all."""
+    update = _native_32bit()
+    if update is None:
+        return "unknown"
     try:
-        if _ORIGINAL_32BIT and not torch.cuda.is_current_stream_capturing():
-            with torch.cuda.device(device):
-                p, g = torch.ones(1, device = device), torch.ones(1, device = device)
-                s1, s2 = torch.zeros(1, device = device), torch.zeros(1, device = device)
-                update = _ORIGINAL_32BIT[0]
-                update(
-                    "adam", g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5
-                )
-                return bool(p.item() > 0.3125)
+        with torch.cuda.device(device):
+            if torch.cuda.is_current_stream_capturing():
+                return "retry"
+            f32 = dict(device = device, dtype = torch.float32)
+            p, g = torch.ones(1, **f32), torch.ones(1, **f32)
+            s1, s2 = torch.zeros(1, **f32), torch.zeros(1, **f32)
+            update("adam", g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5)
+            return "after" if p.item() > 0.3125 else "first"
+    except torch.cuda.OutOfMemoryError:
+        return "retry"
     except Exception:
-        pass
-    try:
-        import importlib.metadata
-
-        from packaging.version import Version
-        return Version(importlib.metadata.version("bitsandbytes")) < Version("0.51.0.dev0")
-    except Exception:
-        return False
+        return "unknown"
 
 
-def _match_decay_order(device):
-    # once per process, before the first routed step: the kernels follow the installed bitsandbytes' order
+def match_installed_decay_order(device):
+    """True once Unsloth's Adam kernels follow the installed bitsandbytes' decay order (probed once per process; sets
+    UNSLOTH_BNB_DECAY_AFTER_STEP=1 for the old order unless already set). False: keep bitsandbytes' own kernel for
+    this step (order not known yet, or never knowable)."""
     if not _DECAY_ORDER:
-        after = _installed_decays_after_step(device)
-        _DECAY_ORDER.append(after)
-        if after:
+        order = _installed_decay_order(device)
+        if order == "retry":
+            return False
+        _DECAY_ORDER.append(order)
+        if order == "after":
             os.environ.setdefault(_DECAY_ENV, "1")
+    return _DECAY_ORDER[0] in ("after", "first")
 
 
 def _kernels_for(p, g, tensors):
@@ -91,8 +109,8 @@ def _kernels_for(p, g, tensors):
     if p.dtype is torch.bfloat16 and not stand_in._bf16_triton_ok(p.device):
         return None
     kernels = stand_in._triton_kernels(p.device)
-    if kernels is not None:
-        _match_decay_order(p.device)
+    if kernels is not None and not match_installed_decay_order(p.device):
+        return None
     return kernels
 
 
@@ -254,13 +272,12 @@ def _route_step(base2, base8):
                 self.check_overrides()
                 self.to_gpu()
                 self.initialized = True
-            if not _DECAY_ORDER and not torch.compiler.is_compiling():
-                device = next(
-                    (p.device for g in self.param_groups for p in g["params"] if p.is_cuda), None
-                )
-                if device is not None:
-                    _match_decay_order(device)
-            if _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
+            device = next(
+                (p.device for g in self.param_groups for p in g["params"] if p.is_cuda), None
+            )
+            if (
+                device is None or match_installed_decay_order(device)
+            ) and _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
                 ROUTED["multi_tensor"] += 1
                 return loss
         base8.step(self)

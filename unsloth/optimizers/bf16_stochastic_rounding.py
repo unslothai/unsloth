@@ -356,6 +356,19 @@ def _decay_first():
     return os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP", "0").strip() != "1"
 
 
+def _decay_order_known(device):
+    """The one-pass kernel reproduces the installed bitsandbytes' decay order; until it is known (own_8bit.py probes
+    it once) the float32-copy route steps with bitsandbytes' own kernel. Unsloth's stand-in: its own order."""
+    import sys
+
+    bnb = sys.modules.get("bitsandbytes")
+    if bnb is None or getattr(bnb, "__unsloth_shim__", False):
+        return True
+    from .own_8bit import match_installed_decay_order
+
+    return match_installed_decay_order(device)
+
+
 def _bnb_launch(p, g, state, step, config, seed):
     beta1, beta2 = (float(b) for b in config["betas"][:2])
     lr, eps, weight_decay = float(config["lr"]), float(config["eps"]), float(config["weight_decay"])
@@ -503,7 +516,7 @@ def _bnb_fused_step(
         or float(config.get("percentile_clipping", 100) or 100) < 100
     ):
         return False
-    if not (_triton_ok(p.device) and _bnb_triton_ok(p.device)):
+    if not (_triton_ok(p.device) and _bnb_triton_ok(p.device) and _decay_order_known(p.device)):
         return False
     if not g.is_contiguous():  # as bitsandbytes' update_step does
         p.grad = g = g.contiguous()

@@ -690,6 +690,10 @@ for multi in ("0", "1"):
     bnb.optim.AdamW8bit([p8, p8b], lr = lr, weight_decay = wd).step()
     step = lr * g / (g.abs() + 1e-8)  # Adam's bias-corrected first step
     out[f"8bit_multi{multi}"] = (p8.detach() - (p0 * (1 - lr * wd) - step)).abs().max().item()
+# engagement: the Triton kernels of each route compiled (UNSLOTH_BNB_SHIM_TRITON=0 leaves them empty)
+variants = lambda k: sum(len(c[0]) for c in k.device_caches.values())
+out["engaged"] = {k.__name__ if hasattr(k, "__name__") else str(i): variants(k) for i, k in enumerate(
+    (K._adam32bit_kernel, K._adam8bit_blockwise_kernel, K._adam32bit_multi_kernel, K._adam8bit_multi_kernel))}
 print("OUT " + json.dumps(out))
 """
 
@@ -699,12 +703,15 @@ def test_decay_before_step_matches_torch_adamw():
     # torch.optim.AdamW, bitsandbytes >= 0.51 (#2040): p * (1 - lr * wd) + step, the decay on the old weight
     first = run(DECAY_ORDER)
     assert first["decay_first"] is True
+    engaged = first.pop("engaged")
+    assert len(engaged) == 4 and all(n > 0 for n in engaged.values()), engaged
     for key, err in first.items():
         if key != "decay_first":
             assert err < 1e-4, (key, err, first)
     # UNSLOTH_BNB_DECAY_AFTER_STEP=1: bitsandbytes 0.50's (p + step) * (1 - lr * wd), about 1e-3 away
     after = run(DECAY_ORDER, extra_env = {"UNSLOTH_BNB_DECAY_AFTER_STEP": "1"})
     assert after["decay_first"] is False
+    after.pop("engaged")
     for key, err in after.items():
         if key != "decay_first":
             assert err > 5e-4, (key, err, after)
