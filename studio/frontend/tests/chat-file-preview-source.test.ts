@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chatFilePreviewSource } from "../src/features/chat/lib/chat-file-preview-source.ts";
+import { chatFilePreviewSource, inlineImageExceedsLimit } from "../src/features/chat/lib/chat-file-preview-source.ts";
 import type { ChatFile } from "../src/features/chat/lib/chat-files.ts";
 
 const image: ChatFile = { id: "img", kind: "image", name: "view.png", messageId: null, prompt: null };
@@ -27,4 +27,20 @@ test("only inline raster image data can bypass the authenticated sandbox loader"
     assert.equal(chatFilePreviewSource({ ...image, dataUrl: url }), null);
   }
   assert.equal(chatFilePreviewSource({ ...image, kind: "file", dataUrl: png }), null);
+});
+
+test("inline previews accept images at the byte limit and reject larger payloads before decoding", () => {
+  for (const [payload, bytes] of [
+    [";base64,YQ==", 1],
+    [";BASE64,YWI=", 2],
+    [";base64,YWJj", 3],
+    [",%00%01%02", 3],
+    [",%G1%", 4],
+    [",a🌱", 5],
+    [",Kſ", 5],
+  ] as const) {
+    const source = `data:image/png${payload}`;
+    assert.equal(inlineImageExceedsLimit(source, bytes), false);
+    assert.equal(inlineImageExceedsLimit(source, bytes - 1), true);
+  }
 });

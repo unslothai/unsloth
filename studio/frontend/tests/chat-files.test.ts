@@ -34,6 +34,11 @@ const user = (id: string, text: string) => ({
   content: [{ type: "text", text }],
 });
 
+const folder = (sessionId: string, ...names: string[]) => ({
+  sessionId,
+  files: names.map((name) => ({ name, size: null })),
+});
+
 test("the latest prompt referencing a sandbox file owns it; names and batch order stay stable", () => {
   const messages = [
     user("u1", "continue"),
@@ -46,7 +51,7 @@ test("the latest prompt referencing a sandbox file owns it; names and batch orde
     python("a3", sandboxResult("t", ["notes.txt", "table.csv"])),
   ];
   const files = collectChatFiles(messages, [
-    { sessionId: "t", names: ["one/chart.png", "upload.png"] },
+    folder("t", "one/chart.png", "upload.png"),
   ]);
   const names = (newestFirst: boolean) =>
     groupChatFiles(files, "", newestFirst).map((group) => [
@@ -65,6 +70,30 @@ test("the latest prompt referencing a sandbox file owns it; names and batch orde
   assert.equal(
     files.find((file) => file.name === "table.csv")?.messageId,
     "a3",
+  );
+});
+
+test("the current folder sizes reach both referenced and unlinked files without changing prompt ownership", () => {
+  const messages = [
+    user("u", "plot"),
+    python("a", sandboxResult("t", ["small.png", "grew.png"])),
+  ];
+  const files = collectChatFiles(messages, [
+    {
+      sessionId: "t",
+      files: [
+        { name: "grew.png", size: 9000 },
+        { name: "upload.png", size: 0 },
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    files.map((file) => [file.name, file.sizeBytes, file.messageId]),
+    [
+      ["small.png", undefined, "a"],
+      ["grew.png", 9000, "a"],
+      ["upload.png", 0, null],
+    ],
   );
 });
 
@@ -93,9 +122,7 @@ test("search matches full prompts, filenames or paths; a dot extension filters o
 });
 
 test("attachment-only prompts stay distinct from unlinked files when a branch is replaced", () => {
-  const folders = [
-    { sessionId: "t", names: ["old.png", "new.png", "shared.png"] },
-  ];
+  const folders = [folder("t", "old.png", "new.png", "shared.png")];
   const userOnly = {
     id: "attachment",
     role: "user",
@@ -267,10 +294,7 @@ test("the same sandbox file named twice is listed once; equal names get a suffix
 test("folder files no message names are appended without a message", () => {
   const files = collectChatFiles(
     [python("a1", sandboxResult("t1", ["a.txt"]))],
-    [
-      { sessionId: "t1", names: ["a.txt", "uploaded.xlsx"] },
-      { sessionId: "project-p", names: ["shared.md"] },
-    ],
+    [folder("t1", "a.txt", "uploaded.xlsx"), folder("project-p", "shared.md")],
   );
   assert.deepEqual(
     files.map((f) => [f.name, f.messageId]),
@@ -306,7 +330,7 @@ test("a hostile image mime cannot inject path characters into the file name", ()
 test("a deleted folder file stays listed: the listing may be cut short, so absence proves nothing", () => {
   const files = collectChatFiles(
     [python("a1", sandboxResult("t1", ["kept.txt"]))],
-    [{ sessionId: "t1", names: [] }],
+    [folder("t1")],
   );
   assert.deepEqual(
     files.map((f) => f.name),
@@ -419,7 +443,7 @@ test("scheduleChatFiles yields between messages and matches collectChatFiles", (
   const messages = Array.from({ length: 5 }, (_, i) =>
     python(`a${i}`, sandboxResult("t1", [`f${i}.txt`])),
   );
-  const folders = [{ sessionId: "t1", names: ["f0.txt", "extra.txt"] }];
+  const folders = [folder("t1", "f0.txt", "extra.txt")];
   const queue: (() => void)[] = [];
   let result: unknown = null;
   scheduleChatFiles(messages, folders, (files) => (result = files), {

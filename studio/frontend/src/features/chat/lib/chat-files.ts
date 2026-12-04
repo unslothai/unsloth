@@ -7,6 +7,7 @@ import { getCodeFilename } from "../../../components/assistant-ui/code-filename.
 import {
   IMAGE_SENTINEL_TOOLS,
   SANDBOX_FILE_TOOLS,
+  type SandboxFile,
   isSandboxToolResult,
 } from "../../../components/assistant-ui/sandbox-files.ts";
 import {
@@ -31,11 +32,12 @@ export type ChatFile = {
   prompt: FilePrompt | null;
   text?: string;
   dataUrl?: string;
+  sizeBytes?: number;
   sandbox?: { sessionId: string; name: string };
 };
 
 /** The chat folder listing (`GET /api/inference/sandbox/{id}`). */
-export type ChatFolder = { sessionId: string; names: readonly string[] };
+export type ChatFolder = { sessionId: string; files: readonly SandboxFile[] };
 
 type PartLike = {
   type?: string;
@@ -315,18 +317,20 @@ export function collectChatFiles(
       previous &&
       (file.messageId === null || previous.messageId === file.messageId)
     ) {
-      return;
+      return previous;
     }
     // Keep the first position within a prompt, even across multiple tool calls.
     if (previous && previous.prompt?.id !== prompt?.id) {
       files.delete(key);
     }
-    files.set(key, {
+    const collected: ChatFile = {
       ...file,
       id: previous?.id ?? file.id,
       name: previous?.name ?? uniqueName(file.name, used, next),
       prompt,
-    });
+    };
+    files.set(key, collected);
+    return collected;
   };
   let user: MessageLike | null = null;
   for (const message of messages) {
@@ -343,8 +347,8 @@ export function collectChatFiles(
     }
   }
   for (const folder of folders) {
-    for (const name of folder.names) {
-      add(
+    for (const { name, size } of folder.files) {
+      const file = add(
         sandboxFound(
           `folder:${folder.sessionId}:${name}`,
           null,
@@ -353,6 +357,9 @@ export function collectChatFiles(
         ),
         null,
       );
+      if (size !== null) {
+        file.sizeBytes = size;
+      }
     }
   }
   return [...files.values()];

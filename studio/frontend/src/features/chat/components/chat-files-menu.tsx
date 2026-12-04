@@ -40,9 +40,10 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
-  type KeyboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -124,8 +125,8 @@ export function ChatFilesBridge() {
     Promise.all(
       sessions.map((sessionId) =>
         listSandboxFiles(sessionId)
-          .then((names) => ({ sessionId, names }))
-          .catch(() => ({ sessionId, names: [] })),
+          .then((files) => ({ sessionId, files }))
+          .catch(() => ({ sessionId, files: [] })),
       ),
     ).then((folders) => {
       if (live) {
@@ -185,13 +186,12 @@ function ChatFileRow({
   file: ChatFile;
   active: boolean;
   onJump: (messageId: string) => void;
-  onPreview: (id: string | null) => void;
-  onHover: (id: string | null) => void;
+  onPreview: (file: ChatFile) => void;
+  onHover: (file: ChatFile) => void;
   cancelHover: () => void;
 }) {
   const t = useT();
   const previewable = chatFilePreviewSource(file) !== null;
-  const previewId = previewable ? file.id : null;
   const save = () =>
     saveChatFile(file).catch((error) => {
       if (!isDownloadCancelled(error)) {
@@ -210,20 +210,20 @@ function ChatFileRow({
           event.pointerType === "mouse" &&
           (event.movementX !== 0 || event.movementY !== 0)
         ) {
-          onHover(previewId);
+          onHover(file);
         }
       }}
       onPointerLeave={cancelHover}
+      onFocus={(event) => {
+        if (event.target.matches(":focus-visible")) {
+          onPreview(file);
+        }
+      }}
     >
       <button
         type="button"
         data-chat-file={file.id}
         onClick={() => (file.messageId ? onJump(file.messageId) : save())}
-        onFocus={(event) => {
-          if (previewId && event.currentTarget.matches(":focus-visible")) {
-            onPreview(previewId);
-          }
-        }}
         className="flex min-w-0 flex-1 items-center gap-2 rounded-full min-h-8 px-3 py-1.5 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
         title={file.messageId ? t("chatFiles.showInChat") : undefined}
       >
@@ -239,7 +239,7 @@ function ChatFileRow({
       {previewable && (
         <button
           type="button"
-          onClick={() => onPreview(file.id)}
+          onClick={() => onPreview(file)}
           className="hidden size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-background focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none [@media(any-pointer:coarse)]:flex"
           aria-label={t("chatFiles.preview", { name: file.name })}
         >
@@ -275,13 +275,17 @@ function ChatFilesContents({
   onJump,
   newestFirst,
   toggleOrder,
-  openedByTouch,
+  search,
+  escapeHandler,
+  open,
 }: {
   files: ChatFile[];
   onJump: (messageId: string) => void;
   newestFirst: boolean;
   toggleOrder: () => void;
-  openedByTouch: RefObject<boolean>;
+  search: RefObject<HTMLInputElement | null>;
+  escapeHandler: RefObject<((event: KeyboardEvent) => void) | null>;
+  open: boolean;
 }) {
   const t = useT();
   const [query, setQuery] = useState("");
@@ -291,24 +295,32 @@ function ChatFilesContents({
     undefined,
   );
   const list = useRef<HTMLDivElement>(null);
-  const search = useRef<HTMLInputElement>(null);
   const previewPanel = useRef<HTMLDivElement>(null);
   const groups = useMemo(
     () => groupChatFiles(files, query, newestFirst),
     [files, query, newestFirst],
   );
-  const images = useMemo(
-    () =>
-      groups.flatMap((group) =>
-        group.files.filter((file) => chatFilePreviewSource(file) !== null),
-      ),
+  const visibleFiles = useMemo(
+    () => groups.flatMap((group) => group.files),
     [groups],
   );
-  const index = images.findIndex((file) => file.id === previewId);
-  const preview = images[index];
+  const images = useMemo(
+    () => visibleFiles.filter((file) => chatFilePreviewSource(file) !== null),
+    [visibleFiles],
+  );
+  const index =
+    previewId === null ? -1 : images.findIndex((file) => file.id === previewId);
+  const preview =
+    images[index] ??
+    (previewId && visibleFiles.find((file) => file.id === previewId));
 
   const cancelHover = () => clearTimeout(hoverTimer.current);
-  useEffect(() => () => clearTimeout(hoverTimer.current), []);
+  // Stop pending mouse input as soon as dismissal starts, including outside clicks.
+  useLayoutEffect(() => {
+    if (open) {
+      return () => clearTimeout(hoverTimer.current);
+    }
+  }, [open]);
   // Prev/Next can step past the fold, and opening a preview shrinks the list on narrow screens.
   useLayoutEffect(() => {
     if (previewId) {
@@ -321,21 +333,24 @@ function ChatFilesContents({
     openedByHover.current = false;
     setPreviewId(id);
   };
-  const hover = (id: string | null) => {
+  const focusFile = (file: ChatFile) => {
+    if (preview || chatFilePreviewSource(file) !== null) {
+      selectPreview(file.id);
+    }
+  };
+  const hover = (file: ChatFile) => {
     cancelHover();
-    // Hovering a row opens or switches a preview; it never closes one.
-    if (id === null || id === previewId) {
+    if (
+      !open ||
+      file.id === previewId ||
+      (!preview && chatFilePreviewSource(file) === null)
+    ) {
       return;
     }
     hoverTimer.current = setTimeout(() => {
       openedByHover.current = true;
-      setPreviewId(id);
+      setPreviewId(file.id);
     }, 250);
-  };
-  // The contents outlive the close animation, so a pending hover must not open a preview there.
-  const jump = (messageId: string) => {
-    cancelHover();
-    onJump(messageId);
   };
   const stepPreview = (delta: number) => {
     const next = images[index + delta];
@@ -348,7 +363,16 @@ function ChatFilesContents({
     }
     selectPreview(null);
   };
-  const navigateRows = (event: KeyboardEvent<HTMLDivElement>) => {
+  useImperativeHandle(escapeHandler, () => (event) => {
+    cancelHover();
+    if (isImeComposing(event)) {
+      event.preventDefault();
+    } else if (preview) {
+      event.preventDefault();
+      closePreview();
+    }
+  });
+  const navigateRows = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const { key } = event;
     if (
       key !== "ArrowDown" &&
@@ -380,19 +404,12 @@ function ChatFilesContents({
   };
 
   return (
-    <PopoverContent
-      align="end"
-      sideOffset={6}
-      // No side padding: shifting the widened popover off its trigger would slide the list.
-      collisionPadding={{ top: 16, bottom: 16 }}
-      aria-label={t("chatFiles.title")}
-      onOpenAutoFocus={(event) => {
-        event.preventDefault();
-        // On a phone the search field would raise the keyboard over the list.
-        if (!openedByTouch.current) {
-          search.current?.focus();
-        }
+    <div
+      onKeyDownCapture={() => {
+        cancelHover();
+        openedByHover.current = false;
       }}
+      onFocusCapture={cancelHover}
       onPointerLeave={(event) => {
         if (
           event.pointerType === "mouse" &&
@@ -402,18 +419,8 @@ function ChatFilesContents({
           selectPreview(null);
         }
       }}
-      onEscapeKeyDown={(event) => {
-        cancelHover();
-        if (isImeComposing(event)) {
-          event.preventDefault();
-        } else if (preview) {
-          event.preventDefault();
-          closePreview();
-        }
-      }}
-      // The shared duration-100 would animate the width and slide the list sideways.
       className={cn(
-        "flex w-80 max-w-[calc(100vw-1rem)] gap-0 overflow-y-auto p-0 transition-none",
+        "flex w-80 max-w-[calc(100vw-1rem)] max-h-(--radix-popover-content-available-height) flex-col overflow-y-auto",
         preview &&
           "sm:w-[min(calc(45rem*var(--ui-space-scale,1)),calc(100vw-2rem))] sm:flex-row-reverse sm:items-stretch",
       )}
@@ -500,7 +507,7 @@ function ChatFilesContents({
                     <button
                       type="button"
                       title={t("chatFiles.showInChat")}
-                      onClick={() => jump(promptId)}
+                      onClick={() => onJump(promptId)}
                       className="flex max-w-full items-center gap-2 rounded-sm text-start hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
                     >
                       <HugeiconsIcon
@@ -518,9 +525,9 @@ function ChatFilesContents({
                     <ChatFileRow
                       key={file.id}
                       file={file}
-                      active={file.id === preview?.id}
-                      onJump={jump}
-                      onPreview={selectPreview}
+                      active={index >= 0 && file.id === previewId}
+                      onJump={onJump}
+                      onPreview={focusFile}
                       onHover={hover}
                       cancelHover={cancelHover}
                     />
@@ -546,7 +553,7 @@ function ChatFilesContents({
           />
         </div>
       )}
-    </PopoverContent>
+    </div>
   );
 }
 
@@ -558,6 +565,8 @@ export function ChatFilesMenu() {
   const [openCount, setOpenCount] = useState(0);
   const [newestFirst, setNewestFirst] = useState(true);
   const openedByTouch = useRef(false);
+  const search = useRef<HTMLInputElement>(null);
+  const escapeHandler = useRef<((event: KeyboardEvent) => void) | null>(null);
   if (files.length === 0) {
     // Closed while empty, so the chat's next file does not pop the menu open.
     if (open) {
@@ -607,14 +616,34 @@ export function ChatFilesMenu() {
           {title}
         </TooltipContent>
       </Tooltip>
-      <ChatFilesContents
+      <PopoverContent
         key={openCount}
-        files={files}
-        onJump={jump}
-        newestFirst={newestFirst}
-        toggleOrder={() => setNewestFirst((value) => !value)}
-        openedByTouch={openedByTouch}
-      />
+        align="end"
+        sideOffset={6}
+        // A side gutter shifts the list when the preview widens the popover.
+        collisionPadding={{ top: 16, bottom: 16 }}
+        aria-label={title}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          // On a phone the search field would raise the keyboard over the list.
+          if (!openedByTouch.current) {
+            search.current?.focus();
+          }
+        }}
+        onEscapeKeyDown={(event) => escapeHandler.current?.(event)}
+        // Only animate opening and closing. A width transition slides rows under the mouse.
+        className="w-fit max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 transition-none"
+      >
+        <ChatFilesContents
+          files={files}
+          onJump={jump}
+          newestFirst={newestFirst}
+          toggleOrder={() => setNewestFirst((value) => !value)}
+          search={search}
+          escapeHandler={escapeHandler}
+          open={open}
+        />
+      </PopoverContent>
     </Popover>
   );
 }

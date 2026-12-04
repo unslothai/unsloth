@@ -3,38 +3,56 @@
 
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { Button } from "@/components/ui/button";
-import { useLocale, useT } from "@/i18n";
+import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
-import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
+import { useMemo, useState } from "react";
+import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
+import {
+  chatFilePreviewSource,
+  inlineImageExceedsLimit,
+} from "../lib/chat-file-preview-source";
 import type { ChatFile } from "../lib/chat-files";
 
 function PreviewImage({ file }: { file: ChatFile }) {
   const t = useT();
   const source = chatFilePreviewSource(file);
-  const { ref, state } = useSandboxImage<HTMLDivElement>(
-    file.sandbox ? source : null,
+  const inlineSource = file.sandbox ? null : source;
+  const inlineTooLarge = useMemo(
+    () =>
+      inlineSource !== null &&
+      inlineImageExceedsLimit(inlineSource, MAX_CHAT_IMAGE_BYTES),
+    [inlineSource],
   );
-  const src = file.sandbox
-    ? state.status === "loaded"
-      ? state.url
-      : null
-    : source;
+  const tooLarge =
+    (file.sizeBytes ?? 0) > MAX_CHAT_IMAGE_BYTES || inlineTooLarge;
+  const { ref, state } = useSandboxImage<HTMLDivElement>(
+    file.sandbox && !tooLarge ? source : null,
+    undefined,
+    MAX_CHAT_IMAGE_BYTES,
+  );
+  const src = state.status === "loaded" ? state.url : inlineSource;
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const failed =
-    !source || state.status === "failed" || (src !== null && failedSrc === src);
+  let message: TranslationKey | undefined;
+  if (!source) {
+    message = "library.preview.noPreview";
+  } else if (tooLarge || (state.status === "failed" && state.tooLarge)) {
+    message = "library.preview.tooLargeToPreview";
+  } else if (state.status === "failed" || (src !== null && failedSrc === src)) {
+    message = "imageViewer.failed";
+  }
 
   return (
     <div
       ref={ref}
       className="grid h-[min(35dvh,calc(16rem*var(--ui-space-scale,1)))] grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center overflow-hidden rounded-md bg-muted/50 sm:h-[min(48dvh,calc(23rem*var(--ui-space-scale,1)))]"
     >
-      {src && !failed ? (
+      {src && !message ? (
         <img
           src={src}
           alt={file.name}
@@ -43,12 +61,9 @@ function PreviewImage({ file }: { file: ChatFile }) {
           onError={() => setFailedSrc(src)}
         />
       ) : (
-        <span
-          role="status"
-          className="px-3 text-center text-ui-13 text-muted-foreground"
-        >
-          {t(failed ? "imageViewer.failed" : "common.loading")}
-        </span>
+        <output className="px-3 text-center text-ui-13 text-muted-foreground">
+          {t(message ?? "common.loading")}
+        </output>
       )}
     </div>
   );
@@ -97,7 +112,12 @@ export function ChatFilePreview({
         key={JSON.stringify([file.id, file.messageId])}
         file={file}
       />
-      <div className="flex items-center justify-center gap-2">
+      <div
+        className={cn(
+          "flex items-center justify-center gap-2",
+          index < 0 && "invisible",
+        )}
+      >
         <Button
           type="button"
           variant="ghost"
