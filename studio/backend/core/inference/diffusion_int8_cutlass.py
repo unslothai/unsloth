@@ -1133,17 +1133,21 @@ def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None
 
         owner = defer.current_owner() or 0
         _NATIVE_DEFERRED[key] = owner
-        defer.schedule(
-            index,
-            [partial(_native_defer_unit, key, weakref.ref(weight_q), x_dtype)],
-            _native_logger(),
-            before = _native_defer_before,
-            after = _native_defer_after,
-            owner = owner,
-            # idle spells first: only a client that stays busy past this many renders waits for one shape per render
-            drain = False,
-            promote_after = _NATIVE_TRICKLE_AFTER,
-        )
+        try:
+            defer.schedule(
+                index,
+                [partial(_native_defer_unit, key, weakref.ref(weight_q), x_dtype)],
+                _native_logger(),
+                before = _native_defer_before,
+                after = _native_defer_after,
+                owner = owner,
+                # idle spells first: only a client that stays busy past this many renders waits for one shape per render
+                drain = False,
+                promote_after = _NATIVE_TRICKLE_AFTER,
+            )
+        except Exception:
+            _NATIVE_DEFERRED.pop(key, None)  # never queued: the next forward tries again
+            raise
     except Exception:  # noqa: BLE001 - the stock path serves; the next load races
         return
 
@@ -1179,11 +1183,15 @@ def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
         _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
         _NATIVE_DEFERRED.pop(key, None)
         return 0
-    with hold_device_off_capture(key[0] if key[0] is not None else 0) as safe:
+    import torch
+
+    card = key[0] if key[0] is not None else 0
+    with hold_device_off_capture(card) as safe:
         if not safe:
             return False
         try:
-            native_prepare(weight_q, x_dtype, False)
+            with torch.cuda.device(card):  # this thread's current card is 0
+                native_prepare(weight_q, x_dtype, False)
         finally:
             _NATIVE_DEFERRED.pop(key, None)
     del weight_q
