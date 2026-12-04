@@ -314,10 +314,19 @@ def twin_plan_drop(
 def load_twin_component(
     folder: str, component: str, *, config_dir: Optional[str], class_spec: Any, dtype: Any
 ) -> Any:
-    import importlib
-
-    library, class_name = class_spec[0], class_spec[1]
-    cls = getattr(importlib.import_module(str(library)), str(class_name))
+    library, class_name = str(class_spec[0]), str(class_spec[1])
+    # The library name comes from the cached repo's model_index.json: import only the two a pipeline names.
+    if library == "transformers":
+        import transformers as module
+    elif library == "diffusers":
+        import diffusers as module
+    else:
+        raise ValueError(f"{component} names library {library!r}, not transformers or diffusers")
+    cls = getattr(module, class_name, None)
+    if not isinstance(cls, type) or not callable(getattr(cls, "from_pretrained", None)):
+        raise ValueError(
+            f"{component} names {library}.{class_name}, which is not a loadable model class"
+        )
     kwargs: dict[str, Any] = {
         "low_cpu_mem_usage": True,
         "use_safetensors": True,
