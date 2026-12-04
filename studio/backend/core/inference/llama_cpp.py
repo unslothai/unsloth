@@ -30179,60 +30179,33 @@ class LlamaCppBackend:
                                 _probe_have / 1024,
                             )
 
-                        # Upper bound on the drafter-free expert share under Studio's own --fit on one
-                        # discrete card; None where user settings or the device could keep more.
+                        # Upper bound on the drafter-free expert share for a Studio-managed launch on one
+                        # discrete card. None (no decision) for pass-through llama-server flags or
+                        # LLAMA_ARG_* env: they can change any term priced here.
                         def _sidecar_spill_expert_shares() -> Optional[tuple[float, float]]:
                             from core.inference.offload_planner import smart_offload_enabled
 
-                            _env = os.environ
                             _ctx = (
                                 effective_ctx
                                 if explicit_ctx
                                 else min(_AUTO_OFFLOAD_CTX, effective_ctx)
                             )
                             _draft_bytes = _mtp_bytes(_ctx)
-                            if _mtp_kv_unsized or _draft_bytes <= 0:
-                                return None
-                            # llama.cpp caps the micro-batch at the context; this prices it uncapped.
-                            if _effective_ubatch and _effective_ubatch > _ctx:
-                                return None
-                            _np_override = _extra_args_n_parallel(extra_args, {})
-                            try:
-                                # A user --fit / --fit-target is resolved only at launch.
-                                _user_fit = _last_flag_value(
-                                    extra_args, {"-fit", "--fit", "-fitt", "--fit-target"}
-                                ) is not None or any(
-                                    _env.get(k) is not None
-                                    for k in ("LLAMA_ARG_FIT", "LLAMA_ARG_FIT_TARGET")
-                                )
-                            except ValueError:
-                                _user_fit = True
                             if (
-                                _user_fit
+                                _mtp_kv_unsized
+                                or _draft_bytes <= 0
+                                or extra_args
+                                or any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                                # llama.cpp caps the micro-batch at the context; this prices it uncapped.
+                                or (_effective_ubatch and _effective_ubatch > _ctx)
                                 or (gpu_memory_mode == "manual" and gpu_layers >= 0)
                                 # The whole selection, iGPUs included: a mixed pair is two devices.
                                 or len(gpus) != 1
-                                # Remote devices add VRAM this estimate does not see.
-                                or (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
-                                or str(_env.get("LLAMA_ARG_RPC", "")).strip()
                                 # Unified memory has no host-RAM experts to stream.
                                 or not self._discrete_gpu_for_expert_spill(
                                     [gpus[0][0]], _detected_gpus, _shared_gpu_ids
                                 )
-                                or smart_offload_enabled(_env)
-                                # The KV estimate prices a mixed pair at its heavier type.
-                                or _planned_cache_pair[0] != _planned_cache_pair[1]
-                                or (_np_override is not None and _np_override != n_parallel)
-                                or _pass_through_overrides_placement(
-                                    extra_args,
-                                    _env,
-                                    1,
-                                    is_vulkan_backend = is_vulkan_backend,
-                                    gpu_indices = [gpus[0][0]],
-                                )
-                                or parse_ctx_override(extra_args) == 0
-                                or _last_flag_value(extra_args, _FIT_CTX_FLAGS) is not None
-                                or _env.get("LLAMA_ARG_FIT_CTX")
+                                or smart_offload_enabled(os.environ)
                             ):
                                 return None
                             _scan = self._gguf_tensor_scan(model_path)
@@ -30243,13 +30216,9 @@ class LlamaCppBackend:
                                 fit_target_delta_mib = _fit_target_delta_mib,
                                 supports_fit_target = bool(server_caps.get("supports_fit_target")),
                             )
+                            _card = gpus[0][1] * 1024 * 1024
                             _budget = max(0.0, gpus[0][1] - _margin_mib) * 1024 * 1024
-                            # -nkvo keeps the cache in host RAM, off the card the experts share.
-                            _shared = (
-                                (_kv_bytes(_ctx) if _kv_offload_from_args(extra_args, _env) else 0)
-                                + _cc_bytes(_ctx, 1)
-                                - _budget
-                            )
+                            _shared = _kv_bytes(_ctx) + _cc_bytes(_ctx, 1) - _budget
                             _without = _moe_resident_expert_share(
                                 _probe_base(False, 1) + _shared, _expert_bytes
                             )
@@ -30265,23 +30234,19 @@ class LlamaCppBackend:
                                     if explicit_ctx
                                     else min(effective_ctx, _FIT_MIN_CTX)
                                 )
-                                _one_kv = (
-                                    self._estimate_kv_cache_bytes(
-                                        _one_ctx,
-                                        cache_type_kv,
-                                        n_parallel = 1,
-                                        swa_full = swa_full,
-                                        kv_unified = planned_kv_unified,
-                                        n_ubatch = _ubatch_for_slots(1),
-                                        flash_attn = planned_flash_attn,
-                                    )
-                                    if _kv_offload_from_args(extra_args, _env)
-                                    else 0
+                                _one_kv = self._estimate_kv_cache_bytes(
+                                    _one_ctx,
+                                    cache_type_kv,
+                                    n_parallel = 1,
+                                    swa_full = swa_full,
+                                    kv_unified = planned_kv_unified,
+                                    n_ubatch = _ubatch_for_slots(1),
+                                    flash_attn = planned_flash_attn,
                                 )
-                                _one_slot = (
+                                if (
                                     _probe_base(False, 1, 1) + _one_kv + _cc_bytes(_one_ctx, 1, 1)
-                                )
-                                if _one_slot <= gpus[0][1] * 1024 * 1024:
+                                    <= _card
+                                ):
                                     return None
                             return _without, _with
 
