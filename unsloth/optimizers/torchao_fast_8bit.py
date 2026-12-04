@@ -221,6 +221,9 @@ def _fast_step(optimizer):
                 ).tolist()
             plan.set_seeds(seeds)
             plan.launch(group_scalars)
+            kernels.bump_versions(
+                [m[2] for m in part]
+            )  # raw-pointer writes, as an in-place op (#21446)
         except Exception as error:
             plans.clear()
             if not _stand_in()._triton_failed(error) or stepped:

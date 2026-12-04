@@ -160,6 +160,14 @@ out["cross_close"] = [float((a.float() - b.float()).norm() / b.float().norm()) f
 if bf16:
     ps = build(); o = make(ps, True, sr = True); train(o, ps, 0, 5)
     out["sr_ran"] = True
+# 5. the fast step writes weights through raw pointers: their autograd versions advance, as an in-place op's do
+os.environ["UNSLOTH_TORCHAO_FAST_8BIT"] = "1"
+ps = build(); o = make(ps, True); train(o, ps, 0, 1)
+v0 = [p._version for p in ps]
+before = dict(fast.STATS)
+train(o, ps, 1, 1)
+out["versions_bumped"] = [p._version > v for p, v in zip(ps, v0)]
+out["version_fast_steps"] = fast.STATS["fast_steps"] - before["fast_steps"]
 print("OUT " + json.dumps(out))
 """
 
@@ -193,6 +201,7 @@ def test_bitwise_with_unsloth_kernel_on_same_layout():
     assert o["bitwise"] == [True, True, True, True], o["bitwise"]
     assert o["small_state"] in ("torch.bfloat16", "torch.float16") and o["small_moved"]
     assert o["steps"] == [40.0] * 5
+    assert o["version_fast_steps"] == 1 and all(o["versions_bumped"]), o["versions_bumped"]
 
 
 def test_error_vs_float64_adamw_no_worse_than_torchao():
