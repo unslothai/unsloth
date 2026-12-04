@@ -6846,7 +6846,7 @@ def _unsloth_grpo_head_hooked(model):
     ):
         return False
     if isinstance(weight, torch.Tensor) and weight.dim() == 2:
-        # Inlined (generated trainers embed this source): the forward drops logits past unpadded_vocab_size.
+        # Inlined, not a helper call: generated trainers embed this source and may lack the helper.
         _config = getattr(model, "config", None)
         for _holder in (_config, getattr(_config, "text_config", None)):
             _unpadded = getattr(_holder, "unpadded_vocab_size", None)
@@ -9649,7 +9649,7 @@ def _unsloth_gkd_dense_head(model):
         return None
     if weight.is_meta or (bias is not None and bias.is_meta):
         return None
-    # Inlined (generated trainers embed this source): the forward drops logits past unpadded_vocab_size.
+    # Inlined, not a helper call: generated trainers embed this source and may lack the helper.
     _config = getattr(model, "config", None)
     for _holder in (_config, getattr(_config, "text_config", None)):
         _unpadded = getattr(_holder, "unpadded_vocab_size", None)

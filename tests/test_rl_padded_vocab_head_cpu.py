@@ -89,7 +89,6 @@ def test_dpo_head_declines_a_padded_head():
 
 
 def test_hidden_states_wrapper_rejects_a_padded_head():
-    """Must be False, not None: only a False verdict marks the model unsafe."""
     model = _PaddedLM()
     out = model(torch.arange(8).unsqueeze(0))
     assert (
@@ -161,7 +160,6 @@ def test_transformers_inkling2_head_matches_its_logits():
 
 
 def test_generated_trainers_carry_the_padded_head_helper():
-    """Generated trainers only see RL_PRE_ITEMS sources, so any that call the helper must define it."""
     for trainer, items in rl_replacements.RL_PRE_ITEMS.items():
         source = "\n".join(item for item in items if isinstance(item, str))
         if "_unsloth_head_vocab_padded(" in source:
