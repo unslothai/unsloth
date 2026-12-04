@@ -4278,6 +4278,7 @@ export const en = {
       advancedSettings: "Advanced settings",
       defaultAdvancedSettings: "Defaults",
       nonDefaultAdvancedSettings: "{count} non-default",
+      ggufQuant: "GGUF quant",
     },
     datasetPicker: {
       noun: "datasets",
