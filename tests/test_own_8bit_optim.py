@@ -426,3 +426,15 @@ def test_step_routing_survives_a_later_optimizer8bit_step_replacement(env):
     two.is_paged = True
     two.step()
     assert replaced == ["Optimizer2State"]
+
+
+def test_lion_decay_probe_waits_while_tracing(monkeypatch):
+    spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_lion_probe", PATH)
+    own = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(own)
+    monkeypatch.setattr(
+        own, "_native_32bit", lambda: lambda *a, **k: pytest.fail("probe ran while tracing")
+    )
+    monkeypatch.setattr(own, "_tracing", lambda: True)
+    assert own._installed_lion_decay("cuda") == "retry"
+    assert own._lion_decoupled("cuda") is False and own._LION_DECAY == []

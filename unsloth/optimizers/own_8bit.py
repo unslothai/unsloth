@@ -15,7 +15,6 @@ __all__ = [
 ]
 
 _MARK = "_unsloth_own_8bit"
-# "8bit" / "32bit": Adam / AdamW per weight launches; "multi_tensor": one launch per step
 ROUTED = {
     "8bit": 0,
     "32bit": 0,
@@ -149,6 +148,8 @@ def _installed_lion_decay(device):
     update = _native_32bit()
     if update is None:
         return "unknown"
+    if _tracing():
+        return "retry"
     try:
         with torch.cuda.device(device):
             if torch.cuda.is_current_stream_capturing():
@@ -203,8 +204,7 @@ def _kernels_for(
         kernels = stand_in._triton_kernels(p.device)
     else:
         kernels = stand_in._lion_ademamix_kernels(p.device)
-    # every family waits for the decay-order probe: AdEMAMix follows the installed order (Lion decays first in
-    # every bitsandbytes, and takes the same gate)
+    # AdEMAMix follows the installed decay order; Lion takes the same gate
     if kernels is not None and not match_installed_decay_order(p.device):
         return None
     return kernels
@@ -289,11 +289,8 @@ def _lion_8bit(a):
 
 def _ademamix_8bit(a):
     p, g = a["p"], a["g"]
-    # bitsandbytes reads the slow EMA's absmax at absmax1[(n + 256 * b) // 256]: for n % 256 != 0 its first
-    # block shares a slot with the fast EMA's last block (and both blocks race on it). Unsloth's kernels keep
-    # absmax1[1, b], so those weights stay on bitsandbytes' kernel: one layout per weight, whichever
-    # kernel or checkpoint comes next.
-    # compiled callers never route (_kernels_for): decide that before the shape test, which would add a guard
+    # n % 256 != 0: bitsandbytes' slow-EMA absmax slot overlaps the fast EMA's last block, Unsloth keeps
+    # absmax1[1, b]; stay on bitsandbytes so a weight never mixes layouts. is_compiling first: no shape guard.
     if a.get("state2") is None or torch.compiler.is_compiling() or p.numel() % 256:
         return False
     operands = (a["state1"], a["state2"], a["qmap1"], a["qmap2"], a["absmax1"], a["absmax2"])
@@ -333,7 +330,7 @@ def _lion_32bit(a):
     if kernels is None or (
         _scalar(a.get("weight_decay", 0.0)) > 0.0 and not _lion_decoupled(p.device)
     ):
-        # bitsandbytes <= 0.49 adds wd * p to the gradient in its 32-bit Lion: its own kernel keeps that
+        # bitsandbytes <= 0.49 32-bit Lion adds wd * p to the gradient
         return False
     return _run_kernel(
         kernels,
