@@ -1666,11 +1666,14 @@ def _gemv_rows_cap(device):
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
 # gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
-# sm89 (L4 / RTX 40, GDDR): 2 to 64 rows, bf16 and fp16, where bitsandbytes' own per-GPU choice picks the fused
-# kernel (elsewhere Unsloth's dequantize + GEMM, faster than bitsandbytes' fallback): L4 Qwen3-4B 4-bit batched
-# decode 1.23-1.47x at batch 8-64, teacher-forced NLL unchanged.
+# sm89 with low memory bandwidth (L4, 300 GB/s): 2 to 64 rows, bf16 and fp16, where bitsandbytes' own per-GPU
+# choice picks the fused kernel (elsewhere Unsloth's dequantize + GEMM, faster than bitsandbytes' fallback): L4
+# Qwen3-4B 4-bit batched decode 1.23-1.47x at batch 8-64, teacher-forced NLL unchanged. The dequantize pass costs
+# less on faster memory: an RTX PRO 6000 (sm120, 1.8 TB/s) decodes 6-12% slower with it, so sm89 cards above
+# _BNB_GEMM_4BIT_SM89_MAX_GBS (unmeasured: RTX 4070+, L40S) and sm120 keep dequantize + GEMM.
 # Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice per shape).
 _BNB_GEMM_4BIT_ARCH_RULES = {(7, 5): (16, False, False), (8, 9): (64, True, True)}
+_BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
 # ROCm gfx1151 and UNSLOTH_BNB_GEMM_4BIT=1 on any other arch: 2 to 16 rows, any dtype, always fused.
 _BNB_GEMM_4BIT_OTHER_RULE = (16, True, False)
@@ -1692,7 +1695,25 @@ def _bnb_gemm_4bit_arch_ok(device):
         # ROCm reports gfx versions as capabilities (gfx1151 is (11, 5)): match the arch name instead.
         arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
         return arch in _BNB_GEMM_4BIT_ROCM_ARCHS
-    return torch.cuda.get_device_capability(device) in _BNB_GEMM_4BIT_ARCHS
+    cap = tuple(torch.cuda.get_device_capability(device))
+    if cap not in _BNB_GEMM_4BIT_ARCHS:
+        return False
+    if cap == (8, 9):
+        gbs = _memory_gbs(device)
+        return gbs is not None and gbs <= _BNB_GEMM_4BIT_SM89_MAX_GBS
+    return True
+
+
+def _memory_gbs(device):
+    """Peak DRAM bandwidth in GB/s from the reported memory clock (kHz, double data rate) and bus width, or None."""
+    try:
+        props = torch.cuda.get_device_properties(device)
+        clock_khz, bus_bits = int(props.memory_clock_rate), int(props.memory_bus_width)
+    except Exception:
+        return None
+    if clock_khz <= 0 or bus_bits <= 0:
+        return None
+    return 2 * clock_khz * 1e3 * bus_bits / 8 / 1e9
 
 
 def _bnb_gemm_4bit_device_ok(device):

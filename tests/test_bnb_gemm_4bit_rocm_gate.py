@@ -113,8 +113,31 @@ def _rule(
 
 def test_sm89_takes_64_bf16_rows_and_follows_bitsandbytes(monkeypatch):
     assert _rule(monkeypatch, (8, 9)) == (64, True, True)
+
+
+@pytest.mark.parametrize(
+    "clock_khz, bus_bits, ok",
+    [
+        (6251000, 192, True),  # L4, 300 GB/s
+        (8501000, 128, True),  # RTX 4060 Ti class, 272 GB/s
+        (10501000, 384, False),  # RTX 4090, 1008 GB/s: unmeasured
+        (9001000, 384, False),  # L40S, 864 GB/s
+        (None, None, False),  # torch without the fields
+        (0, 0, False),
+    ],
+)
+def test_sm89_only_with_low_memory_bandwidth(monkeypatch, clock_khz, bus_bits, ok):
     _device(monkeypatch, False, None, (8, 9))
-    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0))
+    props = types.SimpleNamespace(gcnArchName = None)
+    if clock_khz is not None:
+        props.memory_clock_rate, props.memory_bus_width = clock_khz, bus_bits
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: props)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+def test_sm120_not_in_the_table(monkeypatch):
+    _device(monkeypatch, False, None, (12, 0))
+    assert not U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0))
 
 
 def test_t4_rule_unchanged(monkeypatch):
