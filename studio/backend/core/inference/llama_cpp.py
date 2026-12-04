@@ -8259,6 +8259,27 @@ def _spill_mtp_below_floor(resident_share: Optional[float]) -> bool:
     return resident_share is not None and resident_share < _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
 
 
+def _moe_cache_serves_raise_share(
+    share_before: Optional[float],
+    share_after: Optional[float],
+    *,
+    mtp_floor_applies: bool = False,
+) -> bool:
+    """Whether the expert cache can serve what the spill micro-batch raise evicts: the cache keeps
+    _MOE_SPILL_CACHE_MIN_KEPT of its resident room, and, when an Auto MTP drafter stands down below
+    _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE, the raise does not push the share across that floor (losing
+    the drafter is a decode loss the cache does not serve)."""
+    if share_before is None or share_after is None:
+        return False
+    if share_after < _MOE_SPILL_CACHE_MIN_KEPT * share_before:
+        return False
+    return not (
+        mtp_floor_applies
+        and _spill_mtp_below_floor(share_after)
+        and not _spill_mtp_below_floor(share_before)
+    )
+
+
 def _moe_spill_raise_keeps_experts(
     share_before: Optional[float],
     share_after: Optional[float],
@@ -31811,10 +31832,19 @@ class LlamaCppBackend:
                         _cache_serves_raise = bool(
                             _moe_ub_switch == "auto"
                             and _full_fits
-                            and _share_after is not None
-                            and _share_before is not None
-                            # The cache keeps at least half its room, or it no longer serves them.
-                            and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT * _share_before
+                            # The cache keeps at least half its room, or it no longer serves them;
+                            # nor does it serve a spilled MTP drafter the raise makes stand down.
+                            and _moe_cache_serves_raise_share(
+                                _share_before,
+                                _share_after,
+                                mtp_floor_applies = bool(
+                                    _mtp_will_engage
+                                    and _spec_canon == "auto"
+                                    and spec_draft_n_max is None
+                                    and _extra_args_spec_draft_n_max(extra_args) is None
+                                    and self._moe_cache_on_any_spill(model_path)
+                                ),
+                            )
                             and _cache_switch_now != "off"
                             and self._moe_cache_auto_eligible(
                                 caps = server_caps,

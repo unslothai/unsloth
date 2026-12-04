@@ -577,3 +577,92 @@ def test_the_raise_is_priced_at_the_loads_own_context(
     )
     _backend, cmd = _spilled_moe(tmp_path, n_ctx = n_ctx)
     assert placement._ubatch_values(cmd) == ubatch, cmd
+
+
+@pytest.mark.parametrize(
+    "before, after, floor_applies, serves",
+    [
+        # Half the resident room kept, no drafter floor: the cache serves the evicted experts.
+        (0.82, 0.42, False, True),
+        # Below half: the cache no longer serves them.
+        (0.82, 0.40, False, False),
+        # A spilled Auto MTP head stands down below its floor: crossing it is a decode loss.
+        (0.82, 0.42, True, False),
+        (0.69, 0.48, True, False),
+        # Staying above the floor, or already below it before the raise, changes no drafter.
+        (0.90, 0.60, True, True),
+        (0.45, 0.30, True, True),
+        (None, 0.5, True, False),
+        (0.8, None, False, False),
+    ],
+)
+def test_the_cache_serves_a_raise_only_while_the_drafter_stays(
+    before, after, floor_applies, serves
+):
+    assert (
+        lc._moe_cache_serves_raise_share(before, after, mtp_floor_applies = floor_applies) is serves
+    )
+
+
+def _spilled_mtp_moe(
+    tmp_path,
+    *,
+    identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+    **load_kwargs,
+):
+    # Qwen4 with an embedded MTP head, ~69% of its routed experts resident on the card.
+    backend, gguf = placement._moe_backend(tmp_path, size_gib = 33, memory = [(0, 19_000, 32_000)])
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+        backend._nextn_predict_layers = 1
+        backend._n_kv_heads = 4
+        backend._n_heads = 24
+        backend._embedding_length = 2048
+        backend._kv_key_length = 256
+        backend._kv_value_length = 256
+
+    backend._read_gguf_metadata = read_qwen4exp
+    backend._context_length = 1048576
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
+    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._gguf_tensor_scan = lambda _path: ("qwen4exp", dict(_TABLE_TENSORS), 20 * GIB)
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(placement._CACHE_CAPS_ON)
+    caps.update(
+        {
+            "mtp_token": "draft-mtp",
+            "spec_draft_n_max_flag": "--spec-draft-n-max",
+            "supports_fit_target": True,
+        }
+    )
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    load_kwargs.setdefault("n_ctx", 32768)
+    cmd = placement._launch(backend, gguf, model_identifier = identifier, **load_kwargs)["cmd"]
+    return backend, cmd
+
+
+@pytest.mark.parametrize(
+    "load_kwargs, ubatch",
+    [
+        # The full raise takes the resident share ~69% -> ~48%, under the MTP head's 50% floor: the
+        # cache does not serve that, so the smaller raise (only 2048 grows this buffer) is kept.
+        (dict(), "1536"),
+        # No drafter, or one the floor does not steer: the cache serves the full raise as before.
+        (dict(speculative_type = "off"), "2048"),
+        (dict(spec_draft_n_max = 2), "2048"),
+        (dict(extra_args = ["--spec-draft-n-max", "1"]), "2048"),
+        (dict(identifier = "unsloth/Qwen3.8-Flash-Next-GGUF"), "2048"),
+    ],
+    ids = ["auto_mtp", "spec_off", "named_depth", "extras_depth", "not_qwen4"],
+)
+def test_a_cache_served_raise_never_drops_a_spilled_mtp_head(
+    tmp_path, _moe_cache_host, monkeypatch, load_kwargs, ubatch
+):
+    placement._ubatch_sized_compute_buffer(monkeypatch, 4.0)
+    _backend, cmd = _spilled_mtp_moe(tmp_path, **load_kwargs)
+    assert placement._has_moe_cache(cmd), cmd
+    assert placement._ubatch_values(cmd) == [ubatch], cmd
