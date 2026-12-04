@@ -493,7 +493,7 @@ class UnslothMuon(torch.optim.Optimizer):
             grads.append(p.grad)
             bufs.append(state["momentum_buffer"])
         if not params:
-            # Peers may still split: join the layout gather (it then disagrees and every rank steps locally).
+            # Still join the layout gather with no params, or peers hang.
             self._ns_group([], [])
             return
         sr = self.__dict__.get("_unsloth_sr_muon")
@@ -619,7 +619,6 @@ class UnslothMuon(torch.optim.Optimizer):
             out = out[0] if g.ndim == 2 else out
             offset += k
             if id(owner) in sr_steps:
-                # Stochastic rounding draws are seeded by (weight, step), so every rank rounds alike.
                 sr.update_(
                     self, owner, p.detach(), out, start_at, decay, alpha, sr_steps[id(owner)]
                 )
@@ -635,14 +634,11 @@ class UnslothMuon(torch.optim.Optimizer):
         torch._foreach_add_(targets, outs, alpha = alpha)
 
     def _ns_group(self, params, chunks):
-        """The process group to split Newton-Schulz over, or None to run every stack here (DDP-replicated only).
-        Stack, device and content checks follow the layout all_gather, so any disagreement steps every rank locally."""
         if not self.distributed_ns or not self.batched:
             return None
         if _compiling():
             return None
         if getattr(self, "_unsloth_state_offloader", None) is not None:
-            # It steps rank-local subsets per call, so no collective at all (installed on every rank).
             return None
         import torch.distributed as dist
 
@@ -654,7 +650,7 @@ class UnslothMuon(torch.optim.Optimizer):
         device = _collective_device(pg)
         if device is None:
             return None
-        # Step hooks (TP / PP syncs, a rank-0 logger) can differ per rank: they join the exchange as ineligible.
+        # Hooks may exist on some ranks only: mark ineligible in the exchange, don't return early.
         hooked = bool(
             self._optimizer_step_pre_hooks
             or self._optimizer_step_post_hooks
@@ -665,19 +661,17 @@ class UnslothMuon(torch.optim.Optimizer):
             [(c[1], c[2], c[3], str(c[5]), str(c[6])) for c in chunks]
             + [(tuple(p.shape), str(p.dtype)) for p in params]
         )
-        # Local identities too: two groups with one layout are checked apart. Each rank's cached verdict joins
-        # the exchange, so all ranks recheck together when any of them misses or disagrees.
+        # Param ids keep same-layout groups apart; cached verdicts join the exchange so all ranks recheck together.
         key = (zlib.crc32(layout.encode()) if ok else 0, len(chunks), tuple(id(p) for p in params))
         cached = self._ns_replicated.get(key)
         mine = [key[0], key[1], int(ok), 0 if cached is None else 1 + int(cached)]
         every = _all_gather(torch.tensor(mine, dtype = torch.int64, device = device), pg)
         every = every.view(-1, 4).tolist()
         if not ok or any(row[:3] != every[0][:3] for row in every):
-            # Some rank stepped differently: its replicas may have diverged, so check contents again later.
             self._ns_replicated.clear()
             return None
         if every[0][3] == 0 or any(row[3] != every[0][3] for row in every):
-            # Equal norms do not prove equal tensors (sign flips, permutations): compare a positional checksum.
+            # Norms can't prove equal tensors (sign flips, permutations): compare a positional checksum.
             tensors = [t for c in chunks for p, g, buf, *_ in c[0] for t in (p, g, buf)]
             gathered = _all_gather(_content_checksum(tensors), pg).view(dist.get_world_size(pg), -1)
             self._ns_replicated[key] = bool((gathered == gathered[0]).all())
@@ -706,7 +700,6 @@ class UnslothMuon(torch.optim.Optimizer):
         device, dtype = chunks[0][4], chunks[0][5]
         pending = None
         for k in range(max(len(o) for o in owned)):
-            # Previous round's gather buffers are freed before this round's send buffer is allocated.
             O = self._ns_chunk(chunks[owned[rank][k]], ns) if k < len(owned[rank]) else None
             if pending is not None:
                 self._ns_receive(pending, chunks, owned, apply)
@@ -863,7 +856,6 @@ def _all_gather(
     world = dist.get_world_size(pg)
     out = torch.empty(world * tensor.numel(), dtype = tensor.dtype, device = tensor.device)
     if tensor.device.type == "cpu":
-        # gloo: the list form exists on every torch version.
         work = dist.all_gather(list(out.chunk(world)), tensor, group = pg, async_op = async_op)
     else:
         work = dist.all_gather_into_tensor(out, tensor, group = pg, async_op = async_op)
