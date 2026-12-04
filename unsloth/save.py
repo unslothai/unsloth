@@ -1420,9 +1420,7 @@ _INTERNAL_MTP_SAVE = contextvars.ContextVar("unsloth_internal_mtp_save", default
 
 @contextmanager
 def _dtensor_state_dict_outside_inference_mode(model):
-    """state_dict() detaches every parameter, and under inference_mode a DTensor (an FSDP2 shard left in place
-    by an adapter-only gather) raises "Cannot set version_counter for inference tensor". The save then runs
-    with inference mode off, still without grad. Nothing changes for a model with no DTensor parameter."""
+    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather, so save with it off."""
     sharded = False
     if torch.is_inference_mode_enabled() and isinstance(model, torch.nn.Module):
         try:

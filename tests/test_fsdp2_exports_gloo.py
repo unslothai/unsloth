@@ -208,9 +208,6 @@ def _run_cases(rank, world_size, base, out):
         result["all_dtensor_after_gguf"] = _all_dtensor(model) if sharded else None
 
     def lora_gguf():
-        # save_method="lora": only the LoRA weights are gathered, so the frozen base stays sharded
-        # (DTensor) while the adapter is saved; that save ran under inference_mode and raised
-        # "Cannot set version_counter for inference tensor". The llama.cpp converter is not run.
         class _Converter(Exception):
             pass
 
@@ -547,7 +544,7 @@ def test_gguf_runs_on_rank0_only_from_the_same_merge(runs):
 def test_lora_gguf_saves_the_adapter_on_rank0_and_equals_one_process(runs):
     _no_raise(runs, "lora_gguf")
     r0, r1 = runs["ranks"][0], runs["ranks"][1]
-    # The adapter save got through to the converter on rank 0; rank 1 gets rank 0's outcome.
+    # Rank 1 mirrors rank 0's outcome.
     assert "converter reached" in runs["single"]["lora_gguf_error"]
     assert "converter reached" in r0["lora_gguf_error"], r0["lora_gguf_error"]
     assert "converter reached" in r1["lora_gguf_error"], r1["lora_gguf_error"]
