@@ -7070,6 +7070,30 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
 	syntax: "*";
 	inherits: false;
 }
+/* Share the queue's insets with the tool status immediately above it. */
+:where(.aui-composer-root, [data-queue-frame]) {
+  --prompt-queue-margin: --spacing(3);
+  --prompt-queue-padding: --spacing(1.5);
+  --prompt-queue-handle-width: --spacing(4);
+
+  @variant sm {
+    --prompt-queue-margin: --spacing(5);
+    --prompt-queue-padding: --spacing(2);
+  }
+
+  @variant pointer-coarse {
+    --prompt-queue-handle-width: --spacing(8);
+  }
+}
+
+[data-slot="composer-tool-status"]:has(+ [data-queue-frame]) {
+  /* Match the drag SVG's leading edge, including the wider touch target. */
+  padding-inline-start: calc(
+    var(--prompt-queue-margin) + 1px + var(--prompt-queue-padding)
+    + (var(--prompt-queue-handle-width) - --spacing(4)) / 2
+  );
+}
+
 /* The raised status is transparent. Fade the transcript before it can paint underneath the row. */
 html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
   --tool-status-mask-end: calc(100% - var(--thread-tool-status-clip));
