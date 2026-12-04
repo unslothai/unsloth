@@ -122,7 +122,6 @@ unsloth start claude --model unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS
 | Hermes Agent | `unsloth start hermes` |
 | Pi | `unsloth start pi` |
 | OpenClaw | `unsloth start openclaw` |
-| Mistral Vibe | `unsloth start vibe` |
 
 ## 📥 Install
 Unsloth can be used in three ways: **[Unsloth Desktop](https://unsloth.ai/download)**, the desktop app; **[Unsloth Studio](https://unsloth.ai/docs/new/studio/)**, the web UI; or **Unsloth Core**, the code based version.
