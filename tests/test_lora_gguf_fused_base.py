@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A LoRA exported for a base GGUF with fused tensors (attn_qkv_gate, ssm_beta_alpha, hc_*_down_inject, as current
-llama.cpp converters write Qwen3.5 / Qwen4 GGUFs) targets those fused tensors: llama.cpp refuses a LoRA tensor the base
-does not have, and the converter writes one LoRA per half."""
 
 import numpy as np
 import pytest
@@ -34,7 +31,6 @@ def _write_lora_gguf(
 
 
 def _converter_lora(dtype = np.float32, rank_z = 4):
-    """What convert_lora_to_gguf.py writes for a GDN layer: one LoRA per half, an attention one untouched."""
     rng = np.random.default_rng(0)
 
     def pair(rows, rank):
@@ -46,11 +42,7 @@ def _converter_lora(dtype = np.float32, rank_z = 4):
     for name, rows, rank in (
         ("blk.0.attn_qkv", _QKV, 4),
         ("blk.0.attn_gate", _Z, rank_z),
-        (
-            "blk.0.ssm_beta",
-            _HEADS,
-            4,
-        ),  # ssm_alpha has no LoRA: its rows of the fused delta are zero
+        ("blk.0.ssm_beta", _HEADS, 4),
         ("blk.3.attn_q", 128, 4),
     ):
         tensors[f"{name}.weight.lora_a"], tensors[f"{name}.weight.lora_b"] = pair(rows, rank)
@@ -62,7 +54,6 @@ def _delta(
     b,
     alpha = _ALPHA,
 ):
-    # llama.cpp: alpha / r * B @ A, r read off each tensor (B's columns).
     a, b = a.astype(np.float64), b.astype(np.float64)
     return (alpha / b.shape[1] if alpha else 1.0) * b @ a
 
@@ -78,7 +69,7 @@ def _read(path):
 _FUSED = {
     "blk.0.attn_qkv_gate.weight": [_QKV, _Z],
     "blk.0.ssm_beta_alpha.weight": [_HEADS, _HEADS],
-    "blk.0.hc_attn_down_inject.weight": [8, 4],  # no LoRA on either half: nothing written
+    "blk.0.hc_attn_down_inject.weight": [8, 4],
 }
 
 
@@ -91,7 +82,6 @@ def test_halves_become_one_lora_on_the_fused_tensor(tmp_path, dtype, rank_z):
     assert gguf_packed.stamp_lora_gguf_base(path, identity, "org/Base-GGUF") is True
     out = _read(path)
     stems = {name.rsplit(".lora_", 1)[0] for name in out}
-    # Every LoRA names a tensor the fused base has.
     assert stems == {
         "blk.0.attn_qkv_gate.weight",
         "blk.0.ssm_beta_alpha.weight",
@@ -123,7 +113,6 @@ def test_halves_become_one_lora_on_the_fused_tensor(tmp_path, dtype, rank_z):
     )
     np.testing.assert_allclose(_delta(a, b), want, rtol = tol, atol = tol * np.abs(want).max())
 
-    # A tensor the base does not fuse is written as it was.
     for leaf in ("lora_a", "lora_b"):
         got, kind = out[f"blk.3.attn_q.weight.{leaf}"]
         np.testing.assert_array_equal(got, halves[f"blk.3.attn_q.weight.{leaf}"].astype(np.float32))
@@ -165,7 +154,6 @@ def test_unfused_base_keeps_the_converter_names(tmp_path):
 
 
 def test_a_lora_that_does_not_fit_the_fused_rows_is_refused(tmp_path):
-    # Writing it would hand llama.cpp a LoRA of the wrong shape: refuse loudly, never return a half-stamped file.
     path = tmp_path / "adapter-lora.gguf"
     _write_lora_gguf(path, _converter_lora())
     bad = dict(_FUSED, **{"blk.0.attn_qkv_gate.weight": [_QKV + 1, _Z]})

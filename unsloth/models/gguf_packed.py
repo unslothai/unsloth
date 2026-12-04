@@ -1988,8 +1988,7 @@ def _record_gguf_base(
     path,
     fused_rows = None,
 ):
-    """Remember which GGUF file the packed weights came from: a LoRA trained on them names it when exported. Its
-    fused tensors ({name: [rows of each half]}) too: the exported LoRA must target them by the fused name."""
+    """Remember the base GGUF file and fused tensors' per-half rows, so an exported LoRA can name and target them."""
     import re
 
     if not path:
@@ -2122,11 +2121,8 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
 
 
 def _lora_tensors_on_fused_base(reader, fused, gguf):
-    """The LoRA GGUF's tensors as (name, data, type). The converter writes a LoRA for each half of a tensor the base
-    GGUF stores fused (attn_qkv_gate = [attn_qkv | attn_gate], ssm_beta_alpha, hc_*_down_inject), and llama.cpp
-    refuses a LoRA tensor the base does not have. Each such pair becomes one LoRA on the fused tensor: A = [A1; A2],
-    B = blockdiag(B1, B2), each B rescaled from llama.cpp's alpha / r_i to alpha / (r1 + r2), so the delta is exactly
-    the halves' deltas stacked (a half without a LoRA adds zero rows)."""
+    """Merge each fused tensor's LoRA halves into one LoRA on the fused name, since llama.cpp refuses unknown names.
+    A stacked, B block-diagonal, each B scaled by (r1 + r2) / r_i, so the shared alpha / (r1 + r2) gives alpha / r_i."""
     import numpy as np
 
     out = [(t.name, t.data, t.tensor_type) for t in reader.tensors]
@@ -2135,7 +2131,7 @@ def _lora_tensors_on_fused_base(reader, fused, gguf):
     by_name = {t.name: t for t in reader.tensors}
     field = reader.fields.get("adapter.lora.alpha")
     alpha = float(_gguf_field_value(field, gguf)) if field is not None else 0.0
-    merged = {}  # the first half tensor's name -> the fused tensors written in its place
+    merged = {}
     dropped = set()
     for fused_name, rows in fused.items():
         index, leaf = _block_leaf(fused_name)
@@ -2190,7 +2186,7 @@ def _lora_tensors_on_fused_base(reader, fused, gguf):
 
 
 def _lora_gguf_array(array, kind, gguf):
-    """(data, type) for a LoRA factor in the converter's type, f16 when its rows are not whole blocks of that type."""
+    """Quantize a LoRA factor to the converter's type, falling back to f16 when its rows are not whole blocks."""
     try:
         return gguf.quants.quantize(array, kind), kind
     except Exception:
