@@ -107,6 +107,8 @@ def fsdp2_decoder_units(root):
 
 
 INPUT_UNIT_MARK = "_unsloth_fsdp2_input_embedding_unit"
+# A row-sharded input embedding (fsdp2_row_embedding) is never gathered: windows leave it alone.
+ROW_SHARDED_MARK = "_unsloth_fsdp2_row_sharded_embedding"
 
 
 def fsdp2_input_units(root):
@@ -116,7 +118,10 @@ def fsdp2_input_units(root):
     return [
         m
         for m in root.modules()
-        if m is not root and isinstance(m, FSDPModule) and m.__dict__.get(INPUT_UNIT_MARK, False)
+        if m is not root
+        and isinstance(m, FSDPModule)
+        and m.__dict__.get(INPUT_UNIT_MARK, False)
+        and not m.__dict__.get(ROW_SHARDED_MARK, False)
     ]
 
 
@@ -150,7 +155,7 @@ def fsdp2_layer_major_blocker(root, layers):
     extras = fsdp2_input_units(root)
     for module in root.modules():
         if isinstance(module, FSDPModule) and id(module) not in units:
-            if any(module is e for e in extras):
+            if any(module is e for e in extras) or module.__dict__.get(ROW_SHARDED_MARK, False):
                 continue
             return "FSDP2 units other than the root, the input embedding and the decoder layers"
     try:
