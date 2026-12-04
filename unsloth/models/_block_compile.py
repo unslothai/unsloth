@@ -4095,16 +4095,21 @@ def _top_k(layer):
 
 
 def _kept_bytes_per_layer(layer, experts, hidden_states):
-    hidden = hidden_states.shape[-1]
     top_k = _top_k(layer)
     gate_up = experts._parameters.get("gate_up_proj")
     shape = getattr(gate_up, "_original_shape", None) or getattr(
         getattr(gate_up, "quant_state", None), "shape", None
     )
-    if top_k is None or shape is None or len(shape) != 3 or (shape[1] * shape[2]) % hidden:
+    if top_k is None or shape is None or len(shape) != 3:
         return None
-    rows = hidden_states.numel() // hidden
-    return rows * top_k * (shape[1] * shape[2] // hidden + hidden) * hidden_states.element_size()
+    # Not from the layer input width: hyper-connection layers pass [B, S, hc * D] (Qwen4) or [B, S, hc, D]
+    # (DeepSeek-V4) while experts see one stream. Each routed row keeps 2I + D = shape[1] + shape[2], either layout.
+    tokens = (
+        hidden_states.shape[0] * hidden_states.shape[1]
+        if hidden_states.dim() >= 3
+        else hidden_states.shape[0]
+    )
+    return tokens * top_k * (shape[1] + shape[2]) * hidden_states.element_size()
 
 
 def _stores_kept_base(layer, device):
