@@ -329,9 +329,9 @@ def gguf_run_base(folder: str | os.PathLike) -> Optional[dict]:
             return {}
         return value if isinstance(value, dict) else {}
 
-    record = _read(GGUF_LORA_RECORD)
+    record, config = _read(GGUF_LORA_RECORD), _read("adapter_config.json")
     for base in (
-        _read("adapter_config.json").get("unsloth_gguf_file"),
+        config.get("unsloth_gguf_file"),
         _read("unsloth_gguf.json").get("gguf_file"),
         record.get("base_gguf"),
     ):
@@ -339,6 +339,10 @@ def gguf_run_base(folder: str | os.PathLike) -> Optional[dict]:
             break
     else:
         return None
+    # unsloth_gguf.json holds the file relative to the folder the base was loaded from.
+    folder_base = config.get("base_model_name_or_path")
+    if not os.path.isabs(base) and isinstance(folder_base, str) and os.path.isabs(folder_base):
+        base = os.path.join(folder_base, base)
     origin = hf_cache_origin(base)
     if origin:
         repo, filename = origin["repo"], origin["filename"]

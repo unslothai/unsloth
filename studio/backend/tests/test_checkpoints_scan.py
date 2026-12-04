@@ -573,9 +573,11 @@ def test_scan_checkpoints_names_the_gguf_a_gguf_run_trained_on(tmp_path, monkeyp
     split = tmp_path / "hub" / "models--unsloth--Qwen4-GGUF" / "snapshots" / ("b" * 40)
     checkpoint = outputs_dir / "split_run" / "checkpoint-5"
     checkpoint.mkdir(parents = True)
-    (checkpoint / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
+    (checkpoint / "adapter_config.json").write_text(
+        json.dumps({"peft_type": "LORA", "base_model_name_or_path": str(split / "UD-IQ1_S")})
+    )
     (checkpoint / "unsloth_gguf.json").write_text(
-        json.dumps({"gguf_file": str(split / "UD-IQ1_S" / "Qwen4-UD-IQ1_S-00001-of-00002.gguf")})
+        json.dumps({"gguf_file": "Qwen4-UD-IQ1_S-00001-of-00002.gguf", "gguf_packed": True})
     )
     plain = outputs_dir / "plain_run"
     plain.mkdir()
