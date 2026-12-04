@@ -138,6 +138,7 @@ def _decision_loss(
     label_smoothing = 0.0,
     brier_weight = 0.0,
     ordinal_weight = 0.0,
+    ordinal_normalizer = None,
 ):
     # Cloudflare's Clef recipe: label-smoothed cross entropy, a Brier term for calibration, and
     # partial credit on score questions (expected distance from the gold level).
@@ -157,7 +158,9 @@ def _decision_loss(
         distance = (levels[:, None] - levels[None, :]).abs()
         span = (mask.sum(-1) - 1).clamp(min = 1).to(p.dtype)
         expected = torch.einsum("ri,ij,rj->r", p, distance, target) / span
-        loss = loss + ordinal_weight * (expected * ordinal).sum() / ordinal.sum()
+        if ordinal_normalizer is None:
+            ordinal_normalizer = ordinal.sum()
+        loss = loss + ordinal_weight * (expected * ordinal).sum() / ordinal_normalizer
     return loss
 
 
@@ -1362,6 +1365,19 @@ class DecisionTrainer(Trainer):
             [len(item["input_ids"]) for item in dataset], self.args.train_batch_size, self.args.seed
         )
 
+    def get_batch_samples(self, epoch_iterator, num_batches, device):
+        batches, num_items = super().get_batch_samples(epoch_iterator, num_batches, device)
+        if self.ordinal_weight and len(batches) > 1:
+            masks = [batch["ordinal"] for batch in batches if batch.get("ordinal") is not None]
+            if masks:
+                # Trainer averages the microbatch losses. Use the same denominator for every
+                # microbatch so the score term averages over score rows across the whole step.
+                normalizer = sum(mask.sum() for mask in masks).clamp_min(1) / len(batches)
+                batches = [
+                    {**batch, "_unsloth_ordinal_normalizer": normalizer} for batch in batches
+                ]
+        return batches, num_items
+
     def compute_loss(
         self,
         model,
@@ -1371,6 +1387,7 @@ class DecisionTrainer(Trainer):
     ):
         target = inputs.pop("target")
         ordinal = inputs.pop("ordinal", None)
+        ordinal_normalizer = inputs.pop("_unsloth_ordinal_normalizer", None)
         inputs = pad_length(model, inputs)
         with _no_cudnn_attention():
             logits, _ = model(**inputs)
@@ -1383,6 +1400,7 @@ class DecisionTrainer(Trainer):
             self.label_smoothing,
             self.brier_weight,
             self.ordinal_weight,
+            ordinal_normalizer,
         )
         if self._reference_head is not None:
             unwrapped = self.accelerator.unwrap_model(model)
