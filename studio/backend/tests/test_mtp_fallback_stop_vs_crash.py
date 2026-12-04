@@ -64,6 +64,8 @@ def _record_loads(monkeypatch, b):
 
     def load_model(intent):
         loads.append(intent)
+        # A pinned load cuts nothing, so the real commit clears both flags.
+        b._slots_cut_for_drafter = b._slots_cut_for_host_ram = False
         done.set()
         return True
 
@@ -131,8 +133,11 @@ def test_a_server_stopped_while_the_request_was_failing_respawns_as_planned(monk
     assert loads == []
 
 
-def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch):
+@pytest.mark.parametrize("cut_by", ["drafter", "host_ram"])
+def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch, cut_by):
     b = _backend(_Proc(-6))
+    b._slots_cut_for_drafter = cut_by == "drafter"
+    b._slots_cut_for_host_ram = cut_by == "host_ram"
     loads, done = _record_loads(monkeypatch, b)
     assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
     assert done.wait(timeout = 5)
@@ -144,5 +149,9 @@ def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch):
     # The user's own ask stays recorded, so their next request matches this server.
     assert b._requested_n_ctx == 1048576
     assert b._requested_n_parallel == 4
-    assert b._slots_cut_for_drafter is True
+    # Either cut keeps an explicit 4-slot ask from matching this 1-slot server.
+    assert (b._slots_cut_for_drafter, b._slots_cut_for_host_ram) == (
+        cut_by == "drafter",
+        cut_by == "host_ram",
+    )
     assert b._spec_fallback_reason == "runtime_error"

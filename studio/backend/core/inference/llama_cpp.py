@@ -40885,7 +40885,7 @@ class LlamaCppBackend:
                         # drafter would give Auto back the slots and context it traded for it.
                         served_ctx = getattr(self, "_kv_cache_context_total", None)
                         served_slots = self.effective_parallel_slots
-                        slots_were_cut = self._slots_cut_for_drafter
+                        slots_were_cut = (self._slots_cut_for_drafter, self._slots_cut_for_host_ram)
                     # llama.cpp appends spec types, so strip them from extras.
                     _ea = list(snapshot.extra_args or ())
                     fallback_extra_args = snapshot.extra_args
@@ -40941,7 +40941,9 @@ class LlamaCppBackend:
                             # Requested against requested: the pinned ask must not read as a new load.
                             self._requested_n_ctx = int(snapshot.n_ctx)
                             self._requested_n_parallel = max(1, int(snapshot.n_parallel))
-                            self._slots_cut_for_drafter = slots_were_cut
+                            self._slots_cut_for_drafter, self._slots_cut_for_host_ram = (
+                                slots_were_cut
+                            )
                             # Keep Auto identity so requests match, not a sidecar relaunch.
                             if dropped_draft:
                                 self._mtp_draft_path = None
