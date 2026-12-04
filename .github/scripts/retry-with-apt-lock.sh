@@ -122,8 +122,7 @@ prefer_fast_apt_mirror() {
   arch="$(dpkg --print-architecture 2> /dev/null || echo amd64)"
   [ -n "$codename" ] || return 0
   # Global archive has all amd64 pockets, a fallback; ports.ubuntu.com (arm64) has no twin.
-  # Here-strings, not `printf | grep -q`: grep exits on the first match, printf's next line then hits
-  # SIGPIPE, and pipefail turns the match into a miss.
+  # Here-strings: under pipefail, `printf | grep -q` can SIGPIPE printf and read a match as a miss.
   if grep -q 'archive\.ubuntu\.com/ubuntu' <<< "$urls" \
     && ! grep -qE '^https?://archive\.ubuntu\.com/ubuntu/?$' <<< "$urls"; then
     urls="$(printf '%s\nhttp://archive.ubuntu.com/ubuntu/' "$urls")"

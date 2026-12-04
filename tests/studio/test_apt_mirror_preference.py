@@ -104,9 +104,7 @@ def test_the_fastest_mirror_goes_first(tmp_path):
 
 
 def test_no_early_exit_grep_reads_a_pipe_under_pipefail():
-    """`printf | grep -q` under `set -o pipefail` reports a match as a miss whenever grep exits on the first
-    line before printf writes the next one (SIGPIPE, status 141). On a loaded runner that skipped adding the
-    global archive, so the Azure mirror stayed first."""
+    """grep -q exiting early SIGPIPEs the writer (141), which pipefail turns into a miss."""
     source = HELPER.read_text(encoding = "utf-8")
     assert "pipefail" in source
     offenders = [
