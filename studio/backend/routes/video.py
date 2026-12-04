@@ -111,7 +111,6 @@ def _video_backend():
 
 
 async def _fill_default_gguf(request, kind: str, *, local_files_only: bool) -> str:
-    # An explicit gguf kind with no file named gets the same default begin_load fills.
     if request.gguf_filename or kind not in ("pipeline", "gguf"):
         return kind
     if request.model_kind and request.model_kind != "gguf":

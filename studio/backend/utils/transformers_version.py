@@ -3169,7 +3169,6 @@ def _ensure_venv_dir(venv_dir: str, packages: tuple[str, ...], label: str) -> bo
     with _file_lock(lock_path, _REBUILD_WAIT_SECONDS) as held:
         if not held:
             if not _lock_file_writable(lock_path):
-                # Not contention: the folder is read-only, so no build can run here.
                 logger.warning(
                     "%s: cannot write the rebuild lock %s (a read-only disk or folder); the sidecar cannot be built here",
                     venv_dir,

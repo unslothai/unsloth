@@ -158,7 +158,7 @@ def test_route_fills_the_default_before_validation(monkeypatch):
 
 
 def test_begin_load_validates_the_filled_pick(monkeypatch):
-    """API callers skip the route, so begin_load itself must fill the pick before validation."""
+    """API callers skip the route, so begin_load must fill the pick before validating."""
     import core.inference.video as v
 
     monkeypatch.setattr(

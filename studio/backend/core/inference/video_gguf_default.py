@@ -58,8 +58,6 @@ def _is_denoiser_name(path: str, h3_task: Optional[str]) -> bool:
     name = parts[-1].lower()
     if name.startswith("minimax_h3_"):
         from .video_minimax_h3 import H3_TASK_REFERENCES
-
-        # fl2va serves text-to-video and keyframes (the default task); ref2va only reference video.
         want = (
             "minimax_h3_ref2va"
             if (h3_task or "").strip().lower() == H3_TASK_REFERENCES
@@ -107,7 +105,7 @@ def _local_names(root: Path) -> list[str]:
 
 
 def _cached_names(repo_id: str) -> list[str]:
-    # Every Studio cache root, not the import-time HF_HUB_CACHE: the cache folder can be moved at runtime.
+    # All Studio cache roots; the import-time HF_HUB_CACHE goes stale when the folder moves.
     try:
         from hub.utils.gguf import iter_hf_cache_snapshots
 
@@ -154,7 +152,7 @@ def resolve_default_video_gguf(
         if not names:
             names = _cached_names(str(repo_id))
         return pick_default_denoiser(str(repo_id), names, h3_task = h3_task)
-    except Exception as exc:  # noqa: BLE001 -- no default: the load's own validation answers
+    except Exception as exc:  # noqa: BLE001 -- None defers to the load's validation
         logger.info("video.gguf_default: no default for %s (%s)", repo_id, type(exc).__name__)
         return None
 
