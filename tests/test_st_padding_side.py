@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""FastModel loads tokenizers left padded for generation; the FastModel route must pad like the checkpoint, as stock sentence-transformers does, or CLS pooling reads a pad token."""
+
+import pytest
+import torch
+
+pytest.importorskip("sentence_transformers")
+
+from unsloth import FastSentenceTransformer  # noqa: E402
+
+TEXTS = ["a", "big red square big blue square a red", "red square"]
+
+
+def _bert_folder(tmp_path, padding_side = None):
+    from transformers import BertConfig, BertModel, BertTokenizerFast
+
+    vocab = tmp_path / "vocab.txt"
+    vocab.write_text(
+        "\n".join(
+            ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "a", "red", "square", "big", "blue"]
+        ),
+        encoding = "utf-8",
+    )
+    tokenizer_kwargs = {} if padding_side is None else {"padding_side": padding_side}
+    torch.manual_seed(0)
+    config = BertConfig(
+        vocab_size = 10,
+        hidden_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        intermediate_size = 32,
+        max_position_embeddings = 64,
+    )
+    folder = tmp_path / "model"
+    BertModel(config).eval().save_pretrained(folder)
+    BertTokenizerFast(vocab_file = str(vocab), **tokenizer_kwargs).save_pretrained(folder)
+    return folder
+
+
+def _stock(folder, pooling, save):
+    from sentence_transformers import SentenceTransformer
+    from sentence_transformers.models import Normalize, Pooling, Transformer
+
+    stock = SentenceTransformer(
+        modules = [Transformer(str(folder)), Pooling(16, pooling_mode = pooling), Normalize()],
+        device = "cpu",
+    )
+    if save:
+        stock.save(str(folder))
+        stock = SentenceTransformer(str(folder), device = "cpu")
+    return stock
+
+
+def _fast(folder, pooling_mode = "mean"):
+    from sentence_transformers import SentenceTransformer
+    from transformers import AutoTokenizer, BertModel
+
+    # What FastModel.from_pretrained returns: the tokenizer is left padded for generation.
+    model = BertModel.from_pretrained(folder).eval()
+    tokenizer = AutoTokenizer.from_pretrained(folder, padding_side = "left")
+    modules, _ = FastSentenceTransformer._load_modules(
+        str(folder), None, model, tokenizer, None, pooling_mode
+    )
+    return SentenceTransformer(modules = modules, device = "cpu")
+
+
+def _assert_matches(fast, stock, side):
+    torch.testing.assert_close(
+        fast.encode(TEXTS, convert_to_tensor = True),
+        stock.encode(TEXTS, convert_to_tensor = True),
+        atol = 1e-5,
+        rtol = 0,
+    )
+    assert fast.tokenizer.padding_side == stock.tokenizer.padding_side == side
+
+
+@pytest.mark.parametrize("pooling", ["cls", "mean"])
+def test_modules_json_route_pads_like_the_checkpoint(tmp_path, pooling):
+    folder = _bert_folder(tmp_path)
+    stock = _stock(folder, pooling, save = True)
+
+    _assert_matches(_fast(folder), stock, "right")
+
+
+def test_no_modules_json_fallback_pads_like_the_checkpoint(tmp_path):
+    folder = _bert_folder(tmp_path)
+    stock = _stock(folder, "cls", save = False)
+
+    _assert_matches(_fast(folder, pooling_mode = "cls"), stock, "right")
+
+
+def test_a_left_padded_checkpoint_stays_left(tmp_path):
+    folder = _bert_folder(tmp_path, padding_side = "left")
+    stock = _stock(folder, "lasttoken", save = True)
+
+    _assert_matches(_fast(folder), stock, "left")

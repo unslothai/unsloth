@@ -1487,6 +1487,25 @@ class FastSentenceTransformer(FastModel):
             transformer_module.tokenizer = tokenizer
         transformer_module.do_lower_case = getattr(tokenizer, "do_lower_case", False)
 
+        # FastModel left-pads for generation, but CLS / weightedmean pooling and absolute positions need
+        # the checkpoint's own side, which is what stock sentence-transformers loads.
+        text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+        padding_side = getattr(type(text_tokenizer), "padding_side", None)
+        try:
+            from transformers.models.auto.tokenization_auto import get_tokenizer_config
+            saved_config = get_tokenizer_config(
+                model_name,
+                cache_dir = cache_dir,
+                token = token,
+                revision = revision,
+                subfolder = module_subfolder,
+            )
+            padding_side = saved_config.get("padding_side") or padding_side
+        except Exception as exception:
+            logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
+        if padding_side in ("left", "right"):
+            text_tokenizer.padding_side = padding_side
+
         # sentence-transformers only passes along known keys to model.forward.
         preinit_model_forward_params = getattr(transformer_module, "model_forward_params", set())
         model_forward_params = list(inspect.signature(model.forward).parameters)
