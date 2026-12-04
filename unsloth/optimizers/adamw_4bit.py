@@ -384,18 +384,50 @@ class AdamW4bit(torch.optim.Optimizer):
         )
 
     def load_state_dict(self, state_dict):
-        # torch casts state to the weight dtype (uint8 codes would become bfloat16); restore each saved dtype.
-        saved = {}
+        # torch would cast float32 scales / moments to the weight dtype: load only the steps, then place each
+        # tensor via torch's state policy (state offload swaps it to keep state on the host). Hooks run here so
+        # pre hooks see the full dict and post hooks the full state.
+        pre_hooks = self.__dict__.get("_optimizer_load_state_dict_pre_hooks") or {}
+        post_hooks = self.__dict__.get("_optimizer_load_state_dict_post_hooks") or {}
+        state_dict = state_dict.copy()
+        for hook in list(pre_hooks.values()):
+            result = hook(self, state_dict)
+            if result is not None:
+                state_dict = result
         ids = [i for g in state_dict["param_groups"] for i in g["params"]]
-        for i in ids:
-            st = state_dict["state"].get(i, {})
-            saved[i] = {k: v for k, v in st.items() if torch.is_tensor(v) and k != "step"}
-        super().load_state_dict(state_dict)
+        id_set = set(ids)
+        saved = {}
+        light = dict(state_dict)
+        light["state"] = {}
+        for key, st in state_dict["state"].items():
+            if key in id_set and isinstance(st, dict):
+                saved[key] = {k: v for k, v in st.items() if torch.is_tensor(v) and k != "step"}
+                light["state"][key] = {k: v for k, v in st.items() if k not in saved[key]}
+            else:
+                light["state"][key] = st  # torch keeps state not mapped to a parameter as is
+        names = ("_optimizer_load_state_dict_pre_hooks", "_optimizer_load_state_dict_post_hooks")
+        held = {n: self.__dict__[n] for n in names if n in self.__dict__}
+        for n in held:
+            setattr(self, n, type(held[n])())
+        try:
+            super().load_state_dict(light)
+        finally:
+            for n, hooks in held.items():
+                setattr(self, n, hooks)
+        policy = torch.optim.Optimizer._process_value_according_to_param_policy
         params = [p for g in self.param_groups for p in g["params"]]
         for i, p in zip(ids, params):
-            for k, v in saved[i].items():
-                self.state[p][k] = v.to(device = p.device, dtype = v.dtype, copy = True)
+            for k, v in saved.get(i, {}).items():
+                # Copy before the policy: the step writes in place, and state offload tracks the object it returns.
+                v = v.clone()
+                stand_in = torch.empty(0, dtype = v.dtype, device = p.device)
+                out = policy(stand_in, v, i, state_dict["param_groups"], k)
+                if out.dtype != v.dtype:
+                    out = v.to(device = out.device, dtype = v.dtype)
+                self.state[p][k] = out
         self._plans.clear()
+        for hook in list(post_hooks.values()):
+            hook(self)
 
 
 _TRUE = ("1", "true", "yes")

@@ -435,3 +435,109 @@ def test_build_training_args_marks_plain_hf_arguments(tmp_path):
         report_to = "none",
     )
     assert not A.is_adamw_4bit_marked(plain)
+
+
+def test_load_state_dict_places_state_through_the_policy_in_its_own_dtype(monkeypatch):
+    """State offload swaps torch's state policy during a load to keep state on the host; the codes and float32
+    scales must go through it in their own dtype (no bfloat16 copy of every scale), not be moved to the weight's
+    device past it, and never alias the caller's state dict."""
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.randn(32, 256).to(torch.bfloat16))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    p.grad = torch.randn_like(p) * 1e-3
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    original = torch.optim.Optimizer._process_value_according_to_param_policy
+    seen, returned = [], {}
+
+    def policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        out = original(param, value, param_id, param_groups, key)
+        seen.append((key, value.dtype, out.dtype))
+        if key != "step":
+            out = out.clone()
+            returned[key] = out
+        return out
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(policy)
+    )
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    opt2.load_state_dict(sd)
+    tensors = {k for k, v in sd["state"][0].items() if k != "step"}
+    assert tensors and set(returned) == tensors
+    for key, src, out in seen:
+        assert src == out, (key, src, out)  # no cast to the weight's bfloat16
+    for k in tensors:
+        assert opt2.state[q][k] is returned[k]
+        assert opt2.state[q][k].data_ptr() != sd["state"][0][k].data_ptr()
+        assert torch.equal(opt2.state[q][k], opt.state[p][k])
+
+
+def test_load_state_dict_keeps_the_object_the_policy_returned(monkeypatch):
+    """State offload's host policy returns the value itself when it is already in place and tracks it by id:
+    a copy made after the policy dropped that tracking, leaving state on the host for a GPU step."""
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.randn(32, 256).to(torch.bfloat16))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    p.grad = torch.randn_like(p) * 1e-3
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    original = torch.optim.Optimizer._process_value_according_to_param_policy
+    tracked = {}
+
+    def host_policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        if key == "step":
+            return original(param, value, param_id, param_groups, key)
+        tracked[key] = value
+        return value
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(host_policy)
+    )
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    opt2.load_state_dict(sd)
+    assert tracked
+    for k, v in tracked.items():
+        assert opt2.state[q][k] is v
+        assert v.data_ptr() != sd["state"][0][k].data_ptr()
+        assert torch.equal(v, opt.state[p][k])
+
+
+def test_load_state_dict_hooks_see_full_state_and_unmapped_state_is_kept():
+    """Post-load hooks run once every tensor is restored; state not mapped to a parameter survives the load."""
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.randn(32, 256).to(torch.bfloat16))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    p.grad = torch.randn_like(p) * 1e-3
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    sd["state"]["global"] = {"extra_tensor": torch.arange(3)}
+    expected = set(opt.state[p])
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    seen, pre_seen = [], []
+    opt2.register_load_state_dict_pre_hook(lambda o, d: pre_seen.append(set(d["state"][0])))
+    opt2.register_load_state_dict_post_hook(lambda o: seen.append(set(o.state[q])))
+    opt2.load_state_dict(sd)
+    assert pre_seen == [expected]
+    assert seen == [expected]
+    assert torch.equal(opt2.state["global"]["extra_tensor"], torch.arange(3))
+    opt2.load_state_dict(copy.deepcopy(sd))  # hooks stay registered and run once per load
+    assert len(seen) == 2
