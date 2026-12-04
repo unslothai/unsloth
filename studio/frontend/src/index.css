@@ -7105,7 +7105,6 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
   --tool-status-mask-end: calc(100% - var(--thread-tool-status-clip));
   --tool-status-mask-start: calc(var(--tool-status-mask-end) - 12px);
   --tool-status-header-offset: var(--thread-masked-header-offset, -1.5rem);
-  /* The row hides the transcript full width, so nothing shows beside or behind the composer's corners either. */
   --thread-composer-reveal: 0;
   mask-image:
     linear-gradient(to bottom, transparent var(--tool-status-header-offset), #000 calc(var(--tool-status-header-offset) + 1.5rem), #000 var(--tool-status-mask-start), transparent var(--tool-status-mask-end)),
