@@ -1890,6 +1890,8 @@ def _region_recompile_limit(kinds):
 
 # gpt-oss flex masks in attn recompile per length; DeepSeek-V4.1 Inductor fails on torch 2.14.
 _SKIP = {"GptOssDecoderLayer", "DeepseekV41DecoderLayer"}
+# Compiled block recompute under Unsloth GC saves tensors out of forward order (CheckpointError).
+_SKIP_UNLESS_FORCED = {"Qwen4MoeTextDecoderLayer"}
 
 
 def _enabled():
@@ -4312,9 +4314,22 @@ def patch_block_compile(model):
         return []
     ssm = os.environ.get("UNSLOTH_BLOCK_COMPILE_SSM", "0") == "1"
     compiled_layers = []
+    gated = []
     for layer, legacy in layers:
         if type(layer).__name__ in _SKIP:
             _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
+            continue
+        if (
+            type(layer).__name__ in _SKIP_UNLESS_FORCED
+            and os.environ.get("UNSLOTH_BLOCK_COMPILE") != "1"
+        ):
+            cause = f"{type(layer).__name__} is not block compiled (UNSLOTH_BLOCK_COMPILE=1 compiles it)"
+            if cause not in gated:
+                gated.append(cause)
+                print(f"Unsloth: {cause}.")
+            # The class may already be wrapped by an earlier forced load.
+            layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", cause)
             continue
         # Per layer, not class: NemotronHBlock holds both kinds. Legacy lists compile as before.
         if not legacy and not ssm and _is_ssm_layer(layer):
