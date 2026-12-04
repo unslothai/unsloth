@@ -158,3 +158,71 @@ def test_effort_default_needs_high_on_offer():
     flags = detect_reasoning_flags(tpl, "org/qwen4-test-gguf")
     assert "high" not in flags["reasoning_effort_levels"]
     assert flags["reasoning_effort_default"] is None
+
+
+LOW_BIT = {"min_p": 0.01, "presence_penalty": 1.5}
+
+
+@pytest.mark.parametrize(
+    "model_id, variant",
+    [
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ1_S"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ1_M"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ2_XXS"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "iq2_xxs"),
+        ("unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S", None),
+        ("/data/models/UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf", None),
+        ("C:\\models\\Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf", None),
+    ],
+)
+def test_qwen4_low_bit_quants_get_loop_guard_sampling(model_id, variant):
+    from utils.inference.inference_config import load_inference_config
+
+    from utils.inference.inference_config import with_low_bit_sampling
+
+    config = with_low_bit_sampling(load_inference_config(model_id), model_id, variant)
+    for key, want in LOW_BIT.items():
+        assert config[key] == want, f"{model_id} {variant}: {key} was {config[key]}"
+    # The rest of the family recommendation is unchanged.
+    for key in ("temperature", "top_p", "top_k"):
+        assert config[key] == EXPECTED[key]
+
+
+@pytest.mark.parametrize(
+    "model_id, variant",
+    [
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ2_XS"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ2_M"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q2_K_XL"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q4_K_XL"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", None),
+        ("unsloth/Qwen4-35B-A3B-MLX-4bit", None),
+        ("/data/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", None),
+        # Other families keep their own defaults even at the same quant.
+        ("unsloth/Qwen3.6-35B-A3B-GGUF", "UD-IQ1_S"),
+        ("unsloth/gemma-4-26b-a4b-it-GGUF", "UD-IQ2_XXS"),
+    ],
+)
+def test_loop_guard_stays_scoped_to_qwen4_low_bit(model_id, variant):
+    from utils.inference.inference_config import load_inference_config
+
+    from utils.inference.inference_config import with_low_bit_sampling
+
+    with_variant = with_low_bit_sampling(load_inference_config(model_id), model_id, variant)
+    without = load_inference_config(model_id)
+    assert with_variant == without
+
+
+def test_request_sampling_uses_the_low_bit_recommendation():
+    import utils.inference.inference_config as ic
+
+    ic._recommended_sampling.cache_clear()
+    got = ic.resolve_effective_sampling("unsloth/Qwen4-35B-A3B-GGUF", {}, variant = "UD-IQ1_S")
+    assert got["min_p"] == 0.01 and got["presence_penalty"] == 1.5
+    base = ic.resolve_effective_sampling("unsloth/Qwen4-35B-A3B-GGUF", {}, variant = "UD-Q4_K_XL")
+    assert base["min_p"] == 0.0 and base["presence_penalty"] == 0.0
+    # A client's explicit value still wins.
+    explicit = ic.resolve_effective_sampling(
+        "unsloth/Qwen4-35B-A3B-GGUF", {"presence_penalty": 0.0}, variant = "UD-IQ1_S"
+    )
+    assert explicit["presence_penalty"] == 0.0
