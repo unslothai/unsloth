@@ -5549,6 +5549,26 @@ def test_a_raise_the_cache_would_serve_falls_back_on_an_mmap_load(
     assert ubatch in backend._moe_spill_batch_tokens[0]
 
 
+@pytest.mark.parametrize("partials, fallback", [((1536, 1024), "1536"), ((), "512")])
+def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
+    tmp_path, _moe_cache_host, monkeypatch, partials, fallback
+):
+    # The tight_cache plan keeps 2048 only on the cache; a retry without the cache must not.
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)])
+    assert _has_moe_cache(cmd) and _ubatch_values(cmd) == ["2048"], cmd
+
+    tokens_before = repr(backend._moe_spill_batch_tokens)
+    retry = backend._drop_moe_cache(cmd, "retry")
+    assert not _has_moe_cache(retry), retry
+    assert _ubatch_values(retry) == [fallback], retry
+    # Pure: a caller may discard the result.
+    assert repr(backend._moe_spill_batch_tokens) == tokens_before
+    # The CPU replay still finds and undoes the raise after the swap.
+    assert _ubatch_values(backend._undo_moe_spill_batch(retry)) == []
+
+
 @pytest.mark.parametrize(
     "cache_switch, cached",
     # Raise costs ~5% of experts (under the 10% rule), so it stays with or without the cache.

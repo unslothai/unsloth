@@ -9469,6 +9469,8 @@ class LlamaCppBackend:
         self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
+        # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
+        self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
         # Tuning group the last load asked for, not what ran: none = defaults or extras/env; Model
         # Memory can replace the load mode; Windows full-offload owns the two cache knobs.
         self._requested_load_mode: Optional[str] = None
@@ -26379,9 +26381,16 @@ class LlamaCppBackend:
             return list(argv)
         raised, before = tokens
         argv = list(argv)
-        for i in range(len(argv) - len(raised) + 1):
-            if argv[i : i + len(raised)] == raised:
-                return [*argv[:i], *before, *argv[i + len(raised) :]]
+        swap = getattr(self, "_moe_cache_ubatch_swap", None)
+        variants = [raised]
+        if swap is not None and "--ubatch-size" in raised:
+            # A retry that dropped the cache also swapped the raised -ub value.
+            k = raised.index("--ubatch-size") + 1
+            variants.append([*raised[:k], swap[1], *raised[k + 1 :]])
+        for seq in variants:
+            for i in range(len(argv) - len(seq) + 1):
+                if argv[i : i + len(seq)] == seq:
+                    return [*argv[:i], *before, *argv[i + len(seq) :]]
         return argv
 
     def _drop_moe_cache(
@@ -26394,6 +26403,17 @@ class LlamaCppBackend:
         stripped = _without_subsequence(list(argv), tokens)
         if tokens and stripped != list(argv) and why:
             logger.info("MoE cache: dropping --moe-cache-mib auto for the %s.", why)
+        swap = getattr(self, "_moe_cache_ubatch_swap", None)
+        if tokens and stripped != list(argv) and swap is not None:
+            # The full raise stood only on the cache: without it, the residency fallback.
+            raised = ["--ubatch-size", swap[0]]
+            i = next((j for j in range(len(stripped)) if stripped[j : j + 2] == raised), None)
+            if i is not None:
+                stripped = [*stripped[:i], "--ubatch-size", swap[1], *stripped[i + 2 :]]
+                if why:
+                    logger.info(
+                        "MoE experts: --ubatch-size %s -> %s without the expert cache.", *swap
+                    )
         return stripped
 
     def _moe_cache_auto_eligible(
@@ -34128,6 +34148,7 @@ class LlamaCppBackend:
                     cmd.extend(_pv_device_pin)
                 # Pinned loads only: under mmap the cache measured slower than none.
                 self._moe_cache_flags = []
+                self._moe_cache_ubatch_swap = None
                 if (
                     _moe_cache_candidate
                     and _moe_cache_ram_ok
@@ -34146,6 +34167,29 @@ class LlamaCppBackend:
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
                     cmd.extend(self._moe_cache_flags)
+                    if _raise_rides_cache and n_ubatch is not None:
+                        # Priced now, at the final plan, for a retry that drops the cache.
+                        _held = (
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        )
+                        _partial = _partial_raise()
+                        (
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        ) = _held
+                        self._moe_cache_ubatch_swap = (
+                            str(n_ubatch),
+                            str(
+                                _partial[0]
+                                if _partial
+                                else (_pre_raise[1] or _DEFAULT_LLAMA_N_UBATCH)
+                            ),
+                        )
                     logger.info(
                         "MoE experts spill to pinned system RAM on one GPU; adding "
                         "--moe-cache-mib auto so llama.cpp caches hot experts in VRAM."
