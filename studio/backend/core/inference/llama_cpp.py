@@ -32921,7 +32921,10 @@ class LlamaCppBackend:
                         n_parallel = n_parallel,
                         n_ctx_max = None if effective_ctx > 0 else self._context_length,
                     )
-                elif _placed_by_fitter and not _spill_mtp_below_floor(_spill_mtp_share):
+                elif _placed_by_fitter and not (
+                    # The floor steers only Auto; an explicit MTP still runs and needs the reserve.
+                    _spec_canon == "auto" and _spill_mtp_below_floor(_spill_mtp_share)
+                ):
                     _regrowth_mib = self._spilled_mtp_scratch_mib(
                         model_path, _spec_canon, mtp_draft_path, extra_args
                     )
