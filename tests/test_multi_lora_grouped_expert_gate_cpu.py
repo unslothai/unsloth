@@ -154,7 +154,11 @@ def _oracle(experts, hidden, index, weights, ids):
                 W = getattr(base, name)[e].double().cpu()
                 A = experts.adapters[name].lora_A[u][e].double().cpu()
                 B = experts.adapters[name].lora_B[u][e].double().cpu()
-                return x @ (W + 2.0 * B @ A).t()
+                delta = B @ A
+                # PEFT before 0.19 reads axis 1 of the (E, out, in) stack as in_features: B @ A is then (in, out).
+                if experts.transposed:
+                    delta = delta.t()
+                return x @ (W + 2.0 * delta).t()
 
             gate, up = proj("gate_up_proj", hidden[t].double()).chunk(2, dim = -1)
             inter = torch.nn.functional.silu(gate.clamp(max = LIMIT)) * up.clamp(-LIMIT, LIMIT)
