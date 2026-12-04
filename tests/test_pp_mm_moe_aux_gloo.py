@@ -29,7 +29,7 @@ pytest.importorskip(
 )
 
 ppn = _load("pp_native")
-# Qwen4-35B-A3B (qwen4_moe) ships Qwen4Exp's text stack under its own classes (transformers 5.26+).
+# qwen4_moe needs transformers 5.26+; older installs skip it.
 FAMILIES = ("qwen3_5_moe", "qwen4_exp") + (
     ("qwen4_moe",) if importlib.util.find_spec("transformers.models.qwen4_moe") is not None else ()
 )
