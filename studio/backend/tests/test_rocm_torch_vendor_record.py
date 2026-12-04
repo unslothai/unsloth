@@ -199,11 +199,14 @@ def test_a_rerun_selects_cuda(stack, env, host):
     assert "rocm" not in out and "gfx" not in out, out
 
 
-def test_install_sh_reads_the_marker_before_moving_the_venv_aside():
-    """The venv moves aside before the index is picked, so the fresh pass needs the env handover."""
+def test_install_sh_carries_the_marker_into_the_replacement_venv():
+    """Read before the old venv moves aside, written into the new one before setup, whatever index or pin
+    this run picked: only UNSLOTH_FORCE_ROCM_TORCH=0 clears it."""
     text = (_REPO / "install.sh").read_text(encoding = "utf-8")
-    read = text.index(f'"$VENV_DIR/{install_manifest.ROCM_TORCH_MARKER}"')
+    marker = install_manifest.ROCM_TORCH_MARKER
+    read = text.index(f'[ -f "$VENV_DIR/{marker}" ]')
     moved = text.index('_start_studio_venv_replacement "$VENV_DIR"; then')
-    picked = text.index("TORCH_INDEX_URL=$(get_torch_index_url)")
-    handover = text.index("export UNSLOTH_FORCE_ROCM_TORCH=1")
-    assert read < moved < picked < handover
+    carried = text.index(f': > "$VENV_DIR/{marker}"')
+    assert read < moved < carried < text.index('bash "$SETUP_SH"', carried)
+    assert "_torch_index_pinned" not in text[carried - 300 : carried]
+    assert "export UNSLOTH_FORCE_ROCM_TORCH=1" not in text

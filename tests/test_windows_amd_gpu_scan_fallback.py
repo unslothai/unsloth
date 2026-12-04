@@ -505,8 +505,6 @@ _CALLER_ENV_NAMES = (
     "UNSLOTH_WOA_TORCH_PRERELEASE",
     "UNSLOTH_WOA_SELECTED_TORCH_INDEX",
     "UNSLOTH_WOA_PYPI_PROVIDED",
-    # Set only to hand a recorded ROCm choice over; the caller's own value comes back after setup.
-    "UNSLOTH_FORCE_ROCM_TORCH",
 )
 
 # Distinct per variable, or a restore from the wrong save reads as a pass.

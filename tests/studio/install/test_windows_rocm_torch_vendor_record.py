@@ -107,46 +107,26 @@ def test_setup_ps1_reads_the_marker_before_using_it():
     assert SETUP_SRC.index(_READ) < SETUP_SRC.index("$script:ProbeAmdBesideNvidia = ")
 
 
-_HANDOFF = slice_between(
+_CARRY = slice_between(
     INSTALL_SRC,
-    "        # Hand a remembered UNSLOTH_FORCE_ROCM_TORCH=1 to setup.ps1",
+    "        # Carry a remembered UNSLOTH_FORCE_ROCM_TORCH=1 into the replacement venv",
     "        # Windows on ARM: torchaudio pairing",
 )
 
 
 @requires_pwsh
-@pytest.mark.parametrize(
-    "tag, flag, recorded, expected",
-    [
-        ("rocm", "", True, "1"),
-        ("cu128", "", True, ""),
-        ("rocm", "0", True, "0"),
-        ("rocm", "", False, ""),
-    ],
-    ids = ["recorded-rocm", "fell-to-cuda", "opt-out", "no-record"],
-)
-def test_install_ps1_hands_a_remembered_flag_to_setup(tag, flag, recorded, expected):
-    kv = _ps_kv(
+@pytest.mark.parametrize("recorded", [True, False])
+def test_install_ps1_carries_the_marker_into_the_replacement_venv(tmp_path, recorded):
+    """Whatever index or pin this run picked: only UNSLOTH_FORCE_ROCM_TORCH=0, in the pass, clears it."""
+    _ps_kv(
         _script(
-            clear_env(_ENV),
-            "function substep { param($m, $c) }",
-            f"$env:UNSLOTH_INSTALLER_TORCH_TAG = '{tag}'",
-            f"$env:UNSLOTH_FORCE_ROCM_TORCH = '{flag}'" if flag else "",
+            f"$VenvDir = '{tmp_path}'",
             f"$script:RocmTorchRecorded = ${str(recorded).lower()}",
-            functions(INSTALL_SRC, "Test-RocmTorchExplicitlyRequested"),
-            _HANDOFF,
-            'Write-Output "F=$env:UNSLOTH_FORCE_ROCM_TORCH"',
+            _CARRY,
+            'Write-Output "done=1"',
         )
     )
-    assert kv["F"] == expected
-
-
-def test_install_ps1_restores_the_flag_after_setup():
-    """Under `irm | iex` the handoff would otherwise stay set in the caller's session."""
-    saved = INSTALL_SRC.index("$previousForceRocmTorch = $env:UNSLOTH_FORCE_ROCM_TORCH")
-    handed = INSTALL_SRC.index('$env:UNSLOTH_FORCE_ROCM_TORCH = "1"', saved)
-    restored = INSTALL_SRC.index("$env:UNSLOTH_FORCE_ROCM_TORCH = $previousForceRocmTorch", handed)
-    assert "Remove-Item Env:UNSLOTH_FORCE_ROCM_TORCH" in INSTALL_SRC[restored : restored + 300]
+    assert install_manifest.recorded_rocm_torch_requested(tmp_path) is recorded
 
 
 def test_setup_ps1_syncs_the_marker_on_its_fast_path():

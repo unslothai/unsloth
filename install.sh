@@ -6681,13 +6681,6 @@ if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
         fi
     fi
 fi
-# Hand a remembered UNSLOTH_FORCE_ROCM_TORCH=1 to the pass, which runs in a fresh venv and records it there.
-if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && \
-   [ -z "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" | tr -d '[:space:]')" ] && \
-   [ "${_ROCM_TORCH_RECORDED:-false}" = true ] && _torch_index_url_is_rocm "$TORCH_INDEX_URL"; then
-    echo "[INFO] keeping ROCm torch (UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run; =0 to switch back)" >&2
-    export UNSLOTH_FORCE_ROCM_TORCH=1
-fi
 if [ "$SKIP_TORCH" = false ]; then
     _warn_if_cuda_mask_hides_amd "$TORCH_INDEX_URL"
 fi
@@ -8486,6 +8479,10 @@ if [ -n "$_WITH_LLAMA_CPP_DIR" ]; then
         exit 1
     fi
     _WITH_LLAMA_CPP_DIR="$(CDPATH= cd -P -- "$_WITH_LLAMA_CPP_DIR" && pwd -P)"
+fi
+# Carry a remembered UNSLOTH_FORCE_ROCM_TORCH=1 into the replacement venv; the pass then syncs it from the variable.
+if [ "$_ROCM_TORCH_RECORDED" = true ] && [ -d "$VENV_DIR" ]; then
+    : > "$VENV_DIR/.unsloth-rocm-torch-requested" 2>/dev/null || true
 fi
 if [ "$STUDIO_LOCAL_INSTALL" = true ]; then
     _run_setup_with_studio_home env \

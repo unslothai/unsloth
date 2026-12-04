@@ -11290,8 +11290,6 @@ sys.exit(2 if conflict else (0 if installed else 1))
     $hadPreviousWoaSelectedTorchIndex = ($null -ne $previousWoaSelectedTorchIndex)
     $previousWoaPyPIProvided = $env:UNSLOTH_WOA_PYPI_PROVIDED
     $hadPreviousWoaPyPIProvided = ($null -ne $previousWoaPyPIProvided)
-    $previousForceRocmTorch = $env:UNSLOTH_FORCE_ROCM_TORCH
-    $hadPreviousForceRocmTorch = ($null -ne $previousForceRocmTorch)
     try {
         $env:SKIP_STUDIO_BASE = "1"
         $env:STUDIO_PACKAGE_NAME = $PackageName
@@ -11301,11 +11299,9 @@ sys.exit(2 if conflict else (0 if installed else 1))
         $env:UNSLOTH_INSTALLER_TORCH_TAG = if ($SkipTorch) { "" } else {
             [string](Get-ExpectedTorchFlavorTag -TorchIndexUrl $TorchIndexUrl -ROCmIndexUrl $ROCmIndexUrl)
         }
-        # Hand a remembered UNSLOTH_FORCE_ROCM_TORCH=1 to setup.ps1: the new venv has no marker yet.
-        if ($env:UNSLOTH_INSTALLER_TORCH_TAG -eq "rocm" -and
-            [string]::IsNullOrWhiteSpace($env:UNSLOTH_FORCE_ROCM_TORCH) -and (Test-RocmTorchExplicitlyRequested)) {
-            substep 'keeping ROCm torch (UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run; $env:UNSLOTH_FORCE_ROCM_TORCH = "0" to switch back)'
-            $env:UNSLOTH_FORCE_ROCM_TORCH = "1"
+        # Carry a remembered UNSLOTH_FORCE_ROCM_TORCH=1 into the replacement venv; setup.ps1 and the pass read it there.
+        if ($script:RocmTorchRecorded -and (Test-Path -LiteralPath $VenvDir -PathType Container)) {
+            try { New-Item -ItemType File -Force -Path (Join-Path $VenvDir ".unsloth-rocm-torch-requested") | Out-Null } catch {}
         }
         # Windows on ARM: torchaudio pairing, prerelease flag and index. Not UNSLOTH_WOA_TORCH_INDEX_URL,
         # which a later run would read as a pin.
@@ -11461,11 +11457,6 @@ sys.exit(2 if conflict else (0 if installed else 1))
                 @("UNSLOTH_WOA_PYPI_PROVIDED", $hadPreviousWoaPyPIProvided, $previousWoaPyPIProvided))) {
             if ($_woaPair[1]) { Set-Item "Env:$($_woaPair[0])" $_woaPair[2] }
             else { Remove-Item "Env:$($_woaPair[0])" -ErrorAction SilentlyContinue }
-        }
-        if ($hadPreviousForceRocmTorch) {
-            $env:UNSLOTH_FORCE_ROCM_TORCH = $previousForceRocmTorch
-        } else {
-            Remove-Item Env:UNSLOTH_FORCE_ROCM_TORCH -ErrorAction SilentlyContinue
         }
     }
     # $null: Application Control refused the process. Checked first since $null -ne 0 is true.
