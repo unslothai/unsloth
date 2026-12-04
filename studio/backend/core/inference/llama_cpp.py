@@ -37675,7 +37675,12 @@ class LlamaCppBackend:
             return flags
 
         # No vision gate (DFlash measured with mmproj); MLA with no sidecar gets its own reason, not VRAM.
-        if embedded_mtp_partial_offload and embedded_mtp_spill_keeps and caps.get("mtp_token"):
+        if (
+            embedded_mtp_partial_offload
+            and embedded_mtp_spill_keeps
+            and caps.get("mtp_token")
+            and not drafter_no_vram
+        ):
             # Qwen4 spills routed experts only, so its rollback state stays small and one drafted token
             # still pays; deeper drafts lose to the extra expert reads on the host.
             spill_draft_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
