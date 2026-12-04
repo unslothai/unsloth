@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -364,3 +365,38 @@ def test_load_model_warns_before_the_spawn_and_settles_after_the_load():
     assert check < src.index("self._settle_gpu_commit_notices(")
     # A CPU replay holds no GPU memory, so it drops the warning.
     assert "self._withdraw_load_warning_note(_gpu_commit_prelaunch)" in src
+
+
+def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    from test_llama_cpp_placement import _backend as _placement_backend, _launch
+
+    backend, gguf = _placement_backend(tmp_path, vulkan = False, memory = [(0, 24_000, 24_000)])
+    warning = "GPU commit pre-launch warning for the test."
+    seen = {}
+
+    def prelaunch(
+        cmd,
+        reachable_gpus,
+        env = None,
+        **kwargs,
+    ):
+        seen["cmd"] = list(cmd)
+        seen["binary"] = kwargs.get("binary")
+        return warning
+
+    def settle(prelaunch_note, pid, binary):
+        seen["settled"] = (prelaunch_note, pid, binary)
+        seen["warning_at_settle"] = backend._last_load_warning
+
+    backend._windows_gpu_commit_prelaunch_notice = prelaunch
+    backend._settle_gpu_commit_notices = settle
+
+    captured = _launch(backend, gguf)
+
+    # Priced on the argv that spawns, and the recorded notice reaches the post-load settle.
+    assert seen["cmd"] == captured["cmd"]
+    assert seen["binary"] == "/fake/llama-server"
+    assert seen["settled"] == (warning, 2**31 - 1, "/fake/llama-server")
+    assert warning in (seen["warning_at_settle"] or "")
+    assert warning in (backend._last_load_warning or "")
