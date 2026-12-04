@@ -360,6 +360,11 @@ def _scan_checkpoints(
                     metadata["adapter_features"] = parse_adapter_features(
                         str(meta_dir), probe_weights = False
                     )
+                    from utils.models.gguf_training import gguf_run_base
+
+                    gguf_base = gguf_run_base(meta_dir)
+                    if gguf_base:
+                        metadata["gguf_base"] = gguf_base
                 elif own_entry(config_file):
                     cfg = json.loads(config_file.read_text(encoding = "utf-8-sig"))
                     metadata["base_model"] = cfg.get("_name_or_path")

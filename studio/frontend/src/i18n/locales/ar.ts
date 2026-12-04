@@ -4636,7 +4636,7 @@ export const ar = {
       memory: "الذاكرة",
       optimizer: "المُحسِّن",
       optimizerTooltip:
-        "خوارزمية التحسين. تقلّل الخيارات ذات 8 بت استهلاك الذاكرة. يُنصح بخيار Fused لنماذج الرؤية.",
+        "خوارزمية التحسين. تقلّل الخيارات ذات 8 بت استهلاك الذاكرة. يُنصح بخيار Fused لنماذج الرؤية. عادةً ما يحتاج Lion وAdEMAMix إلى معدل تعلّم أقل من AdamW.",
       optimizerTooltipMlx:
         "خوارزمية التحسين. AdamW هو الخيار الافتراضي. يستخدم Lion ذاكرة أقل، لكنه يحتاج عادةً إلى معدل تعلم أقل.",
       lrScheduler: "مُجدوِل معدل التعلم",
@@ -4645,10 +4645,17 @@ export const ar = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "خطي",
@@ -4751,6 +4758,8 @@ export const ar = {
         learningRatePositive: "أدخل معدل تعلم أكبر من صفر.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        cptLoraTargetRequired:
+          "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:
           "تحتاج نماذج القرارات إلى الأعمدة state وquestions وgold (أو answers). الأعمدة الناقصة: {columns}.",
         decisionOwnerOnly: "يمكن لمالك Unsloth فقط ضبط نماذج القرارات.",

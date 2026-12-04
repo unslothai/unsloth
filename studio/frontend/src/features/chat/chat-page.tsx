@@ -19,6 +19,7 @@ import {
   modelConfigHandoffForDestination,
   resolveInitialConfig,
   resolveResidentInitialConfig,
+  SidebarFailedLoadConfig,
   SidebarModelConfig,
   ModelInfo,
   hubRepoIdFor,
@@ -3118,6 +3119,7 @@ export function ChatPage({
   const modelsFromStore = useChatRuntimeStore((state) => state.models);
   const lorasFromStore = useChatRuntimeStore((state) => state.loras);
   const modelsError = useChatRuntimeStore((state) => state.modelsError);
+  const failedModelLoad = useChatRuntimeStore((state) => state.failedModelLoad);
   const modelLoading = useChatRuntimeStore((state) => state.modelLoading);
   const clearCheckpoint = useChatRuntimeStore((state) => state.clearCheckpoint);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -4584,6 +4586,19 @@ export function ChatPage({
       handleCheckpointChange,
     ],
   );
+  const handleLoadFailedModel = useCallback(
+    (config: PerModelConfig, isDiffusion?: boolean) => {
+      if (!failedModelLoad) return;
+      handleModelPickerChange(failedModelLoad.id, {
+        ...failedModelLoad.meta,
+        config,
+        isDiffusion,
+        forceReload: true,
+      });
+    },
+    [failedModelLoad, handleModelPickerChange],
+  );
+  const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -5506,7 +5521,7 @@ export function ChatPage({
       </div>
 
       <ChatSettingsPanel
-        open={active && modelConfigRequest === null && settingsOpen}
+        open={runSettingsOpen}
         onOpenChange={(open) => {
           setSettingsOpen(open);
         }}
@@ -5522,6 +5537,17 @@ export function ChatPage({
               loadedContextLength={loadedContextLength}
               loadedConfig={activeModelConfig}
               onReload={handleReloadActiveModel}
+            />
+          ) : view.mode !== "compare" &&
+            runSettingsOpen &&
+            failedModelLoad &&
+            !modelLoading &&
+            !isExternalModel ? (
+            <SidebarFailedLoadConfig
+              id={failedModelLoad.id}
+              displayName={failedModelLoad.displayName}
+              meta={failedModelLoad.meta}
+              onLoad={handleLoadFailedModel}
             />
           ) : null
         }

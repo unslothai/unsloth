@@ -653,6 +653,55 @@ def sustained_for(m: int) -> bool:
 _CLOCK_DRIFT = 0.05
 
 
+_CLOCK_PROBE_NK = 3072 * 3072
+# clock key -> True (stable) / False / None (not probed)
+_CLOCK_STABLE: dict = {}
+
+
+def _clock_key(index: Any) -> Optional[str]:
+    try:
+        from . import diffusion_int8_gemm as g8
+        ckey = g8._cut_cache_key(index)
+    except Exception:  # noqa: BLE001
+        return None
+    return f"{ckey}|clock" if ckey else None
+
+
+def clock_stable(index: Any) -> bool:
+    key = _clock_key(index)
+    if key is None:
+        return False
+    if key not in _CLOCK_STABLE:
+        try:
+            from . import diffusion_int8_gemm as g8
+            hit = g8._cut_cache_read().get(key)
+        except Exception:  # noqa: BLE001
+            hit = None
+        _CLOCK_STABLE[key] = (
+            hit["stable"] if isinstance(hit, dict) and isinstance(hit.get("stable"), bool) else None
+        )
+    return _CLOCK_STABLE[key] is True
+
+
+def _clock_note(index: Any, m: int, nk: int, drift: Optional[float]) -> None:
+    if drift is None or not (_LARGE_M <= m < _HUGE_M) or nk < _CLOCK_PROBE_NK:
+        return
+    key = _clock_key(index)
+    if key is None or _CLOCK_STABLE.get(key) is not None:
+        return
+    stable = abs(drift) <= _CLOCK_DRIFT / 2.0
+    _CLOCK_STABLE[key] = stable
+    try:
+        from . import diffusion_int8_gemm as g8
+
+        table = g8._cut_cache_read()
+        table.pop(key, None)
+        table[key] = {"stable": stable, "drift": round(float(drift), 4), "m": int(m), "nk": int(nk)}
+        g8._cut_cache_write(table)
+    except Exception:  # noqa: BLE001 - the verdict still holds for this process
+        pass
+
+
 def sustained_decides(m: int, short: dict, sustained: dict, base_name: str) -> tuple:
     try:
         drift = float(sustained[base_name]) / float(short[base_name]) - 1.0
@@ -959,7 +1008,9 @@ def race(
         fns.update({t: cut(t) for t in top})
         timing = time_us(fns, rounds = 3, reps = 3, warm = 1)
         info: dict = {}
-        if sustained_for(m):
+        if sustained_for(m) and m < _HUGE_M and clock_stable(index):
+            info = {"sustained": False, "clock": "stable"}
+        elif sustained_for(m):
             sustained = time_sustained_us(fns)
             decides, drift = sustained_decides(m, timing, sustained, base_name)
             info = {
@@ -969,6 +1020,7 @@ def race(
             }
             if decides:
                 timing = sustained
+            _clock_note(index, m, int(w.shape[0]) * int(k), drift)
     dims = tiles(fam)
     rows = {t: int(dims[t][0]) for t in top if 0 <= t < len(dims)}
     best, fastest = pick(timing, top, base_name, m, rows)
@@ -1033,6 +1085,127 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
         _native_cache_put(index, key, entry)
     except Exception:  # noqa: BLE001
         return
+
+
+# (card, N, K) -> owner: shapes whose race waits for an idle spell (``native_prepare_or_defer``)
+_NATIVE_DEFERRED: dict = {}
+# (card, N, K) whose weight sat offloaded at idle: raced inline in the next forward, as before
+_NATIVE_INLINE: set = set()
+# back-to-back renders before a never-idle client's queued shapes race one per render end
+_NATIVE_TRICKLE_AFTER = 3
+
+
+def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
+    """The layer forward's hook (request path). On an image render or load (``diffusion_int8_cutlass_defer.allow``)
+    a shape with no stored verdict is not raced here, where its race (seconds per shape on a T4) landed in the first
+    denoise step: it runs the stock ``_int_mm`` path (``native_tile`` None) and ``native_prepare`` races it on the
+    deferred-race thread once Studio is idle, one shape per unit (a client busy past ``_NATIVE_TRICKLE_AFTER``
+    renders: one per render end). A stored verdict is served at once, as before. Not armed (video) or ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0``: ``native_prepare`` inline."""
+    import torch
+    try:
+        index = weight_q.device.index
+        key = (index, int(weight_q.shape[0]), int(weight_q.shape[1]))
+        if key in _NATIVE_PLAN or key in _NATIVE_DEFERRED:
+            return
+        from . import diffusion_int8_cutlass_defer as defer
+
+        if (
+            not defer.allowed()
+            or key in _NATIVE_INLINE
+            or mode() == "off"
+            or has_bias
+            or x_dtype != torch.float16
+            or not weight_q.is_cuda
+            or torch.cuda.is_current_stream_capturing()
+            or _thread_compiling()
+        ):
+            native_prepare(weight_q, x_dtype, has_bias)
+            return
+        if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
+            _NATIVE_PLAN[key] = {}  # what native_prepare stores here, without probing twice
+            return
+        cached = _native_cache_get(index, key)
+        if cached is not None:
+            _NATIVE_PLAN[key] = cached
+            return
+        import weakref
+        from functools import partial
+
+        owner = defer.current_owner() or 0
+        _NATIVE_DEFERRED[key] = owner
+        try:
+            defer.schedule(
+                index,
+                [partial(_native_defer_unit, key, weakref.ref(weight_q), x_dtype)],
+                _native_logger(),
+                before = _native_defer_before,
+                after = _native_defer_after,
+                owner = owner,
+                # idle spells first: only a client that stays busy past this many renders waits for one shape per render
+                drain = False,
+                promote_after = _NATIVE_TRICKLE_AFTER,
+            )
+        except Exception:
+            _NATIVE_DEFERRED.pop(key, None)  # never queued: the next forward tries again
+            raise
+    except Exception:  # noqa: BLE001 - the stock path serves; the next load races
+        return
+
+
+def _native_logger() -> Any:
+    try:
+        from loggers import get_logger
+        return get_logger(__name__)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _native_defer_before() -> bool:
+    return True
+
+
+def _native_defer_after() -> int:
+    return 0
+
+
+def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
+    """One shape: ``native_prepare`` (race, verdict, disk cache) outside every capture on its card. False = a capture
+    held it off (retried); 1 = a tile won (the next render re-records its CUDA graphs on it); 0 = it lost."""
+    from .diffusion_cuda_graph import hold_device_off_capture
+
+    if key not in _NATIVE_DEFERRED:
+        return 0  # cancelled meanwhile
+    weight_q = ref()
+    if weight_q is None:
+        _NATIVE_DEFERRED.pop(key, None)  # unloaded: the next load that needs it queues it again
+        return 0
+    if not weight_q.is_cuda:
+        _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
+        _NATIVE_DEFERRED.pop(key, None)
+        return 0
+    import torch
+
+    card = key[0] if key[0] is not None else 0
+    with hold_device_off_capture(card) as safe:
+        if not safe:
+            return False
+        try:
+            with torch.cuda.device(card):  # this thread's current card is 0
+                native_prepare(weight_q, x_dtype, False)
+        finally:
+            _NATIVE_DEFERRED.pop(key, None)
+    del weight_q
+    return 1 if any(v is not None for v in (_NATIVE_PLAN.get(key) or {}).values()) else 0
+
+
+def native_cancel(owner: Any = None) -> None:
+    """Unload (None) / a failed load (its owner): forget the queued shapes so the next load that needs them queues
+    them again (``diffusion_int8_cutlass_defer.cancel`` drops the units themselves)."""
+    for key, o in list(_NATIVE_DEFERRED.items()):
+        if owner is None or o == owner:
+            _NATIVE_DEFERRED.pop(key, None)
+    if owner is None:
+        _NATIVE_INLINE.clear()
 
 
 def _native_cache_key(index: int) -> Optional[str]:

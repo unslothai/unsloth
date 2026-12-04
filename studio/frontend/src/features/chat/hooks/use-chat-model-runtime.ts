@@ -118,6 +118,7 @@ import {
   validateModel,
 } from "../api/chat-api";
 import { formatEta, formatRate } from "../utils/format-transfer";
+import { showLoadWarning } from "../utils/load-warning-toast";
 import {
   ownsModelLoadRun,
   releaseOwnedModelLoadRun,
@@ -914,6 +915,9 @@ export function useChatModelRuntime() {
   const setModelsError = useChatRuntimeStore((state) => state.setModelsError);
   const setLastModelLoadError = useChatRuntimeStore(
     (state) => state.setLastModelLoadError,
+  );
+  const setFailedModelLoad = useChatRuntimeStore(
+    (state) => state.setFailedModelLoad,
   );
   const clearCheckpoint = useChatRuntimeStore((state) => state.clearCheckpoint);
 
@@ -1896,6 +1900,7 @@ export function useChatModelRuntime() {
         .join(" ");
       setModelsError(null);
       setLastModelLoadError(null);
+      setFailedModelLoad(null);
       setLoadToastDismissedState(false);
       const loadInfo = {
         id: modelId,
@@ -3399,6 +3404,7 @@ export function useChatModelRuntime() {
           }
         };
 
+        let shownPrelaunchWarning: string | null = null;
         const pollLoad = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
             if (progressInterval) clearInterval(progressInterval);
@@ -3407,6 +3413,11 @@ export function useChatModelRuntime() {
           try {
             const prog = await getLoadProgress();
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return;
+            if (prog?.warning && prog.warning !== shownPrelaunchWarning) {
+              // Shown during the load; the load response replaces or dismisses it (same toast id).
+              shownPrelaunchWarning = prog.warning;
+              showLoadWarning(prog.warning, "Loading with a warning");
+            }
             if (!prog || prog.phase == null) return;
             if (prog.phase === "ready") {
               if (progressInterval) clearInterval(progressInterval);
@@ -3596,6 +3607,34 @@ export function useChatModelRuntime() {
           error instanceof Error ? error.message : "Failed to load model";
         setModelsError(message);
         setLastModelLoadError(message);
+        // A dropped desktop file keeps its own retry chip.
+        if (!isExternalModelId(modelId) && !nativePathToken) {
+          const pickedSource =
+            typeof selection === "string" ? undefined : selection.source;
+          setFailedModelLoad({
+            id: modelId,
+            displayName: model?.name || lora?.name,
+            meta: {
+              source:
+                pickedSource === "hub" ||
+                pickedSource === "lora" ||
+                pickedSource === "exported" ||
+                pickedSource === "local"
+                  ? pickedSource
+                  : isLora
+                    ? "lora"
+                    : isLocal
+                      ? "local"
+                      : "hub",
+              isLora,
+              loadId: loadPath === modelId ? undefined : loadPath,
+              ggufVariant,
+              isGguf,
+              isDiffusion,
+              isDownloaded: isDownloaded || isLocal,
+            },
+          });
+        }
         if (throwOnError) {
           throw error instanceof Error ? error : new Error(message);
         }
@@ -3615,6 +3654,7 @@ export function useChatModelRuntime() {
       setLoadToastDismissedState,
       setModelsError,
       setLastModelLoadError,
+      setFailedModelLoad,
       setParams,
     ],
   );
@@ -3699,6 +3739,7 @@ export function useChatModelRuntime() {
         };
         setModelsError(null);
         setLastModelLoadError(null);
+        setFailedModelLoad(null);
         setLoadingModel(loadInfo);
         loadingModelRef.current = loadInfo;
         useChatRuntimeStore.getState().setLoadingModelPick(pickOf(loadInfo));
@@ -3753,7 +3794,12 @@ export function useChatModelRuntime() {
         markLoadRunSettled();
       }
     },
-    [resetLoadingUiForRun, setLastModelLoadError, setModelsError],
+    [
+      resetLoadingUiForRun,
+      setFailedModelLoad,
+      setLastModelLoadError,
+      setModelsError,
+    ],
   );
 
   const ejectModel = useCallback(async (

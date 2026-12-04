@@ -4830,7 +4830,7 @@ export const sv = {
       memory: "Minne",
       optimizer: "Optimerare",
       optimizerTooltip:
-        "Optimeringsalgoritm. 8-bitarsvarianter minskar minnesanvändningen. Fused rekommenderas för bildmodeller.",
+        "Optimeringsalgoritm. 8-bitarsvarianter minskar minnesanvändningen. Fused rekommenderas för bildmodeller. Lion och AdEMAMix behöver oftast en lägre inlärningshastighet än AdamW.",
       optimizerTooltipMlx:
         "Optimeringsalgoritm. AdamW är standard. Lion använder mindre minne men behöver vanligen lägre inlärningshastighet.",
       lrScheduler: "LR-schemaläggare",
@@ -4839,10 +4839,17 @@ export const sv = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "Linjär",
@@ -4930,6 +4937,8 @@ export const sv = {
         learningRatePositive: "Ange en inlärningshastighet större än noll.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        cptLoraTargetRequired:
+          "Välj minst en projektionsmodul, till exempel q_proj. embed_tokens och lm_head tränas tillsammans med LoRA, inte på egen hand.",
         decisionColumnsMissing:
           "Beslutsmodeller behöver kolumnerna state, questions och gold (eller answers). Saknas: {columns}.",
         decisionOwnerOnly:

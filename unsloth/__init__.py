@@ -2396,6 +2396,14 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import (
+            patch_trainer_resume_converted_weights as _patch_resume_converted,
+        )
+        _patch_resume_converted()
+        del _patch_resume_converted
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_gemma4_string_tool_arguments as _fix_gemma4_tool_args
         _fix_gemma4_tool_args()
         del _fix_gemma4_tool_args

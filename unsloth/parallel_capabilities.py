@@ -316,14 +316,6 @@ RULES = (
         "(dp without fsdp) for another Muon",
     ),
     Rule(
-        "fsdp2 / tp x optimizer",
-        "4-bit AdamW (adamw_4bit_unsloth) under native FSDP2 or tensor parallel",
-        lambda q: (q.fsdp2 or q.tp > 1)
-        and ("adamw4bit" in q.optim or q.optim == "adamw_4bit_unsloth"),
-        "its 4-bit state and Triton kernels index whole local tensors, not DTensor shards",
-        "adamw_torch / adamw_8bit, or DDP (dp without fsdp) for adamw_4bit_unsloth",
-    ),
-    Rule(
         "fsdp2 x optimizer",
         "Adafactor under native FSDP2",
         lambda q: q.fsdp2 and "adafactor" in q.optim,
@@ -1072,6 +1064,7 @@ _MOE_CP_AUX_FAMILY = (
     "tests/test_cp_router_aux_gloo.py::test_family_router_aux_loss_under_cp_matches_one_process"
 )
 _EP_CP = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_qwen3_moe_lora_matches_one_process"
+_EP_CP_FAMILY = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_moe_family_lora_matches_one_process"
 _MOE_CP_AUX_GC = (
     "lora+experts",
     "cp",
@@ -1220,6 +1213,12 @@ _MOE_EVIDENCE = {
     + ("eager: no compiled region",),
     ("qwen3_moe", "lora+experts", True, "ep_cp"): (_EP_CP + "[ep2_cp2-router_aux]",) * 2
     + ("eager: no compiled region",),
+    # PEFT's all-linear adapts gpt-oss's attention only (as in its cp cells).
+    **{
+        (family, precision, False, "ep_cp"): (_EP_CP_FAMILY + f"[{family}]",) * 2
+        + ("eager: no compiled region",)
+        for family, precision in (("olmoe", "lora+experts"), ("gpt_oss", "lora"))
+    },
     ("qwen3_moe", "lora+experts", True, "ddp"): (_MOE_AUX_TEST,) * 2
     + ("eager: no compiled region",),
     ("qwen3_moe", "lora+experts", True, "fsdp2"): (_MOE_AUX_TEST,) * 2
@@ -2260,6 +2259,8 @@ def _optimizer_name(args, optimizer = None):
     optim_args = str(getattr(args, "optim_args", None) or "").replace(" ", "")
     if optim == "adamw_torch" and ",unsloth_adamw_4bit=" in f",{optim_args}":
         return "adamw_4bit_unsloth"
+    if optim in ("adamw_torch", "adamw_torch_fused") and ",unsloth_muon=" in f",{optim_args}":
+        return "muon"
     return optim
 
 

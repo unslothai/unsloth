@@ -835,6 +835,10 @@ class ParallelPlanRequest(BaseModel):
     """POST /api/train/parallel/plan body."""
 
     model_name: str = Field(..., max_length = 512)
+    # A GGUF selection is sized from the GGUF /start would train, as /start reads these.
+    model_format: Optional[ModelFormat] = None
+    model_local_path: Optional[str] = None
+    gguf_variant: Optional[str] = Field(None, max_length = 512)
     training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining"] = "LoRA/QLoRA"
     load_in_4bit: bool = TrainingStartRequest.model_fields["load_in_4bit"].default
     batch_size: int = Field(TrainingStartRequest.model_fields["batch_size"].default, ge = 1)

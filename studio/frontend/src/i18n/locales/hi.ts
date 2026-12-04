@@ -4647,7 +4647,7 @@ export const hi = {
       memory: "मेमोरी",
       optimizer: "ऑप्टिमाइज़र",
       optimizerTooltip:
-        "ऑप्टिमाइज़ेशन एल्गोरिदम। 8-बिट वेरिएंट मेमोरी उपयोग कम करते हैं। विज़न मॉडल के लिए Fused अनुशंसित है।",
+        "ऑप्टिमाइज़ेशन एल्गोरिदम। 8-बिट वेरिएंट मेमोरी उपयोग कम करते हैं। विज़न मॉडल के लिए Fused अनुशंसित है। Lion और AdEMAMix को आमतौर पर AdamW से कम लर्निंग रेट की ज़रूरत होती है।",
       optimizerTooltipMlx:
         "ऑप्टिमाइज़ेशन एल्गोरिदम। AdamW डिफ़ॉल्ट है। Lion कम मेमोरी उपयोग करता है, लेकिन आम तौर पर कम लर्निंग रेट की आवश्यकता होती है।",
       lrScheduler: "LR शेड्यूलर",
@@ -4656,10 +4656,17 @@ export const hi = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4761,6 +4768,8 @@ export const hi = {
         learningRatePositive: "शून्य से अधिक लर्निंग रेट दर्ज करें।",
         embeddingLearningRateRange:
           "0 से अधिक और 1 से कम एम्बेडिंग लर्निंग रेट दर्ज करें।",
+        cptLoraTargetRequired:
+          "कम से कम एक प्रोजेक्शन मॉड्यूल चुनें, जैसे q_proj। embed_tokens और lm_head LoRA के साथ ट्रेन होते हैं, अकेले नहीं।",
         decisionColumnsMissing:
           "निर्णय मॉडल को state, questions और gold (या answers) कॉलम चाहिए। गायब कॉलम: {columns}।",
         decisionOwnerOnly:

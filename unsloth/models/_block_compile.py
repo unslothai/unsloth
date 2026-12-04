@@ -1890,6 +1890,8 @@ def _region_recompile_limit(kinds):
 
 # gpt-oss flex masks in attn recompile per length; DeepSeek-V4.1 Inductor fails on torch 2.14.
 _SKIP = {"GptOssDecoderLayer", "DeepseekV41DecoderLayer"}
+# Compiled block recompute under Unsloth GC saves tensors out of forward order (CheckpointError).
+_SKIP_UNLESS_FORCED = {"Qwen4MoeTextDecoderLayer"}
 
 
 def _enabled():
@@ -4093,16 +4095,21 @@ def _top_k(layer):
 
 
 def _kept_bytes_per_layer(layer, experts, hidden_states):
-    hidden = hidden_states.shape[-1]
     top_k = _top_k(layer)
     gate_up = experts._parameters.get("gate_up_proj")
     shape = getattr(gate_up, "_original_shape", None) or getattr(
         getattr(gate_up, "quant_state", None), "shape", None
     )
-    if top_k is None or shape is None or len(shape) != 3 or (shape[1] * shape[2]) % hidden:
+    if top_k is None or shape is None or len(shape) != 3:
         return None
-    rows = hidden_states.numel() // hidden
-    return rows * top_k * (shape[1] * shape[2] // hidden + hidden) * hidden_states.element_size()
+    # Not from the layer input width: hyper-connection layers pass [B, S, hc * D] (Qwen4) or [B, S, hc, D]
+    # (DeepSeek-V4) while experts see one stream. Each routed row keeps 2I + D = shape[1] + shape[2], either layout.
+    tokens = (
+        hidden_states.shape[0] * hidden_states.shape[1]
+        if hidden_states.dim() >= 3
+        else hidden_states.shape[0]
+    )
+    return tokens * top_k * (shape[1] + shape[2]) * hidden_states.element_size()
 
 
 def _stores_kept_base(layer, device):
@@ -4312,9 +4319,26 @@ def patch_block_compile(model):
         return []
     ssm = os.environ.get("UNSLOTH_BLOCK_COMPILE_SSM", "0") == "1"
     compiled_layers = []
+    gated = []
     for layer, legacy in layers:
         if type(layer).__name__ in _SKIP:
             _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
+            continue
+        if (
+            type(layer).__name__ in _SKIP_UNLESS_FORCED
+            and os.environ.get("UNSLOTH_BLOCK_COMPILE") != "1"
+        ):
+            # UNSLOTH_BLOCK_COMPILE=1 still compiles it (debugging only): not advertised, it brings the failure back.
+            cause = (
+                f"{type(layer).__name__} is not block compiled: its compiled recompute under gradient "
+                "checkpointing saves tensors out of forward order (CheckpointError)"
+            )
+            if cause not in gated:
+                gated.append(cause)
+                print(f"Unsloth: {cause}.")
+            # The class may already be wrapped by an earlier forced load.
+            layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", cause)
             continue
         # Per layer, not class: NemotronHBlock holds both kinds. Legacy lists compile as before.
         if not legacy and not ssm and _is_ssm_layer(layer):

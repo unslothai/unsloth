@@ -2032,6 +2032,32 @@ def _trainable_input_embedding(model, units, fraction):
     return table
 
 
+def _maybe_row_shard_input_embedding(table, mesh, mp_policy, config):
+    """Row-shard the split input embedding when requested; every rank must decide alike (collectives)."""
+    from .fsdp2_row_embedding import (
+        install_row_sharded_embedding,
+        row_sharded_embedding_problem,
+        row_sharded_embedding_requested,
+    )
+
+    if not row_sharded_embedding_requested():
+        return False
+    problem = row_sharded_embedding_problem(table, mesh, cpu_offload = bool(config.cpu_offload))
+    if problem is not None:
+        _print_rank0(
+            f"Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored for the input embedding: {problem}."
+        )
+        return False
+    lo, hi = install_row_sharded_embedding(
+        table, mesh, param_dtype = getattr(mp_policy, "param_dtype", None)
+    )
+    _print_rank0(
+        "Unsloth: native FSDP2 serves the trainable input embedding from each rank's rows (row sharded): no "
+        "whole-table all-gather in forward and no whole-table gradient in backward."
+    )
+    return True
+
+
 def _io_embedding_modules(model):
     """(input embedding, output embedding) modules, None where the model has none."""
     found = []
@@ -2952,12 +2978,20 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     model._unsloth_fsdp2_blocks = len(wrapped)
     model._unsloth_fsdp2_units = wrapped
     model._unsloth_fsdp2_extra_units = [u for u in extra_units if isinstance(u, FSDPModule)]
+    if (input_table is None or not isinstance(input_table, FSDPModule)) and _env_tristate(
+        "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING"
+    ):
+        _print_rank0(
+            "Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored: the model has no trainable, untied input "
+            "embedding in its own unit (sharded layout, UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING not 0)."
+        )
     if input_table is not None and isinstance(input_table, FSDPModule):
         input_table.__dict__["_unsloth_fsdp2_input_embedding_unit"] = True
         if hasattr(input_table, "set_unshard_in_backward"):
             # Embedding backward needs only ids + output grad (torchtitan's tok_embeddings).
             input_table.set_unshard_in_backward(False)
         INPUT_EMBEDDING_SPLITS[0] += 1
+        _maybe_row_shard_input_embedding(input_table, mesh, mp_policy, config)
     model._unsloth_fsdp2_root_only = layout.root_only
     if config.wrap_generate and pp_stage is None:  # a pipeline stage refuses generate itself
         _wrap_generate(model)
@@ -4479,6 +4513,40 @@ def _host_state_gatherable(optimizer):
             state[key] = value
 
 
+def _wait_packed_state(state):
+    """Rebuild each packed (torchao) state whose inner tensors the full gather left as unwaited
+    AsyncCollectiveTensors: nothing waits them, and torch.load(weights_only = True) refuses the file."""
+    try:
+        from torch.distributed._functional_collectives import AsyncCollectiveTensor
+    except ImportError:
+        return 0
+    rebuilt = 0
+    for entry in ((state or {}).get("state") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        for key, value in list(entry.items()):
+            flatten = getattr(value, "__tensor_flatten__", None)
+            if (
+                not isinstance(value, torch.Tensor)
+                or flatten is None
+                or isinstance(value, AsyncCollectiveTensor)
+            ):
+                continue
+            names, attributes = flatten()
+            inner = {name: getattr(value, name) for name in names}
+            if not any(isinstance(t, AsyncCollectiveTensor) for t in inner.values()):
+                continue
+            inner = {
+                name: t.wait() if isinstance(t, AsyncCollectiveTensor) else t
+                for name, t in inner.items()
+            }
+            entry[key] = type(value).__tensor_unflatten__(
+                inner, attributes, value.shape, value.stride()
+            )
+            rebuilt += 1
+    return rebuilt
+
+
 def native_save_optimizer(
     model,
     optimizer,
@@ -4509,6 +4577,7 @@ def native_save_optimizer(
         )
         if writer_rank != 0:
             state = _gather_to_writer(state, writer_rank)
+    _wait_packed_state(state)
     dist = _dist()
     if should_save is None or writer_rank != 0:
         # Only the sub-mesh writer holds the state; a global-rank-0 should_save would write nothing.
@@ -4542,6 +4611,78 @@ def _has_shardable_optimizer_state(state):
         if any(isinstance(v, torch.Tensor) and v.dim() > 0 for v in values):
             return True
     return False
+
+
+def _dense_packed_moments(state):
+    """(copy of `state` with packed (torchao) moments as float32, {name: {key: packed}})."""
+    entries = state.get("state") if isinstance(state, dict) else None
+    if not isinstance(entries, dict):
+        return state, {}
+    from .portable_resume import _dense
+
+    out, packed = None, {}
+    for name, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        for key, value in entry.items():
+            if not isinstance(value, torch.Tensor) or type(value) is torch.Tensor:
+                continue
+            dense = _dense(value)
+            if dense is value:
+                continue
+            if out is None:
+                out = dict(entries)
+            if out[name] is entry:
+                out[name] = dict(entry)
+            out[name][key] = dense
+            packed.setdefault(name, {})[key] = value
+    return (state if out is None else {**state, "state": out}), packed
+
+
+def _restore_packed_slices(root, optimizer, packed):
+    """Copy this rank's Shard(0) slice of each saved packed moment into its packed state: requantizing the
+    float32 copy moves the block scales. States torchao keeps float32 here keep the float32 load."""
+    if not packed:
+        return 0
+    from torch.distributed.tensor import DTensor
+
+    try:
+        from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+    except ImportError:
+        return 0
+    params = {}
+    for name, param in root.named_parameters(remove_duplicate = False):
+        params.setdefault(_clean_fqn(name), param)
+    restored = 0
+    for name, saved in packed.items():
+        param = params.get(name)
+        entry = optimizer.state.get(param) if param is not None else None
+        if not entry:
+            continue
+        for key, whole in saved.items():
+            target = entry.get(key)
+            local = target.to_local() if isinstance(target, DTensor) else target
+            if type(local) is not type(whole) or not hasattr(local, "__tensor_flatten__"):
+                continue
+            piece = whole
+            if isinstance(param, DTensor):
+                if not all(p.is_replicate() or p.is_shard(0) for p in param.placements):
+                    continue
+                shape, offset = compute_local_shape_and_global_offset(
+                    param.shape, param.device_mesh, param.placements
+                )
+                try:
+                    piece = whole[offset[0] : offset[0] + shape[0]]
+                except ValueError:  # not on a quantization block boundary
+                    continue
+            names, _ = local.__tensor_flatten__()
+            if any(getattr(local, n).shape != getattr(piece, n).shape for n in names):
+                continue
+            with torch.no_grad():
+                for n in names:
+                    getattr(local, n).copy_(getattr(piece, n))
+            restored += 1
+    return restored
 
 
 def _tensor_devices(values):
@@ -4618,6 +4759,8 @@ def native_load_optimizer(model, optimizer, path_or_state):
     inner = _inner_optimizer(optimizer)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
     state = as_named_state(root, inner, state)
+    # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
+    state, packed = _dense_packed_moments(state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
@@ -4669,6 +4812,20 @@ def native_load_optimizer(model, optimizer, path_or_state):
             param.requires_grad_(True)
     for param in unstepped:
         inner.state.pop(param, None)
+    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
+
+    if _torchao_low_bit(inner):
+        # as_named_state dequantized torchao's moments: repack them, or it steps float32 Adam.
+        for param, entry in inner.state.items():
+            for key in _TORCHAO_MOMENTS.keys() & entry.keys():
+                value = entry[key]
+                if type(getattr(value, "_local_tensor", value)) is not torch.Tensor:
+                    continue
+                buffer = inner._new_buffer(param, _TORCHAO_MOMENTS[key])
+                if type(getattr(buffer, "_local_tensor", buffer)) is not torch.Tensor:
+                    buffer.copy_(value)
+                    entry[key] = buffer
+    _restore_packed_slices(root, inner, packed)
     _repack_legacy_lora_b_optimizer(inner)
     return state
 

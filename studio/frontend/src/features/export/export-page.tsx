@@ -132,6 +132,7 @@ import {
   reapRequest,
   reapSummaryLabel,
 } from "./lib/reap";
+import { defaultGgufTarget, exportBaseModelLabel } from "./lib/gguf-run";
 import { Q4NX_GUIDE_STEPS } from "./lib/q4nx-source";
 import { exportRemoteCodeConsent } from "./lib/remote-code-consent";
 import {
@@ -454,6 +455,12 @@ export function ExportPage() {
     selectedModelData?.adapter_features?.moe_target_parameters === true;
 
   const baseModelName = selectedModelData?.base_model ?? "—";
+  const baseModelLabel = exportBaseModelLabel(
+    selectedModelData?.base_model,
+    selectedModelData?.gguf_base,
+  );
+  const ggufTrainedRun =
+    sourceMode === "checkpoint" && selectedModelData?.gguf_base != null;
   const isAdapter = !!selectedModelData?.peft_type;
   const isQuantized = !!selectedModelData?.is_quantized;
   // Checkpoint metadata is stale in "model" source mode, so ignore it there.
@@ -688,6 +695,21 @@ export function ExportPage() {
     setCheckpoint(null);
   }, [selectedModelIdx]);
 
+  // Per selected run, so a later click on Full model sticks.
+  const ggufRunDefaultRef = useRef<{ run: string | null; gguf: boolean }>({
+    run: null,
+    gguf: false,
+  });
+  useEffect(() => {
+    const previous = ggufRunDefaultRef.current;
+    if (previous.run === selectedModelIdx && previous.gguf === ggufTrainedRun)
+      return;
+    ggufRunDefaultRef.current = { run: selectedModelIdx, gguf: ggufTrainedRun };
+    setGgufTarget((current) =>
+      defaultGgufTarget(current, ggufTrainedRun, previous.gguf),
+    );
+  }, [selectedModelIdx, ggufTrainedRun]);
+
   // Declared after the reset effect so it runs last.
   useEffect(() => {
     if (sourceMode !== "checkpoint") return;
@@ -906,7 +928,7 @@ export function ExportPage() {
               : "—",
           },
           { label: "Checkpoint", value: checkpoint ?? "—" },
-          { label: "Base model", value: baseModelName },
+          { label: "Base model", value: baseModelLabel },
           {
             label: "Training",
             value: selectedModelData ? trainingMethodLabel : "—",

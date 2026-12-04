@@ -4480,13 +4480,132 @@ _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION = 0.125
 
 # WDDM backs GPU allocations with system commit the process never touches (#16015).
 _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB = 2048
-_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 4096
+# Commit a discrete GPU load leaves free on Windows: Auto sizes to it, and the notices warn under it.
+_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024
+_WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB = _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
 
 
 def _windows_host_commit_headroom_mib() -> Optional[int]:
     """Commit headroom for the pre-launch host check; module-level so tests stub the real reading."""
     from .diffusion_memory import _windows_commit_headroom_mib
     return _windows_commit_headroom_mib()
+
+
+class _WindowsPagefile(NamedTuple):
+    """Page file mode ("system", "custom" or "none"); growth_mib is commit they can still add."""
+
+    mode: str
+    growth_mib: int
+
+
+_MEMORY_MANAGEMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
+
+
+def _parse_paging_files(lines: Iterable[str]) -> list[tuple[str, Optional[int]]]:
+    """(path, maximum MiB) per PagingFiles entry; maximum None when Windows sizes the file."""
+    entries = []
+    for raw in lines or ():
+        line = str(raw or "").strip()
+        if not line:
+            continue
+        parts = line.rsplit(None, 2)
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            path, maximum = parts[0], int(parts[2])
+            entries.append((path, maximum if maximum > 0 else None))
+        else:
+            entries.append((line, None))
+    return entries
+
+
+def _windows_total_ram_mib() -> int:
+    try:
+        from ctypes import wintypes
+
+        class _MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD)] + [
+                (name, ctypes.c_ulonglong)
+                for name in (
+                    "ullTotalPhys",
+                    "ullAvailPhys",
+                    "ullTotalPageFile",
+                    "ullAvailPageFile",
+                    "ullTotalVirtual",
+                    "ullAvailVirtual",
+                    "ullAvailExtendedVirtual",
+                )
+            ]
+
+        status = _MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(status)
+        if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status)):
+            return 0
+        return int(status.ullTotalPhys) // (1024 * 1024)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _windows_pagefile_disk(path: str, drive: str) -> Optional[tuple[int, int, int]]:
+    """(page file, volume, free) MiB or None when unreadable. os.stat reads a locked page file."""
+    try:
+        current = os.stat(path).st_size
+        disk = shutil.disk_usage(drive + "\\")
+    except OSError:
+        return None
+    mib = 1024 * 1024
+    return current // mib, disk.total // mib, disk.free // mib
+
+
+def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
+    """Page file setup from the registry; None off Windows or when unreadable."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ntpath
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _MEMORY_MANAGEMENT_KEY) as key:
+            try:
+                lines, _kind = winreg.QueryValueEx(key, "PagingFiles")
+            except FileNotFoundError:
+                lines = []
+            try:
+                automatic = bool(winreg.QueryValueEx(key, "AutomaticManagedPagefile")[0])
+            except (FileNotFoundError, OSError):
+                automatic = False
+        if isinstance(lines, str):
+            lines = [lines]
+        entries = _parse_paging_files(lines)
+        if automatic and not entries:
+            entries = [("?:\\pagefile.sys", None)]
+        if not entries:
+            return _WindowsPagefile("none", 0)
+        ram_mib = _windows_total_ram_mib()
+        system_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\")
+        managed = False
+        growth = 0
+        for path, maximum in entries:
+            if maximum is None:
+                managed = True
+            if path.startswith("?:"):
+                path = system_drive + path[2:]
+            drive = ntpath.splitdrive(path)[0]
+            if not drive:
+                continue
+            sized = _windows_pagefile_disk(path, drive)
+            if sized is None:
+                continue
+            current, disk_total, disk_free = sized
+            if maximum is None:
+                if not ram_mib:
+                    continue
+                maximum = min(max(3 * ram_mib, 4096), disk_total // 8)
+            # Keep 1 GB of the drive free, as Windows does when growing for a crash dump.
+            room = disk_free - 1024
+            growth += max(0, min(maximum - current, room))
+        return _WindowsPagefile("system" if managed else "custom", growth)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Could not read the Windows page file setup: %s", e)
+        return None
 
 
 def _windows_private_memory(pid: int) -> Optional[tuple[int, int]]:
@@ -6367,6 +6486,22 @@ def _spec_start_failure(output: str) -> tuple[str, str]:
     )
 
 
+# llama.cpp's graph_reserve failure: the compute buffer, which grows with the micro-batch, did not fit.
+_COMPUTE_BUFFER_ALLOC_FAILED_RE = re.compile(
+    r"failed to allocate compute (?:pp )?buffers", re.IGNORECASE
+)
+# Frames and log prefixes of the vision projector loader (libmtmd / clip).
+_PROJECTOR_LOAD_RE = re.compile(r"\bmtmd_|\bclip_|clip\.cpp|clip_model_loader", re.IGNORECASE)
+
+
+def _projector_memory_failure(output: str) -> bool:
+    """A GPU allocation failure while the vision projector was loading: the text model was up."""
+    text = output or ""
+    return LlamaCppBackend._is_gpu_memory_start_failure(text) and bool(
+        _PROJECTOR_LOAD_RE.search(text)
+    )
+
+
 def _target_failed_before_drafter(output: str, drafter_path: Optional[str]) -> bool:
     """The target context loads before the drafter, so its OOM is not the drafter's fault."""
     if not drafter_path or "loading draft model" in output:
@@ -7911,6 +8046,13 @@ def _embedding_batch_ubatch(
 
 # With MoE experts in host RAM, a larger micro-batch cuts PCIe expert copies; 4096 was slower.
 _MOE_SPILL_N_UBATCH = 2048
+# Smaller raises tried, largest first, when the full one would evict too many resident experts.
+_MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
+# The expert cache serves what a raise evicts only while it keeps this share of its resident room.
+_MOE_SPILL_CACHE_MIN_KEPT = 0.5
+# Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
+# most this share of the smallest card's free memory.
+_MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
 
 
 def _moe_spill_batch_ubatch(
@@ -9393,6 +9535,8 @@ class LlamaCppBackend:
         self._port: Optional[int] = None
         # Load-in-flight memory notice returned on LoadResponse; _begin_load_warnings clears it per load.
         self._last_load_warning: Optional[str] = None
+        # The pre-launch GPU commit warning, readable while the load is still running.
+        self._prelaunch_load_notice: Optional[str] = None
         # Same, for a quant fallback: the download fills the pair, the launch publishes it.
         self._variant_fallback_warning: Optional[str] = None
         # Why a tensor-parallel request launched with a layer split instead; cleared per load.
@@ -9490,6 +9634,8 @@ class LlamaCppBackend:
         self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
+        # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
+        self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
         # Tuning group the last load asked for, not what ran: none = defaults or extras/env; Model
         # Memory can replace the load mode; Windows full-offload owns the two cache knobs.
         self._requested_load_mode: Optional[str] = None
@@ -14264,6 +14410,64 @@ class LlamaCppBackend:
         return out
 
     @staticmethod
+    def _cap_windows_discrete_commit_rows(
+        gpus: list[tuple[int, int, int]],
+    ) -> list[tuple[int, int, int]]:
+        """Windows backs every discrete GPU allocation with system commit (#16015): cap each free row
+        at what a load can take and still leave _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB of commit,
+        counting page file growth. Per card, not split: the probe runs before the load picks its
+        cards, and a split would starve a card the load uses alone. The gap goes to --fit-target via
+        _note_commit_fit_headroom, so llama.cpp's fitter keeps it free."""
+        if sys.platform != "win32" or not gpus:
+            return gpus
+        if os.environ.get("UNSLOTH_WINDOWS_GPU_COMMIT_CAP", "1").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return gpus
+        try:
+            integrated = set(LlamaCppBackend._integrated_cuda_gpu_ids() or ())
+            discrete = [g for g in gpus if g[0] not in integrated]
+            if not discrete:
+                return gpus
+            headroom = _windows_host_commit_headroom_mib()
+            if headroom is None:
+                return gpus
+            pagefile = _windows_pagefile_state()
+            growth = pagefile.growth_mib if pagefile is not None else 0
+            budget = max(0, int(headroom) + int(growth) - _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB)
+            out = []
+            for idx, free_mib, total_mib in gpus:
+                if idx in integrated:
+                    out.append((idx, free_mib, total_mib))
+                    continue
+                if int(free_mib) <= budget:
+                    LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB.pop(idx, None)
+                    LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.pop(idx, None)
+                    out.append((idx, free_mib, total_mib))
+                    continue
+                logger.info(
+                    "Windows commit: capping GPU %s free memory at %d MiB (of %d MiB) so the load "
+                    "leaves %d MiB of system commit (headroom %d MiB, page file growth %d MiB).",
+                    idx,
+                    budget,
+                    int(free_mib),
+                    _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB,
+                    int(headroom),
+                    int(growth),
+                )
+                LlamaCppBackend._note_commit_fit_headroom(
+                    idx, int(free_mib), (budget, total_mib), 1
+                )
+                out.append((idx, budget, total_mib))
+            return out
+        except Exception as e:  # noqa: BLE001 - an unread commit keeps the driver's rows
+            logger.debug(f"Windows discrete GPU commit cap failed: {e}")
+            return gpus
+
+    @staticmethod
     def _integrated_cuda_unified_memory(gpu_indices = None) -> bool:
         """True if any credited CUDA device is an integrated SoC, since its pool would be double counted."""
         try:
@@ -16447,7 +16651,9 @@ class LlamaCppBackend:
                     if for_llama_server:
                         gpus = LlamaCppBackend._cuda_sm_gate_keep(binary, gpus)
                     # The CLI row is the carve-out, not the pool. Discrete rows unchanged.
-                    return LlamaCppBackend._widen_integrated_cuda_rows(gpus)
+                    return LlamaCppBackend._cap_windows_discrete_commit_rows(
+                        LlamaCppBackend._widen_integrated_cuda_rows(gpus)
+                    )
         except Exception as e:
             logger.debug(f"nvidia-smi probe failed: {e}")
 
@@ -16458,7 +16664,9 @@ class LlamaCppBackend:
             if for_llama_server:
                 nvml_gpus = LlamaCppBackend._cuda_sm_gate_keep(binary, nvml_gpus)
             # nvidia-smi IS NVML: same carve-out, same PCI indexing, same correction.
-            return LlamaCppBackend._widen_integrated_cuda_rows(nvml_gpus)
+            return LlamaCppBackend._cap_windows_discrete_commit_rows(
+                LlamaCppBackend._widen_integrated_cuda_rows(nvml_gpus)
+            )
 
         # ── AMD ROCm via amd-smi ─────────────────────────────────────
         rocm_gpus = LlamaCppBackend._get_gpu_memory_amd_smi(
@@ -16475,7 +16683,9 @@ class LlamaCppBackend:
         )
         if not gpus and mig_card_rows:
             LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = True
-            return LlamaCppBackend._widen_integrated_cuda_rows(mig_card_rows)
+            return LlamaCppBackend._cap_windows_discrete_commit_rows(
+                LlamaCppBackend._widen_integrated_cuda_rows(mig_card_rows)
+            )
         if gpus or not (for_llama_server and unsized_ids):
             return gpus
         return LlamaCppBackend._tegra_unified_memory_rows(unsized_ids)
@@ -17452,25 +17662,19 @@ class LlamaCppBackend:
             return min(cpu_layers, allocating) / allocating
         return layer_share
 
-    def _windows_host_commit_refusal(
+    def _windows_launch_commit_bytes(
         self,
         cmd: Iterable[str],
         reachable_gpus: Iterable[tuple],
         env: Optional[Mapping[str, str]] = None,
         *,
         child_has_no_gpu: bool = False,
-        avail_mib: Optional[int] = None,
         auto_unmapped: bool = False,
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
-        commit_headroom_mib = None,
-    ) -> Optional[str]:
-        """Pre-launch check on Windows only: private host bytes (weights that spill past free VRAM
-        when the load mode copies them, plus the KV cache share held in host RAM) against
-        min(available RAM, commit headroom). Memory-mapped weights are file-backed and charge no
-        commit, so a mapped spill stays the advisory's business. Never raises."""
-        if sys.platform != "win32":
-            return None
+        price_gpu: bool = False,
+    ) -> Optional[tuple[int, int]]:
+        """(private host bytes, GPU bytes) the launch commits on Windows; None when unpriced."""
         try:
             argv = [str(a) for a in cmd or ()]
             _env = os.environ if env is None else env
@@ -17569,12 +17773,15 @@ class LlamaCppBackend:
             ):
                 # A layer split keeps the KV of the layers left on the CPU in host RAM.
                 kv_on_host = max(kv_on_host, spill / resident)
-            if kv_on_host and n_ctx > 0:
+            price_gpu = price_gpu and bool(gpus) and not child_has_no_gpu
+            parallel_raw = _extra_args_device(argv, frozenset({"-np", "--parallel"}))
+            if parallel_raw is None:
+                parallel_raw = str(_env.get("LLAMA_ARG_N_PARALLEL") or "")
+            n_parallel = max(1, int(parallel_raw) if parallel_raw.strip().isdigit() else 1)
+            private_before_kv = private
+            kv = 0
+            if (kv_on_host or price_gpu) and n_ctx > 0:
                 k_type, v_type = _effective_main_cache_types(argv, _env)
-                parallel_raw = _extra_args_device(argv, frozenset({"-np", "--parallel"}))
-                if parallel_raw is None:
-                    parallel_raw = str(_env.get("LLAMA_ARG_N_PARALLEL") or "")
-                n_parallel = max(1, int(parallel_raw) if parallel_raw.strip().isdigit() else 1)
                 # Every cache knob the child resolves from argv and the environment.
                 shape = dict(
                     n_parallel = n_parallel,
@@ -17628,6 +17835,71 @@ class LlamaCppBackend:
                     else:
                         kv_on_host = self._windows_host_kv_share(kv_on_host, n_layers, n_ctx, shape)
                 private += int(kv * kv_on_host)
+            if not price_gpu:
+                return private, 0
+            # WDDM backs GPU allocations with system commit, so the GPU side counts toward it.
+            kv_gpu = max(0, kv - (private - private_before_kv))
+            compute = 0
+            try:
+                n_ubatch = _extra_args_n_ubatch(argv, _env, n_ctx) if n_ctx > 0 else None
+                compute = int(
+                    self._estimate_compute_buffer_bytes(
+                        n_ubatch = n_ubatch, n_parallel = n_parallel, per_device_tensor = False
+                    )
+                    or 0
+                )
+                if n_ctx > 0:
+                    compute += len(gpus) * int(
+                        self._compute_buffer_ctx_bytes(
+                            n_ctx,
+                            n_ubatch,
+                            _effective_main_cache_types(argv, _env)[0],
+                            layer_split = len(gpus) > 1,
+                            flash_attn = _flash_attn_enabled_from_args(argv, env = _env),
+                            n_parallel = n_parallel,
+                            swa_full = _swa_full_from_args_or_env(argv, _env),
+                        )
+                        or 0
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+            margin_mib = 0.0
+            if fit_is_effectively_on(argv, _env):
+                margin_mib = fit_target_margin_in(argv, _env) or _LLAMA_FIT_TARGET_DEFAULT_MIB
+            cap = sum(max(0.0, row[1] - margin_mib) for row in gpus) * 1024 * 1024
+            gpu = int(min(cap, free_vram_bytes + kv_gpu + compute))
+            return private, max(0, gpu)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Windows launch commit pricing skipped: %s", e)
+            return None
+
+    def _windows_host_commit_refusal(
+        self,
+        cmd: Iterable[str],
+        reachable_gpus: Iterable[tuple],
+        env: Optional[Mapping[str, str]] = None,
+        *,
+        child_has_no_gpu: bool = False,
+        avail_mib: Optional[int] = None,
+        auto_unmapped: bool = False,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
+        commit_headroom_mib = None,
+    ) -> Optional[str]:
+        """Host bytes vs min(available RAM, commit headroom); mapped weights charge no commit."""
+        if sys.platform != "win32":
+            return None
+        try:
+            priced = self._windows_launch_commit_bytes(
+                cmd,
+                reachable_gpus,
+                env,
+                child_has_no_gpu = child_has_no_gpu,
+                auto_unmapped = auto_unmapped,
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
+            )
+            private = priced[0] if priced else 0
             if private <= 0:
                 return None
             if avail_mib is None:
@@ -17903,9 +18175,15 @@ class LlamaCppBackend:
         )
         return " ".join(notice for notice in notices if notice) or None
 
+    @property
+    def prelaunch_load_notice(self) -> Optional[str]:
+        """Pre-launch warning of the load in flight, for the load-progress poll; None otherwise."""
+        return getattr(self, "_prelaunch_load_notice", None)
+
     def _begin_load_warnings(self) -> None:
         """Clears the old notice only once a load commits; a rejected try keeps it."""
         self._last_load_warning = None
+        self._prelaunch_load_notice = None
         self.hub_access_warning = None
         # The advice describes the dying child's placement, not its replacement.
         self._last_carveout_advice = None
@@ -18574,29 +18852,142 @@ class LlamaCppBackend:
             f"Auto.{kv_hint}"
         )
 
+    _GPU_COMMIT_SETTINGS_PATH = (
+        "System > About > Advanced system settings > Performance > Advanced > Virtual memory"
+    )
+
     @staticmethod
     def _gpu_commit_headroom_message(
-        untouched_mib: int, headroom_mib: Optional[int]
+        untouched_mib: int,
+        headroom_mib: Optional[int],
+        *,
+        advise: bool = True,
     ) -> Optional[str]:
-        """Advisory for commit Windows reserves for GPU memory; None while there is room."""
         if headroom_mib is None or untouched_mib < _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB:
             return None
         if headroom_mib >= _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB:
             return None
         held_gib = untouched_mib / 1024
+        if not advise:
+            return (
+                f"Measured after the load: llama-server holds about {held_gib:.1f} GiB of commit "
+                f"it never uses in RAM, and {headroom_mib / 1024:.1f} GiB of commit is left on "
+                f"this system."
+            )
         return (
             f"On Windows the GPU driver reserves system commit for the model's GPU memory: "
             f"llama-server holds about {held_gib:.1f} GiB of commit it never uses in RAM, and "
             f"only {headroom_mib / 1024:.1f} GiB of commit is left on this system. Studio cannot "
             f"release it, and when the commit limit runs out other apps can fail to start or "
             f"crash. Let Windows manage the page file size, or raise it by at least "
-            f"{math.ceil(held_gib)} GiB, under System > About > Advanced system settings > "
-            f"Performance > Advanced > Virtual memory."
+            f"{math.ceil(held_gib)} GiB, under {LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH}."
         )
 
     @staticmethod
-    def _windows_gpu_commit_notice(pid: Optional[int], binary: Optional[str]) -> Optional[str]:
-        """Measures a loaded GPU child on Windows; never raises, since it only adds a notice."""
+    def _gpu_commit_prelaunch_message(
+        gpu_mib: int,
+        private_mib: int,
+        headroom_mib: Optional[int],
+        pagefile: Optional[_WindowsPagefile] = None,
+    ) -> Optional[str]:
+        """Pre-launch twin of _gpu_commit_headroom_message; page file growth counts as room."""
+        if headroom_mib is None or gpu_mib < _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB:
+            return None
+        need_mib = gpu_mib + max(0, private_mib)
+        left_mib = headroom_mib - need_mib
+        growth_mib = max(0, pagefile.growth_mib) if pagefile else 0
+        if left_mib + growth_mib >= _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB:
+            return None
+        short_gib = max(
+            1, math.ceil((_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB - left_mib - growth_mib) / 1024)
+        )
+        host = (
+            f" and about {private_mib / 1024:.1f} GiB in system RAM" if private_mib >= 512 else ""
+        )
+        text = (
+            f"On Windows the GPU driver reserves system commit for the model's GPU memory. This "
+            f"load puts about {gpu_mib / 1024:.1f} GiB on the GPU{host}, and only "
+            f"{headroom_mib / 1024:.1f} GiB of commit is free on this system, so about "
+            f"{max(0, left_mib) / 1024:.1f} GiB would be left once it loads. Loading anyway, but "
+            f"when the commit limit runs out other apps can fail to start or crash."
+        )
+        where = LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH
+        if pagefile is not None and pagefile.mode == "system":
+            return (
+                f"{text} Windows manages the page file size here, but it can grow by only about "
+                f"{growth_mib / 1024:.1f} GiB more. Close other apps before loading, free space "
+                f"on the drive that holds the page file, or set a custom page file size at least "
+                f"{short_gib} GiB larger under {where}."
+            )
+        return (
+            f"{text} Let Windows manage the page file size, or raise it by at least "
+            f"{short_gib} GiB, under {where}."
+        )
+
+    def _windows_gpu_commit_prelaunch_notice(
+        self,
+        cmd: Iterable[str],
+        reachable_gpus: Iterable[tuple],
+        env: Optional[Mapping[str, str]] = None,
+        *,
+        binary: Optional[str] = None,
+        child_has_no_gpu: bool = False,
+        auto_unmapped: bool = False,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
+        commit_headroom_mib: Optional[int] = None,
+    ) -> Optional[str]:
+        """Windows GPU commit pre-load warning (#16015); never blocks the load."""
+        if sys.platform != "win32" or child_has_no_gpu:
+            return None
+        try:
+            if not self._installed_ggml_backends(binary) & {"cuda", "hip", "vulkan"}:
+                return None
+            priced = self._windows_launch_commit_bytes(
+                cmd,
+                reachable_gpus,
+                env,
+                child_has_no_gpu = child_has_no_gpu,
+                auto_unmapped = auto_unmapped,
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
+                price_gpu = True,
+            )
+            if not priced:
+                return None
+            private_mib, gpu_mib = (int(v) // (1024 * 1024) for v in priced)
+            if commit_headroom_mib is None:
+                commit_headroom_mib = _windows_host_commit_headroom_mib()
+            if commit_headroom_mib is None:
+                return None
+            left_mib = commit_headroom_mib - gpu_mib - private_mib
+            pagefile = (
+                _windows_pagefile_state()
+                if left_mib < _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
+                else None
+            )
+            logger.info(
+                "Windows GPU commit pre-check: about %d MiB on the GPU, %d MiB private host, "
+                "%d MiB commit headroom, page file %s",
+                gpu_mib,
+                private_mib,
+                commit_headroom_mib,
+                f"{pagefile.mode} (+{pagefile.growth_mib} MiB growable)"
+                if pagefile
+                else "not read",
+            )
+            return self._gpu_commit_prelaunch_message(
+                gpu_mib, private_mib, commit_headroom_mib, pagefile
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Windows GPU commit pre-check skipped: %s", e)
+            return None
+
+    @staticmethod
+    def _windows_gpu_commit_measurement(
+        pid: Optional[int], binary: Optional[str]
+    ) -> Optional[tuple[int, Optional[int]]]:
+        """(untouched GPU-child commit, commit headroom) MiB; None when not measured."""
         if sys.platform != "win32" or not pid:
             return None
         try:
@@ -18608,12 +18999,60 @@ class LlamaCppBackend:
             if counters is None:
                 return None
             untouched_mib = max(0, counters[0] - counters[1]) // (1024 * 1024)
-            return LlamaCppBackend._gpu_commit_headroom_message(
-                untouched_mib, _windows_commit_headroom_mib()
-            )
+            return untouched_mib, _windows_commit_headroom_mib()
         except Exception as e:  # noqa: BLE001 - a failed probe must not fail the load
             logger.debug("GPU commit headroom check failed: %s", e)
             return None
+
+    @staticmethod
+    def _windows_gpu_commit_notice(
+        pid: Optional[int],
+        binary: Optional[str],
+        *,
+        advise: bool = True,
+    ) -> Optional[str]:
+        measured = LlamaCppBackend._windows_gpu_commit_measurement(pid, binary)
+        if measured is None:
+            return None
+        return LlamaCppBackend._gpu_commit_headroom_message(*measured, advise = advise)
+
+    def _settle_gpu_commit_notices(
+        self, prelaunch: Optional[str], pid: Optional[int], binary: Optional[str]
+    ) -> None:
+        """Measurement wins: amend a standing pre-launch warning, withdraw it when cleared."""
+        standing = bool(prelaunch) and prelaunch in (self._last_load_warning or "")
+        measured = self._windows_gpu_commit_measurement(pid, binary)
+        if measured is None:
+            return
+        notice = self._gpu_commit_headroom_message(*measured, advise = not standing)
+        if standing and not notice and measured[1] is not None:
+            self._withdraw_load_warning_note(prelaunch)
+            logger.info(
+                "Withdrew the pre-launch GPU commit warning: after the load llama-server holds "
+                "%d MiB of untouched commit and %d MiB of commit is left.",
+                measured[0],
+                measured[1],
+            )
+            return
+        if notice:
+            if self._last_load_warning:
+                logger.warning(notice)
+                self._amend_load_warning(" " + notice)
+            else:
+                self._record_load_warning(notice)
+
+    def _withdraw_load_warning_note(self, note: Optional[str]) -> None:
+        if note and note == getattr(self, "_prelaunch_load_notice", None):
+            self._prelaunch_load_notice = None
+        current = self._last_load_warning
+        if not note or not current or note not in current:
+            return
+        remaining = (
+            current.replace(" " + note, "", 1)
+            if (" " + note) in current
+            else current.replace(note, "", 1)
+        )
+        self._last_load_warning = remaining.strip() or None
 
     # Skip the wait when the last kill is older than this; the driver has already reclaimed it.
     _VRAM_SETTLE_WINDOW_S: float = 15.0
@@ -26409,9 +26848,16 @@ class LlamaCppBackend:
             return list(argv)
         raised, before = tokens
         argv = list(argv)
-        for i in range(len(argv) - len(raised) + 1):
-            if argv[i : i + len(raised)] == raised:
-                return [*argv[:i], *before, *argv[i + len(raised) :]]
+        swap = getattr(self, "_moe_cache_ubatch_swap", None)
+        variants = [raised]
+        if swap is not None and "--ubatch-size" in raised:
+            # A retry that dropped the cache also swapped the raised -ub value.
+            k = raised.index("--ubatch-size") + 1
+            variants.append([*raised[:k], swap[1], *raised[k + 1 :]])
+        for seq in variants:
+            for i in range(len(argv) - len(seq) + 1):
+                if argv[i : i + len(seq)] == seq:
+                    return [*argv[:i], *before, *argv[i + len(seq) :]]
         return argv
 
     def _drop_moe_cache(
@@ -26424,6 +26870,17 @@ class LlamaCppBackend:
         stripped = _without_subsequence(list(argv), tokens)
         if tokens and stripped != list(argv) and why:
             logger.info("MoE cache: dropping --moe-cache-mib auto for the %s.", why)
+        swap = getattr(self, "_moe_cache_ubatch_swap", None)
+        if tokens and stripped != list(argv) and swap is not None:
+            # The full raise stood only on the cache: without it, the residency fallback.
+            raised = ["--ubatch-size", swap[0]]
+            i = next((j for j in range(len(stripped)) if stripped[j : j + 2] == raised), None)
+            if i is not None:
+                stripped = [*stripped[:i], "--ubatch-size", swap[1], *stripped[i + 2 :]]
+                if why:
+                    logger.info(
+                        "MoE experts: --ubatch-size %s -> %s without the expert cache.", *swap
+                    )
         return stripped
 
     def _moe_cache_auto_eligible(
@@ -26989,7 +27446,11 @@ class LlamaCppBackend:
             # How far this budget moves llama.cpp's fitter margin once devices are known; signed
             # (lowering holds more back, raising packs closer to the card); zero by default.
             _fit_target_delta_mib = 0.0
+            # Context the spilled-MoE search started from (None: it did not raise the context).
+            _spilled_ctx_floor: Optional[int] = None
             _spill_mtp_share: Optional[float] = None
+            # The spill raise was kept only because the expert cache would serve its evictions.
+            _raise_rides_cache = False
             # The same delta per physical GPU id, when the per-device list applies.
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             # Studio's emitted margins per card, spelled into --fit-target at spawn.
@@ -30325,6 +30786,7 @@ class LlamaCppBackend:
                                                 _moe_ctx,
                                                 round(_SPILLED_MOE_CTX_SHARE * 100),
                                             )
+                                            _spilled_ctx_floor = effective_ctx
                                             effective_ctx = _moe_ctx
                                             max_available_ctx = max(
                                                 max_available_ctx or 0, _moe_ctx
@@ -31295,9 +31757,152 @@ class LlamaCppBackend:
                             if _moe_ub_switch == "auto" and _share_before is not None
                             else None
                         )
-                        if _moe_spill_raise_keeps_experts(
+                        _raised_ubatch = _spill_n_ubatch
+
+                        def _ctx_compute(ub: Optional[int]) -> int:
+                            # The context-scaled scratch grows with the micro-batch too (Qwen4's
+                            # indexer scores are ub x context): price it at this load's context.
+                            return self._compute_buffer_ctx_bytes(
+                                effective_ctx,
+                                ub,
+                                _scratch_cache_type_kv,
+                                flash_attn = planned_flash_attn,
+                                n_parallel = n_parallel,
+                                swa_full = swa_full,
+                            )
+
+                        # Unpriced placement (manual layers, several cards, no KV dims): the raise's
+                        # extra compute buffer must fit a slice of the smallest card instead.
+                        _cards_mib = [
+                            free
+                            for idx, free in _detected_gpus
+                            if gpu_indices is None or idx in gpu_indices
+                        ]
+                        _unpriced_room = (
+                            min(_cards_mib) * 1024 * 1024 * _MOE_SPILL_UB_UNPRICED_ROOM_SHARE
+                            if _cards_mib
+                            else 0
+                        )
+                        _pre_compute = _pre_raise[3] + _ctx_compute(_pre_raise[2])
+
+                        def _raise_fits_now() -> bool:
+                            # A share of zero also reads "nothing resident" when the raise pushes
+                            # the dense weights off the card: price that by the shortfall.
+                            if _moe_ub_switch != "auto":
+                                return True
+                            if _share_before is None:
+                                return (
+                                    _compute_buffer_pipeline
+                                    + _ctx_compute(_effective_ubatch)
+                                    - _pre_compute
+                                    <= _unpriced_room
+                                )
+                            try:
+                                _short = _fitter_vram_shortfall()
+                                _experts = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+                            except Exception:
+                                return True
+                            return _short is None or not _experts or _short <= _experts
+
+                        _full_fits = _raise_fits_now()
+                        # Experts the larger compute buffer evicts are served by the expert cache, at
+                        # about the same decode hit rate, so its residency loss is not a decode loss.
+                        _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
+                        _cache_serves_raise = bool(
+                            _moe_ub_switch == "auto"
+                            and _full_fits
+                            and _share_after is not None
+                            and _share_before is not None
+                            # The cache keeps at least half its room, or it no longer serves them.
+                            and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT * _share_before
+                            and _cache_switch_now != "off"
+                            and self._moe_cache_auto_eligible(
+                                caps = server_caps,
+                                gpu_memory_mode = gpu_memory_mode,
+                                use_fit = use_fit,
+                                experts_on_host = _moe_experts_on_host,
+                                discrete_gpu = _moe_spill_discrete_gpu,
+                                gpu_indices = gpu_indices,
+                                detected_gpus = _detected_gpus,
+                                is_vulkan_backend = is_vulkan_backend,
+                                tensor_parallel = tensor_parallel,
+                                extra_args = extra_args,
+                                env = os.environ,
+                            )
+                            and _moe_cache_share_admits(
+                                _share_after,
+                                drafter = _mtp_will_engage,
+                                switch = _cache_switch_now,
+                                any_spill = self._moe_cache_on_any_spill(model_path),
+                            )
+                        )
+                        _raise_rides_cache = _cache_serves_raise and not (
+                            _moe_spill_raise_keeps_experts(
+                                _share_before, _share_after, switch = _moe_ub_switch
+                            )
+                        )
+                        if _cache_serves_raise:
+                            _share_after = _share_before
+                        _full_raise = (
+                            n_batch,
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        )
+
+                        def _partial_raise() -> Optional[tuple[int, Optional[float]]]:
+                            # A smaller raise grows the compute buffer less: keep the context and
+                            # most of the prompt speed-up before trading context for the full one.
+                            nonlocal n_ubatch, _effective_ubatch
+                            nonlocal _compute_buffer_pipeline, _compute_buffer_tensor
+                            _default_ub = (
+                                _pre_raise[1]
+                                if _pre_raise[1] is not None
+                                else _DEFAULT_LLAMA_N_UBATCH
+                            )
+                            for _ub in _MOE_SPILL_PARTIAL_N_UBATCHES:
+                                if not _default_ub < _ub < _spill_n_ubatch:
+                                    continue
+                                n_ubatch = _ub
+                                _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
+                                    n_ubatch = _effective_ubatch,
+                                    n_parallel = n_parallel,
+                                    per_device_tensor = False,
+                                ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                                    n_ubatch = _effective_ubatch,
+                                    n_parallel = n_parallel,
+                                    per_device_tensor = True,
+                                ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                _partial_after = _moe_resident_share_now()
+                                if (
+                                    _moe_spill_raise_keeps_experts(
+                                        _share_before, _partial_after, switch = _moe_ub_switch
+                                    )
+                                    and _raise_fits_now()
+                                ):
+                                    return _ub, _partial_after
+                            return None
+
+                        _raise_ok = _full_fits and _moe_spill_raise_keeps_experts(
                             _share_before, _share_after, switch = _moe_ub_switch
-                        ):
+                        )
+                        if _moe_ub_switch == "auto" and not _raise_ok:
+                            _partial = _partial_raise()
+                            _raise_ok = _partial is not None
+                            if _partial is not None:
+                                _raised_ubatch, _share_after = _partial
+                            else:
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _full_raise
+                        if _raise_ok:
                             logger.info(
                                 "MoE experts are offloaded to system RAM; raising "
                                 "--ubatch-size %s -> %s for faster prompt processing.",
@@ -31306,9 +31911,93 @@ class LlamaCppBackend:
                                     if _pre_raise[1] is not None
                                     else _DEFAULT_LLAMA_N_UBATCH
                                 ),
-                                _spill_n_ubatch,
+                                _raised_ubatch,
                             )
                             self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                        elif (
+                            _spilled_ctx_floor
+                            and effective_ctx > _spilled_ctx_floor
+                            and _share_before is not None
+                        ):
+                            # The spilled Auto context must not cost the raise: keep the largest
+                            # context at which it still passes, if it passes at the search's floor.
+                            _raised = (
+                                n_batch,
+                                n_ubatch,
+                                _effective_ubatch,
+                                _compute_buffer_pipeline,
+                                _compute_buffer_tensor,
+                            )
+                            _searched_ctx = effective_ctx
+
+                            def _raise_passes(ctx: int) -> bool:
+                                nonlocal effective_ctx, n_batch, n_ubatch, _effective_ubatch
+                                nonlocal _compute_buffer_pipeline, _compute_buffer_tensor
+                                effective_ctx = ctx
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _pre_raise
+                                _before = _moe_resident_share_now()
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _raised
+                                return _moe_spill_raise_keeps_experts(
+                                    _before, _moe_resident_share_now(), switch = _moe_ub_switch
+                                )
+
+                            _kept_ctx = None
+                            if _raise_passes(_spilled_ctx_floor):
+                                # Largest passing context on a 256 grid in (floor, searched).
+                                _kept_ctx = _spilled_ctx_floor
+                                _lo = _spilled_ctx_floor // 256 + 1
+                                _hi = -(-_searched_ctx // 256)
+                                while _lo < _hi:
+                                    _mid = (_lo + _hi) // 2
+                                    if _raise_passes(_mid * 256):
+                                        _kept_ctx = _mid * 256
+                                        _lo = _mid + 1
+                                    else:
+                                        _hi = _mid
+                            if _kept_ctx is not None:
+                                effective_ctx = _kept_ctx
+                                logger.info(
+                                    "MoE experts are offloaded to system RAM; raising "
+                                    "--ubatch-size %s -> %s for faster prompt processing, with "
+                                    "the Auto context capped %d -> %d to keep it.",
+                                    (
+                                        _pre_raise[1]
+                                        if _pre_raise[1] is not None
+                                        else _DEFAULT_LLAMA_N_UBATCH
+                                    ),
+                                    _spill_n_ubatch,
+                                    _searched_ctx,
+                                    effective_ctx,
+                                )
+                                self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                            else:
+                                effective_ctx = _searched_ctx
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _pre_raise
+                                logger.info(
+                                    "MoE experts: keeping the default --ubatch-size; %s would "
+                                    "move the GPU's resident share of the routed experts below "
+                                    "the limit even at %d context.",
+                                    _spill_n_ubatch,
+                                    _spilled_ctx_floor,
+                                )
                         else:
                             (
                                 n_batch,
@@ -32284,6 +32973,27 @@ class LlamaCppBackend:
                                 "experts pinned; launching without --moe-cache-mib.",
                                 _moe_expert_bytes / (1024**3),
                             )
+                    if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
+                        # The cache the full raise counted on is not added: residency decides again.
+                        _partial = _partial_raise()
+                        if _partial is None:
+                            (
+                                n_batch,
+                                n_ubatch,
+                                _effective_ubatch,
+                                _compute_buffer_pipeline,
+                                _compute_buffer_tensor,
+                            ) = _pre_raise
+                            self._moe_spill_batch_restore = None
+                        logger.info(
+                            "MoE experts: no expert cache to serve the evicted experts; "
+                            "--ubatch-size %s instead of %s.",
+                            _partial[0] if _partial else "default",
+                            _spill_n_ubatch,
+                        )
+                        if self._moe_cache_on_any_spill(model_path):
+                            _spill_mtp_share = _moe_resident_share_now()
+                        _raise_rides_cache = False
                     # Sized last, so it takes only RAM the decisions above (priced at the default) left.
                     if (
                         cache_ram is None
@@ -32367,6 +33077,7 @@ class LlamaCppBackend:
                     _placement_unpriced = True
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                    _raise_rides_cache = False
                     # A half-built snapshot is no price: a throw can leave a partial footprint.
                     _spill_inputs = None
                     # Nor is a ceiling the fallback's own fitter may spill past.
@@ -33959,6 +34670,7 @@ class LlamaCppBackend:
                     cmd.extend(_pv_device_pin)
                 # Pinned loads only: under mmap the cache measured slower than none.
                 self._moe_cache_flags = []
+                self._moe_cache_ubatch_swap = None
                 if (
                     _moe_cache_candidate
                     and _moe_cache_ram_ok
@@ -33977,9 +34689,55 @@ class LlamaCppBackend:
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
                     cmd.extend(self._moe_cache_flags)
+                    if _raise_rides_cache and n_ubatch is not None:
+                        # Priced now, at the final plan, for a retry that drops the cache.
+                        _held = (
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        )
+                        _partial = _partial_raise()
+                        (
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        ) = _held
+                        self._moe_cache_ubatch_swap = (
+                            str(n_ubatch),
+                            str(
+                                _partial[0]
+                                if _partial
+                                else (_pre_raise[1] or _DEFAULT_LLAMA_N_UBATCH)
+                            ),
+                        )
                     logger.info(
                         "MoE experts spill to pinned system RAM on one GPU; adding "
                         "--moe-cache-mib auto so llama.cpp caches hot experts in VRAM."
+                    )
+                elif _raise_rides_cache and self._moe_spill_batch_restore is not None:
+                    # The cache the full raise counted on is not added (not pinned, not the fitter's
+                    # split): residency decides again, on the -ub emitted above.
+                    _partial = _partial_raise()
+                    if _partial is None:
+                        (
+                            _,
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        ) = _pre_raise
+                    _ub_now = str(n_ubatch if n_ubatch is not None else _DEFAULT_LLAMA_N_UBATCH)
+                    cmd[cmd.index("--ubatch-size") + 1] = _ub_now
+                    if self._moe_spill_batch_tokens is not None:
+                        _tok_raised = self._moe_spill_batch_tokens[0]
+                        _tok_raised[_tok_raised.index("--ubatch-size") + 1] = _ub_now
+                    logger.info(
+                        "MoE experts: no expert cache to serve the evicted experts; "
+                        "--ubatch-size %s instead of %s.",
+                        _ub_now,
+                        _spill_n_ubatch,
                     )
 
                 # Without --flash-attn a build cannot run a quantized V cache; reset V before the logged launch, keeping length so _spec_start still indexes the tokens.
@@ -34731,6 +35489,25 @@ class LlamaCppBackend:
                         raise GpuMemoryShortError(_win_commit_msg, host = True)
                     raise RuntimeError(_win_commit_msg)
 
+                # Windows GPU commit the refusal above misses: warn before the spawn, never block.
+                _gpu_commit_prelaunch = self._windows_gpu_commit_prelaunch_notice(
+                    cmd,
+                    _reachable_gpus,
+                    env,
+                    binary = binary,
+                    child_has_no_gpu = _child_has_no_gpu,
+                    auto_unmapped = _launch_auto_unmapped,
+                    shared_gpu_ids = _shared_gpu_ids,
+                    integrated_gpu_ids = _vulkan_igpu_ids,
+                )
+                if _gpu_commit_prelaunch:
+                    self._prelaunch_load_notice = _gpu_commit_prelaunch
+                    if self._last_load_warning:
+                        logger.warning(_gpu_commit_prelaunch)
+                        self._amend_load_warning(" " + _gpu_commit_prelaunch)
+                    else:
+                        self._record_load_warning(_gpu_commit_prelaunch)
+
                 # Captured before any text-only fallback strips it from cmd.
                 launched_with_mmproj = "--mmproj" in cmd
 
@@ -34915,6 +35692,7 @@ class LlamaCppBackend:
                     _fit_retry_allowed = self._fit_off_retry_eligible(run_cmd, use_fit)
                     _did_fit_retry = False
                     _did_moe_cache_retry = False
+                    _did_ubatch_retry = False
                     _ctx_halvings = 0
                     for _spawn_attempt in range(5 + _CTX_HALVE_MAX):
                         if _spawn_attempt:
@@ -35417,6 +36195,27 @@ class LlamaCppBackend:
                                     )
                                 env["LD_LIBRARY_PATH"] = _retry_ld
                                 _did_rocm_retry = True
+                                continue
+                        if (
+                            not _did_ubatch_retry
+                            and _startup_crashed
+                            and not _capability_crash
+                            and not _hip_rocr_mismatch
+                        ):
+                            # The compute buffer of the micro-batch Unsloth raised did not fit:
+                            # same launch at the micro-batch it replaced, before anything else.
+                            _unraised = self._undo_moe_spill_batch(run_cmd)
+                            if _unraised != run_cmd and _COMPUTE_BUFFER_ALLOC_FAILED_RE.search(
+                                "\n".join(self._stdout_lines[-200:])
+                            ):
+                                logger.warning(
+                                    "llama-server could not allocate its compute buffer at the "
+                                    "raised --ubatch-size; retrying once at the default. "
+                                    "Crash log: %s",
+                                    self._llama_log_path,
+                                )
+                                run_cmd = _unraised
+                                _did_ubatch_retry = True
                                 continue
                         if (
                             not _did_moe_cache_retry
@@ -36641,9 +37440,14 @@ class LlamaCppBackend:
                         healthy = _spawn_and_wait(cmd, label = "-single-seq")
 
                 # FA kernels hard-crash on some ROCm builds; retry FA-off before dropping vision or MTP.
+                # An abort after a GPU allocation failure is out of memory, not the FA kernel:
+                # FA off only grows the compute buffer, so that crash never takes this rung.
+                _projector_oom = False
                 if not healthy and not _load_cancelled():
                     _proc_snap3 = self._process  # snapshot: re-reading races the teardown
                     _fa_rc = _proc_snap3.poll() if _proc_snap3 is not None else None
+                    _crash_out = "\n".join(self._stdout_lines)
+                    _projector_oom = launched_with_mmproj and _projector_memory_failure(_crash_out)
                     _fa_cmd = (
                         self._with_flash_attn_off(
                             _last_spawn_cmd,
@@ -36651,8 +37455,10 @@ class LlamaCppBackend:
                             draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
                         )
                         if self._is_signal_crash(_fa_rc)
+                        and not self._is_gpu_memory_start_failure(_crash_out)
                         else None
                     )
+                    _pre_flash_cmd = list(_last_spawn_cmd)
                     if _fa_cmd is not None:
                         logger.warning(
                             "llama-server hard-crashed at startup (exit %s) with "
@@ -36682,6 +37488,22 @@ class LlamaCppBackend:
                         _flash_attn_known_off = True
                         cmd = _fa_cmd
                         healthy = _spawn_and_wait(_fa_cmd, label = "-noflash")
+                        if (
+                            not healthy
+                            and not _load_cancelled()
+                            and _COMPUTE_BUFFER_ALLOC_FAILED_RE.search(
+                                "\n".join(self._stdout_lines)
+                            )
+                        ):
+                            # FA off grew the compute buffer past the card: it was not the cause,
+                            # so every later rung goes back to the flash-attention launch.
+                            logger.info(
+                                "The --flash-attn off retry ran out of memory for its compute "
+                                "buffer; later retries keep flash attention on."
+                            )
+                            cmd = _pre_flash_cmd
+                            _last_spawn_cmd = list(_pre_flash_cmd)
+                            _flash_attn_known_off = False
 
                 # MTP from Unsloth's spec flags or the user's (extra_args
                 # --spec-type / LLAMA_ARG_SPEC_TYPE). The env survives to the child only
@@ -36775,6 +37597,9 @@ class LlamaCppBackend:
                     and not _target_failed_before_drafter(
                         "\n".join(self._stdout_lines), launch_mtp_draft_path
                     )
+                    # The projector ran out of GPU memory after the text model loaded: the
+                    # drafter is not the cause, so go straight to the projector on CPU.
+                    and not _projector_oom
                 ):
                     _spec_cpu_replay_cmd = list(_last_spawn_cmd)
                     # Launched without spec group; keep MTP only in requested state or the next Apply repeats the crash.
@@ -37236,6 +38061,8 @@ class LlamaCppBackend:
                             )
 
                 if _restored_cpu_reprice is not None:
+                    # The CPU replay holds no GPU memory, so the GPU commit warning no longer applies.
+                    self._withdraw_load_warning_note(_gpu_commit_prelaunch)
                     # Micro-batch uses the LAUNCHED slot count: the drafter drop and non-MTP retry hand slots back later.
                     self._reprice_after_cpu_only_fallback(
                         host_msg = _host_ram_msg,
@@ -37249,14 +38076,9 @@ class LlamaCppBackend:
                         ),
                     )
                 elif not intent.cpu_fallback:
-                    _gpu_commit_notice = self._windows_gpu_commit_notice(
-                        getattr(self._process, "pid", None), binary
+                    self._settle_gpu_commit_notices(
+                        _gpu_commit_prelaunch, getattr(self._process, "pid", None), binary
                     )
-                    if _gpu_commit_notice:
-                        if self._last_load_warning:
-                            self._amend_load_warning(" " + _gpu_commit_notice)
-                        else:
-                            self._record_load_warning(_gpu_commit_notice)
                 if not self._publish_healthy():
                     # Teardown began after the 200; publishing would report a model that is gone.
                     _cleanup_cancelled_load("App shut down as the load was completing")
