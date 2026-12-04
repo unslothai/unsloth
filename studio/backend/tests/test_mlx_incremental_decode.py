@@ -372,6 +372,31 @@ def test_a_plain_thinking_reply_streams_with_a_stop_string(monkeypatch, batched,
     assert snapshots[-1] == expected
 
 
+def test_a_constrained_thinking_reply_preserves_spaces_in_json_strings(monkeypatch):
+    pytest.importorskip("llguidance")
+    tokenizer = _byte_level(cleanup = True)
+    tokenizer.add_special_tokens({"sep_token": "</think>"})
+    prefix = "<think>\n"
+    reply = 'Ready.</think>{"value":" ."}'
+    ids = tokenizer.encode(reply, add_special_tokens = False)
+    backend = _text_backend(monkeypatch, tokenizer, ids, prompt = prefix)
+    messages = [{"role": "user", "content": "Return the requested value."}]
+    options = dict(
+        temperature = 0.0,
+        top_p = 1.0,
+        top_k = 0,
+        min_p = 0.0,
+        max_new_tokens = len(ids),
+        repetition_penalty = 1.0,
+        reasoning_is_extracted = True,
+        response_format = {"type": "json_schema", "schema": {"const": {"value": " ."}}},
+    )
+    single = list(backend._generate_text(messages, cancel_event = None, **options))
+    stream = backend._plan_text_row(messages, **options).stream
+    batch = [snapshot for token in ids for snapshot in stream.feed(token = token)]
+    assert single[-1] == batch[-1] == prefix + reply
+
+
 def test_a_row_stream_snapshots_equal_a_full_redecode():
     from core.inference import mlx_inference
 

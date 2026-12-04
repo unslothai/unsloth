@@ -3071,7 +3071,7 @@ class _ReplyText:
         if decoder is None:
             self._text = IncrementalDecode(self._tokenizer, self._decode_kwargs)
         elif callable(getattr(decoder, "incremental", None)):
-            self._text = decoder.incremental()
+            self._text = decoder.incremental(**(self._decode_kwargs or {}))
         else:
             self._text = IncrementalDecode(None, fallback = decoder.decode)
         self._count = 0
@@ -8855,7 +8855,12 @@ class MLXInferenceBackend:
             reply_text = None
         elif native_token_decoder is not None:
             reply_text = _ReplyText(
-                decoder = native_token_decoder, stop_ids = stop_token_ids, prefix = think_prefix
+                decoder = native_token_decoder,
+                stop_ids = stop_token_ids,
+                prefix = think_prefix,
+                decode_kwargs = {"clean_up_tokenization_spaces": False}
+                if constraint is not None
+                else None,
             )
         else:
             reply_text = _ReplyText(
@@ -9226,7 +9231,12 @@ class MLXInferenceBackend:
             decode = None
         elif native_token_decoder is not None:
             decode = _ReplyText(
-                decoder = native_token_decoder, stop_ids = stop_token_ids, prefix = think_prefix
+                decoder = native_token_decoder,
+                stop_ids = stop_token_ids,
+                prefix = think_prefix,
+                decode_kwargs = {"clean_up_tokenization_spaces": False}
+                if constraint is not None
+                else None,
             )
         else:
             decode = _ReplyText(
