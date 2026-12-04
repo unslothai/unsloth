@@ -1124,3 +1124,68 @@ class TestAnUnsetInheritedCacheAxisIsStillF16:
         env = {"LLAMA_ARG_CACHE_TYPE_V": "q4_0"}
         assert _effective_main_cache_types(None, env) == ("f16", "q4_0")
         assert self._budget(env) is None
+
+
+def _qwen4_35b_a3b_backend():
+    """Qwen4-35B-A3B UD-Q4_K_XL header dims (GR33N, 2026-12-04)."""
+    b = _make_backend(n_kv_heads = 2, n_heads = 16, embedding_length = 2048, n_layers = 41)
+    b._architecture = "qwen4exp"
+    b._context_length = 1048576
+    b._ssm_inner_size = 4096
+    b._ssm_state_size = 128
+    b._ssm_group_count = 16
+    b._ssm_conv_kernel = 4
+    b._vocab_size = 248320
+    # Every fourth layer and the NextN block keep a ratio-4 compressed index cache.
+    b._compress_ratios = [0, 0, 0, 4] * 10 + [4]
+    b._indexer_key_length = 128
+    return b
+
+
+def _pin_build(monkeypatch, build):
+    monkeypatch.setattr(
+        LlamaCppBackend, "probe_build_number", classmethod(lambda cls, binary = None: build)
+    )
+
+
+class TestGdnReplayRollbackCopies:
+    # llama-server b12969 Vulkan, R9700, -c 104192 --parallel 1 -fa on, draft-mtp n_max 2:
+    # target "RS buffer size = 68.13 MiB (1 cells, 40 layers, 1 seqs 2 rs_seq replay)",
+    # draft context "KV buffer size = 203.50 MiB" + "50.88 MiB" and no recurrent state.
+
+    def test_replay_build_reserves_no_rollback_copies(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        assert b._target_keeps_rollback_copies() is False
+
+    @pytest.mark.parametrize("build", [12675, None])
+    def test_pre_replay_or_unknown_build_keeps_copies(self, monkeypatch, build):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, build)
+        assert b._target_keeps_rollback_copies() is True
+
+    def test_non_gdn_recurrent_target_keeps_copies(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        b._architecture = "nemotron_h_moe"
+        _pin_build(monkeypatch, 12969)
+        assert b._target_keeps_rollback_copies() is True
+
+    def test_reserve_drops_two_states_per_slot_on_a_replay_build(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        state = b._rollback_state_bytes(1)
+        kw = dict(spec_draft_n_max = 2, n_ubatch = 512, flash_attn = True)
+        for slots in (1, 4):
+            kept = b._estimate_mtp_overhead_bytes(104192, n_parallel = slots, **kw)
+            replay = b._estimate_mtp_overhead_bytes(
+                104192,
+                n_parallel = slots,
+                target_rollback = b._target_keeps_rollback_copies(),
+                **kw,
+            )
+            assert kept - replay == 2 * slots * state
+        # Target KV + RS as allocated: 2035.00 + 508.75 + 68.13 MiB.
+        main = b._estimate_kv_cache_bytes(104192, "f16", n_ubatch = 512, flash_attn = True)
+        assert main / MIB == pytest.approx(2035.00 + 508.75 + 68.13, rel = 0.01)
+        # The draft KV it still charges is the one llama.cpp allocates: 203.50 + 50.88 MiB.
+        assert b._mtp_draft_kv_bytes(104192) / MIB == pytest.approx(203.50 + 50.875, abs = 0.01)

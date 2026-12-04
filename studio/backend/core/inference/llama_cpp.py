@@ -8318,6 +8318,23 @@ _NEXTN_SKIPPED_WITHOUT_MTP_ARCHS = frozenset(
 )
 # qwen35 loaded NextN unconditionally before b10212 (llama.cpp 82dbc4f017).
 _NEXTN_SKIP_MIN_BUILD = {"qwen35": 10212, "qwen35moe": 10212}
+# Gated-delta-net targets replay pending tokens instead of keeping one recurrent state per
+# drafted token (ggml-org/llama.cpp#31669, b12676): no rollback copies to reserve there.
+_RS_REPLAY_ARCHS = frozenset(
+    {
+        "qwen35",
+        "qwen35moe",
+        "qwen4exp",
+        "clover_moe",
+        "kimi-k3",
+        "kimi-k31",
+        "glm5-next",
+        "glm5next",
+        "bailingmoe3",
+        "raon1",
+    }
+)
+_RS_REPLAY_MIN_BUILD = 12676
 # --tensor-read-lazy predates ggml-org/llama.cpp#27969; a build reads only its own spelling.
 _LAZY_MODE_SPELLINGS: dict[str, tuple[frozenset[str], str]] = {
     "--lazy-mode": (frozenset({"-lzm", "--lazy-mode"}), "LLAMA_ARG_LAZY_MODE"),
@@ -12663,6 +12680,16 @@ class LlamaCppBackend:
             result = None
         self._gguf_tensor_table_cache = (key, result)
         return result
+
+    def _target_keeps_rollback_copies(self) -> bool:
+        """False when the build replays a GDN target's pending tokens; an unknown build keeps the copies."""
+        if getattr(self, "_architecture", None) not in _RS_REPLAY_ARCHS:
+            return True
+        try:
+            build = self.probe_build_number()
+        except Exception:  # noqa: BLE001
+            build = None
+        return build is None or build < _RS_REPLAY_MIN_BUILD
 
     def _unloaded_nextn_bytes(
         self,
@@ -29073,14 +29100,17 @@ class LlamaCppBackend:
                     # (_TARGET_ROLLBACK_SPEC_TYPES): DSpark and DFlash pay them too, draft-simple
                     # does not, so the pass-through arm reads the types instead of assuming every
                     # extras-owned drafter qualifies.
-                    _target_rollback = bool(
-                        _auto_studio_mtp
-                        or _user_mtp_via_extras
-                        or (
-                            _user_draft_via_extras
-                            and _accumulated_spec_types(extra_args, env = _spec_env)
-                            & _TARGET_ROLLBACK_SPEC_TYPES
+                    _target_rollback = (
+                        bool(
+                            _auto_studio_mtp
+                            or _user_mtp_via_extras
+                            or (
+                                _user_draft_via_extras
+                                and _accumulated_spec_types(extra_args, env = _spec_env)
+                                & _TARGET_ROLLBACK_SPEC_TYPES
+                            )
                         )
+                        and self._target_keeps_rollback_copies()
                     )
 
                     # Effective draft depth follows what the child runs on: extras depth wins
