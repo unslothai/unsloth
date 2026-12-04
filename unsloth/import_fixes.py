@@ -24,6 +24,7 @@ from importlib.metadata import version as importlib_version
 from importlib.metadata import PackageNotFoundError
 from packaging.version import Version as TrueVersion
 import re
+import bisect
 import json
 import logging
 import textwrap
@@ -6435,13 +6436,12 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
     restored = []
     try:
         for group_keys in groups.values():
+            sizes = [targets[key].numel() for key in group_keys]
+            id_dtype = torch.int32 if sum(sizes) < 2**31 else torch.int64
             starts, ids, total = [], {}, 0
-            for key in group_keys:
-                n = targets[key].numel()
+            for key, n in zip(group_keys, sizes):
                 starts.append(total)
-                ids[key] = torch.arange(total, total + n, dtype = torch.int64).view(
-                    targets[key].shape
-                )
+                ids[key] = torch.arange(total, total + n, dtype = id_dtype).view(targets[key].shape)
                 total += n
             try:
                 reverted = revert(model, ids)
@@ -6450,12 +6450,12 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
                     f"Unsloth: resume could not map {group_keys[:2]} to the checkpoint ({e})"
                 )
                 continue
-            starts_t = torch.tensor(starts, dtype = torch.int64)
+            starts_t = torch.tensor(starts, dtype = id_dtype)
             values, covered = {}, {}
             for saved_key, where in reverted.items():
                 if saved_key not in unexpected or not torch.is_tensor(where):
                     continue
-                if where.dtype != torch.int64:
+                if where.dtype != id_dtype:
                     continue
                 path = files[saved_key]
                 if path not in handles:
@@ -6465,13 +6465,22 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
                     continue
                 where = where.reshape(-1)
                 saved = saved.reshape(-1)
-                if where.numel() and (int(where.min()) < 0 or int(where.max()) >= total):
+                if not where.numel():
                     continue
-                owner = torch.searchsorted(starts_t, where, right = True) - 1
-                for j in owner.unique().tolist():
+                lo, hi = (int(x) for x in torch.aminmax(where))
+                if lo < 0 or hi >= total:
+                    continue
+                first = bisect.bisect_right(starts, lo) - 1
+                if first == bisect.bisect_right(starts, hi) - 1:
+                    # Usual case (one expert's slice of a fused tensor): no per-element owner search.
+                    parts = [(first, slice(None))]
+                else:
+                    owner = torch.searchsorted(starts_t, where, right = True) - 1
+                    present = torch.bincount(owner, minlength = len(starts)).nonzero()
+                    parts = [(j, owner == j) for j in present.view(-1).tolist()]
+                for j, sel in parts:
                     key = group_keys[j]
-                    sel = owner == j
-                    local = where[sel] - starts[j]
+                    local = (where[sel] - starts[j]).long()
                     if key not in values:
                         values[key] = torch.empty(targets[key].numel(), dtype = saved.dtype)
                         covered[key] = torch.zeros(targets[key].numel(), dtype = torch.bool)
@@ -6492,6 +6501,7 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
 
 
 def patch_trainer_resume_converted_weights():
+    """transformers 5: Trainer resume / load_best_model_at_end left converted (MoE expert) weights stale."""
     if importlib.util.find_spec("transformers") is None:
         return
     try:

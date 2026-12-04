@@ -12,7 +12,10 @@ torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 core_model_loading = pytest.importorskip("transformers.core_model_loading")
 if not hasattr(core_model_loading, "revert_weight_conversion"):
-    pytest.skip("transformers without weight conversions", allow_module_level = True)
+    pytest.skip(
+        "transformers < 5 has no revert_weight_conversion: checkpoints keep the model layout",
+        allow_module_level = True,
+    )
 
 from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM, Trainer, TrainingArguments
 
@@ -120,6 +123,19 @@ def test_checkpoint_is_in_the_release_layout_and_restores_bitwise(tmp_path):
 
     result = dst.load_state_dict(load_file(str(tmp_path / "model.safetensors")), strict = False)
     assert set(result.missing_keys) <= set(restored)
+    assert _equal(src, dst) == []
+
+
+def test_sharded_checkpoint_restores_bitwise(tmp_path):
+    src = _model(0)
+    src.save_pretrained(str(tmp_path), max_shard_size = "20KB")
+    assert (tmp_path / "model.safetensors.index.json").is_file()
+    dst = _model(1)
+    restored = import_fixes.restore_converted_checkpoint_weights(dst, str(tmp_path))
+    assert len(restored) == 4
+    from transformers.trainer_utils import load_sharded_checkpoint
+
+    load_sharded_checkpoint(dst, str(tmp_path), strict = False)
     assert _equal(src, dst) == []
 
 
