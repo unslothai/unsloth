@@ -8064,6 +8064,8 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
+# Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
+_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.5
 _MOE_CACHE_ANY_SPILL_NAME_RE = re.compile(r"(?:^|[^a-z0-9.])qwen4-", re.IGNORECASE)
 
 
@@ -8086,6 +8088,10 @@ def _moe_cache_share_admits(
         resident_share is not None
         and _MOE_CACHE_MIN_RESIDENT_SHARE <= resident_share <= _MOE_CACHE_MAX_RESIDENT_SHARE
     )
+
+
+def _spill_mtp_below_floor(resident_share: Optional[float]) -> bool:
+    return resident_share is not None and resident_share < _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
 
 
 def _moe_spill_raise_keeps_experts(
@@ -26953,6 +26959,7 @@ class LlamaCppBackend:
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
+            _spill_mtp_share: Optional[float] = None
             # The same delta per physical GPU id, when the per-device list applies.
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             # Studio's emitted margins per card, spelled into --fit-target at spawn.
@@ -32239,6 +32246,8 @@ class LlamaCppBackend:
                             ),
                         ):
                             _fit_load_mode = None
+                    if self._moe_cache_on_any_spill(model_path):
+                        _spill_mtp_share = _moe_resident_share_now()
                     if _moe_cache_candidate:
                         _moe_cache_switch = _moe_switch(_MOE_CACHE_ENV)
                         _moe_share = (
@@ -32994,6 +33003,13 @@ class LlamaCppBackend:
                 # buffer regrows past it after the first prompt, so keep that growth free too.
                 _regrowth_mib = 0
                 _regrowth_of = ("Inkling 2", "compute buffer's")
+                # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
+                _spill_mtp_stands_down = (
+                    _spec_canon == "auto"
+                    and spec_draft_n_max is None
+                    and _extra_args_spec_draft_n_max(extra_args) is None
+                    and _spill_mtp_below_floor(_spill_mtp_share)
+                )
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
                     _regrowth_mib = self._inkling2_fit_regrowth_mib(
                         # No -c: the fitter picks the context, from the --fit-ctx floor up.
@@ -33004,7 +33020,7 @@ class LlamaCppBackend:
                         n_parallel = n_parallel,
                         n_ctx_max = None if effective_ctx > 0 else self._context_length,
                     )
-                elif _placed_by_fitter:
+                elif _placed_by_fitter and not _spill_mtp_stands_down:
                     _regrowth_mib = self._spilled_mtp_scratch_mib(
                         model_path, _spec_canon, mtp_draft_path, extra_args
                     )
@@ -33301,7 +33317,8 @@ class LlamaCppBackend:
                             ),
                         )
                     ),
-                    embedded_mtp_spill_keeps = self._moe_cache_on_any_spill(model_path),
+                    embedded_mtp_spill_keeps = self._moe_cache_on_any_spill(model_path)
+                    and not _spill_mtp_stands_down,
                     draft_device = _draft_device,
                 )
                 # Restore the requested spec view, or the spec-mode compare never matches.
