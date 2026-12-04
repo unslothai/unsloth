@@ -4328,8 +4328,7 @@ def patch_block_compile(model):
             type(layer).__name__ in _SKIP_UNLESS_FORCED
             and os.environ.get("UNSLOTH_BLOCK_COMPILE") != "1"
         ):
-            # UNSLOTH_BLOCK_COMPILE=1 still compiles it (for debugging); the message gives the reason, not the override
-            # that brings the failure back.
+            # UNSLOTH_BLOCK_COMPILE=1 still compiles it (debugging only): not advertised, it brings the failure back.
             cause = (
                 f"{type(layer).__name__} is not block compiled: its compiled recompute under gradient "
                 "checkpointing saves tensors out of forward order (CheckpointError)"
