@@ -207,6 +207,33 @@ def _run_cases(rank, world_size, base, out):
         result["gguf_wrote"] = os.path.isdir(mine("gguf"))
         result["all_dtensor_after_gguf"] = _all_dtensor(model) if sharded else None
 
+    def lora_gguf():
+        # save_method="lora": only the LoRA weights are gathered, so the frozen base stays sharded
+        # (DTensor) while the adapter is saved; that save ran under inference_mode and raised
+        # "Cannot set version_counter for inference tensor". The llama.cpp converter is not run.
+        class _Converter(Exception):
+            pass
+
+        def converter(*args, **kwargs):
+            raise _Converter("converter reached")
+
+        model, tokenizer = load()
+        real = save.install_llama_cpp
+        save.install_llama_cpp = converter
+        try:
+            model.save_pretrained_gguf(
+                mine("lora_gguf"), tokenizer, save_method = "lora", quantization_method = "q8_0"
+            )
+            result["lora_gguf_error"] = None
+        except Exception as e:
+            result["lora_gguf_error"] = f"{type(e).__name__}: {e}"
+        finally:
+            save.install_llama_cpp = real
+        result["lora_gguf_wrote"] = os.path.isfile(
+            os.path.join(mine("lora_gguf"), "adapter_model.safetensors")
+        )
+        result["all_dtensor_after_lora_gguf"] = _all_dtensor(model) if sharded else None
+
     def push_gguf():
         model, tokenizer = load()
         huggingface_hub.HfApi = _StubHub
@@ -362,7 +389,7 @@ def _run_cases(rank, world_size, base, out):
         # 10 GiB gathered converts on a 16 GiB card only with the quantized copy counted too.
         result["placement_need"] = fsdp2_save._accelerator_convert_bytes(10 * 1024**3)
 
-    cases = [merged, gguf, push_gguf, placement, restore_devices]
+    cases = [merged, gguf, lora_gguf, push_gguf, placement, restore_devices]
     if sharded:
         cases += [fail, ram, estimate, cgroup]
     if HAS_TORCHAO:
@@ -515,6 +542,21 @@ def test_gguf_runs_on_rank0_only_from_the_same_merge(runs):
     ]
     # The 16-bit checkpoint the converter was handed equals the one-process one.
     _assert_same_files(runs["single_dir"] / "gguf", runs["sharded_dir"] / "gguf")
+
+
+def test_lora_gguf_saves_the_adapter_on_rank0_and_equals_one_process(runs):
+    _no_raise(runs, "lora_gguf")
+    r0, r1 = runs["ranks"][0], runs["ranks"][1]
+    # The adapter save got through to the converter on rank 0; rank 1 gets rank 0's outcome.
+    assert "converter reached" in runs["single"]["lora_gguf_error"]
+    assert "converter reached" in r0["lora_gguf_error"], r0["lora_gguf_error"]
+    assert "converter reached" in r1["lora_gguf_error"], r1["lora_gguf_error"]
+    assert "version_counter" not in r0["lora_gguf_error"] + r1["lora_gguf_error"]
+    assert r0["lora_gguf_wrote"] and not r1["lora_gguf_wrote"]
+    assert r0["all_dtensor_after_lora_gguf"] and r1["all_dtensor_after_lora_gguf"]
+    single = _tensors(runs["single_dir"] / "lora_gguf")
+    assert single and all(".lora_" in k for k in single), sorted(single)
+    _assert_same_files(runs["single_dir"] / "lora_gguf", runs["sharded_dir"] / "lora_gguf")
 
 
 def test_push_to_hub_gguf_uploads_from_rank0_only(runs):
