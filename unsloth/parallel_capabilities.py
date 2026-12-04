@@ -1221,7 +1221,7 @@ _MOE_EVIDENCE = {
     + ("eager: no compiled region",),
     ("qwen3_moe", "lora+experts", True, "ep_cp"): (_EP_CP + "[ep2_cp2-router_aux]",) * 2
     + ("eager: no compiled region",),
-    # OLMoE adapts its expert stacks too; PEFT adapts gpt-oss's attention only (as in its cp cells).
+    # PEFT's all-linear adapts gpt-oss's attention only (as in its cp cells).
     **{
         (family, precision, False, "ep_cp"): (_EP_CP_FAMILY + f"[{family}]",) * 2
         + ("eager: no compiled region",)
