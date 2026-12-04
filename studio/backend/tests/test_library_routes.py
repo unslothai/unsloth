@@ -1694,11 +1694,13 @@ def test_listing_many_projects_reads_the_saved_locations_once(client, monkeypatc
 
 @pytest.fixture(autouse = True)
 def _temp_folders_are_ordinary(monkeypatch):
-    # macOS tmp lives under /private/var, which the real path checks refuse
+    # macOS tmp lives under /private/var, which the real path checks refuse; Windows tmp is denied nowhere.
     monkeypatch.setattr(
         _scan_folders,
         "is_denied_system_path",
-        lambda path: path.startswith(("/etc", "/private/etc", "/usr")),
+        lambda path: _REAL_DENIED(path)
+        if os.name == "nt"
+        else path.startswith(("/etc", "/private/etc", "/usr")),
     )
     monkeypatch.setattr(
         library,
