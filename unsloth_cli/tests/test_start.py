@@ -8078,7 +8078,7 @@ def test_write_pi_user_providers_links_logins_and_merges_providers(tmp_path, mon
     }
     assert json.loads((agent_dir / start._PI_USER_PROVIDERS_MANIFEST).read_text()) == {
         "files": {name: {"mode": "symlink"} for name in start._PI_USER_PROVIDER_FILES},
-        "providers": ["summarizer"],
+        "providers": {"summarizer": start._pi_entry_mark(providers["summarizer"])},
     }
     if os.name != "nt":
         assert (agent_dir / "models.json").stat().st_mode & 0o077 == 0
@@ -8197,6 +8197,27 @@ def test_write_pi_user_providers_copies_only_keys_when_nothing_links(tmp_path, m
     assert json.loads((user_agent_dir / "auth.json").read_text()) == {
         "groq": {"type": "api_key", "key": "sk-groq"}
     }
+
+
+def test_write_pi_user_providers_keeps_entries_replaced_in_the_session(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    monkeypatch.setattr(start, "_link_pi_user_file", lambda source, target: None)
+    start.write_pi_user_providers(agent_dir, True)
+
+    auth = json.loads((agent_dir / "auth.json").read_text())
+    auth["openrouter"] = {"type": "api_key", "key": "sk-or-session"}
+    (agent_dir / "auth.json").write_text(json.dumps(auth))
+    config = json.loads((agent_dir / "models.json").read_text())
+    config["providers"]["summarizer"]["baseUrl"] = "http://session/v1"
+    (agent_dir / "models.json").write_text(json.dumps(config))
+
+    for share in (True, False):
+        start.write_pi_user_providers(agent_dir, share)
+        assert json.loads((agent_dir / "auth.json").read_text())["openrouter"]["key"] == "sk-or-session"
+        assert _pi_providers(agent_dir)["summarizer"]["baseUrl"] == "http://session/v1"
+    assert "sk-or-secret" in (user_agent_dir / "auth.json").read_text()
 
 
 def test_write_pi_user_providers_keeps_logins_made_in_the_session(tmp_path, monkeypatch, capsys):

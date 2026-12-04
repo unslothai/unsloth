@@ -7114,10 +7114,16 @@ def _read_pi_user_json(path: Path) -> Optional[dict]:
         return None
 
 
-def _merge_pi_user_entries(own: dict, user: dict, previous) -> list:
-    for name in previous if isinstance(previous, list) else []:
-        own.pop(name, None)
-    copied = [name for name in user if name not in own]
+def _pi_entry_mark(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys = True).encode()).hexdigest()[:16]
+
+
+def _merge_pi_user_entries(own: dict, user: dict, previous) -> dict:
+    # Drop only copies still unchanged; an entry replaced inside the session is the session's own.
+    for name, mark in (previous if isinstance(previous, dict) else {}).items():
+        if name in own and _pi_entry_mark(own[name]) == mark:
+            del own[name]
+    copied = {name: _pi_entry_mark(user[name]) for name in user if name not in own}
     own.update((name, user[name]) for name in copied)
     return copied
 
