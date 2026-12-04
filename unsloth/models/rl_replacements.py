@@ -6845,8 +6845,13 @@ def _unsloth_grpo_head_hooked(model):
         and weight.shape[0] == weight.shape[1]
     ):
         return False
-    if _unsloth_head_vocab_padded(model, weight):
-        return True
+    if isinstance(weight, torch.Tensor) and weight.dim() == 2:
+        # Inlined (generated trainers embed this source): the forward drops logits past unpadded_vocab_size.
+        _config = getattr(model, "config", None)
+        for _holder in (_config, getattr(_config, "text_config", None)):
+            _unpadded = getattr(_holder, "unpadded_vocab_size", None)
+            if type(_unpadded) is int and 0 < _unpadded < weight.shape[0]:
+                return True
     from torch.nn.modules import module as _module
 
     if (
@@ -8235,7 +8240,6 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_text_configs))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_get_final_logit_softcapping))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_resolve_logit_scales))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_returns_hidden_states))
-RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_head_vocab_padded))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_head_hooked))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_forward_returns_hidden_states))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_hidden_states_signal))
@@ -9645,8 +9649,12 @@ def _unsloth_gkd_dense_head(model):
         return None
     if weight.is_meta or (bias is not None and bias.is_meta):
         return None
-    if _unsloth_head_vocab_padded(model, weight):
-        return None
+    # Inlined (generated trainers embed this source): the forward drops logits past unpadded_vocab_size.
+    _config = getattr(model, "config", None)
+    for _holder in (_config, getattr(_config, "text_config", None)):
+        _unpadded = getattr(_holder, "unpadded_vocab_size", None)
+        if type(_unpadded) is int and 0 < _unpadded < weight.shape[0]:
+            return None
     return head
 
 
@@ -10192,7 +10200,6 @@ for _gkd_item in (
     _unsloth_gkd_canonical,
     _unsloth_gkd_jsd_supported,
     _unsloth_gkd_note_fallback,
-    _unsloth_head_vocab_padded,
     _unsloth_gkd_dense_head,
     _unsloth_gkd_head_hooks,
     _unsloth_global_module_hooks,
@@ -10552,7 +10559,6 @@ for _pref_trainer in ("orpo_trainer", "cpo_trainer"):
         _unsloth_forward_returns_hidden_states,
         _unsloth_grpo_hidden_states_signal,
         _unsloth_pref_returns_hidden_states,
-        _unsloth_head_vocab_padded,
         _unsloth_gkd_dense_head,
         _unsloth_global_module_hooks,
         _unsloth_stock_logps_hook,
@@ -11166,7 +11172,6 @@ for _dpo_item in (
     _unsloth_forward_returns_hidden_states,
     _unsloth_grpo_hidden_states_signal,
     _unsloth_pref_returns_hidden_states,
-    _unsloth_head_vocab_padded,
     _unsloth_gkd_dense_head,
     _unsloth_global_module_hooks,
     _unsloth_gkd_logit_transforms,
@@ -11396,7 +11401,6 @@ for _kto_item in (
     _unsloth_forward_returns_hidden_states,
     _unsloth_grpo_hidden_states_signal,
     _unsloth_pref_returns_hidden_states,
-    _unsloth_head_vocab_padded,
     _unsloth_gkd_dense_head,
     _unsloth_global_module_hooks,
     _unsloth_gkd_logit_transforms,
@@ -12343,7 +12347,6 @@ for _odpo_trainer in ("bco_trainer", "online_dpo_trainer", "xpo_trainer", "nash_
         _unsloth_forward_returns_hidden_states,
         _unsloth_grpo_hidden_states_signal,
         _unsloth_pref_returns_hidden_states,
-        _unsloth_head_vocab_padded,
         _unsloth_gkd_dense_head,
         _unsloth_global_module_hooks,
         _unsloth_gkd_logit_transforms,
