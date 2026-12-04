@@ -594,8 +594,8 @@ def rloo_trainer_fused_logprobs(function_name, function):
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_fused_logprobs)
 
 
-# exp(cap) squared (gradient norm) still fits in float32.
-_RLOO_LOG_RATIO_CAP = float(torch.tensor(torch.finfo(torch.float32).max).log()) / 2
+# log(float32 max) / 2: exp(cap) squared (gradient norm) still fits in float32.
+_RLOO_LOG_RATIO_CAP = 44.361419677734375
 _RLOO_PPO_LOSS = "per_sequence_loss = -torch.min(per_sequence_loss1, per_sequence_loss2)"
 # exp(sequence log-ratio) overflows fp32 past ~88.7 nats (NaN loss and grads). Cap it: positive advantages at
 # log1p(epsilon_high), where TRL's min already picks the constant term; others at _RLOO_LOG_RATIO_CAP.
