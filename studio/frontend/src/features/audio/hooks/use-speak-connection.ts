@@ -26,13 +26,14 @@ export interface SpeakConnection {
   maxSpeed: number;
 }
 
-// One fetch per connection revision for the whole tab; a failure is retried on the next mount.
+// One fetch per connection revision for the whole tab; a failed fetch is retried on the next effect run.
 const speechCatalogs = new Map<string, Promise<readonly ConnectionSpeechModel[]>>();
 
 function speechCatalog(
   connection: ExternalProviderConfig,
 ): Promise<readonly ConnectionSpeechModel[]> {
-  const key = `${connection.id}:${connection.updatedAt}:${connection.hasApiKey}:${connection.sharedByOwner}:${connection.baseUrl}`;
+  // A shared connection's models are the owner's grant, which can change without updatedAt.
+  const key = `${connection.id}:${connection.updatedAt}:${connection.hasApiKey}:${connection.sharedByOwner}:${connection.baseUrl}:${connection.sharedByOwner ? connection.models.join(",") : ""}`;
   let catalog = speechCatalogs.get(key);
   if (!catalog) {
     catalog = fetchOpenAISpeechModels(connection.id).catch(() => {

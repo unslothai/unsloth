@@ -113,6 +113,31 @@ def test_rejects_ineligible_connections_before_using_their_key(catalog, monkeypa
     assert state["requests"] == []
 
 
+def test_refused_base_url_is_a_400_before_using_the_key(catalog, monkeypatch):
+    client, _, state = catalog
+
+    def refuse(_url):
+        raise ValueError("Provider base URL resolves to a private address.")
+
+    monkeypatch.setattr(providers, "validate_provider_base_url", refuse)
+    monkeypatch.setattr(
+        providers, "resolve_provider_api_key_or_400", lambda *a, **k: pytest.fail("read key")
+    )
+    response = client.get("/providers/openai/speech-models")
+    assert response.status_code == 400 and "private address" in response.text
+    assert state["requests"] == []
+
+
+def test_shared_connection_without_speech_models_skips_the_owner_key(catalog, monkeypatch):
+    client, config, state = catalog
+    config["shared_by_owner"] = True
+    monkeypatch.setattr(
+        providers, "resolve_provider_api_key_or_400", lambda *a, **k: pytest.fail("read key")
+    )
+    assert client.get("/providers/openai/speech-models").json() == []
+    assert state["requests"] == []
+
+
 def test_catalog_failure_and_missing_key_have_distinct_errors(catalog):
     client, _, state = catalog
     state["key"] = ""

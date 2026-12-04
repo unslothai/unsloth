@@ -1785,8 +1785,15 @@ async def list_openai_speech_models(
     base_url = config["base_url"] or get_base_url("openai") or ""
     if not is_direct_openai_speech_provider(config["provider_type"], base_url):
         raise HTTPException(status_code = 400, detail = "This requires a direct OpenAI connection.")
+    try:
+        base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
 
     shared = bool(config.get("shared_by_owner"))
+    allowed = set(config.get("models") or []) if shared else None
+    if allowed is not None and allowed.isdisjoint(OPENAI_SPEECH_MODEL_MAX_SPEEDS):
+        return []
     async with provider_config_guard(provider_id, shared_by_owner = shared):
         # Keep the saved key and extra headers bound to the checked endpoint across edits.
         api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
@@ -1816,7 +1823,6 @@ async def list_openai_speech_models(
     if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
         raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
     today = datetime.now(timezone.utc).date()
-    allowed = set(config.get("models") or []) if shared else None
     speech = {}
     for entry in models:
         model = entry.get("id")

@@ -166,3 +166,19 @@ def test_realtime_speech_timeout_applies_per_event_not_to_the_whole_clip(socket)
     audio, _ = asyncio.run(_synthesize(timeout = 0.1))
     with wave.open(io.BytesIO(audio)) as file:
         assert file.getnframes() == 6
+
+
+@pytest.mark.parametrize(
+    "provider_type, base_url, model, expected",
+    [
+        ("openai", "https://api.openai.com/v1", "gpt-realtime-2.1-mini", True),
+        ("openai", "https://api.openai.com/v1", "tts-1", False),
+        ("custom", "https://api.openai.com/v1", "gpt-realtime-2.1-mini", False),
+        ("openai", "https://example.openai.azure.com/openai/v1", "gpt-realtime-2.1-mini", False),
+        ("openai", "http://api.openai.com/v1", "gpt-realtime-2.1-mini", False),
+    ],
+)
+def test_only_direct_openai_connections_use_realtime_speech(
+    provider_type, base_url, model, expected
+):
+    assert realtime.uses_openai_realtime_speech(provider_type, base_url, model) is expected
