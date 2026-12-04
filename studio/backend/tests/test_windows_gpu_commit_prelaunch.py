@@ -400,3 +400,47 @@ def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monke
     assert seen["settled"] == (warning, 2**31 - 1, "/fake/llama-server")
     assert warning in (seen["warning_at_settle"] or "")
     assert warning in (backend._last_load_warning or "")
+    # Readable while the load runs, for the load-progress poll.
+    assert backend.prelaunch_load_notice == warning
+
+
+def test_prelaunch_notice_is_dropped_on_withdraw_and_on_the_next_load():
+    backend = object.__new__(LlamaCppBackend)
+    note = "Pre-launch GPU commit warning."
+    backend._last_load_warning = note
+    backend._prelaunch_load_notice = note
+    backend._withdraw_load_warning_note(note)
+    assert backend.prelaunch_load_notice is None and backend._last_load_warning is None
+    backend._prelaunch_load_notice = note
+    backend._begin_load_warnings()
+    assert backend.prelaunch_load_notice is None
+
+
+@pytest.mark.parametrize(
+    "phase, notice, expected",
+    [
+        ("mmap", "Pre-launch GPU commit warning.", "Pre-launch GPU commit warning."),
+        ("fit", "Pre-launch GPU commit warning.", "Pre-launch GPU commit warning."),
+        ("ready", "Pre-launch GPU commit warning.", None),
+        ("mmap", None, None),
+    ],
+)
+def test_load_progress_carries_the_prelaunch_warning_while_loading(
+    monkeypatch, phase, notice, expected
+):
+    import asyncio
+
+    import routes.inference as route
+
+    class _Llama:
+        prelaunch_load_notice = notice
+
+        def load_progress(self):
+            return {"phase": phase, "bytes_loaded": 1, "bytes_total": 2, "fraction": 0.5}
+
+    monkeypatch.setattr(route.model_slots, "visible_loading", lambda: None)
+    monkeypatch.setattr(route, "_peek_inference_backend", lambda: None)
+    monkeypatch.setattr(route, "get_llama_cpp_backend", lambda: _Llama())
+    resp = asyncio.run(route.get_load_progress(current_subject = "user"))
+    assert resp.phase == phase
+    assert resp.warning == expected

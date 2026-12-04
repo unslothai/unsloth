@@ -9506,6 +9506,8 @@ class LlamaCppBackend:
         self._port: Optional[int] = None
         # Load-in-flight memory notice returned on LoadResponse; _begin_load_warnings clears it per load.
         self._last_load_warning: Optional[str] = None
+        # The pre-launch GPU commit warning, readable while the load is still running.
+        self._prelaunch_load_notice: Optional[str] = None
         # Same, for a quant fallback: the download fills the pair, the launch publishes it.
         self._variant_fallback_warning: Optional[str] = None
         # Why a tensor-parallel request launched with a layer split instead; cleared per load.
@@ -18072,9 +18074,15 @@ class LlamaCppBackend:
         )
         return " ".join(notice for notice in notices if notice) or None
 
+    @property
+    def prelaunch_load_notice(self) -> Optional[str]:
+        """Pre-launch warning of the load in flight, for the load-progress poll; None otherwise."""
+        return getattr(self, "_prelaunch_load_notice", None)
+
     def _begin_load_warnings(self) -> None:
         """Clears the old notice only once a load commits; a rejected try keeps it."""
         self._last_load_warning = None
+        self._prelaunch_load_notice = None
         self.hub_access_warning = None
         # The advice describes the dying child's placement, not its replacement.
         self._last_carveout_advice = None
@@ -18933,6 +18941,8 @@ class LlamaCppBackend:
                 self._record_load_warning(notice)
 
     def _withdraw_load_warning_note(self, note: Optional[str]) -> None:
+        if note and note == getattr(self, "_prelaunch_load_notice", None):
+            self._prelaunch_load_notice = None
         current = self._last_load_warning
         if not note or not current or note not in current:
             return
@@ -35068,6 +35078,7 @@ class LlamaCppBackend:
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
                 if _gpu_commit_prelaunch:
+                    self._prelaunch_load_notice = _gpu_commit_prelaunch
                     if self._last_load_warning:
                         logger.warning(_gpu_commit_prelaunch)
                         self._amend_load_warning(" " + _gpu_commit_prelaunch)
