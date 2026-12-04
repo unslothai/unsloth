@@ -5083,10 +5083,7 @@ _UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
 
 
 def _unsloth_vllm_checkpoint_reverter(model):
-    """transformers >= 5 renames some checkpoint weights on load (Mixtral's block_sparse_moe -> mlp,
-    EXAONE's transformer.h -> model.layers, Gemma 4 Unified's vision_embedder -> embed_vision, ...).
-    vLLM loads and maps checkpoint names, so it refuses or misses these runtime names. Returns
-    (base model, reversed renamings, reversed converters), or None when no name changes (transformers 4)."""
+    """Map transformers >= 5 runtime names back to the checkpoint names vLLM loads; None if no name differs."""
     base = model
     get_base_model = getattr(base, "get_base_model", None)
     if callable(get_base_model):
@@ -5108,12 +5105,10 @@ def _unsloth_vllm_checkpoint_reverter(model):
             conversions = get_model_conversion_mapping(base, add_legacy = False)
             conversions = [c for c in conversions if type(c).__name__ != "PrefixChange"]
         reverse = []
-        # Reversed in reverse order, as transformers' revert_weight_conversion does.
         for conversion in list(conversions or ())[::-1]:
             try:
                 reverse.append(conversion.reverse_transform())
             except Exception:
-                # Quantizer transforms do not reverse and do not rename.
                 continue
         renamings = [c for c in reverse if isinstance(c, WeightRenaming)]
         converters = [c for c in reverse if isinstance(c, WeightConverter)]
@@ -5144,10 +5139,7 @@ def _unsloth_vllm_checkpoint_names(
     items,
     hold_copies = False,
 ):
-    """Map (runtime name, tensor, param) to checkpoint names. A weight transformers fused or split on
-    load (Mixtral's experts) under a renamed module goes back through transformers' own
-    revert_weight_conversion, so vLLM gets the checkpoint layout it loads. hold_copies: the
-    tensors are only valid until the next item (ZeRO-3 / FSDP gathers, in-place PEFT merges)."""
+    """hold_copies: clone tensors held for a joined converter; they are only valid until the next item."""
     reverter = _unsloth_vllm_checkpoint_reverter(model)
     if reverter is None:
         yield from items
@@ -5160,15 +5152,12 @@ def _unsloth_vllm_checkpoint_names(
             with torch.no_grad():
                 reverted = revert_weight_conversion(base, {k: v[0] for k, v in group.items()})
         except Exception:
-            # Unreversible here: send as is, which vLLM refuses loudly rather than skipping silently.
             for name, (tensor, param) in group.items():
                 yield name, tensor, param
             return
         for name, tensor in reverted.items():
             yield name, tensor, None
 
-    # Weights a reversed converter joins (several runtime tensors -> one checkpoint tensor) wait
-    # for the rest of their layer; the rest are reverted one at a time.
     pending, pending_group = {}, None
     for name, tensor, param in items:
         group = _UNSLOTH_VLLM_LAYER_GROUP.match(name)
@@ -5204,7 +5193,6 @@ def _unsloth_vllm_iter_peft_merged(
     fix_name = None,
     keep_packed = None,
 ):
-    """Yield (vLLM name, merged tensor, live param) under the checkpoint names vLLM loads."""
     yield from _unsloth_vllm_checkpoint_names(
         model, _unsloth_vllm_iter_runtime(model, fix_name, keep_packed)
     )

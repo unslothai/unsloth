@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""vLLM weight sync sends the checkpoint names vLLM loads, not transformers >= 5 runtime names.
-
-transformers 5 renames Mixtral's block_sparse_moe to mlp and fuses its experts on load. vLLM's
-Mixtral has no mlp module, so a sync under the runtime names fails at the first weight."""
-
 import copy
 import os
 
@@ -76,7 +71,6 @@ def test_peft_merged_stream_matches_the_checkpoint_vllm_loads(tmp_path):
 
 
 def test_trl_full_model_walk_matches_the_checkpoint_vllm_loads(tmp_path):
-    # Full finetuning: TRL's own VLLMGeneration walk, behind Unsloth's _iter_named_params patch.
     model = _reloaded(
         transformers.MixtralConfig,
         transformers.MixtralForCausalLM,
@@ -99,7 +93,6 @@ def test_trl_full_model_walk_matches_the_checkpoint_vllm_loads(tmp_path):
 
 
 def test_models_without_renamed_weights_stream_runtime_names(tmp_path):
-    # Qwen3-MoE keeps its module names; vLLM loads its fused experts as they are, so nothing changes.
     model = _reloaded(
         transformers.Qwen3MoeConfig,
         transformers.Qwen3MoeForCausalLM,
