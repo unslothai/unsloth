@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4-35B-A3B keeps its Jinja chat template in tokenizer-compat/ (the root tokenizer is remote code). The tokenizer
-Studio loads to encode labels must carry it, or the rows are rendered as ChatML while completion masking reads the
-processor's Qwen4 markers and masks every label."""
+"""Qwen4's Jinja template lives in tokenizer-compat/; without it, labels render as ChatML and get fully masked."""
 
 import ast
 import os
@@ -63,5 +61,4 @@ def test_label_tokenizer_load_goes_through_it():
     source = TRAINER.read_text(encoding = "utf-8")
     start = source.index("def _load_adapter_aware_tokenizer(")
     body = source[start : source.index("\nclass ", start)]
-    # Both the direct load and the adapter-without-tokenizer fallback to its base.
     assert body.count("_with_compat_chat_template(") == 2

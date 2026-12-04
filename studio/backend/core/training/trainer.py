@@ -540,9 +540,6 @@ def _loftq_peft_kwargs(use_loftq) -> dict:
 
 
 def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
-    """A remote-code tokenizer loaded without trust_remote_code has no Jinja template (Qwen4: tiktoken tokenizer at the
-    root); use the one the repo ships in tokenizer-compat/, as Unsloth's loader does, so labels are encoded with the
-    template the loaded processor and the completion masking read."""
     if getattr(tokenizer, "chat_template", None) or kwargs.get("trust_remote_code"):
         return tokenizer
     try:

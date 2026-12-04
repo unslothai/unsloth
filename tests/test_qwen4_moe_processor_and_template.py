@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen4-35B-A3B ships a remote-code (tiktoken) tokenizer and processor; without trust_remote_code the VLM processor
-fallback must still build a Qwen3-VL-style processor (it needs a video processor), and the Jinja chat template the
-repo keeps in tokenizer-compat/ must be found."""
-
 import ast
 import json
 import os
@@ -63,7 +59,6 @@ def test_functions_exist():
 
 
 def _qwen4_like_repo(tmp_path, compat = True):
-    """A Qwen4-35B-A3B layout: remote-code tokenizer / processor at the root, the Jinja template in tokenizer-compat/."""
     from tokenizers import Tokenizer, models, pre_tokenizers
 
     specials = [
@@ -142,7 +137,7 @@ def test_vlm_fallback_builds_a_processor_with_its_video_processor(tmp_path):
             "transformers 4.x Qwen3VLProcessor accepts only a Qwen2 tokenizer class (and has no qwen4_moe)"
         )
     repo = _qwen4_like_repo(tmp_path)
-    # The repo's own processor is remote code: without trust_remote_code AutoProcessor refuses it.
+    # Remote-code processor: AutoProcessor refuses it without trust_remote_code.
     with pytest.raises(Exception):
         transformers.AutoProcessor.from_pretrained(repo, trust_remote_code = False)
     # qwen4_moe maps to Qwen3VLProcessor (transformers 5.26+); qwen3_vl maps there on every release that has it.
@@ -171,7 +166,6 @@ def test_no_compat_folder_gives_none(tmp_path):
 
 
 def test_loader_applies_the_compat_template_only_without_one():
-    """from_pretrained sets it only when neither the processor nor its tokenizer has a template and remote code is off."""
     source = open(VISION, encoding = "utf-8").read()
     call = source.index("_compat_template = _compat_chat_template(")
     guard = source.rindex("if (", 0, call)

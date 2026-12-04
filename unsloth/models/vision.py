@@ -2967,8 +2967,6 @@ def _compat_chat_template(
     local_files_only = False,
     revision = None,
 ):
-    """The Jinja chat template a repo ships in tokenizer-compat/ next to a remote-code tokenizer (Qwen4: the root
-    tokenizer is tiktoken remote code with no Jinja template), else None."""
     try:
         from transformers.utils import cached_file
 
@@ -6021,7 +6019,7 @@ class FastBaseModel:
                 f"needs the processor: `pip install {_audio_backend}`, then load again.",
                 file = sys.stderr,
             )
-        # A remote-code tokenizer loaded without trust_remote_code has no Jinja template; use the repo's compat one.
+        # Remote-code tokenizer without trust_remote_code has no Jinja template: use the repo's compat one.
         if (
             tokenizer is not None
             and not trust_remote_code
