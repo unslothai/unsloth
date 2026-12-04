@@ -699,7 +699,6 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
-        # Overrides scanned first: Trainer's optim_bits override on embeddings is always present.
         if any(
             _unsupported(c)
             for d in (self.mng.index2config, self.mng.pid2config)
