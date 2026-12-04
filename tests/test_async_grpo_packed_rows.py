@@ -25,6 +25,7 @@ NAMES = (
     "_text_prepended_position_ids",
     "_packing_honored",
     "_unsloth_async_grpo_lm_head",
+    "_async_grpo_unsloth_loaded",
     "_async_grpo_mark_tree_routed",
 )
 
@@ -180,10 +181,26 @@ def test_model_trl_tree_routes_is_left_to_trl():
         ns["_unsloth_async_grpo_lm_head"](_fake_fused_head, "fused_lm_head", "tree_fa3")(_LeakyLM())
 
 
+def test_unsloth_loaded_model_keeps_the_self_test_unless_proven():
+    # FastModel's Qwen4-Exp / Qwen4-MoE leak across samples even with TRL's routing; Inkling 2 does not.
+    ns = _load()
+    for unsloth_loaded_ok, marked in ((False, False), (True, True)):
+        model = _LeakyLM()
+        model._unsloth_owned_model = True
+        router = ns["_async_grpo_mark_tree_routed"](lambda m: True, unsloth_loaded_ok)
+        assert router(model) is True
+        assert getattr(model, "_unsloth_trl_tree_routed", False) is marked
+    model = _LeakyLM()
+    model.config.unsloth_version = "2026.12"
+    ns["_async_grpo_mark_tree_routed"](lambda m: True)(model)
+    with pytest.raises(ValueError, match = "attend to each other"):
+        ns["_unsloth_async_grpo_lm_head"](_fake_fused_head, "fused_lm_head", "tree_fa3")(model)
+
+
 def test_trl_tree_routers_are_wrapped_once():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
-    assert '("trl.kernels.tree_qwen4_exp", "patch_tree_qwen4_exp")' in src
-    assert '("trl.kernels.tree_inkling2", "patch_tree_inkling2")' in src
+    assert '("trl.kernels.tree_qwen4_exp", "patch_tree_qwen4_exp", False)' in src
+    assert '("trl.kernels.tree_inkling2", "patch_tree_inkling2", True)' in src
     ns = _load()
     router = ns["_async_grpo_mark_tree_routed"](lambda model: True)
     assert router._unsloth_tree_routed is True

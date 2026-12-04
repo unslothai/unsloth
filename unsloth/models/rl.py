@@ -6434,20 +6434,31 @@ def _unsloth_patch_tree_recurrent(original):
 
 
 # TRL >= 1.20 routes these models' own layers along each sample's tree path, under sdpa / eager, not its tree kernel.
+# The flag: whether that routing also holds on an Unsloth-loaded model (Qwen4-Exp / Qwen4-MoE leak under FastModel).
 _ASYNC_GRPO_TRL_TREE_ROUTERS = (
-    ("trl.kernels.tree_qwen4_exp", "patch_tree_qwen4_exp"),
-    ("trl.kernels.tree_inkling2", "patch_tree_inkling2"),
+    ("trl.kernels.tree_qwen4_exp", "patch_tree_qwen4_exp", False),
+    ("trl.kernels.tree_inkling2", "patch_tree_inkling2", True),
 )
 
 
-def _async_grpo_mark_tree_routed(original):
+def _async_grpo_unsloth_loaded(model):
+    # Set by Unsloth's loaders (the config stamp also survives a save + stock reload: refused, as before).
+    return (
+        getattr(model, "_unsloth_owned_model", False) is True
+        or hasattr(model, "_unsloth_user_float32")
+        or getattr(getattr(model, "config", None), "unsloth_version", None) is not None
+    )
+
+
+def _async_grpo_mark_tree_routed(original, unsloth_loaded_ok = False):
     @functools.wraps(original)
     def router(model, *args, **kwargs):
         routed = original(model, *args, **kwargs)
-        if routed:
-            for candidate in (model, getattr(model, "get_base_model", lambda: None)()):
-                if candidate is not None:
-                    candidate._unsloth_trl_tree_routed = True
+        candidates = [model, getattr(model, "get_base_model", lambda: None)()]
+        candidates = [c for c in candidates if c is not None]
+        if routed and (unsloth_loaded_ok or not any(map(_async_grpo_unsloth_loaded, candidates))):
+            for candidate in candidates:
+                candidate._unsloth_trl_tree_routed = True
         return routed
 
     router._unsloth_tree_routed = True
@@ -7265,14 +7276,18 @@ def patch_trl_async_grpo():
         )
     elif callable(getattr(async_module, "patch_tree_gdn", None)):
         async_module.patch_tree_gdn = _unsloth_patch_tree_gdn(async_module.patch_tree_gdn)
-    for module_name, function_name in _ASYNC_GRPO_TRL_TREE_ROUTERS:
+    for module_name, function_name, unsloth_loaded_ok in _ASYNC_GRPO_TRL_TREE_ROUTERS:
         try:
             kernel_module = importlib.import_module(module_name)
         except Exception:
             continue
         router = getattr(kernel_module, function_name, None)
         if callable(router) and not getattr(router, "_unsloth_tree_routed", False):
-            setattr(kernel_module, function_name, _async_grpo_mark_tree_routed(router))
+            setattr(
+                kernel_module,
+                function_name,
+                _async_grpo_mark_tree_routed(router, unsloth_loaded_ok),
+            )
     tree_attention = getattr(async_module, "TREE_ATTENTION", None)
     for name, flag in heads:
         setattr(
