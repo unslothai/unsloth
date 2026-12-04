@@ -1871,9 +1871,17 @@ def _choose_gguf_shared_graph(compiled_layers, kinds):
         group = [layer for layer in compiled_layers if type(layer) is cls]
         mixes, shared = gguf.choose_shared_graph(group, budget, _layer_kind)
         if shared and mixes:
+            n_shared = sum(
+                bool(layer.__dict__.get("_unsloth_gguf_shared_graph")) for layer in group
+            )
+            note = (
+                "one compiled graph serves them all."
+                if n_shared == len(group)
+                else f"{n_shared} of {len(group)} layers share one compiled graph."
+            )
             _rank0_note(
                 ("gguf_shared_graph", cls.__name__),
-                f"Unsloth: {cls.__name__} has {mixes} GGUF type mixes: one compiled graph serves them all.",
+                f"Unsloth: {cls.__name__} has {mixes} GGUF type mixes: {note}",
             )
 
 

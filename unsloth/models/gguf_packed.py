@@ -474,6 +474,11 @@ def _shared_eligible(module):
     packed = module._parameters.get("weight_packed")
     if packed is None or packed.dim() != 2 or not packed.is_contiguous():
         return False
+    # What _shared_graph_args needs at run time: CUDA residency, the logical row count, the SymInt ops if routed.
+    if not packed.is_cuda or packed.shape[0] != module.out_features:
+        return False
+    if _gguf_route(packed) and not _dequant_cache.GGUF_OPS_SYMBOLIC:
+        return False
     ops = _shared_graph_ops()
     return ops is not None and (ops.types is None or int(module.ggml_type) in ops.types)
 
@@ -521,11 +526,17 @@ def choose_shared_graph(
         shared = len(mixes) > _SHARED_GRAPH_MIXES or _GRAPHS_PER_MIX * len(mixes) > budget
     else:
         shared = _SHARED_GRAPH_MODE == "on"
-    # No Linear can run the shared ops (reference kernels, older zoo): Dynamo compiles per mix anyway.
-    if shared and not any(_shared_eligible(m) for ms in linears.values() for m in ms):
-        shared = False
+    # A layer shares only if every Linear in it can run the shared ops (CUDA, supported type, reference kernels
+    # off): one per-type Linear keeps the layer compiling per mix, so it keeps its static parameter guards too.
+    layer_shared = {
+        id(layer): shared
+        and bool(linears[id(layer)])
+        and all(_shared_eligible(m) for m in linears[id(layer)])
+        for layer in layers
+    }
+    shared = any(layer_shared.values())
     for layer in layers:
-        layer.__dict__["_unsloth_gguf_shared_graph"] = shared
+        layer.__dict__["_unsloth_gguf_shared_graph"] = layer_shared[id(layer)]
         for module in linears[id(layer)]:
             module.__dict__["_unsloth_gguf_shared_choice"] = shared
             if "weight_packed" in module._parameters:
