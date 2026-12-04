@@ -377,9 +377,9 @@ def _route_8bit_blockwise(original):
     def optimizer_update_8bit_blockwise(*args, **kwargs):
         a = bind(args, kwargs)
         if a is not None and not a.get("skip_zeros", False):
-            route = _ROUTES_8BIT.get(a.get("optimizer_name"))
-            if route is not None and route[0](a):
-                ROUTED[route[1]] += 1
+            step, counter = _ROUTES_8BIT.get(a.get("optimizer_name"), (None, None))
+            if step is not None and step(a):
+                ROUTED[counter] += 1
                 return None
         return original(*args, **kwargs)
 
@@ -400,9 +400,9 @@ def _route_32bit(original):
             and not a.get("skip_zeros", False)
             and (a.get("unorm_vec") is None or not a.get("max_unorm", 0.0) > 0.0)
         ):
-            route = _ROUTES_32BIT.get(a.get("optimizer_name"))
-            if route is not None and route[0](a):
-                ROUTED[route[1]] += 1
+            step, counter = _ROUTES_32BIT.get(a.get("optimizer_name"), (None, None))
+            if step is not None and step(a):
+                ROUTED[counter] += 1
                 return None
         return original(*args, **kwargs)
 
