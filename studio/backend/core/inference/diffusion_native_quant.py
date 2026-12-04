@@ -931,8 +931,16 @@ def native_linear_class():
                     raise  # as for the codes: _int_mm needs more, and every plan stays valid
                 except Exception:  # noqa: BLE001 - the same maths in eager below
                     _cut._NATIVE_PLAN.clear()
-            acc = torch._int_mm(xq, self.weight_q.t())
-            return torch.mul(acc, xs).mul_(ws).to(x2.dtype)
+            # The codes budget skips the int32 [M, N]: this fallback keeps the fused path's row budget.
+            acc_rows = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            n = -(-xq.shape[0] // max(acc_rows, 2 * _INT_MM_MIN_ROWS))
+            if n == 1:
+                acc = torch._int_mm(xq, self.weight_q.t())
+                return torch.mul(acc, xs).mul_(ws).to(x2.dtype)
+            out = x2.new_empty(xq.shape[0], self.out_features)
+            for q, s, o in zip(xq.tensor_split(n), xs.tensor_split(n), out.tensor_split(n)):
+                o.copy_(torch.mul(torch._int_mm(q, self.weight_q.t()), s).mul_(ws))
+            return out
 
         def _forward_fused(self, x: Any) -> Any:
             """Chunked compiled forward; None = use eager kernels (also during CUDA graph capture)."""
