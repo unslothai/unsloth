@@ -5069,6 +5069,28 @@ html[data-chat-font] .aui-root {
 	grid-column: 2;
 }
 
+/* Two actions sit side by side under the text, primary first, instead of stacking into a tall toast. */
+[data-sonner-toast][data-styled='true']:has([data-button]):has([data-cancel]) {
+	grid-template-columns: auto auto minmax(0, 1fr);
+}
+
+[data-sonner-toast][data-styled='true']:has([data-button]):has([data-cancel]) [data-content] {
+	grid-column: 1 / -1;
+	grid-row: 1;
+}
+
+[data-sonner-toast][data-styled='true']:has([data-button]):has([data-cancel]) [data-button] {
+	grid-column: 1;
+	grid-row: 2;
+}
+
+[data-sonner-toast][data-styled='true']:has([data-button]):has([data-cancel]) [data-cancel] {
+	grid-column: 2;
+	grid-row: 2;
+	justify-self: start;
+	margin: 0 !important;
+}
+
 [data-sonner-toast][data-styled='true']:has([data-close-button]) {
 	padding-right: calc(52px * var(--ui-space-scale, 1)) !important;
 }
