@@ -2834,8 +2834,7 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
 
 
 def test_keep_base_sizes_hyper_connection_layers_by_their_experts():
-    # Qwen4-35B-A3B: 4 hyper-connection streams of 2048 enter the layer as [B, S, 8192]; DeepSeek-V4 / GLM-5 Next
-    # carry them as [B, S, hc, D]. The experts see one stream: 2048 tokens x top 8 x (2I 1024 + D 2048) bf16.
+    # Qwen4-35B-A3B shapes; experts see one stream: 2048 tokens x top 8 x (2I 1024 + D 2048) bf16.
     M = _load()
 
     class Experts(torch.nn.Module):
@@ -2856,7 +2855,6 @@ def test_keep_base_sizes_hyper_connection_layers_by_their_experts():
         torch.zeros(2048, 2048, dtype = torch.bfloat16, device = "meta"),
     ):
         assert M._kept_bytes_per_layer(layer, experts, hidden) == want
-    # A transposed stack ([E, D, 2I], gpt-oss) keeps the same rows.
     transposed = Experts((256, 2048, 1024))
     assert (
         M._kept_bytes_per_layer(

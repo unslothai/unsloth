@@ -4102,14 +4102,13 @@ def _kept_bytes_per_layer(layer, experts, hidden_states):
     )
     if top_k is None or shape is None or len(shape) != 3:
         return None
-    # Sized from the experts, not the layer input: hyper-connection layers carry their streams as
-    # [B, S, hc * D] (Qwen4) or [B, S, hc, D] (DeepSeek-V4), while the experts see one [tokens, D] stream.
+    # Not from the layer input width: hyper-connection layers pass [B, S, hc * D] (Qwen4) or [B, S, hc, D]
+    # (DeepSeek-V4) while experts see one stream. Each routed row keeps 2I + D = shape[1] + shape[2], either layout.
     tokens = (
         hidden_states.shape[0] * hidden_states.shape[1]
         if hidden_states.dim() >= 3
         else hidden_states.shape[0]
     )
-    # Each routed row keeps its gate_up output (2I) and its down output (D): shape[1] + shape[2] in either layout.
     return tokens * top_k * (shape[1] + shape[2]) * hidden_states.element_size()
 
 
