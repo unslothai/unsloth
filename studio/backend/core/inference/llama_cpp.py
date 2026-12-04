@@ -4386,6 +4386,9 @@ _TP_UNMEASURED_CTX = 4096
 # Auto offload context when no GPU subset holds the model; prefers a chat-useful size, kept separate from _FIT_MIN_CTX (search and Apple floor).
 _AUTO_OFFLOAD_CTX = 8192
 
+# Share of the GPU budget Auto may give a spilling MoE's context: --fit offloads its routed experts first.
+_SPILLED_MOE_CTX_SHARE = 0.25
+
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
 _APPLE_AUTO_CTX = 65536
 
@@ -7965,6 +7968,45 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
+def _spilled_moe_auto_ctx(
+    floor: int,
+    ceiling: int,
+    budget_bytes: float,
+    dense_bytes: float,
+    ctx_bytes: Callable[[int], float],
+    grow_bytes: Callable[[int], float],
+    *,
+    share: Optional[float] = None,
+    step: int = 256,
+    holds: Optional[Callable[[int], bool]] = None,
+) -> int:
+    """Largest ctx in [floor, ceiling] that fits the budget beside dense_bytes, with growth within share and
+    ``holds(ctx)`` true; else floor."""
+    if ceiling <= floor or budget_bytes <= 0 or dense_bytes <= 0:
+        return floor
+    share = _SPILLED_MOE_CTX_SHARE if share is None else share
+
+    def _fits(ctx: int) -> bool:
+        return (
+            grow_bytes(ctx) <= share * budget_bytes
+            and dense_bytes + ctx_bytes(ctx) <= budget_bytes
+            and (holds is None or holds(ctx))
+        )
+
+    lo, hi = floor // step, ceiling // step
+    if hi <= lo or not _fits(lo * step):
+        return floor
+    if _fits(hi * step):
+        return max(floor, hi * step)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if _fits(mid * step):
+            lo = mid
+        else:
+            hi = mid
+    return max(floor, lo * step)
+
+
 def _moe_resident_expert_share(
     shortfall_bytes: Optional[float], expert_bytes: Optional[int]
 ) -> Optional[float]:
@@ -7974,17 +8016,27 @@ def _moe_resident_expert_share(
     return min(1.0, max(0.0, 1.0 - float(shortfall_bytes) / float(expert_bytes)))
 
 
+# Qwen4 takes the cache whenever routed experts spill, below the band too. Other qwen4exp models (Flash-Next)
+# keep the band, so the model is told apart by name: a model id, path or GGUF general.name starting "Qwen4-".
+_MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
+_MOE_CACHE_ANY_SPILL_NAME_RE = re.compile(r"(?:^|[^a-z0-9.])qwen4-", re.IGNORECASE)
+
+
 def _moe_cache_share_admits(
     resident_share: Optional[float],
     *,
     drafter: bool,
     switch: str = "auto",
+    any_spill: bool = False,
 ) -> bool:
-    """Whether ``--moe-cache-mib auto`` beats the --fit split at this resident share."""
+    """Whether ``--moe-cache-mib auto`` beats the --fit split at this resident share; ``any_spill``
+    admits every spilled share (see _MOE_CACHE_ANY_SPILL_NAME_RE)."""
     if switch != "auto":
         return switch == "on"
     if drafter and not _MOE_CACHE_WITH_DRAFTER:
         return False
+    if any_spill:
+        return resident_share is not None and resident_share < 1.0
     return (
         resident_share is not None
         and _MOE_CACHE_MIN_RESIDENT_SHARE <= resident_share <= _MOE_CACHE_MAX_RESIDENT_SHARE
@@ -8044,9 +8096,9 @@ _LAZY_READ_TENSORS = _LOOKUP_LAZY_READ_TENSORS
 _LAZY_READ_AUTO_MIN_BYTES = _LOOKUP_LAZY_READ_AUTO_MIN_BYTES
 _LAZY_RESIDENT_MARGIN_FRAC = 0.10
 # Embedded NextN/MTP heads llama.cpp skips at load unless --spec-type draft-mtp, measured:
-# Nemotron 3.5 Super: b11642 + ggml-org#30520; qwen35*, glm5-next/glm5next: b12776.
+# Nemotron 3.5 Super: b11642 + ggml-org#30520; qwen35*, glm5-next/glm5next: b12776; qwen4exp: ggml-org 59b7165.
 _NEXTN_SKIPPED_WITHOUT_MTP_ARCHS = frozenset(
-    {"nemotron_h_moe", "qwen35", "qwen35moe", "glm5-next", "glm5next"}
+    {"nemotron_h_moe", "qwen35", "qwen35moe", "glm5-next", "glm5next", "qwen4exp"}
 )
 # qwen35 loaded NextN unconditionally before b10212 (llama.cpp 82dbc4f017).
 _NEXTN_SKIP_MIN_BUILD = {"qwen35": 10212, "qwen35moe": 10212}
@@ -9476,6 +9528,7 @@ class LlamaCppBackend:
         self._ssm_group_count: Optional[int] = None
         self._ssm_conv_kernel: Optional[int] = None
         self._kda_head_dim: Optional[int] = None
+        self._gguf_general_name: Optional[str] = None
         # Last N layers reuse earlier KV (Gemma 3n / Gemma 4 shared_kv_layers).
         self._shared_kv_layers: Optional[int] = None
         # MTP head count (llama.cpp #22673); >0 enables --spec-type draft-mtp.
@@ -12372,11 +12425,16 @@ class LlamaCppBackend:
         self._gguf_tensor_table_cache = (key, result)
         return result
 
-    def _unloaded_nextn_bytes(self, model_path: Optional[str]) -> int:
+    def _unloaded_nextn_bytes(
+        self,
+        model_path: Optional[str],
+        *,
+        experts_only: bool = False,
+    ) -> int:
         """Bytes of the embedded NextN/MTP blocks llama.cpp leaves unloaded without
         ``--spec-type draft-mtp`` (nextn_flags marks them TENSOR_SKIP unless load_mtp).
         Only for architectures measured to skip them; 0 when unknown or unreadable."""
-        from core.inference.offload_layout import _BLOCK_RE
+        from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
 
         nextn = int(getattr(self, "_nextn_predict_layers", None) or 0)
         n_blocks = int(getattr(self, "_n_layers", None) or 0)
@@ -12399,7 +12457,11 @@ class LlamaCppBackend:
 
         def in_head(name: str) -> bool:
             match = _BLOCK_RE.match(name)
-            return bool(match) and int(match.group(1)) >= first
+            return (
+                bool(match)
+                and int(match.group(1)) >= first
+                and (not experts_only or bool(_MOE_EXPERT_RE.match(match.group(2))))
+            )
 
         try:
             return sum(
@@ -19571,6 +19633,69 @@ class LlamaCppBackend:
         )
         return bounded
 
+    def _moe_cache_on_any_spill(self, model_path: Optional[str]) -> bool:
+        """Qwen4 by name among qwen4exp models: model id, path or GGUF general.name."""
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        if arch != _MOE_CACHE_ANY_SPILL_ARCH:
+            return False
+        names = (
+            getattr(self, "_model_identifier", None),
+            model_path,
+            getattr(self, "_gguf_general_name", None),
+        )
+        return any(_MOE_CACHE_ANY_SPILL_NAME_RE.search(str(n)) for n in names if n)
+
+    def _spilled_moe_context(
+        self,
+        model_path: Optional[str],
+        floor: int,
+        ceiling: int,
+        subsets,
+        *,
+        subset_bytes: Callable[[int, Any], float],
+        budget_mib: Callable[[Any], float],
+        kv_bytes: Callable[[int], float],
+        mtp_bytes: Callable[[int], float],
+        cc_bytes: Callable[..., float],
+        unloaded_expert_bytes: int = 0,
+        launch_holds: Optional[Callable[[int], bool]] = None,
+    ) -> int:
+        if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
+            return floor
+        try:
+            scan = self._gguf_tensor_scan(model_path)
+        except Exception:
+            scan = None
+        # subset_bytes already dropped an unloaded embedded head, its experts included.
+        experts = (int(scan[2]) if scan else 0) - max(0, int(unloaded_expert_bytes or 0))
+        if experts <= 0:
+            return floor
+        for n_gpus, subset in subsets:
+            dense = subset_bytes(n_gpus, subset) - experts
+            budget = budget_mib(subset) * 1024 * 1024
+            if dense <= 0 or budget <= 0:
+                continue
+            base = mtp_bytes(floor)
+            ctx = _spilled_moe_auto_ctx(
+                floor,
+                ceiling,
+                budget,
+                dense,
+                lambda c, n = n_gpus: kv_bytes(c) + mtp_bytes(c) + cc_bytes(c, n),
+                lambda c, n = n_gpus, base = base: kv_bytes(c)
+                + max(0, mtp_bytes(c) - base)
+                + cc_bytes(c, n),
+                holds = launch_holds,
+            )
+            if ctx > floor:
+                return ctx
+        return floor
+
     def _target_kv_excludes_nextn(self) -> bool:
         """Whether target KV skips MTP blocks: hybrid recurrent yes; other archs only if listed in _TARGET_KV_EXCLUDES_NEXTN_ARCHS; unknown keeps all."""
         if not self._nextn_predict_layers:
@@ -21676,6 +21801,7 @@ class LlamaCppBackend:
         self._ssm_group_count = None
         self._ssm_conv_kernel = None
         self._kda_head_dim = None
+        self._gguf_general_name = None
         self._shared_kv_layers = None
         self._nextn_predict_layers = None
         self._architecture = None
@@ -21705,6 +21831,7 @@ class LlamaCppBackend:
                 "general.base_model.0.name",
                 "general.name",
                 "general.basename",
+                "general.name",
                 "general.organization",
                 "general.size_label",
                 "general.finetune",
@@ -21962,6 +22089,7 @@ class LlamaCppBackend:
                     hf_repo_candidates,
                 )
 
+            self._gguf_general_name = general.get("general.name") or general.get("general.basename")
             # Only a complete walk means _architecture None is 'declares none', not 'read stopped early'.
             self._gguf_header_parsed = kv_complete
 
@@ -29830,6 +29958,46 @@ class LlamaCppBackend:
                                         gpu_indices = sorted(idx for idx, _ in subset)
                                         use_fit = False
                                         break
+                                    else:
+                                        # Still spilling: experts offload first, so the chat floor wastes the card.
+                                        _moe_ctx = self._spilled_moe_context(
+                                            model_path,
+                                            effective_ctx,
+                                            _ctx_before_fit,
+                                            _subsets,
+                                            subset_bytes = _subset_ms,
+                                            budget_mib = lambda s: _pool_budget_mib(s, pin_fraction),
+                                            kv_bytes = _kv_bytes,
+                                            mtp_bytes = _mtp_bytes,
+                                            cc_bytes = _cc_bytes,
+                                            unloaded_expert_bytes = (
+                                                self._unloaded_nextn_bytes(
+                                                    model_path, experts_only = True
+                                                )
+                                                if _nextn_unloaded
+                                                else 0
+                                            ),
+                                            # The launch keeps every GPU, so each must hold its compute reserve.
+                                            launch_holds = lambda c, _g = tuple(ranked): (
+                                                self._every_gpu_holds_reserve(
+                                                    (_gpu_usable(g, pin_fraction) for g in _g),
+                                                    (_pipeline_overhead_bytes if len(_g) > 1 else 0)
+                                                    + _cc_bytes(c, len(_g)) // len(_g),
+                                                )
+                                            ),
+                                        )
+                                        if _moe_ctx > effective_ctx:
+                                            logger.info(
+                                                "Auto context for a spilling MoE: %d tokens (routed experts "
+                                                "offload to host RAM first; the context takes at most %d%% of "
+                                                "the GPU budget).",
+                                                _moe_ctx,
+                                                round(_SPILLED_MOE_CTX_SHARE * 100),
+                                            )
+                                            effective_ctx = _moe_ctx
+                                            max_available_ctx = max(
+                                                max_available_ctx or 0, _moe_ctx
+                                            )
 
                     elif gpus:
                         # Without KV metadata llama.cpp owns the fit; keep the Auto default of the measured offload path.
@@ -31694,7 +31862,10 @@ class LlamaCppBackend:
                             _moe_resident_share_now() if _moe_cache_switch == "auto" else None
                         )
                         if not _moe_cache_share_admits(
-                            _moe_share, drafter = _mtp_will_engage, switch = _moe_cache_switch
+                            _moe_share,
+                            drafter = _mtp_will_engage,
+                            switch = _moe_cache_switch,
+                            any_spill = self._moe_cache_on_any_spill(model_path),
                         ):
                             _moe_cache_candidate = False
                             if _moe_cache_switch == "off":
