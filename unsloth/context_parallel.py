@@ -3414,14 +3414,13 @@ def _batch_digest_keys(inputs):
 
 
 def batch_digest(inputs) -> str:
-    """sha256 over the batch keys peers must agree on (tokens, labels, masks, positions, packing, media)."""
     import hashlib
 
     digest = hashlib.sha256()
     for name in _batch_digest_keys(inputs):
         tensor = inputs.get(name)
         if isinstance(tensor, (list, tuple)) and all(isinstance(v, int) for v in tensor):
-            tensor = torch.tensor(tensor, dtype = torch.int64)  # packed_seq_lengths as a plain list
+            tensor = torch.tensor(tensor, dtype = torch.int64)
         if isinstance(tensor, torch.Tensor):
             digest.update(f"{name}:{tuple(tensor.shape)}:{tensor.dtype}".encode())
             # A byte view hashes bf16 / fp16 pixels too (numpy has no bfloat16).

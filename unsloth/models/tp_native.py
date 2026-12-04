@@ -7747,8 +7747,7 @@ def _tp_router_aux(trainer, tp):
 
 
 def _check_same_tp_batch(inputs, tp_mesh):
-    """Tensor parallel peers compute one forward together: they must hold the same rows (a per-rank random
-    transform or a dataloader sharded by global rank silently trains on mixed shards otherwise)."""
+    """tp peers compute one forward together; differing rows would silently train on mixed shards."""
     import torch.distributed as dist
 
     if (
@@ -7770,7 +7769,6 @@ def _check_same_tp_batch(inputs, tp_mesh):
 
 
 def _tp_first_batch_check(trainer, tp_mesh):
-    """The first training step compares a digest of its batch over the tp group (once: one small gather)."""
     if tp_mesh is None or tp_mesh.size() <= 1:
         return
     original = trainer.training_step

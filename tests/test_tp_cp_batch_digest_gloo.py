@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""First-step batch digests on a gloo world of 2: tensor parallel peers now compare their first batch over the tp
-group (they had no check), and the context parallel digest covers packed_seq_lengths (segment boundaries of a
-packed row without position_ids), also when the collator passes it as a plain list."""
+"""First-step batch digests on gloo: tp peers compare their first batch; the cp digest covers packed_seq_lengths
+(tensor or plain list)."""
 
 from __future__ import annotations
 
@@ -88,7 +87,7 @@ def _worker(rank, port, out_dir):
             dict(base, packed_seq_lengths = torch.tensor([6 + rank, 10 - rank])),
             manager,
         )
-        # The trainer hook: the first step gathers (and raises on a mismatch), later steps never gather.
+        # Only the first step gathers.
         trainer = _Trainer()
         tpn._tp_first_batch_check(trainer, mesh)
         out = [trainer.training_step(None, base, 7)]
