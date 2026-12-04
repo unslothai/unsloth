@@ -26,6 +26,7 @@ def d(monkeypatch):
     monkeypatch.setattr(mod, "compile_eligible", lambda *a, **k: state["compile"])
     monkeypatch.setattr(mod, "native_quant_scheme", lambda *a, **k: state["native"])
     monkeypatch.setattr(cr, "eager_route_ready", lambda ordinal = None: state["route"])
+    monkeypatch.setattr(mod, "_auto_bf16_capability", lambda target: state.get("cap", (8, 9)))
     target = types.SimpleNamespace(device = "cuda", backend = "cuda", dtype = torch.bfloat16, ordinal = 0)
     return mod, state, target
 
@@ -52,6 +53,18 @@ def test_low_vram_without_compile_picks_int8_where_the_route_serves(d):
     state["native"] = None  # family deny list / no native offload host
     assert pick(target, fam, "low_vram", "default") is None
     state["native"] = "int8"
+    # measured (family, card) pairs only
+    assert (
+        pick(target, types.SimpleNamespace(name = "qwen-image-2.1"), "low_vram", "default")
+        is not None
+    )
+    assert (
+        pick(target, types.SimpleNamespace(name = "flux.2-klein-4b"), "low_vram", "default") is None
+    )
+    for cap in ((8, 0), (8, 6), (9, 0), (12, 0), None):
+        state["cap"] = cap
+        assert pick(target, fam, "low_vram", "default") is None
+    state["cap"] = (8, 9)
     import torch
 
     for other in (

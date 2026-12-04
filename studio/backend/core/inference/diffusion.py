@@ -4826,6 +4826,16 @@ def _auto_quant_eager_reason(
     return reason
 
 
+# (family, NVIDIA capability) pairs where AUTO's streamed uncompiled int8 was measured faster than streamed bf16 and
+# within the image AUTO INT8 bar (LPIPS <= 0.10 vs bf16, diffusion_families). Other pairs keep bf16 until measured.
+_AUTO_STREAMED_EAGER_INT8 = frozenset(
+    {
+        ("flux.3-klein", (8, 9)),
+        ("qwen-image-2.1", (8, 9)),
+    }
+)
+
+
 def _auto_streamed_eager_int8_reason(
     target: Any, fam: Any, memory_mode: Optional[str], speed_mode: Optional[str]
 ) -> Optional[str]:
@@ -4846,6 +4856,12 @@ def _auto_streamed_eager_int8_reason(
         import torch
 
         if getattr(target, "dtype", None) != torch.bfloat16:
+            return None
+        cap = _auto_bf16_capability(target)
+        if (
+            str(getattr(fam, "name", None) or ""),
+            tuple(cap or ()),
+        ) not in _AUTO_STREAMED_EAGER_INT8:
             return None
         if compile_eligible(target, is_gguf = False, family = fam, probe = False):
             return None
