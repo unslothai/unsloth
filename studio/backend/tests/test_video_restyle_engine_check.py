@@ -18,7 +18,7 @@ _CPU_LISTING = "CPU\tAMD EPYC\n"
 @pytest.fixture
 def server(tmp_path, monkeypatch):
     monkeypatch.setenv(rs.DIR_ENV, str(tmp_path / "restyle"))
-    monkeypatch.setattr(vr, "_ENGINE_PROBE_CACHE", {})
+    monkeypatch.setattr(vr, "_ENGINE_PROBE_CACHE", {}, raising = False)
     binary = tmp_path / "bin" / "sd-server"
     binary.parent.mkdir()
     binary.write_bytes(b"\x7fELF" + vr._COSMOS3_MARKER)

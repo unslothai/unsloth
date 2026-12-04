@@ -58,6 +58,8 @@ def clean_env(tmp_path, monkeypatch):
     monkeypatch.delenv(vr.MODEL_ENV, raising = False)
     monkeypatch.delenv(vr.VAE_ENV, raising = False)
     monkeypatch.setenv(rs.DIR_ENV, str(tmp_path / "restyle"))
+    # The fake sd-server files here cannot execute; the engine probe has its own tests.
+    monkeypatch.setattr(vr, "engine_problem", lambda binary: None)
     # _FakeHub serves its files from tmp_path/hub, standing in for Studio's Hub cache entry of the repo.
     monkeypatch.setattr(rs, "_hub_repo_dir", lambda repo = rs.MODEL_ID: tmp_path / "hub")
     # The fake VAE has 2 tensors, not the release's 196.
