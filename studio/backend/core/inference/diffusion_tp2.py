@@ -1343,6 +1343,13 @@ def place_atomically(
                 delattr(pipe, "_unsloth_tp2")
         raise
     commit(tr, logger)
+    try:
+        from .diffusion_multigpu import note_tensor_parallel
+        record = getattr(tr, TP_ATTR, None)
+        note_tensor_parallel(pipe, (record or {}).get("devices") or ())
+    except Exception as exc:  # noqa: BLE001 - status only
+        if logger is not None:
+            logger.warning("diffusion.tp2: placement status not updated: %s", exc)
     return out, plan
 
 

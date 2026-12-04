@@ -98,11 +98,25 @@ def _run_case(native, case):
         at_lookup.append(isinstance(table.weight, DTensor))
         return grad
 
+    lookup_hook_calls = [0]
+
     def _lookup_hook(module, args, output):
+        lookup_hook_calls[0] += 1
         if output.requires_grad:
             output.register_hook(_at_embedding_backward)
 
     table.register_forward_hook(_lookup_hook)
+    unshards = [0]
+    group = getattr(table, "_get_fsdp_state", lambda: None)()
+    group = getattr(group, "_fsdp_param_group", None)
+    if group is not None:
+        real_unshard = group.unshard
+
+        def counted_unshard(*args, **kwargs):
+            unshards[0] += 1
+            return real_unshard(*args, **kwargs)
+
+        group.unshard = counted_unshard
     trainable = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.SGD(trainable, lr = 0.5)
     g = torch.Generator().manual_seed(100 + rank)
@@ -126,7 +140,11 @@ def _run_case(native, case):
                     )  # numpy pickles by value (a tensor would outlive its rank)
         optimizer.step()
         optimizer.zero_grad(set_to_none = True)
+    row = sys.modules.get("unsloth.models.fsdp2_row_embedding")
     return {
+        "row_calls": dict(row.ROW_SHARDED_CALLS) if row is not None else None,
+        "table_unshards": unshards[0],
+        "lookup_hook_calls": lookup_hook_calls[0],
         "splits": counter[0] - before,
         "extra_units": len(model._unsloth_fsdp2_extra_units),
         "reshard_after_forward": bool(model._unsloth_fsdp2_layout.get("reshard_after_forward")),
@@ -270,3 +288,80 @@ def test_the_table_is_split_by_default_with_layer_major_windows_on():
         assert r["splits"] == 1 and r["extra_units"] == 1, (rank, r["splits"])
     for rank, r in _run("full", {"UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING": "0"}).items():
         assert r["splits"] == 0 and r["extra_units"] == 0, (rank, r["splits"])
+
+
+_ROW = {**_ON, "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING": "1"}
+
+
+@pytest.mark.parametrize("case", ["full", "lora", "ga_skip", "ga_each", "ga_defer", "layer_major"])
+def test_row_sharded_input_embedding_is_never_gathered_and_trains_alike(case):
+    pytest.importorskip("transformers")
+    if case == "lora":
+        pytest.importorskip("peft")
+    run_case = "full" if case == "layer_major" else case
+    env = dict(_ROW, UNSLOTH_FSDP2_LAYER_MAJOR = "1") if case == "layer_major" else _ROW
+    base = dict(_ON, UNSLOTH_FSDP2_LAYER_MAJOR = "1") if case == "layer_major" else _ON
+    row = _run(run_case, env)
+    split = _run(run_case, base)
+    n = 6 if case.startswith("ga_") else 3
+    for rank in (0, 1):
+        r, s = row[rank], split[rank]
+        assert r["splits"] == 1 and r["extra_units"] == 1, (rank, r["splits"])
+        assert r["row_calls"]["forward"] == n and r["row_calls"]["backward"] == n, (
+            rank,
+            r["row_calls"],
+        )
+        assert r["row_calls"]["plain"] == 0, (rank, r["row_calls"])
+        assert r["table_unshards"] == 0, (rank, r["table_unshards"])
+        assert r["lookup_hook_calls"] == s["lookup_hook_calls"] == n, (rank, r, s)
+        assert r["sharded_at_embedding_backward"] == [True] * n, rank
+        assert s["table_unshards"] > 0, (rank, s["table_unshards"])
+        assert r["losses"][0] == s["losses"][0], (rank, r["losses"], s["losses"])
+        torch.testing.assert_close(
+            torch.tensor(r["losses"]), torch.tensor(s["losses"]), rtol = 1e-5, atol = 1e-6
+        )
+        assert sorted(r["grads"]) == sorted(s["grads"]) and r["grads"], rank
+        for name, grad in r["grads"].items():
+            torch.testing.assert_close(
+                torch.from_numpy(grad),
+                torch.from_numpy(s["grads"][name]),
+                rtol = 1e-5,
+                atol = 1e-7,
+                msg = name,
+            )
+
+
+def test_row_sharded_embedding_refuses_what_it_cannot_serve():
+    import types
+
+    from torch.distributed.tensor import Shard
+
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_row_embedding_test",
+        os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "unsloth",
+            "models",
+            "fsdp2_row_embedding.py",
+        ),
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mesh = types.SimpleNamespace(ndim = 1)
+
+    class Scaled(torch.nn.Embedding):
+        def forward(self, x):
+            return super().forward(x) * 2.0
+
+    plain = torch.nn.Embedding(8, 4)
+    assert "not an FSDP2 sharded DTensor" in mod.row_sharded_embedding_problem(plain, mesh)
+    assert "overrides" in mod.row_sharded_embedding_problem(Scaled(8, 4), mesh)
+    assert "max_norm" in mod.row_sharded_embedding_problem(
+        torch.nn.Embedding(8, 4, max_norm = 1.0), mesh
+    )
+    assert "HSDP" in mod.row_sharded_embedding_problem(plain, types.SimpleNamespace(ndim = 2))
+    assert "offload" in mod.row_sharded_embedding_problem(plain, mesh, cpu_offload = True)
+    assert Shard(0).is_shard()

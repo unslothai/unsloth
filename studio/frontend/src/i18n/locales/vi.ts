@@ -4946,7 +4946,7 @@ export const vi = {
       memory: "Bộ nhớ",
       optimizer: "Trình tối ưu hóa",
       optimizerTooltip:
-        "Thuật toán tối ưu hóa. Các biến thể 8-bit giảm mức sử dụng bộ nhớ. Nên dùng Fused cho mô hình thị giác.",
+        "Thuật toán tối ưu hóa. Các biến thể 8-bit giảm mức sử dụng bộ nhớ. Nên dùng Fused cho mô hình thị giác. Lion và AdEMAMix thường cần tốc độ học thấp hơn AdamW.",
       optimizerTooltipMlx:
         "Thuật toán tối ưu hóa. AdamW là mặc định. Lion dùng ít bộ nhớ hơn nhưng thường cần tốc độ học thấp hơn.",
       lrScheduler: "Bộ lập lịch LR",
@@ -4955,10 +4955,17 @@ export const vi = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "Tuyến tính",
@@ -5050,6 +5057,8 @@ export const vi = {
         learningRatePositive: "Hãy nhập tốc độ học lớn hơn 0.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        cptLoraTargetRequired:
+          "Hãy chọn ít nhất một mô-đun chiếu, chẳng hạn q_proj. embed_tokens và lm_head được huấn luyện cùng LoRA, không thể tự huấn luyện riêng.",
         decisionColumnsMissing:
           "Mô hình quyết định cần các cột state, questions và gold (hoặc answers). Còn thiếu: {columns}.",
         decisionOwnerOnly:

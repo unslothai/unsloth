@@ -54,6 +54,20 @@ function formatOptimizerLabel(
       return t("studio.params.optimizerOptions.adamwTorch");
     case "adamw_torch_fused":
       return t("studio.params.optimizerOptions.adamwTorchFused");
+    case "adamw_torch_8bit":
+      return t("studio.params.optimizerOptions.adamwTorch8bit");
+    case "adamw_4bit_unsloth":
+      return t("studio.params.optimizerOptions.adamw4bitUnsloth");
+    case "lion_8bit":
+      return t("studio.params.optimizerOptions.lion8bit");
+    case "paged_lion_8bit":
+      return t("studio.params.optimizerOptions.pagedLion8bit");
+    case "ademamix_8bit":
+      return t("studio.params.optimizerOptions.ademamix8bit");
+    case "paged_ademamix_8bit":
+      return t("studio.params.optimizerOptions.pagedAdemamix8bit");
+    case "muon":
+      return t("studio.params.optimizerOptions.muon");
     default:
       return fallback;
   }

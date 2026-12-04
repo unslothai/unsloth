@@ -11,6 +11,7 @@ import re
 import time
 import uuid
 from contextlib import closing
+from datetime import date, datetime, timezone
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -26,6 +27,7 @@ from auth.authentication import (
 
 from routes.provider_credentials import (
     current_credential_write,
+    provider_config_guard,
     require_ui_session,
     resolve_provider_api_key_or_400,
     serialize_provider_config,
@@ -33,6 +35,10 @@ from routes.provider_credentials import (
 from core.inference.key_exchange import (
     get_public_key_fingerprint,
     get_public_key_pem,
+)
+from core.inference.openai_realtime_speech import (
+    OPENAI_SPEECH_MODEL_MAX_SPEEDS,
+    is_direct_openai_speech_provider,
 )
 from core.inference.providers import (
     answers_decisions_only,
@@ -70,6 +76,7 @@ from models.providers import (
     ProviderModelInfo,
     ProviderResponse,
     ProviderRegistryEntry,
+    ProviderSpeechModelInfo,
     ProviderTestRequest,
     ProviderTestResult,
     ProviderUpdate,
@@ -1762,6 +1769,82 @@ async def list_provider_models(
         ) from None
     finally:
         await client.close()
+
+
+@router.get("/{provider_id}/speech-models", response_model = list[ProviderSpeechModelInfo])
+async def list_openai_speech_models(
+    provider_id: str, via_api_key: bool = Depends(authenticated_via_api_key)
+):
+    """List supported, active speech models from the saved OpenAI project's live catalog."""
+    require_ui_session(via_api_key)
+    config = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if config is None:
+        raise HTTPException(status_code = 404, detail = "Connection not found.")
+    if not config["is_enabled"]:
+        raise HTTPException(status_code = 400, detail = "Connection is disabled.")
+    base_url = config["base_url"] or get_base_url("openai") or ""
+    if not is_direct_openai_speech_provider(config["provider_type"], base_url):
+        raise HTTPException(status_code = 400, detail = "This requires a direct OpenAI connection.")
+    try:
+        base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    shared = bool(config.get("shared_by_owner"))
+    allowed = set(config.get("models") or []) if shared else None
+    if allowed is not None and allowed.isdisjoint(OPENAI_SPEECH_MODEL_MAX_SPEEDS):
+        return []
+    async with provider_config_guard(provider_id, shared_by_owner = shared):
+        # Keep the saved key and extra headers bound to the checked endpoint across edits.
+        api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
+        if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+            raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    if not api_key:
+        raise HTTPException(status_code = 400, detail = "Save an OpenAI API key on the connection.")
+
+    client = await asyncio.to_thread(
+        ExternalProviderClient,
+        provider_type = "openai",
+        base_url = base_url,
+        api_key = api_key,
+        extra_headers = config.get("extra_headers"),
+        timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
+    )
+    try:
+        models = await client.list_models()
+    except (httpx.HTTPError, ValueError) as exc:
+        detail = _known_provider_error(exc, base_url, listing_models = True)
+        raise HTTPException(
+            status_code = 502, detail = detail or "Failed to list OpenAI speech models."
+        ) from None
+    finally:
+        await client.close()
+
+    if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+        raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    today = datetime.now(timezone.utc).date()
+    speech = {}
+    for entry in models:
+        model = entry.get("id")
+        if not isinstance(model, str) or model not in OPENAI_SPEECH_MODEL_MAX_SPEEDS:
+            continue
+        if allowed is not None and model not in allowed:
+            continue
+        raw_shutdown_date = entry.get("shutdown_date")
+        shutdown_date = None
+        if isinstance(raw_shutdown_date, str):
+            try:
+                shutdown_date = date.fromisoformat(raw_shutdown_date)
+            except ValueError:
+                pass
+        if shutdown_date is not None and shutdown_date <= today:
+            continue
+        speech[model] = ProviderSpeechModelInfo(
+            id = model,
+            max_speed = OPENAI_SPEECH_MODEL_MAX_SPEEDS[model],
+            shutdown_date = shutdown_date.isoformat() if shutdown_date else None,
+        )
+    return list(speech.values())
 
 
 router.include_router(github_copilot_auth.router)

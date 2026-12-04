@@ -35,7 +35,12 @@ import warnings
 import torch
 from torch import nn
 
-from .._gguf_load import adapter_base, gguf_only_base_hint
+from .._gguf_load import (
+    ADAPTER_GGUF_RECORD,
+    adapter_base,
+    gguf_only_base_hint,
+    recorded_gguf_retry_kwargs,
+)
 from ..kernels import dequant_cache as _dequant_cache
 from ..kernels import gguf_reference as _ref
 
@@ -55,6 +60,8 @@ __all__ = [
     "is_gguf_packed_model",
     "stamp_lora_gguf_base",
     "lora_gguf_base_note",
+    "fuse_hf_lora_gguf_halves",
+    "fused_lora_gguf_sibling",
     "densify_gguf_packed_model",
 ]
 
@@ -409,8 +416,9 @@ def _mirror_checkpoint_recompute():
 
 
 # Under torch.compile, a shared-graph Linear passes the ggml type from `_ggml_tag`'s shape to the zoo ops, not as a
-# constant. The zoo ops cost ~240 us CPU per call (Qwen3-0.6B UD +47% s/step), so "auto" shares only where per-type
-# graphs would not fit (`choose_shared_graph`); "1" always shares, "0" never.
+# constant. Those ops cost CPU per call (small host-bound models step slower), while every extra mix compiles the block
+# again, so "auto" shares above 4 mixes or where per-type graphs would not fit (`choose_shared_graph`); "1" always
+# shares, "0" never.
 def _shared_graph_mode(raw):
     raw = (raw or "auto").strip().lower()
     if raw in ("0", "false", "no", "off"):
@@ -421,9 +429,9 @@ def _shared_graph_mode(raw):
 _SHARED_GRAPH_MODE = _shared_graph_mode(os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH"))
 _SHARED_GRAPH_ENV = _SHARED_GRAPH_MODE != "off"
 try:
-    _SHARED_GRAPH_MIXES = int(os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH_MIXES", "8"))
+    _SHARED_GRAPH_MIXES = int(os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH_MIXES", "4"))
 except ValueError:
-    _SHARED_GRAPH_MIXES = 8
+    _SHARED_GRAPH_MIXES = 4
 # Per-type graphs per (layer kind, type mix): forward, recompute, grad mode, CUDA graph phase (Qwen3-0.6B UD: 12 for 4).
 _GRAPHS_PER_MIX = 4
 SHARED_GRAPH_ACTIVE = [False]
@@ -1208,15 +1216,21 @@ def gguf_packed_quantization_config():
     return config
 
 
+_HUB_OPTIONS = contextvars.ContextVar("_unsloth_gguf_hub_options", default = (False, None))
+
+
 def check_gguf_packed_request(
     kwargs,
     full_finetuning = False,
     fast_inference = False,
     load_in_fp8 = False,
     qat_scheme = None,
+    token = None,
 ):
     """Validate a `gguf_packed` request at the loader's entry point; returns whether it is on. The flag stays in
     kwargs until `gguf_dequantize_kwargs` turns it into the quantization config."""
+    # Every load passes here first: split shard fetches follow its local_files_only and token.
+    _HUB_OPTIONS.set((bool(kwargs.get("local_files_only")), token))
     if not kwargs.get(GGUF_PACKED_KWARG):
         kwargs.pop(GGUF_PACKED_KWARG, None)
         return False
@@ -1394,6 +1408,81 @@ def _enable_progress_bars():
         pass
 
 
+def _remember_gguf_load(
+    model,
+    gguf_file,
+    subfolder = None,
+):
+    """Keep the `gguf_file` (and whether it loaded packed) on `model`, so adapter saves record it for the reload."""
+    try:
+        packed = bool(is_gguf_packed_model(model))
+        gguf_file = os.fspath(gguf_file)
+        if subfolder:
+            # Base-relative: a `subfolder` reload kwarg would also move where PEFT reads the adapter.
+            gguf_file = f"{os.fspath(subfolder).replace(os.sep, '/').strip('/')}/{gguf_file}"
+        model._unsloth_gguf_load_args = {"gguf_file": gguf_file, "gguf_packed": packed}
+    except Exception:
+        return
+    _install_adapter_gguf_record()
+
+
+_ADAPTER_GGUF_RECORD = "_unsloth_adapter_gguf_record"
+
+
+def write_adapter_gguf_record(
+    peft_model,
+    save_directory,
+    selected_adapters = None,
+):
+    """Write the GGUF the base was loaded from beside each adapter a PEFT save just wrote (ADAPTER_GGUF_RECORD)."""
+    import json
+
+    # PeftModel forwards attribute reads to its base: a fresh LoRA keeps the record on the base, a reloaded adapter on
+    # the PeftModel itself.
+    record = getattr(peft_model, "_unsloth_gguf_load_args", None)
+    if not record:
+        return []
+    names = list(selected_adapters) if selected_adapters is not None else None
+    if names is None:
+        names = list(getattr(peft_model, "peft_config", None) or ()) or ["default"]
+    written = []
+    for name in names:
+        directory = (
+            os.fspath(save_directory) if name == "default" else os.path.join(save_directory, name)
+        )
+        if not os.path.isfile(os.path.join(directory, "adapter_config.json")):
+            continue
+        path = os.path.join(directory, ADAPTER_GGUF_RECORD)
+        try:
+            with open(path, "w", encoding = "utf-8") as f:
+                json.dump(record, f, indent = 1, sort_keys = True)
+            written.append(path)
+        except Exception:
+            continue
+    return written
+
+
+def _install_adapter_gguf_record():
+    """Idempotent: every PeftModel.save_pretrained of a model loaded from a GGUF records that GGUF."""
+    try:
+        from peft import PeftModel
+    except Exception:
+        return
+    save = PeftModel.save_pretrained
+    if getattr(save, _ADAPTER_GGUF_RECORD, False):
+        return
+
+    @functools.wraps(save)
+    def save_pretrained(self, save_directory, *args, **kwargs):
+        out = save(self, save_directory, *args, **kwargs)
+        if kwargs.get("is_main_process", True):
+            write_adapter_gguf_record(self, save_directory, kwargs.get("selected_adapters"))
+        return out
+
+    setattr(save_pretrained, _ADAPTER_GGUF_RECORD, True)
+    PeftModel.save_pretrained = save_pretrained
+
+
 def gguf_packed_config_scope(fn):
     """Config for `gguf_file` loads, packed or dense, comes from the GGUF: GGUF-only repos lack a usable config.json."""
 
@@ -1406,6 +1495,12 @@ def gguf_packed_config_scope(fn):
             try:
                 return fn(*args, **kwargs)
             except Exception as error:
+                # An adapter trained on a GGUF records the file (its base holds only GGUFs): load that one.
+                retry = recorded_gguf_retry_kwargs(model_name, kwargs)
+                if retry is not None:
+                    # Same load-probe scope: the failed base config probe is memoized.
+                    _forget_load_probes()
+                    return wrapper(*args, **retry)
                 hint = gguf_only_base_hint(
                     os.fspath(model_name),
                     kwargs.get("token"),
@@ -1423,6 +1518,8 @@ def gguf_packed_config_scope(fn):
         }
         gguf_file, name = kwargs["gguf_file"], os.fspath(model_name)
         _install_autoconfig_hook()
+        # Before the load: patch_saving_functions captures the bound save_pretrained of an adapter it reloads.
+        _install_adapter_gguf_record()
         # A saved adapter loads its base by `base_model_name_or_path`: that is where the GGUF and its config are.
         names = {name}
         base = adapter_base(
@@ -1469,6 +1566,7 @@ def gguf_packed_config_scope(fn):
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
         restore_gguf_rope_freqs(model, name, gguf_file, **where)
+        _remember_gguf_load(model, gguf_file, where["subfolder"])
         return loaded
 
     return wrapper
@@ -1846,11 +1944,53 @@ def gguf_split_paths(path):
     paths = [f"{stem}-{i:05d}-of-{count:05d}.gguf" for i in range(1, count + 1)]
     missing = [p for p in paths if not os.path.exists(p)]
     if missing:
+        missing = _fetch_hub_snapshot_shards(missing)
+    if missing:
         raise FileNotFoundError(
             f"Unsloth: the split GGUF {os.path.basename(os.fspath(path))} needs all {count} shards next to it; "
             f"missing {', '.join(os.path.basename(p) for p in missing[:3])}."
         )
     return paths
+
+
+def _fetch_hub_snapshot_shards(missing):
+    """Fetches missing shards into their Hub snapshot (same repo, revision, cache); returns those still missing.
+    A repo id load downloads only `gguf_file`, the first shard."""
+    import re
+
+    found = re.match(
+        r"^(.*)/models--([^/]+)--([^/]+)/snapshots/([^/]+)/(.+)$",
+        os.path.abspath(os.fspath(missing[0])).replace("\\", "/"),
+    )
+    if found is None:
+        return missing
+    cache_dir, owner, name, revision, _ = found.groups()
+    try:
+        from huggingface_hub import hf_hub_download
+        from huggingface_hub.constants import HF_HUB_OFFLINE
+    except Exception:
+        return missing
+    offline = os.environ.get("HF_HUB_OFFLINE", "0").lower() in ("1", "true", "yes", "on")
+    local_files_only, token = _HUB_OPTIONS.get()
+    if local_files_only or HF_HUB_OFFLINE or offline:
+        return missing
+    snapshot = f"{cache_dir}/models--{owner}--{name}/snapshots/{revision}/"
+    print(
+        f"Unsloth: fetching {len(missing)} missing shard(s) of a split GGUF from {owner}/{name}: "
+        f"{', '.join(os.path.basename(os.fspath(p)) for p in missing[:3])}."
+    )
+    still = []
+    for path in missing:
+        filename = os.path.abspath(os.fspath(path)).replace("\\", "/")[len(snapshot) :]
+        try:
+            hf_hub_download(
+                f"{owner}/{name}", filename, revision = revision, cache_dir = cache_dir, token = token
+            )
+        except Exception as error:
+            print(f"Unsloth: could not fetch {filename} ({type(error).__name__}: {error}).")
+        if not os.path.exists(path):
+            still.append(path)
+    return still
 
 
 def _shard_header(path, architecture):
@@ -1893,8 +2033,12 @@ def _shard_table(path):
     return metadata, entries, pos
 
 
-def _record_gguf_base(model, path):
-    """Remember which GGUF file the packed weights came from: a LoRA trained on them names it when exported."""
+def _record_gguf_base(
+    model,
+    path,
+    fused_rows = None,
+):
+    """Remember the base GGUF file and fused tensors' per-half rows, so an exported LoRA can name and target them."""
     import re
 
     if not path:
@@ -1905,6 +2049,8 @@ def _record_gguf_base(model, path):
             "file": os.path.basename(os.fspath(path)),
             "size": sum(os.path.getsize(shard) for shard in shards),
         }
+        if fused_rows:
+            identity["fused"] = {name: list(rows) for name, rows in fused_rows.items()}
         # A Hub download is a symlink to blobs/<sha256 of the file>: its identity at no cost. Never hash it here.
         real = os.path.realpath(os.fspath(path)).replace("\\", "/")
         blob = real.rsplit("/", 1)[-1]
@@ -1966,18 +2112,31 @@ def stamp_lora_gguf_base(
         os.replace(tmp, path)
         return True
     except Exception as error:
-        print(
-            f"Unsloth: could not record the base GGUF in the LoRA GGUF's metadata ({type(error).__name__}: {error})."
-        )
         if tmp is not None:
             try:
                 os.remove(tmp)
             except OSError:
                 pass
+        if identity.get("fused"):
+            raise RuntimeError(
+                f"Unsloth: {identity['file']} stores fused tensors (attn_qkv_gate, ssm_beta_alpha, ...), so its LoRA "
+                f"must target them by those names, and rewriting the LoRA GGUF failed ({type(error).__name__}: {error})."
+            ) from error
+        print(
+            f"Unsloth: could not record the base GGUF in the LoRA GGUF's metadata ({type(error).__name__}: {error})."
+        )
         return False
 
 
-def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
+def _write_stamped_gguf(
+    gguf,
+    path,
+    tmp,
+    identity,
+    stem,
+    repo,
+    fused = None,
+):
     reader = gguf.GGUFReader(path)
     arch = _gguf_field_value(reader.fields["general.architecture"], gguf)
     writer = gguf.GGUFWriter(tmp, arch = arch, endianess = reader.endianess)
@@ -1987,7 +2146,9 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
         writer.add_custom_alignment(int(_gguf_field_value(alignment, gguf)))
     for field in reader.fields.values():
         name = field.name
-        if name.startswith(("GGUF.", "general.base_model.", "adapter.unsloth.")) or name in (
+        if name.startswith(
+            ("GGUF.",) + (("general.base_model.", "adapter.unsloth.") if identity else ())
+        ) or name in (
             "general.architecture",
             "general.alignment",
         ):
@@ -1997,6 +2158,9 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
             gguf.GGUFValueType(int(field.types[-1])) if kind == gguf.GGUFValueType.ARRAY else None
         )
         writer.add_key_value(name, _gguf_field_value(field, gguf), kind, sub_type = sub_type)
+    if identity is None:
+        _write_lora_tensors(writer, _lora_tensors_on_fused_base(reader, fused, gguf))
+        return
     writer.add_uint32("general.base_model.count", 1)
     writer.add_string("general.base_model.0.name", stem)
     if repo is not None:
@@ -2007,21 +2171,221 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
         writer.add_string("adapter.unsloth.base_gguf.sha256", identity["sha256"])
     if repo is not None:
         writer.add_string("adapter.unsloth.base_gguf.repo", repo)
-    for tensor in reader.tensors:
-        writer.add_tensor_info(
-            tensor.name,
-            tensor.data.shape,
-            tensor.data.dtype,
-            tensor.data.nbytes,
-            tensor.tensor_type,
-        )
+    _write_lora_tensors(writer, _lora_tensors_on_fused_base(reader, identity.get("fused"), gguf))
+
+
+def _write_lora_tensors(writer, tensors):
+    for name, data, kind in tensors:
+        writer.add_tensor_info(name, data.shape, data.dtype, data.nbytes, kind)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_ti_data_to_file()
-    for tensor in reader.tensors:
+    for _, data, _ in tensors:
         # Bytes as stored: the writer swaps non-byte arrays to its order, so a big-endian file would swap twice.
-        writer.write_tensor_data(tensor.data.reshape(-1).view("uint8"))
+        writer.write_tensor_data(data.reshape(-1).view("uint8"))
     writer.close()
+
+
+_HF_FUSED_HALVES = {
+    "qwen4exp": (
+        ("attn_qkv_gate.weight", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"), True),
+        ("ssm_beta_alpha.weight", ("linear_attn.in_proj_b", "linear_attn.in_proj_a"), True),
+        (
+            "hc_attn_down_inject.weight",
+            (
+                "attn_hyper_connection.input_mix_weight_down",
+                "attn_hyper_connection.block_inject_weight",
+            ),
+            False,
+        ),
+        (
+            "hc_ffn_down_inject.weight",
+            (
+                "mlp_hyper_connection.input_mix_weight_down",
+                "mlp_hyper_connection.block_inject_weight",
+            ),
+            False,
+        ),
+    ),
+    # Fused by llama.cpp converters from 2026-11-12; older published Qwen3.5 GGUFs keep them split.
+    "qwen35": (
+        ("attn_qkv_gate.weight", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"), True),
+        ("ssm_beta_alpha.weight", ("linear_attn.in_proj_b", "linear_attn.in_proj_a"), True),
+    ),
+}
+_HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35",))
+
+
+def fused_lora_gguf_sibling(path):
+    stem, ext = os.path.splitext(os.fspath(path))
+    return f"{stem}-fused{ext or '.gguf'}"
+
+
+def _hf_fused_rows(model, arch):
+    import re
+
+    halves = _HF_FUSED_HALVES.get(arch)
+    if not halves:
+        return {}
+    modules = dict(model.named_modules())
+    layers = {}
+    for name in modules:
+        match = re.fullmatch(r"(.*(?:^|\.)layers\.(\d+))", name)
+        if match and "visual" not in name and "mtp" not in name:
+            layers[int(match.group(2))] = match.group(1)
+
+    def rows(module):
+        module = getattr(module, "base_layer", module)
+        value = getattr(module, "out_features", None)
+        return int(value) if isinstance(value, int) else None
+
+    fused = {}
+    for index, prefix in sorted(layers.items()):
+        linear = f"{prefix}.linear_attn" in modules
+        for leaf, (first, second), linear_only in halves:
+            if linear_only and not linear:
+                continue
+            pair = [rows(modules.get(f"{prefix}.{first}")), rows(modules.get(f"{prefix}.{second}"))]
+            if None not in pair:
+                fused[f"blk.{index}.{leaf}"] = pair
+    return fused
+
+
+def _gguf_arch_and_tensor_names(gguf, path):
+    # Own frame: a field view keeps the file mapped, and Windows refuses os.replace on a mapped file.
+    reader = gguf.GGUFReader(path)
+    field = reader.fields.get("general.architecture")
+    arch = str(_gguf_field_value(field, gguf)) if field is not None else None
+    return arch, {str(t.name) for t in reader.tensors}
+
+
+def fuse_hf_lora_gguf_halves(
+    path,
+    model,
+    sibling = False,
+):
+    if os.environ.get("UNSLOTH_LORA_GGUF_FUSE", "1") == "0":
+        return 0
+    import gguf
+
+    arch, names = _gguf_arch_and_tensor_names(gguf, path)
+    if (arch in _HF_FUSED_SIBLING_ARCHS) != bool(sibling):
+        return 0
+    dest = fused_lora_gguf_sibling(path) if sibling else path
+    if sibling:
+        # Drop a sibling from an earlier save; it would pair stale weights with this split LoRA.
+        try:
+            os.remove(dest)
+        except FileNotFoundError:
+            pass
+    fused = _hf_fused_rows(model, arch)
+    if not fused:
+        return 0
+
+    def adapted(name):
+        index, leaf = _block_leaf(name)
+        return any(
+            f"blk.{index}.{half.partition('.')[0]}.weight.lora_a" in names
+            for half in _FUSED_ROW_SPLITS[leaf][:2]
+        )
+
+    fused = {name: rows for name, rows in fused.items() if adapted(name)}
+    if not fused:
+        return 0
+    import shutil
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(
+        prefix = "." + os.path.basename(os.fspath(dest)) + ".",
+        suffix = ".fused",
+        dir = os.path.dirname(os.path.abspath(os.fspath(dest))),
+    )
+    os.close(fd)
+    try:
+        _write_stamped_gguf(gguf, path, tmp, None, None, None, fused = fused)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, dest)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return len(fused)
+
+
+def _lora_tensors_on_fused_base(reader, fused, gguf):
+    """Merge each fused tensor's LoRA halves into one LoRA on the fused name, since llama.cpp refuses unknown names.
+    A stacked, B block-diagonal, each B scaled by (r1 + r2) / r_i, so the shared alpha / (r1 + r2) gives alpha / r_i."""
+    import numpy as np
+
+    out = [(t.name, t.data, t.tensor_type) for t in reader.tensors]
+    if not fused:
+        return out
+    by_name = {t.name: t for t in reader.tensors}
+    field = reader.fields.get("adapter.lora.alpha")
+    alpha = float(_gguf_field_value(field, gguf)) if field is not None else 0.0
+    merged = {}
+    dropped = set()
+    for fused_name, rows in fused.items():
+        index, leaf = _block_leaf(fused_name)
+        split = _FUSED_ROW_SPLITS.get(leaf)
+        if split is None or len(rows) != 2:
+            continue
+        halves = []
+        for half, half_rows in zip(split[:2], rows):
+            stem = f"blk.{index}.{half.partition('.')[0]}"
+            a, b = by_name.get(stem + ".weight.lora_a"), by_name.get(stem + ".weight.lora_b")
+            if a is None and b is None:
+                halves.append((None, None, half_rows))
+                continue
+            if a is None or b is None:
+                raise ValueError(f"{stem}.weight has only one of lora_a / lora_b")
+            factor_a = gguf.quants.dequantize(a.data, a.tensor_type).astype(np.float32)
+            factor_b = gguf.quants.dequantize(b.data, b.tensor_type).astype(np.float32)
+            if factor_b.shape[0] != half_rows or factor_a.shape[0] != factor_b.shape[1]:
+                raise ValueError(
+                    f"{stem}.weight LoRA {factor_b.shape} x {factor_a.shape} does not fit {half_rows} rows of {fused_name}"
+                )
+            halves.append((factor_a, factor_b, half_rows, a, b))
+        present = [h for h in halves if h[0] is not None]
+        if not present:
+            continue
+        rank = sum(h[0].shape[0] for h in present)
+        factor_a = np.concatenate([h[0] for h in present], axis = 0)
+        factor_b = np.zeros((sum(h[2] for h in halves), rank), dtype = np.float32)
+        row = column = 0
+        for h in halves:
+            if h[0] is not None:
+                r = h[0].shape[0]
+                factor_b[row : row + h[2], column : column + r] = h[1] * (
+                    rank / r if alpha else 1.0
+                )
+                column += r
+            row += h[2]
+        stem = fused_name[: -len(".weight")]
+        first = present[0]
+        merged[first[3].name] = [
+            (f"{stem}.weight.lora_a",) + _lora_gguf_array(factor_a, first[3].tensor_type, gguf),
+            (f"{stem}.weight.lora_b",) + _lora_gguf_array(factor_b, first[4].tensor_type, gguf),
+        ]
+        dropped.update(t.name for h in present for t in h[3:])
+    tensors = []
+    for entry in out:
+        if entry[0] in merged:
+            tensors += merged[entry[0]]
+        elif entry[0] not in dropped:
+            tensors.append(entry)
+    return tensors
+
+
+def _lora_gguf_array(array, kind, gguf):
+    """Quantize a LoRA factor to the converter's type, falling back to f16 when its rows are not whole blocks."""
+    try:
+        return gguf.quants.quantize(array, kind), kind
+    except Exception:
+        kind = gguf.GGMLQuantizationType.F16
+        return gguf.quants.quantize(array, kind), kind
 
 
 def lora_gguf_base_note(identity):
@@ -3059,9 +3423,14 @@ def _gguf_packed_patches():
                 # Fused attn_qkv_gate / ssm_beta_alpha (current llama.cpp converters) read as the unfused pair: row
                 # slices of the same bytes in the same shard.
                 header = _split_fused_gguf_tensors(header)
+                fused_rows = {}
                 for info in header.tensors:
                     if info.name not in owners:
-                        owners[info.name] = owners[_fused_source_name(info.name)]
+                        source = _fused_source_name(info.name)
+                        owners[info.name] = owners[source]
+                        if source.endswith(".weight"):
+                            fused_rows.setdefault(source, []).append(int(info.shape[0]))
+                self._unsloth_fused_rows = fused_rows
                 scales = _weight_scale_tensors(header)
                 if scales:
                     drop = {info.name for info in scales.values()}
@@ -3114,7 +3483,11 @@ def _gguf_packed_patches():
             _apply_weight_scales(self, model)
             model = saved_after(self, model, **kwargs)
             convert_gguf_packed_model(model, self.dtype)
-            _record_gguf_base(model, getattr(getattr(self, "header", None), "path", None))
+            _record_gguf_base(
+                model,
+                getattr(getattr(self, "header", None), "path", None),
+                getattr(self, "_unsloth_fused_rows", None),
+            )
             return model
 
         def update_dtype(self, dtype):

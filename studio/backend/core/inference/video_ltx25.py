@@ -841,12 +841,43 @@ def ltx25_te_outcome(client: Any) -> Any:
     return TEQuantOutcome(None)
 
 
+_SIDECAR_MIN_FREE_BYTES = 1 << 30
+
+
+def _sidecar_disk_problem(venv_dir: str) -> Optional[str]:
+    """Why the sidecar's folder cannot take a build (read-only or full disk), else None. Never raises."""
+    parent = os.path.dirname(os.path.abspath(venv_dir.rstrip("/\\"))) or "."
+    while parent and not os.path.isdir(parent):
+        up = os.path.dirname(parent)
+        if up == parent:
+            return None
+        parent = up
+    try:
+        if not os.access(parent, os.W_OK):
+            return f"'{parent}' is not writable (a read-only disk or folder)"
+        import shutil
+
+        free = shutil.disk_usage(parent).free
+        if free < _SIDECAR_MIN_FREE_BYTES:
+            return f"the disk holding '{parent}' is full ({free / 1024**3:.1f} GB free)"
+    except OSError:
+        return None
+    return None
+
+
 def sidecar_missing_message(venv_dir: str) -> str:
+    problem = _sidecar_disk_problem(venv_dir)
+    fix = (
+        f"Unsloth could not build it because {problem}: free disk space or set UNSLOTH_STUDIO_HOME to a writable "
+        "folder with space, then load LTX-2.5 again."
+        if problem
+        else "Re-run the Unsloth installer (or check the network so Unsloth can rebuild the sidecar), then load "
+        "LTX-2.5 again."
+    )
     return (
         "LTX-2.5's text encoder is a Gemma 4 model (Gemma4UnifiedForConditionalGeneration) that needs transformers "
         f">= {TEXT_ENCODER_MIN_TRANSFORMERS}. Unsloth keeps that in its transformers 5.10 sidecar at '{venv_dir}', "
-        "which is missing and could not be installed. Re-run the Unsloth installer (or check the network so Unsloth "
-        "can rebuild the sidecar), then load LTX-2.5 again."
+        f"which is missing and could not be installed. {fix}"
     )
 
 

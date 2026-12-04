@@ -29,14 +29,21 @@ def _model(
 def geforce(monkeypatch):
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8", raising = False)
     monkeypatch.delenv("WORLD_SIZE", raising = False)
-    state = {"name": "NVIDIA GeForce RTX 5090", "cap": (12, 0), "free": 64 * GIB, "offload": True}
+    state = {
+        "name": "NVIDIA GeForce RTX 5090",
+        "cap": (12, 0),
+        "free": 64 * GIB,
+        "offload": True,
+        "vram": 24 * GIB,
+    }
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: state["name"])
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: state["cap"])
     monkeypatch.setattr(f8t, "_is_rocm_torch", lambda torch: False)
     monkeypatch.setattr(f8t, "_single_cuda_device", lambda model: torch.device("cuda", 0))
     monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: False)
-    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu = "current": None)
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu = "current", device = None: None)
+    monkeypatch.setattr(f8t, "_cuda_free_bytes", lambda index: state["vram"], raising = False)
     monkeypatch.setattr(
         f8t,
         "_load_fp8_lora_kernels",
@@ -67,6 +74,7 @@ def test_geforce_rtx50_16bit_lora_picks_int8(geforce, capsys):
         (dict(name = "NVIDIA GeForce RTX 5090", cap = (12, 1)), "sm_121"),
         (dict(free = 2 * GIB), "host RAM"),
         (dict(offload = False), "host RAM"),
+        (dict(vram = 64 << 20), "free GPU memory"),
     ],
 )
 def test_other_cards_and_setups_stay_16bit(geforce, capsys, change, said):
@@ -212,3 +220,73 @@ def test_auto_pick_marks_the_model(geforce):
     model = _model()
     assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
     assert model._unsloth_int8_lora_auto is True
+
+
+_REAL_INT8_LORA_UNAVAILABLE = f8t.int8_lora_unavailable
+
+
+def test_host_ram_gate_reads_the_process_limit(geforce, monkeypatch):
+    # psutil says 64 GiB free host wide; a cgroup leaves this process 1 MiB.
+    from unsloth_zoo import memory_budget
+
+    monkeypatch.setattr(memory_budget, "host_memory_bytes", lambda: (128 * GIB, 1 << 20))
+    assert "host RAM" in f8t.int8_lora_auto_reason(_model())
+    assert f8t.int8_lora_from_env(_model()) is None
+
+
+def test_kernel_support_is_checked_on_the_models_gpu(geforce, monkeypatch):
+    from unsloth.kernels import int8_lora
+
+    seen = []
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", _REAL_INT8_LORA_UNAVAILABLE)
+    monkeypatch.setattr(f8t, "_single_cuda_device", lambda model: torch.device("cuda", 1))
+    monkeypatch.setattr(
+        int8_lora, "int8_lora_supported", lambda device: seen.append(torch.device(device))
+    )
+    assert f8t.int8_lora_auto_reason(_model()) is None
+    assert seen == [torch.device("cuda", 1)]
+
+
+class _PlacedParameter:
+    def __init__(self, device):
+        self.device = torch.device(device)
+
+
+def _placed(*layers):
+    """A model whose parameters report the given devices without allocating there: CPU-only torch builds
+    (the CPU CI shards) cannot create a CUDA tensor, not even under FakeTensorMode."""
+    model = torch.nn.Sequential(*(layer for layer, _ in layers))
+    for layer, device in layers:
+        for name in list(layer._parameters):
+            layer._parameters[name] = _PlacedParameter(device)
+    return model
+
+
+def test_split_placements_are_not_one_device():
+    def embedding():
+        return torch.nn.Embedding(8, 8, device = "meta")
+
+    def linear():
+        return torch.nn.Linear(8, 8, bias = False, dtype = torch.bfloat16, device = "meta")
+
+    model = _placed((embedding(), "cuda:0"), (linear(), "cuda:1"))
+    host_embedding = _placed((embedding(), "cpu"), (linear(), "cuda:1"))
+    host_linear = _placed((embedding(), "cuda:1"), (linear(), "cpu"))
+    same = _placed((embedding(), "cuda:1"), (linear(), "cuda:1"))
+    assert _REAL_SINGLE_CUDA_DEVICE(model) is None
+    # offload_embedding moves the input embedding to host RAM before this runs: still one GPU.
+    assert _REAL_SINGLE_CUDA_DEVICE(host_embedding) == torch.device("cuda", 1)
+    assert _REAL_SINGLE_CUDA_DEVICE(host_linear) is None
+    assert _REAL_SINGLE_CUDA_DEVICE(same) == torch.device("cuda", 1)
+    same.hf_device_map = {"0": 1, "1": "cpu"}
+    assert _REAL_SINGLE_CUDA_DEVICE(same) == torch.device("cuda", 1)
+    same.hf_device_map = {"0": 1, "1": 0}
+    assert _REAL_SINGLE_CUDA_DEVICE(same) is None
+
+
+def test_attach_peak_counts_codes_and_the_fp32_chunk():
+    model = torch.nn.Sequential(
+        torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16, device = "meta")
+    )
+    # 16 MiB of codes + 4096 x 4096 x 16 bytes of fp32 chunk temporaries
+    assert f8t._int8_attach_peak_bytes(model) == (16 << 20) + (256 << 20)

@@ -217,6 +217,25 @@ def _untrainable_model_format_error(config: dict) -> str | None:
     return None
 
 
+def _cpt_target_modules_error(config: dict) -> str | None:
+    targets = config.get("target_modules") or []
+    if (
+        config.get("training_type") != "Continued Pretraining"
+        or not targets
+        or config.get("is_embedding")
+        or str(config.get("model_format") or "").strip().lower() == "adapter"
+        or config.get("adapter_base_pin") is not None
+        or config.get("resume_from_checkpoint")
+    ):
+        return None
+    if any(str(module).rsplit(".", 1)[-1] not in _CPT_TARGET_NAMES for module in targets):
+        return None
+    return (
+        "Continued pretraining trains embed_tokens and lm_head alongside LoRA adapters, not on "
+        "their own. Select at least one projection module, such as q_proj, in Target Modules."
+    )
+
+
 def _lora_uses_loftq(config: dict) -> bool:
     """A resume rebuilds its adapter before loading the checkpoint, so it reruns LoftQ only when the checkpoint was
     trained with it: runs saved while Studio never applied LoftQ kept the original base weights."""
@@ -580,7 +599,11 @@ def _mlx_diffusion_lm_error(config: dict, model_load_target: str) -> str | None:
 def _validate_training_worker_config(config: dict, event_queue: Any) -> bool:
     if not _verify_config_pins(config, event_queue):
         return False
-    format_error = _untrainable_model_format_error(config) or _adapter_base_changed_error(config)
+    format_error = (
+        _untrainable_model_format_error(config)
+        or _adapter_base_changed_error(config)
+        or _cpt_target_modules_error(config)
+    )
     if format_error:
         event_queue.put(
             {
@@ -2812,6 +2835,12 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "adamw_anyprecision",
         "adamw_apex_fused",
         "adamw_4bit_unsloth",
+        "adamw_torch_8bit",
+        # The UI shows every CUDA-only optimizer as AdamW on Mac, so these follow it.
+        "lion_8bit",
+        "paged_lion_8bit",
+        "ademamix_8bit",
+        "paged_ademamix_8bit",
     )
 )
 _MLX_STUDIO_NATIVE_OPTIMIZERS = ("adafactor", "adamw", "adam", "sgd", "muon", "lion")

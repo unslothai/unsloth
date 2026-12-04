@@ -4692,7 +4692,7 @@ export const it = {
       memory: "Memoria",
       optimizer: "Ottimizzatore",
       optimizerTooltip:
-        "Algoritmo di ottimizzazione. Le varianti a 8 bit riducono il consumo di memoria. La variante fused è consigliata per i modelli di visione.",
+        "Algoritmo di ottimizzazione. Le varianti a 8 bit riducono il consumo di memoria. La variante fused è consigliata per i modelli di visione. Lion e AdEMAMix di solito richiedono un learning rate più basso di AdamW.",
       optimizerTooltipMlx:
         "Algoritmo di ottimizzazione. AdamW è il predefinito. Lion usa meno memoria ma di solito richiede un tasso di apprendimento più basso.",
       lrScheduler: "Pianificazione del tasso di apprendimento",
@@ -4701,10 +4701,17 @@ export const it = {
       optimizerOptions: {
         adamw8bit: "AdamW 8 bit",
         pagedAdamw8bit: "Paged AdamW 8 bit",
-        adamwBnb8bit: "AdamW BNB 8 bit",
+        adamwBnb8bit: "AdamW 8 bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32 bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8 bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4 bit (Unsloth)",
+        lion8bit: "Lion 8 bit",
+        pagedLion8bit: "Paged Lion 8 bit",
+        ademamix8bit: "AdEMAMix 8 bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8 bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "Lineare",
@@ -4785,6 +4792,8 @@ export const it = {
           "Inserisci un tasso di apprendimento maggiore di zero.",
         embeddingLearningRateRange:
           "Inserisci un tasso di apprendimento degli embedding maggiore di 0 e minore di 1.",
+        cptLoraTargetRequired:
+          "Seleziona almeno un modulo di proiezione, come q_proj. embed_tokens e lm_head si addestrano insieme a LoRA, non da soli.",
         decisionColumnsMissing:
           "I modelli decisionali richiedono le colonne state, questions e gold (o answers). Mancano: {columns}.",
         decisionOwnerOnly:

@@ -1580,6 +1580,27 @@ def _get_snapshot_model_size_bytes(snapshot_path: str) -> Optional[int]:
     return total if total > 0 and not scan_failed else None
 
 
+def _cached_snapshot_has_gguf(local_path: Optional[str], repo_id: str) -> bool:
+    from hub.utils.hf_cache_state import validated_repo_cache_path
+
+    validated = validated_repo_cache_path(local_path, "model", repo_id)
+    if validated is None:
+        return False
+    repo_dir, selected = validated
+
+    def _model_gguf(path: Path) -> bool:
+        return path.suffix.lower() == ".gguf" and not path.name.lower().startswith("mmproj")
+
+    try:
+        if selected.is_file():
+            # `selected` resolves to an extensionless blob, so judge the name passed in.
+            return _model_gguf(Path(local_path))
+        root = selected if selected != repo_dir else repo_dir / "snapshots"
+        return any(_model_gguf(path) for path in root.rglob("*.gguf"))
+    except OSError:
+        return False
+
+
 def _model_config_inspection_target(
     model_name: str,
     prefer_local_cache: bool,
@@ -1605,6 +1626,8 @@ def _model_config_inspection_target(
     if snapshot is None:
         # A cached Laya checkpoint has no config.json; the probes read it by repo id.
         if is_decision_model(model_name, hf_token, local_files_only = True):
+            return model_name
+        if _cached_snapshot_has_gguf(local_path, canonical_model_repo_id(model_name)):
             return model_name
         raise HTTPException(
             status_code = 404,
@@ -3788,6 +3811,8 @@ async def get_kv_cache_estimate(
                                     drafter_path or "",
                                     requested = None,
                                     extras = [],
+                                    model_names = (repo_id, path),
+                                    header_names = getattr(be, "_gguf_general_names", ()),
                                 )
                             except Exception as e:
                                 logger.debug(f"draft depth default failed: {e}")

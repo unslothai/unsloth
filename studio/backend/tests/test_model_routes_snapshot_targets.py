@@ -86,6 +86,32 @@ def test_a_missing_cache_still_404s(cache_root, bicodec_subdirs):
     assert excinfo.value.status_code == 404
 
 
+_GGUF = "unsloth/Qwen3.5-0.8B-GGUF"
+
+
+def test_a_cached_gguf_repo_is_inspected_by_repo_id(cache_root, bicodec_subdirs):
+    snapshot = _snapshot(cache_root, _GGUF)
+    (snapshot / "Qwen3.5-0.8B-Q4_K_M.gguf").write_bytes(b"GGUF" + b"\x00" * 64)
+
+    assert models_routes._model_config_inspection_target(_GGUF, True, str(snapshot)) == _GGUF
+    assert (
+        models_routes._model_config_inspection_target(_GGUF, True, str(snapshot.parent.parent))
+        == _GGUF
+    )
+    gguf = snapshot / "Qwen3.5-0.8B-Q4_K_M.gguf"
+    assert models_routes._model_config_inspection_target(_GGUF, True, str(gguf)) == _GGUF
+
+
+def test_a_cached_repo_with_only_a_projector_gguf_still_404s(cache_root, bicodec_subdirs):
+    snapshot = _snapshot(cache_root, _GGUF)
+    (snapshot / "mmproj-F16.gguf").write_bytes(b"GGUF" + b"\x00" * 64)
+
+    with pytest.raises(HTTPException) as excinfo:
+        models_routes._model_config_inspection_target(_GGUF, True, str(snapshot))
+
+    assert excinfo.value.status_code == 404
+
+
 @pytest.mark.parametrize("repo_id", ["gpt2", "bert-base-uncased", "distilgpt2"])
 def test_namespace_less_hub_ids_are_valid(repo_id):
     """The guard must match the shared validator the rest of the app uses."""

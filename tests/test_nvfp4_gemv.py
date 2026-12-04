@@ -178,6 +178,23 @@ def test_kill_switches_and_row_cap(N, live_env, monkeypatch):
     assert ran(X[:1]) == 0
 
 
+def test_old_triton_caps_the_per_gpu_rows_at_four(N, live_env, monkeypatch):
+    dtype = _dtypes()[0]
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X = torch.randn(9, 256, device = "cuda", dtype = dtype)
+    monkeypatch.setitem(N._GEMV_ROW_CAP, torch.cuda.get_device_capability(), 8)
+    monkeypatch.delenv("UNSLOTH_NVFP4_GEMV")
+    for old, last in ((False, 8), (True, 4)):
+        monkeypatch.setattr(N, "_GEMV_OLD_TRITON", old)
+        live_env()
+        assert N._gemv_ok(X[:last], packed, scale, gs), old
+        assert not N._gemv_ok(X[: last + 1], packed, scale, gs), old
+    # an explicit UNSLOTH_NVFP4_GEMV cap overrides the old-Triton limit
+    monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", "8")
+    live_env()
+    assert N._gemv_ok(X[:8], packed, scale, gs)
+
+
 def test_failed_launch_falls_back_to_main_route(N, live_env, monkeypatch):
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(128, 256)
