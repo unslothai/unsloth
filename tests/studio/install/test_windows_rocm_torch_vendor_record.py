@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Windows half of the saved ROCm choice (#12248): install.ps1 and setup.ps1 read the
-rocm_torch_requested record the dependency pass writes, as install.sh does, so an update or
-re-run keeps a ROCm torch chosen with UNSLOTH_FORCE_ROCM_TORCH or a ROCm pin."""
+"""Windows half of #12248: install.ps1 and setup.ps1 read the marker the dependency pass writes for
+UNSLOTH_FORCE_ROCM_TORCH=1, as install.sh does, so an update or re-run keeps that ROCm torch."""
 
 from __future__ import annotations
 
@@ -29,91 +28,26 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PACKAGE_ROOT / "studio"))
 import install_manifest  # noqa: E402
 
+_READ = (
+    "$script:RocmTorchRecorded = Test-Path -LiteralPath "
+    '(Join-Path $VenvDir ".unsloth-rocm-torch-requested") -PathType Leaf'
+)
+
 _ENV = (
     "UNSLOTH_FORCE_ROCM_TORCH",
     "UNSLOTH_TORCH_BACKEND",
     "UNSLOTH_INSTALLER_TORCH_TAG",
 )
-_MANIFEST = install_manifest.MANIFEST_NAME
-_PREVIOUS = install_manifest.PREVIOUS_MANIFEST_NAME
-_MARKER = install_manifest.ROCM_TORCH_MARKER
 
 
-@pytest.mark.parametrize(
-    "name", ["Get-RecordedRocmTorchRequest", "Test-RocmTorchExplicitlyRequested"]
-)
-def test_the_two_installer_copies_are_pinned_equal(name):
-    install_copy, setup_copy = _ps_copies(name)
+def test_the_two_installer_copies_are_pinned_equal():
+    install_copy, setup_copy = _ps_copies("Test-RocmTorchExplicitlyRequested")
     assert install_copy == setup_copy
 
 
-def test_the_file_names_agree_with_install_manifest():
-    for name in (_MANIFEST, _PREVIOUS, _MARKER):
-        assert f'"{name}"' in INSTALL_SRC and f'"{name}"' in SETUP_SRC
-
-
-_CASES = {
-    "forced": {_MANIFEST: '{"rocm_torch_requested": true}'},
-    "opt-out over a pinned rocm flavor": {
-        _MANIFEST: '{"rocm_torch_requested": false, "expected_torch_tag": "rocm",'
-        ' "expected_torch_tag_pinned": true}'
-    },
-    "string true": {_MANIFEST: '{"rocm_torch_requested": "true"}'},
-    "number one": {_MANIFEST: '{"rocm_torch_requested": 1}'},
-    "legacy rocm pin": {
-        _MANIFEST: '{"expected_torch_tag": " ROCm6.4", "expected_torch_tag_pinned": true}'
-    },
-    "legacy pin as a string": {
-        _MANIFEST: '{"expected_torch_tag": "rocm", "expected_torch_tag_pinned": "true"}'
-    },
-    "auto rocm": {_MANIFEST: '{"expected_torch_tag": "rocm"}'},
-    "cuda pin": {_MANIFEST: '{"expected_torch_tag": "cu128", "expected_torch_tag_pinned": true}'},
-    "manifest outranks the parked copy": {
-        _MANIFEST: '{"expected_torch_tag": "cu128"}',
-        _PREVIOUS: '{"rocm_torch_requested": true}',
-    },
-    "parked copy only": {_PREVIOUS: '{"rocm_torch_requested": true}'},
-    "unreadable manifest falls to the parked copy": {
-        _MANIFEST: "not json",
-        _PREVIOUS: '{"rocm_torch_requested": true}',
-    },
-    "non-object manifest falls to the marker": {_MANIFEST: "[true]", _MARKER: ""},
-    "empty manifest falls to the marker": {_MANIFEST: "", _MARKER: ""},
-    "marker only": {_MARKER: ""},
-    "manifest outranks the marker": {_MANIFEST: '{"rocm_torch_requested": false}', _MARKER: ""},
-    "nothing": {},
-}
-
-
-@requires_pwsh
-@pytest.mark.parametrize("files", list(_CASES.values()), ids = list(_CASES))
-def test_the_powershell_reader_agrees_with_the_python_one(tmp_path, files):
-    for name, text in files.items():
-        (tmp_path / name).write_text(text, encoding = "utf-8")
-    expected = install_manifest.recorded_rocm_torch_requested(tmp_path)
-    kv = _ps_kv(
-        _script(
-            functions(SETUP_SRC, "Get-RecordedRocmTorchRequest"),
-            f"Write-Output \"R=$(Get-RecordedRocmTorchRequest -VenvPath '{tmp_path}')\"",
-        )
-    )
-    assert kv["R"] == str(expected)
-
-
-@requires_pwsh
-@pytest.mark.parametrize("manifest", ['{"no_torch": true}', '{"rocm_torch_requested": true}'])
-def test_the_reader_survives_strict_mode_without_optional_keys(tmp_path, manifest):
-    """setup.ps1 supports Set-StrictMode callers, where a missing property throws."""
-    (tmp_path / _MANIFEST).write_text(manifest, encoding = "utf-8")
-    kv = _ps_kv(
-        _script(
-            "Set-StrictMode -Version Latest",
-            "$ErrorActionPreference = 'Stop'",
-            functions(SETUP_SRC, "Get-RecordedRocmTorchRequest"),
-            f"Write-Output \"R=$(Get-RecordedRocmTorchRequest -VenvPath '{tmp_path}')\"",
-        )
-    )
-    assert kv["R"] == str(install_manifest.recorded_rocm_torch_requested(tmp_path))
+def test_both_installers_read_the_marker_the_pass_writes():
+    for src in (INSTALL_SRC, SETUP_SRC):
+        assert f'"{install_manifest.ROCM_TORCH_MARKER}"' in src
 
 
 @requires_pwsh
@@ -162,26 +96,20 @@ def test_an_unset_record_variable_reads_as_no_request():
 
 
 def test_install_ps1_reads_the_record_before_moving_the_venv_aside():
-    read = INSTALL_SRC.index(
-        "$script:RocmTorchRecorded = Get-RecordedRocmTorchRequest -VenvPath $VenvDir"
-    )
+    read = INSTALL_SRC.index(_READ)
     moved = INSTALL_SRC.index("Start-StudioVenvRollback -ExistingDir $VenvDir", read)
     assert read < moved
     # Reset per run: under `irm | iex` the script scope is the caller's session.
     assert INSTALL_SRC.index("$script:RocmTorchRecorded = $false") < read
 
 
-def test_setup_ps1_reads_the_record_before_using_it_and_before_dropping_the_manifest():
-    read = SETUP_SRC.index(
-        "$script:RocmTorchRecorded = Get-RecordedRocmTorchRequest -VenvPath $VenvDir"
-    )
-    assert read < SETUP_SRC.index("$script:ProbeAmdBesideNvidia = ")
-    assert read < SETUP_SRC.index("install_manifest.remove_manifest()")
+def test_setup_ps1_reads_the_marker_before_using_it():
+    assert SETUP_SRC.index(_READ) < SETUP_SRC.index("$script:ProbeAmdBesideNvidia = ")
 
 
 _HANDOFF = slice_between(
     INSTALL_SRC,
-    "        # Hand a recorded ROCm choice to setup.ps1",
+    "        # Hand a remembered UNSLOTH_FORCE_ROCM_TORCH=1 to setup.ps1",
     "        # Windows on ARM: torchaudio pairing",
 )
 
@@ -197,7 +125,7 @@ _HANDOFF = slice_between(
     ],
     ids = ["recorded-rocm", "fell-to-cuda", "opt-out", "no-record"],
 )
-def test_install_ps1_hands_a_recorded_choice_to_setup(tag, flag, recorded, expected):
+def test_install_ps1_hands_a_remembered_flag_to_setup(tag, flag, recorded, expected):
     kv = _ps_kv(
         _script(
             clear_env(_ENV),
@@ -221,7 +149,7 @@ def test_install_ps1_restores_the_flag_after_setup():
     assert "Remove-Item Env:UNSLOTH_FORCE_ROCM_TORCH" in INSTALL_SRC[restored : restored + 300]
 
 
-def test_setup_ps1_records_the_request_on_its_fast_path():
+def test_setup_ps1_syncs_the_marker_on_its_fast_path():
     fast_path = slice_between(
         SETUP_SRC, 'step "python" "dependencies up to date"', "Invoke-HnswBackfill"
     )
@@ -236,7 +164,7 @@ def test_setup_ps1_records_the_request_on_its_fast_path():
         (False, False, "  irm"),
     ],
 )
-def test_the_windows_reinstall_hint_carries_the_recorded_choice(
+def test_the_windows_reinstall_hint_carries_the_remembered_flag(
     monkeypatch, capsys, no_torch, rocm, expected
 ):
     sys.path.insert(0, str(PACKAGE_ROOT))

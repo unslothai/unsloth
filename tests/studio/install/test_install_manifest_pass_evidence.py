@@ -314,9 +314,9 @@ def test_every_manifest_writer_takes_the_lock() -> None:
         node.name: node
         for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef)
-        and node.name in ("write_manifest", "_merge_manifest", "remove_manifest")
+        and node.name in ("write_manifest", "update_manifest", "remove_manifest")
     }
-    assert set(writers) == {"write_manifest", "_merge_manifest", "remove_manifest"}
+    assert set(writers) == {"write_manifest", "update_manifest", "remove_manifest"}
     for name, node in writers.items():
         body = ast.unparse(node)
         assert "_manifest_lock(" in body, f"{name} replaces the manifest outside the lock"
