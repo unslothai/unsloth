@@ -161,6 +161,17 @@ def _tp_case(rank):
     out["max_rel_vs_adamw"] = max(
         abs(a - b) / abs(b) for a, b in zip(out["adamw_4bit"], out["adamw"])
     )
+
+    # A replicated weight with a pending Partial(sum) gradient (a custom loop): replicas must step alike.
+    from torch.distributed.tensor import DTensor, Partial, Replicate, distribute_tensor
+
+    for name in ("partial", "reduced"):
+        w = torch.nn.Parameter(distribute_tensor(torch.ones(64, 128), mesh, [Replicate()]))
+        local = torch.full((64, 128), 2.0 if rank == 0 else -1.0)
+        grad = DTensor.from_local(local, mesh, [Partial()], run_check = False)
+        w.grad = grad.redistribute(mesh, [Replicate()]) if name == "reduced" else grad
+        A.AdamW4bit([w], lr = 0.1, weight_decay = 0.0, min_4bit_numel = 4096).step()
+        out[f"replica_{name}"] = w._local_tensor[0, 0].item()
     return out
 
 
@@ -282,6 +293,13 @@ def _run(
     return results
 
 
+_CPU_FSDP2 = pytest.mark.skipif(
+    tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (2, 7),
+    reason = "torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
+)
+
+
+@_CPU_FSDP2
 def test_native_fsdp2_steps_saves_and_resumes_4bit_adamw(tmp_path):
     pytest.importorskip("transformers")
     results = _run(str(tmp_path))
@@ -299,11 +317,16 @@ def test_native_fsdp2_steps_saves_and_resumes_4bit_adamw(tmp_path):
 
 
 def test_tensor_parallel_steps_4bit_adamw_on_local_shards():
-    for rank, r in _run(None).items():
+    results = _run(None)
+    for rank, r in results.items():
         assert r["state_4bit"] == 2, r
         assert r["max_rel_vs_adamw"] < 2e-2, r
+        # a pending Partial gradient on a replicated weight is reduced first: replicas stay equal
+        assert r["replica_partial"] == r["replica_reduced"], r
+    assert results[0]["replica_partial"] == results[1]["replica_partial"], results
 
 
+@_CPU_FSDP2
 def test_trainer_4bit_adamw_checkpoints_and_resumes_under_native_fsdp2(tmp_path):
     pytest.importorskip("datasets")
     tmp = tmp_path / "trainer"

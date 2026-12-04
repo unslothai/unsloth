@@ -177,6 +177,11 @@ def _dtensor_class():
     return DTensor
 
 
+def _is_dtensor(t):
+    DTensor = _dtensor_class()
+    return DTensor is not None and isinstance(t, DTensor)
+
+
 def _local(t):
     """The plain local tensor of a DTensor (shares its storage), else t."""
     DTensor = _dtensor_class()
@@ -417,8 +422,17 @@ class AdamW4bit(torch.optim.Optimizer):
                     raise RuntimeError("Unsloth: AdamW4bit does not support sparse gradients.")
                 st = self.state[p]
                 full_numel = p.numel()
-                # DTensor (native FSDP2 / tensor parallel): step this rank's local shard, state per shard.
-                p, grad = _local(p), _local(p.grad)
+                # DTensor (native FSDP2 / tensor parallel): step this rank's local shard, state per shard. A
+                # gradient placed otherwise (a pending Partial sum on a replicated weight) is first placed like the
+                # weight, or the replicas would step apart.
+                grad = p.grad
+                if (
+                    _is_dtensor(grad)
+                    and _is_dtensor(p)
+                    and tuple(grad.placements) != tuple(p.placements)
+                ):
+                    grad = grad.redistribute(p.device_mesh, p.placements)
+                p, grad = _local(p), _local(grad)
                 if not st:
                     self._init_state(p, st, group, full_numel)
                 st["step"] += 1
