@@ -2402,6 +2402,12 @@ def _grpo_hidden_states_reproduce_logits(model, hidden_states, logits):
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     head = get_output_embeddings() if callable(get_output_embeddings) else None
     weight = getattr(head, "weight", None)
+    if isinstance(weight, torch.Tensor) and weight.dim() == 2:
+        config = _unsloth_get_model_config(model)
+        for holder in (config, getattr(config, "text_config", None)):
+            unpadded = getattr(holder, "unpadded_vocab_size", None)
+            if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+                return False
     if (
         detect_logit_transforms is None
         or not isinstance(weight, torch.Tensor)
