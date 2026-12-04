@@ -150,9 +150,11 @@ def _ns(*shape, dtype = torch.int8):
 
 
 def _all_state():
-    """Every per-device ``_CUT_*`` dict diffusion_int8_gemm keeps (also ones added later), and the probe cache."""
+    """Every per-device ``_CUT_*`` dict diffusion_int8_gemm keeps (also ones added later), the probe cache and the
+    per-card clock verdicts (one Studio process each: a verdict kept in memory would skip the next one's disk write)."""
     return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)] + [
-        cut._PROBED
+        cut._PROBED,
+        cut._CLOCK_STABLE,
     ]
 
 
