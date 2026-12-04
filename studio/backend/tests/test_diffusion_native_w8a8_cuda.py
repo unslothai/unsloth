@@ -725,3 +725,137 @@ def test_a_later_load_with_the_switch_off_does_not_inherit_the_route(cr, monkeyp
     monkeypatch.delenv(env)
     cr.install(t)  # a reload with the switch back on re-arms the same denoiser
     assert later._cuda_rotq_on(_fake_x()) and later._cuda_gemm_load
+
+
+# Uncompiled forwards (no inductor, or a denoiser the compile did not take): the same probed kernels, launched directly.
+
+
+@pytest.fixture
+def eager_cr(cr, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_NATIVE_INT8_EAGER", raising = False)
+    for key in ("eager_seen", "eager_declined", "eager_logged"):
+        cr._STATE.pop(key, None)
+    yield cr
+    for key in ("eager_seen", "eager_declined", "eager_logged"):
+        cr._STATE.pop(key, None)
+
+
+@pytest.mark.parametrize("bias", [True, False])
+@pytest.mark.parametrize("gemm", [True, False])
+def test_eager_route_equals_the_stock_eager_maths(eager_cr, monkeypatch, bias, gemm):
+    """Off card ``_launch`` / ``_gemm_launch`` are the references the kernels are probed against bit for bit, so the
+    eager route's maths equal the Linear's own rotation + ``_int_mm_rows`` + epilogue exactly (and chunked)."""
+    import torch
+
+    from core.inference import diffusion_native_quant as nq
+
+    cr = eager_cr
+    m = _linear(bias = bias)
+    x = _x().reshape(2, 20, 512)
+    cr._STATE["gemm"] = {None: gemm}  # CPU tensors: device index None
+    seen = []
+    real = cr._gemm_launch
+    monkeypatch.setattr(cr, "_gemm_launch", lambda *a: seen.append(a[0].shape) or real(*a))
+    out = m._forward_cuda_eager(x)
+    stock = m._forward_int_mm(m._rotate(x))
+    assert out.dtype == x.dtype and out.shape == (2, 20, 96)
+    assert torch.equal(out, stock)
+    assert bool(seen) == gemm
+    monkeypatch.setattr(
+        nq, "_INT_MM_CHUNK_ELEMS", 512 * 17 * 2
+    )  # 34-row chunks: the cuBLAS fallback splits
+    assert torch.equal(m._forward_cuda_eager(x), stock)
+
+
+def test_eager_gate(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    ready = {0: True}
+    monkeypatch.setattr(cr, "eager_ready", lambda index: ready.get(index, False))
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    m = _linear()
+    assert m._cuda_eager_on(_fake_x())
+    assert not m._cuda_eager_on(_fake_x(device = types.SimpleNamespace(index = 1)))
+    assert not m._cuda_eager_on(_fake_x(dtype = torch.float16))
+    assert not m._cuda_eager_on(_fake_x(is_cuda = False))
+    with torch.enable_grad():
+        assert not m._cuda_eager_on(_fake_x(requires_grad = True))
+    small = _fake_x()
+    small.numel = lambda: 8 * 512
+    assert not m._cuda_eager_on(small)
+    assert not _linear(rot_group = 0)._cuda_eager_on(_fake_x())
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    assert not m._cuda_eager_on(_fake_x())  # traced forwards take the custom ops instead
+
+
+@pytest.mark.parametrize(
+    "env",
+    ["UNSLOTH_NATIVE_INT8_EAGER", "UNSLOTH_NATIVE_INT8_ROTQ", "UNSLOTH_DIFFUSION_INT8_ROTQUANT"],
+)
+def test_eager_kill_switches_are_read_per_load(eager_cr, monkeypatch, env):
+    import torch
+
+    cr = eager_cr
+    monkeypatch.setattr(cr, "eager_ready", lambda index: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    on = _linear()
+    monkeypatch.setenv(env, "0")
+    off = _linear()
+    assert cr.eager_disabled()
+    assert on._cuda_eager_on(_fake_x()) and not off._cuda_eager_on(_fake_x())
+
+
+def test_eager_shape_must_run_once_outside_a_capture(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    capturing = [True]
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: capturing[0])
+    key = (0, 64, 512, 96)
+    assert not cr.eager_shape_warm(
+        key
+    )  # first sight inside a capture: the stock maths, no kernel JIT there
+    capturing[0] = False
+    assert cr.eager_shape_warm(key)
+    capturing[0] = True
+    assert cr.eager_shape_warm(key) and not cr.eager_shape_warm((0, 65, 512, 96))
+
+
+def test_eager_ready_probes_once_and_remembers_a_decline(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    cr._STATE["devices"], cr._STATE["on"], cr._STATE["tiles"] = {}, {}, {}
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    calls = []
+    monkeypatch.setattr(cr, "prepare", lambda device = None: calls.append(device) or False)
+    assert not cr.eager_ready(0) and not cr.eager_ready(0)
+    assert len(calls) == 1  # ROCm / switched off / no CUDA: prepare recorded nothing, asked once
+    assert not cr.eager_ready(None)
+
+    def good(device = None):
+        calls.append(device)
+        cr._STATE["devices"][device.index] = None
+        cr._STATE["on"][device.index] = True
+        cr._STATE["tiles"][device.index] = ((64, 256, 4, 2), ())
+        return True
+
+    monkeypatch.setattr(cr, "prepare", good)
+    assert cr.eager_ready(1) and cr.eager_ready(1) and len(calls) == 2
+    cr._STATE["devices"][2] = "codes differ"  # probed bad: no kernel
+    assert not cr.eager_ready(2) and len(calls) == 2
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    assert not cr.eager_ready(3) and len(calls) == 2  # never probes inside a capture
+
+
+def test_uncompiled_forward_takes_the_eager_route_ahead_of_the_compiled_rows(eager_cr, monkeypatch):
+    import torch
+
+    m = _linear()
+    x = _x()
+    fused = []
+    monkeypatch.setattr(type(m), "_forward_fused", lambda self, x: fused.append(1))
+    monkeypatch.setattr(type(m), "_cuda_eager_on", lambda self, x: True)
+    stock = m._forward_int_mm(m._rotate(x))
+    assert torch.equal(m(x), stock) and not fused

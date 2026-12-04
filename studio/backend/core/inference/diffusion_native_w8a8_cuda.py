@@ -7,8 +7,10 @@ K] amax pass and a quantise pass. Codes and scales equal the Linear's own ``_rot
 bit for bit (probed per card; a miss keeps the stock maths). The int8 GEMM and its fp32 epilogue stay the Linear's own
 (cuBLAS ``_int_mm``; Inductor fuses the epilogue into the consumer), so only the act quant changes.
 
-Only a compiled (traced) forward takes it: an uncompiled denoiser keeps its compiled ``_w8a8_rows`` function, unchanged.
-Every offloaded int8 video DiT read as native Linears (LTX-2.x, Wan, HunyuanVideo-1.5) and every resident one built
+A compiled (traced) forward takes it through the custom ops below; an uncompiled one (no inductor, a denoiser the
+compile did not take) launches the same probed kernels directly (``eager_ready``), so it no longer pays the bf16 rotation
+GEMM, the fp32 quant passes and the int32 GEMM output round trip. UNSLOTH_NATIVE_INT8_EAGER=0 keeps the stock eager
+maths there. Every offloaded int8 video DiT read as native Linears (LTX-2.x, Wan, HunyuanVideo-1.5) and every resident one built
 that way goes through it, streamed or resident. An opaque custom op, so calls on one input can share one quant.
 UNSLOTH_NATIVE_INT8_ROTQ=0 disables (so do the int8 rotation kernels' own switches, UNSLOTH_DIFFUSION_INT8_ROTQUANT=0
 and UNSLOTH_DIFFUSION_INT8_GEMM=0)."""
@@ -70,6 +72,65 @@ def disabled() -> bool:
         return rotquant_mode() == "off"
     except Exception:  # noqa: BLE001
         return True
+
+
+NATIVE_EAGER_ENV = "UNSLOTH_NATIVE_INT8_EAGER"
+
+
+def eager_disabled() -> bool:
+    """Uncompiled forwards keep the stock rotation + quant + cuBLAS maths (the traced route is unaffected)."""
+    raw = (os.environ.get(NATIVE_EAGER_ENV) or "").strip().lower()
+    return raw in ("0", "off", "false", "no") or disabled()
+
+
+def eager_ready(index: Any) -> bool:
+    """Uncompiled forwards on card ``index``: the fused rotation + act quant probed good there (probed now, outside any
+    capture, when the card is unseen). Never traced."""
+    if index not in _STATE["devices"]:
+        declined = _STATE.setdefault("eager_declined", set())
+        if index is None or index in declined:
+            return False
+        import torch
+
+        if torch.cuda.is_current_stream_capturing():
+            return False
+        # A first-use probe never runs under inference_mode (its cached Hadamard would be an inference tensor).
+        with torch.inference_mode(False):
+            prepare(torch.device("cuda", index))
+        if index not in _STATE["devices"]:
+            declined.add(
+                index
+            )  # switched off, ROCm or no CUDA: prepare probed nothing, so never ask per call
+            return False
+    return bool(_STATE["on"].get(index)) and index in _STATE["tiles"]
+
+
+def eager_shape_warm(key: tuple) -> bool:
+    """Whether this (card, rows, K, N) already ran outside a CUDA graph capture: a capture never JIT-compiles a kernel.
+    Recorded on the first uncaptured call."""
+    seen = _STATE.setdefault("eager_seen", set())
+    if key in seen:
+        return True
+    import torch
+
+    if torch.cuda.is_current_stream_capturing():
+        return False
+    seen.add(key)
+    return True
+
+
+def eager_note(index: Any, gemm_on: bool) -> None:
+    logged = _STATE.setdefault("eager_logged", set())
+    if index in logged:
+        return
+    logged.add(index)
+    _log().info(
+        "diffusion.native_rotq: uncompiled int8 W8A8 Linears on cuda:%s launch the fused rotation + act quant%s "
+        "directly (%s=0 keeps the stock eager maths)",
+        index,
+        " and the fused-dequant GEMM" if gemm_on else " (cuBLAS _int_mm + epilogue)",
+        NATIVE_EAGER_ENV,
+    )
 
 
 def fold_enabled(kind: str) -> bool:
@@ -499,10 +560,13 @@ def load_switches() -> tuple:
 
 def _set_load_switches(transformer: Any) -> None:
     from .diffusion_native_quant import is_native_linear
+
     rotq_on, gemm_on = load_switches()
+    eager_on = not eager_disabled()
     for m in transformer.modules():
         if is_native_linear(m):
             m._cuda_rotq_load, m._cuda_gemm_load = rotq_on, gemm_on
+            m._cuda_eager_load = eager_on
 
 
 def gemm_shape_ok(in_features: int, out_features: int) -> bool:
