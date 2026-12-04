@@ -396,8 +396,10 @@ def _own_8bit():
         except ImportError:
             import importlib.util
 
-            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "own_8bit.py")
-            spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_for_sr", path)
+            spec = importlib.util.spec_from_file_location(
+                "_unsloth_own_8bit_for_sr",
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "own_8bit.py"),
+            )
             own_8bit = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(own_8bit)
         _OWN_8BIT.append(own_8bit)
