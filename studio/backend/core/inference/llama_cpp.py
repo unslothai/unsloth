@@ -25320,6 +25320,19 @@ class LlamaCppBackend:
                 "add support; a model requiring a custom runtime may still be incompatible."
             )
 
+        # A tokenizer this build lacks (#21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer). The
+        # file is fine and memory is not the problem; only a newer llama.cpp loads it.
+        tokenizer_match = _UNKNOWN_TOKENIZER_RE.search(output or "")
+        if tokenizer_match and not is_ollama:
+            kind = "pre-tokenizer" if tokenizer_match.group(1) else "tokenizer"
+            return (
+                f"The installed llama.cpp does not recognise this GGUF's {kind} "
+                f"('{_short(tokenizer_match.group(2))}'), so the model is newer than this "
+                "llama.cpp build; the file and memory are not the problem. Update llama.cpp from "
+                "Settings > About > Engines (Check for updates, then Update), or run "
+                "`unsloth studio update`, then load the model again."
+            )
+
         # Other Ollama compat failures, only when the output shows a GGUF compat issue.
         if is_ollama:
             gguf_compat_hints = (
