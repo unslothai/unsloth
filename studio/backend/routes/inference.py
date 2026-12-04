@@ -4665,6 +4665,15 @@ def _detect_safetensors_features(
         model_identifier = model_id,
         log_source = "safetensors",
     )
+    if feature_template is None and reasoning_fallback:
+        model_info = getattr(backend, "models", {}).get(model_id) or {}
+        native = (model_info.get("chat_template_info") or {}).get("native_reasoning_flags")
+        if isinstance(native, dict):
+            # Worker-verified native controls fill the missing-template case only. Tool support
+            # still needs the existing parser checks; a renderer accepting tools is not proof.
+            flags.update(
+                {key: native[key] for key in flags if key != "supports_tools" and key in native}
+            )
     # The fallback widens to the tokenizer body, wrong when ONE body was asked about.
     if not flags.get("supports_reasoning") and reasoning_fallback:
         try:
