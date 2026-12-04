@@ -50,6 +50,7 @@ export type SettingsScrollTarget =
   | "general-permissions"
   | "library-storage"
   | "remote-lan-keyless"
+  | "remote-lan-cors"
   | "resources-caches"
   | "resources-engines"
   | "resources-model-memory"
@@ -208,6 +209,7 @@ const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "general-permissions": "sandbox",
   "library-storage": "library",
   "remote-lan-keyless": "remote-lan",
+  "remote-lan-cors": "remote-lan",
   "resources-caches": "resources",
   "resources-engines": "resources",
   "resources-model-memory": "resources",
