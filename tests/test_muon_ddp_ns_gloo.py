@@ -53,6 +53,8 @@ def _run(
     ns_dtype,
     sign = 1,
     drop_step = None,
+    zero_lr_step = None,
+    other = None,
     hook = False,
     **kwargs,
 ):
@@ -60,12 +62,20 @@ def _run(
         {"params": [p for p in params if p.ndim >= 2], "use_muon": True},
         {"params": [p for p in params if p.ndim < 2], "use_muon": False},
     ]
+    if other is not None:
+        # A second Muon group with the same layout, its own contents per rank.
+        groups.append({"params": [p for p in other[0] if p.ndim >= 2], "use_muon": True})
     opt = M.UnslothMuon(groups, lr = 0.02, weight_decay = 0.1, ns_dtype = ns_dtype, **kwargs)
     if hook:
         opt.register_step_pre_hook(lambda *args: None)
     for step in range(STEPS):
         for p, g in zip(params, _grads(step, seed, sign)):
             p.grad = None if step == drop_step and p.ndim >= 2 else g.to(p.dtype)
+        if other is not None:
+            for p, g in zip(other[0], _grads(step, other[1])):
+                p.grad = g
+        for group in opt.param_groups:
+            group["lr"] = 0.0 if step == zero_lr_step else 0.02
         opt.step()
     return opt
 
@@ -116,7 +126,14 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
         subgroups = mode.startswith("subgroups")
         seed = rank if mode == "different" else 0
         sign = -1 if subgroups and rank >= 2 else 1
-        run = dict(sign = sign, drop_step = 1 if mode == "no_grad" and rank == 1 else None)
+        run = dict(
+            sign = sign,
+            drop_step = 1 if mode.startswith("no_grad") and rank == 1 else None,
+            # Zero lr on the dropped step: weights stay equal, only rank 1's momentum differs afterwards.
+            zero_lr_step = 1 if mode == "no_grad_zero_lr" else None,
+        )
+        if mode == "two_groups":
+            run["other"] = (_params(100 + rank), 100 + rank)
         kwargs = dict(distributed_ns = True, hook = mode == "hooks")
         params = _params(seed, sign)
         keep = None
@@ -138,21 +155,25 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
             opt = _run(M, params, seed, ns_dtype, **run, **kwargs)
             owned_calls, owned_gathers = list(calls), len(gathers)
             calls.clear()
+            owned_all = params + (run["other"][0] if "other" in run else [])
             local = _params(seed, sign)
+            if mode == "two_groups":
+                run["other"] = (_params(100 + rank), 100 + rank)
             _run(M, local, seed, ns_dtype, **run, distributed_ns = False)
+            local_all = local + (run["other"][0] if "other" in run else [])
         finally:
             torch.compiler.is_compiling = compiling
         out.put(
             dict(
                 rank = rank,
-                owned = _digest(params),
-                local = _digest(local),
+                owned = _digest(owned_all),
+                local = _digest(local_all),
                 buffers = _digest([opt.state[p]["momentum_buffer"] for p in params if p.ndim >= 2]),
                 owned_calls = owned_calls,
                 local_calls = list(calls),
                 gathers = owned_gathers,
                 live = max(live, default = 0),
-                equal = all(torch.equal(a, b) for a, b in zip(params, local)),
+                equal = all(torch.equal(a, b) for a, b in zip(owned_all, local_all)),
             )
         )
         del keep
@@ -245,6 +266,18 @@ def test_rank_without_muon_gradients_does_not_strand_its_peers():
     rows = _spawn(2, torch.float32, 48 * 48 * 4, "no_grad")
     _assert_local(rows)
     assert rows[0]["owned"] != rows[1]["owned"]
+
+
+def test_momentum_buffers_are_part_of_the_replication_check():
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "no_grad_zero_lr")
+    _assert_local(rows)
+
+
+def test_each_muon_group_is_checked_on_its_own():
+    # Group 1 replicated, group 2 (same layout) different per rank: group 2 must not reuse group 1's verdict.
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "two_groups")
+    _assert_local(rows)
+    assert all(sum(r["owned_calls"]) < sum(r["local_calls"]) for r in rows)
 
 
 @pytest.mark.parametrize("mode", ["hooks", "compiling"])

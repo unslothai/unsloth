@@ -506,10 +506,11 @@ class UnslothMuon(torch.optim.Optimizer):
             # Some rank stepped differently: its replicas may have diverged, so check contents again later.
             self._ns_replicated.clear()
             return None
-        key = (every[0][0], every[0][1])
+        # Local identities too: two groups with one layout are checked apart (same order on every rank).
+        key = (every[0][0], every[0][1], tuple(id(p) for p in params))
         if key not in self._ns_replicated:
             # Equal norms do not prove equal tensors (sign flips, permutations): compare a positional checksum.
-            tensors = [t for c in chunks for p, g, _ in c[0] for t in (p, g)]
+            tensors = [t for c in chunks for member in c[0] for t in member]
             mine = _content_checksum(tensors)
             every = _all_gather(mine, pg).view(dist.get_world_size(pg), -1)
             self._ns_replicated[key] = bool((every == every[0]).all())
