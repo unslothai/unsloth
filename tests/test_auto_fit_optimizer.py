@@ -1708,3 +1708,37 @@ def test_planned_state_bytes_match_the_real_optimizer(af, optim):
     assert plan["states"] == real, (optim, plan["states"], real)
     two_moments = sum(2 * p.numel() * p.element_size() for p in params)
     assert real < two_moments
+
+
+@pytest.mark.parametrize("min_4bit_numel", [4096, 65537])
+def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel):
+    """embedding_32bit / min_4bit_numel keep those weights' moments in float32; the plan must charge them so."""
+    A = _load("_test_auto_fit_adamw_4bit_args", "unsloth/optimizers/adamw_4bit.py")
+    model = _PricedModel()
+    optim_args = f"unsloth_adamw_4bit=1,embedding_32bit=true,min_4bit_numel={min_4bit_numel}"
+    hf = dict(learning_rate = 1e-3, adam_beta1 = 0.9, adam_beta2 = 0.999, adam_epsilon = 1e-8)
+    cls, kwargs = A.get_adamw_4bit_cls_and_kwargs(
+        _Args(optim = "adamw_torch", optim_args = optim_args, **hf)
+    )
+    A.AdamW4bitFromTrainer._embedding_numels = (model.embed_tokens.weight.numel(),)
+    try:
+        real = _real_state_bytes(lambda m: cls([{"params": list(m.parameters())}], **kwargs), model)
+    finally:
+        A.AdamW4bitFromTrainer._embedding_numels = ()
+    plan = af.plan_auto_fit(
+        _Trainer(optim = "adamw_torch", optim_args = optim_args), model, usable_bytes = 0
+    )
+    assert plan["states"] == real, (plan["states"], real)
+
+
+def test_sharded_state_is_priced_per_local_shard():
+    """torchao / Unsloth 4-bit pick their layout from the FSDP2 shard: an 8192-element weight over 4 ranks is
+    2048-element shards, under the 4096-element threshold, so each keeps two full moments."""
+    S = _load("_test_state_size_shard", "unsloth/optimizers/state_size.py")
+    w = torch.nn.Parameter(torch.zeros(64, 128))
+    for name in ("adamw_torch_8bit", "adamw_torch_4bit", "adamw_4bit_unsloth"):
+        assert S.state_bytes_fn(name, world = 4)(w) == 4 * 2 * 2048 * 4, name
+        assert S.state_bytes_fn(name, world = 1)(w) < 2 * 8192 * 4, name
+    big = torch.nn.Parameter(torch.zeros(256, 256))
+    # torchao 8-bit: each of 4 shards (16384 elements) keeps its own codes, scales and 256-entry code map.
+    assert S.state_bytes_fn("adamw_torch_8bit", world = 4)(big) == 4 * 2 * (16384 + 64 * 4 + 256 * 4)

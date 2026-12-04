@@ -1073,7 +1073,14 @@ def _bitsandbytes_embedding_ids(model):
     return ids
 
 
-def _state_bytes(optim_name, optimizer_cls, params, model):
+def _state_bytes(
+    optim_name,
+    optimizer_cls,
+    params,
+    model,
+    args = None,
+    world = 1,
+):
     """GPU bytes the optimizer state takes for `params` (paged state can live in host RAM: counted as 0)."""
     name = (optim_name or "").lower()
     cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
@@ -1087,9 +1094,9 @@ def _state_bytes(optim_name, optimizer_cls, params, model):
     total_state_bytes = _state_size().total_state_bytes
     for known in ("muon", "adamw_4bit_unsloth", "adamw_torch_8bit", "adamw_torch_4bit"):
         if known in label or (known == "muon" and "unslothmuon" in label):
-            return total_state_bytes(known, params, model)
+            return total_state_bytes(known, params, model, args, world)
     if "adamw4bit" in label:  # AdamW4bit / AdamW4bitFromTrainer passed as optimizer_cls
-        return total_state_bytes("adamw_4bit_unsloth", params, model)
+        return total_state_bytes("adamw_4bit_unsloth", params, model, args, world)
     if "8bit" in label or "8_bit" in label:
         embedding = _bitsandbytes_embedding_ids(model) if model is not None else set()
         total = 0
@@ -1223,7 +1230,7 @@ def plan_auto_fit(
     if optimizer_cls is None and custom is not None:
         optimizer_cls = custom[0]
         optim_name = ""
-    states = _state_bytes(optim_name, optimizer_cls, params, model) // world
+    states = _state_bytes(optim_name, optimizer_cls, params, model, args, world) // world
     label = (optim_name + " " + getattr(optimizer_cls, "__name__", "")).lower()
     # Measured on Llama-3.2-3B and Qwen3-0.6B / Qwen3-4B full finetuning (adamw_8bit, Unsloth checkpointing):
     # the standard step peaks at gradients + state + about the activations. torch's foreach AdamW (without the
@@ -1287,7 +1294,7 @@ def plan_auto_fit(
     owned_ids = {id(p) for p in owned}
     unowned = [p for p in params if id(p) not in owned_ids]
     unowned_bytes = sum(p.numel() * p.element_size() for p in unowned)
-    unowned_states = _state_bytes(optim_name, optimizer_cls, unowned, model) if unowned else 0
+    unowned_states = _state_bytes(optim_name, optimizer_cls, unowned, model, args) if unowned else 0
     largest_owned = max((p.numel() * p.element_size() for p in owned), default = 0)
     cpu_run = max(activations, largest_owned * 2)
     cpu_kept = cpu_run + owned_bytes if accumulation > 1 else cpu_run

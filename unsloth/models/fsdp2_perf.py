@@ -359,7 +359,11 @@ def _state_size_module():
     return module
 
 
-def optimizer_state_bytes(model, optim):
+def optimizer_state_bytes(
+    model,
+    optim,
+    world = 1,
+):
     flag = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "1").strip().lower()
     if optim is None or flag in ("0", "false", "no", "off"):
         return None
@@ -367,7 +371,7 @@ def optimizer_state_bytes(model, optim):
     if name not in _BNB_8BIT_OPTIMS:
         # torchao low-bit / Unsloth optimizers; None keeps the float32 AdamW charge. _static_bytes multiplies by
         # numel, so turn state_size's per-weight total into bytes per element.
-        total = _state_size_module().state_bytes_fn(name, model)
+        total = _state_size_module().state_bytes_fn(name, model, world = world)
         if total is None:
             return None
         return lambda p: total(p) / max(1, p.numel())
@@ -424,8 +428,9 @@ def auto_cpu_offload_units(
     whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
     sharded = [p for p in rest if not whole(p)]
     replicated = [p for p in rest if whole(p)]
-    state = optimizer_state_bytes(model, optim)
-    fixed = _static_bytes(sharded, world, state) + _static_bytes(replicated, 1, state)
+    state = optimizer_state_bytes(model, optim, world)
+    whole_state = optimizer_state_bytes(model, optim) if world > 1 else state
+    fixed = _static_bytes(sharded, world, state) + _static_bytes(replicated, 1, whole_state)
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
     fixed += gather_size * sum(p.numel() for p in sharded)
     # Mirrors shard_model_layout: root and kept units (offloaded too) stay gathered; resharded peak: (1 + depth) units.

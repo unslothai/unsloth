@@ -51,50 +51,84 @@ def resolve_optim_name(args):
     return name
 
 
-def state_bytes_fn(name, model = None):
-    """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere."""
+def _adamw_4bit_options(args, model):
+    """(min_4bit_numel, embedding numels kept in float32) from adamw_4bit_unsloth's optim_args."""
+    A = _sibling("adamw_4bit")
+    try:
+        parsed = A._parse_optim_args(getattr(args, "optim_args", None)) if args is not None else {}
+    except ValueError:
+        parsed = {}  # the Trainer raises on it when it builds the optimizer
+    embeddings = set()
+    if parsed.get("embedding_32bit") and hasattr(model, "get_input_embeddings"):
+        # AdamW4bitFromTrainer matches input / output embeddings by element count.
+        found = [
+            model.get_input_embeddings(),
+            getattr(model, "get_output_embeddings", lambda: None)(),
+        ]
+        embeddings = {m.weight.numel() for m in found if m is not None and hasattr(m, "weight")}
+    return int(parsed.get("min_4bit_numel", _4BIT_MIN)), embeddings
+
+
+def state_bytes_fn(
+    name,
+    model = None,
+    args = None,
+    world = 1,
+):
+    """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
+    world > 1: priced per FSDP2 dim-0 shard (the layout follows the local shard), times world."""
     name = str(getattr(name, "value", name) or "").strip().lower()
     if name in _TORCHAO:
         block, code_bytes, qmap = _TORCHAO[name]
 
-        def torchao(p):
-            n = p.numel()
+        def per_shard(p, shape, n):
             if n >= _TORCHAO_MIN and n % block == 0:
                 return int(2 * (n * code_bytes + (n // block) * 4 + qmap * 4))
             return 2 * n * p.element_size()
 
-        return torchao
-    if name == "adamw_4bit_unsloth":
+    elif name == "adamw_4bit_unsloth":
+        min_numel, embeddings = _adamw_4bit_options(args, model)
 
-        def adamw_4bit(p):
-            n = p.numel()
-            if n >= _4BIT_MIN and n % _4BIT_BLOCK == 0:
-                cols = p.shape[-1] if p.dim() >= 2 and p.shape[-1] % _4BIT_BLOCK == 0 else 0
+        def per_shard(p, shape, n):
+            if p.numel() not in embeddings and n >= min_numel and n % _4BIT_BLOCK == 0:
+                cols = shape[-1] if len(shape) >= 2 and shape[-1] % _4BIT_BLOCK == 0 else 0
                 return n + 2 * (n // _4BIT_BLOCK) * 4 + cols * 4
             return 8 * n
 
-        return adamw_4bit
-    if name == "muon":
+    elif name == "muon":
         # UnslothMuon: one momentum buffer in the gradient's dtype for 2-D / 3-D hidden weights; embeddings,
         # lm_head, norms and biases take AdamW (two moments in the weight's dtype).
         adamw_ids = set(_sibling("muon").adamw_param_ids_for(model)) if model is not None else set()
 
-        def muon(p):
-            n = p.numel()
+        def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
                 return n * p.element_size()
             return 2 * n * p.element_size()
 
-        return muon
-    return None
+    else:
+        return None
+    world = max(1, int(world))
+
+    def state_bytes(p):
+        shape = tuple(p.shape)
+        if world > 1 and shape:
+            shape = (-(-shape[0] // world),) + shape[1:]
+        n = 1
+        for d in shape:
+            n *= d
+        return world * per_shard(p, shape, n)
+
+    return state_bytes
 
 
 def total_state_bytes(
     name,
     params,
     model = None,
+    args = None,
+    world = 1,
 ):
-    fn = state_bytes_fn(name, model)
+    fn = state_bytes_fn(name, model, args, world)
     if fn is None:
         return None
     return int(sum(fn(p) for p in params))
