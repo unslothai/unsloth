@@ -1122,6 +1122,7 @@ def _burst(
     monkeypatch,
     entries,
     arrivals = None,
+    family = "wan2.2-ti2v-5b",
 ):
     """Returns the denoise groups in start order; ``arrivals`` maps a group index to clips queued while it renders."""
     from core.inference import video_queue
@@ -1153,7 +1154,7 @@ def _burst(
 
     def _seal():
         forming.clear()
-        state = types.SimpleNamespace(family = types.SimpleNamespace(name = "wan2.2-ti2v-5b"))
+        state = types.SimpleNamespace(family = types.SimpleNamespace(name = family))
         if video_batch.auto_size_decline(state, len(groups[-1])):
             groups[-1:] = [[clip] for clip in groups[-1]]
         return len(groups[-1])
@@ -1245,10 +1246,10 @@ def test_force_the_kill_switch_and_unsplit_families_keep_todays_batches(monkeypa
     assert routes._batch_mates(head, ordered) == mates
     monkeypatch.delenv(video_batch.ENV)
     monkeypatch.setattr(
-        routes, "_batch_shape", lambda entry: (("ltx-2.5", 768, 512, 49), 8, (), False)
+        routes, "_batch_shape", lambda entry: (("wan2.2-t2v-a14b", 1280, 720, 81), 40, (), False)
     )
     assert routes._batch_mates(head, ordered) == mates
-    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+    assert video_batch.admitted_rows("wan2.2-t2v-a14b", 3) == 3
     monkeypatch.setenv(video_batch.MAX_ENV, "3")
     monkeypatch.setattr(
         routes, "_batch_shape", lambda entry: (("wan2.2-ti2v-5b", 960, 544, 33), 12, (), False)
@@ -1266,3 +1267,53 @@ def test_a_split_pair_is_still_declined_on_a_card_auto_has_not_admitted(monkeypa
     monkeypatch.setattr(video_batch, "AUTO_SIZES", {"wan2.2-ti2v-5b": frozenset({4})})
     assert video_batch.admitted_rows("wan2.2-ti2v-5b", 3) == 1
     assert video_batch.admitted_rows("wan2.2-ti2v-5b", 5) == 4
+
+
+def _ltx_clips(count, accounts = "abcdefgh"):
+    clips = _clips(count, accounts)
+    for clip in clips:
+        clip.clip_key = ("ltx-2.5", 768, 512, 49)
+        clip.steps = 8
+    return clips
+
+
+@pytest.mark.parametrize(
+    "count, groups",
+    [
+        (1, [["c0"]]),
+        (2, [["c0", "c1"]]),
+        (3, [["c0", "c1"], ["c2"]]),
+        (4, [["c0", "c1", "c2", "c3"]]),
+        (7, [["c0", "c1", "c2", "c3"], ["c4", "c5"], ["c6"]]),
+    ],
+)
+def test_ltx25_waiting_clips_split_into_the_sizes_auto_batches(monkeypatch, count, groups):
+    """LTX-2.5 batches 2 or 4 clips on Auto: 3 waiting run as the pair Auto already admits plus one, not 1, 1, 1."""
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
+    assert _burst(monkeypatch, _ltx_clips(count), family = "ltx-2.5") == groups
+
+
+def test_ltx25_admits_only_the_sizes_its_quality_gate_passed(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
+    for waiting, rows in {1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 7: 4}.items():
+        assert video_batch.admitted_rows("ltx-2.5", waiting) == rows, waiting
+
+
+def test_ltx25_clip_left_over_pairs_with_a_late_arrival_and_the_kill_switch_keeps_todays_rule(
+    monkeypatch,
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
+    late = _ltx_clips(1, "z")[0]
+    late.id = "late"
+    groups = _burst(monkeypatch, _ltx_clips(3), arrivals = {0: [late]}, family = "ltx-2.5")
+    assert groups == [["c0", "c1"], ["c2", "late"]]
+    # Off: all 3 go to one job, whose size 3 Auto declines, so they render one at a time.
+    monkeypatch.setenv(video_batch.SPLIT_ENV, "off")
+    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+    assert _burst(monkeypatch, _ltx_clips(3), family = "ltx-2.5") == [["c0"], ["c1"], ["c2"]]
+    monkeypatch.delenv(video_batch.SPLIT_ENV)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
