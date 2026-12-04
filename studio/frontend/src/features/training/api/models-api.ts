@@ -99,7 +99,6 @@ export interface ModelConfigResponse {
   max_position_embeddings?: number | null;
   model_size_bytes?: number | null;
   bnb_4bit?: boolean;
-  /** For a cached GGUF repo: the .gguf (path inside the snapshot) a LoRA run trains, and its quant. */
   training_gguf_file?: string | null;
   training_gguf_quant?: string | null;
 }

@@ -183,7 +183,6 @@ export interface TrainingConfigState {
   finetuneMLPModules: boolean;
   targetModules: string[];
   maxPositionEmbeddings: number | null;
-  /** The .gguf a GGUF LoRA run of `model` trains, from the model config probe. */
   trainingGguf: { model: string; file: string; quant: string | null } | null;
   visionImageSize: number | null;
   s3Config: S3Config | null;

@@ -9,8 +9,6 @@ export interface GgufRunBase {
   quant?: string | null;
 }
 
-/** The base model as the Export page names it: `repo (quant)` for a run trained on a GGUF, the repo id for an HF
- * cache snapshot path, else the value as stored. */
 export function exportBaseModelLabel(
   baseModel: string | null | undefined,
   ggufBase: GgufRunBase | null | undefined,
@@ -24,8 +22,7 @@ export function exportBaseModelLabel(
   return hfCacheRepoId(baseModel) ?? baseModel;
 }
 
-/** GGUF card's Export target for a newly selected run: a run trained on a GGUF exports its LoRA, since merging
- * into the quantized base and quantizing again can round the LoRA away. Other runs keep the current target. */
+/** A GGUF run defaults to its LoRA: merging into the quantized base and re-quantizing can round the LoRA away. */
 export function defaultGgufTarget(
   current: "model" | "lora",
   ggufRun: boolean,

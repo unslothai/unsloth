@@ -1604,8 +1604,7 @@ def _cached_snapshot_has_gguf(local_path: Optional[str], repo_id: str) -> bool:
 def _training_gguf_choice(
     model_name: str, prefer_local_cache: bool, local_path: Optional[str]
 ) -> tuple[Optional[str], Optional[str]]:
-    """(file, quant) a GGUF LoRA run started from this cached repo trains, as /start resolves it with no
-    gguf_variant; (None, None) when the selection is not a cached GGUF repo."""
+    """(file, quant) a GGUF LoRA run on this cached repo trains, as /start resolves it with no gguf_variant."""
     if not prefer_local_cache or not local_path or is_local_path(model_name):
         return None, None
     repo_id = canonical_model_repo_id(model_name)

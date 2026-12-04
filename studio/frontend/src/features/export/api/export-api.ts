@@ -54,7 +54,6 @@ export interface ModelCheckpoints {
     moe_target_parameters?: boolean | null;
     non_uniform?: boolean | null;
   } | null;
-  /** Set for a run trained on a GGUF: the GGUF's repo (null outside the HF cache), file and quant. */
   gguf_base?: GgufRunBase | null;
 }
 

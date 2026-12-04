@@ -315,9 +315,6 @@ def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
 
 
 def gguf_run_base(folder: str | os.PathLike) -> Optional[dict]:
-    """``{"repo", "filename", "quant"}`` of the GGUF a run's adapter folder was trained on, read from its files
-    (`unsloth_gguf_file`, the adapter's GGUF record, else the LoRA GGUF record); None for a run not trained on a
-    GGUF. Path only: the base GGUF need not still exist. ``repo`` is None for a GGUF outside the HF cache."""
     from utils.models.model_config import _quant_token_with_bpw
 
     folder = Path(folder)
@@ -339,7 +336,6 @@ def gguf_run_base(folder: str | os.PathLike) -> Optional[dict]:
             break
     else:
         return None
-    # unsloth_gguf.json holds the file relative to the folder the base was loaded from.
     folder_base = config.get("base_model_name_or_path")
     if not os.path.isabs(base) and isinstance(folder_base, str) and os.path.isabs(folder_base):
         base = os.path.join(folder_base, base)
