@@ -84,8 +84,7 @@ def _backend(monkeypatch, calls_seen):
 
 
 def test_an_api_initiated_image_load_opens_the_cache_and_downloads_nothing(monkeypatch, tmp_path):
-    """The whole promise, end to end: every helper the image staging phase reaches either stays off
-    the Hub or asks it for a cached file only."""
+    """Each staging helper either stays off the Hub or asks it for cached files only."""
     calls = _Calls()
     _install_sentinels(monkeypatch, calls, tmp_path, offline = True)
     seen: dict = {}
@@ -176,8 +175,7 @@ def test_the_base_preflight_reads_the_cache_and_never_the_hub_offline(monkeypatc
 
 
 def test_the_prefetch_signature_declares_the_flag():
-    """A default-True or missing parameter here is the bug itself: this is the call that moves the
-    weights, so the flag has to be a named, default-False parameter of it."""
+    """A default-True local_files_only on _prefetch_files is the bug; it must default to False."""
     import inspect
 
     param = inspect.signature(DiffusionBackend._prefetch_files).parameters["local_files_only"]

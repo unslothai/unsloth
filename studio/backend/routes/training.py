@@ -22,6 +22,8 @@ import os
 import re
 import sys
 import threading
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from fastapi import (
@@ -48,6 +50,13 @@ if str(backend_path) not in sys.path:
 
 try:
     from core.training import get_training_backend
+    from core.training.diffusion_caption_files import (
+        caption_sidecar_index,
+        caption_sidecars,
+        canonical_caption_file_name,
+        find_caption_sidecar,
+        metadata_caption_files,
+    )
     from core.training.diffusion_clip_formats import CLIP_EXTS as _CLIP_EXTS
     from core.training.eval_dataset import evaluation_enabled
     from core.training.training import (
@@ -74,6 +83,13 @@ except ImportError:
     if str(parent_backend) not in sys.path:
         sys.path.insert(0, str(parent_backend))
     from core.training import get_training_backend
+    from core.training.diffusion_caption_files import (
+        caption_sidecar_index,
+        caption_sidecars,
+        canonical_caption_file_name,
+        find_caption_sidecar,
+        metadata_caption_files,
+    )
     from core.training.diffusion_clip_formats import CLIP_EXTS as _CLIP_EXTS
     from core.training.eval_dataset import evaluation_enabled
     from core.training.training import (
@@ -119,6 +135,7 @@ from models import (
     TrainingProgress,
 )
 from models.training import (
+    ParallelPlanRequest,
     DiffusionCaptionUpdateRequest,
     DiffusionDatasetExample,
     DiffusionDatasetExamplesResponse,
@@ -228,6 +245,7 @@ class _ModelPreflightResult:
     cached_model_pin: Optional[tuple[str, str]]
     # The base an admitted adapter named at preflight; the worker refuses a different one.
     adapter_base_pin: Optional[str] = None
+    gguf_file: Optional[str] = None
 
 
 # ~30 min of 1s polls. Applied only once stepping: model load + tokenization can take far longer.
@@ -266,6 +284,13 @@ def _run_finished(backend) -> bool:
     here: a stand-in without it keeps the old liveness-only behaviour."""
     check = getattr(backend, "is_run_finished", None)
     return bool(check()) if callable(check) else False
+
+
+async def _await_finished_worker_exit(backend) -> None:
+    """A run that reported terminal holds the GPU until its worker exits: give that exit the stop grace
+    before a new start reads is_training_active()."""
+    if _run_finished(backend):
+        await asyncio.to_thread(backend.wait_for_finished_worker)
 
 
 def _run_active(backend) -> bool:
@@ -471,23 +496,28 @@ def _has_adapter_metadata(path: Path) -> bool:
 def _continue_from_adapter_allowed(request: TrainingStartRequest) -> bool:
     """LoRA / CPT can load a saved adapter as the starting point; full finetune cannot (#13140).
 
-    Only the CUDA trainer keeps an adapter it loaded; the embedding, decision and Apple Silicon
-    (MLX) runners always build a fresh one on top, so those still need a base model."""
+    The embedding and decision runners always build a fresh adapter on top, so those still need
+    a base model."""
     if request.training_type not in ("LoRA/QLoRA", "Continued Pretraining"):
         return False
-    if getattr(request, "is_embedding", False) or getattr(request, "is_decision", False):
-        return False
-    from core.training.training import should_use_mlx_training_backend
-
-    return not should_use_mlx_training_backend()
+    return not (getattr(request, "is_embedding", False) or getattr(request, "is_decision", False))
 
 
 # The names PEFT and Unsloth's loader open; numbered adapter shards are not loaded.
 _ADAPTER_WEIGHT_FILES = ("adapter_model.safetensors", "adapter_model.bin")
+# The MLX loader imports PEFT safetensors (not .bin) and reads its own saved format.
+_MLX_ADAPTER_WEIGHT_FILES = ("adapter_model.safetensors", "adapters.safetensors")
 
 
 def _has_local_adapter_weights(path: Path) -> bool:
-    return path.is_dir() and any((path / name).is_file() for name in _ADAPTER_WEIGHT_FILES)
+    if not path.is_dir():
+        return False
+    from core.training.training import should_use_mlx_training_backend
+
+    names = (
+        _MLX_ADAPTER_WEIGHT_FILES if should_use_mlx_training_backend() else _ADAPTER_WEIGHT_FILES
+    )
+    return any((path / name).is_file() for name in names)
 
 
 _HF_MODEL_ACCESS_DENIED = (
@@ -737,10 +767,15 @@ def _preflight_hf_dataset_request(request: TrainingStartRequest) -> None:
     if not dataset_id:
         return
 
+    from core.training.account_jobs import _dataset_builder_name
     from huggingface_hub.utils import HFValidationError, validate_repo_id
 
     try:
         validate_repo_id(dataset_id)
+        # Well formed, but load_dataset takes its own builder names ahead of the Hub and reads the
+        # worker's cwd with them.
+        if _dataset_builder_name(dataset_id):
+            raise HFValidationError(f"'{dataset_id}' is a datasets builder, not a repository")
     except HFValidationError as error:
         raise _hf_preflight_error(
             400,
@@ -926,11 +961,14 @@ def _authorize_adapter_base(adapter: str, hf_token: HfTokenArg) -> Optional[str]
         cached_repo_ref_for_path,
         repo_cache_has_usable_snapshot,
     )
+    from hub.services.models import account_access
     from utils.models.model_config import get_base_model_from_lora_identifier
 
+    account_access.require_listed_adapters_access(adapter)
     base = get_base_model_from_lora_identifier(adapter, account_hf_token(hf_token))
     if not base:
         return None
+    account_access.require_adapter_chain_access(base)
     if is_local_path(base):
         # A managed account may only reach bases in its own workspace or the shared cache.
         account_path(base, shared_cache = True)
@@ -1002,18 +1040,78 @@ def _is_decision_checkpoint(request: TrainingStartRequest) -> bool:
     return bool(request.is_decision) and request.decision_layout != "llm"
 
 
+def _repo_cache_path(model_name: str, model_local_path: Optional[str]) -> Optional[str]:
+    """The client's model_local_path only when it is a snapshot of this repo's cache, as for safetensors."""
+    if not model_local_path:
+        return None
+    from hub.utils.hf_cache_state import latest_snapshot_from_cache_path
+
+    return latest_snapshot_from_cache_path(
+        model_local_path, "model", canonical_model_repo_id(model_name)
+    )
+
+
+def _gguf_training_preflight(
+    request: TrainingStartRequest,
+    model_name: str,
+    model_local_path: Optional[str],
+    search_path: Optional[str] = None,
+) -> _ModelPreflightResult:
+    """Find the GGUF chat would load and refuse, with the picker's reason, if it or the run's settings cannot train."""
+    from utils.models.gguf_training import (
+        gguf_architecture,
+        gguf_training_block_reason,
+        resolve_training_gguf,
+    )
+
+    gguf_file = resolve_training_gguf(
+        model_name, request.gguf_variant, search_path or model_local_path
+    )
+    if gguf_file is None:
+        raise _training_start_error(
+            400,
+            "training_gguf_not_downloaded",
+            "This GGUF is not on this device. Download it from Chat first, then train on it.",
+        )
+    reason = gguf_training_block_reason(gguf_file)
+    if reason is not None:
+        raise _training_start_error(400, "training_gguf_unsupported", reason)
+    refused = []
+    if request.training_type != "LoRA/QLoRA" or not request.use_lora:
+        refused.append("full finetuning or continued pretraining")
+    if request.is_dataset_image or request.is_dataset_audio:
+        refused.append("image or audio datasets")
+    if request.is_embedding or request.is_decision:
+        refused.append("embedding or decision training")
+    if request.use_dora or request.use_loftq:
+        refused.append("DoRA or LoftQ")
+    if request.drafter is not None and request.drafter.enabled:
+        refused.append("drafter training")
+    if refused:
+        raise _training_start_error(
+            400,
+            "training_gguf_settings_unsupported",
+            "Training on a GGUF trains a LoRA on the frozen GGUF weights; it does not support "
+            + ", ".join(refused)
+            + ".",
+        )
+    from utils.transformers_version import gguf_training_transformers_ready
+
+    ready, detail = gguf_training_transformers_ready()
+    if not ready:
+        raise _training_start_error(409, "training_gguf_needs_transformers", detail)
+    logger.info(
+        "Training a LoRA on GGUF %s (architecture %s)", gguf_file, gguf_architecture(gguf_file)
+    )
+    return _ModelPreflightResult(model_name, model_local_path, None, gguf_file = gguf_file)
+
+
 def _reject_untrainable_model_request(
     request: TrainingStartRequest,
     actual_model_repo_id: Optional[str] = None,
     hf_token: HfTokenArg = None,
 ) -> _ModelPreflightResult:
     model_format = (request.model_format or "").strip().lower()
-    if model_format == "gguf":
-        raise _training_start_error(
-            400,
-            "training_model_gguf_not_trainable",
-            "GGUF models are inference-only and cannot be trained.",
-        )
     if model_format == "adapter" and not _continue_from_adapter_allowed(request):
         raise _training_start_error(
             400,
@@ -1138,6 +1236,15 @@ def _reject_untrainable_model_request(
             ):
                 refuse_unauthorized_cache(lambda: True)
                 return _ModelPreflightResult(model_name, model_local_path, None)
+        if snapshot is None and (request.model_format or "").strip().lower() == "gguf":
+            from utils.models.gguf_training import resolve_training_gguf
+
+            # A GGUF snapshot has no config.json, so the lookup above misses it; train the cached file, offline too.
+            gguf_local = _repo_cache_path(request.model_name, model_local_path)
+            if resolve_training_gguf(request.model_name, request.gguf_variant, gguf_local):
+                refuse_unauthorized_cache(lambda: True)
+                _authorize_cache_fallback(request.model_name)
+                return _gguf_training_preflight(request, model_name, gguf_local)
     if path is None and offline_mode:
         raise _hf_preflight_error(
             409,
@@ -1205,10 +1312,8 @@ def _reject_untrainable_model_request(
                     _authorize_adapter_base(request.model_name, hf_token)
                 return _ModelPreflightResult(model_name, model_local_path, cached_model_pin)
             if remote_format == "gguf":
-                raise _training_start_error(
-                    400,
-                    "training_remote_model_gguf_only",
-                    "GGUF-only remote models are inference-only and cannot be trained.",
+                return _gguf_training_preflight(
+                    request, model_name, _repo_cache_path(request.model_name, model_local_path)
                 )
             if not _continue_from_adapter_allowed(request):
                 raise _training_start_error(
@@ -1250,7 +1355,10 @@ def _reject_untrainable_model_request(
             pin = None if request.model_subfolder else base or ""
             return _ModelPreflightResult(model_name, model_local_path, None, adapter_base_pin = pin)
         return _ModelPreflightResult(model_name, model_local_path, None)
-    has_trainable_weights = _has_trainable_local_weights(path, request.model_name)
+    # A picked GGUF row trains its GGUF even when the folder also holds safetensors.
+    has_trainable_weights = model_format != "gguf" and _has_trainable_local_weights(
+        path, request.model_name
+    )
     if has_trainable_weights:
         if managed_account() and _has_adapter_metadata(path):
             # The loader still follows adapter_config.json to its base, so check and pin it.
@@ -1287,8 +1395,15 @@ def _reject_untrainable_model_request(
         return _ModelPreflightResult(
             model_name, model_local_path, cached_model_pin, adapter_base_pin = adapter_base or ""
         )
+    selected = Path(normalize_path(request.model_name)).expanduser().absolute()
+    if selected.suffix.lower() == ".gguf" and selected != path and path.is_file():
+        # A symlinked .gguf (Hub snapshot layout) resolves to an extensionless blob; the loader needs the name.
+        return _gguf_training_preflight(
+            request, str(selected), model_local_path, search_path = str(selected)
+        )
     try:
-        has_gguf = _detect_local_gguf(path) is not None
+        gguf_hit = _detect_local_gguf(path)
+        has_gguf = gguf_hit is not None
     except _LocalModelProbeIncomplete:
         raise _training_start_error(
             400,
@@ -1299,10 +1414,12 @@ def _reject_untrainable_model_request(
             ),
         )
     if has_gguf:
-        raise _training_start_error(
-            400,
-            "training_local_model_gguf_only",
-            "GGUF-only local models are inference-only and cannot be trained.",
+        # The folder's default (largest complete) GGUF, as chat picks it; the scan hit only when that finds none.
+        search_path = str(path)
+        if not request.gguf_variant and detect_gguf_model(search_path) is None:
+            search_path = gguf_hit
+        return _gguf_training_preflight(
+            request, model_name, model_local_path, search_path = search_path
         )
     if metadata_error is not None:
         raise metadata_error
@@ -1316,22 +1433,42 @@ def _reject_untrainable_model_request(
 def _validate_training_platform(request: TrainingStartRequest) -> None:
     from utils.hardware import hardware
 
-    if hardware.DEVICE != hardware.DeviceType.MLX:
-        return
-    if request.training_type == "Continued Pretraining":
+    if hardware.chat_only_mac_install():
         raise HTTPException(
             status_code = 400,
-            detail = "Continued Pretraining is not supported for MLX training yet.",
+            detail = (
+                "This install was set up without the training stack (Chat only), so training is "
+                "disabled. Reinstall Unsloth Studio without --no-torch, or use Upgrade to full "
+                "install in Settings, to enable training."
+            ),
         )
+    if hardware.DEVICE == hardware.DeviceType.CPU and hardware.trains_on_cpu(
+        hardware.current_chat_only_verdict()[0]
+    ):
+        # The CPU backend (unsloth/_cpu_init.py) trains text models with SFTTrainer only.
+        if request.is_dataset_image or request.is_dataset_audio:
+            unsupported = "Vision and audio training"
+        elif request.is_embedding:
+            unsupported = "Embedding model training"
+        elif request.is_decision:
+            unsupported = "Decision model training"
+        elif request.drafter is not None and request.drafter.enabled:
+            unsupported = "Drafter training"
+        else:
+            return
+        raise HTTPException(
+            status_code = 400,
+            detail = (
+                f"{unsupported} is not supported on CPU yet. No GPU was found, so this host "
+                "trains text models only (LoRA or full finetuning)."
+            ),
+        )
+    if hardware.DEVICE != hardware.DeviceType.MLX:
+        return
     if request.is_embedding:
         raise HTTPException(
             status_code = 400,
             detail = "Embedding model training is not supported for MLX training yet.",
-        )
-    if request.is_dataset_audio:
-        raise HTTPException(
-            status_code = 400,
-            detail = "Audio dataset training is not yet supported on Apple Silicon.",
         )
     if request.use_loftq:
         raise HTTPException(
@@ -1527,13 +1664,15 @@ def _normalized_optional_string(value: Any) -> Optional[str]:
 
 def _prepare_resume_resource_provenance(
     request: TrainingStartRequest, resume_run: dict
-) -> tuple[Optional[str], bool, bool, bool, Optional[str]]:
+) -> tuple[Optional[str], bool, bool, bool, Optional[str], dict[str, Any]]:
     stored = training_run_config(resume_run)
     from core.training.provenance import (
         ExactResumeResourcesUnavailable,
         RESOURCE_PROVENANCE_KEY,
         exact_resume_resource_requirements,
+        local_model_resume_expectation,
         resource_provenance_is_complete,
+        streamed_dataset_revision,
     )
 
     try:
@@ -1606,6 +1745,22 @@ def _prepare_resume_resource_provenance(
         ) from error
     for field in TrainingStartRequest.model_fields:
         setattr(request, field, getattr(validated_request, field))
+    overrides: dict[str, Any] = {}
+    stream_revision = streamed_dataset_revision(stored)
+    if stream_revision is not None:
+        # Replay the streamed commit even if the run never attested, not the moving branch.
+        overrides["dataset_revision"] = stream_revision
+    expected_model = local_model_resume_expectation(stored)
+    if expected_model is not None:
+        # The worker checks the base it loads against this; the dataset pin still applies.
+        return (
+            None,
+            False,
+            requires_exact_dataset,
+            False,
+            None,
+            {**overrides, "resume_expected_model": expected_model},
+        )
     marker = stored.get(RESOURCE_PROVENANCE_KEY)
     model_load_mode = (
         _normalized_optional_string(marker.get("model_load_mode"))
@@ -1618,6 +1773,7 @@ def _prepare_resume_resource_provenance(
         requires_exact_dataset,
         resource_provenance_is_complete(stored),
         model_load_mode,
+        overrides,
     )
 
 
@@ -1645,6 +1801,10 @@ async def get_offload_state(current_subject: str = Depends(get_current_subject))
     if not offload:
         return {"active": False}
     return {"active": True, **offload}
+
+
+# Own pool: queued 300 s probes must not hold the default executor other routes reach via asyncio.to_thread.
+_drafter_pool = ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "drafter-probe")
 
 
 @router.get("/drafter-capability")
@@ -1685,7 +1845,56 @@ async def get_drafter_capability(
     # The caller's own token comes in the header; without one, ambient credentials for the owner
     # only, anonymous for API keys and managed accounts (the owner's token must not answer for them).
     token = hf_token_arg(hf_token, allow_ambient_token = not (via_api_key is True or managed))
-    return {**await asyncio.to_thread(drafter_capability, name, token), "model_name": shown}
+    answer = await asyncio.get_running_loop().run_in_executor(
+        _drafter_pool, drafter_capability, name, token
+    )
+    return {**answer, "model_name": shown}
+
+
+@router.get("/parallel/capabilities")
+async def get_parallel_capabilities(current_subject: str = Depends(get_current_subject)):
+    from core.training import parallel_plan
+    from utils.hardware import gpu_query
+    with gpu_query.display_reads():
+        return await asyncio.to_thread(parallel_plan.capabilities)
+
+
+@router.post("/parallel/plan")
+async def plan_parallel_training(
+    request: ParallelPlanRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+    hf_token: Optional[str] = Depends(get_hf_token),
+):
+    """A refused mode comes back in `error`, not as a 400, so the Train page can show it inline."""
+    from core.training import parallel_plan
+    from models.inference import resolve_inventory_handle
+    from utils.models.model_config import shared_hub_model_info
+
+    values = request.model_dump()
+    values["drafter"] = (
+        values["drafter"] if request.drafter is not None and request.drafter.enabled else None
+    )
+    name = resolve_inventory_handle((request.model_name or "").strip())
+    if not name:
+        raise HTTPException(status_code = 400, detail = "model_name is required")
+    values["model_name"] = name
+    managed = managed_account()
+    token = hf_token_arg(hf_token, allow_ambient_token = not (via_api_key is True or managed))
+
+    def _plan():
+        sizing = values
+        if managed:
+            # Same rule as the training routes: a managed account reads only Hub ids or its own workspace paths.
+            try:
+                account_path(name, reference = True, shared_cache = True)
+                _authorize_cache_fallback(name)
+            except HTTPException:
+                sizing = {**values, "model_name": None}  # host-only plan, no model facts
+        with shared_hub_model_info():
+            return parallel_plan.plan_for_request(sizing, hf_token = token, inline_error = True)
+
+    return await asyncio.to_thread(_plan)
 
 
 @router.get("/hardware/visible")
@@ -1735,6 +1944,10 @@ def _token_preview_rows(request: TokenPreviewRequest, hf_token) -> list[dict]:
     return rows.to_list()
 
 
+# Previews wait on one worker for up to 300 s; queued ones wait here, not on the shared default executor.
+_token_preview_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "token-preview")
+
+
 @router.post("/token-preview")
 async def token_preview(
     request: TokenPreviewRequest,
@@ -1779,6 +1992,7 @@ async def token_preview(
             "rows": rows,
             "text": request.text,
             "final_format": request.final_format,
+            "alpaca_serialization": request.alpaca_serialization,
             "dataset_name": request.dataset_name,
             "format_type": request.format_type,
             "custom_format_mapping": request.custom_format_mapping,
@@ -1806,7 +2020,9 @@ async def token_preview(
         )
 
     try:
-        return await asyncio.to_thread(_run)
+        return await asyncio.get_running_loop().run_in_executor(
+            _token_preview_pool, contextvars.copy_context().run, _run
+        )
     except TokenPreviewError as exc:
         from hub.utils import download_registry
         detail = download_registry.scrub_secrets(str(exc), hf_token = hf_token)
@@ -1939,6 +2155,7 @@ async def _admit_training_request(
     resume_requires_exact_resources = False
     resume_requires_exact_model = False
     resume_requires_exact_dataset = False
+    resume_overrides: dict[str, Any] = {}
     if request.resume_from_checkpoint:
         try:
             resume_output_dir = await asyncio.to_thread(
@@ -1988,6 +2205,7 @@ async def _admit_training_request(
             resume_requires_exact_dataset,
             resume_requires_exact_resources,
             resume_model_load_mode,
+            resume_overrides,
         ) = await asyncio.to_thread(
             _prepare_resume_resource_provenance,
             request,
@@ -2025,11 +2243,6 @@ async def _admit_training_request(
             raise HTTPException(
                 status_code = 400,
                 detail = "dataset_streaming is not supported for embedding training; the embedding loader needs the full dataset.",
-            )
-        if _hw.DEVICE == _hw.DeviceType.MLX:
-            raise HTTPException(
-                status_code = 400,
-                detail = "dataset_streaming is not yet supported on Apple Silicon (MLX); the MLX loader materializes the full dataset.",
             )
         if request.max_steps is None or request.max_steps <= 0:
             raise HTTPException(
@@ -2146,6 +2359,9 @@ async def _admit_training_request(
         "local_datasets": request.local_datasets,
         "local_eval_datasets": request.local_eval_datasets,
         "format_type": request.format_type,
+        # A checkpoint created before native Alpaca used the legacy format even in Auto.
+        "prefer_native_alpaca": resume_run is None
+        or training_run_config(resume_run).get("prefer_native_alpaca", False),
         "subset": request.subset,
         "train_split": request.train_split,
         "dataset_streaming": request.dataset_streaming,
@@ -2169,6 +2385,7 @@ async def _admit_training_request(
         "warmup_ratio": request.warmup_ratio,
         "max_steps": request.max_steps,
         "save_steps": request.save_steps,
+        "save_total_limit": request.save_total_limit,
         "weight_decay": request.weight_decay,
         "max_grad_norm": request.max_grad_norm,
         "max_grad_value": request.max_grad_value,
@@ -2204,6 +2421,7 @@ async def _admit_training_request(
         "is_decision": request.is_decision,
         "model_subfolder": request.model_subfolder,
         "decision_layout": request.decision_layout,
+        "decision_head": request.decision_head,
         "enable_wandb": request.enable_wandb,
         "wandb_token": request.wandb_token or "",
         "wandb_project": request.wandb_project or "",
@@ -2216,6 +2434,7 @@ async def _admit_training_request(
         "require_exact_dataset_resource": resume_requires_exact_dataset,
         "require_validated_model_snapshot": cached_model_pin is not None,
         "adapter_base_pin": getattr(model_preflight, "adapter_base_pin", None),
+        "gguf_file": model_preflight.gguf_file,
         # A managed account never forwards remote code to the worker.
         "trust_remote_code": request.trust_remote_code and not managed_remote_code_refused(),
         "approved_remote_code_fingerprint": request.approved_remote_code_fingerprint,
@@ -2223,6 +2442,10 @@ async def _admit_training_request(
         "gpu_ids": request.gpu_ids,
         "s3_config": request.s3_config.model_dump() if request.s3_config else None,
     }
+    training_kwargs.update(resume_overrides)
+    if training_kwargs["gguf_file"]:
+        # gguf_packed trains on the GGUF's own packed blocks; there is no 4-bit load of it.
+        training_kwargs["load_in_4bit"] = False
 
     # Latest-sidecar models size and train 16-bit (same flip as chat load): 4-bit is disabled for brand-new
     # architectures, so VRAM checks must not underestimate a load the worker refuses.
@@ -2252,6 +2475,7 @@ async def _admit_training_request(
             raise HTTPException(status_code = 409, detail = str(exc))
         if not effective_load_in_4bit:
             training_kwargs["load_in_4bit"] = False
+            training_kwargs["load_in_4bit_forced_16bit"] = True
             logger.info(
                 "Latest-transformers sidecar active for %s - sizing and "
                 "training in 16-bit (4-bit is disabled for brand-new "
@@ -2275,10 +2499,123 @@ async def _admit_training_request(
                 request.model_name,
             )
 
+    if request.parallel_mode is not None or request.parallel_spec:
+        await _plan_parallel_training(request, training_kwargs, hf_token)
+
     return _AdmittedTrainingRequest(
         training_kwargs = training_kwargs,
         hf_token = hf_token,
         resume_run = resume_run,
+    )
+
+
+def _parallel_plan_input(training_kwargs: dict, request) -> dict:
+    keys = (
+        "model_name",
+        "training_type",
+        "load_in_4bit",
+        "batch_size",
+        "max_seq_length",
+        "lora_r",
+        "target_modules",
+        "gradient_checkpointing",
+        "optim",
+        "gpu_ids",
+        "offload_layers",
+        "packing",
+        "is_dataset_image",
+        "is_dataset_audio",
+        "is_embedding",
+        "is_decision",
+        "batch_members",
+        "drafter",
+    )
+    values = {key: training_kwargs.get(key) for key in keys}
+    values["batch_members"] = _PENDING_BATCH.get() is not None
+    values["parallel_mode"] = request.parallel_mode
+    values["parallel_spec"] = request.parallel_spec
+    return values
+
+
+def _parent_mask_takes_gpu_ids() -> bool:
+    try:
+        from utils.hardware import hardware as hw
+        return bool(hw._get_parent_visible_gpu_spec().get("supports_explicit_gpu_ids", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _parent_visible_gpu_order() -> list:
+    try:
+        from utils.hardware import hardware as hw
+        return list(hw.get_parent_visible_gpu_ids())
+    except Exception:
+        return []
+
+
+async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> None:
+    """Resolve parallel_mode before any VRAM moves: a refused layout is a 400."""
+    from core.training import parallel_plan
+
+    def _plan():
+        # Fresh telemetry, not the capabilities route's cached read.
+        host = parallel_plan.detect_host(max_age_s = 0)
+        plan = parallel_plan.plan_for_request(
+            _parallel_plan_input(training_kwargs, request), hf_token = hf_token, host = host
+        )
+        return plan, len(host.get("gpus") or [])
+
+    try:
+        plan, n_visible = await asyncio.to_thread(_plan)
+    except parallel_plan.ParallelPlanError as exc:
+        raise HTTPException(status_code = 400, detail = exc.payload) from None
+    pin = bool(plan["gpu_ids"])
+    if pin and not _parent_mask_takes_gpu_ids():
+        if len(plan["gpu_ids"]) < n_visible:
+            # A UUID / MIG / tile mask cannot be narrowed by id, so a subset of its GPUs cannot be honored.
+            raise HTTPException(
+                status_code = 400,
+                detail = {
+                    "code": "parallel_gpu_ids",
+                    "mode": plan["mode"],
+                    "message": (
+                        f"{plan['mode']} on GPU(s) {plan['gpu_ids']} needs a subset of the {n_visible} GPUs Studio "
+                        "sees, and this GPU visibility mask (UUID / MIG entries) cannot be narrowed by index."
+                    ),
+                    "alternative": "use every visible GPU, or start Studio with numeric CUDA_VISIBLE_DEVICES",
+                },
+            )
+        pin = False  # every visible GPU, which is what the plan counted
+        if plan["launcher"] == "multi_process":
+            # Rank r runs on the r-th device of the inherited mask: report gpu_ids in that order, or
+            # None when the mask names no telemetry index.
+            order = _parent_visible_gpu_order()
+            plan["gpu_ids"] = order if sorted(order) == sorted(plan["gpu_ids"]) else None
+    training_kwargs["parallel"] = {
+        key: plan[key]
+        for key in (
+            "requested_mode",
+            "mode",
+            "world_size",
+            "gpu_ids",
+            "spec",
+            "launcher",
+            "distributed_backend",
+            "reason",
+            "env",
+        )
+        if key in plan
+    }
+    if pin:
+        # The worker's mask lists these ids in this order, so rank r runs on gpu_ids[r].
+        training_kwargs["gpu_ids"] = list(plan["gpu_ids"])
+    logger.info(
+        "Multi-GPU plan: mode=%s world_size=%s gpu_ids=%s spec=%s (%s)",
+        plan["mode"],
+        plan["world_size"],
+        plan["gpu_ids"],
+        plan["spec"],
+        plan["reason"],
     )
 
 
@@ -2354,6 +2691,7 @@ async def start_training(
                 except S3DependencyUnavailable as exc:
                     raise HTTPException(status_code = 501, detail = str(exc)) from exc
 
+        await _await_finished_worker_exit(backend)
         if await asyncio.to_thread(backend.is_training_active):
             existing_job_id: Optional[str] = getattr(backend, "current_job_id", "")
             _reject_start_request(
@@ -2398,6 +2736,7 @@ async def start_training(
 
         # before_spawn hook: runs only after start_training's guards pass.
         def _free_vram_for_training() -> None:
+            _refuse_a_foreign_export()
             try:
                 from core.export import get_export_backend
                 exp_backend = get_export_backend()
@@ -2436,6 +2775,7 @@ async def start_training(
             except Exception as e:
                 logger.warning("Could not unload diffusion model for training: %s", e)
 
+            _free_restyle_for_training()
             try:
                 # Video pipelines load under the VIDEO arbiter owner; tear down too. Must precede the chat block.
                 from core.inference import gpu_arbiter
@@ -2464,6 +2804,9 @@ async def start_training(
                 )
 
                 def _can_keep_resident_models():
+                    if (training_kwargs.get("parallel") or {}).get("launcher") == "multi_process":
+                        # Per-card sizing below assumes one process: free resident models rather than guess.
+                        return False, {"mode": "multi_process", "reason": "multi_process"}
                     members = batch_members or [training_kwargs]
                     return can_keep_chat_during_training(
                         model_name = training_kwargs["model_name"],
@@ -2931,7 +3274,11 @@ def _build_training_status(
         error = error_message,
         warnings = warnings,
         details = details,
+        parallel = getattr(backend, "parallel_plan", None) if exposes_owner_state else None,
         metric_history = metric_history,
+        memory_peaks = (
+            getattr(progress, "memory_peaks", None) if progress and exposes_owner_state else None
+        ),
     )
 
 
@@ -3122,6 +3469,7 @@ async def stream_training_progress(
                 grad_norm = grad_norm,
                 num_tokens = num_tokens,
                 eval_loss = eval_loss,
+                memory_peaks = getattr(progress, "memory_peaks", None) if progress else None,
             )
 
         def format_sse(
@@ -3495,8 +3843,44 @@ def diffusion_dataset_interlock():
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
 
 
+def _refuse_a_foreign_export() -> None:
+    """Starting training stops the export worker; another account's running export refuses the start instead."""
+    from routes.training_vram import ManagedEngineStillRunning
+
+    try:
+        from core.export import get_export_backend
+        from core.training.account_jobs import job_is_foreign
+
+        exp_backend = get_export_backend()
+        foreign = exp_backend.is_export_active() and job_is_foreign(exp_backend)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not check the export worker's account: %s", e)
+        return
+    if foreign:
+        raise ManagedEngineStillRunning(
+            "Another account's export is running. Wait for it to finish, then start training."
+        )
+
+
+def _free_restyle_for_training() -> None:
+    """The restyle sd-server sits outside the arbiter's owners; a running restyle refuses the start."""
+    from core.inference import video_restyle
+    from routes.training_vram import ManagedEngineStillRunning
+
+    try:
+        idle = video_restyle.runner.unload_if_idle()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not unload the video restyle server for training: %s", e)
+        return
+    if not idle:
+        raise ManagedEngineStillRunning(
+            "A video restyle is running. Cancel it or wait for it to finish."
+        )
+
+
 def _free_gpu_for_diffusion_training() -> None:
     """Frees resident GPU models first; the trainer's SDXL pipeline would OOM beside them."""
+    _refuse_a_foreign_export()
     try:
         from core.export import get_export_backend
         exp_backend = get_export_backend()
@@ -3530,6 +3914,7 @@ def _free_gpu_for_diffusion_training() -> None:
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not unload Images pipeline for diffusion training: %s", e)
 
+    _free_restyle_for_training()
     try:
         from core.inference import gpu_arbiter
         from core.inference.video import get_video_backend
@@ -3673,7 +4058,9 @@ async def start_diffusion_training(
 
     # Refuse while an LLM training run holds the GPU (symmetric with start_training).
     try:
-        if get_training_backend().is_training_active():
+        llm_backend = get_training_backend()
+        await _await_finished_worker_exit(llm_backend)
+        if llm_backend.is_training_active():
             raise HTTPException(
                 status_code = 409,
                 detail = (
@@ -3688,6 +4075,11 @@ async def start_diffusion_training(
 
     # Contain dataset and output paths BEFORE spawning; the trainer would resolve them against its cwd.
     config = body.model_dump()
+    # Unset leaves the trainer default (UNSLOTH_DIT_BLOCK_SWAP); a count travels as the trainer's string form.
+    if config.get("block_swap") is None:
+        config.pop("block_swap", None)
+    else:
+        config["block_swap"] = str(config["block_swap"])
     # An API key with no token of its own must not reach the operator's saved HF login.
     config["allow_ambient"] = via_api_key is not True
     try:
@@ -3706,10 +4098,15 @@ async def start_diffusion_training(
                 ),
             )
         config["output_dir"] = str(out_dir)
-        # Persistent cond cache gets the same containment; blank means in-memory, never the outputs root.
+        # Persistent cond cache gets the same containment; blank means the default cache, never the outputs root.
+        from core.training.diffusion_train_extras import cond_cache_is_off
+
         cond_cache = str(config.get("cond_cache_dir") or "").strip()
+        cond_cache_off = cond_cache_is_off(cond_cache)
+        if cond_cache_off:
+            cond_cache = ""
         cond_cache_dir = resolve_output_dir(cond_cache) if cond_cache else None
-        # A cache resolving to the trained-models dir is disabled, not one flat safetensors per latent there.
+        # A cache resolving to the trained-models dir falls back to the default, not one flat safetensors per latent there.
         if cond_cache_dir is not None and Path(cond_cache_dir).resolve() == root:
             cond_cache_dir = None
         config["cond_cache_dir"] = str(cond_cache_dir) if cond_cache_dir is not None else None
@@ -3727,19 +4124,29 @@ async def start_diffusion_training(
     except ValueError as e:
         raise HTTPException(status_code = 400, detail = str(e))
 
-    # Only the DiT trainer reads cond_cache_dir; check the RESOLVED family.
+    # The SDXL trainer never reads cond_cache_dir; check the RESOLVED family.
     if cond_cache and normalized_cfg.resolved_family == "sdxl":
         raise HTTPException(
             status_code = 400,
             detail = (
                 "cond_cache_dir is not supported for the sdxl family: its trainer uses a "
                 "per-run in-memory latent cache and would ignore the persistent one. Omit it, "
-                "or train a DiT family (flux.1, flux.2-klein, flux.2-dev, qwen-image, "
-                "z-image, krea-2), which reuses conditioning across runs."
+                "or train a DiT family (flux.1, flux.2-klein, flux.2-dev, flux.3-klein-base, "
+                "qwen-image, z-image, krea-2) or MiniMax-H3, which reuse conditioning across runs."
             ),
         )
 
-    # H3 restrictions (batch > 1, non-bf16, weighting, compile, cond cache) must 400 before eviction.
+    # Unset: this account's default persistent cache, resolved HERE because the trainer child does not carry the
+    # account context. SDXL keeps its in-memory cache; an off value or UNSLOTH_DIFFUSION_TRAIN_COND_CACHE=0 reaches
+    # the trainer as "off", so it never falls back to a default of its own.
+    if cond_cache_off:
+        config["cond_cache_dir"] = "off"
+    elif config["cond_cache_dir"] is None and normalized_cfg.resolved_family != "sdxl":
+        from core.training.diffusion_train_extras import default_cond_cache_dir
+        default_cache = default_cond_cache_dir()
+        config["cond_cache_dir"] = str(default_cache) if default_cache is not None else "off"
+
+    # H3 restrictions (batch > 1, non-bf16, weighting, compile) must 400 before eviction.
     from core.training.diffusion_train_common import h3_train_unsupported_reason
 
     _h3_reason = h3_train_unsupported_reason(normalized_cfg)
@@ -3750,10 +4157,17 @@ async def start_diffusion_training(
     from core.training.diffusion_train_common import training_precision_preflight_error
 
     _precision_reason = training_precision_preflight_error(
-        normalized_cfg.resolved_family, normalized_cfg.base_precision
+        normalized_cfg.resolved_family, normalized_cfg.base_precision, cfg = normalized_cfg
     )
     if _precision_reason:
         raise HTTPException(status_code = 400, detail = _precision_reason)
+
+    # The trainer refuses these only after the base loads; refuse a block_swap it cannot honour here.
+    from core.training.diffusion_block_swap import block_swap_start_error
+
+    _swap_reason = block_swap_start_error(normalized_cfg)
+    if _swap_reason:
+        raise HTTPException(status_code = 400, detail = _swap_reason)
 
     # Trainer child imports the pipeline in this interpreter; refuse a broken import before GPU teardown.
     from core.training.diffusion_train_common import training_pipeline_import_error
@@ -3803,6 +4217,7 @@ async def start_diffusion_training(
         _assert_trusted_base_model(
             config.get("base_model", ""),
             allow_modular = normalized_cfg.resolved_family in MODULAR_BASE_FAMILIES,
+            family = normalized_cfg.resolved_family,
         )
     except ValueError as e:
         raise HTTPException(status_code = 400, detail = str(e))
@@ -4036,21 +4451,22 @@ def _reserved_diffusion_dataset_names() -> frozenset[str]:
 
 
 def _resolve_dataset_caption(
-    folder: Path, image_path: Path, meta_captions: dict[str, str]
+    folder: Path,
+    image_path: Path,
+    meta_captions: dict[str, str],
+    sidecars: Optional[dict[tuple[str, str], list[str]]] = None,
 ) -> Optional[str]:
     """An empty sidecar still shadows metadata and yields no caption, so it must not count as captioned."""
     caption: Optional[str] = None
     sidecar_present = False
-    for ext in (".txt", ".caption"):
-        sidecar = image_path.with_suffix(ext)
-        if sidecar.is_file():
-            sidecar_present = True
-            try:
-                caption = sidecar.read_text(encoding = "utf-8").strip()
-            except (OSError, UnicodeError):
-                # Unreadable sidecar is the EMPTY TOMBSTONE, not absent: reading it as absent shows a stale caption.
-                caption = ""
-            break
+    sidecar = find_caption_sidecar(image_path, sidecars)
+    if sidecar is not None:
+        sidecar_present = True
+        try:
+            caption = sidecar.read_text(encoding = "utf-8").strip()
+        except (OSError, UnicodeError):
+            # Unreadable sidecar is the EMPTY TOMBSTONE, not absent: reading it as absent shows a stale caption.
+            caption = ""
     if not sidecar_present:
         try:
             rel = image_path.relative_to(folder).as_posix()
@@ -4096,6 +4512,7 @@ def _import_response(
 def _diffusion_dataset_summary(folder: Path) -> DiffusionDatasetSummary:
     # Captioned only when it resolves to a NON-EMPTY caption (sidecar over metadata), as the trainer.
     meta_captions = _load_metadata_captions(folder)
+    sidecars = caption_sidecar_index(folder)
     images = clips = captions = 0
     for f in drop_appledouble_metadata(list(folder.iterdir())):
         if not f.is_file():
@@ -4107,7 +4524,7 @@ def _diffusion_dataset_summary(folder: Path) -> DiffusionDatasetSummary:
             clips += 1
         else:
             continue
-        if _resolve_dataset_caption(folder, f, meta_captions):
+        if _resolve_dataset_caption(folder, f, meta_captions, sidecars):
             captions += 1
     return DiffusionDatasetSummary(
         name = folder.name,
@@ -4325,11 +4742,6 @@ async def upload_diffusion_dataset(
     _interlock: None = Depends(diffusion_dataset_interlock),
 ):
     """repeat uploads accumulate in one Unsloth dataset folder; pass its name as ``data_dir`` to /diffusion/start."""
-    import os
-    import tempfile
-
-    from utils.upload_limits import get_upload_limit_bytes, get_upload_limit_label
-
     _require_diffusion_dataset_mutable()
     cleaned = _clean_diffusion_dataset_name(name)
     if cleaned.casefold() in _reserved_diffusion_dataset_names():
@@ -4348,8 +4760,63 @@ async def upload_diffusion_dataset(
                 "then upload again."
             ),
         )
+    return await _run_holding_import_lock(
+        _lock, _store_diffusion_dataset_upload, folder, cleaned, files, create_only
+    )
+
+
+async def _run_holding_import_lock(_lock: "threading.Lock", fn, *args):
+    """Runs ``fn(*args, _lock, cancelled)`` on a worker that releases ``_lock``, so a cancel never frees it mid-import."""
+    cancelled = threading.Event()
+    guard = threading.Lock()
+    started = False
+
+    def run():
+        nonlocal started
+        with guard:
+            if cancelled.is_set():
+                return None
+            started = True
+        return fn(*args, _lock, cancelled)
+
+    worker = asyncio.ensure_future(asyncio.to_thread(run))
+    try:
+        return await asyncio.shield(worker)
+    except BaseException:
+        with guard:
+            cancelled.set()
+            if not started:
+                _lock.release()
+                raise
+        # Keep the request (interlock, open uploads) alive until the worker stops at its next chunk read.
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except BaseException:
+                pass
+        raise
+
+
+def _read_upload_chunk(f: UploadFile, cancelled: "threading.Event") -> bytes:
+    """A cancelled request stops staging at the next chunk."""
+    if cancelled.is_set():
+        raise asyncio.CancelledError()
+    return f.file.read(1024 * 1024)
+
+
+def _store_diffusion_dataset_upload(
+    folder: Path,
+    cleaned: str,
+    files: list[UploadFile],
+    create_only: bool,
+    _lock: "threading.Lock",
+    cancelled: "threading.Event",
+) -> "DiffusionDatasetUploadResponse":
+    """Validates, stages and commits one upload slice; called with ``_lock`` held and releases it."""
     created_folder = False
     try:
+        from utils.upload_limits import get_upload_limit_bytes, get_upload_limit_label
+
         if create_only:
             occupied = (
                 next(
@@ -4394,9 +4861,13 @@ async def upload_diffusion_dataset(
         seen_names: set = set()
         first_name_by_casefold: dict = {}
         media_names_by_stem_cf: dict = {}
+        # Listed lazily, once; iterdir order keeps the reported clash the first listed match.
+        existing_media_by_stem_cf: Optional[dict] = None
         for f in files:
             # Path.name does not split on a backslash on POSIX, so fold them first.
-            filename = Path((f.filename or "").replace("\\", "/")).name.strip().replace("\x00", "")
+            filename = canonical_caption_file_name(
+                Path((f.filename or "").replace("\\", "/")).name.strip().replace("\x00", "")
+            )
             ext = Path(filename).suffix.lower()
             if not filename or ".." in filename or ext not in allowed:
                 exts = ", ".join(sorted(allowed))
@@ -4432,8 +4903,20 @@ async def upload_diffusion_dataset(
                     # A casefold-equal name is exempt unless the stems match exactly.
                     return other.stem == stem or other_name.casefold() != fname_cf
 
+                if existing_media_by_stem_cf is None:
+                    existing_media_by_stem_cf = {}
+                    for p in folder.iterdir():
+                        other = Path(p.name)
+                        if other.suffix.lower() in _DIFFUSION_DATASET_MEDIA_EXTS:
+                            existing_media_by_stem_cf.setdefault(other.stem.casefold(), []).append(
+                                p
+                            )
                 clash = next(
-                    (p.name for p in folder.iterdir() if p.is_file() and _shares_sidecar(p.name)),
+                    (
+                        p.name
+                        for p in existing_media_by_stem_cf.get(stem_cf, ())
+                        if p.is_file() and _shares_sidecar(p.name)
+                    ),
                     None,
                 )
                 if clash is None:
@@ -4480,7 +4963,7 @@ async def upload_diffusion_dataset(
                 tmp = folder / f".upload-{_uuid.uuid4().hex}.part"
                 staged.append((tmp, dest))
                 with open(tmp, "wb") as out:
-                    while chunk := await f.read(1024 * 1024):
+                    while chunk := _read_upload_chunk(f, cancelled):
                         total_bytes += len(chunk)
                         if total_bytes > limit_bytes:
                             raise HTTPException(
@@ -4650,13 +5133,11 @@ def _load_metadata_captions(folder: Path) -> dict[str, str]:
     import json
 
     out: dict[str, str] = {}
-    for meta_name in ("metadata.jsonl", "captions.jsonl"):
-        meta_path = folder / meta_name
-        if not meta_path.is_file():
-            continue
+    for meta_path in metadata_caption_files(folder):
         # Tolerate a bad upload (invalid UTF-8, or non-object JSON): skip the record so these endpoints do not 500.
+        # split("\n"), not splitlines(): JSON keeps U+2028, U+2029 and U+0085 raw inside a string.
         try:
-            lines = meta_path.read_text(encoding = "utf-8").splitlines()
+            lines = meta_path.read_text(encoding = "utf-8").split("\n")
         except (OSError, UnicodeError):
             continue
         for line in lines:
@@ -4678,25 +5159,58 @@ def _load_metadata_captions(folder: Path) -> dict[str, str]:
     return out
 
 
+_IMAGE_SIZE_CACHE_MAX = 8192
+_image_size_cache: "OrderedDict[str, tuple[tuple, tuple[int, int]]]" = OrderedDict()
+_image_size_cache_lock = threading.Lock()
+
+
+def _dataset_image_size(image_path: Path, info: Optional[os.stat_result]) -> tuple[int, int]:
+    """Header size (0x0 if unreadable), reused while the file's stat ``info`` is unchanged."""
+    key = None
+    name = str(image_path)
+    if info is not None:
+        # POSIX: any write moves ctime, even with mtime restored; a replace moves the inode.
+        key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        with _image_size_cache_lock:
+            hit = _image_size_cache.get(name)
+            if hit is not None and hit[0] == key:
+                _image_size_cache.move_to_end(name)
+                return hit[1]
+    try:
+        from PIL import Image
+        with Image.open(image_path) as im:
+            size = im.size
+    except Exception:  # noqa: BLE001 -- lists as 0x0 rather than 500; not cached, so retried
+        return 0, 0
+    if key is not None:
+        with _image_size_cache_lock:
+            _image_size_cache[name] = (key, size)
+            _image_size_cache.move_to_end(name)
+            while len(_image_size_cache) > _IMAGE_SIZE_CACHE_MAX:
+                _image_size_cache.popitem(last = False)
+    return size
+
+
 def _image_record(
-    folder: Path, image_path: Path, meta_captions: dict[str, str]
+    folder: Path,
+    image_path: Path,
+    meta_captions: dict[str, str],
+    sidecars: Optional[dict[tuple[str, str], list[str]]] = None,
 ) -> DiffusionDatasetImageRecord:
     """A sidecar beats metadata or captions rows: it is the user's explicit edit from the labeling grid."""
     caption: Optional[str] = None
     source = "none"
     sidecar_present = False
-    for ext in (".txt", ".caption"):
-        sidecar = image_path.with_suffix(ext)
-        if sidecar.is_file():
-            sidecar_present = True
-            try:
-                caption = sidecar.read_text(encoding = "utf-8").strip()
-                source = "sidecar"
-            except (OSError, UnicodeError):
-                # UnicodeDecodeError is a ValueError, not OSError; the trainer treats any sidecar as a tombstone.
-                caption = None
-                source = "sidecar"
-            break
+    sidecar = find_caption_sidecar(image_path, sidecars)
+    if sidecar is not None:
+        sidecar_present = True
+        try:
+            caption = sidecar.read_text(encoding = "utf-8").strip()
+            source = "sidecar"
+        except (OSError, UnicodeError):
+            # UnicodeDecodeError is a ValueError, not OSError; the trainer treats any sidecar as a tombstone.
+            caption = None
+            source = "sidecar"
     if caption is None and not sidecar_present:
         # Basename first, then the relative posix path: discover_image_caption_pairs order.
         meta = meta_captions.get(image_path.name)
@@ -4709,18 +5223,15 @@ def _image_record(
             caption = meta
             source = "metadata"
     try:
-        size_bytes = image_path.stat().st_size
+        info = image_path.stat()
+        size_bytes = info.st_size
     except OSError:
+        info = None
         size_bytes = 0
     is_clip = image_path.suffix.lower() in _DIFFUSION_DATASET_CLIP_EXTS
     width = height = 0
     if not is_clip:
-        try:
-            from PIL import Image
-            with Image.open(image_path) as im:
-                width, height = im.size
-        except Exception:  # noqa: BLE001 -- an unreadable image still lists (0x0) rather than 500
-            pass
+        width, height = _dataset_image_size(image_path, info)
     return DiffusionDatasetImageRecord(
         filename = image_path.name,
         caption = caption,
@@ -4746,10 +5257,11 @@ async def list_diffusion_dataset_images(
 
     def scan() -> DiffusionDatasetImagesResponse:
         meta = _load_metadata_captions(folder)
+        sidecars = caption_sidecar_index(folder)
         records: list[DiffusionDatasetImageRecord] = []
         for p in drop_appledouble_metadata(sorted(folder.iterdir())):
             if p.is_file() and p.suffix.lower() in _DIFFUSION_DATASET_MEDIA_EXTS:
-                records.append(_image_record(folder, p, meta))
+                records.append(_image_record(folder, p, meta, sidecars))
         return DiffusionDatasetImagesResponse(name = folder.name, path = str(folder), images = records)
 
     return await asyncio.to_thread(scan)
@@ -4828,9 +5340,11 @@ async def set_diffusion_dataset_caption(
 
     def write() -> DiffusionDatasetImageRecord:
         sidecar = image_path.with_suffix(".txt")
+        stale = [p for p in caption_sidecars(image_path) if p != sidecar]
         if caption:
             sidecar.write_text(caption, encoding = "utf-8")
-            image_path.with_suffix(".caption").unlink(missing_ok = True)
+            for p in stale:
+                p.unlink(missing_ok = True)
             return _image_record(folder, image_path, _load_metadata_captions(folder))
         # Write an EMPTY sidecar (tombstone): unlinking would resurface the metadata caption.
         meta = _load_metadata_captions(folder)
@@ -4842,7 +5356,8 @@ async def set_diffusion_dataset_caption(
             sidecar.write_text("", encoding = "utf-8")
         else:
             sidecar.unlink(missing_ok = True)
-        image_path.with_suffix(".caption").unlink(missing_ok = True)
+        for p in stale:
+            p.unlink(missing_ok = True)
         return _image_record(folder, image_path, meta)
 
     return await asyncio.to_thread(write)
@@ -4885,8 +5400,8 @@ async def delete_diffusion_dataset_image(
             for p in folder.iterdir()
         )
         if not stem_still_used:
-            for ext in (".txt", ".caption"):
-                image_path.with_suffix(ext).unlink(missing_ok = True)
+            for sidecar in caption_sidecars(image_path):
+                sidecar.unlink(missing_ok = True)
         thumbs_dir = folder / _THUMBS_DIRNAME
         if thumbs_dir.is_dir():
             # Thumbs keyed on full filename; escape it so glob metacharacters cannot match siblings.
@@ -5102,11 +5617,23 @@ def _materialize_imagefolder_jsonl(entry: dict, dest: Path, cap: int) -> int:
             ],
         )
     )
+    from hub.utils.dataset_cache import resolved_dataset_snapshot_file
+
+    def _in_cache(path: Path) -> Optional[Path]:
+        # Tool sandboxes can write the Hub cache: an entry that leads out of it (a planted link) is skipped.
+        try:
+            return resolved_dataset_snapshot_file(snap, path.relative_to(snap).as_posix())
+        except ValueError:
+            return None
+
     # Map basename -> caption from every jsonl carrying file_name + caption column.
     captions: dict[str, str] = {}
     # read_text on a companion raises and fails the whole import.
     for jf in drop_appledouble_metadata(sorted(snap.rglob("*.jsonl"))):
-        for line in jf.read_text(encoding = "utf-8").splitlines():
+        jf = _in_cache(jf)
+        if jf is None:
+            continue
+        for line in jf.read_text(encoding = "utf-8").split("\n"):
             line = line.strip()
             if not line:
                 continue
@@ -5133,8 +5660,11 @@ def _materialize_imagefolder_jsonl(entry: dict, dest: Path, cap: int) -> int:
     for src in images:
         if written >= cap:
             break
+        resolved = _in_cache(src)
+        if resolved is None:
+            continue
         stem = f"img_{written:04d}"
-        shutil.copyfile(src, dest / f"{stem}{src.suffix.lower()}")
+        shutil.copyfile(resolved, dest / f"{stem}{src.suffix.lower()}")
         cap_text = captions.get(src.name)
         if cap_text:
             (dest / f"{stem}.txt").write_text(cap_text.strip(), encoding = "utf-8")

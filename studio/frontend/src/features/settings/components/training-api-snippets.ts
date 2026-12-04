@@ -19,10 +19,9 @@ export interface TrainingApiSnippetInput {
 const LORA = "LoRA/QLoRA";
 
 /**
- * Where each field Start sends goes in the example. Exhaustive over the request type, so a new
- * field fails typecheck until it is placed: "openai" fields map to the OpenAI job fields, "extra"
- * ones are sent as Studio settings, "derived" ones follow from another field, and "host" ones
- * (secrets, this machine's paths and caches, offload, eval, logging, Hub / S3 data, resume) stay out.
+ * Route per request field, exhaustive so a new field fails typecheck until placed: openai maps to
+ * OpenAI job fields, extra to Studio settings, derived follows another field, host stays out
+ * (secrets, this machine's paths and caches, offload, eval, logging, Hub or S3 data, resume).
  */
 export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" | "extra" | "derived" | "host"> = {
   model_name: "openai",
@@ -47,6 +46,7 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   warmup_steps: "extra",
   warmup_ratio: "extra",
   save_steps: "extra",
+  save_total_limit: "extra",
   weight_decay: "extra",
   max_grad_norm: "extra",
   max_grad_value: "extra",
@@ -94,6 +94,10 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   offload_layers: "host",
   offload_vram_gb: "host",
   offload_vram_gb_per_device: "host",
+  // This machine's GPUs.
+  parallel_mode: "host",
+  parallel_spec: "host",
+  gpu_ids: "host",
   prefetch_depth: "host",
   enable_wandb: "host",
   wandb_token: "host",
@@ -112,6 +116,7 @@ const EXTRA_DEFAULTS = {
   "dataset_slice_end": null,
   "embedding_learning_rate": null,
   "save_steps": 100,
+  "save_total_limit": 2,
   "gradient_checkpointing": "",
   "max_grad_norm": null,
   "max_grad_value": null,

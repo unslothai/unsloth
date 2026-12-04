@@ -138,6 +138,9 @@ OWNER_ONLY_PATH_FLAGS: frozenset[str] = frozenset(
         "--model-draft",
         "-mv",
         "--model-vocoder",
+        # Extra GGUF files the model's tensors are read from; --ple is an alias.
+        "--shard",
+        "--ple",
         "--lora",
         "--lora-scaled",
         "--control-vector",
@@ -179,7 +182,6 @@ def _is_preset_flag(flag: Optional[str]) -> bool:
 
 
 def owner_only_path_args(args: Optional[Iterable[str]]) -> list[tuple[str, str]]:
-    """``(flag, value)`` for each OWNER_ONLY_PATH_FLAGS occurrence in ``args``, in order."""
     tokens = [str(a) for a in args or ()]
     found: list[tuple[str, str]] = []
     for i, raw in enumerate(tokens):
@@ -193,7 +195,6 @@ def owner_only_path_args(args: Optional[Iterable[str]]) -> list[tuple[str, str]]
 
 
 def owner_only_path_flags(args: Optional[Iterable[str]]) -> list[str]:
-    """The OWNER_ONLY_PATH_FLAGS present in ``args``, in first-seen order."""
     return list(dict.fromkeys(flag for flag, _ in owner_only_path_args(args)))
 
 
@@ -224,7 +225,6 @@ def windows_command_length(args: list) -> int:
 
 
 def max_extra_args_bytes() -> int:
-    """The size cap for this platform."""
     return MAX_EXTRA_ARGS_BYTES_WINDOWS if sys.platform == "win32" else MAX_EXTRA_ARGS_BYTES
 
 
@@ -265,14 +265,11 @@ def _is_spawnable(token: str) -> bool:
 
 
 def _has_control_characters(token: str) -> bool:
-    """A NUL, or any C0 control other than tab and newline."""
     return any(ch == "\x00" or (ord(ch) < 32 and ch not in "\t\n") for ch in token)
 
 
 def validate_extra_args(args: Optional[Iterable[str]]) -> list[str]:
-    """Validate user-supplied llama-server args. Returns a flat list ready to extend the
-    llama-server command; raises ``ValueError`` naming the offending flag on the first managed
-    token."""
+    """Return the args as a flat list, or raise ValueError naming the first managed flag."""
     if not args:
         return []
     out: list[str] = []
@@ -336,7 +333,6 @@ def validate_extra_args(args: Optional[Iterable[str]]) -> list[str]:
                 f"'{value[:32]}' as two separate arguments, not '{token[:64]}'"
             )
         else:
-            # Its own value when attached, otherwise the tokens that follow.
             attached = _value_is_attached(token, flag)
             if pending_two_value > 0:
                 raise ValueError(f"llama-server flag '{two_value_flag}' takes two values")
@@ -385,9 +381,7 @@ def drop_managed_flags(args: Optional[Iterable[str]]) -> tuple[list[str], list[s
         flag: str,
         source: list = None,
     ) -> bool:
-        """True when the token's value is the NEXT token rather than its own. ``source`` defaults to
-        the input list; the trimming loop passes the list it is shortening, where "the next
-        token" means the one just removed."""
+        """True when the value is the next token; trimming passes the shortened list as source."""
         if _value_is_attached(token, flag):
             return False
         seq = tokens if source is None else source
@@ -468,14 +462,12 @@ def drop_managed_flags(args: Optional[Iterable[str]]) -> tuple[list[str], list[s
 
 
 def sorted_managed_flags() -> list[str]:
-    """Every denied flag, sorted, for a UI that wants to explain a rejection before the request is
-    made. The validator stays the authority; this is only a mirror."""
+    """Sorted denied flags for UI hints; the validator stays the authority, this is a mirror."""
     return sorted(_DENYLIST)
 
 
 def is_managed_flag(flag: str) -> bool:
-    """True if ``flag`` is Unsloth-managed. Normalises via ``_flag_name`` so `-np8` / `--parallel=8`
-    classify like the canonical tokens."""
+    """True if flag is Unsloth-managed; _flag_name folds forms like -np8 and --parallel=8."""
     normalised = _flag_name(flag)
     return normalised is not None and normalised in _DENYLIST
 
@@ -565,13 +557,11 @@ _MLOCK_FLAGS: frozenset[str] = frozenset({"--mlock", "-mlock"})
 # Modern spelling of both, as an enum value. Takes a value, so NOT boolean.
 _LOAD_MODE_FLAGS: frozenset[str] = frozenset({"--load-mode", "-lm"})
 _NO_MMAP_FLAGS: frozenset[str] = frozenset({"--no-mmap", "-no-mmap"})
-# Deprecated selectors reset the WHOLE mode (dropping mlock). Negative spellings map to `none`,
-# so no-reserve must veto those too.
+# Deprecated selectors reset the whole mode (drops mlock); no-reserve must veto negatives too.
 _DIO_ON_FLAGS: frozenset[str] = frozenset({"--direct-io", "-dio"})
 _DIO_OFF_FLAGS: frozenset[str] = frozenset({"--no-direct-io", "-ndio"})
 _DIO_FLAGS: frozenset[str] = _DIO_ON_FLAGS | _DIO_OFF_FLAGS
 _LOAD_MODE_ALIAS_FLAGS: frozenset[str] = _NO_MMAP_FLAGS | frozenset({"--mmap"}) | _DIO_FLAGS
-# Every spelling that asks for a full-model host buffer.
 _RAM_RESERVING_FLAGS: frozenset[str] = _NO_MMAP_FLAGS | _DIO_OFF_FLAGS
 # llama.cpp reads these before argv, so inherited values survive token stripping.
 MEMORY_ENV_VARS: tuple[str, ...] = (
@@ -607,8 +597,7 @@ _BOOLEAN_SHADOWING_FLAGS: frozenset[str] = frozenset(
 
 
 def parse_ctx_override(args: Optional[Iterable[str]]) -> Optional[int]:
-    """Return the last user-supplied ``-c`` / ``--ctx-size`` value. Mirrors llama.cpp's last-wins
-    parsing for the one numeric knob Unsloth's load-time fit logic needs."""
+    """Last -c / --ctx-size value (llama.cpp last-wins); the knob Unsloth's fit logic needs."""
     if not args:
         return None
 
@@ -655,7 +644,6 @@ def parse_ctx_checkpoints_override(args: Optional[Iterable[str]]) -> Optional[in
 
 
 def resolve_ctx_checkpoints(args: Optional[Iterable[str]], requested: Optional[int]) -> int:
-    """Resolve explicit counts only, with extra arguments taking precedence."""
     override = parse_ctx_checkpoints_override(args)
     return int(override if override is not None else (requested or 0))
 
@@ -711,11 +699,14 @@ def effective_ctx_checkpoints(
 
 
 def resolve_requested_ctx(args: Optional[Iterable[str]], fallback_n_ctx: int) -> int:
-    """Return the context size load_model should treat as requested. Single source of truth for
-    load_model's ctx-override conditional so tests don't reimplement and assert against their own
-    logic."""
+    """Requested ctx size load_model uses; tests call this rather than copy its conditional."""
     override = parse_ctx_override(args)
     return override if override is not None else fallback_n_ctx
+
+
+def selects_spec_type(args: Optional[Iterable[str]]) -> bool:
+    """Whether ``args`` choose the speculative mode (--spec-type / --spec-default), not just tune it."""
+    return any(_flag_name(str(arg)) in ("--spec-type", "--spec-default") for arg in args or ())
 
 
 def matches_explicit_ctx_override(args: Optional[Iterable[str]], n_ctx: Any) -> bool:
@@ -735,9 +726,7 @@ def _last_flag_value(
     preserve_raw: bool = False,
     validate_value: Optional[Callable[[str], object]] = None,
 ) -> Optional[str]:
-    """Return the last-wins string value among ``flags`` in extras, or None. Handles both
-    ``--flag=value`` and ``--flag value`` forms and raises if a matched flag has no (or an empty)
-    value. Shared by the single-knob last-wins parsers (cache type, split mode)."""
+    """Last-wins string value of flags in extras, or None; raises on a missing or empty value."""
     if not args:
         return None
 
@@ -851,21 +840,27 @@ def resolve_reasoning_budget_message_with_env(
 
 def parse_gpu_layers_override(args: Optional[Iterable[str]]) -> Optional[int]:
     """Last user-supplied -ngl value from extras, read before Manual mode strips the flags."""
-    raw_value = _last_flag_value(args, _GPU_LAYER_FLAGS)
+    raw_value = _last_flag_value(args, _GPU_LAYER_FLAGS, preserve_raw = True)
     if raw_value is None:
         return None
+    if raw_value == "auto":
+        return -1
+    if raw_value == "all":
+        # Manual mode needs a fixed count; negative values enable fitting.
+        return 2**31 - 1
     try:
         value = int(raw_value)
     except ValueError as exc:
-        raise ValueError("llama-server GPU layers flag requires an integer value") from exc
+        raise ValueError(
+            "llama-server GPU layers flag requires an integer value, auto, or all"
+        ) from exc
     if value < -1:
         raise ValueError("llama-server GPU layers flag requires an integer value of at least -1")
     return value
 
 
 def _as_emitted(value: float) -> float:
-    """``value`` as the manual launcher will write it, which is ``f"{x:g}"``: six significant
-    digits, so the text the child parses is not always the number validated here."""
+    """Manual launcher writes {x:g} (six digits), so the child can parse a different number."""
     return float(f"{value:g}")
 
 
@@ -1052,14 +1047,11 @@ def resolve_cache_type_kv(
 
 
 def parse_split_mode_override(args: Optional[Iterable[str]]) -> Optional[str]:
-    """Return the last-wins ``--split-mode`` / ``-sm`` value from extras. Mirrors
-    parse_cache_override for the multi-GPU split mode; returns the raw mode string (``tensor`` /
-    ``row`` / ``none`` / ``layer``), or None when extras don't set it."""
+    """Last-wins --split-mode or -sm value from extras: tensor, row, none or layer, or None."""
     return _last_flag_value(args, _SPLIT_MODE_FLAGS)
 
 
 def resolve_tensor_parallel(args: Optional[Iterable[str]], fallback_tensor_parallel: bool) -> bool:
-    """An explicit --split-mode in extras overrides the toggle; tensor-parallel is on only for tensor."""
     override = parse_split_mode_override(args)
     if override is None:
         return fallback_tensor_parallel
@@ -1158,14 +1150,12 @@ def _extra_args_positive_int(
 def extra_args_image_max_tokens(
     args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[int]:
-    """Return the effective positive ``--image-max-tokens`` value."""
     return _extra_args_positive_int(args, "--image-max-tokens", "LLAMA_ARG_IMAGE_MAX_TOKENS", env)
 
 
 def extra_args_image_min_tokens(
     args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[int]:
-    """Return the effective positive ``--image-min-tokens`` value."""
     return _extra_args_positive_int(args, "--image-min-tokens", "LLAMA_ARG_IMAGE_MIN_TOKENS", env)
 
 
@@ -1660,16 +1650,14 @@ def scrub_memory_env(env: dict, settings: Optional[tuple[bool, bool]] = None) ->
 
 # Pageable twin of each buffer-allocating mode; upstream sets use_mmap only for mmap modes.
 _PAGEABLE_LOAD_MODE: dict[str, Optional[str]] = {"none": None, "mlock": "mmap+mlock"}
-# Already-mapping modes: stripped only when a LATER reserving selector shadowed their lock,
-# since keeping them would hand the lock back.
+# Mapping modes drop only if a later reserving selector shadowed their lock; else it returns.
 _SHADOWED_LOCK_LOAD_MODE = frozenset({"mmap+mlock"})
 
 
 def _pageable_mode_replacement(
     normalized: str, drop_shadowed_mlock: bool
 ) -> tuple[bool, Optional[str]]:
-    """``(rewrite, replacement)`` for one ``--load-mode`` value, argv or env alike. ``replacement``
-    None removes the selector, leaving llama.cpp's default mapping."""
+    """(rewrite, replacement) per --load-mode value; None means llama.cpp's default mapping."""
     if normalized in _PAGEABLE_LOAD_MODE:
         return True, None if drop_shadowed_mlock else _PAGEABLE_LOAD_MODE[normalized]
     if normalized in _SHADOWED_LOCK_LOAD_MODE:
@@ -1709,10 +1697,16 @@ def _pageable_env_value(
 
 
 def force_pageable_load(
-    argv: Optional[Iterable[str]], env: Optional[dict] = None
+    argv: Optional[Iterable[str]],
+    env: Optional[dict] = None,
+    *,
+    auto_unmapped: bool = False,
 ) -> tuple[list[str], list[str]]:
-    """Rewrites none/mlock to pageable: effective locks become mmap+mlock, shadowed locks stay dropped; decided by pre-rewrite state, not tokens."""
+    """Rewrites none/mlock to pageable: effective locks become mmap+mlock, shadowed locks stay
+    dropped, decided by pre-rewrite state; auto_unmapped gives an unset mode --load-mode mmap."""
     tokens = [str(a) for a in (argv or [])]
+    if auto_unmapped and load_mode_left_auto(tokens, env):
+        return [*tokens, "--load-mode", "mmap"], ["auto, which is none on this GPU"]
     # Only RAM-reserving launches are rewritten; pageable dio or mmap keeps every token, mlock included.
     _mlock_now, _reserves_now = resolve_effective_memory_state(tokens, env)
     drop_shadowed_mlock = _reserves_now and not _mlock_now
@@ -1765,6 +1759,9 @@ def force_pageable_load(
             else:
                 env[name] = new_value
             overridden.append(name)
+    # Dropping none/--no-mmap leaves auto, which is none again here.
+    if overridden and auto_unmapped and load_mode_left_auto(out, env):
+        out.extend(["--load-mode", "mmap"])
     return out, overridden
 
 
@@ -1786,10 +1783,15 @@ _LOAD_MODE_RESERVING_VALUES = frozenset({"none", "mlock"})
 
 
 def resolve_effective_memory_state(
-    argv: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+    argv: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    auto_unmapped: bool = False,
 ) -> tuple[bool, bool]:
     """What the child runs with: env supplies defaults, argv overrides last-wins, as llama.cpp does."""
-    mlock, reserves_ram, _direct_io = resolve_effective_load_state(argv, env)
+    mlock, reserves_ram, _direct_io = resolve_effective_load_state(
+        argv, env, auto_unmapped = auto_unmapped
+    )
     return mlock, reserves_ram
 
 
@@ -1801,37 +1803,58 @@ def resolve_effective_direct_io(
 
 
 def resolve_effective_load_state(
-    argv: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+    argv: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    auto_unmapped: bool = False,
 ) -> tuple[bool, bool, bool]:
-    """``(mlock, reserves_ram, direct_io)``. Every branch that resolves the mode
-    assigns all three, so the DirectIO bit cannot fall out of step with the pair."""
+    """All three set so DirectIO cannot drift; auto_unmapped (iGPU) makes auto none, not mmap."""
+    mlock, reserves_ram, direct_io, auto = _resolve_load_state(argv, env)
+    if auto and auto_unmapped:
+        return False, True, False
+    return mlock, reserves_ram, direct_io
+
+
+def load_mode_left_auto(
+    argv: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Nothing selects a mode but auto; legacy flags count, as only non-auto builds take them."""
+    return _resolve_load_state(argv, env)[3]
+
+
+def _resolve_load_state(
+    argv: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> tuple[bool, bool, bool, bool]:
+    """``(mlock, reserves_ram, direct_io, auto)``, last selector wins, env before argv."""
     env = env or {}
     mlock = False
     reserves_ram = False
     direct_io = False
+    auto = True
     # Env vars run the flag's handler in registration order, so a later one overwrites the mode.
     if str(env.get("LLAMA_ARG_MLOCK", "")).strip().lower() in _ENV_TRUE_VALUES:
         # Either mode it can mean maps or buffers the weights; neither streams.
-        mlock, direct_io = True, False
+        mlock, direct_io, auto = True, False, False
     # LLAMA_ARG_NO_<NAME> present forces false whatever the value, and beats the affirmative var.
     _mmap_env = "0" if "LLAMA_ARG_NO_MMAP" in env else str(env.get("LLAMA_ARG_MMAP", ""))
     _mmap_env = _mmap_env.strip().lower()
     if _mmap_env in _ENV_TRUE_VALUES:
-        mlock, reserves_ram, direct_io = False, False, False
+        mlock, reserves_ram, direct_io, auto = False, False, False, False
     elif _mmap_env in _ENV_FALSE_VALUES:
-        mlock, reserves_ram, direct_io = False, True, False
+        mlock, reserves_ram, direct_io, auto = False, True, False, False
     # LLAMA_ARG_DIO likewise: on selects DirectIO, off selects "none".
     _dio_env = "0" if "LLAMA_ARG_NO_DIO" in env else str(env.get("LLAMA_ARG_DIO", ""))
     _dio_env = _dio_env.strip().lower()
     if _dio_env in _ENV_TRUE_VALUES:
-        mlock, reserves_ram, direct_io = False, False, True
+        mlock, reserves_ram, direct_io, auto = False, False, True, False
     elif _dio_env in _ENV_FALSE_VALUES:
-        mlock, reserves_ram, direct_io = False, True, False
+        mlock, reserves_ram, direct_io, auto = False, True, False, False
     _mode_env = str(env.get("LLAMA_ARG_LOAD_MODE", "")).strip().lower()
     if _mode_env:
         mlock = _mode_env in _LOAD_MODE_MLOCK_VALUES
         reserves_ram = _mode_env in _LOAD_MODE_RESERVING_VALUES
         direct_io = _mode_env == "dio"
+        auto = _mode_env == "auto"
 
     tokens = [str(a) for a in (argv or [])]
     i, n = 0, len(tokens)
@@ -1842,31 +1865,33 @@ def resolve_effective_load_state(
             i += 1
             continue
         if flag in _MLOCK_FLAGS:
-            # Only the mlock bit matters: mlock and mmap+mlock both replace an earlier DirectIO mode.
-            mlock, direct_io = True, False
+            mlock, direct_io, auto = True, False, False
             i += 1
         elif flag in _NO_MMAP_FLAGS:
-            # --no-mmap resets the whole mode, clearing an earlier --mlock.
             mlock = False
             reserves_ram = True
             direct_io = False
+            auto = False
             i += 1
         elif flag in _DIO_ON_FLAGS:
             # Deprecated load-mode selector resets the mode, dropping mlock; DirectIO holds no full host copy.
             mlock = False
             reserves_ram = False
             direct_io = True
+            auto = False
             i += 1
         elif flag in _DIO_OFF_FLAGS:
             # Not plain mmap: upstream maps these to mode `none` (full host buffer).
             mlock = False
             reserves_ram = True
             direct_io = False
+            auto = False
             i += 1
         elif flag == "--mmap":
             mlock = False
             reserves_ram = False
             direct_io = False
+            auto = False
             i += 1
         elif flag in _LOAD_MODE_FLAGS:
             if "=" in tok:
@@ -1880,10 +1905,11 @@ def resolve_effective_load_state(
                 mlock = value in _LOAD_MODE_MLOCK_VALUES
                 reserves_ram = value in _LOAD_MODE_RESERVING_VALUES
                 direct_io = value == "dio"
+                auto = value == "auto"
             i += step
         else:
             i += 1
-    return mlock, reserves_ram, direct_io
+    return mlock, reserves_ram, direct_io, auto
 
 
 def memory_state_satisfies_settings(

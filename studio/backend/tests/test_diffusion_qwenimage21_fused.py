@@ -213,9 +213,29 @@ def test_model_unload_restores_the_process_global_patch(monkeypatch):
     fake = lambda *a, **k: None  # noqa: E731
     fake.__unsloth_q21_fused__ = True
     qf._STATE["stock"] = (qmod, sentinel)
+    qf._STATE["installed"] = fake
     monkeypatch.setattr(qmod, qf._PREPARE, fake)
     d._uninstall_fused_dit_patches()
     assert getattr(qmod, qf._PREPARE) is sentinel
+
+
+def test_restore_leaves_a_later_wrapper_that_copied_the_marker(monkeypatch):
+    import functools
+
+    stock = getattr(qmod, qf._PREPARE)
+    monkeypatch.setattr(qmod, qf._PREPARE, stock)  # so monkeypatch's undo restores the stock helper
+    monkeypatch.setattr(qf, "_STATE", {})
+    assert qf._patch_prepare(None, "qkrope")
+    ours = getattr(qmod, qf._PREPARE)
+
+    @functools.wraps(ours)
+    def theirs(*a, **k):
+        return ours(*a, **k)
+
+    monkeypatch.setattr(qmod, qf._PREPARE, theirs)
+    assert getattr(theirs, "__unsloth_q21_fused__", False)
+    qf.release_prepare("qkrope")
+    assert getattr(qmod, qf._PREPARE) is theirs
 
 
 def _gemm_path_ready() -> bool:
@@ -280,9 +300,8 @@ def test_int8_gemm_path_rotates_each_shared_input_once(monkeypatch):
 
 
 def test_shared_qkv_reported_and_gated_on_the_transformer_cards(monkeypatch):
-    """The shared-QKV helper installs when a card holding the transformer (every visible card while it is off the
-    GPU) is one the int8 GEMM swap covers, whatever the current card is, and its count is reported even though the
-    fused-QKV module path declines on such a card."""
+    """Shared-QKV installs on the transformer's card (not the current one) if int8 GEMM covers it;
+    its count is reported even where fused-QKV declines."""
     import core.inference.diffusion_qwenimage21_fused as mod
 
     model = type("QwenImage21Transformer2DModel", (torch.nn.Module,), {})()

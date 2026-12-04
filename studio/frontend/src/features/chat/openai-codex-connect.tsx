@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -15,6 +16,7 @@ import {
   type CodexOAuthFlow,
   type ProviderAuthStatus,
 } from "./api/providers-api";
+import { SubscriptionConnectionSection } from "./subscription-connection-section";
 
 export function isTrustedCodexAuthUrl(raw: string): boolean {
   try {
@@ -46,6 +48,7 @@ export function OpenAICodexConnect({
   initialFlow = null,
 }: Props) {
   const [flow, setFlow] = useState<CodexOAuthFlow | null>(initialFlow);
+  useTimeFormat();
   const [callbackUrl, setCallbackUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -170,17 +173,16 @@ export function OpenAICodexConnect({
 
   const visibleError = error || (flow?.status === "error" ? flow.message || "Authorization failed." : "");
   return (
-    <section className="space-y-3 rounded-xl border border-border/70 bg-background/45 p-4">
-      <div>
-        <p className="text-sm font-medium">ChatGPT subscription</p>
-        <p className="text-xs text-muted-foreground">
-          {connected
-            ? "Connected securely on this Unsloth installation."
-            : authStatus === "reauthorization_required"
-              ? "Your saved authorization is no longer valid. Reconnect to continue."
-              : "Authorize in your system browser. Tokens never enter browser storage."}
-        </p>
-      </div>
+    <SubscriptionConnectionSection
+      title="ChatGPT subscription"
+      description={
+        connected
+          ? "Connected securely on this Unsloth installation."
+          : authStatus === "reauthorization_required"
+            ? "Your saved authorization is no longer valid. Reconnect to continue."
+            : "Authorize in your system browser. Tokens never enter browser storage."
+      }
+    >
       {flow?.method === "device" && flow.status === "pending" ? (
         <div data-reload-snapshot-sensitive className="space-y-2 text-sm">
           <p>Enter this code in ChatGPT:</p>
@@ -197,7 +199,7 @@ export function OpenAICodexConnect({
           </Button>
 
           <p className="text-xs text-muted-foreground">
-            Expires {new Date(flow.expires_at * 1000).toLocaleTimeString()}.
+            Expires {new Date(flow.expires_at * 1000).toLocaleTimeString(undefined, withTimeFormat())}.
           </p>
         </div>
       ) : null}
@@ -230,6 +232,6 @@ export function OpenAICodexConnect({
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void disconnect()}>Disconnect locally</Button>
         )}
       </div>
-    </section>
+    </SubscriptionConnectionSection>
   );
 }

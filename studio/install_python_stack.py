@@ -61,14 +61,19 @@ from backend.utils.kernel_install import (
     uninstall_command,
 )
 from backend.utils.wheel_utils import (
+    I8GEMM_DISTRIBUTION,
+    I8GEMM_VERSION,
     flash_attn_package_version,
     flash_attn_wheel_url,
+    int8_gemm_platform_supported,
+    int8_gemm_wheel_url,
     install_wheel,
     probe_torch_wheel_env,
     url_exists,
     xformers_torch_requirement_unmet,
 )
 from backend.utils.uv_path_safety import uv_safe_path as _uv_safe_path
+from backend.utils import rocm_flash_attn as _rocm_flash_attn
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
@@ -79,8 +84,7 @@ IS_LINUX = sys.platform.startswith("linux")
 # amd-smi auto-elevates on Windows (UAC/DiskPart); RunAsInvoker keeps probes un-elevated.
 if IS_WINDOWS:
     os.environ.setdefault("__COMPAT_LAYER", "RunAsInvoker")
-# Allowlist of platforms that publish a torchcodec wheel (aarch64 from 0.11.0, the torch 2.11 row);
-# elsewhere audio extras are filtered out. The first release per platform is _torchcodec_platform_floor's.
+# Platforms shipping a torchcodec wheel (aarch64 from 0.11.0); others filter out audio extras.
 _PLATFORM_HAS_TORCHCODEC_WHEEL = (
     (IS_LINUX and platform.machine() in {"x86_64", "AMD64", "aarch64", "arm64"})
     or (IS_WINDOWS and platform.machine().lower() in {"amd64", "x86_64"})
@@ -186,9 +190,8 @@ def _generic_pytorch_rocm_tag(ver: tuple[int, int]) -> str | None:
     )
 
 
-# The generic bitsandbytes ROCm wheel is currently built for the rocm6.4 ABI. Keep
-# the published host-to-index mapping above literal (callers may still explicitly
-# select an older leaf), but floor automatic generic installs so torch and bnb agree.
+# Generic bitsandbytes ROCm wheel is built for the rocm6.4 ABI; keep the host-to-index map literal
+# (older leaves stay selectable) but floor automatic generic installs so torch and bnb agree.
 _GENERIC_ROCM_BNB_COMPAT_FLOOR = (6, 4)
 _GENERIC_ROCM_BNB_COMPAT_TAG = "rocm6.4"
 
@@ -365,8 +368,7 @@ def _is_windows_multiarch_gfx(gfx_arch: "str | None") -> bool:
 
 
 def _windows_family_mirror_pinned() -> bool:
-    """A host that mirrors the per-family layout and not the multi-arch one keeps the family
-    route for arches that have a family; a multi-arch mirror, or no mirror, routes there."""
+    """True for a family-only mirror, keeping family arches on family route; else multi-arch."""
     if os.environ.get("UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR"):
         return False
     if os.environ.get("UNSLOTH_ROCM_WINDOWS_MIRROR"):
@@ -375,8 +377,7 @@ def _windows_family_mirror_pinned() -> bool:
 
 
 def _windows_routes_multiarch(gfx_arch: "str | None") -> bool:
-    """Whether the Windows install of `gfx_arch` goes to the multi-arch index: it has a
-    device pack there, and no family-only mirror claims an arch that has a family."""
+    """True if gfx_arch has a multi-arch device pack and no family-only mirror claims it."""
     if not _is_windows_multiarch_gfx(gfx_arch):
         return False
     if _bare_gfx(gfx_arch) in _GFX_TO_AMD_INDEX_ARCH and _windows_family_mirror_pinned():
@@ -385,8 +386,7 @@ def _windows_routes_multiarch(gfx_arch: "str | None") -> bool:
 
 
 def _multiarch_device_pack_installed(gfx_arch: "str | None") -> bool:
-    """Whether the selected device extra is fully installed, family kernel packs included.
-    Names come from wheel metadata: family names differ between AMD releases."""
+    """Whether the device extra is fully installed (family packs included), via wheel metadata."""
     try:
         from importlib import metadata
         from packaging.requirements import Requirement
@@ -452,9 +452,8 @@ def _index_is_multiarch(index_url: "str | None") -> bool:
 def _windows_rocm_torch_pkg_specs_for(
     index_url: "str | None", gfx_arch: "str | None"
 ) -> tuple[str, str, str]:
-    """The trio for the index that was actually chosen: the pinned multi-arch trio on that
-    index, the per-arch ABI pin where one exists, bare names otherwise. Derived from the URL
-    so the specs can never name a build the index does not serve."""
+    """Torch trio for the index actually chosen: pinned multi-arch trio, per-arch ABI pin, or bare
+    names; derived from the index URL so specs never name an unserved build."""
     if _index_is_multiarch(index_url):
         return _windows_multiarch_torch_pkg_specs(gfx_arch)
     return _WINDOWS_ROCM_TORCH_PKG_SPECS.get(
@@ -479,12 +478,8 @@ _PYTORCH_WHL_BASE = (
 
 
 def _strip_index_url_credentials(url: str) -> str:
-    """Strip userinfo (user:password@) AND query/fragment from a wheel index URL.
-
-    An authenticated pin must not leak credentials in printed output; query/fragment
-    may hold tokens and aren't part of the PEP 503 index identity. Host/path stay
-    exact. MUST match install.sh / setup.ps1 / install.ps1.
-    """
+    """Strips userinfo, query and fragment from a wheel index URL: they can hold credentials or
+    tokens and are not PEP 503 identity; must match install.sh, setup.ps1, install.ps1."""
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
@@ -501,10 +496,7 @@ _URL_FRAGMENT_RE = re.compile(r"(https?://[^\s`#]+)#[^\s`]+")
 
 
 def _redact_install_output(output: "bytes | str") -> str:
-    """Redact index-URL credentials (userinfo + query values + fragments) from captured
-    installer output before printing. uv/pip failure text embeds the failing --index-url
-    verbatim, which can carry a user:token@, ?token= or #token= secret. MUST match
-    install.sh / setup.ps1 / install.ps1's output sanitizers."""
+    """Redacts index-URL secrets echoed by uv/pip; must match install.sh/setup.ps1/install.ps1."""
     text = output.decode(errors = "replace") if isinstance(output, bytes) else output
     text = _URL_USERINFO_RE.sub(r"\1<redacted>@", text)
     text = _URL_QUERY_VALUE_RE.sub(r"\1=<redacted>", text)
@@ -596,9 +588,8 @@ def _resident_torch_release() -> str | None:
 def _cuda_repair_torch_specs(
     index_url: str | None, default: tuple[str, str, str]
 ) -> tuple[str, str, str]:
-    """``default``, except that the cu130 torch 2.13 route keeps a resident release it serves.
-
-    Never installs 2.13 itself: whether a release admits it is install.sh's PyPI decision."""
+    """Returns default, except the cu130 torch 2.13 route keeps a resident release it serves; never
+    installs 2.13 itself (install.sh's PyPI decision)."""
     if not _is_cu130_torch213_route(index_url):
         return default
     release = _resident_torch_release()
@@ -701,20 +692,27 @@ class _FreezeNewTorchForCoreUpdate:
     every with-deps unsloth install. Scoped to Linux and native Windows x64 with torch >= 2.13,
     the releases past that ceiling, so every other install resolves exactly as before; a native
     Windows on ARM interpreter keeps its own UV_OVERRIDE (_woa_overrides_are_load_bearing), an
-    emulated x64 one there is frozen like any x64 install.
+    emulated x64 one there is frozen like any x64 install. Apple Silicon is frozen on every
+    release: only a new install or UNSLOTH_TORCH_UPGRADE=1 through install.sh picks its torch,
+    and an update moving it either way (2.13 back under a cap, 2.11 up under a floor) is never
+    wanted there. Intel macOS has no torch past 2.2.2 to move to and resolves as before.
     """
 
     def __enter__(self):
         self._path = None
         self._previous = os.environ.get("UV_OVERRIDE")
         release = _resident_torch_release()
+        if release is None:
+            return self
         if not (
             (
-                sys.platform.startswith("linux")
-                or (sys.platform == "win32" and not _is_win_arm64_interpreter())
+                (
+                    sys.platform.startswith("linux")
+                    or (sys.platform == "win32" and not _is_win_arm64_interpreter())
+                )
+                and int(release.split(".")[1]) >= 13
             )
-            and release is not None
-            and int(release.split(".")[1]) >= 13
+            or (sys.platform == "darwin" and platform.machine() == "arm64")
         ):
             return self
         pins = _resident_torch_trio_pins()
@@ -738,8 +736,7 @@ class _FreezeNewTorchForCoreUpdate:
                 lines.append(line)
         name, safe = _write_space_free_override("\n".join(lines) + "\n")
         if safe is None:
-            # uv splits UV_OVERRIDE on whitespace. Windows ran unfrozen before this freeze existed;
-            # on Linux a spaced path always stopped the update, which keeps the resident torch.
+            # uv splits UV_OVERRIDE on whitespace; spaced paths abort on Linux, keeping torch.
             if sys.platform == "win32":
                 return self
             _step(
@@ -766,11 +763,9 @@ class _FreezeNewTorchForCoreUpdate:
         return False
 
 
-# torchao cpp extensions match one torch and CUDA release; mismatches disable kernels or crash.
-# torch 2.6-2.9 gets 0.15: transformers 5 and diffusers 0.41 refuse TorchAoConfig below 0.15 (#13244),
-# and 0.14 never loads its cpp extensions on torch 2.6-2.8 anyway, so the older pin bought nothing.
-# torchao 0.15 dropped torch <= 2.5, so those keep 0.14.
-# use the resident accelerator index because PyPI follows the latest PyTorch CUDA major.
+# torchao needs one release per torch/CUDA: torch 2.6-2.9 gets 0.15 (transformers 5, diffusers 0.41
+# refuse TorchAoConfig below 0.15, ref 13244; 0.14 never loads extensions on 2.6-2.8); torch 2.5 and
+# older keep 0.14; use resident accelerator index as PyPI follows the latest CUDA major.
 _TORCHAO_DEFAULT_SPEC = "torchao==0.15.0"
 _TORCHAO_TORCH_25_SPEC = "torchao==0.14.0"
 _TORCHAO_TORCH_29_SPEC = "torchao==0.15.0"
@@ -800,7 +795,6 @@ def _select_torchao_spec(torch_version: str | None) -> str:
     release = str(torch_version).split("+", 1)[0]
     parts = release.split(".")
     try:
-        # ignore the minor's prerelease suffix.
         minor_str = re.sub(r"[^0-9].*", "", parts[1]) if len(parts) > 1 else ""
         major, minor = int(parts[0]), int(minor_str)
     except (IndexError, ValueError):
@@ -879,7 +873,7 @@ def _macos_release_major() -> "int | None":
 
 # The pinned MLX versions publish macosx_14_0_arm64 wheels, no sdist and no cp39, so
 # macOS 13 and Python 3.9 have nothing to resolve to (`uv pip install --python-platform
-# aarch64-apple-darwin mlx==0.32.4`). Asked before the install, like
+# aarch64-apple-darwin mlx==0.32.5`). Asked before the install, like
 # _torchcodec_spec_is_installable: pip_install exits on failure, so trying would end an
 # install that today just comes up chat-only.
 _MLX_MIN_PYTHON = (3, 10)
@@ -926,8 +920,7 @@ def _torchcodec_python_is_supported(
 # download.pytorch.org carries torchcodec only from 0.3, so torch 2.5/2.6 rows stay unpinned.
 _TORCHCODEC_MIN_ON_TORCH_INDEX = (0, 3, 0)
 
-# torchcodec has no xpu build (the xpu leaf republishes cpu wheels from 0.13), so xpu takes cpu;
-# unpinned would get PyPI's CUDA build.
+# torchcodec has no xpu build (cpu wheels from 0.13); xpu takes cpu, unpinned gets PyPI's CUDA.
 _TORCHCODEC_INDEX_TAGS = {"xpu": "cpu"}
 
 
@@ -1033,8 +1026,7 @@ def _installed_torchcodec_cuda_major() -> "str | None":
     return None if saw_cuda else ""
 
 
-# Local tags a companion wheel is served under. xpu and rocmX.Y are here because those leaves
-# really do carry companion builds; which a given package may use is that package's call.
+# Local tags companion wheels are served under; xpu and rocmX.Y carry builds, package decides.
 _TORCH_ACCELERATOR_TAG_RE = re.compile(r"cpu|cu\d+|xpu|rocm\d+(\.\d+)?")
 
 
@@ -1071,19 +1063,9 @@ def _torch_accelerator_index_url(
 
 
 def _torchcodec_index_url(torch_version: "str | None", spec: str = "") -> "str | None":
-    """The torchcodec index serving the resident torch's build, or None to stay unpinned.
-
-    Upstream's install docs say to pass --index-url and "make sure to install the
-    corresponding PyTorch version as well", so a cu126 or cu128 venv that takes PyPI's
-    default gets a codec built against a different CUDA and libtorchcodec cannot dlopen.
-    docker/Dockerfile already pins cu128 by hand for this reason.
-
-    rocm is the one accelerator excluded: every rocm leaf answers 404/403 for torchcodec,
-    so a pin there is a guaranteed wasted resolve. xpu is redirected to cpu, for the reason
-    beside _TORCHCODEC_INDEX_TAGS. Where a pinned index turns out not to serve the selected
-    window (cu129 has no 0.8 or 0.9), the caller's unpinned retry recovers; that is
-    deliberate, because no local table of index CONTENTS stays true.
-    """
+    """Returns the torchcodec index for the resident torch's build, or None to stay unpinned: PyPI's
+    default codec may target another CUDA and fail to dlopen, rocm leaves answer 404/403, xpu
+    maps to cpu, and an unserved pin falls back to the caller's unpinned retry."""
     local = str(torch_version or "").partition("+")[2].strip().lower()
     if local.startswith("rocm"):
         return None
@@ -1148,12 +1130,8 @@ def _torchcodec_spec_bounds(spec: str) -> "tuple[tuple[int, ...], tuple[int, ...
 
 
 def _torchcodec_spec_is_installable(spec: str) -> bool:
-    """Does this host have a wheel for any release the spec admits?
-
-    Asked before the install rather than discovered by it, because the install step exits on
-    failure. Answering no means the audio extra is skipped, which is what a host with no wheel
-    got before this step existed.
-    """
+    """Whether this host has a torchcodec wheel for any release the spec admits; asked before
+    install, which exits on failure, so a no answer skips the audio extra."""
     host_floor = _torchcodec_platform_floor()
     if host_floor is None:
         return False
@@ -1170,12 +1148,7 @@ def _torchcodec_spec_is_installable(spec: str) -> bool:
 
 
 def _codec_spec_is_satisfied(spec: str, installed: str) -> bool:
-    """Whether the resident torchcodec already sits inside the pin's window.
-
-    The local tag is deliberately ignored here -- the caller has already decided the
-    provenance question through _codec_rebuild, and a `+cu130` suffix makes the version
-    fall outside a PyPI-shaped specifier that it in fact satisfies.
-    """
+    """Matches the pin ignoring the local tag: a +cu130 suffix would fail a PyPI-shaped pin."""
     if not installed:
         return False
     base = installed.partition("+")[0]
@@ -1187,9 +1160,8 @@ def _codec_spec_is_satisfied(spec: str, installed: str) -> bool:
 
 
 def _select_torchcodec_spec(torch_version: "str | None") -> "str | None":
-    """Map an installed torch version (e.g. '2.11.0+cu128') to the torchcodec spec built
-    against it, or None below the oldest known torch minor. Falls back to
-    _TORCHCODEC_DEFAULT_SPEC for a non-2.x major or an unparseable/missing version."""
+    """Map an installed torch version (e.g. '2.11.0+cu128') to its torchcodec spec, or None below
+    the oldest known minor; _TORCHCODEC_DEFAULT_SPEC for non-2.x or missing/unparseable."""
     if not torch_version:
         return _TORCHCODEC_DEFAULT_SPEC
     release = str(torch_version).split("+", 1)[0]  # drop +cu128/+rocm7.2/+cpu
@@ -1457,8 +1429,7 @@ _GFX_TO_AMD_INDEX_ARCH: dict[str, str] = {
 # These arches install ROCm wheels but compute wrong answers, so they stay on CPU torch (as install.sh).
 _ROCM_MISCOMPUTING_GFX: "frozenset[str]" = frozenset({"gfx1033"})  # Van Gogh (Steam Deck)
 
-# bnb <= 0.49.2 NaNs at decode shape on every AMD GPU; these prerelease wheels carry the fix and
-# PyPI 0.50.0 is the first release with it, so the fallback is safe.
+# bnb <= 0.49.2 NaNs at decode shape on any AMD GPU; the PyPI 0.50.0 fallback has the fix.
 _BNB_ROCM_PRERELEASE_URLS: dict[str, str] = {
     "x86_64": (
         "https://github.com/bitsandbytes-foundation/bitsandbytes/releases/"
@@ -1482,9 +1453,7 @@ _BNB_ROCM_PYPI_FALLBACK = "bitsandbytes>=0.50.0"
 
 
 def _bnb_rocm_prerelease_url() -> str | None:
-    """Return the continuous-release_main bnb wheel URL for the current arch,
-    or None when no pre-release wheel is available.
-    """
+    """Returns the continuous-release_main bnb wheel URL for this arch, or None if unavailable."""
     arch = platform.machine().lower()
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
     return _BNB_ROCM_PRERELEASE_URLS.get(arch)
@@ -1522,13 +1491,7 @@ def _installed_direct_url(dist_name: str) -> "str | None":
 
 
 def _bnb_asset_identity(url: str) -> "str | None":
-    """What is published at *url* right now, as an opaque string, or None if unreachable.
-
-    The preferred ROCm wheel comes from bitsandbytes' continuous-release_main release, whose
-    asset PATH never changes while its bytes do, so the URL pip recorded says where the wheel
-    came from, not which one. One HEAD follows the redirect and reads the ETag and size of the
-    current bytes; the pass records that beside the provenance and the next one compares.
-    """
+    """Opaque ETag/size of the file at url, or None if unreachable; a URL does not identify it."""
     import urllib.request
 
     try:
@@ -1558,13 +1521,7 @@ def _bnb_wheel_version(url: str) -> "str | None":
 
 
 def _installed_bnb_provenance() -> "str | None":
-    """What the resident bitsandbytes IS, or None when there is nothing to keep.
-
-    An opaque string compared only against another produced the same way: the URL pip
-    recorded, or the version when nothing did. It says nothing about whether that is the RIGHT
-    build, which is the caller's question; keeping the two apart lets a recorded provenance be
-    checked against both what is on disk and what this run would install.
-    """
+    """Opaque bitsandbytes provenance (pip's URL, else version), or None; no correctness claim."""
     installed = _installed_distribution_version("bitsandbytes")
     if not installed:
         return None
@@ -1675,81 +1632,16 @@ def _spec_is_satisfied(spec: str, installed: str) -> bool:
 
 
 def _bnb_rocm_arch_has_binary() -> bool:
-    """False on aarch64: bitsandbytes ships no ROCm kernels there at any version.
-    The PyPI 0.50.0 and continuous-release_main aarch64 wheels both carry only
-    libbitsandbytes_cpu.so plus CUDA variants, so neither install path gives
-    aarch64 a 4-bit backend and neither message may claim one.
-    """
+    """False on aarch64 (no ROCm kernels at any version; PyPI 0.50.0 and continuous-release_main
+    carry only libbitsandbytes_cpu.so plus CUDA), so no message may claim a 4-bit backend."""
     arch = platform.machine().lower()
     return {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch) != "aarch64"
 
 
-def _amd_smi_env() -> dict[str, str] | None:
-    """On Windows, env with __COMPAT_LAYER=RunAsInvoker; None elsewhere.
-    NB: RunAsInvoker doesn't stop amd-smi's runtime elevation (its manifest is
-    asInvoker -- it elevates a child via ShellExecute). The real guard is
-    _amd_smi_allowed() below; this is harmless belt-and-suspenders."""
-    if platform.system() != "Windows":
-        return None
-    return {**os.environ, "__COMPAT_LAYER": "RunAsInvoker"}
-
-
-def _path_inside_venv(path: str) -> bool:
-    """True if ``path`` is inside the active venv (sys.prefix).
-
-    The venv hipInfo.exe (AMD wheel, put on PATH by the bnb fix) is NOT a HIP SDK
-    (_amd_smi_allowed)."""
-    try:
-        # realpath (not abspath): resolve symlinks/8.3 names so an aliased venv matches.
-        _root = os.path.normcase(os.path.realpath(sys.prefix))
-        # A root prefix (C:\ or /) would commonpath-match everything; a venv is never at root.
-        if os.path.dirname(_root) == _root:
-            return False
-        return os.path.normcase(os.path.commonpath([os.path.realpath(path), _root])) == _root
-    except (ValueError, OSError):
-        return False
-
-
-def _external_hipinfo_on_path() -> bool:
-    """True if a hipinfo OUTSIDE the venv is on PATH.
-
-    shutil.which returns only the first hit, so the venv hipInfo could shadow a
-    real HIP SDK's; scan every PATH entry and skip the venv copy."""
-    for _dir in os.environ.get("PATH", "").split(os.pathsep):
-        _dir = _dir.strip('"')  # PATH entries can be quoted on Windows
-        if not _dir:
-            continue
-        _candidate = os.path.join(_dir, "hipinfo.exe")
-        if os.path.isfile(_candidate) and not _path_inside_venv(_candidate):
-            return True
-    return False
-
-
 def _amd_smi_allowed() -> bool:
-    """Whether it is safe to spawn amd-smi here.
-
-    On Windows w/o a working HIP runtime, amd-smi elevates a child and pops a
-    UAC/DiskPart prompt RunAsInvoker can't suppress. Only call it on Windows with
-    a HIP SDK (hipinfo present) or UNSLOTH_ENABLE_AMD_SMI=1; Linux/macOS always.
-    """
-    if platform.system() != "Windows":
-        return True
-    flag = os.environ.get("UNSLOTH_ENABLE_AMD_SMI", "").strip().lower()
-    if flag in ("1", "true", "yes", "on"):
-        return True
-    if flag in ("0", "false", "no", "off"):
-        return False
-    # hipinfo-on-PATH proxies a real HIP SDK; the venv hipInfo.exe is not one.
-    if _external_hipinfo_on_path():
-        return True
-    for _var in ("HIP_PATH", "HIP_PATH_57", "ROCM_PATH"):
-        _root = os.environ.get(_var)
-        if not _root:
-            continue
-        _candidate = os.path.join(_root, "bin", "hipinfo.exe")
-        if os.path.isfile(_candidate) and not _path_inside_venv(_candidate):
-            return True
-    return False
+    """Never on Windows: amd-smi.exe elevates a child and pops a UAC/DiskPart prompt RunAsInvoker
+    cannot suppress, with or without a HIP SDK."""
+    return platform.system() != "Windows"
 
 
 # Memoized: _ensure_rocm_torch() runs twice on Linux; the disagreement warning prints once.
@@ -1806,7 +1698,6 @@ def _detect_rocm_version_uncached() -> tuple[int, int] | None:
                 encoding = "utf-8",
                 errors = "replace",
                 timeout = 5,
-                env = _amd_smi_env(),
             )
             if result.returncode == 0:
                 m = re.search(r"ROCm version:\s*(\d+)\.(\d+)", result.stdout)
@@ -1932,8 +1823,7 @@ def _detect_rocm_version_uncached() -> tuple[int, int] | None:
     return best
 
 
-# APUs that often sit beside a discrete Radeon; HIP may enumerate the APU first, so an index-0 pick
-# would target the iGPU. Strix arches (gfx1150/1151/1152) are real targets and excluded.
+# Integrated GPUs HIP may list first (index 0); Strix gfx1150/1151/1152 are excluded.
 _SHADOWING_INTEGRATED_GFX: "frozenset[str]" = frozenset(
     {
         "gfx90c",  # Renoir / Cezanne
@@ -2015,10 +1905,8 @@ def _pick_visible_index(
 def _detect_windows_gfx_arch() -> str | None:
     """Return the gcnArchName on Windows (e.g. 'gfx1200'), or None.
 
-    Probe order matches the PowerShell installer: env-var override, then
-    hipinfo (PATH or HIP_PATH/ROCM_PATH bin), then amd-smi. Without the
-    amd-smi fallback, runtime-only AMD installs lacking hipinfo on PATH
-    return early and `studio update` cannot repair a CPU-only venv.
+    Probe order matches the PowerShell installer: env-var override, hipinfo
+    (PATH or HIP_PATH/ROCM_PATH bin), then the WMI name. Never amd-smi (_amd_smi_allowed).
 
     On multi-GPU hosts, detected gfx tokens are deduplicated (preserving
     enumeration order) and HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES /
@@ -2037,8 +1925,7 @@ def _detect_windows_gfx_arch() -> str | None:
     ) -> "str | None":
         if not tokens:
             return None
-        # mask_resolved probes (hipinfo is a HIP app) already list only visible devices renumbered from 0;
-        # indexing again would apply the mask twice. amd-smi and WMI list every GPU, so they keep the index.
+        # hipinfo lists only visible GPUs, so no re-index; amd-smi and WMI list every GPU.
         _pick = tokens[0 if mask_resolved else _pick_visible_index(len(tokens), warn = warn)]
         _distinct = list(dict.fromkeys(tokens))
         if len(_distinct) < 2 or _visible_devices_pinned():
@@ -2120,33 +2007,6 @@ def _detect_windows_gfx_arch() -> str | None:
         except Exception:
             pass
 
-    amd_smi = shutil.which("amd-smi") if _amd_smi_allowed() else None
-    if amd_smi:
-        for _args in (("static", "--asic"), ("list",)):
-            try:
-                result = subprocess.run(
-                    [amd_smi, *_args],
-                    stdout = subprocess.PIPE,
-                    stderr = subprocess.DEVNULL,
-                    timeout = 10,
-                    env = _amd_smi_env(),
-                )
-                if result.returncode != 0:
-                    continue
-                text = result.stdout.decode(errors = "replace")
-                _labelled = re.findall(
-                    r"(?im)^\s*(?:target_graphics_version|gfx|arch|asic)\b[^:\r\n]*:\s*(gfx[1-9][0-9a-z]{2,3})\b",
-                    text,
-                )
-                _tokens = [t.lower() for t in _labelled]
-                if not _tokens:
-                    _tokens = re.findall(r"\bgfx[1-9][0-9a-z]{2,3}\b", text.lower())
-                _pick = _dedup_pick(_tokens)
-                if _pick:
-                    return _pick
-            except Exception:
-                continue
-
     # Last resort: GPU name via WMI -> arch table (mirrors setup.ps1's $nameArchTable) for driver-only
     # hosts. Only AMD adapters with ConfigManagerErrorCode 0, as setup.ps1 filters $wmiGpus.
     try:
@@ -2182,14 +2042,12 @@ def _detect_windows_gfx_arch() -> str | None:
                 _all_names.append(_nm)
                 if _code.strip() in ("", "0"):
                     _healthy.append(_nm)
-            # Drop non-working adapters, but fall back to all when none are healthy: code 45 is routine on
-            # muxless laptops with a parked dGPU.
+            # Use healthy adapters, else all (code 45 is routine on muxless laptops).
             _names = _healthy or _all_names
             _tokens = [_a for _a in map(_gfx_arch_from_gpu_name, _names) if _a]
             # Resolve the mask over the adapter list (setup.ps1's $nameIdx), not the shortened token list.
             _sel = _pick_visible_index(len(_names)) if _names else 0
             _named = _gfx_arch_from_gpu_name(_names[_sel]) if _names else None
-            # Borrow another adapter's arch only when unpinned.
             if not _named and not _visible_devices_pinned() and _tokens:
                 _named = _tokens[0]
             # Repick only when every adapter mapped: an unknown name may be the discrete card.
@@ -2217,10 +2075,8 @@ def _detect_windows_gfx_arch() -> str | None:
                         f"   [WARN] '{_names[_sel]}' is {_unsupported}, which Unsloth's ROCm "
                         f"PyTorch wheels do not cover, {_tail}"
                     )
-                    # Torch ends here, llama.cpp does not: Vulkan drives these cards
-                    # (#8458 ran an RX 580 through it). PowerShell syntax because this
-                    # branch is Windows-only: a pasted VAR=value parses there as a
-                    # command name and sets nothing.
+                    # Torch ends here, not llama.cpp: Vulkan drives these cards (ref 8458 ran an RX
+                    # 580); use PowerShell syntax, since VAR=value pasted there sets nothing.
                     _safe_print(
                         "   [INFO] GGUF chat can still run on this GPU through Vulkan: set "
                         '$env:UNSLOTH_LLAMA_CPP_BACKEND = "vulkan" and re-run the installer. '
@@ -2241,20 +2097,25 @@ def _detect_windows_gfx_arch() -> str | None:
 # GPU marketing-name -> gfx arch (mirrors setup.ps1's $nameArchTable), most-specific first.
 _WIN_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
     # RDNA 4 (Navi 48). R9700 is listed separately: its name has neither 9070 nor 9080.
-    (r"9070|9080|R9700", "gfx1201"),
-    (r"9060", "gfx1200"),  # RDNA 4 (Navi 44: Radeon RX 9060 XT / 9060)
+    (r"9070|9080|R9700|R9600D", "gfx1201"),
+    (r"9060|RX 9050", "gfx1200"),  # RDNA 4 (Navi 44: Radeon RX 9060 XT / 9060)
     (r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|AI Max", "gfx1151"),
-    (r"890M|880M|Strix Point|HX 37[05]|AI 9 HX|AI 9 36[05]", "gfx1150"),
-    (r"860M|840M|Krackan|AI 7 35[05]|AI 5 34[05]|AI 7 PRO 35|AI 5 33", "gfx1152"),
+    (r"890M|880M|Strix Point|HX 37[05]|AI 9 HX|AI 9 36[05]|Z2 Extreme", "gfx1150"),
+    (r"820M|Krackan ?(?:Point ?)?2|AI 5 (?:PRO )?330", "gfx1153"),
+    (r"860M|840M|Krackan|AI 7 35[05]|AI 5 34[05]|AI 7 PRO 35", "gfx1152"),
     (r"RX 7900|PRO W7900|PRO W7800", "gfx1100"),
     (r"RX 7800|RX 7700(?!S)|PRO W7700|PRO V710", "gfx1101"),  # Navi 32
-    (r"RX 7600|RX 7700S|RX 7650|PRO W7600|PRO W7500", "gfx1102"),  # Navi 33
-    (r"780M|760M|740M|Phoenix|Hawk Point|Z1 Extreme|Z2 Extreme", "gfx1103"),
-    # RDNA 2: every row resolves to gfx103X-all (6850M XT is Navi 22, filed here like 6750 / 6700).
-    (r"RX 6950|RX 6900|RX 6850|RX 6800|RX 6750|RX 6700|PRO W6800|PRO W6900", "gfx1030"),  # Navi 21
-    (r"RX 6650|RX 6600|PRO W6600|PRO W6650", "gfx1032"),  # Navi 23
     (
-        r"RX 6550|RX 6500|RX 6450|RX 6400|RX 6300|PRO W6400|PRO W6500|PRO W6300",
+        r"RX 7600|RX 7700S|RX 7650|PRO W7600|PRO W7500|RX 7400|RX 7300|PRO W7400|Steam Machine",
+        "gfx1102",
+    ),  # Navi 33
+    (r"780M|760M|740M|Phoenix|Hawk Point|Z1 Extreme", "gfx1103"),
+    # RDNA 2: Windows installs one device pack per exact arch, so Navi 23 laptop parts (6700S / 6800S) go first.
+    (r"RX 6750 GRE 10|RX 6800S|RX 6700S|RX 6650|RX 6600|PRO W6600|PRO W6650", "gfx1032"),  # Navi 23
+    (r"RX 6850|RX 6800M|RX 6750|RX 6700", "gfx1031"),  # Navi 22
+    (r"RX 6950|RX 6900|RX 6800|PRO W6800|PRO W6900|PRO V620", "gfx1030"),  # Navi 21
+    (
+        r"6550S|RX 6550|RX 6500|RX 6450|RX 6400|RX 6300|PRO W6400|PRO W6500|PRO W6300",
         "gfx1034",
     ),  # Navi 24
     # RDNA 1 (Navi 10 / 14), routed via _WINDOWS_MULTIARCH_GFX.
@@ -2274,8 +2135,7 @@ def _gfx_arch_from_gpu_name(name: str) -> "str | None":
     return None
 
 
-# Polaris arches no ROCm wheel covers. Kept separate from _WIN_GPU_NAME_ARCH_TABLE so nothing here
-# routes to a wheel index; (?!0) stops "RX 570" matching "RX 5700".
+# Polaris: no ROCm wheel, so nothing routes to an index; (?!0) stops RX 570 matching RX 5700.
 _UNSUPPORTED_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
     (
         r"RX 4[78]0(?!0)|RX 5[789]0(?!0)|Radeon Pro WX 7100|Radeon Pro WX 5100",
@@ -2285,10 +2145,7 @@ _UNSUPPORTED_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
 
 
 def _unsupported_gfx_arch_from_gpu_name(name: str) -> "str | None":
-    """Name the gfx arch of a GPU whose generation Unsloth has no ROCm wheels for.
-
-    Messaging only. Callers must not feed the result into index selection.
-    """
+    """Gfx arch for a GPU with no Unsloth ROCm wheels; messaging only, not index selection."""
     if not name:
         return None
     for _pat, _arch in _UNSUPPORTED_GPU_NAME_ARCH_TABLE:
@@ -2354,12 +2211,8 @@ def _lspci_nn_stdout() -> "str | None":
 
 
 def _linux_amd_gfx_from_lspci(beside_krackan2: bool = False) -> "str | None":
-    """First AMD display-class lspci line mapping to a known gfx arch. A non-AMD
-    controller can enumerate first (Intel/ASPEED before an AMD dGPU), so scan
-    them all. The vendor guard is case-SENSITIVE: a -i "ATI" would match
-    "CorporATIon" on every Intel/NVIDIA line. Whole-line matching also survives
-    the 0000: PCI domain prefix. beside_krackan2 skips that APU's own iGPU line, so only a
-    discrete peer answers."""
+    """Scans all lines (non-AMD controllers may come first) for a known AMD gfx arch; vendor match
+    is case-sensitive, else ATI matches CorporATIon; beside_krackan2 skips the APU iGPU."""
     stdout = _lspci_nn_stdout()
     if stdout is None:
         return None
@@ -2392,8 +2245,7 @@ def _is_wsl() -> bool:
 
 
 def _wsl_rocm_runtime_present() -> bool:
-    """librocdxg (the WSL ROCDXG bridge that lets HIP reach the GPU over /dev/dxg)
-    under a ROCm lib dir. Its absence marks a WSL box whose ROCm was never set up."""
+    """librocdxg in a ROCm lib dir (WSL bridge to /dev/dxg); absent means ROCm never set up."""
     dirs = ["/opt/rocm/lib", "/opt/rocm/lib64"]
     dirs += glob.glob("/opt/rocm-*/lib") + glob.glob("/opt/rocm-*/lib64")
     return any(
@@ -2428,8 +2280,7 @@ def _infer_linux_amd_gfx_arch() -> "str | None":
     if override:
         return override
     if _is_wsl():
-        # WSL lists no PCI display device; /dev/dxg + librocdxg is the GPU evidence. Without that runtime,
-        # per-arch wheels would land in an env that cannot expose the GPU.
+        # No PCI display on WSL; /dev/dxg + librocdxg is the GPU evidence, else wheels miss it.
         if not _wsl_rocm_runtime_present():
             return None
     elif not _linux_amd_display_device_present():
@@ -2705,9 +2556,7 @@ _GFX906_BNB_ABSENT_BEFORE_BASE = False
 
 
 def _bitsandbytes_installed() -> bool:
-    """True if bitsandbytes is importable in the target venv. Runs a fresh
-    subprocess so a package installed earlier this run is seen; only checks the
-    spec (does NOT import bitsandbytes)."""
+    """Fresh-subprocess spec check (sees earlier installs); bitsandbytes is never imported."""
     try:
         return (
             subprocess.run(
@@ -2809,14 +2658,7 @@ def _rocm_torch_explicitly_requested() -> bool:
 
 
 def _has_rocm_gpu() -> bool:
-    """Return True only if an actual AMD GPU is visible (not just ROCm tools installed).
-
-    Returns False when an NVIDIA GPU is present -- NVIDIA takes priority on mixed
-    hosts and prevents every detection path below (rocminfo, amd-smi, KFD sysfs) from
-    producing a false positive even if ROCm tools are installed alongside the NVIDIA
-    driver -- unless this run explicitly asked for ROCm, which is the one case where
-    the AMD card is the point.
-    """
+    """Visible AMD GPU needed, not just tools; NVIDIA wins unless ROCm is explicitly requested."""
     if _has_usable_nvidia_gpu() and not _rocm_torch_explicitly_requested():
         return False
     for cmd, check_fn in (
@@ -2844,7 +2686,6 @@ def _has_rocm_gpu() -> bool:
                 encoding = "utf-8",
                 errors = "replace",
                 timeout = 10,
-                env = _amd_smi_env() if cmd[0] == "amd-smi" else None,
             )
         except Exception:
             continue
@@ -3001,7 +2842,7 @@ def _detect_amd_gfx_codes(
         probes.append(["amd-smi", "list"])
         probes.append(["amd-smi", "static", "--asic"])
     for cmd in probes:
-        _env = _amd_smi_env() if cmd[0] == "amd-smi" else None
+        _env = None
         _strip = set()
         if ignore_hsa_override:
             _strip.add("HSA_OVERRIDE_GFX_VERSION")
@@ -3067,21 +2908,13 @@ _GENERIC_ROCM_WHEEL_GFX: frozenset[str] = frozenset(
 _STRIX_APU_GFX: "frozenset[str]" = frozenset({"gfx1150", "gfx1151", "gfx1152"})
 
 
-# Arches whose only wheel route is unreachable once a second GPU is present, so they must
-# never depose an integrated card. gfx906's rocm6.3 route is gated on it being the sole
-# detected arch (_runtime_target_is_gfx906), which no mixed host satisfies.
+# Arches whose only wheel route is unreachable with a second GPU present must never depose an iGPU;
+# gfx906's rocm6.3 route needs it as the sole detected arch (_runtime_target_is_gfx906).
 _MIXED_HOST_UNROUTABLE: "frozenset[str]" = frozenset({"gfx906"})
 
 
 def _gfx_route_on_host(gfx: "str | None", host_codes: "list[str] | None" = None) -> bool:
-    """Whether an index can serve ``gfx`` ON THIS HOST, not on some host.
-
-    _gfx_has_a_wheel_route asks it in the abstract, and gfx906 answers yes on the generic
-    union while its only usable route -- the rocm6.3 legacy tag -- opens solely when gfx906
-    is the one arch on the machine. ``host_codes`` is that machine BEFORE the ROCr layer, to
-    match _runtime_target_is_gfx906's unfiltered probe: judging by the survivors would call
-    a masked gfx906 alone, demote, then be refused the tag by a function seeing both cards.
-    """
+    """gfx906 needs it as sole arch (rocm6.3); host_codes must be unfiltered pre-ROCr list."""
     return _gfx_has_a_wheel_route(gfx) and not (
         gfx in _MIXED_HOST_UNROUTABLE and len(set(host_codes or ())) > 1
     )
@@ -3107,14 +2940,8 @@ def _amd_hardware_is_corroborated() -> bool:
 
 
 def _forced_rocm_route_is_viable() -> bool:
-    """Whether the request has something to swap TO on this host.
-
-    The bar is _gfx_has_a_wheel_route's: an arch no index can serve must never depose a card
-    that can. Presence is not it (gfx1010 is present with no route). Runtime visibility is
-    not it either: a runtime-less but inferable AMD card is deliberately served per-arch
-    wheels on a pure-AMD host, so requiring rocminfo would answer differently for the same
-    silicon by whether an NVIDIA card sits beside it.
-    """
+    """Forced ROCm swap needs a wheel route (_gfx_has_a_wheel_route), not presence/rocminfo:
+    runtime-less AMD cards get per-arch wheels on pure-AMD hosts; rocminfo differs beside NVIDIA."""
     # ROCm wheels are x86_64 only; elsewhere standing CUDA repair down would leave torch broken.
     if platform.machine().lower() not in {"x86_64", "amd64"}:
         return False
@@ -3122,8 +2949,7 @@ def _forced_rocm_route_is_viable() -> bool:
         return False
     if _miscomputing_arch_host():
         return False
-    # The card the runtime will hand torch, not any sibling. _runtime_gfx_target returns the
-    # whole machine beside the target, which _gfx_route_on_host's gfx906 rule needs.
+    # Torch's card only; _runtime_gfx_target returns the whole machine for the gfx906 rule.
     _inferred = (_infer_linux_amd_gfx_arch() or "").strip().lower().split(":")[0] or None
     _target, _, _, _host_codes = _runtime_gfx_target(_inferred)
     # A declared arch replaces the inventory and can hide a Van Gogh sibling; probe-resolved is exempt.
@@ -3181,12 +3007,7 @@ def _forced_rocm_route_is_viable() -> bool:
 
 
 def _gfx_has_a_wheel_route(gfx: "str | None") -> bool:
-    """Whether ANY index this installer can pick carries kernels for ``gfx``.
-
-    Either the generic pytorch.org wheel serves it or AMD publishes a per-arch index. An arch
-    in neither (gfx1010 / RDNA 1) cannot be fixed by picking a different index, so it must
-    never depose a card that can.
-    """
+    """Route on generic or AMD per-arch index; gfx1010-like arches with none must never depose."""
     return bool(gfx) and (gfx in _GENERIC_ROCM_WHEEL_GFX or gfx in _GFX_TO_AMD_INDEX_ARCH)
 
 
@@ -3221,13 +3042,7 @@ def _linux_host_only_uncovered_amd(*arch_lists: "list[str]") -> "str | None":
     return ", ".join(_archs)
 
 
-# _GENERIC_ROCM_WHEEL_GFX was measured on the tags the pins resolve (rocm7.0 and up), but
-# _ROCM_TORCH_INDEX also maps ROCm 6.0-6.4, whose wheels predate some of these arches. A host
-# can resolve an old tag while the KERNEL names a new card (a current amdgpu beside a stale
-# /opt/rocm), leaving that wheel with no kernels for it. AMD's matrices put production
-# gfx1200/gfx1201 at ROCm 6.4. gfx1150/gfx1151 need an entry despite the Strix reroute, which
-# is gated on a ROCm VERSION and so inactive on a bundled-runtime host reading 0.0; rocm7.0
-# is the oldest tag measured to carry them.
+# Generic arches tested on rocm7.0+; ROCm 6.0-6.4 predates some; gfx1150/gfx1151 need rocm7.0.
 _GENERIC_WHEEL_GFX_MIN_ROCM: "dict[str, tuple[int, int]]" = {
     # gfx950 has no _GFX_TO_AMD_INDEX_ARCH entry; this only steers the generic tag choice.
     "gfx950": (7, 0),
@@ -3243,13 +3058,7 @@ _GENERIC_WHEEL_GFX_MIN_ROCM: "dict[str, tuple[int, int]]" = {
 def _generic_rocm_wheel_lacks_kernels(
     gfx: "str | None", ver: "tuple[int, int] | None" = None
 ) -> bool:
-    """Whether only an available AMD per-arch index carries kernels for ``gfx``.
-
-    ``ver`` is the host ROCm version, when the caller has read one. Support belongs to the
-    wheel a version resolves to, not to the generic index as a whole, so passing it lets an
-    arch the OLD tags predate be rerouted rather than installed without kernels. Omitting it
-    keeps the union reading, for callers with no version to key on.
-    """
+    """Only AMD per-arch index has gfx kernels; ROCm ver reroutes old tags; omitted = union."""
     if not gfx or gfx not in _GFX_TO_AMD_INDEX_ARCH:
         return False
     if gfx not in _GENERIC_ROCM_WHEEL_GFX:
@@ -3305,12 +3114,10 @@ def _runtime_gfx_target(
     _LAST_HIP_MASK_RESOLVED = True
     _LAST_ROCR_MASK_RESOLVED = True
     _LAST_GFX_TARGET_AMBIGUOUS = False
-    # An empty or "-1" mask selects no GPU; decided before probing because amd-smi and KFD ignore
-    # masks, and index 0 would reinstall the stack for a card the user hid.
+    # An empty or "-1" mask selects no GPU; checked first, as index 0 would hit a hidden card.
     if _visible_masks_select_no_gpu():
         return None, [], None, []
-    # An explicit arch outranks the probes (as in install.sh); the masks stay above it. Split on ":" so
-    # a copied gcnArchName still keys the routing tables.
+    # Explicit arch beats probes, not masks; split on ':' so a copied gcnArchName keys routing.
     _explicit_gfx = (os.environ.get("UNSLOTH_ROCM_GFX_ARCH") or "").strip().lower().split(":", 1)[0]
     if _explicit_gfx:
         # The early return skips the spoof check; only an HSA override naming a different arch is a spoof.
@@ -3341,8 +3148,7 @@ def _runtime_gfx_target(
             if _override_arch is not None and _override_arch != gfx_devices[0]:
                 physical_gfx = gfx_devices[0]
     if not gfx_devices and inferred_linux_gfx:
-        # Nothing enumerated a device, so one product-name guess must not absorb an out-of-range ordinal.
-        # Decline unless the arch was named outright.
+        # None enumerated: decline unless named; no guess may absorb an out-of-range ordinal.
         if not (os.environ.get("UNSLOTH_ROCM_GFX_ARCH") or "").strip() and _pick_visible_index(
             _INDEX_PROBE_LEN, warn = False, masks = _HIP_LAYER_MASKS
         ):
@@ -3357,8 +3163,7 @@ def _runtime_gfx_target(
             _LAST_HIP_MASK_RESOLVED = False
             return None, [], None, []
         gfx_devices = [inferred_linux_gfx]
-    # rocminfo is already ROCr-filtered, so a mask-selected MI50 would look single-arch and be granted
-    # the rocm6.3 downgrade; ask the whole machine. Provenance is read before the re-probe rewrites it.
+    # Read provenance before re-probe; a masked rocminfo looks single-arch, so ask unmasked.
     _probe_source = _LAST_AMD_GFX_PROBE
     if _probe_source == "rocminfo" and "ROCR_VISIBLE_DEVICES" in os.environ:
         try:
@@ -3368,8 +3173,7 @@ def _runtime_gfx_target(
         host_codes = list(dict.fromkeys(_unmasked or gfx_devices))
     else:
         host_codes = list(dict.fromkeys(gfx_devices))
-    # Masks compose: ROCr filters first, HIP indexes the survivors. Only rocminfo is ROCr-filtered, so
-    # apply the ROCr layer here for amd-smi and KFD sysfs.
+    # ROCr filters before HIP indexes; amd-smi and KFD sysfs need the ROCr layer applied here.
     rocr_applied = _probe_source == "rocminfo" and "ROCR_VISIBLE_DEVICES" in os.environ
     _unlike_adapters = len(set(gfx_devices)) > 1
     if not rocr_applied:
@@ -3419,8 +3223,7 @@ def _runtime_gfx_target(
         if gfx_devices
         else None
     )
-    # Strix defers only to a generic tag at the per-arch floor (7.13, AMD's Strix fixes) with no HSA
-    # override (it spoofs every agent); below it the generic wheel would leave the APU broken.
+    # Strix defers to generic only at 7.13 floor with no HSA override; below it the APU breaks.
     _strix_rocm = _detect_rocm_version() if runtime_gfx in _STRIX_APU_GFX else None
     _strix_tag = _automatic_generic_pytorch_rocm_tag(_strix_rocm) if _strix_rocm else None
     _strix_first = (
@@ -3580,11 +3383,8 @@ def _hsa_spoofed_physical_gfx(
     )
 
     def _confirm(physical: "list[str]", source: str) -> "str | None":
-        """Decisive only when the source names the product arch and nothing else: a
-        second arch means the single-arch premise was wrong (a mixed host whose
-        second GPU the spoofed probe collapsed away), so decline. install.sh
-        compares the same two strings, hence the verbatim KFD list and deduplicated
-        re-probe."""
+        """Decisive only when the source names the product arch alone; a second arch means a mixed
+        host the spoof collapsed, so decline; lists are verbatim, deduped like install.sh."""
         if physical == [inferred_gfx]:
             _safe_print(
                 f"   {source} reports {inferred_gfx} -- {probed} is a spoof of the physical arch.\n"
@@ -3665,17 +3465,8 @@ _INDEX_PROBE_LEN = 1 << 20
 
 
 def _hip_layer_mask_names_a_device(device_count: int) -> bool:
-    """Whether the HIP-layer mask, if set, names a device index this host has.
-
-    _pick_visible_index answers 0 for a mask it cannot resolve, because for arch SELECTION a
-    first-GPU guess beats no answer. Deciding whether to REPLACE a working CUDA stack is the
-    opposite question: HIP exposes no device, so the ROCm wheels would land where the runtime
-    hands torch nothing. install.sh fails closed on the same input.
-
-    First-set-wins between the two spellings, as _pick_visible_index documents, against the
-    list the HIP layer indexes (the ROCr survivors, which the caller has applied). True when
-    no HIP-layer mask is set, which is not the same as failing to resolve one.
-    """
+    """True when no HIP-layer mask is set, or the first one names a device among the ROCr survivors;
+    an unresolvable mask fails closed, unlike _pick_visible_index's 0, as install.sh does."""
     for _env in _HIP_LAYER_MASKS:
         _val = os.environ.get(_env)
         if _val is None:
@@ -3853,12 +3644,7 @@ def _install_bnb_windows_rocm() -> bool:
         _persist_detected_version = True
     if _persist_detected_version:
         _persist_bnb_rocm_version(_ver)
-    # venv Scripts (hipInfo.exe from the AMD torch wheel) on PATH, else bnb logs a stray ERROR.
-    _scripts_dir = os.path.dirname(sys.executable)
-    if os.path.isfile(os.path.join(_scripts_dir, "hipInfo.exe")) and not shutil.which(
-        "hipinfo.exe"
-    ):
-        os.environ["PATH"] = _scripts_dir + os.pathsep + os.environ.get("PATH", "")
+    # Venv Scripts stays off PATH: its hipInfo.exe is unsigned and children would inherit it.
     return True
 
 
@@ -3898,12 +3684,7 @@ def _nvidia_smi_candidates() -> "list[str]":
 
 
 def _nvidia_smi_lists_a_gpu(exe: str) -> bool:
-    """Whether this nvidia-smi actually enumerates a GPU.
-
-    The predicate both probes have to agree on. A stale copy can exit 0 and print a
-    perfectly parseable "CUDA Version:" banner while `-L` lists nothing, which is the
-    state setup.ps1's Test-NvidiaSmiHasGpu rejects.
-    """
+    """Shared predicate: nvidia-smi -L must list a GPU, since a stale copy can exit 0 empty."""
     try:
         result = subprocess.run(
             [exe, "-L"],
@@ -3977,11 +3758,7 @@ _CU126_SM_RANGE = (50, 90)
 
 
 def _cuda_family_sm_range(family: str, torch_release: str = "") -> "tuple[int, int] | None":
-    """Return the supported SM span for a CUDA wheel family.
-
-    cu128 and cu129 include sm_70 only for torch 2.8 through 2.10.
-    An empty release models a fresh torch 2.11 installation.
-    """
+    """cu128/cu129 include sm_70 only for torch 2.8-2.10; empty torch release means fresh 2.11."""
     if not _is_cuda_family_leaf(family):
         return None
     number = int(family[len("cu") :])
@@ -4107,11 +3884,9 @@ def _detect_cuda_torch_index_family(*, known_only: bool = False) -> str | None:
     _override_family = os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY", "").strip()
     if _override_family:
         return _override_family.strip("/")
-    # Try every candidate until one answers: a stale nvidia-smi on PATH would default to cu126, which
-    # has no Blackwell kernels.
+    # Try all: a stale nvidia-smi on PATH defaults to cu126, which has no Blackwell kernels.
     for exe in _nvidia_smi_usable_candidates():
-        # Same predicate as the presence probe (and setup.ps1's Test-NvidiaSmiHasGpu): skip copies listing
-        # no GPU.
+        # Same predicate as the presence probe and setup.ps1; skip copies that list no GPU.
         if not _nvidia_smi_lists_a_gpu(exe):
             continue
         try:
@@ -4133,9 +3908,7 @@ def _detect_cuda_torch_index_family(*, known_only: bool = False) -> str | None:
             continue
         tag = _torch_family_for_cuda_version(int(m.group(1)), int(m.group(2)))
         return _tegra_cuda_family(_cap_cuda_family_for_pre_turing(tag, exe), int(m.group(1)))
-    # No nvidia-smi: the driver libraries carry the same version and the SMs the pre-Turing
-    # cap needs. Defaulting to cu126 gave Blackwell a kernel-less wheel; without SMs the
-    # caller's default stays, since cu128+ has none for Maxwell, Pascal or Volta either.
+    # No driver SMs: keep default; cu126 lacks Blackwell, cu128+ lacks Maxwell, Pascal, Volta.
     inventory = _nvidia_library_inventory()
     if inventory is not None and inventory.cuda_driver_version:
         sms = _inventory_compute_sms(inventory)
@@ -4158,8 +3931,7 @@ def _detect_cuda_torch_index_url(*, known_only: bool = False) -> str | None:
 
 
 def _inventory_compute_sms(inventory) -> "list[int]":
-    """Every sm_NN the driver library lists; empty when one row is unreadable, like
-    _nvidia_compute_sms."""
+    """Every sm_NN the driver library lists; empty when one row is unreadable."""
     sms: list[int] = []
     for row in inventory.devices:
         m = re.fullmatch(r"(\d+)\.(\d+)", row.get("compute_cap", ""))
@@ -4170,8 +3942,7 @@ def _inventory_compute_sms(inventory) -> "list[int]":
 
 
 def _host_compute_sms() -> "list[int] | None":
-    """The host's sm_NN list from nvidia-smi, else from the driver library; None when
-    neither can say."""
+    """Host sm_NN list from nvidia-smi, else the driver library; None when neither can say."""
     smi = _nvidia_smi_path()
     sms = _nvidia_compute_sms(smi) if smi else None
     if sms:
@@ -4206,8 +3977,7 @@ def _explicit_torch_index_url() -> "str | None":
 
 
 def _explicit_torch_index_family() -> "str | None":
-    """The pin's family leaf even when no URL can express it; read this, not the URL, to ask
-    whether a pin EXISTS, or a query-auth FAMILY pin is re-probed off the GPU."""
+    """Family leaf, not URL, shows a pin exists; else query-auth FAMILY pins re-probe off GPU."""
     url = os.environ.get("UNSLOTH_TORCH_INDEX_URL", "").strip()
     if url:
         return _torch_index_leaf(_trim_index_path_slashes(url))
@@ -4264,8 +4034,7 @@ def _rocm_pin_family_mismatch(pin_url: str, installed_ver: str) -> bool:
     )
 
     if leaf.startswith("gfx"):
-        # Two per-arch leaves look identical by version (2.11, three-part tag); the installed `rocm`
-        # meta-package names the family. None is unknowable, so this can only add a mismatch.
+        # Per-arch leaves match by version; a None family can only add a mismatch.
         _family = _installed_rocm_wheel_family()
         if _family is not None and _family != leaf:
             return True
@@ -4277,7 +4046,6 @@ def _rocm_pin_family_mismatch(pin_url: str, installed_ver: str) -> bool:
             return False
         return (not _inst_has_rocm) or _inst_is_211
 
-    # Major-only pin (rocm7): compare majors only.
     if _pin_major is not None and _pin_ver is None:
         if _inst_ver is not None:
             return _inst_ver[0] != _pin_major
@@ -4353,13 +4121,8 @@ def _explicit_cuda_torch_index_url() -> "str | None":
 
 
 def _explicit_unknown_family_torch_index_url() -> "str | None":
-    """The pinned index URL when its leaf names NO known torch family, else None.
-
-    Known = rocm* / gfx* / cpu / cuXXX. Anything else (a private mirror /simple,
-    /current) is UNKNOWN: version-tag heuristics can't judge it, so the family
-    repair helpers must leave it alone (the install applied it verbatim).
-    Matches install.sh / setup.ps1 / install.ps1.
-    """
+    """Pinned index URL when its leaf is no known torch family (rocm, gfx, cpu or cuXXX), else None;
+    family repair leaves such mirrors alone since install applies them verbatim."""
     leaf = _explicit_torch_index_family()
     if leaf is None:
         return None
@@ -4370,9 +4133,8 @@ def _explicit_unknown_family_torch_index_url() -> "str | None":
 
 
 def _deliberate_cpu_torch() -> bool:
-    """Someone chose CPU torch: an explicit CPU index pin, or a manifest that recorded cpu
-    as NAMED rather than selected and nothing in this run names a GPU family instead.
-    An unproven cpu record is not a choice."""
+    """Someone chose CPU torch: an explicit CPU index pin, or a manifest recording cpu as named (not
+    auto-selected) when this run names no GPU family; an unproven cpu record is not a choice."""
     return _explicit_cpu_torch_index_pin() or _expected_torch_flavor_was_pinned("cpu")
 
 
@@ -4429,8 +4191,7 @@ def _ensure_cuda_torch(*, probe_only: bool = False) -> "bool | None":
     if not _ran:
         return
     if not _importable:
-        # Unimportable: the base install owns it unless a CUDA pin is set, since the base update will not
-        # reinstall an already-installed torch.
+        # Base install owns unimportable torch unless CUDA-pinned; update won't reinstall it.
         if not _cuda_pinned:
             return
         if probe_only:
@@ -4627,8 +4388,7 @@ def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
 
     _ran, _importable, _version, _hip, _cuda = _probe_torch_runtime()
     if not _ran:
-        # Inconclusive probe: ask the disk. A supported wheel means a stalled Intel driver, which reinstalling
-        # never fixes.
+        # Stalled Intel driver if a supported wheel is on disk; reinstalling never fixes that.
         if _xpu_wheel_supported_on_disk():
             if probe_only:
                 return
@@ -4716,11 +4476,7 @@ def _xpu_wheel_supported_on_disk() -> bool:
 
 
 def _ensure_venv_pip() -> bool:
-    """Make `python -m pip` work in the target venv, bootstrapping it if needed.
-
-    `uv venv` is created without --seed, so a fresh venv has no pip at all. Mirrors the
-    bootstrap install.sh already does before its pre-release bitsandbytes wheel.
-    """
+    """uv venv runs without --seed, so a fresh venv has no pip; bootstrap it as install.sh does."""
 
     def _has_pip() -> bool:
         try:
@@ -4773,8 +4529,7 @@ def _ensure_xpu_triton() -> None:
         return
     pin = _explicit_xpu_torch_index_url()
     if pin is None:
-        # A one-shot xpu pin is gone by the next update but its +xpu wheel remains, so the installed wheel
-        # is the pin. setup.sh keys its bnb floor on the same signal.
+        # Lapsed xpu pin: the leftover +xpu wheel is the pin; setup.sh's bnb floor keys on it.
         if "+xpu" not in _installed_torch_version_label().lower():
             return
         pin = _pytorch_whl_leaf_url("xpu")
@@ -4889,12 +4644,7 @@ def _ensure_xpu_triton() -> None:
 
 
 def _installed_torch_label_on_disk() -> str:
-    """torch.__version__ read from torch/version.py, launching no interpreter.
-
-    `import torch` loads the SYCL runtime and can block indefinitely on a wedged Intel driver
-    -- which is the host an explicit pin is meant to rescue, so the classifier cannot depend
-    on the import succeeding. find_spec locates the package without importing it.
-    """
+    """Reads torch/version.py via find_spec; importing torch can hang on a wedged Intel driver."""
     try:
         spec = importlib.util.find_spec("torch")
         if spec is None or not spec.origin:
@@ -4963,8 +4713,7 @@ def _ensure_cpu_torch() -> "bool | None":
         return
     if _version is None:
         return  # unreadable -- the base install step handles a missing torch
-    # '+xpu' and torch.version.xpu too: XPU sets neither .cuda nor .hip, and _installed_flavor_tag_now
-    # reads the same marker, so the two must agree.
+    # XPU sets neither .cuda nor .hip, so the '+xpu' tag and torch.version.xpu must agree.
     _ver = _version.lower()
     _is_gpu_build = (
         bool(_hip)
@@ -5024,14 +4773,7 @@ def _torch_flavor_tag(version: str) -> str:
 
 
 def _gpu_family_from_runtime_markers(hip: str, cuda: str) -> str:
-    """Which GPU family an untagged wheel's runtime markers name.
-
-    torch.version.xpu alongside .hip and .cuda, for the reason _torch_build_is_gpu already
-    reads all three: an untagged source, conda or private-index XPU build carries its
-    runtime only there. Omitting it let an explicit /cpu pin over such a wheel compare
-    equal, return success without replacing anything, and then record a PINNED cpu flavor
-    for an environment that still holds an XPU build.
-    """
+    """Must check torch.version.xpu too: omitting it let a /cpu pin falsely succeed over an XPU build."""
     if hip:
         return "rocm"
     if cuda:
@@ -5136,8 +4878,7 @@ def _expected_torch_flavor_tag() -> str:
             return "rocm"
         if _is_cuda_family_leaf(leaf) or leaf in ("xpu", "cpu"):
             return leaf
-    # A resolved backend is a stated choice; honoured when it agrees with the installed wheel, and ahead of
-    # the manifest, which describes the previous install.
+    # A resolved backend matching the installed wheel is used ahead of the old manifest.
     if _TORCH_BACKEND in ("cpu", "cuda", "rocm", "xpu"):
         _installed = _torch_flavor_tag(_installed_torch_version_label())
         # "cuda" names a family, so the wheel's cu tag is the flavor; otherwise a removed CPU pin lives on.
@@ -5150,6 +4891,9 @@ def _expected_torch_flavor_tag() -> str:
     unknown_pin = _explicit_unknown_family_torch_index_url()
     if unknown_pin is not None:
         return "" if unknown_pin else (_RECORDED_TORCH_TAG or "")
+    # The swap _ensure_rocm_torch makes, or a manifest / NVIDIA probe would put CUDA back.
+    if IS_WINDOWS and _windows_forced_rocm_is_viable():
+        return "rocm"
     if _RECORDED_TORCH_TAG:
         return _RECORDED_TORCH_TAG
     if _explicit_torch_index_family() is None and not _has_usable_nvidia_gpu():
@@ -5246,8 +4990,7 @@ def _expected_torch_flavor_was_pinned(flavor: str = "") -> bool:
             and flavor == resident
         )
 
-    # Uses install.sh precedence (URL wins, family only without URL); reading the family separately
-    # let a stale ..._FAMILY=cpu mark a GPU-less host's wheel as pinned.
+    # Follows install.sh (URL wins); a stale family read alone would pin a GPU-less host.
     pin_family = _explicit_torch_index_family()
     if pin_family is not None and _names_it(_index_leaf_flavor_family(pin_family)):
         return True
@@ -5258,8 +5001,7 @@ def _expected_torch_flavor_was_pinned(flavor: str = "") -> bool:
         and _names_it(_TORCH_BACKEND)
     ):
         return True
-    # A record only speaks for a run that named nothing to contradict it; derived backends and
-    # family-less leaves do not count.
+    # Record only counts if nothing this run named contradicts it; derived/family-less do not.
     if flavor and any(
         family and family != _flavor_tag_family(flavor)
         for family in _flavor_families_this_run_named()
@@ -5307,12 +5049,7 @@ def _expected_torch_index_url(tag: str) -> "str | None":
 
 
 def _explicit_cpu_torch_index_pin() -> bool:
-    """Whether this run was pinned to a CPU wheel index, by URL or by family.
-
-    Only a pin counts. setup.ps1's published tag also reads "cpu" for a host whose
-    nvidia-smi probe simply returned nothing, and treating that as an instruction would
-    let a wedged driver downgrade a healthy CUDA venv.
-    """
+    """Only pins count: setup.ps1's cpu tag from an empty nvidia-smi must not downgrade CUDA."""
     return _explicit_torch_index_family() == "cpu"
 
 
@@ -5403,8 +5140,7 @@ def _warn_still_cpu(expected: str) -> bool:
 
 
 def _uninstall_distribution(name: str) -> bool:
-    """Remove one distribution from the venv this script targets. True iff it is gone.
-    Output is swallowed; the caller reports."""
+    """True iff the distribution is gone; output is swallowed, so the caller reports the outcome."""
     cmd = uninstall_command(
         name, use_uv = USE_UV and bool(shutil.which("uv")), uv_needs_system = UV_NEEDS_SYSTEM
     )
@@ -5689,11 +5425,7 @@ def _ensure_expected_torch_flavor(expected: "str | None" = None) -> bool:
 
 
 def _missing_torch_needs_dependency_pass() -> bool:
-    """Missing torch that the dependency pass can actually reinstall, read from metadata.
-
-    Gated on a live core requirement, so Apple Silicon (unsloth-zoo's torch marker is
-    false there) does not run a useless pass on every update.
-    """
+    """Gated on a live core requirement, since unsloth-zoo's torch marker is false on Apple Silicon."""
     if NO_TORCH or _installed_distribution_version("torch") is not None:
         return False
     try:
@@ -5719,14 +5451,8 @@ def _missing_torch_needs_dependency_pass() -> bool:
 
 
 def _cuda_torch_needs_dependency_pass() -> bool:
-    """Return True when only the dependency pass can put CUDA torch back on this host.
-
-    The repair lives inside that pass, so an install whose GPU was hidden (or whose driver
-    was broken) at install time keeps its CPU wheel on every "up to date" update until the
-    package version happens to move. Answered by the repair in probe mode, so the two can
-    never disagree; Windows heals this at setup.ps1's stale-venv check and macOS has no
-    CUDA, and the repair already excludes both. Never installs, and fails closed.
-    """
+    """True when only the dependency pass can restore CUDA torch (a GPU hidden or broken driver at
+    install leaves a CPU wheel); probe-mode repair answers; never installs; fails closed."""
     try:
         return bool(_ensure_cuda_torch(probe_only = True))
     except Exception:  # noqa: BLE001 - a probe that cannot answer keeps the fast path
@@ -5746,12 +5472,7 @@ def _xpu_torch_needs_dependency_pass() -> bool:
 
 
 def _amd_torch_needs_dependency_pass() -> bool:
-    """Return True when setup must run the dependency pass to repair non-ROCm torch.
-
-    Scope is the wheel family, not the ROCm family: any ROCm marker keeps the fast path
-    even when the repair would reroute it. Fails closed on an uncertain host or torch,
-    and never installs.
-    """
+    """Scoped to the wheel family, so any ROCm marker keeps the fast path; fails closed, never installs."""
     if NO_TORCH or not IS_LINUX:
         return False
     if platform.machine().lower() not in {"x86_64", "amd64"}:
@@ -5797,9 +5518,7 @@ def _amd_torch_needs_dependency_pass() -> bool:
             and _linux_host_only_uncovered_amd(_selected_codes, _selected_host)
         ):
             return False
-        # The compatibility reroutes have no version floor either, so a host whose ROCm
-        # version will not read must not be turned away before they are asked. Only with a
-        # torch that reads back: an unreadable one is not evidence its wheels are wrong.
+        # Reroutes have no version floor, so unreadable ROCm can't block; torch must read back.
         if _pre_torch and _rocm_compat_reroute_pending(
             _selected_gfx, _detect_rocm_version() or (0, 0), _pre_torch
         ):
@@ -5839,23 +5558,14 @@ def _amd_torch_needs_dependency_pass() -> bool:
     # Strix below the AMD floor and gfx906 above rocm6.3 also need the pass on update.
     if _rocm_compat_reroute_pending(_tail_gfx, _tail_ver, _version.lower()):
         return True
-    # The generic bitsandbytes wheel is built for the rocm6.4 ABI. An automatic host therefore
-    # needs a torch reinstall when its existing generic wheel still names an older ABI;
-    # explicit pins, per-arch wheels, and gfx906 are excluded by the helper so their
-    # established routing remains authoritative.
+    # Generic bnb is rocm6.4 ABI: older wheels need a torch reinstall, except pins and gfx906.
     if _generic_rocm_bnb_floor_pending(_tail_gfx, _detect_rocm_version(), _version.lower()):
         return True
     return _rocm_torch_family_needs_repair(_tail_gfx, _detect_rocm_version(), _tail_host)
 
 
 def _already_on_amd_arch_leaf(leaf: "str | None", installed_ver: str) -> bool:
-    """True when the installed torch already IS the AMD per-arch build for ``leaf``.
-
-    The family is the direct reading. A family that will not read back is not evidence of the
-    wrong wheels, so the local tag is accepted too: only the AMD index ships a rocm tag at or
-    above the arch floor, and re-downloading a multi-GB stack each update to re-establish what
-    the tag already says is the cost this guard avoids.
-    """
+    """Accepts the local rocm tag if the family is unreadable, to avoid a multi-GB redownload."""
     if _torch_below_211(installed_ver):
         return False
     _family = _installed_rocm_wheel_family() if _torch_requires_rocm_sdk() else None
@@ -5963,6 +5673,55 @@ def _rocm_torch_family_needs_repair(
     ) or _generic_only_target_below_floor(runtime_gfx, _installed_tag)
 
 
+def _windows_forced_rocm_is_viable() -> bool:
+    """UNSLOTH_FORCE_ROCM_TORCH beside a usable NVIDIA GPU, with an AMD card _ensure_rocm_torch can serve.
+
+    A non-ROCm handover means setup.ps1 found no AMD route; its answer wins over this probe."""
+    if not (_rocm_torch_explicitly_requested() and _has_usable_nvidia_gpu()):
+        return False
+    if _handover_torch_flavor_tag() not in ("", "rocm"):
+        return False
+    gfx_arch = _detect_windows_gfx_arch()
+    if not gfx_arch or _windows_rocm_index_url(gfx_arch) is None:
+        return False
+    return _windows_amd_hardware_is_corroborated()
+
+
+def _windows_amd_hardware_is_corroborated() -> bool:
+    """UNSLOTH_ROCM_GFX_ARCH names an arch, not a card: hipinfo, amd-smi or WMI must see one.
+
+    Presence, not a second arch inference: the override exists for cards WMI names generically."""
+    _override = os.environ.get("UNSLOTH_ROCM_GFX_ARCH")
+    if not (_override or "").strip():
+        return True
+    os.environ.pop("UNSLOTH_ROCM_GFX_ARCH")
+    try:
+        if _detect_windows_gfx_arch():
+            return True
+    finally:
+        os.environ["UNSLOTH_ROCM_GFX_ARCH"] = _override
+    try:
+        result = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "@(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'AMD|Radeon' }).Count",
+            ],
+            stdout = subprocess.PIPE,
+            stderr = subprocess.DEVNULL,
+            timeout = 30,
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:  # noqa: BLE001 - no answer is no evidence
+        return False
+    return result.returncode == 0 and result.stdout.decode(errors = "replace").strip() not in (
+        "",
+        "0",
+    )
+
+
 def _windows_rocm_device_packs_need_dependency_pass() -> bool:
     """For setup.ps1's fast path: would _ensure_rocm_torch repair this multi-arch ROCm torch?
 
@@ -5975,7 +5734,7 @@ def _windows_rocm_device_packs_need_dependency_pass() -> bool:
             _explicit_unknown_family_torch_index_url() is not None
             or _explicit_torch_index_is_unusable()
             or _explicit_rocm_torch_index_url() is not None
-            or _has_usable_nvidia_gpu()
+            or (_has_usable_nvidia_gpu() and not _rocm_torch_explicitly_requested())
         ):
             return False
         gfx_arch = _detect_windows_gfx_arch()
@@ -5992,16 +5751,7 @@ def _windows_rocm_device_packs_need_dependency_pass() -> bool:
 
 
 def _ensure_rocm_torch() -> "bool | None":
-    """Reinstall torch with ROCm wheels when the venv received CPU-only torch.
-
-    On Linux x86_64: uses pytorch.org ROCm wheel index tags.
-    On Windows: uses AMD's repo.amd.com arch-specific pip index.
-    No-op on macOS, non-x86_64 Linux, NVIDIA-primary hosts, or when torch
-    already links against HIP.
-    Uses pip_install() to respect uv, constraints, and --python targeting.
-    False: a Linux repair is required but the mirror cannot express its index; the caller
-    aborts.
-    """
+    """False when a Linux repair is needed but the mirror cannot express its index; the caller aborts."""
     global _rocm_windows_torch_installed
     # install.sh's resolved backend is authoritative; avoids re-detecting in a different env.
     if _TORCH_BACKEND in ("cuda", "cpu", "xpu"):
@@ -6039,9 +5789,11 @@ def _ensure_rocm_torch() -> "bool | None":
     if IS_WINDOWS:
         # An explicit ROCm pin overrides the per-arch index: retry the PINNED one, not repo.amd.com.
         _win_rocm_pin = _explicit_rocm_torch_index_url()
-        # UNSLOTH_FORCE_ROCM_TORCH is deliberately not read: install.ps1 / setup.ps1 would restore CUDA,
-        # making this a multi-GB round trip.
-        if _win_rocm_pin is None and _has_usable_nvidia_gpu():
+        if (
+            _win_rocm_pin is None
+            and _has_usable_nvidia_gpu()
+            and not _windows_forced_rocm_is_viable()
+        ):
             return
         gfx_arch = _detect_windows_gfx_arch()
         if not gfx_arch and _win_rocm_pin is None:
@@ -6216,20 +5968,13 @@ def _ensure_rocm_torch() -> "bool | None":
         and not has_hip_torch
         and not _rocm_pinned
         and (_gfx_override_env or not _has_rocm_gpu())
-        # This branch installs for the inferred arch without asking the mask layers, so an
-        # ordinal the guess cannot account for reaches the wheel the preflight already
-        # declines. An explicit arch is exempt above, and no ordinal contradicts it.
+        # Inferred-arch skips mask layers; an unexplained ordinal could reach a declined wheel.
         and (
             _gfx_override_env
             or (_inferred_target := _runtime_gfx_target(_inferred_linux_gfx)[0]) is not None
         )
     ):
-        # The discrete card a leading Strix deferred to. One served only by the generic index
-        # (gfx942) skips this per-arch install: the generic route below installs for it, since
-        # the deferral already required a readable ROCm version.
-        # Only to a card something installs for (a per-arch index, a generic tag, or a known
-        # minimum generic tag the fallback below picks without a version, e.g. gfx950): a target
-        # moved by KFD order on a versionless host with none of these would leave CPU torch.
+        # Defer only to a card an index serves; else a versionless host can land on CPU torch.
         if (
             not _gfx_override_env
             and _inferred_target != _inferred_linux_gfx
@@ -6339,8 +6084,7 @@ def _ensure_rocm_torch() -> "bool | None":
                     f"   2.11.0+rocm7.13.0 with AMD's fixes for this GPU (the generic pytorch.org\n"
                     f"   wheels below 7.13 lack them).\n"
                 )
-                # Only here: these wheels carry _selected_gfx kernels, so the spoof must be cleared. Generic paths
-                # keep the override as their only source of usable kernels.
+                # Clear spoof only for _selected_gfx wheels; generic paths keep it for kernels.
                 if _physical_gfx is not None:
                     _clear_confirmed_hsa_spoof(_selected_gfx)
             else:
@@ -6440,8 +6184,7 @@ def _ensure_rocm_torch() -> "bool | None":
         if _arch_index_url is None and rocm_torch_ready and _runtime_gfx is not None:
             _have = _installed_rocm_wheel_family() if _torch_requires_rocm_sdk() else None
             _want = (_GFX_TO_AMD_INDEX_ARCH.get(_runtime_gfx) or "").lower()
-            # Demote only when this host has somewhere to go: gfx1010 has no index, and a mask-selected gfx906
-            # beside another card has no route (_MIXED_HOST_UNROUTABLE).
+            # Demote only with a route: gfx1010 lacks an index; mixed gfx906 hosts have none.
             if (
                 _have is not None
                 and _have != _want
@@ -6466,8 +6209,7 @@ def _ensure_rocm_torch() -> "bool | None":
                 elif _runtime_gfx in _GENERIC_ROCM_WHEEL_GFX and (
                     _tag is None or _generic_tag_lacks_kernels(_runtime_gfx, ver)
                 ):
-                    # Datacentre parts (gfx942, gfx950) live only on the generic index; with no tag or a too-old one,
-                    # take the newest generic index known.
+                    # gfx942/gfx950 live only on generic index; no or old tag: take the newest.
                     ver = max(_ROCM_TORCH_INDEX)
             elif _have is None and _generic_only_target_below_floor(
                 _runtime_gfx, _installed_generic_rocm_tag() or ver
@@ -6488,13 +6230,10 @@ def _ensure_rocm_torch() -> "bool | None":
         ):
             ver = max(_ROCM_TORCH_INDEX)
 
-    # gfx906 detection for the bnb skip holds even under a torch-index pin, so a source-built bnb is not
-    # overwritten; the pin only suppresses the torch reroute.
+    # Torch-index pin only skips the reroute; gfx906 bnb skip keeps source-built bnb.
     _runtime_is_gfx906 = _runtime_target_is_gfx906()
-    # The generic bitsandbytes ROCm wheel targets the rocm6.4 ABI. Re-run the automatic
-    # generic torch selection when an existing generic wheel below that ABI would otherwise
-    # be paired with it. This is intentionally after the per-arch/missing-kernel routing and
-    # excludes explicit pins and gfx906's legacy path.
+    # Intentionally after per-arch and missing-kernel routing: reruns generic torch if an older-ABI
+    # generic bnb wheel (below rocm6.4 ABI) would pair; not for pins or gfx906 legacy path.
     if (
         rocm_torch_ready
         and _rocm_pin is None
@@ -6508,10 +6247,8 @@ def _ensure_rocm_torch() -> "bool | None":
             "-- reinstalling from the compatible generic index."
         )
         rocm_torch_ready = False
-    # Reroute torch to the last gfx906-capable wheel family (rocm6.3) only when the
-    # host ROCm version would otherwise pick a newer, kernel-less index -- and never
-    # over an explicit pin or an active Strix reroute (the pin/Strix path installs
-    # its own index; only the bnb skip must still apply on those paths).
+    # Reroute to rocm6.3 (last gfx906 wheels) only if ROCm would pick a kernel-less index; never
+    # over an explicit pin or Strix reroute, though the bnb skip must still apply on those paths.
     _gfx906_override = (
         _runtime_is_gfx906
         and _gfx906_needs_legacy_index(ver)
@@ -6572,8 +6309,7 @@ def _ensure_rocm_torch() -> "bool | None":
         )
         rocm_torch_ready = True
     elif not rocm_torch_ready:
-        # Gate on rocm_torch_ready so the generic path does not overwrite a fresh inferred-gfx install.
-        # Honour a ROCm pin verbatim; else the newest tag <= host.
+        # Keeps a fresh inferred-gfx install; ROCm pin is verbatim, else newest tag <= host.
         _override_idx = _explicit_rocm_torch_index_url()
         if _override_idx is not None:
             index_url = _override_idx
@@ -6581,12 +6317,7 @@ def _ensure_rocm_torch() -> "bool | None":
         elif _rocm_pin_unusable:
             tag = _pin_family
         else:
-            # Automatic generic installs must use the ABI floor required by the
-            # generic bitsandbytes wheel, but only for a target known NOT to be gfx906:
-            # gfx906 keeps its legacy rocm6.0-6.3 path (rocm6.4 has no gfx906 BLAS
-            # kernels), and an unreadable arch might be one, so it keeps the literal
-            # resolver as before. _runtime_gfx also carries a KFD-only reading that
-            # _runtime_is_gfx906 does not see. Same gfx906 exclusion as the repair above.
+            # ABI floor only for non-gfx906 targets: rocm6.4 has no gfx906 BLAS kernels.
             _bnb_floor_target = (
                 bool(_runtime_gfx) and _runtime_gfx.lower() != "gfx906" and not _runtime_is_gfx906
             )
@@ -6851,6 +6582,11 @@ LOCAL_DD_GITHUB_PLUGIN = SCRIPT_DIR / "backend" / "plugins" / "data-designer-git
 _MLX_OVERRIDES = SINGLE_ENV / "overrides-darwin-arm64.txt"
 if IS_MAC_ARM and _MLX_OVERRIDES.is_file() and "UV_OVERRIDE" not in os.environ:
     os.environ["UV_OVERRIDE"] = _uv_safe_path(_MLX_OVERRIDES)
+_NO_MLX_OVERRIDES = SINGLE_ENV / "overrides-darwin-arm64-no-mlx.txt"
+if IS_MAC_ARM and not _mlx_pins_are_installable() and _NO_MLX_OVERRIDES.is_file():
+    os.environ["UV_OVERRIDE"] = " ".join(
+        filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(_NO_MLX_OVERRIDES)))
+    )
 
 # -- Unicode-safe printing ---------------------------------------------
 # Legacy code-page consoles (CP1252): _safe_print() degrades glyphs to ASCII.
@@ -6864,12 +6600,7 @@ _UNICODE_TO_ASCII: dict[str, str] = {
 
 
 def _safe_print(*args: object, **kwargs: object) -> None:
-    """Drop-in print() replacement that survives non-UTF-8 consoles and detached stdout.
-
-    Closes an open progress bar line first: _progress() leaves the cursor mid-line,
-    so centralising it here (nothing calls print() directly -- see
-    test_no_bare_print_calls) keeps every message off the bar.
-    """
+    """Print that survives non-UTF-8 or detached stdout; test_no_bare_print_calls bans print()."""
     _end_progress_line()
     try:
         print(*args, **kwargs)
@@ -7107,17 +6838,8 @@ WOA_OVERRIDES_HEADER = "# Generated by install.ps1 for Windows on ARM"
 
 
 def _woa_overrides_are_load_bearing() -> bool:
-    """Is this a native win_arm64 resolve whose correctness depends on UV_OVERRIDE?
-
-    install.ps1 writes those overrides to lift the released torch cap -- no win_arm64 CUDA
-    wheel satisfies it -- and to drop the packages with no win_arm64 build. pip has no
-    override mechanism at all: constraints only narrow a requirement, they cannot replace
-    one, so there is nothing to translate them into. Falling back to pip on this stack does
-    not recover, it silently resolves the wrong thing.
-
-    Judged by the generated file, not by the variable: a caller's own override on a run that
-    never configured the stack (--no-torch, a direct run) keeps the fallback every host has.
-    """
+    """Native win_arm64 needs install.ps1's generated UV_OVERRIDE file (pip silently mis-resolves
+    without it); judged by that file, so callers' own overrides keep the fallback."""
     if not _is_win_arm64_interpreter():
         return False
     for path in os.environ.get("UV_OVERRIDE", "").split():
@@ -7140,8 +6862,7 @@ def _report_failed_command(label: str, result: subprocess.CompletedProcess[bytes
     sys.exit(result.returncode)
 
 
-# pip will not replace a dist-info without RECORD (left by an interrupted or uv-written install),
-# and the reused venv would fail every later install of it.
+# pip won't replace dist-info without RECORD (interrupted or uv-written install); venv breaks.
 _NO_RECORD_MARKER = "no RECORD file was found"
 _CANNOT_UNINSTALL_RE = re.compile(r"Cannot uninstall ([A-Za-z0-9][A-Za-z0-9._-]*)")
 
@@ -7204,17 +6925,7 @@ WINDOWS_ARM64_SKIP_PACKAGES = {
 
 
 def _wheel_matches_interpreter(filename: str) -> bool:
-    """Can THIS interpreter install the wheel named ``filename``?
-
-    A wheelhouse is not built for one interpreter: install.ps1 stages every win_arm64
-    wheel it finds, cp311 through cp314, as the wheelhouse published them. So a filename
-    is not proof on its own -- a cp311 tiktoken is invisible to a cp313 resolver, and
-    counting it as available drops the skip and sends the resolve to an sdist that cannot
-    build here. PEP 425: a wheel is installable when one of its (python, abi, platform)
-    triples is one the interpreter supports, and each filename field may be a
-    "."-separated set expanded as their cartesian product. Unparseable means not
-    installable, which only leaves the conservative skip in place.
-    """
+    """PEP 425 tag match (wheelhouse stages cp311 to cp314 alike); unparseable means skipped."""
     stem = filename[:-4] if filename.lower().endswith(".whl") else filename
     parts = stem.split("-")
     if len(parts) < 5:
@@ -7340,7 +7051,6 @@ def _version_satisfies(version: str, specifier: str) -> "bool | None":
         lhs = got + (0,) * (width - len(got))
         rhs = want + (0,) * (width - len(want))
         if wildcard:
-            # ==1.2.* / !=1.2.*: only the prefix is compared.
             prefix = got[: len(want)] + (0,) * max(0, len(want) - len(got))
             ok = prefix == want
             if op == "==":
@@ -7371,13 +7081,7 @@ def _version_satisfies(version: str, specifier: str) -> "bool | None":
 
 
 def _marker_is_active(marker: str) -> "bool | None":
-    """Does ``marker`` hold for THIS interpreter? None when it cannot be decided.
-
-    packaging is what pip and uv evaluate markers with, so borrowing it keeps the answer
-    identical to the resolver's; pip vendors a copy, which is the fallback for a venv
-    where packaging is not installed in its own right. Neither available means the
-    caller keeps every clause instead of picking one.
-    """
+    """Uses packaging like pip and uv, else pip's vendored copy; None if neither importable."""
     if not marker:
         return True
     for module_name in ("packaging.markers", "pip._vendor.packaging.markers"):
@@ -7455,11 +7159,7 @@ def _wheelhouse_hosts(name: str) -> bool:
 
 
 def _wheelhouse_best_version(name: str, floor: str) -> "str | None":
-    """The newest hosted version that clears ``floor``, or None if none does.
-
-    An unreadable comparison keeps the answer it would have had before this floor
-    existed, matching _windows_arm64_skip_packages: an exotic version is no worse off.
-    """
+    """Unreadable version comparisons keep the pre-floor answer, matching _windows_arm64_skip_packages."""
     hosted = _find_links_wheel_versions().get(_canonical_dist_name(name)) or ()
     usable = [
         version
@@ -7476,11 +7176,7 @@ def _wheelhouse_best_version(name: str, floor: str) -> "str | None":
 
 
 def _wheelhouse_torchcodec_version(torch_version: "str | None") -> "str | None":
-    """The hosted torchcodec inside the window this torch selects, or None.
-
-    win_arm64 only: elsewhere the platform's own wheel decides. An unknown torch has no
-    window, so it gets no answer either.
-    """
+    """win_arm64 only (elsewhere the platform wheel decides); an unknown torch returns None."""
     if not _is_win_arm64_interpreter() or not torch_version:
         return None
     spec = _select_torchcodec_spec(torch_version)
@@ -7490,15 +7186,7 @@ def _wheelhouse_torchcodec_version(torch_version: "str | None") -> "str | None":
 
 
 def _install_wheelhouse_optionals() -> None:
-    """Install the hosted optionals the metadata cannot ask for. Best effort.
-
-    --no-deps: the graph is already resolved and installed by the time this runs, and
-    xformers names torch, so resolving here could walk the win_arm64 CUDA build off to
-    whatever PyPI offers. A failure leaves the feature off, which is where it was.
-
-    Pinned to the selected version rather than installed by bare name, so the floor
-    checked here is the version that actually lands.
-    """
+    """Best effort; --no-deps stops xformers pulling torch off its CUDA build; pins the checked version."""
     if not _is_win_arm64_interpreter():
         return
     for name, floor in WINDOWS_ARM64_WHEELHOUSE_OPTIONALS.items():
@@ -7541,12 +7229,8 @@ def _torch_build_family(label: str) -> str:
 def _evict_xformers_built_for_another_torch(
     scope: str = "windows on arm", family_only: bool = False
 ) -> bool:
-    """Remove a resident xFormers whose extension was built against another torch. True iff removed.
-
-    xFormers links its extension against ONE (torch, CUDA) pair; beside any other it is mute,
-    and a package install never uninstalls what an earlier run left behind. family_only keeps one
-    of the same family and CUDA major (stable ABI since 0.0.34; _C.so links libcudart.so.<major>).
-    """
+    """Evicts a resident xFormers built for another torch, since installs never uninstall leftovers;
+    family_only keeps the same CUDA major (stable ABI since 0.0.34); True iff removed."""
     built_for = _resident_xformers_build_torch()
     resident = str(_probe_installed_torch_version() or "")
     if not (built_for and resident and built_for != resident):
@@ -7993,6 +7677,9 @@ NO_TORCH_SKIP_PACKAGES = {
     "librosa",
 }
 
+# Only macosx_14_0 wheels, and the sdist needs torch at build time.
+MACOS_14_ONLY_PACKAGES = {"torch-c-dlpack-ext"}
+
 # No wheel on PyPI at any version, so always built from source (antlr4 arrives via omegaconf).
 # A package-scoped --no-binary keeps a user's binary-only policy everywhere else.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
@@ -8005,11 +7692,8 @@ SDIST_ONLY_PACKAGES = (
 
 
 def _sdist_only_build_args(*names: str) -> list[str]:
-    """``--no-binary`` for each named wheel-less requirement, for uv and pip alike.
-
-    Naming a package that the resolution never reaches is harmless (verified), so this
-    is safe next to the NO_TORCH / Windows requirement filtering.
-    """
+    """Emits --no-binary NAME per named wheel-less requirement for uv and pip; naming a package the
+    resolution never reaches is harmless, so safe beside NO_TORCH and Windows filtering."""
     args: list[str] = []
     for name in names:
         args += ["--no-binary", name]
@@ -8048,15 +7732,10 @@ _FLASH_ATTN_IMPORT_PROBE_TIMEOUT = 300
 
 
 def _flash_attn_importable() -> bool:
-    """Whether flash_attn imports, checked out of process.
-
-    A wrong-arch/ABI wheel installs fine and raises on import, so a zero pip exit code is
-    not proof the install is usable. In a child, so a half-loaded native extension cannot
-    poison the installer, and bounded, since initialisation can hang rather than fail.
-    """
+    """Runs in a bounded child: a wrong-arch wheel installs with exit 0 yet fails on import, or hangs."""
     try:
         result = subprocess.run(
-            [sys.executable, "-c", "import flash_attn"],
+            [sys.executable, "-c", _rocm_flash_attn.IMPORT_PROBE],
             stdout = subprocess.DEVNULL,
             stderr = subprocess.DEVNULL,
             timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT,
@@ -8088,9 +7767,57 @@ def _remove_stale_flash_attn() -> None:
         )
 
 
+def _int8_gemm_install_disabled() -> bool:
+    if os.getenv("UNSLOTH_STUDIO_SKIP_I8GEMM_INSTALL") == "1":
+        return True
+    return (os.getenv("UNSLOTH_DIFFUSION_INT8_CUTLASS") or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _ensure_int8_gemm() -> None:
+    """Optional prebuilt int8 GEMM wheel (diffusion INT8, sm75 / sm8x); every failure only warns."""
+    if _int8_gemm_install_disabled() or NO_TORCH or IS_MACOS:
+        return
+    if not int8_gemm_platform_supported():
+        return
+    if _installed_distribution_version(I8GEMM_DISTRIBUTION) == I8GEMM_VERSION:
+        return
+    # Bounded like the flash-attn probe: a wedged Windows driver must not hang setup.
+    env = probe_torch_wheel_env(
+        timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT if IS_WINDOWS else None,
+        include_windows = True,
+    )
+    wheel_url = int8_gemm_wheel_url(env)
+    if not wheel_url or not url_exists(wheel_url):
+        return
+    _count_install_action()
+    with _install_heartbeat("int8 GEMM"):
+        outcome = install_prebuilt(
+            wheel_url,
+            install = install_wheel,
+            verify = lambda: _installed_distribution_version(I8GEMM_DISTRIBUTION) == I8GEMM_VERSION,
+            on_failed = lambda installer, wheel_result: _print_optional_install_failure(
+                f"Installing the prebuilt int8 GEMM wheel with {installer}",
+                wheel_result,
+            ),
+            use_uv = USE_UV,
+            uv_needs_system = UV_NEEDS_SYSTEM,
+            reinstall = _installed_distribution_version(I8GEMM_DISTRIBUTION) is not None,
+        )
+    if outcome != "installed":
+        _step(
+            "warning",
+            "Continuing without the prebuilt int8 GEMM (diffusion INT8 keeps Triton / cuBLAS)",
+            _warn,
+        )
+
+
 def _flash_attn_gpu_below_floor() -> bool:
-    """A visible CUDA GPU below sm80 (a T4), where Unsloth leaves FlashAttention 2 off. No visible
-    GPU is False: an image build installs ahead of the GPU it will run on."""
+    """Visible CUDA GPU below sm80 (a T4); no visible GPU is False, since image builds install first."""
     return gpu_below_flash_attn_floor()
 
 
@@ -8111,6 +7838,9 @@ def _ensure_flash_attn() -> None:
     )
     # a failed flash-attn probe proves staleness only when torch still imports.
     stale = env is not None and _installed_distribution_version("flash-attn") is not None
+    if env is not None and env.get("hip_version") and not IS_WINDOWS:
+        _ensure_rocm_triton_flash_attn(env, stale)
+        return
     wheel_url = _build_flash_attn_wheel_url(env) if env else None
     if wheel_url and not (env or {}).get("hip_version") and _flash_attn_gpu_below_floor():
         # Unsloth only turns FlashAttention 2 on from sm80; a T4 would download it for nothing.
@@ -8173,6 +7903,66 @@ def _ensure_flash_attn() -> None:
         _step("warning", "No published flash-attn prebuilt wheel found", _warn)
     if stale:
         _remove_stale_flash_attn()
+
+
+def _rocm_gfx_codes() -> list[str]:
+    try:
+        return _detect_amd_gfx_codes()
+    except Exception:
+        return []
+
+
+@contextlib.contextmanager
+def _temporary_environ(values: dict[str, str]):
+    saved = {name: os.environ.get(name) for name in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def _ensure_rocm_triton_flash_attn(env: dict[str, str], stale: bool) -> None:
+    """Best-effort Triton AMD flash-attn on ROCm RDNA3/4; failure leaves SDPA."""
+    reason = _rocm_flash_attn.install_skip_reason(
+        platform = sys.platform,
+        hip_version = env.get("hip_version"),
+        gfx_codes = _rocm_gfx_codes(),
+    )
+    if reason is not None:
+        _note(f"flash-attn (ROCm Triton backend) skipped: {reason}")
+        if stale:
+            _remove_stale_flash_attn()
+        return
+    with _install_heartbeat("flash-attn"):
+        deps_ok = pip_install_try(
+            "Installing flash-attn build dependencies",
+            "--no-cache-dir",
+            *_rocm_flash_attn.FLASH_ATTN_TRITON_AMD_BUILD_DEPS,
+        )
+        installed = False
+        if deps_ok:
+            with _temporary_environ(_rocm_flash_attn.FLASH_ATTN_TRITON_AMD_BUILD_ENV):
+                installed = pip_install_try(
+                    "Installing flash-attn (ROCm Triton backend)",
+                    "--no-build-isolation",
+                    "--no-deps",
+                    "--no-cache-dir",
+                    *(["--force-reinstall"] if stale else []),
+                    _rocm_flash_attn.FLASH_ATTN_TRITON_AMD_SPEC,
+                    constrain = False,
+                )
+    if installed and _flash_attn_importable():
+        _note("flash-attn installed (ROCm Triton backend)")
+        return
+    if _installed_distribution_version("flash-attn") is not None:
+        # An unimportable copy breaks diffusers and xformers imports: never leave one behind.
+        _remove_stale_flash_attn()
+    _step("warning", "Continuing without flash-attn (ROCm Triton backend did not install)", _warn)
 
 
 # The compiled extension each SSM kernel loads (kernel_install.KERNELS checks the same import).
@@ -8336,8 +8126,7 @@ def _bootstrap_uv() -> bool:
     return True
 
 
-# CA trust floor. certifi 2026.10.19 drops the distrusted emSign ECC Root CA - G3. pip before 26.2.2
-# always verifies TLS with its own vendored certifi (pip dropped Python 3.9 before that release).
+# certifi 2026.10.19 drops distrusted emSign G3 root; pip before 26.2.2 uses its vendored certifi.
 _TRUST_FLOOR_CERTIFI = "certifi>=2026.10.19"
 _TRUST_FLOOR_PIP = "pip>=26.2.2"
 
@@ -8357,9 +8146,8 @@ def _trust_floor_specs() -> list[str]:
 
 
 def _ensure_trust_floor() -> None:
-    """Raise certifi (and pip on 3.10+) to the trust floor. Every setup, update and repair, both
-    modes. A lower bound only: a satisfied venv runs nothing, and nothing is ever downgraded.
-    Offline it warns and carries on; the next run with a network retries."""
+    """Raises certifi (and pip on 3.10+) to the trust floor on every setup, update and repair; a
+    lower bound (no-op when satisfied) that never downgrades; offline it warns and retries."""
     missing = _trust_floor_specs()
     if not missing:
         return
@@ -8368,14 +8156,7 @@ def _ensure_trust_floor() -> None:
 
 
 def _venv_pip_is_usable() -> bool:
-    """Whether this interpreter already has a pip new enough for the pass.
-
-    Read from metadata rather than by spawning it: the bootstrap below reinstalls pip from the
-    index on every run, a download and a resolve for a package nothing changed. 23.0 is the
-    floor because the constraint and override handling the pass relies on predates it
-    comfortably; a fresh uv venv has no pip at all and still bootstraps. On Python 3.10+ the
-    floor is the trust floor's pip, since an older pip verifies TLS with its own vendored certifi.
-    """
+    """Checks pip metadata, not a spawn: floor is 23.0, or the trust-floor pip on Python 3.10 and up."""
     try:
         if importlib.util.find_spec("pip") is None:
             return False
@@ -8395,8 +8176,7 @@ def _venv_pip_is_usable() -> bool:
         and _version_satisfies(installed, _TRUST_FLOOR_PIP[3:]) is not True
     ):
         return False
-    # Metadata survives a truncated pip, and everything without uv is `python -m pip`: one bounded
-    # launch settles it.
+    # Metadata survives a truncated pip, so one bounded python -m pip --version launch settles it.
     try:
         probe = subprocess.run(
             [sys.executable, "-m", "pip", "--version"],
@@ -8430,6 +8210,72 @@ def _filter_requirements(req: Path, skip: set[str]) -> Path:
     tmp.writelines(filtered)
     tmp.close()
     return Path(tmp.name)
+
+
+_DATASETS_VIDEOREADER_SAFE_SPEC = install_manifest.DATASETS_VIDEOREADER_SAFE_SPEC
+
+
+def _torchvision_lacks_videoreader(version: "str | None" = None) -> bool:
+    if version is None:
+        version = _installed_distribution_version("torchvision")
+    return install_manifest.torchvision_lacks_videoreader(version)
+
+
+def _datasets_pin_for_torchvision(
+    req: Path, torchvision_version: "str | None" = None
+) -> "Path | None":
+    """A temp copy of *req* whose datasets pin is the VideoReader-safe one, or None when the
+    torchvision keeps VideoReader or *req* pins no datasets."""
+    if not _torchvision_lacks_videoreader(torchvision_version):
+        return None
+    lines = req.read_text(encoding = "utf-8").splitlines(keepends = True)
+    out: list[str] = []
+    changed = False
+    for line in lines:
+        _name = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", line)
+        if _name and re.sub(r"[-_.]+", "-", _name.group(1)).lower() == "datasets":
+            _marker = line.split("#", 1)[0].partition(";")[2].strip()
+            line = _DATASETS_VIDEOREADER_SAFE_SPEC + (f"; {_marker}" if _marker else "") + "\n"
+            changed = True
+        out.append(line)
+    if not changed:
+        return None
+    kwargs = dict(
+        mode = "w",
+        prefix = f".{req.stem}-filtered-",
+        suffix = ".txt",
+        delete = False,
+        encoding = "utf-8",
+    )
+    try:
+        tmp = tempfile.NamedTemporaryFile(dir = req.parent, **kwargs)
+    except OSError:
+        tmp = tempfile.NamedTemporaryFile(**kwargs)
+    tmp.writelines(out)
+    tmp.close()
+    return Path(tmp.name)
+
+
+def _effective_constraints() -> "tuple[Path, list[Path]]":
+    """constraints.txt as installs apply it: datasets moved to 4.8.4 under torchvision 0.26+, so a
+    later constrained step cannot drag it back to 4.3.0. Second item: temp files to delete."""
+    rewritten = _datasets_pin_for_torchvision(CONSTRAINTS) if CONSTRAINTS.is_file() else None
+    if rewritten is None:
+        return CONSTRAINTS, []
+    return rewritten, [rewritten]
+
+
+def _ensure_datasets_tolerates_torchvision() -> None:
+    if not _torchvision_lacks_videoreader():
+        return
+    installed = _installed_distribution_version("datasets")
+    if installed is None or _exact_distribution_spec_is_installed(_DATASETS_VIDEOREADER_SAFE_SPEC):
+        return
+    pip_install(
+        "Installing datasets that tolerates torchvision 0.26+",
+        "--no-cache-dir",
+        _DATASETS_VIDEOREADER_SAFE_SPEC,
+    )
 
 
 def _shared_base_requirements() -> Path | None:
@@ -8478,12 +8324,7 @@ def _overlay_local_core_package(
     *,
     strict: bool = True,
 ) -> bool:
-    """Install one core package from the source selected by --local.
-
-    strict=False reports a failed install instead of exiting, which the metadata
-    repair needs: by the time it installs, it has already removed the records it
-    is replacing, so it has to say so rather than die mid-way.
-    """
+    """strict=False reports failure, not exit, since metadata repair already removed records."""
     canonical = re.sub(r"[-_.]+", "-", name).lower()
     if canonical == "unsloth":
         step_label = f"overlaying local repo (editable): {local_repo}"
@@ -8530,11 +8371,7 @@ def _is_overlayable_core_package(name: str) -> bool:
 
 
 def _overlay_source_spec(name: str, local_repo: str) -> str:
-    """What pip would be asked to build for this overlay.
-
-    unsloth-zoo comes from git, so an overlay is a network fetch just as much as
-    an index install is: it has to be staged before anything is uninstalled.
-    """
+    """Overlay is a git fetch for unsloth-zoo, so it must be staged before anything is uninstalled."""
     canonical = re.sub(r"[-_.]+", "-", name).lower()
     if canonical == "unsloth":
         return local_repo
@@ -8544,15 +8381,7 @@ def _overlay_source_spec(name: str, local_repo: str) -> str:
 
 
 def _rewrite_minimal_metadata(path: str, name: str) -> bool:
-    """Replace an unparseable METADATA with the least pip needs to uninstall by RECORD.
-
-    Returns False when there is no RECORD to uninstall from, the one case that has
-    to fail closed: without it neither pip nor this installer knows which files
-    belong to the package, and laying a replacement over them would leave whatever
-    the new release no longer ships behind, still importable. The version is taken
-    from the directory name, where importlib's own fallback reads it from when
-    METADATA cannot be parsed.
-    """
+    """False without a RECORD (fails closed: stale files would stay importable); version from dir name."""
     path = os.fspath(path)
     if not os.path.isfile(os.path.join(path, "RECORD")):
         return False
@@ -8589,18 +8418,7 @@ class _QuarantinedMetadata:
         return self._holding
 
     def back_up(self, path) -> bool:
-        """Keep a copy of a file that is about to be rewritten in place.
-
-        The rewrite has to happen before staging, and staging can still fail. Without
-        this the original is gone and what remains is a synthetic record that parses:
-        the next run would see one readable record, decide nothing is wrong, and never
-        attempt the payload repair that is still owed.
-
-        An absent METADATA is nothing to back up rather than a failure. Recording it
-        as absent still lets the rewrite proceed, so pip can uninstall that record by
-        its RECORD; restore() then deletes the synthetic file instead of reinstating
-        one that never existed.
-        """
+        """Backs up first: a failed staging must not leave a parseable record hiding repair."""
         path = os.fspath(path)
         if not os.path.exists(path):
             self._copied.append((path, None))
@@ -8626,14 +8444,7 @@ class _QuarantinedMetadata:
         return True
 
     def forget_copies(self) -> None:
-        """Drop the backed-up METADATA copies, keeping the moved directories.
-
-        Called once a staged reinstall has put the package back: the wheel's own
-        metadata is authoritative, so copying the original over it would re-break the
-        package the rollback just repaired, and deleting it (where the original was
-        absent) would strip a record pip just wrote. The moved entries stay, because a
-        record pip cannot consume still has to go back as found.
-        """
+        """Drops the backups after a staged reinstall, since wheel metadata wins; moved entries are kept."""
         self._copied.clear()
 
     def restore(self) -> None:
@@ -8668,12 +8479,7 @@ def _restore_from_staged(
     removed_any: bool,
     quarantine: "_QuarantinedMetadata | None" = None,
 ) -> None:
-    """Put the payload back when the uninstall loop stops part way through.
-
-    An earlier successful uninstall has already deleted the package tree, so
-    returning here without this leaves a surviving dist-info claiming an
-    installed core package whose files are gone.
-    """
+    """Restores the payload if uninstall stops midway, else dist-info claims files that are gone."""
     if not (removed_any and staged):
         return
     if pip_install_try(
@@ -8700,12 +8506,7 @@ def _restore_from_staged(
 
 
 def _requirement_args(requirement: str, staging: str) -> "list[str]":
-    """How to hand pip the requirement, as a file when it carries hashes.
-
-    pip only accepts --hash entries from a requirements file, and the hashes are what
-    stop it accepting a different artifact of the same version from a source uv never
-    considered. The file lives in the staging directory, so it is removed with it.
-    """
+    """pip takes --hash only in requirement files, which blocks other artifacts of the version."""
     if "--hash=" not in requirement:
         return [requirement]
     path = os.path.join(staging, "requirement.txt")
@@ -8715,20 +8516,7 @@ def _requirement_args(requirement: str, staging: str) -> "list[str]":
 
 
 def _stage_replacement(name: str):
-    """Build the wheel that will replace a package, before it is removed.
-
-    Returns a directory to install from, or None when the package cannot be
-    obtained, which must abort the repair while the existing install is still
-    intact.
-
-    pip wheel, not pip download: a source-only index leaves an sdist, and the
-    install that follows runs --no-index, so its isolated build could not fetch
-    setuptools and the package would stay uninstalled. Building here, while the
-    index is still reachable, keeps that install offline-safe. pip and not uv
-    because uv has no `wheel` subcommand, so uv's own index variables and upload
-    cutoff have to be handed across explicitly to keep the provenance and the
-    reproducibility policy the other installs run under.
-    """
+    """Builds via pip when the index is reachable (uv lacks wheel); None aborts before removal."""
     requirement, overrides, build_options = name, {}, []
     offline_local = USE_UV and _uv_is_offline() and _is_local_source(name)
     if offline_local:
@@ -8952,8 +8740,7 @@ def _repair_duplicate_core_metadata(
             quarantine = _QuarantinedMetadata()
             _step(_LABEL, f"duplicate metadata for {name} detected; reinstalling it", _dim)
             invalid_paths = install_manifest.invalid_metadata_paths(name)
-            # Rewrite METADATA beside each intact RECORD so pip uninstalls exactly their files; quarantining
-            # would leave modules only the older release owned.
+            # Rewrite METADATA beside intact RECORD; quarantine strands old-release modules.
             unrewritable = [
                 path
                 for path in invalid_paths
@@ -8962,8 +8749,7 @@ def _repair_duplicate_core_metadata(
                     and _rewrite_minimal_metadata(path, name)
                 )
             ]
-            # Every record must be uninstallable by pip or nothing is touched, so a later run still sees the
-            # conflict instead of a falsely successful repair.
+            # Touch nothing unless every record is pip-uninstallable; reruns see conflicts.
             if unrewritable:
                 _safe_print(
                     _red(
@@ -9174,11 +8960,7 @@ def _build_uv_cmd(args: tuple[str, ...]) -> list[str]:
 
 
 def _pinned_cmd_and_env(cmd: "list[str]") -> "tuple[list[str], dict[str, str] | None]":
-    """A command with its pinned binary-policy arguments, and the env it runs with, from ONE read.
-
-    A failed read is not memoised, so a second one can succeed: the policy would then reach
-    the environment but not the argv that carries it (uv) or exempts from it (both).
-    """
+    """Reads the policy once so the env and the argv carrying it come from one read."""
     env = _install_env_for_cmd(cmd)
     return cmd + _pinned_binary_policy_args(cmd, env), env
 
@@ -9286,11 +9068,7 @@ def _relaxed_pip_policy_env(cmd: "list[str]") -> "dict[str, str]":
 
 
 def _executable_stem(path: str) -> str:
-    """argv[0] as a bare program name, on either platform's spelling.
-
-    Both separators, because os.path.basename does not split a backslash off-Windows and
-    the same argv reaches here from a Windows host, a test, or WSL interop.
-    """
+    """Splits on forward and back slashes, since os.path.basename misses backslashes off Windows."""
     leaf = re.split(r"[\\/]", path)[-1]
     return leaf.split(".")[0].lower()
 
@@ -9416,8 +9194,7 @@ def _uv_staging_plan(name: str) -> "tuple[str, dict[str, str]] | None":
             option, _, value = line.partition(" ")
             build_options.extend((option, value.strip()))
         elif line.startswith("# from "):
-            # uv 0.10.7 drops userinfo from this annotation but keeps it on index lines, so match back to the
-            # emitted URL or a private index answers 401.
+            # uv 0.10.7 drops userinfo from this annotation; match the emitted URL or get 401.
             origin = line[len("# from ") :].strip() or origin
         elif line and not line.startswith(("#", "-")):
             # uv continues a hashed pin onto the following lines with a backslash.
@@ -9426,8 +9203,7 @@ def _uv_staging_plan(name: str) -> "tuple[str, dict[str, str]] | None":
                 requirement = pinned
     if not requirement:
         return None
-    # Replace pip's candidate sources, not add to them, so nothing uv never looked at can serve it.
-    # Empty rather than deleted: pip 26.2 reads an empty value as unset.
+    # Replace pip's sources so unchecked indexes cannot serve; pip 26.2 reads empty as unset.
     overrides = {
         "PIP_EXTRA_INDEX_URL": "",
         "PIP_NO_INDEX": "",
@@ -9499,8 +9275,7 @@ def _pip_config_without_sources(directory: str) -> str:
                 value = ast.literal_eval(raw.strip())
             except (ValueError, SyntaxError):
                 continue
-            # pip renders a multi-value setting as one newline separated string; an
-            # indented continuation is how it is spelled back into a config file.
+            # Multi-value settings: newlines are written as indented continuation lines.
             sections.setdefault(section, []).append((option, str(value).replace("\n", "\n    ")))
     with open(path, "w", encoding = "utf-8") as handle:
         for section, options in sections.items():
@@ -9549,7 +9324,6 @@ def _credentialed_index(origin: str, emitted: "list[str]") -> str:
     if origin:
         target = _strip_userinfo(origin).rstrip("/")
         matches = [url for url in emitted if _strip_userinfo(url).rstrip("/") == target]
-        # The credentialed form wins over a bare match on the same URL.
         for url in matches:
             if _strip_userinfo(url) != url:
                 return url
@@ -9566,14 +9340,7 @@ def _is_local_source(requirement: str) -> bool:
 
 
 def _is_direct_reference(requirement: str) -> bool:
-    """True when the requirement already names the source to build from.
-
-    The overlay paths hand staging a git URL or a local checkout rather than a bare
-    name, and such a requirement carries its own provenance: no index was consulted
-    to choose it, so there is nothing for uv to have decided and nothing to preserve.
-    Asking uv to resolve it would also compare a bare spec against uv's output, which
-    appends the resolved commit and so could never match.
-    """
+    """Git URLs and local paths carry their own provenance; uv's output appends a commit to git URLs."""
     return "://" in requirement or _is_local_source(requirement)
 
 
@@ -9633,8 +9400,7 @@ def _install_env_for_cmd(cmd: "list[str]") -> "dict[str, str] | None":
         env.pop(name, None)
     for name in _PM_HASH_ENV_VARS + _PM_FORCE_SOURCE_ENV_VARS:
         env.pop(name, None)
-    # Both config files go for the pin, so re-assert what they carried that it does not
-    # conflict with, from the section belonging to THIS command.
+    # Config files go for the pin; re-assert non-conflicting values from the command's section.
     for name, value in _pinned_pip_config_overrides(_pip_subcommand_of(cmd)).items():
         # Not setdefault: pip ignores an EMPTY env value and falls through to the (now devnull) config.
         if not env.get(name):
@@ -9647,8 +9413,7 @@ def _install_env_for_cmd(cmd: "list[str]") -> "dict[str, str] | None":
     return env
 
 
-# Allowlist of config keys devnull must not drop (transport, only-binary). Source keys, no-binary and
-# require-hashes are absent on purpose.
+# Keys devnull keeps (transport, only-binary); source, no-binary, require-hashes are omitted.
 _PINNED_PIP_CONFIG_KEEP_KEYS = (
     "cert",
     "client-cert",
@@ -9660,16 +9425,14 @@ _PINNED_PIP_CONFIG_KEEP_KEYS = (
     "only-binary",
 )
 
-# pip config is per subcommand while PIP_ vars are command-wide, so read [global] plus this command's
-# section. uv commands default to install.
+# Pip config is per subcommand, PIP_ vars not: read [global] and this section; uv uses install.
 _PINNED_PIP_CONFIG_GLOBAL_SECTION = "global"
 _PINNED_PIP_CONFIG_DEFAULT_SECTION = "install"
 
 # Only list-valued keys: collapsing newlines elsewhere would corrupt paths with spaces.
 _PINNED_PIP_CONFIG_SEPARATORS = {"trusted-host": " ", "only-binary": ","}
 
-# Only only-binary accumulates across sections (pip 26.2); accumulating trusted-host would re-trust a
-# host install dropped.
+# pip 26.2: only-binary accumulates across sections; trusted-host would re-trust dropped hosts.
 _PINNED_PIP_CONFIG_ACCUMULATING = frozenset({"only-binary"})
 _PINNED_PIP_ENV_ACCUMULATING = frozenset(
     f"PIP_{option.upper().replace('-', '_')}" for option in _PINNED_PIP_CONFIG_ACCUMULATING
@@ -9693,14 +9456,7 @@ def _pip_subcommand_of(cmd: "list[str]") -> str:
 def _pinned_pip_config_overrides(
     subcommand: str = _PINNED_PIP_CONFIG_DEFAULT_SECTION,
 ) -> "dict[str, str]":
-    """pip's configured transport and binary policy, as PIP_ environment variables.
-
-    ONLY a successful read is memoised, or a transient miss would cost the operator their
-    cert and proxy for the rest of the run, and a venv with no pip yet could never answer
-    once it has one. A HANG is budgeted instead, so a wedged pip costs the run one timeout
-    budget rather than one per pinned command. Empty when pip cannot answer, the normal
-    case early in a fresh venv. `:env:` rows are skipped: the child inherits those.
-    """
+    """Memoises only successful reads, budgets a hang once, and skips :env: rows the child inherits."""
     global _PINNED_PIP_CONFIG_LISTING, _PINNED_PIP_CONFIG_ATTEMPTS
     if _PINNED_PIP_CONFIG_LISTING is not None:
         return _parse_pinned_pip_config(_PINNED_PIP_CONFIG_LISTING, subcommand)
@@ -9805,14 +9561,17 @@ def pip_install_try(
     _count_install_action()
     constraint_args_pip: list[str] = []
     constraint_args_uv: list[str] = []
+    constraint_temps: list[Path] = []
     if constrain and CONSTRAINTS.is_file():
-        constraint_args_pip = ["-c", str(CONSTRAINTS)]
-        constraint_args_uv = ["-c", _uv_safe_path(CONSTRAINTS)]
+        constraints, constraint_temps = _effective_constraints()
+        constraint_args_pip = ["-c", str(constraints)]
+        constraint_args_uv = ["-c", _uv_safe_path(constraints)]
 
     actual_req = req
     temp_reqs: list[Path] = []
     if req is not None:
         actual_req, temp_reqs = _effective_requirements(req)
+    temp_reqs.extend(constraint_temps)
     req_args_pip: list[str] = []
     req_args_uv: list[str] = []
     if actual_req is not None:
@@ -9935,29 +9694,134 @@ def _mirror_retry(args: "tuple[str, ...]", output: bytes, rerun) -> "bool | None
 FEED_CEILING_MARKER = "unsloth_feed_ceiling.json"
 
 
-def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
-    """Desktop's backend floor, lowered to a lagging index's newest release (#14031).
+def _no_torch_pair(
+    unsloth_spec,
+    zoo_spec,
+    use_uv = True,
+    uv_executable = "uv",
+    install_env = None,
+):
+    """Resolve the pair from wheel metadata without resolving training dependencies."""
+    import re
+    import subprocess
+    import sys
+    import tempfile
+    from importlib.metadata import distributions
 
-    Returns the (unsloth, unsloth-zoo) requirements to install. A lowered unsloth comes with
-    the zoo it was resolved against, since the no-torch path installs --no-deps and so never
-    reads unsloth's zoo floor. Twin of install.sh's _relax_unsloth_floors_to_index.
-    """
+    cache = {}
+
+    def metadata(name, requirements):
+        key = (name, tuple(requirements))
+        if key in cache:
+            return cache[key]
+        with tempfile.TemporaryDirectory(prefix = "unsloth-pair-") as target:
+            cmd = (
+                [
+                    uv_executable,
+                    "pip",
+                    "install",
+                    "--python",
+                    sys.executable,
+                    "--resolution",
+                    "highest",
+                ]
+                if use_uv
+                else [sys.executable, "-m", "pip", "install", "--upgrade"]
+            )
+            cmd += ["--no-deps", "--quiet", "--target", target, *requirements]
+            try:
+                result = subprocess.run(
+                    cmd,
+                    env = install_env,
+                    stdout = subprocess.DEVNULL,
+                    stderr = subprocess.DEVNULL,
+                    timeout = 120,
+                    **(
+                        {"creationflags": subprocess.CREATE_NO_WINDOW}
+                        if sys.platform == "win32"
+                        else {}
+                    ),
+                )
+                dist = (
+                    next(
+                        d
+                        for d in distributions(path = [target])
+                        if re.sub(r"[-_.]+", "-", d.metadata["Name"]).lower() == name
+                    )
+                    if result.returncode == 0
+                    else None
+                )
+                value = (dist.version, dist.requires or []) if dist else None
+            except (OSError, subprocess.SubprocessError, StopIteration, ValueError):
+                value = None
+        cache[key] = value
+        return value
+
+    if metadata("unsloth-zoo", [zoo_spec]) is None:
+        zoo_spec = "unsloth-zoo"
+    request, cap, seen = unsloth_spec, [], set()
+    while True:
+        unsloth = metadata("unsloth", [request, *cap])
+        if unsloth is None:
+            if request != "unsloth":
+                request = "unsloth"
+                continue
+            return None
+        version, requires = unsloth
+        if version in seen or not re.fullmatch(r"[0-9][0-9A-Za-z.+!-]*", version):
+            return None
+        seen.add(version)
+        zoo_requires = [r for r in requires if re.match(r"(?i)^unsloth[-_.]zoo\b", r)]
+        zoo = metadata("unsloth-zoo", [zoo_spec, *zoo_requires])
+        if zoo is not None:
+            return version, zoo[0], int(request != unsloth_spec)
+        cap = [f"unsloth<{version}"]
+
+
+def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
+    """Backend requirements permitted by the Desktop floor and package index (#14031)."""
     zoo_spec = "unsloth-zoo"
     desktop_min_ver = os.environ.get("UNSLOTH_DESKTOP_BACKEND_VERSION", "").strip()
-    if not (desktop_min_ver and package_name == "unsloth"):
+    if package_name != "unsloth" or (not desktop_min_ver and not NO_TORCH):
         return package_name, zoo_spec
-    spec = f"unsloth>={desktop_min_ver}"
+    spec = f"unsloth>={desktop_min_ver}" if desktop_min_ver else package_name
     marker = Path(sys.prefix) / FEED_CEILING_MARKER
     try:
         marker.unlink()
     except OSError:
         pass
+    if NO_TORCH:
+        pair = _no_torch_pair(
+            spec,
+            zoo_spec,
+            use_uv = USE_UV,
+            install_env = _install_env_for_cmd(
+                ["uv", "pip", "install"] if USE_UV else [sys.executable, "-m", "pip", "install"]
+            ),
+        )
+        if pair is None:
+            raise RuntimeError(
+                "Could not resolve a compatible unsloth / unsloth-zoo pair for no-torch mode"
+            )
+        available, zoo, lowered = pair
+        if lowered and desktop_min_ver:
+            _note(
+                f"[WARN] your package index cannot meet {spec}; installing unsloth {available} + unsloth-zoo {zoo}",
+                _warn,
+            )
+            try:
+                marker.write_text(
+                    json.dumps({"requested": desktop_min_ver, "available": available}) + "\n",
+                    encoding = "utf-8",
+                )
+            except OSError:
+                pass
+        return f"unsloth=={available}", f"unsloth-zoo=={zoo}"
     if not USE_UV:
         return spec, zoo_spec
 
     def resolve(*requirements: str, deps: bool = False) -> "dict[str, str] | None":
-        # --output-file: a uv.toml output-file would otherwise be overwritten by every probe.
-        # Linux x86_64 is fixed so a host without torch wheels (Intel Mac, no-torch) still resolves.
+        # --output-file guards uv.toml's output-file; Linux x86_64 is fixed for no-torch hosts.
         with tempfile.TemporaryDirectory() as scratch:
             out = Path(scratch) / "probe.txt"
             argv = ["uv", "pip", "compile", "--python", sys.executable]
@@ -9989,8 +9853,6 @@ def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
 
     found = resolve(spec, zoo_spec, deps = True) or {}
     if found.get("unsloth"):
-        # The zoo it resolved against as a floor: the no-torch install is --no-deps, so a bare
-        # unsloth-zoo under UV_RESOLUTION=lowest could pick one below unsloth's own zoo floor.
         return spec, (
             f"unsloth-zoo>={found['unsloth-zoo']}" if found.get("unsloth-zoo") else zoo_spec
         )
@@ -10000,8 +9862,7 @@ def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
     available = newest(f"unsloth<={zoo}") if zoo else None
     if available is None:
         return spec, zoo_spec
-    # A newer unsloth whose zoo floor the index still meets beats that bound (unsloth patch
-    # releases often ship without a zoo release).
+    # Newer unsloth beats the zoo bound when the index meets its floor, as patches often lack a zoo.
     pair = resolve(f"unsloth>={available}", zoo_spec, deps = True) or {}
     if pair.get("unsloth") and pair.get("unsloth-zoo"):
         available, zoo = pair["unsloth"], pair["unsloth-zoo"]
@@ -10058,15 +9919,18 @@ def _pip_install_once(
     _count_install_action()
     constraint_args_pip: list[str] = []
     constraint_args_uv: list[str] = []
+    constraint_temps: list[Path] = []
     if constrain and CONSTRAINTS.is_file():
-        constraint_args_pip = ["-c", str(CONSTRAINTS)]
-        constraint_args_uv = ["-c", _uv_safe_path(CONSTRAINTS)]
+        constraints, constraint_temps = _effective_constraints()
+        constraint_args_pip = ["-c", str(constraints)]
+        constraint_args_uv = ["-c", _uv_safe_path(constraints)]
 
     # _effective_requirements drops torchcodec where no wheel exists; audit that file, not the original.
     actual_req = req
     temp_reqs: list[Path] = []
     if req is not None:
         actual_req, temp_reqs = _effective_requirements(req)
+    temp_reqs.extend(constraint_temps)
     req_args_pip: list[str] = []
     req_args_uv: list[str] = []
     if actual_req is not None:
@@ -10254,8 +10118,7 @@ def _has_working_git() -> bool:
     exe = shutil.which("git")
     if exe is None:
         return False
-    # Without the CLT, /usr/bin/git is Apple's shim and running it pops the install dialog; answer from
-    # the path as install.sh does. Homebrew / Xcode.app gits are still run.
+    # Without the CLT, /usr/bin/git is Apple's shim and pops a dialog; other gits still run.
     if _is_unarmed_clt_git_shim(exe):
         return False
     try:
@@ -10274,21 +10137,25 @@ def _has_working_git() -> bool:
 
 # The MLX stack, one place; test_mlx_install.py compares it with utils/mlx_repair.py's
 # _MLX_INSTALL_SPECS.
-_MLX_PINS: tuple[str, ...] = ("mlx==0.32.4", "mlx-metal==0.32.4")
+_MLX_PINS: tuple[str, ...] = ("mlx==0.32.5", "mlx-metal==0.32.5")
+# Oldest zoo mlx pin followed: 0.32.2's GQA-8 decode read row 0's KV for every batch row (mlx#4431).
+_MLX_ZOO_PIN_FLOOR = "0.32.3"
 # A range, like mlx-vlm: 0.32 requires Python 3.11, so Python 3.10 resolves 0.31.3.
 _MLX_LM_SPEC = "mlx-lm>=0.31.3,<=0.32.2"
-_MLX_VLM_SPEC = "mlx-vlm>=0.4.4,<=0.7.11"
+_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.1"
 # Exact: llguidance.mlx / llguidance.hf are the API grammar_constraint.py binds to.
 _LLGUIDANCE_PIN = "llguidance==1.8.0"
 _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PINS) + (
     "mlx-lm",
     "mlx-vlm",
 )
-# mflux goes in --no-deps: its declared torch / transformers floors would move the MLX pins, and Z-Image
-# needs only the deps below. Best-effort: a failure must never mark the MLX stack broken.
-# Pillow is capped: mflux imports PIL._typing, which in Pillow 13.0.0 needs numbers._IntegralLike,
-# absent on CPython 3.11 - 3.14, so every mflux import fails with it.
-_MLX_DIFFUSION_PINS: tuple[str, ...] = ("mflux==0.22.0",)
+# mflux is --no-deps, so its torch and transformers floors cannot move MLX pins; failures never mark
+# MLX broken. Pillow < 13 (13.0.0 breaks mflux 0.22); 0.24 needs Python 3.11; 3.10 keeps 0.22.
+_MFLUX_PIN = "mflux==0.24.0"
+_MFLUX_PY310_PIN = "mflux==0.22.0"
+_MLX_DIFFUSION_PINS: tuple[str, ...] = (
+    _MFLUX_PIN if sys.version_info >= (3, 11) else _MFLUX_PY310_PIN,
+)
 _MLX_DIFFUSION_DEPS: tuple[str, ...] = (
     "pillow>=12.3.0,<13",
     "piexif>=1.1.3,<2",
@@ -10341,47 +10208,63 @@ def _mlx_lm_spec_for_installed_zoo() -> str:
 
 
 def _mlx_spec_for_installed_zoo(spec: str) -> str:
-    """`spec`, intersected with the range the INSTALLED unsloth-zoo declares for its package.
+    """`spec` intersected with the installed zoo's range: mlx-vlm 0.7.1 beside an older zoo raises
+    TypeError at the first Qwen3.5 VLM training step, past the chat-only gate."""
+    declared = _zoo_declared_specifier(re.split(r"[<>=!~;\[ ]", spec, maxsplit = 1)[0])
+    return f"{spec},{declared}" if declared else spec
 
-    This step runs before the core phase, and on a fresh install (SKIP_STUDIO_BASE=1) the core
-    phase is skipped entirely, so the zoo install.sh already put down is the one that stays.
-    mlx-vlm 0.7.1 passes `cache` to gated_delta_update and a zoo predating that keyword does not
-    accept it, so admitting 0.7.1 beside such a zoo raises TypeError at the first Qwen3.5 VLM
-    training step, after mlx_stack_available() has cleared the chat-only gate. Reading what the
-    installed zoo itself declares keeps the two in step without naming a zoo version here, and it
-    widens on its own once a zoo declaring 0.7.1 is installed. Likewise a zoo pinning mlx-lm 0.31.3
-    keeps 0.31.3. Mirrors utils/mlx_repair.py's _install_packages, which does the same for the
-    unattended self-heal.
-    """
+
+def _zoo_declared_specifier(name: str) -> str:
     try:
         from importlib.metadata import requires
         from packaging.requirements import Requirement
         from packaging.utils import canonicalize_name
     except ImportError:
-        return spec
+        return ""
     try:
         declared = requires("unsloth_zoo") or ()
-        wanted = canonicalize_name(Requirement(spec).name)
+        wanted = canonicalize_name(name)
     except Exception:  # noqa: BLE001 - not installed, or unreadable metadata
-        return spec
+        return ""
     for raw in declared:
         try:
             requirement = Requirement(raw)
         except Exception:  # noqa: BLE001 - a requirement string packaging cannot parse
             continue
         if canonicalize_name(requirement.name) == wanted and str(requirement.specifier):
-            return f"{spec},{requirement.specifier}"
-    return spec
+            return str(requirement.specifier)
+    return ""
+
+
+def _mlx_pins_for_installed_zoo() -> tuple[str, ...]:
+    """The installed zoo's exact mlx pin, else _MLX_PINS: the core phase installs zoo with deps, so a
+    different pin here is undone there and redone on every update."""
+    declared = _zoo_declared_specifier("mlx")
+    if not declared.startswith("==") or any(c in declared for c in ",*"):
+        return _MLX_PINS
+    version = declared[2:].strip()
+    try:
+        from packaging.version import Version
+        if Version(version) < Version(_MLX_ZOO_PIN_FLOOR):
+            return _MLX_PINS
+    except Exception:  # noqa: BLE001 - no packaging, or a version it cannot parse
+        return _MLX_PINS
+    return (f"mlx=={version}", f"mlx-metal=={version}")
+
+
+def _mlx_specs_for_installed_zoo() -> tuple[str, ...]:
+    return (
+        *_mlx_pins_for_installed_zoo(),
+        _mlx_lm_spec_for_installed_zoo(),
+        _mlx_vlm_spec_for_installed_zoo(),
+    )
 
 
 def _mlx_stack_is_current() -> bool:
-    """Whether the exact pins and the mlx-lm and mlx-vlm ranges are all already satisfied.
-
-    Without this the step ran `--upgrade` on every update and fetched ~60 MB of wheels
-    it then discarded, because the pins were already exact and the upgrade only moved
-    mlx-vlm inside a range it was already in.
-    """
-    if not all(_exact_distribution_spec_is_installed(spec) for spec in _MLX_PINS):
+    """Skips --upgrade when exact pins and ranges already hold, avoiding a wheel refetch on every update."""
+    if not all(
+        _exact_distribution_spec_is_installed(spec) for spec in _mlx_pins_for_installed_zoo()
+    ):
         return False
     installed, installed_lm = (
         _installed_distribution_version(name) for name in ("mlx-vlm", "mlx-lm")
@@ -10395,9 +10278,7 @@ def _mlx_stack_is_current() -> bool:
             prereleases = True,
         ):
             return False
-        # The narrowed spec, not the static one: with an older zoo beside an already-installed
-        # 0.7.1 the static range reads as satisfied and the step skips the very install that
-        # would put mlx-vlm back where the zoo can drive it.
+        # Narrowed spec: the static range accepts installed 0.7.1 beside an older zoo.
         if not Requirement(_mlx_vlm_spec_for_installed_zoo()).specifier.contains(
             installed,
             prereleases = True,
@@ -10437,15 +10318,11 @@ def _mlx_closure_unmet() -> bool:
         os.close(_fd)
         handle = Path(_name)
         handle.write_text(
-            "\n".join(
-                [*_MLX_PINS, _mlx_lm_spec_for_installed_zoo(), _mlx_vlm_spec_for_installed_zoo()]
-            )
-            + "\n",
+            "\n".join(_mlx_specs_for_installed_zoo()) + "\n",
             encoding = "utf-8",
         )
         unmet = install_manifest.closure_unmet_requirements(handle, _installed_index())
-        # An override replaces every requirement on its package, so compare against the override; an absent
-        # overridden package still counts.
+        # Compare to the override, which replaces a package's requirements; absent ones count.
         overridden = _overridden_project_names()
         if overridden:
             unmet = [
@@ -10492,8 +10369,7 @@ def _mlx_health_fingerprint() -> dict:
     """What a recorded MLX verdict is only valid for."""
     return {
         # The narrowed spec, so installing a different zoo invalidates a recorded verdict.
-        "pins": list(_MLX_PINS)
-        + [_mlx_lm_spec_for_installed_zoo(), _mlx_vlm_spec_for_installed_zoo()],
+        "pins": list(_mlx_specs_for_installed_zoo()),
         "python": _installer_python_tag(),
         "mlx_lm": _installed_distribution_version("mlx-lm") or "",
         "mlx_vlm": _installed_distribution_version("mlx-vlm") or "",
@@ -10505,13 +10381,7 @@ def _mlx_health_fingerprint() -> dict:
 
 
 def _mlx_payload_present() -> bool:
-    """The MLX stack's payload is on disk as its RECORDs describe it, without importing it.
-
-    The recorded verdict below is keyed on pins and interpreter, which a payload deleted or
-    truncated after the pass leaves unchanged, and find_spec sees only the top-level
-    directory. So every file each RECORD names is checked for presence and size (bytecode
-    excepted, it is regenerated): a few hundred stats, well under the import the probe pays.
-    """
+    """Checks each RECORD file for presence and size without importing; cached verdicts miss deletions."""
     try:
         import importlib.metadata
         import importlib.util
@@ -10535,13 +10405,7 @@ def _mlx_payload_present() -> bool:
 
 
 def _recorded_payload_damaged(dist_name: str) -> "bool | None":
-    """Whether a file the distribution's RECORD names is gone or has another size.
-
-    None when the distribution has no readable RECORD, which is not evidence of an intact
-    payload. Read from RECORD rows, not Distribution.files: CPython 3.13 drops paths that no
-    longer exist from `files`, so a deleted file is never found through it. Bytecode is left
-    out (recompiled after install); rows without a size say nothing.
-    """
+    """Reads RECORD, not Distribution.files (3.13 drops missing paths); None if unreadable."""
     import csv
     import io
 
@@ -10565,17 +10429,9 @@ def _recorded_payload_damaged(dist_name: str) -> "bool | None":
 
 
 def _report_mlx_stack_health(skipped: bool = False) -> None:
-    """Name what would keep Train off on this Apple Silicon host, if anything.
-
-    Advisory only: the install has succeeded, chat still works and the self-heal gets another
-    go at startup. It just must not be silent, which is the whole of "Train is blacked out
-    after an update".
-
-    Run out of process, since a half-installed mlx can abort rather than raise. That costs a
-    full torch and mlx import, so the recorded verdict stands when the MLX step was skipped,
-    nothing else installed anything, and the last run recorded a healthy stack for these exact
-    pins and this interpreter. Anything else runs the probe.
-    """
+    """Advisory, never silent: names what keeps Train off on Apple Silicon; runs out of process (a
+    half-installed mlx can abort); reuse needs skipped, no installs, healthy last run."""
+    ready = "chat stack ready" if NO_TORCH else "training stack ready"
     fingerprint = _mlx_health_fingerprint()
     recorded = (_PASS_EVIDENCE or {}).get("mlx_health")
     if (
@@ -10590,7 +10446,7 @@ def _report_mlx_stack_health(skipped: bool = False) -> None:
         and recorded.get("imports") == fingerprint["imports"]
         and _mlx_payload_present()
     ):
-        _step("mlx", "training stack ready")
+        _step("mlx", ready)
         # Written back so the record does not age out of the manifest.
         install_manifest.update_manifest(mlx_health = {**fingerprint, "ok": True})
         return
@@ -10615,9 +10471,15 @@ def _report_mlx_stack_health(skipped: bool = False) -> None:
     # After the manifest write, so a kill during the 180 s probe cannot lose a finished install.
     install_manifest.update_manifest(mlx_health = {**fingerprint, "ok": not blockers})
     if not blockers:
-        _step("mlx", "training stack ready")
+        _step("mlx", ready)
         return
-    _step("mlx", "Train and Export will stay off until this is resolved:", _warn)
+    _step(
+        "mlx",
+        "MLX models will not load until this is resolved:"
+        if NO_TORCH
+        else "Train and Export will stay off until this is resolved:",
+        _warn,
+    )
     for blocker in blockers:
         _step("", blocker, _warn)
 
@@ -10771,8 +10633,7 @@ def _plan_pass(package_name: str, local_repo: str, ci_source_overlay: str) -> "d
     Must run BEFORE remove_manifest: the manifest is the only copy, and it is dropped
     up front precisely so a run killed mid-pass cannot leave a valid one behind.
     """
-    # Consume the parked copy before the refusals: a forced pass killed part-way must not leave it as
-    # evidence.
+    # Consume the parked copy before refusals so a killed forced pass cannot count as evidence.
     manifest, manifest_error = None, False
     try:
         manifest = install_manifest.read_manifest()
@@ -10856,12 +10717,7 @@ def _plan_pass(package_name: str, local_repo: str, ci_source_overlay: str) -> "d
 
 
 def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
-    """The file pip_install will really install from, plus temp copies to unlink.
-
-    Shared with pip_install so the skip gate audits exactly what the install would do.
-    extras.txt names torchcodec and three platforms filter it out; auditing the raw file
-    would report it missing on every one of them and never skip anything again.
-    """
+    """Filtered file pip_install installs; raw extras.txt names torchcodec, dropped on three platforms."""
     temps: list[Path] = []
     actual = req
     if IS_WINDOWS and WINDOWS_SKIP_PACKAGES:
@@ -10876,9 +10732,16 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
     if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
         temps.append(actual)
+    if IS_MAC_ARM and (_macos_release_major() or 0) < _MLX_MIN_MACOS_MAJOR:
+        actual = _filter_requirements(actual, MACOS_14_ONLY_PACKAGES)
+        temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):
         # No torchcodec wheel on these hosts; step 13b installs a wheelhouse copy itself.
         actual = _filter_requirements(actual, {"torchcodec"})
+        temps.append(actual)
+    rewritten = _datasets_pin_for_torchvision(actual)
+    if rewritten is not None:
+        actual = rewritten
         temps.append(actual)
     return actual, temps
 
@@ -10892,18 +10755,18 @@ def _pass_input_key(path: Path) -> "str | None":
 
 
 def _violated_constraints() -> "list[str]":
-    """Constrained distributions currently outside their pin.
-
-    Recomputed whenever something was installed: a constraint the last step satisfied
-    must not keep the next one running, and one it broke must not be missed. Cached
-    otherwise, because every gated step asks.
-    """
+    """Recomputed after any install so a satisfied or broken constraint is never stale; cached otherwise."""
     global _CONSTRAINTS_CACHE
     if _CONSTRAINTS_CACHE is None or _CONSTRAINTS_CACHE[0] != _INSTALL_ACTIONS:
+        temps: list[Path] = []
         try:
-            found = install_manifest.violated_constraints(CONSTRAINTS)
+            constraints, temps = _effective_constraints()
+            found = install_manifest.violated_constraints(constraints)
         except Exception:  # noqa: BLE001 - unreadable is a reason to install, not to crash
             found = ["<unreadable>"]
+        finally:
+            for temp in temps:
+                temp.unlink(missing_ok = True)
         _CONSTRAINTS_CACHE = (_INSTALL_ACTIONS, found)
     return _CONSTRAINTS_CACHE[1]
 
@@ -10912,8 +10775,7 @@ _CLOSURE_INDEX_CACHE: "tuple[int, dict | None] | None" = None
 
 
 def _installed_index_digest() -> "str | None":
-    """One sha256 over (name, version) of everything installed: what a recorded conflict
-    is evidence about. None when the index cannot be read, which matches no record."""
+    """sha256 of all installed (name, version); None when unreadable, which matches no recorded conflict."""
     import hashlib
 
     index = _installed_index()
@@ -10921,8 +10783,14 @@ def _installed_index_digest() -> "str | None":
         return None
     digest = hashlib.sha256()
     for name in sorted(index):
+        # The HNSW pair is also installed at runtime (--no-deps): must not void the evidence.
+        if name in _HNSW_DISTRIBUTIONS:
+            continue
         digest.update(f"{name}=={index[name][0]}\n".encode("utf-8"))
     return digest.hexdigest()
+
+
+_HNSW_DISTRIBUTIONS = frozenset({"usearch", "numkong"})
 
 
 def _installed_index() -> "dict | None":
@@ -10980,11 +10848,7 @@ _INCLUDE_FLAGS = ("-r", "--requirement", "-c", "--constraint")
 
 
 def _includes_another_requirements_file(req: Path) -> bool:
-    """Whether *req* pulls in a second file the pass_inputs digests do not cover.
-
-    Unreadable counts as "yes": a file this cannot read is one whose contents the gate cannot
-    stand behind either, and the step running is the safe answer.
-    """
+    """True if req includes a file the pass_inputs digests miss; unreadable counts as True, failing safe."""
     try:
         text = req.read_text(encoding = "utf-8-sig")
     except (OSError, ValueError, UnicodeDecodeError):
@@ -11021,7 +10885,6 @@ def _requirements_satisfied(
     key = _pass_input_key(req)
     if key is None:
         return _refuse_step(str(req), "not under the requirements root")
-    # (a) the previous run recorded that it did this exact work
     if (_PASS_EVIDENCE.get("step_results") or {}).get(key) not in ("ran", "skipped"):
         return _refuse_step(key, "last run did not record this step")
     # (b) the inputs are byte-identical, constraints and macOS arm64 overrides included.
@@ -11218,8 +11081,7 @@ def _direct_reference_is_installed(req: Path, dist_name: str) -> bool:
         return False
     vcs = payload.get("vcs_info")
     if not isinstance(vcs, dict):
-        # The no-git zip install is recorded as archive_info without a ref, so the URL (which holds the SHA)
-        # is the evidence; otherwise the release pin reinstalls over the main build next pass.
+        # Zips record no ref: the URL's SHA is the evidence, else the pin reinstalls over main.
         archive = _github_archive_url(url, revision, subdirectory)
         return (
             archive is not None
@@ -11250,8 +11112,7 @@ def _direct_reference_is_installed(req: Path, dist_name: str) -> bool:
 
 
 def _payload_recorded_intact(dist_name: str) -> bool:
-    """True only when the distribution has a RECORD and every file it names is there
-    at its recorded size; a missing distribution or RECORD is not intact."""
+    """True only if its RECORD exists and every file it names is present at its recorded size."""
     try:
         return _recorded_payload_damaged(dist_name) is False
     except Exception:  # noqa: BLE001 - not installed, or unreadable, is not intact
@@ -11302,9 +11163,7 @@ def _triton_kernels_step() -> None:
 
 DIFFUSERS_MAIN_ENV = "UNSLOTH_DIFFUSERS_MAIN"
 
-# Diffusers main declares requires-python >= 3.11 (huggingface/diffusers#15030) while the release
-# pin covers 3.10 (0.41.0) and 3.9 (0.36.0), so both are supported installs this step can never
-# satisfy. They keep the release and only a model that needs the main build is unavailable.
+# Diffusers main needs 3.11+ (huggingface/diffusers 15030); 3.10 keeps 0.41.0, 3.9 0.36.0.
 DIFFUSERS_MAIN_MIN_PYTHON = (3, 11)
 
 
@@ -11429,16 +11288,9 @@ def _diffusers_main_archive(req: Path) -> "str | None":
 
 
 def _diffusers_main_needs_dependency_pass() -> bool:
-    """For the setup fast path: is the resident Diffusers the wrong one for the requested mode?
-
-    The fast path skips this script whenever the core package is current, so without this an
-    install that never ran 11c (updated by an installer that predates it, or opted back in) stays
-    on the release until the next version bump. The same gates as 11c decide whether the pass
-    could install the build at all, so a host with neither git nor the zip route keeps its fast
-    path. A pass that tried
-    and failed records "failed" and also keeps it: without that, a host that cannot reach
-    github.com would repeat the whole dependency pass on every update.
-    """
+    """Is the resident Diffusers the wrong build for the mode? Hosts with neither git nor the zip
+    route keep the fast path, and a recorded failure also keeps it, so an unreachable github.com
+    does not retry each update."""
     req = REQ_ROOT / "diffusers-main.txt"
     if not req.is_file() or not _diffusers_main_active(req):
         # Not same-version damage: 11b's version check would skip it and force the pass on every update.
@@ -11510,11 +11362,7 @@ def _repair_diffusers_release() -> int:
 
 
 def _repair_diffusers_main() -> int:
-    """11c on its own, for the backend's startup self-heal: 0 installed, 1 nothing to do, 2 failed.
-
-    An update from a release that predates 11c runs that release's installer, which never installs
-    the build; the backend that starts afterwards is the first new code such a host runs.
-    """
+    """Self-heal runs 11c only: 0 installed, 1 nothing to do, 2 failed; old installers skip it."""
     import time
 
     global USE_UV, _STEP, _TOTAL
@@ -11591,9 +11439,11 @@ def _prefetch_diffusers_main() -> int:
         else:
             actual_req, temp_reqs = _effective_requirements(req)
             # Same constraints as the install, or its resolve misses the cache.
-            constraints = (
-                ["-c", _uv_safe_path(CONSTRAINTS)] if release and CONSTRAINTS.is_file() else []
-            )
+            constraints = []
+            if release and CONSTRAINTS.is_file():
+                _constraints_file, _constraint_temps = _effective_constraints()
+                temp_reqs.extend(_constraint_temps)
+                constraints = ["-c", _uv_safe_path(_constraints_file)]
             cmd = _build_uv_cmd(args) + constraints + ["-r", _uv_safe_path(actual_req)]
         cmd, env = _pinned_cmd_and_env(cmd)
         result = subprocess.run(
@@ -11612,6 +11462,57 @@ def _prefetch_diffusers_main() -> int:
             _safe_print(_redact_install_output(result.stdout))
         return 2
     return 0
+
+
+HNSW_INSTALLER = SCRIPT_DIR / "install_hnsw_prebuilt.py"
+_HNSW_OK = {"ready", "already", "disabled"}
+
+
+def _hnsw_auto_install_disabled() -> bool:
+    return os.environ.get("RAG_VEC_ANN_AUTO_INSTALL", "1").strip().lower() in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
+def _hnsw_prefetch() -> bool:
+    return os.environ.get("UNSLOTH_HNSW_PREFETCH", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _hnsw_prebuilt_step() -> None:
+    """11e. Optional HNSW pair; never fails the install (RAG falls back to exact search).
+
+    On demand by default: the backend fetches it the first time a knowledge base is large enough
+    to use it (core/rag/hnsw_runtime.py), so most installs never download it. UNSLOTH_HNSW_PREFETCH=1
+    installs it now, e.g. on a machine that will be offline later."""
+    if _hnsw_auto_install_disabled():
+        _progress("HNSW search (disabled)")
+        _record_step("hnsw-prebuilt", "disabled")
+        return
+    if not _hnsw_prefetch():
+        _progress("HNSW search (on demand)")
+        _record_step("hnsw-prebuilt", "on-demand")
+        return
+    _progress("HNSW search")
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_unsloth_install_hnsw_prebuilt", HNSW_INSTALLER
+        )
+        module = importlib.util.module_from_spec(spec)
+        # Registered first: dataclasses resolve string annotations through sys.modules.
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        result = module.ensure(sys.executable)
+        status, detail = str(result.get("status")), str(result.get("detail") or "")
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - an optional accelerator
+        status, detail = "failed", f"{type(exc).__name__}: {exc}"
+    _record_step("hnsw-prebuilt", status)
+    if status not in _HNSW_OK:
+        _note(
+            f"HNSW search unavailable ({status}: {detail}); large knowledge bases use exact search"
+        )
 
 
 def _diffusers_main_step() -> None:
@@ -11645,10 +11546,8 @@ def _diffusers_main_step() -> None:
         _progress("diffusers main (opted out, skipped)")
         return
     if sys.version_info < DIFFUSERS_MAIN_MIN_PYTHON:
-        # Diffusers main needs 3.11, and the release pin covers 3.10 and 3.9, so those are supported
-        # paths this can never satisfy. Unmarked, pip would clone the repository and only then reject
-        # its requires-python, and since the build can never become resident that clone repeats on
-        # every install and update forever.
+        # Below 3.11 pip would clone diffusers main, then reject it, repeating the clone on every
+        # update.
         _progress("diffusers main (skipped, needs python 3.11)")
         return
     req = REQ_ROOT / "diffusers-main.txt"
@@ -11739,7 +11638,8 @@ def _git_remote_commit(
     env.setdefault("GIT_ASKPASS", "echo")
     try:
         probe = subprocess.run(
-            [exe, "ls-remote", "--", url, revision],
+            # A pattern-filtered ls-remote omits the peeled line unless it is asked for.
+            [exe, "ls-remote", "--", url, revision, f"{revision}^{{}}"],
             capture_output = True,
             text = True,
             encoding = "utf-8",
@@ -11758,8 +11658,8 @@ def _git_remote_commit(
         if ref and _COMMIT_REVISION_RE.fullmatch(sha):
             rows[ref] = sha.lower()
     for ref in (
-        f"refs/tags/{revision}^{{}}",
         f"refs/heads/{revision}",
+        f"refs/tags/{revision}^{{}}",
         f"refs/tags/{revision}",
         revision,
     ):
@@ -11788,11 +11688,7 @@ def _uv_version() -> "str | None":
 
 
 def _installer_python_tag() -> str:
-    """The interpreter's ABI tag, free-threaded builds included.
-
-    Recorded beside `python`, which carries only the version: a GIL and a free-threaded
-    3.14 install the same version string and cannot load each other's extensions.
-    """
+    """ABI tag with t for free-threaded builds, since the plain version cannot tell them apart."""
     return "{}{}{}".format(
         sys.version_info.major,
         sys.version_info.minor,
@@ -11801,12 +11697,7 @@ def _installer_python_tag() -> str:
 
 
 def _patch_metadata_is_pending() -> bool:
-    """Whether any METADATA the single-env patch owns still matches a pattern it rewrites.
-
-    The patch is idempotent, so re-running it on a settled install rewrites nothing and costs
-    a subprocess plus a metadata walk. Asking first is the same walk without the interpreter
-    start; on a fresh venv, where the data-designer steps just ran, the caller does not ask.
-    """
+    """Asks if the idempotent patch has rewrites left, without its subprocess; fresh venvs skip the ask."""
     try:
         sys.path.insert(0, str(SINGLE_ENV))
         try:
@@ -11874,11 +11765,7 @@ def _is_plugin_build_artifact(relative: Path) -> bool:
 
 
 def _local_plugin_digest(plugin_dir: Path) -> "str | None":
-    """One sha256 over a local plugin tree, so an edited seed plugin reinstalls.
-
-    Sorted (relpath, bytes): a directory listing has no order, and a digest that
-    depended on one would differ between two byte-identical trees.
-    """
+    """sha256 over the plugin tree sorted by (relpath, bytes), so byte-identical trees digest the same."""
     import hashlib
 
     if not plugin_dir.is_dir():
@@ -11929,13 +11816,8 @@ def _installer_replaced() -> bool:
 
 
 def _rerun_replaced_installer() -> int:
-    """Finish the pass with the installer the update just installed.
-
-    Without this every step a release adds is skipped by the update that installs it: the old
-    process upgrades the package in step 3 and completes its own step list. A subprocess rather
-    than an exec, because on Windows os.exec* returns to the caller while the child runs. It starts
-    after the pass lock is released, so the rerun does not read its parent as a contending peer.
-    """
+    """Reruns the new installer as a subprocess (os.exec returns early on Windows) after releasing
+    the pass lock, so it is not a contending peer; else steps a release adds are skipped."""
     _note("the update replaced this installer; finishing with the new version")
     try:
         # The child shares the descriptors, so flush first or our buffered output lands after its output.
@@ -11989,7 +11871,7 @@ def install_python_stack() -> int:
     local_repo = os.environ.get("STUDIO_LOCAL_REPO", "")
     # Clean-machine CI overlays only unsloth, not the full local source pair.
     ci_source_overlay = os.environ.get("UNSLOTH_CI_SOURCE_OVERLAY", "")
-    # Includes lettered steps 8b, 8c (Windows), 11b, 11c, 13b; 11c always spends its slot.
+    # Includes lettered steps 8b, 8c (Windows), 11b, 11c, 11e, 13b; 11c and 11e always spend their slot.
     base_total = 14 if IS_WINDOWS else 15
     if IS_WINDOWS:
         base_total += 1  # 8c, gated exactly as the step is
@@ -12002,12 +11884,13 @@ def install_python_stack() -> int:
             base_total += 1  # torch final repair (step 13), Linux
         else:
             base_total += 1  # torch flavor invariant (step 13w), Windows
-    if IS_MAC_ARM and not NO_TORCH:
+    if IS_MAC_ARM:
         base_total += 1  # MLX stack, same gate as the step itself
         # Re-resolve after the core phase may move unsloth-zoo; same gate, so the slot is always spent.
         base_total += 1  # MLX stack re-resolve
     if IS_MAC_ARM:
         base_total += 1  # MLX grammar engine (step 11d), same gate as the step itself
+    base_total += 1  # HNSW pair (step 11e), every platform
     if NO_TORCH and not skip_base:
         # no-torch runtime deps get their own slot inside the core step.
         base_total += 1
@@ -12100,9 +11983,7 @@ def install_python_stack() -> int:
     # guarantees an installer, not a current trust store.
     _ensure_trust_floor()
 
-    # A superseded dist-info makes version() and every RECORD consumer choose
-    # an arbitrary package version. Repair it before any fast package operation,
-    # including installer handoffs that set skip_base after their own upgrade.
+    # Stale dist-info makes version() arbitrary; repair before any fast op, even skip_base.
     if not _repair_duplicate_core_metadata(
         (package_name, "unsloth-zoo"),
         local_repo = local_repo,
@@ -12114,11 +11995,10 @@ def install_python_stack() -> int:
     if not _repair_damaged_core_payload(_core_package_names(package_name), local_repo = local_repo):
         return 1
 
-    # macOS arm64: not keyed off skip_base (fresh installs still need MLX), not on --no-torch. Pins align
-    # with utils/mlx_repair.py and unsloth-zoo. None when the MLX step did not run.
-    _mlx_vlm_spec_used: Optional[str] = None
-    _mlx_lm_spec_used: Optional[str] = None
-    if IS_MAC_ARM and not NO_TORCH:
+    # macOS arm64: not keyed off skip_base (fresh installs still need MLX); --no-torch too, MLX needs no
+    # torch. Pins align with utils/mlx_repair.py and unsloth-zoo. None when the MLX step did not run.
+    _mlx_specs_used: Optional[tuple[str, ...]] = None
+    if IS_MAC_ARM:
         # Both branches spend the slot, so the denominator does not depend on the host.
         if _mlx_pins_are_installable():
             # _may_skip_on_evidence too, and the arm64 overrides digest: UV_OVERRIDE shapes MLX's graph.
@@ -12137,15 +12017,12 @@ def install_python_stack() -> int:
                     "--no-cache-dir",
                     # Never a bare --upgrade, which re-resolves every transitive dependency.
                     *[arg for name in _MLX_NAMES for arg in ("--upgrade-package", name)],
-                    *_MLX_PINS,
-                    _mlx_lm_spec_for_installed_zoo(),
-                    _mlx_vlm_spec_for_installed_zoo(),
+                    *_mlx_specs_for_installed_zoo(),
                 )
-            # Inside the MLX slot, after the pins it runs on; its own check, so a satisfied
-            # stack still gets a missing engine.
-            _install_mlx_diffusion_engine()
-            _mlx_vlm_spec_used = _mlx_vlm_spec_for_installed_zoo()
-            _mlx_lm_spec_used = _mlx_lm_spec_for_installed_zoo()
+            # After MLX pins, even if satisfied; not on --no-torch (mflux declares torch).
+            if not NO_TORCH:
+                _install_mlx_diffusion_engine()
+            _mlx_specs_used = _mlx_specs_for_installed_zoo()
         else:
             _progress("MLX stack (skipped, no wheel for this macOS or Python)")
             _note(
@@ -12235,15 +12112,10 @@ def install_python_stack() -> int:
     if _installer_replaced():
         raise _InstallerReplaced
 
-    # The MLX step honoured the OLD zoo's mlx-vlm range; re-resolve when the declared range moved,
-    # since the startup self-heal will not correct it.
-    if IS_MAC_ARM and not NO_TORCH:
-        _mlx_vlm_spec_now = _mlx_vlm_spec_for_installed_zoo()
-        _mlx_lm_spec_now = _mlx_lm_spec_for_installed_zoo()
-        if _mlx_vlm_spec_used is None or (_mlx_vlm_spec_now, _mlx_lm_spec_now) == (
-            _mlx_vlm_spec_used,
-            _mlx_lm_spec_used,
-        ):
+    # The MLX step followed the OLD zoo; the startup self-heal will not correct a moved pin or range.
+    if IS_MAC_ARM:
+        _mlx_specs_now = _mlx_specs_for_installed_zoo()
+        if _mlx_specs_used is None or _mlx_specs_now == _mlx_specs_used:
             _progress("MLX stack (zoo unchanged, skipped)")
         else:
             _progress("MLX stack (re-resolved for the new zoo)")
@@ -12252,9 +12124,7 @@ def install_python_stack() -> int:
                 "Installing MLX stack for the upgraded unsloth-zoo",
                 "--no-cache-dir",
                 *[arg for name in _MLX_NAMES for arg in ("--upgrade-package", name)],
-                *_MLX_PINS,
-                _mlx_lm_spec_now,
-                _mlx_vlm_spec_now,
+                *_mlx_specs_now,
             )
 
     if not skip_base:
@@ -12295,38 +12165,23 @@ def install_python_stack() -> int:
         _ensure_xpu_triton()
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
-        import re as _re_win
-
-        def _win_amd_smi_has_gpu(stdout: str) -> bool:
-            return bool(_re_win.search(r"(?im)^gpu\s*[:\[]\s*\d", stdout))
-
         _win_amd_gpu = False
-        for _wcmd, _check_fn in (
-            (["hipinfo"], lambda out: "gcnarchname" in out.lower()),
-            (["amd-smi", "list"], _win_amd_smi_has_gpu),
-        ):
-            _wexe = shutil.which(_wcmd[0])
-            if not _wexe:
-                continue
-            # Skip amd-smi without a HIP SDK (UAC prompt); only a best-effort note is lost.
-            if _wcmd[0] == "amd-smi" and not _amd_smi_allowed():
-                continue
+        _hipinfo = shutil.which("hipinfo")
+        if _hipinfo:
             try:
                 _wr = subprocess.run(
-                    [_wexe, *_wcmd[1:]],
+                    [_hipinfo],
                     stdout = subprocess.PIPE,
                     stderr = subprocess.DEVNULL,
                     text = True,
                     encoding = "utf-8",
                     errors = "replace",
                     timeout = 10,
-                    env = _amd_smi_env() if _wcmd[0] == "amd-smi" else None,
                 )
+                # Any exit code: hipinfo can crash after printing gcnArchName (#6043).
+                _win_amd_gpu = "gcnarchname" in _wr.stdout.lower()
             except Exception:
-                continue
-            if _wr.returncode == 0 and _check_fn(_wr.stdout):
-                _win_amd_gpu = True
-                break
+                pass
         if _win_amd_gpu and not _rocm_windows_torch_installed:
             _note(
                 "AMD GPU detected but ROCm PyTorch could not be auto-installed. "
@@ -12372,6 +12227,7 @@ def install_python_stack() -> int:
         _progress("flash-attn")
         _ensure_flash_attn()
         _remove_stale_ssm_kernels()
+        _ensure_int8_gemm()
 
     # 8. Unsloth dependencies
     if not _skip_step(REQ_ROOT / "studio.txt", "Unsloth Studio deps", no_deps = False):
@@ -12484,6 +12340,8 @@ def install_python_stack() -> int:
             except SystemExit:
                 _note(f"{_LLGUIDANCE_PIN} failed to install; MLX response_format stays unavailable")
 
+    _hnsw_prebuilt_step()
+
     # 12. Patch metadata for single-env compatibility
     _finalize_ran = _dd_deps_ran or _dd_ran or _patch_metadata_is_pending()
     _progress("finalizing" if _finalize_ran else "finalizing (satisfied, skipped)")
@@ -12544,6 +12402,10 @@ def install_python_stack() -> int:
 
     # 13x. Optional win_arm64 features excluded by metadata; after the invariant so xformers matches torch.
     _install_wheelhouse_optionals()
+
+    # 13y. The repairs above can land torchvision 0.26+ after studio.txt put datasets 4.3.0 down.
+    if not NO_TORCH:
+        _ensure_datasets_tolerates_torchvision()
 
     # 13b. torchcodec pinned to the torch minor (markers cannot see torch); after the repair. On a probe
     # timeout read installed metadata rather than guess.
@@ -12766,7 +12628,7 @@ def install_python_stack() -> int:
 
     # 16. Apple Silicon: warn when the installed MLX stack is unusable, or the app silently comes up
     # chat-only. After the manifest: the probe can hang its full timeout.
-    if IS_MAC_ARM and not NO_TORCH:
+    if IS_MAC_ARM:
         _report_mlx_stack_health(skipped = _STEP_RESULTS.get("mlx") == "skipped")
 
     _step(_LABEL, "installed")

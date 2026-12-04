@@ -129,11 +129,7 @@ def requirement_digests(req_root: Optional[Path] = None) -> Dict[str, str]:
 
 
 def digest_file(path) -> Optional[str]:
-    """sha256 of one file, or None when it is absent or unreadable.
-
-    None is never equal to a recorded digest, so an input that cannot be read
-    forces the step that consumes it to run. That is the safe direction.
-    """
+    """sha256 of a file, or None if absent or unreadable; None never matches, forcing a rerun."""
     try:
         return _sha256(Path(path))
     except (TypeError, ValueError):
@@ -157,13 +153,8 @@ def _canonical(name: str) -> str:
 
 
 def _metadata_scan_paths() -> List[str]:
-    """This interpreter's site-packages roots, excluding inherited sys.path entries.
-
-    Deduplicated by real path, not by string: purelib hardcodes `lib` while
-    platlib follows sys.platlibdir, so a lib64 build (Fedora, SuSE) names one
-    directory twice through venv's lib64 -> lib symlink. Scanning both would
-    report every package twice and turn a healthy venv into a conflict.
-    """
+    """Site-packages roots minus inherited sys.path entries, deduplicated by real path: purelib
+    hardcodes lib while platlib follows sys.platlibdir, so lib64 builds would list a dir twice."""
     import sysconfig
 
     paths: List[str] = []
@@ -360,13 +351,8 @@ def metadata_conflict(versions: Sequence[str]) -> bool:
 
 
 def _metadata_is_inconsistent(dist_name: str, versions: Optional[List[str]] = None) -> bool:
-    """Duplicated, unreadable, or standing on a record pip will not honour.
-
-    A sole `~` backup is the case a version count cannot see: one readable
-    version, so nothing looks wrong, while pip refuses the directory and the
-    package tree is usually renamed away with it. Left unflagged, the fast path
-    calls the package up to date and skips the pass that would reinstall it.
-    """
+    """Flags duplicated, unreadable or pip-ignored metadata; a sole ~ backup is invisible to a
+    version count yet pip refuses it, so the fast path must not skip the repairing reinstall."""
     if versions is None:
         versions = installed_versions(dist_name)
     return bool(metadata_conflict(versions) or pip_backup_metadata_paths(dist_name))
@@ -442,13 +428,7 @@ def _publish_json(
 
 @contextlib.contextmanager
 def _manifest_lock(root: Optional[Path] = None):
-    """Hold an exclusive lock on LOCK_NAME for the block. Never raises.
-
-    Best effort: this module has to run inside a half-built venv, so a filesystem that cannot
-    lock (a network mount, a read-only prefix, no fcntl or msvcrt) proceeds unserialised
-    rather than failing an install, as it did before this existed. The deadline below bounds
-    the retries, not one stalled syscall.
-    """
+    """Non-raising lock on LOCK_NAME: no-lock mounts run unserialised; deadline bounds retries."""
     handle = None
     locked = False
     try:
@@ -699,8 +679,7 @@ def write_manifest(
     woa_torch_index: Optional[str] = None,
     extra: Optional[Dict[str, object]] = None,
 ) -> Optional[Path]:
-    """Record a completed install. Never raises: no manifest reads as incomplete,
-    which is the safe answer."""
+    """Record a completed install; never raises, and a missing manifest reads as incomplete."""
     payload = {
         "schema": MANIFEST_SCHEMA,
         "completed_at_ms": int(time.time() * 1000),
@@ -813,12 +792,8 @@ def no_torch_marker_path(root: Optional[Path] = None) -> Path:
 
 
 def set_no_torch_marker(no_torch: bool, root: Optional[Path] = None) -> None:
-    """Record the mode outside the completion manifest. Never raises.
-
-    Written before the dependency pass so an interrupted install still knows what
-    it was building. Removed when torch is wanted, so migrating out of no-torch
-    does not leave a stale marker behind.
-    """
+    """Records no-torch mode outside the completion manifest before the dependency pass so an
+    interrupted install keeps it; removed when torch is wanted. Never raises."""
     path = no_torch_marker_path(root)
     try:
         if no_torch:
@@ -830,12 +805,7 @@ def set_no_torch_marker(no_torch: bool, root: Optional[Path] = None) -> None:
 
 
 def recorded_no_torch(root: Optional[Path] = None) -> Optional[bool]:
-    """The mode this venv was installed with, or None when unknown.
-
-    None means nothing recorded it: no manifest key and no marker. Callers must
-    fall back to their own detection on None and never to False, so an install
-    made before either existed is not silently switched out of no-torch mode.
-    """
+    """Recorded no-torch mode, None if unknown; never read None as False (old installs flip)."""
     manifest = read_manifest(root)
     if manifest is not None:
         value = manifest.get("no_torch")
@@ -852,18 +822,8 @@ def recorded_no_torch(root: Optional[Path] = None) -> Optional[bool]:
 
 
 def recorded_torch_flavor(root: Optional[Path] = None) -> Optional[str]:
-    """The torch flavor this venv was installed with, or None when unknown.
-
-    None means nothing recorded it: no manifest, or one written before the key
-    existed. Callers must treat None as "unknown" and fall back to their own
-    detection, never as "cpu" -- claiming a flavor nobody selected would let a
-    repair reinstall over a deliberate build.
-
-    There is no marker companion here (unlike no_torch): the manifest is dropped
-    before every dependency pass, so this answers only for the PREVIOUS install,
-    which is exactly the question a repair asks. A run whose own setup script
-    exported the flavor never reaches this.
-    """
+    """Torch flavor, or None when unknown: never read None as cpu, or repairs clobber deliberate
+    builds; no marker, as the manifest drops each pass; setup-exported runs never reach this."""
     manifest = read_manifest(root)
     if manifest is None:
         return None
@@ -875,15 +835,8 @@ def recorded_torch_flavor(root: Optional[Path] = None) -> Optional[str]:
 
 
 def recorded_torch_flavor_was_pinned(root: Optional[Path] = None) -> bool:
-    """Whether the recorded flavor was NAMED rather than automatically selected.
-
-    False when nothing recorded it, including a manifest written before the key
-    existed. That is the safe direction here and the opposite of the usual "unknown
-    falls back to the old behaviour": treating an unproven CPU record as deliberate is
-    what leaves a host that has since gained a GPU with no repair offered at all, which
-    is the failure this whole field exists to distinguish. A repair is something the
-    user can decline; a silently CPU-only GPU box is not.
-    """
+    """Whether the recorded flavor was named rather than auto-selected; False when unrecorded, since
+    an unproven CPU record would look deliberate and block GPU repair."""
     manifest = read_manifest(root)
     if manifest is None:
         return False
@@ -892,11 +845,7 @@ def recorded_torch_flavor_was_pinned(root: Optional[Path] = None) -> bool:
 
 
 def _parse_requirement_line(line: str) -> Optional[Tuple[str, str, str]]:
-    """(distribution name, marker, specifier) for a requirement, or None.
-
-    Covers what studio.txt uses: names, specifiers, inline comments, markers.
-    pip flags are skipped.
-    """
+    """Parses a requirement line to (name, marker, specifier); None for blanks and pip flags."""
     text = line.split("#", 1)[0].strip()
     if not text or text.startswith("-"):
         return None
@@ -947,17 +896,31 @@ def _version_satisfies(version: str, specifier: str) -> bool:
         return False
 
 
+# torchvision 0.26 dropped io.VideoReader, which datasets < 4.8.4 imports unguarded; the installer
+# swaps the datasets pin for this one under torchvision 0.26+, so boot checks must accept it.
+DATASETS_VIDEOREADER_SAFE_SPEC = "datasets==4.8.4"
+
+
+def torchvision_lacks_videoreader(version: Optional[str]) -> bool:
+    match = re.match(r"\s*(\d+)\.(\d+)", version or "")
+    return bool(match) and (int(match.group(1)), int(match.group(2))) >= (0, 26)
+
+
+def _torchvision_version(installed: Optional[Dict[str, str]]) -> Optional[str]:
+    if installed is not None:
+        return installed.get("torchvision")
+    try:
+        from importlib.metadata import version
+        return version("torchvision")
+    except Exception:
+        return None
+
+
 def missing_requirements(
     req_file: Optional[Path] = None, installed: Optional[Dict[str, str]] = None
 ) -> List[str]:
-    """Distribution names that are missing or outside their required versions.
-
-    Checked via importlib.metadata, not import names, because studio.txt lists
-    PyJWT / python-docx / pymupdf whose import names (jwt, docx, fitz) differ.
-
-    `installed` (canonical distribution name -> version) checks a venv other
-    than the one running this code, which importlib.metadata cannot see.
-    """
+    """Lists missing or out-of-range distributions via importlib.metadata, since import names (jwt,
+    docx, fitz) differ; an installed mapping covers another venv it cannot see."""
     from importlib.metadata import PackageNotFoundError, distribution
 
     path = req_file or (requirements_root() / BOOT_REQUIREMENT_FILE)
@@ -974,6 +937,10 @@ def missing_requirements(
         name, marker, specifier = parsed
         if not _marker_applies(marker):
             continue
+        if _canonical(name) == "datasets" and torchvision_lacks_videoreader(
+            _torchvision_version(installed)
+        ):
+            specifier = DATASETS_VIDEOREADER_SAFE_SPEC[len("datasets") :]
         if installed is not None:
             version = installed.get(_canonical(name))
             if version is None or not _version_satisfies(version, specifier):
@@ -1199,6 +1166,17 @@ _STAGED_LAUNCHER_SUFFIXES = (".update-stale", ".update-backup", ".deleteme")
 
 _INSTALLER_REWRITTEN_NAMES = frozenset(("package-lock.json",))
 
+
+def _restored_launcher(parts: Sequence[str]) -> bool:
+    """The managed Windows launcher: an update may restore an older, smaller uv trampoline (#16897)."""
+    return (
+        len(parts) >= 2
+        and ".." in parts
+        and parts[-2].lower() == "scripts"
+        and parts[-1].lower() == _STAGED_LAUNCHER_NAME
+    )
+
+
 # `npm run build` rehashes every asset, so RECORD names files our setup deleted.
 _INSTALLER_REGENERATED_TREES = (("studio", "frontend", "dist"),)
 
@@ -1229,10 +1207,7 @@ def _staged_beside(target) -> bool:
 
 
 def _within(target: Path, anchor: Path) -> bool:
-    """Whether a parent-relative row lands inside the environment.
-
-    One outside it belongs to something else, which reinstalling ours cannot fix.
-    """
+    """True if a parent-relative row lands inside the env; outside rows are not ours to fix."""
     try:
         resolved = target.resolve()
     except OSError:
@@ -1385,6 +1360,7 @@ def _scan_payload_files(
                         and row[2]
                         and row[2].isdigit()
                         and parts[-1] not in _INSTALLER_REWRITTEN_NAMES
+                        and not _restored_launcher(parts)
                         and info.st_size < int(row[2])
                     ):
                         found.append(f"{rel} is {info.st_size} bytes, expected {row[2]}")
@@ -1590,12 +1566,8 @@ def _sidecar_damaged_files(
     budget_seconds: float = SIDECAR_SCAN_BUDGET_SECONDS,
     required: Sequence[str] = (),
 ) -> List[str]:
-    """RECORD rows under a sidecar that are gone, truncated, or built for another CPython.
-
-    Fails open everywhere: the caller's answer to a finding is to delete several hundred
-    MB and refetch, so anything unreadable reports nothing rather than guessing. Bounded,
-    because no installer wraps this in a timeout and a stalled mount would wedge setup.
-    """
+    """Finds sidecar RECORD rows that are gone, truncated or built for another CPython; fails open
+    as findings trigger large deletes; time-bounded as stalled mounts wedge setup."""
     import csv
     import io
     import stat

@@ -47,8 +47,7 @@ env:
   # the last ROCm with gfx906 kernels: the default base for rocm_gfx=gfx906
   GFX906_ROCM_VERSION: '6.3.4'
 
-# On main each RUN gets its own group so a pending run is not discarded. Never cancel in
-# progress: a half-pushed digest is worse than a briefly stale :latest.
+# Per-run group on main; never cancel, since a half-pushed digest is worse than stale :latest.
 concurrency:
   group: docker-publish-rocm-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || '' }}
   cancel-in-progress: false
@@ -58,8 +57,7 @@ permissions:
   contents: read
 
 jobs:
-  # Resolve refs to commits: docker caches RUN layers on the command string, so a mutable "main"
-  # would reuse a stale pip layer.
+  # Pin to commits: docker caches RUN layers by command, so a mutable main reuses stale pip.
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -91,11 +89,12 @@ jobs:
               SHA="$REF"
           else
               # ls-remote exits 0 even with no match, so non-zero means the remote was unreachable.
-              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth "$REF")"; then
+              # Prefer the peeled ^{} line: an annotated tag's own sha is not a commit.
+              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth "$REF" "${REF}^{}")"; then
                   echo "::error::unslothai/unsloth unreachable; cannot freeze ref '${REF}' to a sha"
                   exit 1
               fi
-              SHA="$(printf '%s\n' "$LS_OUT" | awk 'NR==1{print $1}')"
+              SHA="$(printf '%s\n' "$LS_OUT" | awk 'NR==1{s=$1; r=$2} $2==r"^{}"{s=$1} END{print s}')"
               [ -n "$SHA" ] || SHA="$REF"
           fi
           echo "ref=${SHA}" >> "$GITHUB_OUTPUT"
@@ -126,11 +125,11 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
               SHA="$REF"
           else
-              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth-zoo "$REF")"; then
+              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth-zoo "$REF" "${REF}^{}")"; then
                   echo "::error::unslothai/unsloth-zoo unreachable; cannot freeze ref '${REF}' to a sha"
                   exit 1
               fi
-              SHA="$(printf '%s\n' "$LS_OUT" | awk 'NR==1{print $1}')"
+              SHA="$(printf '%s\n' "$LS_OUT" | awk 'NR==1{s=$1; r=$2} $2==r"^{}"{s=$1} END{print s}')"
               [ -n "$SHA" ] || SHA="$REF"
           fi
           echo "ref=${SHA}" >> "$GITHUB_OUTPUT"
@@ -146,11 +145,11 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
               SHA="$REF"
           else
-              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/notebooks "$REF")"; then
+              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/notebooks "$REF" "${REF}^{}")"; then
                   echo "::error::unslothai/notebooks unreachable; cannot freeze ref '${REF}' to a sha"
                   exit 1
               fi
-              SHA="$(printf '%s\n' "$LS_OUT" | awk 'NR==1{print $1}')"
+              SHA="$(printf '%s\n' "$LS_OUT" | awk 'NR==1{s=$1; r=$2} $2==r"^{}"{s=$1} END{print s}')"
               [ -n "$SHA" ] || SHA="$REF"
           fi
           echo "commit=${SHA}" >> "$GITHUB_OUTPUT"
@@ -226,7 +225,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ secrets.DOCKER_API_KEY }}
@@ -248,8 +247,7 @@ jobs:
           file: ./docker/Dockerfile.rocm
           platforms: linux/amd64
           labels: ${{ steps.meta.outputs.labels }}
-          # No GHA cache: this ~21 GB image's layers would evict the shared cache, and weekly runs would
-          # find it cold anyway (7-day eviction).
+          # No GHA cache: ~21 GB layers evict it; weekly runs find it cold (7-day eviction).
           outputs:    type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             ROCM_VERSION=${{ needs.prepare.outputs.rocm_version }}
@@ -270,7 +268,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ secrets.DOCKER_API_KEY }}
@@ -280,6 +278,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # latest=auto would tag :latest on a v* push, and tag-studio runs last
+          flavor: latest=false
           # Override builds' sha tags carry the run id so two experiments at one commit do not collide.
           tags: |
             type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.prepare.outputs.stable == 'true' }}
@@ -327,7 +327,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ secrets.DOCKER_API_KEY }}
@@ -377,7 +377,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ secrets.DOCKER_API_KEY }}
@@ -387,6 +387,7 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: latest=false
           # format(), not a bare ${{ }}-studio: tests/python/test_docker_rocm.py matches the raw gfx line
           # by name and it must stay unique to the base.
           tags: |

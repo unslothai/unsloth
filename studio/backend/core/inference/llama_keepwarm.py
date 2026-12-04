@@ -39,8 +39,7 @@ _preview_swap_generation = 0
 # Non-zero while a preview swap loads; catches requests captured after the bump but before release.
 _preview_swap_inflight = 0
 _last_active = time.monotonic()
-# _last_active minus scheduled runs and their swaps: one run must not make the next look attended.
-# Starts at -inf: a Studio nobody has used yet is away, not in use.
+# Skips scheduled runs and swaps, else one run looks attended; unused Studio is away (-inf).
 _last_attended = float("-inf")
 _unattended: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "keepwarm_unattended", default = False
@@ -50,12 +49,15 @@ _unattended: contextvars.ContextVar[bool] = contextvars.ContextVar(
 detached_work_hold: contextvars.ContextVar = contextvars.ContextVar(
     "detached_work_hold", default = None
 )
-# The (id, quant) idle-unload last freed, so an alias/unknown request that would otherwise 503 against an empty backend
-# can reload it (set on unload, cleared on reload). The quant lets the reload restore the exact freed variant.
+# Idle-unloaded (id, quant): alias requests reload it, not 503; quant restores that variant.
 _last_unloaded_model = None
 _last_unloaded_mlx = False
+_last_unloaded_intent = None
 # Slot KV manifest saved by the idle unload; whoever pops it owns deleting its files.
 _kv_resume = None
+# Slot saves of manually unloaded GGUFs, oldest first, until that GGUF loads again.
+_unload_kv: list = []
+_loaded_by = None
 # Process-wide, not per-loop: the backend slot is shared across every event loop.
 _lifecycle_lock = threading.Lock()
 
@@ -199,8 +201,7 @@ class InferenceActivityReservation:
                 self._state = "started"
 
     def finish(self, scope = None) -> None:
-        """Balance a pending or started reservation. Idempotent. A ``scope`` the producer already
-        untracked (an external-provider request) dropped the started count itself."""
+        """Balance a reservation; idempotent. Already-untracked scopes skip the started count."""
         with self._state_lock:
             if self._state == "pending":
                 _note_unpending()
@@ -296,9 +297,7 @@ def other_non_preview_pending_count() -> int:
 
 
 def note_preview_swap() -> None:
-    """Record that a preview swap loaded a new checkpoint. A non-preview request blocked on
-    the lifecycle gate through the swap sees this counter advance and is rejected rather than
-    running against the swapped-in preview checkpoint."""
+    """Bump per preview swap; blocked non-preview requests on the lifecycle gate are rejected."""
     global _preview_swap_generation
     with _lock:
         _preview_swap_generation += 1
@@ -372,9 +371,8 @@ _RESPONSE_FAILED_SCOPE_KEY = "_unsloth_keepwarm_response_failed"
 
 
 def mark_response_failed(scope) -> None:
-    """Flag a response that returned 2xx headers but then failed, so the middleware doesn't
-    treat it as a successful non-preview completion and claim the slot for Unsloth. Safe to
-    call repeatedly; a no-op on a non-dict scope."""
+    """Flag a response that sent 2xx headers then failed, so it is not claimed as a successful
+    non-preview completion; idempotent, no-op on non-dict scope."""
     if isinstance(scope, dict):
         scope[_RESPONSE_FAILED_SCOPE_KEY] = True
 
@@ -385,14 +383,22 @@ _current_response_scope: contextvars.ContextVar = contextvars.ContextVar(
 )
 
 
+def current_request_counted() -> bool:
+    """Whether the request this context serves is in the in-flight count (an external-provider chat drops out)."""
+    scope = _current_response_scope.get()
+    return (
+        isinstance(scope, dict)
+        and bool(scope.get(_TRACKED_SCOPE_KEY))
+        and not scope.get(_UNTRACKED_SCOPE_KEY)
+    )
+
+
 def set_current_response_scope(scope) -> None:
     _current_response_scope.set(scope if isinstance(scope, dict) else None)
 
 
 def mark_current_response_failed() -> None:
-    """Flag the current response failed via the contextvar the middleware set, so an
-    OpenAI-family streaming error emitted deep in a generator (no direct scope handle)
-    still prevents the successful-response slot claim."""
+    """Flags a failed response; OpenAI-family generator stream errors still block the claim."""
     mark_response_failed(_current_response_scope.get())
 
 
@@ -401,8 +407,7 @@ _MEDIA_UNTRACKED_SCOPE_KEY = "_unsloth_keepwarm_media_untracked"
 
 
 def untrack_current_media_request(scope) -> None:
-    """Drop this request from its media tracker once the route knows it won't use the local
-    engine, so a call to a saved connection can't hold off a media swap or idle unload."""
+    """Drop this media request if not served locally so it cannot block a swap or idle unload."""
     if not isinstance(scope, dict) or scope.get(_MEDIA_UNTRACKED_SCOPE_KEY):
         return
     owner = scope.get(_MEDIA_TRACKED_SCOPE_KEY)
@@ -415,9 +420,7 @@ def untrack_current_media_request(scope) -> None:
 
 
 def untrack_current_request(scope) -> None:
-    """Drop this request from the in-flight count once the route knows it won't use the
-    local GGUF, so external-provider traffic can't trip the swap busy guard. Idempotent;
-    the middleware then skips its end-decrement."""
+    """Untrack a non-local-GGUF request so it cannot trip the swap busy guard; idempotent."""
     if not isinstance(scope, dict) or scope.get(_UNTRACKED_SCOPE_KEY):
         return
     scope[_UNTRACKED_SCOPE_KEY] = True
@@ -511,8 +514,7 @@ def cancel_preview_serializer_wait(scope) -> None:
 
 
 def inference_lifecycle_gate():
-    """The gate a model swap holds so new inference can't start mid-load. Process-
-    wide, so a swap on one loop blocks inference starting on any other loop."""
+    """Process-wide gate held by model swaps: inference on any loop cannot start mid-load."""
     return _unload_gate()
 
 
@@ -522,9 +524,19 @@ def model_load_gate():
 
 def note_model_loaded(backend = None) -> None:
     """Stamp activity and synchronously drop any reload stash."""
+    global _loaded_by
     _note_activity()
+    gguf = getattr(backend, "_gguf_path", None)
+    if gguf:
+        from utils.account_context import current_account_id
+        _loaded_by = (str(gguf), current_account_id())
     resume = take_kv_resume()
     _set_last_unloaded(None)
+    kept = _take_unload_kv(gguf)
+    if kept is not None and (resume is None or resume.get("gguf") != kept.get("gguf")):
+        resume, kept = kept, resume
+    if kept:
+        _delete_resume_files(kept)
     if resume is None:
         return
     if backend is not None:
@@ -549,12 +561,22 @@ def stash_is_mlx(identity) -> bool:
         return _last_unloaded_mlx and _last_unloaded_model is identity
 
 
-def _set_last_unloaded(value, mlx: bool = False) -> None:
-    global _last_unloaded_model, _last_unloaded_mlx, _kv_resume
+def get_last_unloaded_intent(identity):
+    with _lock:
+        return _last_unloaded_intent if _last_unloaded_model is identity else None
+
+
+def _set_last_unloaded(
+    value,
+    mlx: bool = False,
+    intent = None,
+) -> None:
+    global _last_unloaded_model, _last_unloaded_mlx, _last_unloaded_intent, _kv_resume
     stale = None
     with _lock:
         _last_unloaded_model = value
         _last_unloaded_mlx = mlx and value is not None
+        _last_unloaded_intent = intent if value is not None else None
         if value is None and _kv_resume is not None:
             stale, _kv_resume = _kv_resume, None
     if stale:
@@ -575,15 +597,22 @@ def _delete_resume_files(manifest) -> None:
         pass
 
 
+def loaded_account(gguf) -> Optional[str]:
+    loaded = _loaded_by
+    return loaded[1] if gguf and loaded and loaded[0] == str(gguf) else None
+
+
 def _set_kv_resume(value) -> None:
     global _kv_resume
-    stale = None
+    stale = []
     with _lock:
         if _kv_resume is not None and _kv_resume is not value:
-            stale = _kv_resume
+            stale.append(_kv_resume)
         _kv_resume = value
-    if stale:
-        _delete_resume_files(stale)
+        if value is not None:
+            _trim_unload_kv(stale, keep_newest = False)
+    for old in stale:
+        _delete_resume_files(old)
 
 
 def take_kv_resume():
@@ -591,6 +620,50 @@ def take_kv_resume():
     with _lock:
         manifest, _kv_resume = _kv_resume, None
         return manifest
+
+
+def _resume_bytes(manifest) -> int:
+    total = 0
+    for entry in manifest.get("slots") or []:
+        with contextlib.suppress(OSError):
+            total += (Path(manifest.get("dir") or "") / str(entry.get("filename"))).stat().st_size
+    return total
+
+
+def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
+    """Caller holds _lock. Evicts the oldest unload saves until every kept save fits the one cap."""
+    global _kv_resume
+    from core.inference.llama_cpp import _SLOT_SAVE_MAX_BYTES
+
+    def _kept_bytes() -> int:
+        resume = _resume_bytes(_kv_resume) if _kv_resume else 0
+        return resume + sum(map(_resume_bytes, _unload_kv))
+
+    while len(_unload_kv) > (1 if keep_newest else 0) and _kept_bytes() > _SLOT_SAVE_MAX_BYTES:
+        stale.append(_unload_kv.pop(0))
+    if keep_newest and _kv_resume is not None and _kept_bytes() > _SLOT_SAVE_MAX_BYTES:
+        stale.append(_kv_resume)
+        _kv_resume = None
+
+
+def stash_unload_kv(manifest) -> None:
+    with _lock:
+        stale = [m for m in _unload_kv if m.get("gguf") == manifest.get("gguf")]
+        _unload_kv[:] = [m for m in _unload_kv if m.get("gguf") != manifest.get("gguf")]
+        _unload_kv.append(manifest)
+        _trim_unload_kv(stale, keep_newest = True)
+    for old in stale:
+        _delete_resume_files(old)
+
+
+def _take_unload_kv(gguf):
+    if not gguf:
+        return None
+    with _lock:
+        for index, manifest in enumerate(_unload_kv):
+            if manifest.get("gguf") == str(gguf):
+                return _unload_kv.pop(index)
+    return None
 
 
 def purge_kv_resume(*, origin: Optional[str] = None) -> None:
@@ -602,8 +675,13 @@ def purge_kv_resume(*, origin: Optional[str] = None) -> None:
             _kv_resume = None
         else:
             resume = None
+        unloaded = [] if origin is not None else _unload_kv[:]
+        if origin is None:
+            _unload_kv.clear()
     if resume:
         _delete_resume_files(resume)
+    for manifest in unloaded:
+        _delete_resume_files(manifest)
 
 
 def restore_kv_resume(backend, manifest) -> None:
@@ -623,9 +701,13 @@ def restore_kv_resume(backend, manifest) -> None:
             identity = getattr(backend, "_gguf_file_identity", None)
             same_gguf = callable(identity) and identity(current) == manifest.get("gguf_stat")
         if same_gguf:
-            # Nor the same file: launch overrides can invalidate KV numerics.
-            fingerprint = getattr(backend, "_slot_launch_fingerprint", None)
-            same_gguf = callable(fingerprint) and manifest.get("launch") == fingerprint()
+            # Doubles without slot_resume_fits compare the launch strictly.
+            fits = getattr(backend, "slot_resume_fits", None)
+            if callable(fits):
+                same_gguf = bool(fits(manifest))
+            else:
+                fingerprint = getattr(backend, "_slot_launch_fingerprint", None)
+                same_gguf = callable(fingerprint) and manifest.get("launch") == fingerprint()
         if same_gguf and binary and binary == getattr(backend, "_slot_save_binary", None):
             logger.info("Restoring saved slot KV onto the reloaded model")
             backend.restore_slots_for_resume(manifest)
@@ -748,8 +830,7 @@ class LlamaKeepWarmMiddleware:
                 media_keepwarm.end_request(media_owner, counted = code not in (401, 403))
             if not chat_tracked:
                 return
-            # Claim BEFORE dropping the admitted count: the preview busy guard keys on it, and decrementing
-            # first lets a preview swap in before this claim clears the wrong checkpoint.
+            # Claim before admitted count drops, or a preview swap clears the wrong checkpoint.
             if (
                 not is_preview
                 and isinstance(code, int)
@@ -781,7 +862,6 @@ class LlamaKeepWarmMiddleware:
         async def send_wrapper(message):
             if message.get("type") == "http.response.start":
                 status["code"] = message.get("status")
-            # Terminal body frame marks a clean end of a (possibly streaming) response.
             is_terminal = message.get("type") == "http.response.body" and not message.get(
                 "more_body", False
             )
@@ -828,14 +908,24 @@ def loaded_identity():
     return _loaded_identity(get_llama_cpp_backend())
 
 
-def stash_for_reload(identity) -> None:
+def launch_to_replay(backend = None):
+    if backend is None:
+        from routes.inference import get_llama_cpp_backend
+        backend = get_llama_cpp_backend()
+    launch = getattr(backend, "replay_launch", None)
+    if not backend.is_loaded or launch is None:
+        return None
+    intent = getattr(backend, "last_load_intent", None)
+    return {"kwargs": launch, "cpu_fallback": bool(getattr(intent, "cpu_fallback", False))}
+
+
+def stash_for_reload(identity, launch = None) -> None:
     """Let the next reload-only request bring ``identity`` back, as after an idle unload."""
-    _set_last_unloaded(identity)
+    _set_last_unloaded(identity, intent = launch)
 
 
 def _note_idle_unload_event(freed, reason: str = "idle") -> None:
-    """Monitor row for an idle auto-unload (or a swap, via ``reason``). Best-effort; uses the
-    stash's advertised repo id so the row never shows the on-disk load path."""
+    """Best-effort monitor row for idle unload/swap; shows advertised repo id, not the path."""
     try:
         from core.inference.api_monitor import api_monitor
         from core.inference.model_ids import public_model_id
@@ -858,9 +948,8 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
     )
 
     def _user_pinned(b) -> bool:
-        """Whether the setting spares this model. Re-read like the other
-        settings: a KV save can outlive the user turning this on. getattr keeps
-        a foreign backend (tests) on the old unload-everything path."""
+        """Whether the API-only setting spares this model; re-read like other settings, since a KV
+        save can outlive the toggle. getattr keeps foreign backends on the unload-all path."""
         return get_auto_unload_api_only() and getattr(b, "_loaded_by_user_action", False)
 
     seen_model = None
@@ -933,6 +1022,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         if manifest:
                             _delete_resume_files(manifest)
                         continue
+                    launch = launch_to_replay(backend) if mlx is None else None
                     try:
                         if mlx is None:
                             await asyncio.to_thread(backend.unload_model)
@@ -942,7 +1032,9 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         if manifest:
                             _delete_resume_files(manifest)
                         raise
-                    _set_last_unloaded(freed, mlx = mlx is not None)  # let an alias request reload it
+                    _set_last_unloaded(
+                        freed, mlx = mlx is not None, intent = launch
+                    )  # let an alias request reload it
                     if manifest and freed:
                         _set_kv_resume({"identity": freed, "origin": "idle", **manifest})
                         logger.info("Idle auto-unload: saved chat KV for restore on reload")

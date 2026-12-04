@@ -12,12 +12,19 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useChatRuntimeStore } from "@/features/chat";
 // From the keys module, not the barrel or the store: both are in an import cycle with this file,
 // so the key was still in its temporal dead zone when the module-scope list below read it, killing
 // the module graph. The keys module imports nothing, so it is always evaluated first.
-import { SIDEBAR_ORGANIZATION_STORAGE_KEY } from "@/features/chat/stores/sidebar-organization-keys";
+import { SIDEBAR_ORGANIZATION_STORAGE_KEY, SIDEBAR_SYNC_BASELINE_KEY } from "@/features/chat/stores/sidebar-organization-keys";
 import {
   LOADED_MODELS_PREFERENCE_KEYS,
   setShowLoadedModels,
@@ -42,6 +49,12 @@ import {
   setSpellCheck,
   useSpellCheck,
 } from "@/lib/spellcheck";
+import {
+  TIME_FORMAT_STORAGE_KEY,
+  type TimeFormat,
+  setTimeFormat,
+  useTimeFormat,
+} from "@/lib/time-format";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
@@ -63,6 +76,7 @@ import {
   updateUploadLimitSettings,
 } from "../api/upload-limit";
 import { loadCloseToTray, updateCloseToTray } from "../api/close-to-tray";
+import { loadKeepAwake, updateKeepAwake } from "../api/keep-awake";
 import { loadTrayIconVisible, updateTrayIconVisible } from "../api/tray-icon";
 import { loadLaunchAtLogin, updateLaunchAtLogin } from "../api/launch-at-login";
 import { useIsAccountOwner } from "@/features/auth";
@@ -71,21 +85,21 @@ import {
   LIBRARY_SETTINGS_STORAGE_KEY,
   LIBRARY_VIEW_STORAGE_KEY,
 } from "@/features/library";
+import { readPending, writePending } from "../lib/client-prefs-pending";
 import { DesktopInstallTypeControl } from "../components/full-install-dialog";
 import { ChangePasswordDialog } from "../components/change-password-dialog";
 import { DesktopRepairControl } from "../components/desktop-repair-control";
-import {
-  DesktopUpdateControl,
-  DesktopUpdateNote,
-} from "../components/desktop-update-control";
+import { DesktopUpdateControl } from "../components/desktop-update-control";
 import { DocumentsRagSection } from "../components/documents-rag-section";
 import { LanguageSelect } from "../components/language-select";
 import {
   DOWNLOAD_DIR_STORAGE_KEY,
   TRANSPORT_MODE_STORAGE_KEY,
 } from "@/features/hub";
+import { DownloadSpeedLimitRow } from "../components/download-speed-limit-row";
 import { DownloadTransportRow } from "../components/download-transport-row";
 import { HubSettingsSection } from "../components/hub-settings-section";
+import { MlWarmupSection } from "../components/ml-warmup-section";
 import { NotificationFrequencySelect } from "../components/notification-frequency-select";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
@@ -125,9 +139,11 @@ const PREFS_KEYS: string[] = [
   "theme",
   "palette",
   "unsloth_appearance_customization",
+  "unsloth_window_material",
   INTERFACE_SCALE_STORAGE_KEY,
   LOCALE_STORAGE_KEY,
   SPELLCHECK_STORAGE_KEY,
+  TIME_FORMAT_STORAGE_KEY,
   // UI state
   "sidebar_pinned",
   "sidebar_width",
@@ -137,6 +153,7 @@ const PREFS_KEYS: string[] = [
   LIBRARY_VIEW_STORAGE_KEY,
   LIBRARY_CHATS_PREFS_STORAGE_KEY,
   SIDEBAR_ORGANIZATION_STORAGE_KEY,
+  SIDEBAR_SYNC_BASELINE_KEY,
   "unsloth_settings_active_tab",
   SETTINGS_PANEL_PREFS_STORAGE_KEY,
   // Rebound chords, so a bad binding has an escape hatch.
@@ -148,6 +165,9 @@ const PREFS_KEYS: string[] = [
   CHAT_PROJECT_ATTACHMENT_TARGET_KEY,
   "unsloth_chat_auto_title",
   "unsloth_chat_permission_mode",
+  // Spelled out for the import cycle; pinned by a test.
+  "unsloth_chat_full_access_saved",
+  "unsloth_full_access_banner_hidden",
   "unsloth_chat_sandbox_level",
   // Legacy confirm key: loadPermissionMode falls back to it, so clear both or a reset restores it.
   "unsloth_chat_confirm_tool_calls",
@@ -161,6 +181,7 @@ const PREFS_KEYS: string[] = [
   "unsloth_chat_preferences",
   "unsloth_model_configs",
   "unsloth_model_configs_migrated",
+  "unsloth_model_config_stamps",
   "unsloth_load_settings",
   "unsloth_model_advanced_settings",
   "unsloth_chat_load_on_selection",
@@ -169,11 +190,15 @@ const PREFS_KEYS: string[] = [
   // Spelled out, not CHAT_SHOW_MEMORY_BAR_KEY: chat-runtime-store is in an import cycle with this
   // file. A test pins this literal against the store's constant.
   "unsloth_chat_show_memory_bar",
+  "unsloth_chat_pills_by_model",
   "unsloth_models_fit_on_device_only",
+  "unsloth_composer_picker_expand_loaded",
+  "unsloth_composer_picker_monochrome_icons",
   "unsloth_chat_custom_presets",
   "unsloth_chat_active_preset",
   "unsloth_chat_system_prompts",
   "unsloth_chat_system_prompts_migrated",
+  "unsloth_global_system_prompt",
   "unsloth_training_config_v1",
   "unsloth_prev_max_steps",
   "unsloth_prev_save_steps",
@@ -213,6 +238,15 @@ async function resetAllPrefs() {
       // ignore
     }
   }
+  // Unsent, so the defaults beat the account's saved copy after the reload.
+  writePending({
+    ...readPending(),
+    scale: true,
+    chat: true,
+    timeFormat: true,
+    spellcheck: true,
+    material: true,
+  });
   window.location.reload();
 }
 
@@ -228,6 +262,7 @@ export function GeneralTab() {
   const hfTokenIsPersisting = useHfTokenStore((s) => s.isPersisting);
   const showLoadedModels = useShowLoadedModels();
   const spellCheck = useSpellCheck();
+  const timeFormat = useTimeFormat();
 
   const [draftToken, setDraftToken] = useState(hfToken ?? "");
   const [showToken, setShowToken] = useState(false);
@@ -267,6 +302,13 @@ export function GeneralTab() {
     save: updateCloseToTray,
     loadError: t("settings.general.startup.loadError"),
     saveError: t("settings.general.startup.closeToTraySaveError"),
+  });
+  const keepAwakeSetting = useDesktopBooleanSetting({
+    enabled: isTauri,
+    load: loadKeepAwake,
+    save: updateKeepAwake,
+    loadError: t("settings.general.power.loadError"),
+    saveError: t("settings.general.power.saveError"),
   });
   const trayIconSetting = useDesktopBooleanSetting({
     enabled: isTauri,
@@ -520,7 +562,6 @@ export function GeneralTab() {
         {isTauri ? (
           <div data-settings-label={t("settings.about.updates")}>
             <DesktopUpdateControl />
-            <DesktopUpdateNote />
           </div>
         ) : null}
         <DesktopInstallTypeControl />
@@ -620,12 +661,40 @@ export function GeneralTab() {
         )}
       </SettingsSection>
 
-      <SettingsSection title={t("settings.appearance.language.title")}>
+      <SettingsSection title={t("settings.general.display.title")}>
         <SettingsRow
           label={t("settings.appearance.language.label")}
           description={t("settings.appearance.language.description")}
         >
           <LanguageSelect />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.display.timeFormat")}
+          description={t("settings.general.display.timeFormatDescription")}
+        >
+          <Select
+            value={timeFormat}
+            onValueChange={(next) => setTimeFormat(next as TimeFormat)}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-48"
+              aria-label={t("settings.general.display.timeFormat")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="system">
+                {t("settings.general.display.timeFormatSystem")}
+              </SelectItem>
+              <SelectItem value="12h">
+                {t("settings.general.display.timeFormat12")}
+              </SelectItem>
+              <SelectItem value="24h">
+                {t("settings.general.display.timeFormat24")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </SettingsRow>
         <SettingsRow
           label={t("settings.appearance.language.spellCheck")}
@@ -722,6 +791,7 @@ export function GeneralTab() {
 
       <SettingsSection title={t("settings.general.downloads.sectionTitle")}>
         <DownloadTransportRow />
+        <DownloadSpeedLimitRow />
       </SettingsSection>
 
       <SettingsSection title={t("settings.general.uploads.sectionTitle")}>
@@ -768,6 +838,8 @@ export function GeneralTab() {
         </SettingsRow>
       </SettingsSection>
 
+
+      <MlWarmupSection />
 
       <SettingsSection title={t("settings.general.helperLlm.sectionTitle")}>
         <SettingsRow
@@ -867,6 +939,28 @@ export function GeneralTab() {
               </div>
             </SettingsRow>
           ) : null}
+        </SettingsSection>
+      ) : null}
+
+      {keepAwakeSetting.supported || keepAwakeSetting.error ? (
+        <SettingsSection title={t("settings.general.power.sectionTitle")}>
+          <SettingsRow
+            label={t("settings.general.power.keepAwake")}
+            description={t("settings.general.power.keepAwakeDescription")}
+            below={
+              keepAwakeSetting.error ? (
+                <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
+                  {keepAwakeSetting.error}
+                </span>
+              ) : null
+            }
+          >
+            <Switch
+              checked={keepAwakeSetting.value ?? false}
+              disabled={keepAwakeSetting.value === null || keepAwakeSetting.saving}
+              onCheckedChange={(enabled) => void keepAwakeSetting.update(enabled)}
+            />
+          </SettingsRow>
         </SettingsSection>
       ) : null}
 

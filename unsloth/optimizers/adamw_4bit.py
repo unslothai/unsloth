@@ -1,0 +1,572 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""optim = "adamw_4bit_unsloth": AdamW with 4-bit m and v state, 1.0625 bytes per element.
+v is sqrt(v) / N on 16 geometric levels from 2**-5 to 1. A linear map (torchao's AdamW4bit) rounds small v
+up, which shrinks the update.
+transformers validates `optim` against OptimizerNames, so the config stores `adamw_torch` plus an
+`unsloth_adamw_4bit` token in `optim_args`. State is plain tensors, so state_dict() moves between devices and paths.
+Switches: UNSLOTH_ADAMW_4BIT_TRITON=0 (torch path), UNSLOTH_ADAMW_4BIT_MULTI=0 (one launch per weight),
+UNSLOTH_ADAMW_4BIT_COLUMNS=0 (block max only)."""
+
+import math
+import os
+
+import torch
+
+__all__ = [
+    "AdamW4bit",
+    "ADAMW_4BIT_NAME",
+    "is_adamw_4bit",
+    "is_adamw_4bit_marked",
+    "mark_adamw_4bit",
+    "unmark_adamw_4bit",
+    "get_adamw_4bit_cls_and_kwargs",
+]
+
+ADAMW_4BIT_NAME = "adamw_4bit_unsloth"
+_PLACEHOLDER = "adamw_torch"
+_MARKER = "unsloth_adamw_4bit"
+BLOCK = 128
+_NF4 = (
+    -1.0, -0.6961928009986877, -0.5250730514526367, -0.39491748809814453, -0.28444138169288635,
+    -0.18477343022823334, -0.09105003625154495, 0.0, 0.07958029955625534, 0.16093020141124725,
+    0.24611230194568634, 0.33791524171829224, 0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
+)  # fmt: skip
+_CHUNK_ROWS_ELEMS = 1 << 20
+_V_RANGE_LOG2 = 5
+_MAX_PLANS = 8
+_MAX_GROUPS = 4  # must match MAX_GROUPS in kernels/adamw_4bit.py (not imported here: that module needs triton)
+
+
+def _table():
+    nf4 = torch.tensor(_NF4, dtype = torch.float64)
+    lv = torch.tensor(
+        [2.0 ** (-_V_RANGE_LOG2 * (15 - c) / 15) for c in range(16)], dtype = torch.float64
+    )
+    out = torch.zeros(64, dtype = torch.float64)
+    out[0:16] = nf4
+    out[16:31] = (nf4[1:] + nf4[:-1]) / 2
+    out[32:48] = lv
+    out[31] = float("inf")
+    return out.float()
+
+
+_M32 = 0xFFFFFFFF
+
+
+def _hash(idx, seed):
+    x = (idx & _M32) ^ ((seed * 0x9E3779B9) & _M32)
+    x = x ^ (x >> 16)
+    x = (x * 0x7FEB352D) & _M32
+    x = x ^ (x >> 15)
+    x = (x * 0x846CA68B) & _M32
+    return x ^ (x >> 16)
+
+
+def _unpack(codes):
+    c = codes.view(-1, 64).to(torch.int64)
+    return torch.cat([c & 15, c >> 4], 1)
+
+
+def _pack(q):
+    q = q.view(-1, 2, 64).to(torch.uint8)
+    return (q[:, 0] | (q[:, 1] << 4)).reshape(-1)
+
+
+def _round_to(p, x, idx, seed):
+    if p.dtype == torch.bfloat16:
+        noise = (_hash(idx, seed) & 0xFFFF).to(torch.int32)
+        p.copy_(((x.view(torch.int32) + noise) & -65536).view(torch.float32))
+    else:
+        p.copy_(x)
+
+
+def _sr_code(s, n, lv, idx, seed):
+    k = torch.zeros(s.shape, dtype = torch.int64, device = s.device)
+    for c in range(1, 16):
+        k += (s >= n * lv[c]).to(torch.int64)
+    k = torch.where(n > 0, k, torch.zeros_like(k))
+    lo, hi = n * lv[k], n * lv[(k + 1).clamp(max = 15)]
+    u = (_hash(idx, seed) >> 8).to(torch.float32) * (1.0 / 16777216.0)
+    return k + ((hi > lo) & (u * (hi - lo) < s - lo)).to(torch.int64)
+
+
+def _nf4_code(r, rmax, mids):
+    c = torch.zeros(r.shape, dtype = torch.int64, device = r.device)
+    for k in range(15):
+        c += (r > rmax * mids[k]).to(torch.int64)
+    return c
+
+
+def _cols(p):
+    return p.shape[-1] if p.dim() >= 2 and p.shape[-1] % BLOCK == 0 else 0
+
+
+def _step_4bit_torch(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
+    tab = table.to(p.device)
+    nf4, lv = tab[0:16], tab[32:48]
+    n = p.numel()
+    work = p if p.is_contiguous() else p.contiguous()
+    pf, gf = work.view(-1), g.reshape(-1)
+    cols = _cols(p) if "v_col" in st else 0
+    width = cols if cols else BLOCK
+    rows = n // width
+    col_old = st["v_col"].clone() if cols else None
+    step_rows = max(1, _CHUNK_ROWS_ELEMS // width)
+
+    def new_s(r0, r1):
+        e0, e1 = r0 * width, r1 * width
+        b0, b1_ = e0 // BLOCK, e1 // BLOCK
+        nb = st["v_scale"][b0:b1_].repeat_interleave(BLOCK)
+        if cols:
+            nb = torch.minimum(nb.view(-1, cols), col_old[None, :]).reshape(-1)
+        sq = lv[_unpack(st["v_codes"][e0 // 2 : e1 // 2])].reshape(-1) * nb
+        gg = gf[e0:e1].float()
+        return sq, gg, (b2 * (sq * sq) + (1.0 - b2) * (gg * gg)).sqrt()
+
+    if cols:
+        col_new = torch.zeros(cols, dtype = torch.float32, device = p.device)
+        for r0 in range(0, rows, step_rows):
+            col_new = torch.maximum(
+                col_new, new_s(r0, min(rows, r0 + step_rows))[2].view(-1, cols).amax(0)
+            )
+    for r0 in range(0, rows, step_rows):
+        r1 = min(rows, r0 + step_rows)
+        e0, e1 = r0 * width, r1 * width
+        b0, b1_ = e0 // BLOCK, e1 // BLOCK
+        sq, gg, s = new_s(r0, r1)
+        idx = torch.arange(e0, e1, dtype = torch.int64, device = p.device)
+        m = nf4[_unpack(st["m_codes"][e0 // 2 : e1 // 2])].reshape(-1) * st["m_scale"][
+            b0:b1_
+        ].repeat_interleave(BLOCK)
+        m = b1 * (m * (sq + eps)) + (1.0 - b1) * gg
+        x = pf[e0:e1].float() * wd_factor - step_size * m / (s * inv_sqrt_bc2 + eps)
+        _round_to(pf[e0:e1], x, idx, seed + 1)
+        vsn = s.view(-1, BLOCK).amax(1)
+        nn = vsn.repeat_interleave(BLOCK)
+        if cols:
+            nn = torch.minimum(nn.view(-1, cols), col_new[None, :]).reshape(-1)
+        q = _sr_code(s, nn, lv, idx, seed)
+        st["v_codes"][e0 // 2 : e1 // 2] = _pack(q)
+        st["v_scale"][b0:b1_] = vsn
+        r = (m / (lv[q] * nn + eps)).view(-1, BLOCK)
+        msn = r.abs().amax(1)
+        qm = _nf4_code(r, msn[:, None], tab[16:31])
+        st["m_codes"][e0 // 2 : e1 // 2] = _pack(qm)
+        st["m_scale"][b0:b1_] = msn
+    if cols:
+        st["v_col"].copy_(col_new)
+    if work is not p:
+        p.copy_(work)
+
+
+def _step_32bit_torch(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
+    gg = g.float()
+    m.mul_(b1).add_(gg, alpha = 1.0 - b1)
+    v.mul_(b2).addcmul_(gg, gg, value = 1.0 - b2)
+    x = p.float() * wd_factor - step_size * m / (v.sqrt() * inv_sqrt_bc2 + eps)
+    _round_to(p, x, torch.arange(p.numel(), dtype = torch.int64, device = p.device).view(p.shape), seed)
+
+
+_CAPABILITY = {}
+
+
+def _triton_dtype_ok(p):
+    """bfloat16 needs sm80+ on Triton 3.2, which emits sm80-only bf16 conversions (a T4 is sm75)."""
+    if p.dtype != torch.bfloat16:
+        return True
+    index = p.device.index if p.device.index is not None else torch.cuda.current_device()
+    if index not in _CAPABILITY:
+        _CAPABILITY[index] = torch.cuda.get_device_capability(index)[0]
+    return _CAPABILITY[index] >= 8
+
+
+def _launch_failed(error):
+    # Other errors fall back to the torch path; OOM and torch._dynamo errors re-raise.
+    if isinstance(
+        error, torch.OutOfMemoryError if hasattr(torch, "OutOfMemoryError") else MemoryError
+    ):
+        return False
+    return not type(error).__module__.startswith("torch._dynamo")
+
+
+class _Seeds:
+    def __call__(self, step, index):
+        return ((int(step) * 0x9E3779B1) & 0x3FFFFFFF) + 2 * int(index)
+
+
+class AdamW4bit(torch.optim.Optimizer):
+    def __init__(
+        self,
+        params,
+        lr = 1e-3,
+        betas = (0.9, 0.999),
+        eps = 1e-8,
+        weight_decay = 1e-2,
+        min_4bit_numel = 4096,
+    ):
+        if not 0.0 <= lr:
+            raise ValueError(f"Unsloth: AdamW4bit needs lr >= 0, got {lr}.")
+        if not 0.0 <= betas[0] < 1.0 or not 0.0 <= betas[1] < 1.0:
+            raise ValueError(f"Unsloth: AdamW4bit betas must be in [0, 1), got {betas}.")
+        if not 0.0 <= eps:
+            raise ValueError(f"Unsloth: AdamW4bit needs eps >= 0, got {eps}.")
+        super().__init__(params, dict(lr = lr, betas = betas, eps = eps, weight_decay = weight_decay))
+        self.min_4bit_numel = int(min_4bit_numel)
+        self._table = _table()
+        self._tables = {}
+        self._plans = {}
+        # Seeds depend on step and weight position only: resumes and data-parallel replicas draw the same bits.
+        self._seed = _Seeds()
+        self._columns = os.environ.get("UNSLOTH_ADAMW_4BIT_COLUMNS", "1") != "0"
+        self._use_triton = os.environ.get("UNSLOTH_ADAMW_4BIT_TRITON", "1") != "0"
+        self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
+        self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
+
+    def _quantized(self, p, group):
+        if int(group.get("optim_bits", 4)) == 32:
+            return False
+        return p.numel() >= self.min_4bit_numel and p.numel() % BLOCK == 0
+
+    def _init_state(self, p, st, group):
+        st["step"] = torch.zeros((), dtype = torch.float32)
+        dev, n = p.device, p.numel()
+        if not self._quantized(p, group):
+            st["exp_avg"] = torch.zeros(p.shape, dtype = torch.float32, device = dev)
+            st["exp_avg_sq"] = torch.zeros(p.shape, dtype = torch.float32, device = dev)
+            return
+        st["m_codes"] = torch.full((n // 2,), 0x77, dtype = torch.uint8, device = dev)
+        st["m_scale"] = torch.zeros(n // BLOCK, dtype = torch.float32, device = dev)
+        st["v_codes"] = torch.zeros(n // 2, dtype = torch.uint8, device = dev)
+        st["v_scale"] = torch.zeros(n // BLOCK, dtype = torch.float32, device = dev)
+        if self._columns and _cols(p):
+            st["v_col"] = torch.zeros(_cols(p), dtype = torch.float32, device = dev)
+
+    def _table_on(self, device):
+        table = self._tables.get(device)
+        if table is None:
+            table = self._tables[device] = self._table.to(device)
+        return table
+
+    def _scalars(self, group, t):
+        b1, b2 = group["betas"]
+        lr = group["lr"]
+        return lr / (1.0 - b1**t), 1.0 / math.sqrt(1.0 - b2**t), 1.0 - lr * group["weight_decay"]
+
+    def _step_one(self, p, g, st, group, index):
+        b1, b2 = group["betas"]
+        eps = group["eps"]
+        step_size, inv_sqrt_bc2, wd_factor = self._scalars(group, float(st["step"]))
+        if "exp_avg" in st:
+            done = False
+            if self._use_triton and p.is_cuda and p.is_contiguous() and _triton_dtype_ok(p):
+                from ..kernels.adamw_4bit import adamw_32bit_sr_step
+                try:
+                    adamw_32bit_sr_step(p, g, st["exp_avg"], st["exp_avg_sq"], b1, b2, eps, wd_factor,
+                                        step_size, inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
+                    done = True
+                except Exception as error:
+                    if not _launch_failed(error):
+                        raise
+                    print(
+                        f"Unsloth: AdamW4bit Triton kernels failed ({type(error).__name__}); using the torch path."
+                    )
+                    self._use_triton = False
+            if not done:
+                _step_32bit_torch(p, g, st["exp_avg"], st["exp_avg_sq"], b1, b2, eps, wd_factor,
+                                  step_size, inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
+            return
+        _step_4bit_torch(p, g, st, self._table_on(p.device), b1, b2, eps, wd_factor, step_size,
+                         inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
+
+    def _step_launch(self, items):
+        from ..kernels.adamw_4bit import MultiTensorPlan4bit
+
+        groups = sorted({it[3] for it in items})
+        slot = {gi: k for k, gi in enumerate(groups)}
+        key = tuple(
+            (p.data_ptr(), p.numel(), st["m_codes"].data_ptr(), st["m_scale"].data_ptr(),
+             st["v_codes"].data_ptr(), st["v_scale"].data_ptr(),
+             st["v_col"].data_ptr() if "v_col" in st else 0, slot[gi], index)
+            for p, _, st, gi, index in items
+        )  # fmt: skip
+        plan = self._plans.get(key)
+        if plan is None:
+            if len(self._plans) >= _MAX_PLANS:
+                self._plans.clear()
+            plan = self._plans[key] = MultiTensorPlan4bit(
+                [it[0] for it in items],
+                [it[2] for it in items],
+                [slot[it[3]] for it in items],
+                [it[4] for it in items],
+            )
+        plan.set_grads([it[1] for it in items])
+        first = self.param_groups[groups[0]]
+        b1, b2 = first["betas"]
+        t = float(items[0][2]["step"])
+        step_sizes, wd_factors = [0.0] * 4, [1.0] * 4
+        for gi in groups:
+            step_sizes[slot[gi]], inv_sqrt_bc2, wd_factors[slot[gi]] = self._scalars(
+                self.param_groups[gi], t
+            )
+        plan.launch(self._table_on(items[0][0].device), b1, b2, first["eps"], inv_sqrt_bc2, step_sizes,
+                    wd_factors, self._seed(t, 0))  # fmt: skip
+        self.kernel_calls += 1
+
+    @torch.no_grad()
+    def step(self, closure = None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        batches = {}
+        index = -1
+        for gi, group in enumerate(self.param_groups):
+            for p in group["params"]:
+                if p.grad is None:
+                    continue
+                index += 1
+                if p.grad.is_sparse:
+                    raise RuntimeError("Unsloth: AdamW4bit does not support sparse gradients.")
+                st = self.state[p]
+                if not st:
+                    self._init_state(p, st, group)
+                st["step"] += 1
+                g = p.grad if p.grad.is_contiguous() else p.grad.contiguous()
+                if (
+                    "v_codes" in st
+                    and self._use_triton
+                    and p.is_cuda
+                    and p.is_contiguous()
+                    and g.dtype == p.dtype
+                    and p.dtype in (torch.float32, torch.float16, torch.bfloat16)
+                    and _triton_dtype_ok(p)
+                ):
+                    key = (
+                        p.device,
+                        p.dtype,
+                        float(st["step"]),
+                        tuple(group["betas"]),
+                        group["eps"],
+                    )
+                    if not self._use_multi:
+                        key += (id(p),)
+                    batches.setdefault(key, []).append((p, g, st, gi, index))
+                else:
+                    self._step_one(p, g, st, group, index)
+        for items in batches.values():
+            groups = sorted({it[3] for it in items})
+            for k in range(0, len(groups), _MAX_GROUPS):
+                chunk = set(groups[k : k + _MAX_GROUPS])
+                chunk_items = [item for item in items if item[3] in chunk]
+                try:
+                    self._step_launch(chunk_items)
+                except Exception as error:
+                    # Compile errors raise before the launch, so no state was written yet.
+                    if not _launch_failed(error):
+                        raise
+                    if self._use_triton:
+                        print(
+                            f"Unsloth: AdamW4bit Triton kernels failed ({type(error).__name__}); using the torch path."
+                        )
+                    self._use_triton = False
+                    for p, g, st, gi, index in chunk_items:
+                        self._step_one(p, g, st, self.param_groups[gi], index)
+        return loss
+
+    def state_bytes(self):
+        return sum(
+            t.numel() * t.element_size()
+            for st in self.state.values()
+            for k, t in st.items()
+            if torch.is_tensor(t) and k != "step"
+        )
+
+    def load_state_dict(self, state_dict):
+        # torch casts state to the weight dtype (uint8 codes would become bfloat16); restore each saved dtype.
+        saved = {}
+        ids = [i for g in state_dict["param_groups"] for i in g["params"]]
+        for i in ids:
+            st = state_dict["state"].get(i, {})
+            saved[i] = {k: v for k, v in st.items() if torch.is_tensor(v) and k != "step"}
+        super().load_state_dict(state_dict)
+        params = [p for g in self.param_groups for p in g["params"]]
+        for i, p in zip(ids, params):
+            for k, v in saved[i].items():
+                self.state[p][k] = v.to(device = p.device, dtype = v.dtype, copy = True)
+        self._plans.clear()
+
+
+_TRUE = ("1", "true", "yes")
+_FALSE = ("0", "false", "no")
+
+
+def is_adamw_4bit(optim):
+    return str(getattr(optim, "value", optim)).strip().lower() == ADAMW_4BIT_NAME
+
+
+def _items(optim_args):
+    return [i for i in str(optim_args or "").replace(" ", "").split(",") if i]
+
+
+def _has_marker(args):
+    return any(i.partition("=")[0] == _MARKER for i in _items(getattr(args, "optim_args", None)))
+
+
+def is_adamw_4bit_marked(args):
+    """The optim_args token counts while optim is still the placeholder, so a later optim change wins."""
+    optim = getattr(args, "optim", None)
+    return str(getattr(optim, "value", optim)).strip().lower() == _PLACEHOLDER and _has_marker(args)
+
+
+def _strip_marker(optim_args):
+    return ",".join(i for i in _items(optim_args) if i.partition("=")[0] != _MARKER) or None
+
+
+def _parse_optim_args(optim_args):
+    parsed = {}
+    for item in _items(optim_args):
+        key, _, value = item.partition("=")
+        if key == _MARKER:
+            continue
+        if key == "embedding_32bit":
+            if value.lower() not in _TRUE + _FALSE:
+                raise ValueError(
+                    f"Unsloth: optim = '{ADAMW_4BIT_NAME}' optim_args {key}={value!r} is not a boolean."
+                )
+            parsed[key] = value.lower() in _TRUE
+        elif key == "min_4bit_numel":
+            parsed[key] = int(value)
+        else:
+            raise ValueError(
+                f"Unsloth: optim = '{ADAMW_4BIT_NAME}' does not understand optim_args key {key!r}. "
+                "Supported: embedding_32bit=true|false, min_4bit_numel=<int>."
+            )
+    return parsed
+
+
+def get_adamw_4bit_cls_and_kwargs(args):
+    kwargs = {
+        "lr": args.learning_rate,
+        "betas": (args.adam_beta1, args.adam_beta2),
+        "eps": args.adam_epsilon,
+    }
+    kwargs.update(_parse_optim_args(getattr(args, "optim_args", None)))
+    return AdamW4bitFromTrainer, kwargs
+
+
+class AdamW4bitFromTrainer(AdamW4bit):
+    """The Trainer passes unnamed param groups, so embeddings are matched by element count."""
+
+    _embedding_numels = ()
+
+    def __init__(
+        self,
+        params,
+        embedding_32bit = False,
+        **kwargs,
+    ):
+        params = list(params)
+        if embedding_32bit and self._embedding_numels:
+            moved = []
+            for group in params:
+                if not isinstance(group, dict):
+                    continue
+                keep = [p for p in group["params"] if p.numel() not in self._embedding_numels]
+                emb = [p for p in group["params"] if p.numel() in self._embedding_numels]
+                if emb:
+                    group["params"] = keep
+                    moved.append({**group, "params": emb, "optim_bits": 32})
+            params = [g for g in params if not isinstance(g, dict) or g["params"]] + moved
+        super().__init__(params, **kwargs)
+
+
+def _patch_trainer_get_optimizer_cls_and_kwargs():
+    from transformers import Trainer
+
+    original = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
+    original = getattr(original, "__func__", original)
+    if getattr(original, "_unsloth_adamw_4bit", False):
+        return
+
+    def get_optimizer_cls_and_kwargs(args, *other, **kwargs):
+        if is_adamw_4bit_marked(args):
+            model = other[0] if other else kwargs.get("model", None)
+            numels = ()
+            if model is not None and hasattr(model, "get_input_embeddings"):
+                found = [
+                    model.get_input_embeddings(),
+                    getattr(model, "get_output_embeddings", lambda: None)(),
+                ]
+                numels = tuple(
+                    m.weight.numel() for m in found if m is not None and hasattr(m, "weight")
+                )
+            AdamW4bitFromTrainer._embedding_numels = numels
+            return get_adamw_4bit_cls_and_kwargs(args)
+        if _has_marker(args):
+            import copy
+            args = copy.copy(args)
+            args.optim_args = _strip_marker(args.optim_args)
+        return original(args, *other, **kwargs)
+
+    get_optimizer_cls_and_kwargs._unsloth_adamw_4bit = True
+    # Carry the flash_adamw mark over: its patch checks this attribute on the installed function.
+    get_optimizer_cls_and_kwargs._unsloth_flash_adamw = getattr(
+        original, "_unsloth_flash_adamw", False
+    )
+    get_optimizer_cls_and_kwargs.__wrapped__ = original
+    get_optimizer_cls_and_kwargs.__doc__ = original.__doc__
+    Trainer.get_optimizer_cls_and_kwargs = staticmethod(get_optimizer_cls_and_kwargs)
+
+
+def mark_adamw_4bit(training_args):
+    training_args._unsloth_adamw_4bit = True
+    if not is_adamw_4bit_marked(training_args):
+        optim_args = getattr(training_args, "optim_args", None)
+        marker = f"{_MARKER}=1"  # key=value: transformers' optim_args parser splits on "="
+        training_args.optim_args = f"{marker},{optim_args}" if optim_args else marker
+    _patch_trainer_get_optimizer_cls_and_kwargs()
+    return training_args
+
+
+def unmark_adamw_4bit(training_args):
+    if getattr(training_args, "_unsloth_adamw_4bit", False):
+        training_args._unsloth_adamw_4bit = False
+    if _has_marker(training_args):
+        training_args.optim_args = _strip_marker(training_args.optim_args)
+    return training_args
+
+
+def _patch_hf_argument_parser():
+    try:
+        from transformers import HfArgumentParser
+    except ImportError:
+        return
+    original = getattr(HfArgumentParser, "_add_dataclass_arguments", None)
+    if original is None or getattr(original, "_unsloth_adamw_4bit", False):
+        return
+
+    def _add_dataclass_arguments(self, dtype, *args, **kwargs):
+        result = original(self, dtype, *args, **kwargs)
+        if not getattr(dtype, "_unsloth_accepts_adamw_flash", False):
+            return result
+        for action in self._actions:
+            if action.dest != "optim" or not action.choices or ADAMW_4BIT_NAME in action.choices:
+                continue
+            action.choices = list(action.choices) + [ADAMW_4BIT_NAME]
+            convert = action.type
+            if callable(convert):
+                action.type = lambda value, convert = convert: (
+                    ADAMW_4BIT_NAME if is_adamw_4bit(value) else convert(value)
+                )
+        return result
+
+    _add_dataclass_arguments._unsloth_adamw_4bit = True
+    for attr in ("_unsloth_flash_adamw",):
+        if getattr(original, attr, False):
+            setattr(_add_dataclass_arguments, attr, True)
+    HfArgumentParser._add_dataclass_arguments = _add_dataclass_arguments
+
+
+_patch_hf_argument_parser()

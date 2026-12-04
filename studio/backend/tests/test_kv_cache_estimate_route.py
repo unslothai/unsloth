@@ -261,8 +261,7 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(nested)
 
     def test_nested_fallback_prefers_q8_over_bf16(self, tmp_path):
-        """bf16 sorts first by name and is the worst head: larger and slower,
-        because a draft step is dominated by the LM head."""
+        """bf16 sorts first yet is the worst head: larger and slower, as drafting is LM-head bound."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         _write_gguf(snap / "MTP" / "mtp-model-BF16.gguf", _MLA_NO_HEAD)
@@ -392,8 +391,7 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(first)
 
     def test_an_incomplete_root_split_falls_through_to_the_nested_tier(self, tmp_path):
-        """The root tier returns early, so an incomplete root set used to hide a
-        usable nested head and leave the load with no drafter at all."""
+        """An incomplete root shard set must fall through to the nested tier, not hide a usable head."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         _write_gguf(snap / "mtp-model-Q8_0-00001-of-00002.gguf", _MLA_NO_HEAD)
@@ -610,6 +608,25 @@ class TestTheEstimateMatchesTheConfiguredLoad:
         )
         assert off["projector_bytes"] is None, "vision off must free the projector"
 
+    def test_an_imported_split_model_charges_its_root_projector(self, monkeypatch, tmp_path):
+        from storage import studio_db
+
+        monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(studio_db, "_schema_ready", set())
+        monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
+        model_dir = tmp_path / "Vision-GGUF"
+        quant_dir = model_dir / "Vision-Q4_K_M"
+        gguf = _write_gguf(quant_dir / "Vision-Q4_K_M-00001-of-00002.gguf", _MLA_NO_HEAD)
+        (model_dir / "mmproj-Vision-F16.gguf").write_bytes(b"\x00" * 800_000)
+        try:
+            studio_db.add_scan_folder(str(model_dir))
+            out = _call_std_route(monkeypatch, path = gguf, repo_id = str(quant_dir), is_local = True)
+        finally:
+            studio_db.close_wal_keeper()
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        assert out["projector_bytes"] == int(800_000 * LlamaCppBackend._MMPROJ_VRAM_SAFETY)
+
     def test_a_host_pinned_projector_is_not_charged_to_the_card(self, monkeypatch, tmp_path):
         """``--no-mmproj-offload`` keeps vision ON with the projector in HOST memory, and
         the frontend adds ``projectorBytes`` onto its GPU weights segment regardless."""
@@ -760,9 +777,7 @@ class TestHostMemoryIsNotChargedToTheCard:
 
 
 class TestAutoAbstainsOverASidecar:
-    """Auto promotes to DSpark or DFlash when the model ships one, so the route must say
-    the reserve is unpriced rather than chart a total without it. Asserted on the OUTCOME: an
-    earlier guard raised NameError into the surrounding except and showed nothing."""
+    """Auto promotes to DSpark or DFlash with a sidecar, so the route must flag the reserve as unpriced."""
 
     def _call(self, monkeypatch, tmp_path, *, sidecar: str | None, supports: bool):
         model_dir = tmp_path / "local-model"
@@ -878,9 +893,7 @@ class TestThePlannerFiguresArrive:
 
 
 class TestADirectGgufFileResolves:
-    """A custom or LM Studio entry whose path is the .gguf itself never goes
-    through variant selection, so there is no quant label to match. The file
-    names the weights on its own."""
+    """A custom or LM Studio .gguf path skips variant selection, since the file names its own weights."""
 
     def test_a_direct_file_is_its_own_resolution(self, tmp_path):
         gguf = _write_gguf(tmp_path / "some-model-Q4_K_M.gguf", _PLAIN_GQA)
@@ -899,9 +912,8 @@ class TestADirectGgufFileResolves:
 
 
 class TestTheInheritedEnvironmentIsPriced:
-    """Studio can be launched with llama.cpp's own environment variables set, and
-    the child inherits them. The estimate has to price what the child will run,
-    not what the request said."""
+    """Inherited llama.cpp env vars reach the child, so the estimate prices what it runs, not the
+    request."""
 
     def test_an_inherited_context_beats_the_native_length(self, monkeypatch, tmp_path):
         # load_model drops an inherited context only when zero; a positive one sets the window.

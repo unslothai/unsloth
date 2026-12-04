@@ -3,9 +3,10 @@
 
 import { RUNTIME_REPAIR_KEY } from "../hooks/runtime-repair-history.ts";
 import { USER_STOPPED_KEY } from "../hooks/server-stop-intent.ts";
+import { BROWSER_ACCOUNT_KEY } from "./browser-account-key.ts";
 import { clearNativeBrowsingData } from "./native-browser-clear.ts";
 
-export const BROWSER_ACCOUNT_KEY = "unsloth.browser-account.v1";
+export { BROWSER_ACCOUNT_KEY } from "./browser-account-key.ts";
 /** Written before a switch publishes new tokens, so peer tabs stop sending until the marker lands. */
 export const BROWSER_ACCOUNT_FENCE_KEY = "unsloth.browser-account.fence.v1";
 export const ACCOUNT_FENCE_TIMEOUT_MS = 10_000;
@@ -58,7 +59,6 @@ export const ACCOUNT_CHROME_KEYS = new Set([
   "palette",
   APPEARANCE_KEY,
   "unsloth_locale",
-  "unsloth_spellcheck",
   "sidebar_pinned",
   "sidebar_width",
   "chat_settings_width",
@@ -67,7 +67,7 @@ export const ACCOUNT_CHROME_KEYS = new Set([
   "unsloth_loaded_models_collapsed",
   "unsloth_loaded_models_dismissed",
   "unsloth-rag-preview-width",
-  "unsloth_halloween",
+  "unsloth_window_material",
 ]);
 export const ACCOUNT_CHROME_PREFIXES = [
   "unsloth_web_update_dismissed:",
@@ -76,6 +76,8 @@ export const ACCOUNT_CHROME_PREFIXES = [
 export const ACCOUNT_KEYED_PREFIXES = [
   "unsloth_scheduled_tasks_seen:",
   "unsloth_scheduled_tasks_unseen:",
+  "unsloth_model_picker_intro_dismissed:",
+  "unsloth_plus_menu_hint:",
 ] as const;
 /** Per-tab flags about the browser session, not the account. Never add content. */
 export const ACCOUNT_SESSION_CHROME_KEYS = new Set([USER_STOPPED_KEY]);
@@ -161,10 +163,22 @@ function isSameAccount(previous: MarkedAccount, next: MarkedAccount): boolean {
   return previous.username === next.username;
 }
 
+/** Whether `storage` still names the account `since` was taken from, across marker upgrades. */
+export function sameBrowserAccount(
+  since: string | null,
+  storage: Pick<Storage, "getItem"> = window.localStorage,
+): boolean {
+  return isSameAccount(
+    parseAccountMarker(since ?? OWNER_BROWSER_ACCOUNT),
+    parseAccountMarker(storage.getItem(BROWSER_ACCOUNT_KEY) ?? OWNER_BROWSER_ACCOUNT),
+  );
+}
+
 export function resetFullAccessForMultiUser(storage: Storage): void {
   if (storage.getItem("unsloth_chat_permission_mode") === "full") {
     storage.setItem("unsloth_chat_permission_mode", "auto");
   }
+  storage.removeItem("unsloth_chat_full_access_saved");
 }
 
 const IMPORTED_FONT_SELECTIONS = [

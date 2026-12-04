@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { useTimeFormat } from "@/lib/time-format";
+import { Cancel01Icon, InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -18,9 +20,7 @@ import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -29,15 +29,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   buildExternalModelId,
-  chatLocalModelOptions,
   type ExternalProviderConfig,
   externalReasoningTakesEffort,
   getExternalReasoningCapabilities,
+  listMcpServers,
+  type McpServerConfig,
   useChatProjects,
+  useModelDisplayNamesVersion,
   useChatRuntimeStore,
   useExternalProvidersStore,
 } from "@/features/chat";
-import { useDeviceInventorySources } from "@/features/hub";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -64,6 +65,8 @@ import {
   zoneLabel,
 } from "./schedule";
 import { useScheduledTasksStore } from "./store";
+import { taskModelSelection } from "./task-model-pick";
+import { TaskModelPicker, useTaskModelMissing } from "./task-model-picker";
 
 const REPEAT_LABELS: Record<RepeatKind, TranslationKey> = {
   once: "scheduledTasks.form.once",
@@ -137,8 +140,7 @@ const BARE_INPUT =
 const LONG_LIST =
   "max-h-[min(--spacing(72),var(--radix-select-content-available-height))] [&_[data-slot^=select-scroll]]:bg-transparent";
 
-// Select values cannot be empty, so null (the loaded model, the model's default) has a stand-in.
-const LOADED_MODEL = "__loaded__";
+// Select values cannot be empty, so null (the model's default, no project) has a stand-in.
 const NO_PROJECT = "__none__";
 const DEFAULT_EFFORT = "__default__";
 const RELATIVE_LABELS: Partial<Record<TaskReasoningEffort, TranslationKey>> = {
@@ -165,34 +167,19 @@ type LoadedReasoning = { supportsReasoning: boolean; reasoningStyle: string; rea
 
 type ConnectionChoice = { id: string; modelId: string; provider: ExternalProviderConfig };
 
-/** Models a task can run on: local and connected providers, never one needing a download. */
-function useModelChoices(current: string | null) {
-  const inventory = useDeviceInventorySources(["localModels", "cachedGguf"]);
+function useTaskConnection(model: string | null): ConnectionChoice | undefined {
   const providers = useExternalProvidersStore((state) => state.providers);
   const connectionsEnabled = useExternalProvidersStore((state) => state.connectionsEnabled);
   return useMemo(() => {
-    const local = chatLocalModelOptions(inventory.localModels.rows).map(({ id, name }) => ({ id, name }));
-    // GGUF only: a run switches back afterwards only to a GGUF.
-    for (const repo of inventory.cachedGguf.rows) {
-      if (!local.some((option) => option.id === repo.repo_id)) {
-        local.push({ id: repo.repo_id, name: repo.repo_id });
+    if (model === null || !connectionsEnabled) return undefined;
+    for (const provider of providers) {
+      for (const modelId of provider.models) {
+        const id = buildExternalModelId(provider.id, modelId);
+        if (id === model) return { id, modelId, provider };
       }
     }
-    const connections = (connectionsEnabled ? providers : []).map((provider) => ({
-      provider,
-      models: provider.models.map(
-        (modelId): ConnectionChoice => ({ id: buildExternalModelId(provider.id, modelId), modelId, provider }),
-      ),
-    }));
-    const known =
-      current === null ||
-      local.some((option) => option.id === current) ||
-      connections.some((group) => group.models.some((option) => option.id === current));
-    // A saved choice that is gone (deleted, disconnected) stays visible rather than silently changing.
-    const missing = known ? null : current;
-    const connection = connections.flatMap((group) => group.models).find((option) => option.id === current);
-    return { local, connections, missing, connection };
-  }, [inventory.localModels.rows, inventory.cachedGguf.rows, providers, connectionsEnabled, current]);
+    return undefined;
+  }, [model, providers, connectionsEnabled]);
 }
 
 /** Efforts the task's model takes; all of them for an unloaded model (a run resolves it), empty when none. */
@@ -223,15 +210,22 @@ function effortChoices(
 
 export function TaskDialog({
   task,
+  initialProjectId = null,
+  chat = null,
   onClose,
   onDelete,
 }: {
   task: ScheduledTask | null;
+  initialProjectId?: string | null;
+  chat?: { id: string; title: string } | null;
   onClose: () => void;
   onDelete?: (task: ScheduledTask) => void;
 }) {
+  // Re-render when a listing learns model names.
+  useModelDisplayNamesVersion();
   const t = useT();
   const locale = useLocale();
+  useTimeFormat();
   const ids = useId();
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const create = useScheduledTasksStore((state) => state.create);
@@ -247,26 +241,62 @@ export function TaskDialog({
   const [model, setModel] = useState<string | null>(task?.model ?? null);
   const [allowLoad, setAllowLoad] = useState(task?.allowModelLoad ?? false);
   const [archiveSuccessful, setArchiveSuccessful] = useState(task?.archiveSuccessful ?? false);
-  const [projectId, setProjectId] = useState<string | null>(task?.projectId ?? null);
+  const [webSearch, setWebSearch] = useState(task?.webSearch ?? false);
+  const [mcpServerIds, setMcpServerIds] = useState(task?.mcpServerIds ?? []);
+  const [mcpServers, setMcpServers] = useState<McpServerConfig[] | "error" | null>(null);
+  const mcpOptions = Array.isArray(mcpServers)
+    ? mcpServers
+      .filter((server) => server.is_enabled || mcpServerIds.includes(server.id))
+      .map((server) => ({
+        id: server.id,
+        label: server.is_enabled
+          ? server.display_name
+          : t("scheduledTasks.form.mcpServerUnavailable", { name: server.display_name }),
+      }))
+    : [];
+  for (const id of mcpServerIds) {
+    if (!mcpOptions.some((server) => server.id === id)) {
+      mcpOptions.push({ id, label: t("scheduledTasks.form.mcpServerUnavailable", { name: id }) });
+    }
+  }
+
+  function toggleMcpServer(id: string, checked: boolean): void {
+    setMcpServerIds((ids) => (checked ? [...ids, id] : ids.filter((saved) => saved !== id)));
+  }
+  const [projectId, setProjectId] = useState<string | null>(task?.projectId ?? initialProjectId);
   const { projects } = useChatProjects();
   const openProjects = projects.filter((project) => !project.archived || project.id === projectId);
   const [chosenEffort, setEffort] = useState<TaskReasoningEffort | null>(task?.reasoningEffort ?? null);
-  const models = useModelChoices(model);
+  const connection = useTaskConnection(model);
+  const modelMissing = useTaskModelMissing(model);
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const supportsReasoning = useChatRuntimeStore((state) => state.supportsReasoning);
   const reasoningStyle = useChatRuntimeStore((state) => state.reasoningStyle);
   const reasoningAlwaysOn = useChatRuntimeStore((state) => state.reasoningAlwaysOn);
   const loadedReasoning =
-    checkpoint && !models.connection && (model === null || model === checkpoint)
+    checkpoint && !connection && (model === null || taskModelSelection(model).id === checkpoint)
       ? { supportsReasoning, reasoningStyle, reasoningAlwaysOn }
       : null;
-  const efforts = effortChoices(models.connection, loadedReasoning);
+  const efforts = effortChoices(connection, loadedReasoning);
   const effort = chosenEffort !== null && efforts.includes(chosenEffort) ? chosenEffort : null;
-  const [advanced, setAdvanced] = useState(
-    () =>
-      task !== null &&
-      (task.notify !== "all" || task.archiveSuccessful || task.projectId !== null),
+  const [advanced, setAdvanced] = useState(() =>
+    task === null
+      ? initialProjectId !== null
+      : task.notify !== "all" ||
+        task.archiveSuccessful ||
+        task.projectId !== null ||
+        task.webSearch === true ||
+        Boolean(task.mcpServerIds?.length),
   );
+  useEffect(() => {
+    if (!advanced) return;
+    let active = true;
+    void listMcpServers().then(
+      (servers) => { if (active) setMcpServers(servers); },
+      () => { if (active) setMcpServers("error"); },
+    );
+    return () => { active = false; };
+  }, [advanced]);
   const [busy, setBusy] = useState(false);
   const timezone = task?.timezone ?? browserTimeZone();
   const valid = prompt.trim() !== "" && scheduleFormComplete(form);
@@ -302,6 +332,10 @@ export function TaskDialog({
         if (allowLoad !== task.allowModelLoad) patch.allowModelLoad = allowLoad;
         if (archiveSuccessful !== task.archiveSuccessful) patch.archiveSuccessful = archiveSuccessful;
         if (projectId !== task.projectId) patch.projectId = projectId;
+        if (webSearch !== (task.webSearch ?? false)) patch.webSearch = webSearch;
+        if (mcpServerIds !== task.mcpServerIds && (mcpServerIds.length || task.mcpServerIds?.length)) {
+          patch.mcpServerIds = mcpServerIds;
+        }
         if (Object.keys(patch).length > 0) await update(task.id, patch);
       } else {
         await create({
@@ -316,6 +350,10 @@ export function TaskDialog({
           allowModelLoad: allowLoad,
           archiveSuccessful,
           projectId,
+          // Only when on: an older server refuses fields it does not know.
+          ...(webSearch ? { webSearch } : {}),
+          ...(mcpServerIds.length ? { mcpServerIds } : {}),
+          ...(chat ? { threadId: chat.id } : {}),
         });
       }
       onClose();
@@ -355,6 +393,11 @@ export function TaskDialog({
             {task ? t("scheduledTasks.form.editTitle") : t("scheduledTasks.form.createTitle")}
           </DialogTitle>
           <DialogDescription className="sr-only">{t("scheduledTasks.description")}</DialogDescription>
+          {chat && !task ? (
+            <p className="text-ui-13 text-muted-foreground">
+              {t("scheduledTasks.form.repliesInChat", { title: chat.title })}
+            </p>
+          ) : null}
         </DialogHeader>
         <div className="flex flex-col gap-2">
           <div className={cn(CARD, "rounded-full")}>
@@ -390,53 +433,29 @@ export function TaskDialog({
         </p>
         <div className={CARD}>
           <Row id={`${ids}-model`} label={t("scheduledTasks.form.model")}>
-            <Select
-              value={model ?? LOADED_MODEL}
-              onValueChange={(value) => setModel(value === LOADED_MODEL ? null : value)}
-              disabled={busy}
-            >
-              <SelectTrigger id={`${ids}-model`} className={cn(BARE_SELECT, "max-w-[60%]")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end" className={cn(LONG_LIST, "max-w-80")}>
-                <SelectItem value={LOADED_MODEL}>{t("scheduledTasks.form.modelLoaded")}</SelectItem>
-                {models.missing && (
-                  <SelectItem value={models.missing}>
-                    {t("scheduledTasks.form.modelMissing", { model: models.missing })}
-                  </SelectItem>
-                )}
-                {models.local.length > 0 && (
-                  <SelectGroup>
-                    <SelectLabel>{t("scheduledTasks.form.modelOnDevice")}</SelectLabel>
-                    {models.local.map((option) => (
-                      <SelectItem key={option.id} value={option.id}>
-                        {option.name}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                )}
-                {models.connections.map(
-                  (group) =>
-                    group.models.length > 0 && (
-                      <SelectGroup key={group.provider.id}>
-                        <SelectLabel>{group.provider.name}</SelectLabel>
-                        {group.models.map((option) => (
-                          <SelectItem key={option.id} value={option.id}>
-                            {option.modelId}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    ),
-                )}
-                {models.local.length === 0 && models.connections.every((group) => group.models.length === 0) && (
-                  <p className="max-w-64 px-3 py-2 text-ui-12 text-muted-foreground">
-                    {t("scheduledTasks.form.modelEmpty")}
-                  </p>
-                )}
-              </SelectContent>
-            </Select>
+            <div className="flex min-w-0 max-w-[60%] items-center justify-end gap-1">
+              <TaskModelPicker value={model} onChange={setModel} disabled={busy} />
+              {model !== null && (
+                <Tooltip>
+                  <TooltipTrigger asChild={true}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t("scheduledTasks.form.modelLoaded")}
+                      onClick={() => setModel(null)}
+                      disabled={busy}
+                      className="shrink-0 text-muted-foreground"
+                    >
+                      <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t("scheduledTasks.form.modelLoaded")}</TooltipContent>
+                </Tooltip>
+              )}
+            </div>
           </Row>
-          {model !== null && !models.connection && (
+          {model !== null && !connection && (
             <Row
               id={`${ids}-allow-load`}
               label={t("scheduledTasks.form.allowLoad")}
@@ -472,7 +491,7 @@ export function TaskDialog({
                     <SelectItem key={choice} value={choice}>
                       {RELATIVE_LABELS[choice]
                         ? t(RELATIVE_LABELS[choice])
-                        : levelLabel(choice, models.connection?.modelId)}
+                        : levelLabel(choice, connection?.modelId)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -480,7 +499,12 @@ export function TaskDialog({
             </Row>
           )}
         </div>
-        {model !== null && !models.connection && (
+        {modelMissing && (
+          <p role="status" className="-mt-2 px-1 text-ui-13 text-destructive">
+            {t("scheduledTasks.form.modelMissing", { model: model ?? "" })}
+          </p>
+        )}
+        {model !== null && !connection && (
           <p className="-mt-2 px-1 text-ui-13 text-muted-foreground">
             {allowLoad ? t("scheduledTasks.form.modelNoteAllowed") : t("scheduledTasks.form.modelNote")}
           </p>
@@ -656,6 +680,15 @@ export function TaskDialog({
                   className="mr-2"
                 />
               </Row>
+              <Row id={`${ids}-web-search`} label={t("scheduledTasks.form.webSearch")}>
+                <Switch
+                  id={`${ids}-web-search`}
+                  checked={webSearch}
+                  onCheckedChange={setWebSearch}
+                  disabled={busy}
+                  className="mr-2"
+                />
+              </Row>
               <Row id={`${ids}-project`} label={t("scheduledTasks.form.project")}>
                 <Select
                   value={projectId ?? NO_PROJECT}
@@ -676,6 +709,42 @@ export function TaskDialog({
                   </SelectContent>
                 </Select>
               </Row>
+              <div
+                role="group"
+                aria-labelledby={`${ids}-mcp-heading`}
+                aria-describedby={mcpOptions.length ? `${ids}-mcp-hint` : undefined}
+                className="space-y-2 border-t border-border px-5 py-3 dark:border-border/60"
+              >
+                <p id={`${ids}-mcp-heading`} className="text-ui-15 font-medium text-foreground">
+                  {t("scheduledTasks.form.mcpServers")}
+                </p>
+                {mcpOptions.map((server) => (
+                  <div key={server.id} className="flex min-h-8 items-center gap-3">
+                    <Checkbox
+                      id={`${ids}-mcp-${server.id}`}
+                      checked={mcpServerIds.includes(server.id)}
+                      onCheckedChange={(checked) => toggleMcpServer(server.id, checked === true)}
+                      disabled={busy}
+                    />
+                    <label
+                      htmlFor={`${ids}-mcp-${server.id}`}
+                      className="min-w-0 flex-1 break-words py-1 text-ui-15 text-foreground peer-enabled:cursor-pointer"
+                    >
+                      {server.label}
+                    </label>
+                  </div>
+                ))}
+                {mcpServers === "error" ? (
+                  <p className="text-ui-12 text-muted-foreground">{t("scheduledTasks.form.mcpServersLoadError")}</p>
+                ) : mcpServers && !mcpOptions.length ? (
+                  <p className="text-ui-12 text-muted-foreground">{t("scheduledTasks.form.mcpServersEmpty")}</p>
+                ) : null}
+                {mcpOptions.length > 0 && (
+                  <p id={`${ids}-mcp-hint`} className="text-ui-12 leading-snug text-muted-foreground">
+                    {t("scheduledTasks.form.mcpServersHint")}
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </div>
