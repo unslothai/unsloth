@@ -25,6 +25,7 @@ import importlib
 import importlib.util
 import math
 import os
+import re
 
 __all__ = [
     "AUTO",
@@ -1190,6 +1191,22 @@ def _is_quantizable(key, shape):
     )
 
 
+# Frozen hashed n-gram tables the frozen table store keeps in host RAM or on disk (never GPU weights): Qwen4 /
+# Qwen4Exp's PLE n-gram table (shards + its fp8 weight_scale) and DeepSeek-V4.1's engram tables (released and
+# converted names). UNSLOTH_FROZEN_TABLE=gpu materializes them on the device, so they count again.
+_FROZEN_TABLE_KEY = re.compile(
+    r"(?:(?:^|\.)ple_embedding\.ngram_embedding\.(?:shard_\d+\.)?(?:weight|weight_scale)"
+    r"|(?:^|\.)engram_tables\.\d+\.(?:weight|weight_scale_inv|scale)"
+    r"|(?:^|\.)layers\.\d+\.engram\.embed\.(?:weight|scale))$"
+)
+
+
+def _frozen_table_key(key):
+    if os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower() == "gpu":
+        return False
+    return _FROZEN_TABLE_KEY.search(key) is not None
+
+
 def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, full_finetuning = False,
                         dtype_bytes = 2, lora_rank = _LORA_RANK, skip_modules = None,
                         hidden_size = None, fp8 = "kept"):  # fmt: skip
@@ -1214,6 +1231,8 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
     per_quant = 0.53 if load_in_4bit else 1.03  # packed codes + absmax / scales
     weights, numel_total, lora = 0, 0, 0
     for key, dt, shape in tensors:
+        if _frozen_table_key(key):
+            continue
         numel = math.prod(shape) if shape else 1
         stored = _DTYPE_BYTES.get(dt, 2)
         if dt in _PACKED:

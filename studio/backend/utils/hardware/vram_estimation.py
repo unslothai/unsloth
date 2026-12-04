@@ -874,6 +874,47 @@ def compute_model_weights_bytes(
     return int((total_quantizable + non_quantizable) * 2)
 
 
+def _cfg_get(
+    config,
+    key,
+    default = None,
+):
+    if isinstance(config, dict):
+        return config.get(key, default)
+    return getattr(config, key, default)
+
+
+def frozen_table_params(hf_config) -> int:
+    """Parameters of the frozen hashed n-gram tables Unsloth keeps off the GPU (host RAM or disk, read per step by
+    its frozen table store): Qwen4 / Qwen4Exp's PLE n-gram table and DeepSeek-V4.1's engram tables. They count in a
+    repo's safetensors total but never in GPU weights. Read from config.json, 0 for every other model."""
+    if hf_config is None:
+        return 0
+    text = _cfg_get(hf_config, "text_config", None) or hf_config
+    total = 0
+    # Qwen4 / Qwen4-MoE / Qwen4Exp: one table per PLE layer; (ngram_size - 1) * heads_per_ngram heads, each with a
+    # prime vocab just above ngram_vocab_size_base, padded to make_ngram_vocab_size_divisible_by rows.
+    base = _cfg_get(text, "ngram_vocab_size_base")
+    ngram_size = _cfg_get(text, "ngram_size")
+    heads_per_ngram = _cfg_get(text, "heads_per_ngram")
+    if (
+        all(isinstance(v, int) and v > 0 for v in (base, ngram_size, heads_per_ngram))
+        and ngram_size > 1
+    ):
+        heads = (ngram_size - 1) * heads_per_ngram
+        dim = _cfg_get(text, "ple_embed_dim") or _cfg_get(text, "hidden_size") or 0
+        divisor = _cfg_get(text, "make_ngram_vocab_size_divisible_by") or 1
+        layers = _cfg_get(text, "ple_layer_ids") or [0]
+        rows = -(-(heads * base) // divisor) * divisor
+        total += rows * (int(dim) // heads) * len(layers)
+    # DeepSeek-V4.1: one engram table per engram layer, engram_num_embeddings rows of engram_head_dim.
+    rows = _cfg_get(text, "engram_num_embeddings")
+    head_dim = _cfg_get(text, "engram_head_dim")
+    if isinstance(rows, (list, tuple)) and isinstance(head_dim, int):
+        total += sum(int(r) for r in rows if isinstance(r, int)) * head_dim
+    return int(total)
+
+
 def compute_total_params(arch: ModelArchConfig) -> int:
     total_quantizable, layernorms, embed_tokens, lm_head = _compute_layer_elements(arch)
     n_layers = arch.num_hidden_layers
