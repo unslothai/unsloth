@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  AUTO_OPEN_MAX_BYTES,
   EXTERNAL_PAGE_MAX_BYTES,
   MAX_HTML_PREVIEW_CARDS,
   type SandboxHtmlAutoOpenFacts,
@@ -64,6 +65,7 @@ const live: SandboxHtmlAutoOpenFacts = {
   messageCreatedAtMs: 10_000,
   appSessionStartedAtMs: 5_000,
   htmlFileCount: 1,
+  fileSizeBytes: 10_240,
   panelAvailable: true,
   openFilesInBrowser: true,
 };
@@ -86,6 +88,18 @@ test("a chat loaded from history never opens its pages", () => {
 test("a result that wrote several pages opens none of them", () => {
   assert.equal(sandboxHtmlAutoOpen({ ...live, htmlFileCount: 2 }), "never");
   assert.equal(sandboxHtmlAutoOpen({ ...live, htmlFileCount: 0 }), "never");
+});
+
+test("a very large page stays a card until it is asked for", () => {
+  assert.equal(sandboxHtmlAutoOpen({ ...live, fileSizeBytes: AUTO_OPEN_MAX_BYTES }), "open");
+  assert.equal(sandboxHtmlAutoOpen({ ...live, fileSizeBytes: AUTO_OPEN_MAX_BYTES + 1 }), "never");
+  assert.equal(sandboxHtmlAutoOpen({ ...live, fileSizeBytes: 200 * 1024 * 1024 }), "never");
+  // A result that gave no size opens as before.
+  assert.equal(sandboxHtmlAutoOpen({ ...live, fileSizeBytes: null }), "open");
+  assert.match(
+    read("../src/features/chat/artifacts/sandbox-html-card.tsx"),
+    /fileSizeBytes: files\[0\]\?\.size \?\? null,/,
+  );
 });
 
 test("the card waits for the browser panel, and the files preference can decline", () => {

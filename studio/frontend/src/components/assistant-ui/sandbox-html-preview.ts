@@ -12,6 +12,9 @@ export const MAX_HTML_PREVIEW_CARDS = 3;
 /** Mirrors `_ARTIFACT_PAGE_MAX_BYTES` in `backend/routes/inference.py`: the default-browser page limit. */
 export const EXTERNAL_PAGE_MAX_BYTES = 8 * 1024 * 1024;
 
+/** A page past this stays a card until asked for: the panel decodes and renders the whole file. */
+export const AUTO_OPEN_MAX_BYTES = EXTERNAL_PAGE_MAX_BYTES;
+
 /** A message stamped just before the app marked its start still counts as this session's. */
 const SESSION_START_GRACE_MS = 1000;
 
@@ -48,12 +51,14 @@ export type SandboxHtmlAutoOpenFacts = {
   appSessionStartedAtMs: number;
   /** HTML files this tool result wrote. */
   htmlFileCount: number;
+  /** The size the tool result gave for the page; null when it gave none. */
+  fileSizeBytes: number | null;
   panelAvailable: boolean;
   openFilesInBrowser: boolean;
 };
 
 /**
- * `never`: a message from before this app session, or a result with several pages.
+ * `never`: a message from before this app session, a result with several pages, or a very large page.
  * `wait`: the chat registers its browser panel after the card mounts.
  * `declined`: the user turned "open files in the browser" off; that answer is final for this page.
  */
@@ -67,6 +72,7 @@ export function sandboxHtmlAutoOpen(facts: SandboxHtmlAutoOpenFacts): SandboxHtm
     return "never";
   }
   if (facts.htmlFileCount !== 1) return "never";
+  if (facts.fileSizeBytes !== null && facts.fileSizeBytes > AUTO_OPEN_MAX_BYTES) return "never";
   if (!facts.panelAvailable) return "wait";
   return facts.openFilesInBrowser ? "open" : "declined";
 }

@@ -292,6 +292,7 @@ function SandboxHtmlCards({ sessionId, files }: { sessionId: string; files: Sand
     messageCreatedAtMs,
     appSessionStartedAtMs: appSessionStartedAt(),
     htmlFileCount: files.length,
+    fileSizeBytes: files[0]?.size ?? null,
     panelAvailable,
     openFilesInBrowser,
   });
