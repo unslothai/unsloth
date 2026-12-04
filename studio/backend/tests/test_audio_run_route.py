@@ -2400,7 +2400,7 @@ def test_legacy_openai_speech_still_uses_the_speech_endpoint(stub, monkeypatch):
 
     _connection(monkeypatch, speech, provider_type = "openai", base_url = None)
     with _client(OWNER) as client:
-        response = _speak_on_connection(client, model = "tts-1", voice = "alloy")
+        response = _speak_on_connection(client, model = "tts-1", voice = "alloy", speed = 4)
     assert response.status_code == 200, response.text
     assert sent == [("https://api.openai.com/v1/audio/speech", "tts-1")]
 
