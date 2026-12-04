@@ -20,6 +20,7 @@ REAL = "trl.experimental.async_distillation.async_distillation_trainer"
 
 TRL_SOURCE = """import torch
 import torch.nn.functional as F
+import torch.utils.checkpoint  # noqa: F401  the TRL copy calls torch.utils.checkpoint.checkpoint
 
 def _add_tail_bucket(log_probs, valid_mask):
     log_sum = torch.logsumexp(log_probs, dim=-1, keepdim=True)
@@ -470,3 +471,57 @@ def test_patch_is_called_from_patch_trl_async_distillation():
     assert body.index("patch_async_distill_fused_jsd(module") < body.index(
         "_patch_async_distill_head_matmul(module)"
     )
+
+
+def test_enclosing_fullgraph_compile_runs_trls_loop(tmp_path, zoo_kernel):
+    # The eligibility checks read tensor values; inside torch.compile the loss must stay one graph, as TRL's is.
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, zoo_kernel)
+    case = _inputs(seed = 7, head_grad = True)
+    kw = dict(beta = 0.5, tail = True)
+    want = _run(stock, case, torch.float32, **kw)
+    torch._dynamo.reset()
+    real = head._chunked_jsd_loss
+    head._chunked_jsd_loss = torch.compile(real, fullgraph = True, backend = "aot_eager")
+    try:
+        got = _run(head, case, torch.float32, **kw)
+    finally:
+        head._chunked_jsd_loss = real
+        torch._dynamo.reset()
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {
+        "fused": 0,
+        "stock": 0,
+    }  # not counted while compiling
+    for a, b in zip((*got[0], got[1], got[2]), (*want[0], want[1], want[2])):
+        torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
+
+
+def test_failed_fused_call_keeps_no_tensor_alive(tmp_path):
+    import gc
+    import weakref
+
+    held = []
+
+    def kernel(*args, **kwargs):
+        scratch = torch.ones(1024)
+        held.append(weakref.ref(scratch))
+        raise RuntimeError("injected kernel failure")
+
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, kernel)
+    fused._fp32_logits = lambda kernel, weight: True
+    case = _inputs(seed = 9)
+    got = _run(head, case, torch.float32, beta = 0.0, tail = True)
+    want = _run(stock, case, torch.float32, beta = 0.0, tail = True)
+    assert torch.equal(got[0][0], want[0][0])
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 0, "stock": 1}
+    assert fused._FAILED and all(isinstance(r, str) for r in fused._FAILED)
+    gc.collect()
+    assert held and held[0]() is None
+
+
+def test_fp32_head_switch_keeps_trls_loop(tmp_path, zoo_kernel, monkeypatch):
+    fused, head = _patched(tmp_path, zoo_kernel)
+    monkeypatch.setenv("UNSLOTH_ASYNC_DISTILL_FP32_HEAD", "1")
+    _run(head, _inputs(seed = 4), torch.float32, beta = 0.0, tail = True)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 0, "stock": 1}

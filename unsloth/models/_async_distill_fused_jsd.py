@@ -17,6 +17,7 @@ import torch
 __all__ = ["patch_async_distill_fused_jsd", "ASYNC_DISTILL_FUSED_JSD_CALLS"]
 
 ASYNC_DISTILL_FUSED_JSD_CALLS = {"fused": 0, "stock": 0}
+# Formatted reasons only: an exception object keeps its traceback's frames (and their tensors) alive.
 _FAILED = []
 
 # Digests of the TRL 1.14.2-1.19.0 loss bodies that the fused path re-implements.
@@ -99,6 +100,9 @@ def _fused_ok(kernel, hidden, weight, bias, logit_scale, softcap, target_ids, te
     if kernel is None or _FAILED:
         return False
     if os.environ.get("UNSLOTH_ASYNC_DISTILL_FUSED_JSD", "1") == "0":
+        return False
+    # The fp32 reference head switch keeps TRL's loop (and the fp32 head matmul under it).
+    if os.environ.get("UNSLOTH_ASYNC_DISTILL_FP32_HEAD", "0") == "1":
         return False
     if not (isinstance(hidden, torch.Tensor) and isinstance(weight, torch.Tensor)):
         return False
@@ -291,7 +295,9 @@ def patch_async_distill_fused_jsd(module, log = None):
             teacher_id_idx,
             num_teachers,
         )
-        kernel = _kernel()
+        # Inside an enclosing torch.compile TRL's loop traces as one graph; the eligibility checks here read
+        # tensor values (a host sync) and would break it.
+        kernel = None if torch.compiler.is_compiling() else _kernel()
         if _fused_ok(
             kernel,
             hidden_valid,
@@ -307,9 +313,10 @@ def patch_async_distill_fused_jsd(module, log = None):
             except _OOM:
                 raise
             except Exception as e:
-                _FAILED.append(e)
+                reason = f"{type(e).__name__}: {e}"
+                _FAILED.append(reason)
                 log(
-                    f"Unsloth: fused AsyncDistillation JSD loss failed, using TRL's chunked loop: {e}"
+                    f"Unsloth: fused AsyncDistillation JSD loss failed, using TRL's chunked loop: {reason}"
                 )
             else:
                 _count("fused")
