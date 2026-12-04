@@ -141,3 +141,51 @@ def _hub_like_repo(tmp_path):
         json.dumps({"eos_token": "<|im_end|>"}), encoding = "utf-8"
     )
     return repo
+
+
+def _loader_with_logger(records):
+    source = TRAINER.read_text(encoding = "utf-8")
+
+    class _Logger:
+        def warning(self, msg, *args):
+            records.append(msg % args)
+
+    ns = {"os": os, "logger": _Logger()}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef) and node.name in (
+            "_with_compat_chat_template",
+            "_load_root_or_compat_tokenizer",
+        ):
+            exec(ast.get_source_segment(source, node), ns)
+    return ns["_load_root_or_compat_tokenizer"]
+
+
+def _remote_tokenizer(repo, body):
+    (repo / "tokenization_qwen4.py").write_text(body, encoding = "utf-8")
+
+
+def test_remote_code_tokenizer_that_cannot_import_takes_tokenizer_compat(tmp_path):
+    """Qwen4 after the remote-code consent: tokenization_qwen4.py imports xgrammar, which is not installed."""
+    _skip_below_5()
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer(
+        repo,
+        "class Qwen4Tokenizer:\n    def init_xgrammar(self):\n        import xgrammar_not_installed_here\n",
+    )
+    records = []
+    loaded = _loader_with_logger(records)(str(repo), None, trust_remote_code = True)
+    assert loaded.convert_tokens_to_ids("hi") == 2
+    assert loaded.chat_template == TEMPLATE
+    assert len(records) == 1 and "xgrammar_not_installed_here" in records[0]
+
+
+def test_remote_code_tokenizer_that_imports_keeps_its_own_error(tmp_path):
+    """No silent swap when the repo's own code imports fine and fails for another reason."""
+    _skip_below_5()
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer(repo, "import os\n")
+    records = []
+    with pytest.raises(Exception) as excinfo:
+        _loader_with_logger(records)(str(repo), None, trust_remote_code = True)
+    assert "packages that were not found" not in str(excinfo.value)
+    assert records == []

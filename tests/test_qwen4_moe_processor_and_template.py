@@ -48,6 +48,9 @@ NS, MISSING = _load(
     "_construct_vlm_processor_fallback",
     "_compat_chat_template",
     "_compat_tokenizer_dir",
+    "_REMOTE_TOKENIZER_AUTO_MAP",
+    "_remote_tokenizer_import_error",
+    "_usable_compat_tokenizer_dir",
 )
 TEMPLATE = (
     "{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n{% endfor %}"
@@ -221,3 +224,47 @@ def test_vlm_fallback_takes_the_compat_tokenizer_when_the_root_has_none(tmp_path
 def _mkdir(path):
     path.mkdir()
     return path
+
+
+def _remote_tokenizer_file(repo, body):
+    with open(os.path.join(repo, "tokenization_qwen4.py"), "w", encoding = "utf-8") as f:
+        f.write(body)
+
+
+# Qwen4's tokenization_qwen4.py imports xgrammar inside a method; transformers' import check refuses it anyway.
+_UNIMPORTABLE = "class Qwen4Tokenizer:\n    def init_xgrammar(self):\n        import xgrammar_not_installed_here\n"
+
+
+def test_unimportable_remote_tokenizer_falls_back_to_compat_with_remote_code(tmp_path, capsys):
+    pytest.importorskip("torchvision")
+    from packaging.version import Version
+
+    if (
+        getattr(transformers, "Qwen3VLProcessor", None) is None
+        or Version(transformers.__version__).major < 5
+    ):
+        pytest.skip("needs transformers 5.x Qwen3-VL")
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer_file(repo, _UNIMPORTABLE)
+    processor, err = NS["_construct_vlm_processor_fallback"](repo, "qwen3_vl", None, True)
+    assert err is None, err
+    assert processor.tokenizer.convert_tokens_to_ids("<|im_start|>") == 1
+    assert processor.chat_template == TEMPLATE
+    out = capsys.readouterr().out
+    assert "cannot be imported" in out and "xgrammar_not_installed_here" in out
+
+
+def test_importable_remote_tokenizer_is_kept_with_remote_code(tmp_path):
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer_file(repo, "import os\n\nclass Qwen4Tokenizer:\n    pass\n")
+    assert NS["_remote_tokenizer_import_error"](repo) is None
+    assert NS["_usable_compat_tokenizer_dir"](repo, True) is None
+    # Without remote code the compat folder is used, as before.
+    assert NS["_usable_compat_tokenizer_dir"](repo, False) == str(tmp_path / "tokenizer-compat")
+
+
+def test_import_error_names_the_missing_package(tmp_path):
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer_file(repo, _UNIMPORTABLE)
+    err = NS["_remote_tokenizer_import_error"](repo)
+    assert isinstance(err, ImportError) and "xgrammar_not_installed_here" in str(err)

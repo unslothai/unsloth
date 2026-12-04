@@ -567,17 +567,29 @@ def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
         return _with_compat_chat_template(
             AutoTokenizer.from_pretrained(name, token = hf_token, **kwargs), name, hf_token, **kwargs
         )
-    except Exception:
+    except Exception as exc:
         # Qwen4: a Hub id's root tokenizer is tiktoken remote code that only converts from a local folder.
-        if kwargs.get("trust_remote_code") or kwargs.get("subfolder"):
+        # With remote code on, the repo's own tokenizer is kept unless its code cannot import (xgrammar).
+        cannot_import = isinstance(exc, ImportError) and "packages that were not found" in str(exc)
+        if kwargs.get("subfolder") or (kwargs.get("trust_remote_code") and not cannot_import):
             raise
         try:
-            return AutoTokenizer.from_pretrained(
-                name, token = hf_token, subfolder = "tokenizer-compat", **kwargs
+            compat = AutoTokenizer.from_pretrained(
+                name,
+                token = hf_token,
+                subfolder = "tokenizer-compat",
+                **{**kwargs, "trust_remote_code": False},
             )
         except Exception:
-            pass
-        raise
+            raise exc
+        if cannot_import:
+            logger.warning(
+                "%s's own tokenizer code cannot be imported (%s); using its tokenizer-compat/ "
+                "tokenizer instead.",
+                name,
+                exc,
+            )
+        return compat
 
 
 def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):

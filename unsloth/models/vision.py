@@ -3022,6 +3022,88 @@ def _compat_tokenizer_dir(
         return None
 
 
+# Remote-code classes a tokenizer or processor config can name.
+_REMOTE_TOKENIZER_AUTO_MAP = (
+    ("tokenizer_config.json", "AutoTokenizer"),
+    ("processor_config.json", "AutoProcessor"),
+    ("preprocessor_config.json", "AutoProcessor"),
+)
+
+
+def _remote_tokenizer_import_error(
+    tokenizer_name,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    """ImportError transformers' import check raises for the repo's own remote tokenizer or processor
+    code (a package it imports is not installed, e.g. Qwen4's xgrammar), else None."""
+    try:
+        import json
+
+        from transformers.dynamic_module_utils import check_imports
+        from transformers.utils import cached_file
+
+        kwargs = dict(
+            token = token,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+            revision = revision,
+            _raise_exceptions_for_missing_entries = False,
+            _raise_exceptions_for_connection_errors = False,
+        )
+        for config_name, key in _REMOTE_TOKENIZER_AUTO_MAP:
+            path = cached_file(tokenizer_name, config_name, **kwargs)
+            if path is None:
+                continue
+            with open(path, "r", encoding = "utf-8") as f:
+                ref = (json.load(f).get("auto_map") or {}).get(key)
+            if isinstance(ref, (list, tuple)):
+                ref = next((r for r in ref if isinstance(r, str)), None)
+            # "other/repo--module.Class" lives in another repo; only this repo's code is checked.
+            if not isinstance(ref, str) or "--" in ref or "." not in ref:
+                continue
+            module_file = cached_file(
+                tokenizer_name, ref.rsplit(".", 1)[0].replace(".", "/") + ".py", **kwargs
+            )
+            if module_file is None:
+                continue
+            try:
+                check_imports(module_file)
+            except ImportError as error:
+                return error
+    except Exception:
+        return None
+    return None
+
+
+def _usable_compat_tokenizer_dir(
+    tokenizer_name,
+    trust_remote_code,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    """tokenizer-compat/ to fall back to after the root load failed. With trust_remote_code the repo's own
+    tokenizer is kept unless its code cannot even import."""
+    kwargs = dict(
+        token = token, cache_dir = cache_dir, local_files_only = local_files_only, revision = revision
+    )
+    if trust_remote_code:
+        import_error = _remote_tokenizer_import_error(tokenizer_name, **kwargs)
+        if import_error is None:
+            return None
+    compat_dir = _compat_tokenizer_dir(tokenizer_name, **kwargs)
+    if trust_remote_code and compat_dir is not None:
+        print(
+            f"Unsloth: {tokenizer_name}'s own tokenizer code cannot be imported ({import_error}); "
+            "using its tokenizer-compat/ tokenizer instead."
+        )
+    return compat_dir
+
+
 def _native_default_image_processor(
     load_path,
     model_type,
@@ -3142,16 +3224,13 @@ def _construct_vlm_processor_fallback(
                 revision = revision,
             )
         except Exception:
-            _compat_dir = (
-                None
-                if trust_remote_code
-                else _compat_tokenizer_dir(
-                    tokenizer_name,
-                    token = token,
-                    cache_dir = cache_dir,
-                    local_files_only = local_files_only,
-                    revision = revision,
-                )
+            _compat_dir = _usable_compat_tokenizer_dir(
+                tokenizer_name,
+                trust_remote_code,
+                token = token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                revision = revision,
             )
             if _compat_dir is None:
                 raise
@@ -6210,16 +6289,13 @@ class FastBaseModel:
                             revision = _tokenizer_revision,
                         )
                     except Exception:
-                        _compat_dir = (
-                            None
-                            if trust_remote_code
-                            else _compat_tokenizer_dir(
-                                tokenizer_name,
-                                token = token,
-                                cache_dir = kwargs.get("cache_dir"),
-                                local_files_only = lfo,
-                                revision = _tokenizer_revision,
-                            )
+                        _compat_dir = _usable_compat_tokenizer_dir(
+                            tokenizer_name,
+                            trust_remote_code,
+                            token = token,
+                            cache_dir = kwargs.get("cache_dir"),
+                            local_files_only = lfo,
+                            revision = _tokenizer_revision,
                         )
                         if _compat_dir is None:
                             raise
