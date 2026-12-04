@@ -894,6 +894,93 @@ def _record_revision(out: Optional[dict[str, str]], repo_id: str, info: Any) -> 
         out[repo_id] = sha
 
 
+TE_BF16_DISK_MARGIN_MIN_BYTES = 2 * 1024**3
+
+
+def _te_bf16_auto_disk_shortfall(fetch_repo: str, hf_token: Optional[str]) -> Optional[str]:
+    """Why keeping the dense bf16 text encoder would overfill the disk, else None: its weight files still to download
+    (not cached, and no cached byte-identical twin) need ``max(2 GiB, 10%)`` beyond them free in the Hub cache. A
+    reading that fails says nothing (None), so the room-only pick stands."""
+    try:
+        import shutil
+
+        from huggingface_hub import HfApi, try_to_load_from_cache
+
+        from .diffusion_dense_twins import dense_twin_folder
+
+        info = hub_reachability.model_info(HfApi(), fetch_repo, files_metadata = True, token = hf_token)
+        by_folder: dict[str, list[Any]] = {}
+        for sibling in getattr(info, "siblings", None) or ():
+            name = str(getattr(sibling, "rfilename", ""))
+            folder = name.split("/", 1)[0]
+            if "/" in name and folder.startswith("text_encoder"):
+                by_folder.setdefault(folder, []).append(sibling)
+        root = hub_cache_dir()
+        missing = 0
+        for folder, siblings in by_folder.items():
+            weights = [s for s in siblings if str(s.rfilename).endswith(".safetensors")] or [
+                s for s in siblings if str(s.rfilename).endswith(".bin")
+            ]
+            if not weights or dense_twin_folder(fetch_repo, folder) is not None:
+                continue
+            for sibling in weights:
+                cached = any(
+                    isinstance(
+                        try_to_load_from_cache(fetch_repo, sibling.rfilename, cache_dir = r), str
+                    )
+                    for r in dict.fromkeys((root, None))
+                )
+                if not cached:
+                    missing += int(getattr(sibling, "size", 0) or 0)
+        if missing <= 0:
+            return None
+        free = int(shutil.disk_usage(root).free)
+    except Exception as exc:  # noqa: BLE001 - unanswerable: the room-only pick stands
+        logger.debug("diffusion.text_encoder_quant: bf16 disk check skipped: %r", exc)
+        return None
+    margin = max(TE_BF16_DISK_MARGIN_MIN_BYTES, missing // 10)
+    if free >= missing + margin:
+        return None
+    return (
+        f"the dense bf16 text encoder was not picked: it needs a {missing / 1e9:.1f} GB download plus "
+        f"{margin / 1e9:.1f} GB headroom and only {free / 1e9:.1f} GB is free in {root}"
+    )
+
+
+def _drop_dense_twin_files(
+    fetch_repo: str,
+    base_files: list[str],
+    sizes: dict[str, int],
+    keys: dict[str, str],
+    expected: int,
+) -> int:
+    """Leave out (in place) the dense component files a cached byte-identical twin supplies; returns the new expected
+    byte total. Never raises: on any doubt every file stays listed."""
+    try:
+        from .diffusion_dense_twins import twin_plan_drop
+        listed = {name: (int(sizes.get(name, 0) or 0), keys.get(name)) for name in base_files}
+        folders, dropped = twin_plan_drop(
+            fetch_repo, listed, {name.split("/", 1)[0] for name in base_files if "/" in name}
+        )
+    except Exception as exc:  # noqa: BLE001 - an optimisation: the full download still works
+        logger.debug("diffusion.dense_twins: plan check skipped: %r", exc)
+        return expected
+    if not dropped:
+        return expected
+    saved = sum(int(sizes.get(name, 0) or 0) for name in dropped)
+    base_files[:] = [name for name in base_files if name not in set(dropped)]
+    for name in dropped:
+        sizes.pop(name, None)
+    logger.info(
+        "diffusion.dense_twins: %s for %s is cached byte-identical at %s; skipping its %.1f GB download",
+        ", ".join(sorted(folders)),
+        fetch_repo,
+        ", ".join(folders[c] for c in sorted(folders)),
+        saved / 1e9,
+    )
+    return max(0, int(expected) - saved)
+
+
 def _planned_progress_files(
     repo_id: str,
     gguf_filename: Optional[str],
@@ -7490,6 +7577,16 @@ class DiffusionBackend:
                 file_keys_out = planned_keys,
                 gated_out = listed_gated,
             )
+            if kind == "pipeline" and base_files:
+                # A dense component already cached byte-identical under a twin repo (Qwen-Image-2.1 / Turbo's text
+                # encoder) is read from there by load_pipeline, so its second copy is not downloaded.
+                expected = _drop_dense_twin_files(
+                    fetch_repos.get(base) or base,
+                    base_files,
+                    planned_sizes.get(base) or planned_sizes.get(kwargs["repo_id"]) or {},
+                    planned_keys.get(base) or planned_keys.get(kwargs["repo_id"]) or {},
+                    expected,
+                )
             # A local operator checkpoint has no Hub entry, so the seed costs nothing and must be kept.
             local_seed = (
                 bool(kwargs.get("transformer_prequant_path"))
@@ -9373,6 +9470,7 @@ class DiffusionBackend:
         resident_file_sizes: list[tuple[str, int]] = []
         revisions: dict[str, str] = {}
         fetch_repos: dict[str, str] = {}
+        file_keys: dict[str, dict[str, str]] = {}
         required_total, base_files = self._estimate_download_bytes(
             repo_id,
             gguf_filename,
@@ -9407,6 +9505,7 @@ class DiffusionBackend:
             ),
             sizes_out = sizes,
             file_sizes_out = file_sizes,
+            file_keys_out = file_keys,
             resident_file_sizes_out = resident_file_sizes,
             revisions_out = revisions,
             fetch_repos_out = fetch_repos,
@@ -9420,6 +9519,20 @@ class DiffusionBackend:
             and allow_device_probe
             and self._fp16_load_target(fam, load_kwargs.get("gpu_ordinal")),
         )
+        if kind == "pipeline" and base_files:
+            # The load reads a cached byte-identical twin instead (_run_load): the plan neither counts nor fetches it.
+            base_total = sizes.get(base, sizes.get(repo_id, 0))
+            kept_total = _drop_dense_twin_files(
+                fetch_repos.get(base) or base,
+                base_files,
+                file_sizes.get(base) or file_sizes.get(repo_id) or {},
+                file_keys.get(base) or file_keys.get(repo_id) or {},
+                base_total,
+            )
+            required_total -= base_total - kept_total
+            for key in (base, repo_id):
+                if key in sizes:
+                    sizes[key] = kept_total
         # Probe the staged id: a gated base answers model_info anonymously, then 401s mid-download.
         fetch_base = fetch_repos.get(base) or prefer_ungated_mirror(
             base, hf_token, files = base_files
@@ -10491,6 +10604,8 @@ class DiffusionBackend:
         _te_prequant_resolved: bool = True,
         # _run_load proved room for the bf16 encoder on an unset request (diffusion_precision.te_bf16_auto_fits).
         _te_bf16_auto: bool = False,
+        # _run_load declined the bf16 encoder for lack of disk space (_te_bf16_auto_disk_shortfall): shown in status.
+        _te_bf16_disk_note: Optional[str] = None,
         _hosted_vae_planned: bool = False,
         # begin_load's ``normalize_token`` of the request token: False stays the anonymous sentinel.
         _hub_token: Any = None,
@@ -10540,6 +10655,11 @@ class DiffusionBackend:
             text_encoder_quant, getattr(fam, "te_quant_auto", None)
         )
         te_bf16_auto_engaged = bool(_te_bf16_auto and text_encoder_quant_auto)
+        from .diffusion_te_prequant import take_te_fallback_notes
+
+        # Disk-space reasons the encoder pick changed, shown in its status; a failed earlier load's notes are dropped.
+        take_te_fallback_notes()
+        _te_disk_notes = [_te_bf16_disk_note] if _te_bf16_disk_note else []
         if te_bf16_auto_engaged:
             logger.info(
                 "diffusion.text_encoder_quant: bf16 kept automatically for %s instead of '%s' (room on the card)",
@@ -11909,8 +12029,22 @@ class DiffusionBackend:
                                             if fam.name == KREA2_FAMILY_NAME
                                             else _base_local_dir
                                         ),
+                                        dense_twins = True,
                                     )
                                 )
+                                if fam.name != KREA2_FAMILY_NAME:
+                                    from .diffusion_dense_twins import dense_twin_pipe_kwargs
+
+                                    # The dense encoder the plan left to a cached byte-identical twin.
+                                    pipe_kwargs.update(
+                                        dense_twin_pipe_kwargs(
+                                            _base_local_dir or fetch_base,
+                                            dtype = dtype,
+                                            supplied = tuple(pipe_kwargs),
+                                            logger = logger,
+                                        )
+                                    )
+                                    self._raise_if_load_cancelled(_load_token)
                                 # A miss reads vae/, fetched here when the plan dropped it.
                                 if "vae" not in pipe_kwargs:
                                     pipe_kwargs.update(
@@ -14067,6 +14201,10 @@ class DiffusionBackend:
                                     f"; {TE_BF16_AUTO_REASON}"
                                     if te_bf16_auto_engaged and te_quant is None
                                     else ""
+                                )
+                                + "".join(
+                                    f"; {note}"
+                                    for note in _te_disk_notes + take_te_fallback_notes()
                                 ),
                                 te_outcome.status,
                             ),
@@ -15714,6 +15852,12 @@ class DiffusionBackend:
         except Exception as exc:  # noqa: BLE001 - an optional upgrade must not fail the load
             logger.debug("diffusion.text_encoder_quant: bf16 room preview skipped: %r", exc)
             return False
+        if fits:
+            disk_note = _te_bf16_auto_disk_shortfall(fetch_base, kwargs.get("hf_token"))
+            if disk_note is not None:
+                fits, why = False, disk_note
+                # Shown in the load's text-encoder status (load_pipeline's _te_bf16_disk_note).
+                kwargs["_te_bf16_disk_note"] = disk_note
         logger.info(
             "diffusion.text_encoder_quant: bf16 encoder %s for %s (%s, denoiser seed %s)",
             "kept" if fits else "not kept",

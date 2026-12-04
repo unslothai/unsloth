@@ -1657,7 +1657,10 @@ def te_prequant_pipe_kwargs(
     local_files_only: bool = False,
     dense_source: Optional[str] = None,
     config_source: Optional[str] = None,
+    dense_twins: bool = False,
 ) -> dict[str, Any]:
+    """``dense_twins``: the caller reads a dense component a cached byte-identical twin holds
+    (diffusion_dense_twins.dense_twin_pipe_kwargs), so that twin counts as the cached dense fallback."""
     supplied = supplied_component_pipe_kwargs(
         base,
         dtype = dtype,
@@ -1678,6 +1681,7 @@ def te_prequant_pipe_kwargs(
         skip_components = tuple(supplied),
         dense_source = dense_source,
         config_source = config_source,
+        dense_twins = dense_twins,
     )
     injected.update(supplied)
     return injected
@@ -1696,6 +1700,7 @@ def _te_prequant_pipe_kwargs(
     skip_components: tuple = (),
     dense_source: Optional[str] = None,
     config_source: Optional[str] = None,
+    dense_twins: bool = False,
 ) -> dict[str, Any]:
     """Gated like the runtime cast, so injection never engages where quantize_text_encoders would not."""
     unavailable: list[str] = []
@@ -1703,6 +1708,8 @@ def _te_prequant_pipe_kwargs(
     built_failed: dict[str, str] = {}
     refusal: Optional[str] = None
     failures: list = []
+    # component -> "needs X GB, Y GB free in <dir>" when its file could not be written for lack of disk space
+    disk_full: dict[str, str] = {}
     cause = ""
     try:
         from .diffusion_precision import TE_QUANT_FP8, normalize_te_quant, te_quant_supported
@@ -1781,6 +1788,10 @@ def _te_prequant_pipe_kwargs(
             ):
                 # The file is there but did not build: the plan priced it, not the dense encoder.
                 built_failed[component] = getattr(source, "filename", None) or str(source.location)
+            if encoder is None and failures:
+                full = disk_full_detail(failures[-1], source, hf_token)
+                if full is not None:
+                    disk_full[component] = full
             if encoder is not None:
                 injected[component] = encoder
             elif int8_convrot_te_runs_on(target):
@@ -1788,14 +1799,26 @@ def _te_prequant_pipe_kwargs(
                 unbudgeted.append(component)
                 cause = f" ({failures[-1]})" if failures else cause
             elif (dense_source or component in built_failed) and not _dense_component_cached(
-                dense_source or base, component
+                dense_source or base, component, twins = dense_twins
             ):
                 # Online too for a confirmed automatic file that did not build: the plan left the dense shards out and
                 # priced the file, so fetching the dense encoder now would overrun it.
                 unavailable.append(component)
                 cause = f" ({failures[-1]})" if failures else cause
         if not unavailable and not unbudgeted:
-            if built_failed and logger is not None:
+            full = {c: disk_full[c] for c in built_failed if c in disk_full}
+            if full:
+                # Not a broken file: the download ran out of disk. The cached dense encoder still loads (the plan
+                # priced max(file, scanned dense)); say what is missing so the user can free space.
+                note = (
+                    f"the {mode} text encoder {', '.join(built_failed[c] for c in full)} could not be downloaded: "
+                    f"not enough disk space ({'; '.join(full.values())}); the cached dense encoder loaded instead. "
+                    "Free up disk space and load again to use it"
+                )
+                _record_te_fallback_note(note)
+                if logger is not None:
+                    logger.warning("diffusion.te_prequant: for %s, %s", base, note)
+            elif built_failed and logger is not None:
                 # Dense cached off MPS is in the plan, which priced max(file, scanned dense).
                 logger.warning(
                     "diffusion.te_prequant: automatic %s %s for %s is present but could not be loaded%s; loading the "
@@ -1812,11 +1835,21 @@ def _te_prequant_pipe_kwargs(
             # _precast_text_encoder_mib), and the dense encoder is not covered (not cached, or MPS, where the plan never
             # takes the dense shards). Loading it anyway would overrun the plan after the resident model was evicted.
             names = ", ".join(f"{built_failed[c]} ({c})" for c in uncovered)
+            full = [disk_full[c] for c in uncovered if c in disk_full]
             refusal = (
-                f"The hosted pre-quantized text encoder {names} for {base} is present but could not be "
-                f"loaded{cause}. This load was sized for it, so the larger dense encoder is not loaded in its "
-                "place. Set Text encoder precision to Dense (bf16) to load the dense encoder instead, or delete "
-                "the cached file so it is downloaded again."
+                (
+                    f"The hosted pre-quantized text encoder {names} for {base} could not be downloaded: not enough "
+                    f"disk space ({'; '.join(full)}). This load was sized for it, so the larger dense encoder is not "
+                    "loaded in its place. Free up disk space and load again, or set Text encoder precision to Dense "
+                    "(bf16) to load the dense encoder instead."
+                )
+                if full
+                else (
+                    f"The hosted pre-quantized text encoder {names} for {base} is present but could not be "
+                    f"loaded{cause}. This load was sized for it, so the larger dense encoder is not loaded in its "
+                    "place. Set Text encoder precision to Dense (bf16) to load the dense encoder instead, or delete "
+                    "the cached file so it is downloaded again."
+                )
             )
         elif _picked_automatically(te_quant_mode) and _fetch_dense_components(
             dense_source or base,
@@ -1824,8 +1857,15 @@ def _te_prequant_pipe_kwargs(
             hf_token = hf_token,
             local_files_only = local_files_only,
             logger = logger,
+            twins = dense_twins,
         ):
             # Nobody asked for this scheme: the dense encoder loads in its place rather than failing the load.
+            full = [disk_full[c] for c in unbudgeted + unavailable if c in disk_full]
+            if full:
+                _record_te_fallback_note(
+                    f"the {mode} text encoder could not be downloaded: not enough disk space ({'; '.join(full)}); "
+                    "the dense encoder loaded instead"
+                )
             if logger is not None:
                 logger.warning(
                     "diffusion.te_prequant: automatic %s %s for %s could not be loaded%s; loading the dense encoder",
@@ -1840,6 +1880,12 @@ def _te_prequant_pipe_kwargs(
         return {}
     if refusal is not None:
         raise RuntimeError(refusal)
+    full = [disk_full[c] for c in unbudgeted + unavailable if c in disk_full]
+    if full:
+        raise RuntimeError(
+            f"The pre-quantized {', '.join(unbudgeted + unavailable)} for {base} could not be downloaded: not "
+            f"enough disk space ({'; '.join(full)}). Free up disk space and load again."
+        )
     if unbudgeted:
         raise RuntimeError(
             f"The pre-quantized {', '.join(unbudgeted)} for {base} could not be loaded{cause}. The "
@@ -1861,14 +1907,15 @@ def _fetch_dense_components(
     hf_token: Optional[str],
     local_files_only: bool,
     logger: Any = None,
+    twins: bool = False,
 ) -> bool:
     """Bring the dense shards of ``components`` the plan left out back into ``source`` (a Hub cache snapshot or repo
     id) so assembly can load them. True when there is nothing to fetch or the fetch worked; False offline, for a local
-    folder that is not a cache snapshot, or on any failure."""
+    folder that is not a cache snapshot, or on any failure. ``twins``: a cached byte-identical twin counts as fetched."""
     if not components:
         return True
     try:
-        if all(_dense_component_cached(source, c) for c in components):
+        if all(_dense_component_cached(source, c, twins = twins) for c in components):
             return True
     except Exception:  # noqa: BLE001 - unknown: try the fetch
         pass
@@ -1980,9 +2027,24 @@ def _held_locally(repo_id: str, name: Optional[str], hf_token: Optional[str]) ->
         return False
 
 
-def _dense_component_cached(source: str, component: str) -> bool:
-    """Whether ``component``'s dense shards are on disk for ``source`` (a folder, or a repo id in either cache root)."""
+def _dense_component_cached(
+    source: str,
+    component: str,
+    *,
+    twins: bool = False,
+) -> bool:
+    """Whether ``component``'s dense shards are on disk for ``source`` (a folder, or a repo id in either cache root).
+    ``twins``: also when a byte-identical twin repo's copy is cached (diffusion_dense_twins), for a caller that reads it.
+    """
     from .media_locality import _component_present, _hosted_component_cached
+
+    if twins:
+        try:
+            from .diffusion_dense_twins import dense_twin_folder
+            if dense_twin_folder(source, component) is not None:
+                return True
+        except Exception:  # noqa: BLE001 - unknown: the folder's own shards decide
+            pass
 
     if _hosted_component_cached(source, component, "", ""):
         return True
@@ -2386,6 +2448,63 @@ def _has_meta_tensors(module: Any) -> bool:
         )
     except Exception:  # noqa: BLE001
         return False
+
+
+_DISK_FULL_TEXT = re.compile(
+    r"no space left on device|\[errno 28\]|os error 28|disk quota exceeded|\[errno 122\]|"
+    r"not enough space on the disk|\[winerror 112\]|os error 112",
+    re.I,
+)
+_TE_FALLBACK_NOTES: list = []
+
+
+def _record_te_fallback_note(note: str) -> None:
+    _TE_FALLBACK_NOTES.append(note)
+
+
+def take_te_fallback_notes() -> list:
+    """The notes this load's encoder fallbacks recorded (the status shows them); clears them."""
+    notes = list(_TE_FALLBACK_NOTES)
+    del _TE_FALLBACK_NOTES[:]
+    return notes
+
+
+def disk_full_detail(
+    failure: Any,
+    source: Any,
+    hf_token: Optional[str] = None,
+) -> Optional[str]:
+    """``"needs 9.3 GB, 2.1 GB free in <dir>"`` when ``failure`` (an error's text) is a full disk, else None."""
+    if not _DISK_FULL_TEXT.search(str(failure or "")):
+        return None
+    need: Optional[int] = None
+    if getattr(source, "kind", None) == "repo" and getattr(source, "filename", None):
+        try:
+            from huggingface_hub import HfApi
+            infos = HfApi().get_paths_info(
+                str(source.location), [str(source.filename)], token = hf_token
+            )
+            if infos:
+                need = int(getattr(infos[0], "size", 0) or 0) or None
+        except Exception:  # noqa: BLE001 - the size only decorates the message
+            need = None
+    root: Optional[str] = None
+    free: Optional[int] = None
+    try:
+        import shutil
+
+        from utils.hf_cache_settings import active_hf_hub_cache
+
+        root = active_hf_hub_cache()
+        free = int(shutil.disk_usage(str(root)).free)
+    except Exception:  # noqa: BLE001
+        free = None
+    parts = []
+    if need is not None:
+        parts.append(f"the file needs {need / 1e9:.1f} GB")
+    if free is not None:
+        parts.append(f"{free / 1e9:.1f} GB is free in {root}")
+    return ", ".join(parts) or "the disk is full"
 
 
 def _warn(logger: Any, what: str, exc: Exception) -> None:
