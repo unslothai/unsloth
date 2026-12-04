@@ -7979,9 +7979,10 @@ def _moe_resident_expert_share(
     return min(1.0, max(0.0, 1.0 - float(shortfall_bytes) / float(expert_bytes)))
 
 
-# Archs that take the cache whenever routed experts spill, below the band too: Qwen4's 256-expert layers route
-# few experts per token, so a hot set cached on the GPU serves most tokens even when little of the rest fits.
-_MOE_CACHE_ANY_SPILL_ARCHS = frozenset({"qwen4exp"})
+# Qwen4 takes the cache whenever routed experts spill, below the band too. Other qwen4exp models (Flash-Next)
+# keep the band, so the model is told apart by name: a model id, path or GGUF general.name starting "Qwen4-".
+_MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
+_MOE_CACHE_ANY_SPILL_NAME_RE = re.compile(r"(?:^|[^a-z0-9.])qwen4-", re.IGNORECASE)
 
 
 def _moe_cache_share_admits(
@@ -7989,14 +7990,15 @@ def _moe_cache_share_admits(
     *,
     drafter: bool,
     switch: str = "auto",
-    architecture: Optional[str] = None,
+    any_spill: bool = False,
 ) -> bool:
-    """Whether ``--moe-cache-mib auto`` beats the --fit split at this resident share."""
+    """Whether ``--moe-cache-mib auto`` beats the --fit split at this resident share; ``any_spill``
+    admits every spilled share (see _MOE_CACHE_ANY_SPILL_NAME_RE)."""
     if switch != "auto":
         return switch == "on"
     if drafter and not _MOE_CACHE_WITH_DRAFTER:
         return False
-    if architecture in _MOE_CACHE_ANY_SPILL_ARCHS:
+    if any_spill:
         return resident_share is not None and resident_share < 1.0
     return (
         resident_share is not None
@@ -9489,6 +9491,7 @@ class LlamaCppBackend:
         self._ssm_group_count: Optional[int] = None
         self._ssm_conv_kernel: Optional[int] = None
         self._kda_head_dim: Optional[int] = None
+        self._gguf_general_name: Optional[str] = None
         # Last N layers reuse earlier KV (Gemma 3n / Gemma 4 shared_kv_layers).
         self._shared_kv_layers: Optional[int] = None
         # MTP head count (llama.cpp #22673); >0 enables --spec-type draft-mtp.
@@ -19593,6 +19596,23 @@ class LlamaCppBackend:
         )
         return bounded
 
+    def _moe_cache_on_any_spill(self, model_path: Optional[str]) -> bool:
+        """Qwen4 by name among qwen4exp models: model id, path or GGUF general.name."""
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        if arch != _MOE_CACHE_ANY_SPILL_ARCH:
+            return False
+        names = (
+            getattr(self, "_model_identifier", None),
+            model_path,
+            getattr(self, "_gguf_general_name", None),
+        )
+        return any(_MOE_CACHE_ANY_SPILL_NAME_RE.search(str(n)) for n in names if n)
+
     def _spilled_moe_context(
         self,
         model_path: Optional[str],
@@ -21742,6 +21762,7 @@ class LlamaCppBackend:
         self._ssm_group_count = None
         self._ssm_conv_kernel = None
         self._kda_head_dim = None
+        self._gguf_general_name = None
         self._shared_kv_layers = None
         self._nextn_predict_layers = None
         self._architecture = None
@@ -21769,6 +21790,7 @@ class LlamaCppBackend:
                 "general.base_model.0.organization",
                 "general.base_model.0.name",
                 "general.basename",
+                "general.name",
                 "general.organization",
                 "general.size_label",
                 "general.finetune",
@@ -22021,6 +22043,7 @@ class LlamaCppBackend:
                     hf_repo_candidates,
                 )
 
+            self._gguf_general_name = general.get("general.name") or general.get("general.basename")
             # Only a complete walk means _architecture None is 'declares none', not 'read stopped early'.
             self._gguf_header_parsed = kv_complete
 
@@ -31784,7 +31807,7 @@ class LlamaCppBackend:
                             _moe_share,
                             drafter = _mtp_will_engage,
                             switch = _moe_cache_switch,
-                            architecture = getattr(self, "_architecture", None),
+                            any_spill = self._moe_cache_on_any_spill(model_path),
                         ):
                             _moe_cache_candidate = False
                             if _moe_cache_switch == "off":

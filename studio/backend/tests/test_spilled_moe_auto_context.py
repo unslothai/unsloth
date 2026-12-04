@@ -113,11 +113,55 @@ def test_the_share_is_one_constant(tmp_path, _moe_cache_host, monkeypatch):
     "share, admitted",
     [(0.05, True), (0.17, True), (0.5, True), (0.9, True), (1.0, False), (None, False)],
 )
-def test_qwen4_takes_the_expert_cache_whenever_experts_spill(share, admitted):
+def test_any_spill_takes_the_expert_cache_at_every_spilled_share(share, admitted):
     admits = lc._moe_cache_share_admits
-    assert admits(share, drafter = False, architecture = "qwen4exp") is admitted
-    # Other archs keep the measured band.
-    assert admits(0.05, drafter = False, architecture = "qwen3moe") is False
+    assert admits(share, drafter = False, any_spill = True) is admitted
+    # Without it the measured band holds.
+    assert admits(0.05, drafter = False) is False
     assert admits(0.9, drafter = False) is False
     # The switch still wins both ways.
-    assert admits(share, drafter = False, switch = "off", architecture = "qwen4exp") is False
+    assert admits(share, drafter = False, switch = "off", any_spill = True) is False
+
+
+@pytest.mark.parametrize(
+    "arch, identifier, path, general_name, expected",
+    [
+        ("qwen4exp", "unsloth/Qwen4-GGUF", None, None, True),
+        ("qwen4exp", "local", "/models/qwen4-gguf/Q-00001-of-00002.gguf", None, True),
+        ("qwen4exp", "local", "/m/model.gguf", "Qwen4-Instruct", True),
+        (
+            "qwen4exp",
+            "unsloth/Qwen3.8-Flash-Next-GGUF",
+            "/m/Qwen3.8-Flash-Next.gguf",
+            "Qwen3.8-Flash-Next",
+            False,
+        ),
+        ("qwen4exp", "local", "/m/model.gguf", None, False),
+        ("qwen3moe", "unsloth/Qwen4-GGUF", None, None, False),
+    ],
+)
+def test_only_qwen4_by_name_takes_the_cache_at_any_spill(
+    arch, identifier, path, general_name, expected
+):
+    b = LlamaCppBackend()
+    b._architecture = arch
+    b._model_identifier = identifier
+    b._gguf_general_name = general_name
+    assert b._moe_cache_on_any_spill(path) is expected
+
+
+@pytest.mark.parametrize(
+    "identifier, cached",
+    [("unsloth/Qwen4-GGUF", True), ("unsloth/Qwen3.8-Flash-Next-GGUF", False)],
+)
+def test_a_low_share_qwen4exp_plan_takes_the_cache_only_for_qwen4(
+    tmp_path, _moe_cache_host, identifier, cached
+):
+    # Most of 15 GiB of experts spill off an 8 GB card: under the band's floor.
+    _backend, cmd = placement._cache_launch(
+        tmp_path,
+        memory = [(0, 8_000, 8_192)],
+        arch = "qwen4exp",
+        model_identifier = identifier,
+    )
+    assert placement._has_moe_cache(cmd) is cached, cmd
