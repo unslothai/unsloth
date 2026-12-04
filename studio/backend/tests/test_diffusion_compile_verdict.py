@@ -77,6 +77,8 @@ def stub(monkeypatch):
     monkeypatch.delenv(cv.ENV, raising = False)
     monkeypatch.delenv(cv.CACHE_ENV, raising = False)
     monkeypatch.setattr(cv, "_TABLES", {})
+    # an eager verdict retires pools: a leftover count makes later tests flush once more
+    monkeypatch.setattr(cg, "_RETIRED_POOLS", [0, 0])
     yield torch
     cg._POOL_BOX[0] = None
     cg._LIVE_WRAPPERS.clear()
