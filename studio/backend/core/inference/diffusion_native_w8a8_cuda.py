@@ -104,7 +104,8 @@ def eager_route_ready(ordinal: Optional[int] = None) -> bool:
     """Card ``ordinal`` (current when None) runs uncompiled native W8A8 Linears on the full eager route: the fused
     rotation + act quant and the fused-dequant GEMM, both probed bit-exact there (probes now if unseen). AUTO reads it
     before a Low VRAM load that cannot compile; never raises."""
-    if eager_disabled():
+    # cached probe verdicts outlive a kill switch set after them: read this load's switches as the layers will
+    if eager_disabled() or not all(load_switches()):
         return False
     try:
         import torch
@@ -117,7 +118,7 @@ def eager_route_ready(ordinal: Optional[int] = None) -> bool:
         with torch.inference_mode(False):
             if not prepare(torch.device("cuda", index)):
                 return False
-        return bool(_STATE["gemm"].get(index)) and index in _STATE["tiles"]
+        return gemm_enabled_for(index) and index in _STATE["tiles"]
     except Exception:  # noqa: BLE001 - unknown keeps AUTO's bf16
         return False
 

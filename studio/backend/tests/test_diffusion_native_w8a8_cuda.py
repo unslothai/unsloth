@@ -989,7 +989,15 @@ def test_eager_route_ready_needs_both_kernels_and_the_switch(eager_cr, monkeypat
         return probed["rotq"]
 
     monkeypatch.setattr(cr, "prepare", fake_prepare)
+    monkeypatch.setitem(cr._STATE, "gemm_op", object())
     cr._STATE["tiles"], cr._STATE["gemm"] = {}, {0: True}
+    assert cr.eager_route_ready(0)
+    for env in ("UNSLOTH_NATIVE_INT8_GEMM", "UNSLOTH_NATIVE_INT8_ROTQ"):
+        monkeypatch.setenv(
+            env, "0"
+        )  # cached verdicts stay True; the switch set afterwards still wins
+        assert not cr.eager_route_ready(0)
+        monkeypatch.delenv(env)
     assert cr.eager_route_ready(0)
     cr._STATE["gemm"] = {0: False}  # rotation + quant only: AUTO keeps bf16
     assert not cr.eager_route_ready(0)
