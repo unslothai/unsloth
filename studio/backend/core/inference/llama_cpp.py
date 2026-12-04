@@ -8049,14 +8049,11 @@ _MOE_SPILL_N_UBATCH = 2048
 # Smaller raises tried, largest first, when the full one would evict too many resident experts.
 _MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
 # The expert cache serves what a raise evicts only while it keeps this share of its resident room.
-# RTX 5090 held to 16 GB, Qwen4 at 256K with the cache: ub 512 / 1024 / 2048 decode 130 / 125 / 117
-# tok/s as the cache shrinks 5256 / 4216 / 2054 MiB, so a raise the cache "serves" at half its room
-# still costs decode; it keeps as much room as the residency rule (_MOE_SPILL_UB_MAX_RESIDENT_LOSS).
+# 1 - _MOE_SPILL_UB_MAX_RESIDENT_LOSS: at half the room, a raise the cache "serves" still costs decode.
 _MOE_SPILL_CACHE_MIN_KEPT = 0.9
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
 # most this share of the smallest card's free memory.
 _MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
-# Free VRAM a Qwen4 raised after its drafter gave way to a full fit must still leave.
 _DRAFTER_DROP_UB_MIN_FREE_MIB = 256
 
 
@@ -8236,7 +8233,7 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
-# RTX 5090 held to 16 GB, Qwen4 at 256K, priced share 32%: MTP 1 decodes 135 vs 130 tok/s without.
+# At a 32% priced share MTP 1 still decodes faster (135 vs 130 tok/s without), RTX 5090.
 _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
 
 
@@ -8271,10 +8268,7 @@ def _moe_cache_serves_raise_share(
     *,
     mtp_floor_applies: bool = False,
 ) -> bool:
-    """Whether the expert cache can serve what the spill micro-batch raise evicts: the cache keeps
-    _MOE_SPILL_CACHE_MIN_KEPT of its resident room, and, when an Auto MTP drafter stands down below
-    _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE, the raise does not push the share across that floor (losing
-    the drafter is a decode loss the cache does not serve)."""
+    """Whether the expert cache serves a raise: enough room kept, and no spilled MTP head stood down by it."""
     if share_before is None or share_after is None:
         return False
     if share_after < _MOE_SPILL_CACHE_MIN_KEPT * share_before:
@@ -8283,7 +8277,6 @@ def _moe_cache_serves_raise_share(
 
 
 def _raise_crosses_mtp_floor(share_before: Optional[float], share_after: Optional[float]) -> bool:
-    """Whether a micro-batch raise takes a spilled Auto MTP head's resident share below its floor."""
     return _spill_mtp_below_floor(share_after) and not _spill_mtp_below_floor(share_before)
 
 
@@ -28531,9 +28524,7 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
-                # Auto dropped the drafter so the target alone fits the GPU (residency first).
                 _drafter_dropped_for_fit = False
-                # A spilled Qwen4 Auto MTP head stood down before the micro-batch raise was priced.
                 _spill_mtp_early_down = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
@@ -29830,8 +29821,7 @@ class LlamaCppBackend:
                                 else 0.0
                             )
 
-                        # The embedded MTP head's blocks load only with draft-mtp: the target alone
-                        # does not carry them (the same bytes the no-drafter launch drops below).
+                        # The MTP head's blocks load only with draft-mtp; without it they leave the fit.
                         _probe_head_bytes = (
                             self._unloaded_nextn_bytes(model_path)
                             if _engaged_is_mtp
@@ -29853,7 +29843,6 @@ class LlamaCppBackend:
                                 _soft += self._MTP_DRAFT_COMPUTE_BYTES
                             return (
                                 model_size
-                                # Without draft-mtp the embedded head's blocks never load.
                                 - (0 if drafter else _probe_head_bytes)
                                 - _host_input_bytes_now(model_size)
                                 + (
@@ -30208,7 +30197,6 @@ class LlamaCppBackend:
                             _mtp_will_engage = False
                             _drafter_dropped_for_fit = True
                             if _probe_head_bytes:
-                                # No draft-mtp: the head's blocks leave the fit, as in the probe.
                                 _nextn_unloaded = _probe_head_bytes
                                 gguf_size -= _nextn_unloaded
                                 model_size -= _nextn_unloaded
@@ -31777,9 +31765,7 @@ class LlamaCppBackend:
                         discrete_gpu = _moe_spill_discrete_gpu,
                         user_named_batch = _user_named_batch,
                     )
-                    # Qwen4 whose Auto drafter was dropped so every routed expert stays on the card:
-                    # the largest spill micro-batch (2048, 1536, 1024) that keeps that full fit, for
-                    # prompt speed at the same decode; priced like the Inkling 2 raise above.
+                    # Drafter dropped for a full fit: largest micro-batch keeping every expert on the card.
                     if (
                         _drafter_dropped_for_fit
                         and gpus
@@ -31887,10 +31873,8 @@ class LlamaCppBackend:
                             ) = _pre_raise
 
                     _moe_ub_switch = _moe_switch(_MOE_SPILL_UBATCH_ENV)
-                    # The floor (_spill_mtp_below_floor) steers only an Auto head with no named depth.
                     _spill_mtp_floor_applies = bool(
                         _mtp_will_engage
-                        # The embedded head of a hybrid target (_build_speculative_flags' spill arm).
                         and _engaged_is_mtp
                         and not mtp_draft_path
                         and self._ssm_inner_size is not None
@@ -31906,8 +31890,7 @@ class LlamaCppBackend:
                         and _spill_n_ubatch != n_ubatch
                         and _spill_mtp_below_floor(_moe_resident_share_now())
                     ):
-                        # A spilled Qwen4 MTP head is decided first, at the default micro-batch:
-                        # below the floor it stands down, so its reserve leaves the raise's price.
+                        # Decided first: below its floor the head stands down, so its reserve is not priced.
                         _spill_mtp_early_down = True
                         _spill_mtp_floor_applies = False
                         _mtp_will_engage = False
@@ -32011,8 +31994,7 @@ class LlamaCppBackend:
                         )
 
                         def _cache_serves(share_after: Optional[float]) -> bool:
-                            # The cache keeps at least half its room, or it no longer serves them;
-                            # nor does it serve a spilled MTP drafter the raise makes stand down.
+                            # Only while the cache keeps its room, and no spilled MTP drafter stands down.
                             return bool(
                                 _cache_can_serve
                                 and _moe_cache_serves_raise_share(
@@ -32045,7 +32027,6 @@ class LlamaCppBackend:
                         )
 
                         def _raise_keeps(before: Optional[float], after: Optional[float]) -> bool:
-                            # Decode first: nor may a raise stand down a spilled Auto MTP head.
                             return _moe_spill_raise_keeps_experts(
                                 before, after, switch = _moe_ub_switch
                             ) and not (

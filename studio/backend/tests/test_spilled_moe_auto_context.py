@@ -533,7 +533,6 @@ def test_the_spilled_context_never_costs_the_ubatch_raise(
 def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
 ):
-    # The cache-served raise mechanism (#21311 band; Studio keeps lc._MOE_SPILL_CACHE_MIN_KEPT).
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # The cache serves the experts the larger compute buffer evicts, so neither gives way.
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
@@ -570,7 +569,6 @@ def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_ho
 def test_the_raise_is_priced_at_the_loads_own_context(
     tmp_path, _moe_cache_host, monkeypatch, n_ctx, ubatch
 ):
-    # The cache-served raise mechanism (#21311 band; Studio keeps lc._MOE_SPILL_CACHE_MIN_KEPT).
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # Qwen4's context scratch grows with micro-batch x context (about 6 bytes per pair): at a 1M
     # context the 2048 buffer leaves no room for the dense weights, at the Auto context it fits.
@@ -586,14 +584,11 @@ def test_the_raise_is_priced_at_the_loads_own_context(
 @pytest.mark.parametrize(
     "before, after, floor_applies, serves",
     [
-        # Half the resident room kept, no drafter floor: the cache serves the evicted experts.
         (0.82, 0.42, False, True),
-        # Below half: the cache no longer serves them.
         (0.82, 0.40, False, False),
-        # A spilled Auto MTP head stands down below its floor: crossing it is a decode loss.
+        # A raise crossing a spilled MTP head's floor is refused; one starting below it is not.
         (0.82, 0.42, True, False),
         (0.69, 0.48, True, False),
-        # Staying above the floor, or already below it before the raise, changes no drafter.
         (0.90, 0.60, True, True),
         (0.45, 0.30, True, True),
         (None, 0.5, True, False),
@@ -603,7 +598,6 @@ def test_the_raise_is_priced_at_the_loads_own_context(
 def test_the_cache_serves_a_raise_only_while_the_drafter_stays(
     monkeypatch, before, after, floor_applies, serves
 ):
-    # The rule at a half-room band and a 50% floor; Studio's own values are pinned below.
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
     assert (
@@ -617,7 +611,6 @@ def _spilled_mtp_moe(
     identifier = "unsloth/Qwen4-35B-A3B-GGUF",
     **load_kwargs,
 ):
-    # Qwen4 with an embedded MTP head, ~69% of its routed experts resident on the card.
     backend, gguf = placement._moe_backend(tmp_path, size_gib = 33, memory = [(0, 19_000, 32_000)])
     read = backend._read_gguf_metadata
 
@@ -630,7 +623,6 @@ def _spilled_mtp_moe(
         backend._embedding_length = 2048
         backend._kv_key_length = 256
         backend._kv_value_length = 256
-        # Hybrid (recurrent + full attention), like Qwen4.
         backend._full_attention_interval = 4
         backend._ssm_inner_size = 4096
         backend._ssm_state_size = 128
@@ -661,10 +653,8 @@ def _spilled_mtp_moe(
 @pytest.mark.parametrize(
     "load_kwargs, ubatch",
     [
-        # The full raise takes the resident share ~69% -> ~48%, under the MTP head's 50% floor: the
-        # cache does not serve that, so the smaller raise (only 2048 grows this buffer) is kept.
+        # Full raise drops the resident share 69% -> 48%, under the 50% floor: the smaller 1536 stays.
         (dict(), "1536"),
-        # No drafter, or one the floor does not steer: the cache serves the full raise as before.
         (dict(speculative_type = "off"), "2048"),
         (dict(spec_draft_n_max = 2), "2048"),
         (dict(extra_args = ["--spec-draft-n-max", "1"]), "2048"),
@@ -675,7 +665,6 @@ def _spilled_mtp_moe(
 def test_a_cache_served_raise_never_drops_a_spilled_mtp_head(
     tmp_path, _moe_cache_host, monkeypatch, load_kwargs, ubatch
 ):
-    # The cache-served raise mechanism (#21311 band; Studio keeps lc._MOE_SPILL_CACHE_MIN_KEPT).
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
     placement._ubatch_sized_compute_buffer(monkeypatch, 4.0)
@@ -687,11 +676,9 @@ def test_a_cache_served_raise_never_drops_a_spilled_mtp_head(
 @pytest.mark.parametrize(
     "head_gib, spill_ub, resident",
     [
-        # The head's blocks load only with draft-mtp: without them the target fits the card, so Auto
-        # drops the drafter for full residency and takes the largest micro-batch that still fits.
+        # Without draft-mtp the head's blocks never load, so Auto drops the drafter for a full fit.
         (2, "auto", True),
         (2, "off", True),
-        # The same card when the head costs nothing to drop: the spilled MTP plan stays.
         (0, "auto", False),
     ],
     ids = ["head_freed", "head_freed_no_raise", "no_head_bytes"],
@@ -728,10 +715,8 @@ def test_a_qwen4_drafter_gives_way_to_a_full_fit(
 @pytest.mark.parametrize(
     "free_mib, spec, n_max, ubatch",
     [
-        # ~44% resident with the head at the default micro-batch: below its floor the head stands down
-        # first, so the raise is priced without it (the cache serves the full one).
+        # ~44%: the head stands down before the raise is priced, so the full 2048 is served.
         (14_000, "none", None, "2048"),
-        # ~54%: the head stays and the raise must not take it under the floor: the smaller one.
         (16_000, "draft-mtp", "1", "1536"),
     ],
     ids = ["below_floor", "above_floor"],
@@ -739,7 +724,6 @@ def test_a_qwen4_drafter_gives_way_to_a_full_fit(
 def test_a_spilled_qwen4_head_is_decided_before_the_raise(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, spec, n_max, ubatch
 ):
-    # Floor and band as in the shares below (Studio's own values are pinned elsewhere).
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
     placement._ubatch_sized_compute_buffer(monkeypatch, 1.0)
@@ -759,8 +743,6 @@ def test_a_spilled_qwen4_head_is_decided_before_the_raise(
 
 
 def test_studios_spill_rule_values():
-    # RTX 5090 held to 16 GB, Qwen4 at 256K: a raise the cache serves at half its room still cost
-    # decode (ub 1024 / 2048: -4% / -10%), and MTP 1 at a 32% priced share decoded 4% faster.
     assert lc._MOE_SPILL_CACHE_MIN_KEPT == 1 - lc._MOE_SPILL_UB_MAX_RESIDENT_LOSS
     assert lc._SPILLED_MOE_MTP_MIN_RESIDENT_SHARE <= 0.32
     assert lc._moe_cache_serves_raise_share(0.82, 0.42) is False
@@ -771,8 +753,7 @@ def test_studios_spill_rule_values():
 def test_a_raise_the_residency_rule_allows_still_keeps_a_spilled_mtp_head(
     tmp_path, _moe_cache_host, monkeypatch, spill_ub, ubatch
 ):
-    # ~52% resident with the head; the full raise loses ~6% (inside the residency rule) but lands at
-    # ~49%, under a 50% floor: Auto keeps the head and the smaller raise; a forced raise stays as asked.
+    # Full raise lands at ~49%, under the 50% floor: Auto keeps the head and 1536; forced 'on' keeps 2048.
     monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", spill_ub)
     placement._ubatch_sized_compute_buffer(monkeypatch, 0.3)
