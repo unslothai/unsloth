@@ -1705,8 +1705,7 @@ def _memory_gbs(device):
     try:
         props = torch.cuda.get_device_properties(device)
         bus_bits = int(props.memory_bus_width)
-        # memory_clock_rate reads the current device (torch 2.10-2.14): switch lazily, since
-        # torch.cuda.device would create a CUDA context on every GPU the startup scan visits.
+        # memory_clock_rate reads the current device (torch 2.10-2.14): swap lazily; torch.cuda.device creates contexts.
         swap = torch.cuda.is_available()
         if swap:
             prev = torch.cuda._maybe_exchange_device(torch.cuda._get_device_index(device))
@@ -1747,7 +1746,7 @@ def _bnb_gemm_4bit_device_rule(device):
             if not _is_rocm_torch(torch):
                 cap = tuple(torch.cuda.get_device_capability(device))
                 gbs = _memory_gbs(device) if cap == (8, 9) else None
-                # UNSLOTH_BNB_GEMM_4BIT=1 on an sm89 card the bandwidth rule rejects: 16 rows, as on any other arch.
+                # Forced on, an sm89 card the bandwidth rule rejects gets the 16-row rule, not 64.
                 if cap in _BNB_GEMM_4BIT_ARCHS and not (
                     cap == (8, 9) and (gbs is None or gbs > _BNB_GEMM_4BIT_SM89_MAX_GBS)
                 ):
@@ -1761,8 +1760,7 @@ def _bnb_gemm_4bit_device_rule(device):
 
 
 def _bnb_picks_fused(X, quant_state, rows):
-    """bitsandbytes' own fused-or-dequantize choice (0.50+), cached on the state per device, row count and dtype
-    (the choice reads the device's SM count, and bitsandbytes moves a QuantState between devices in place)."""
+    """bitsandbytes' fused-or-dequantize choice, cached per device (QuantStates move between GPUs in place)."""
     picks = getattr(quant_state, "_unsloth_bnb_picks", None)
     key = (X.device.index, rows, X.dtype)
     take = None if picks is None else picks.get(key)
@@ -1802,8 +1800,7 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
             _BNB_GEMM_4BIT = False
     if not (_BNB_GEMM_4BIT and X.is_cuda and _bnb_gemm_4bit_device_ok(X.device)):
         return False
-    # Before any raw pointer: forward-mode AD (bitsandbytes' kernel drops the tangent), a dispatch mode, a fake or
-    # subclass tensor, a JIT trace or a functorch wrapper keep the dispatched dequantize + matmul.
+    # Decline before any raw pointer: forward AD (bnb's kernel drops tangents), dispatch modes, fake/subclass tensors.
     if _shim_rows_declined(X):
         return False
     rows_max, bf16_ok, ask_bnb = _bnb_gemm_4bit_device_rule(X.device)

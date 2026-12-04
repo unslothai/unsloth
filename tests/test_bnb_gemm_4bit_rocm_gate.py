@@ -105,7 +105,6 @@ def _rule(
     env = None,
 ):
     _device(monkeypatch, False, None, capability)
-    # an L4 (300 GB/s): the sm89 bandwidth rule admits it
     props = types.SimpleNamespace(gcnArchName = None, memory_clock_rate = 6251000, memory_bus_width = 192)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: props)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
@@ -200,7 +199,7 @@ def test_rows_dtype_and_bitsandbytes_choice(monkeypatch, rule, rows, dtype, pick
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16,))
     monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
     monkeypatch.setattr(U, "_bnb_gemm_4bit_device_rule", lambda device: rule)
-    monkeypatch.setattr(U, "_shim_rows_declined", lambda X: False)  # _X is a stand-in, not a Tensor
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X: False)
     asked = []
     monkeypatch.setattr(U, "_bnb_picks_fused", lambda X, q, r: asked.append(r) or picks)
     W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
@@ -244,7 +243,6 @@ def test_bitsandbytes_without_a_choice_function_dequantizes(monkeypatch):
 
 
 def test_declined_inputs_stop_before_any_pointer(monkeypatch):
-    # forward-mode AD, a dispatch mode, a fake / subclass tensor: decline before reading data_ptr
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
     monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
     monkeypatch.setattr(U, "_shim_rows_declined", lambda X: True)
@@ -269,8 +267,6 @@ def test_forward_ad_is_declined():
 
 
 def test_memory_clock_read_on_the_asked_device(monkeypatch):
-    # PyTorch reads memory_clock_rate from the current device: switch to the asked one lazily, never via
-    # torch.cuda.device (cudaSetDevice creates a context on every GPU the startup scan visits).
     current = [0]
     clocks = {0: 6251000, 1: 10501000}
 
@@ -321,7 +317,7 @@ def test_bitsandbytes_choice_is_cached_per_device(monkeypatch):
     x0, x1 = _X(32, 4096, torch.bfloat16), _X(32, 4096, torch.bfloat16)
     x1.device = torch.device("cuda", 1)
     assert not U._bnb_picks_fused(x0, q, 32)
-    assert U._bnb_picks_fused(x1, q, 32)  # the same state moved to another GPU asks again
+    assert U._bnb_picks_fused(x1, q, 32)
     assert not U._bnb_picks_fused(x0, q, 32)
     assert calls == [0, 1]
 

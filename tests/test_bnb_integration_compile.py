@@ -566,7 +566,6 @@ def test_fast_linear_forward_lora_under_a_different_autocast_dtype(
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_ARCHS", {torch.cuda.get_device_capability()})
-        # Eligibility pinned: the bandwidth rule (a 4090 / L40S declines) has its own test.
         monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
         monkeypatch.setattr(
             U, "_bnb_gemm_4bit_device_rule", lambda device: U._BNB_GEMM_4BIT_OTHER_RULE
