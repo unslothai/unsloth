@@ -33,3 +33,10 @@ def test_cuda_bf16_on_old_triton_decodes_via_fp32_below_sm80(N, monkeypatch, cap
     monkeypatch.setattr(type(packed), "get_device", lambda self: 0)
     assert N._bf16_dequant_via_fp32(packed, torch.bfloat16) is want
     assert N._bf16_dequant_via_fp32(packed, torch.float16) is False
+
+
+def test_dequant_launcher_stays_opaque_under_compile(N):
+    if getattr(torch._dynamo, "substitute_in_graph", None) is None:
+        pytest.skip("torch without substitute_in_graph registers no opaque op")
+    schema = torch.ops.unsloth.nvfp4_dequantize_triton.default._schema
+    assert [a.name for a in schema.arguments] == ["packed", "scale", "global_scale", "dtype"]

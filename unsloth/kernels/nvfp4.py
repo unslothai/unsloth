@@ -119,12 +119,6 @@ def _nvfp4_dequant_kernel(
     )
 
 
-@_opaque_under_compile(
-    "nvfp4_dequantize_triton",
-    lambda packed, scale, global_scale, dtype: packed.new_empty(
-        (packed.shape[0], packed.shape[1] * 2), dtype = dtype
-    ),
-)
 def _bf16_dequant_via_fp32(packed, dtype):
     # Triton < 3.3 cannot assemble a bf16 store for sm75 (cvt.bf16.f32 needs sm80): decode to fp32, round in torch
     # (round to nearest even either way). CUDA only: XPU (Triton 3.2 pin) has no CUDA capability to read.
@@ -136,6 +130,12 @@ def _bf16_dequant_via_fp32(packed, dtype):
     )
 
 
+@_opaque_under_compile(
+    "nvfp4_dequantize_triton",
+    lambda packed, scale, global_scale, dtype: packed.new_empty(
+        (packed.shape[0], packed.shape[1] * 2), dtype = dtype
+    ),
+)
 def _nvfp4_dequantize_triton(
     packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor, dtype: torch.dtype
 ) -> torch.Tensor:
