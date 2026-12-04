@@ -173,6 +173,33 @@ def _plain_structlog_tracebacks():
             setattr(renderer, attr, formatter)
 
 
+@functools.lru_cache(maxsize = 1)
+def _unsloth_zoo_installed() -> bool:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        version("unsloth_zoo")
+    except PackageNotFoundError:
+        return False
+    return True
+
+
+@pytest.fixture(autouse = True)
+def _muon_stand_in_without_unsloth():
+    """trainer.py builds every TrainingArguments through unsloth.optimizers.muon. Without unsloth_zoo
+    (the Studio backend shards) importing it raises in unsloth/_gpu_init.py, the worker logs that
+    instead of building a config, and trainer tests see none. Real modules already loaded win."""
+    if "unsloth.optimizers.muon" in sys.modules or _unsloth_zoo_installed():
+        yield
+        return
+    try:
+        from ._muon_stand_in import use_muon_stand_in
+    except ImportError:
+        from _muon_stand_in import use_muon_stand_in
+    with pytest.MonkeyPatch.context() as mp:
+        use_muon_stand_in(mp)
+        yield
+
+
 @pytest.fixture(autouse = True)
 def _no_real_windows_commit_reading(monkeypatch):
     """Tests fake the host's RAM; on a Windows runner the real commit headroom would otherwise leak
