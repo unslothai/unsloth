@@ -5965,14 +5965,34 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 _QWEN4_MTP_DRAFT_N_MAX = 2
 
 
+_HF_CACHE_REPO_RE = re.compile(r"models--[^/\\]+--([^/\\]+)")
+
+
+def _model_name_tails(name: str) -> List[str]:
+    """The parts of a model id or path that name the model: a local file's name, a Hub id's repo (variant
+    dropped), and the repo a Hub-cache path caches (a split file there may be named only by its shard).
+    Other parent folders never count: a Flash-Next file under a folder called Qwen4-comparisons is not Qwen4."""
+    text = str(name).strip().rstrip("/\\")
+    # "org/repo:variant", but not a Windows drive letter.
+    text = re.sub(r"(?<=..):[^:/\\]*$", "", text)
+    tail = re.split(r"[/\\]", text)[-1]
+    cache_repo = _HF_CACHE_REPO_RE.search(text)
+    if not cache_repo:
+        return [tail]
+    if tail.lower().endswith(".gguf"):
+        return [tail, cache_repo.group(1)]
+    return [cache_repo.group(1)]
+
+
 def _is_qwen4_family(
     model_names: Iterable[Optional[str]] = (), header_names: Iterable[Optional[str]] = ()
 ) -> bool:
-    """Qwen4 by the sampling-defaults family of its id / repo / path, or a GGUF general.name / basename starting
-    with Qwen4; never by architecture, which other models share. Any name of another family vetoes it."""
+    """Qwen4 by the sampling-defaults family of its id / repo / file name (_model_name_tails), or a GGUF
+    general.name / basename starting with Qwen4; never by architecture, which other models share. Any name of
+    another family vetoes it. Every Qwen4-only rule goes through this."""
     from utils.inference.inference_config import get_inference_family
 
-    model_names = [str(n) for n in model_names if n]
+    model_names = [t for n in model_names if n for t in _model_name_tails(n)]
     header_names = [str(n) for n in header_names if n]
     families = {get_inference_family(n) for n in model_names + header_names} - {None}
     if families - {"qwen4"}:
@@ -8057,7 +8077,7 @@ def _moe_resident_expert_share(
 
 
 # Qwen4 takes the cache whenever routed experts spill, below the band too. Other qwen4exp models (Flash-Next)
-# keep the band, so the model is told apart by name: a model id, path or GGUF general.name starting "Qwen4-".
+# keep the band, so the model is told apart by name (_is_qwen4_family).
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
 # Draft depth for the same models when their experts spill: one drafted token gains, two lose.
 _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
@@ -8066,7 +8086,6 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
 _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.5
-_MOE_CACHE_ANY_SPILL_NAME_RE = re.compile(r"(?:^|[^a-z0-9.])qwen4-", re.IGNORECASE)
 
 
 def _moe_cache_share_admits(
@@ -8077,7 +8096,7 @@ def _moe_cache_share_admits(
     any_spill: bool = False,
 ) -> bool:
     """Whether ``--moe-cache-mib auto`` beats the --fit split at this resident share; ``any_spill``
-    admits every spilled share (see _MOE_CACHE_ANY_SPILL_NAME_RE)."""
+    admits every spilled share (see _is_qwen4_family)."""
     if switch != "auto":
         return switch == "on"
     if drafter and not _MOE_CACHE_WITH_DRAFTER:
@@ -19711,12 +19730,13 @@ class LlamaCppBackend:
                 arch = None
         if arch != _MOE_CACHE_ANY_SPILL_ARCH:
             return False
-        names = (
-            getattr(self, "_model_identifier", None),
-            model_path,
-            getattr(self, "_gguf_general_name", None),
+        return _is_qwen4_family(
+            (getattr(self, "_model_identifier", None), model_path),
+            (
+                getattr(self, "_gguf_general_name", None),
+                *(getattr(self, "_gguf_general_names", None) or ()),
+            ),
         )
-        return any(_MOE_CACHE_ANY_SPILL_NAME_RE.search(str(n)) for n in names if n)
 
     def _spilled_mtp_scratch_mib(
         self,

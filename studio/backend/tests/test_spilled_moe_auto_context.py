@@ -127,7 +127,9 @@ def test_any_spill_takes_the_expert_cache_at_every_spilled_share(share, admitted
     "arch, identifier, path, general_name, expected",
     [
         ("qwen4exp", "unsloth/Qwen4-GGUF", None, None, True),
-        ("qwen4exp", "local", "/models/qwen4-gguf/Q-00001-of-00002.gguf", None, True),
+        ("qwen4exp", "local", "/models/x/Qwen4-Q-00001-of-00002.gguf", None, True),
+        # A parent folder never names the model.
+        ("qwen4exp", "local", "/models/qwen4-gguf/Q-00001-of-00002.gguf", None, False),
         ("qwen4exp", "local", "/m/model.gguf", "Qwen4-Instruct", True),
         (
             "qwen4exp",
@@ -329,6 +331,62 @@ def test_auto_context_shrinks_to_keep_the_qwen4_mtp_head(
         assert "draft-mtp" not in cmd, cmd
         assert _last_value(cmd, "-c") == "8192", cmd
         assert backend.spec_fallback_reason == "drafter_no_vram"
+
+
+_FLASH_UNDER_QWEN4 = dict(
+    identifier = "/data/Qwen4-comparisons/Qwen3.8-Flash-Next-Q4.gguf",
+    path = "/data/Qwen4-comparisons/Qwen3.8-Flash-Next-Q4.gguf",
+    header = "Qwen3.8-Flash-Next",
+)
+_QWEN4_UNDER_OTHER = dict(
+    identifier = r"C:\models\comparisons\Qwen4-test-Q4-00001-of-00002.gguf",
+    path = r"C:\models\comparisons\Qwen4-test-Q4-00001-of-00002.gguf",
+    header = None,
+)
+_QWEN4_CACHED_SHARD = dict(
+    identifier = "/home/u/.cache/huggingface/hub/models--unsloth--Qwen4-GGUF/snapshots/abc/UD-Q4/Q-00001-of-00002.gguf",
+    path = "/home/u/.cache/huggingface/hub/models--unsloth--Qwen4-GGUF/snapshots/abc/UD-Q4/Q-00001-of-00002.gguf",
+    header = None,
+)
+_QWEN4_RENAMED = dict(
+    identifier = "/data/misc/model-final.gguf",
+    path = "/data/misc/model-final.gguf",
+    header = "Qwen4-35B-A3B",
+)
+
+
+@pytest.mark.parametrize(
+    "case, expected",
+    [
+        (_FLASH_UNDER_QWEN4, False),
+        (_QWEN4_UNDER_OTHER, True),
+        (_QWEN4_CACHED_SHARD, True),
+        (_QWEN4_RENAMED, True),
+    ],
+    ids = [
+        "flash_next_in_a_qwen4_folder",
+        "qwen4_in_another_folder",
+        "qwen4_shard_in_its_hub_cache",
+        "qwen4_renamed",
+    ],
+)
+def test_every_qwen4_rule_reads_the_model_name_not_its_folders(case, expected):
+    b = LlamaCppBackend()
+    b._architecture = "qwen4exp"
+    b._model_identifier = case["identifier"]
+    b._gguf_general_name = case["header"]
+    b._gguf_general_names = (case["header"],) if case["header"] else ()
+    b._nextn_predict_layers = 1
+    headers = b._gguf_general_names
+    # Expert cache at any spill, spilled MTP and the Auto context that keeps the head.
+    assert b._moe_cache_on_any_spill(case["path"]) is expected
+    assert bool(b._spilled_mtp_scratch_mib(case["path"], "auto", None, None)) is expected
+    # Draft depth.
+    depth = lc._mtp_default_draft_n_max(True, (case["identifier"], case["path"]), headers)
+    assert (
+        depth == lc._QWEN4_MTP_DRAFT_N_MAX
+        and lc._is_qwen4_family((case["identifier"], case["path"]), headers)
+    ) is expected
 
 
 def _qwen4_named(backend):
