@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pp2 over the Qwen3.5-MoE / Qwen4Exp ConditionalGeneration wrappers (text only): router aux loss with
+"""pp2 over the Qwen3.5-MoE / Qwen4Exp / Qwen4-MoE ConditionalGeneration wrappers (text only): router aux loss with
 num_experts / top-k / coef from text_config, vs gradient accumulation in one process (gloo, fp32)."""
 
 import multiprocessing
@@ -13,6 +13,7 @@ if multiprocessing.parent_process() is not None or getattr(
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import dataclasses  # noqa: E402
+import importlib.util  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
 
@@ -28,6 +29,10 @@ pytest.importorskip(
 )
 
 ppn = _load("pp_native")
+# Qwen4-35B-A3B (qwen4_moe) ships Qwen4Exp's text stack under its own classes (transformers 5.26+).
+FAMILIES = ("qwen3_5_moe", "qwen4_exp") + (
+    ("qwen4_moe",) if importlib.util.find_spec("transformers.models.qwen4_moe") is not None else ()
+)
 VOCAB = 512
 MEDIA = dict(
     image_token_id = 508, video_token_id = 509, vision_start_token_id = 510, vision_end_token_id = 511
@@ -89,6 +94,7 @@ EXPERTS = ["mlp.gate.weight", "mlp.experts.gate_up_proj", "mlp.experts.down_proj
 SEQ = {
     "qwen3_5_moe": 8,
     "qwen4_exp": 80,
+    "qwen4_moe": 80,
 }  # Qwen4Exp: > indexer_budget, the QSA indexer selects blocks
 
 
@@ -107,6 +113,9 @@ def build(
             transformers.Qwen3_5MoeForConditionalGeneration,
             transformers.Qwen3_5MoeConfig,
         )
+    elif family == "qwen4_moe":
+        cls, config_cls = transformers.Qwen4MoeForConditionalGeneration, transformers.Qwen4MoeConfig
+        text.update(QWEN4EXP, num_mtp_layers = 0)
     else:
         cls, config_cls = transformers.Qwen4ExpForConditionalGeneration, transformers.Qwen4ExpConfig
         text.update(QWEN4EXP)
@@ -331,7 +340,7 @@ def _spawn(
 
 CELLS = {
     f"{family}_{name}": dict(family = family, **kw)
-    for family in ("qwen3_5_moe", "qwen4_exp")
+    for family in FAMILIES
     for name, kw in {
         "full_coef1_gpipe": dict(coef = 1.0),
         "lora_experts_coef0.01_1f1b": dict(lora = "experts", schedule = "1f1b"),
@@ -371,7 +380,7 @@ def test_pp2_wrapper_moe_aux_matches_gradient_accumulation(cell):
         assert results[0]["aux_effect"] > 1e-3, results[0]["aux_effect"]
 
 
-@pytest.mark.parametrize("family", ["qwen3_5_moe", "qwen4_exp"])
+@pytest.mark.parametrize("family", FAMILIES)
 def test_pp2_wrapper_moe_refusals_kept(family):
     out = _spawn("refusals", family = family)[0]
     assert "text_only = True" in (out["no_text_only"] or ""), out["no_text_only"]
@@ -379,7 +388,7 @@ def test_pp2_wrapper_moe_refusals_kept(family):
     assert "is not proven" in (out["formula"] or ""), out["formula"]
 
 
-@pytest.mark.parametrize("family", ["qwen3_5_moe", "qwen4_exp"])
+@pytest.mark.parametrize("family", FAMILIES)
 def test_wrapper_aux_plan_reads_text_config(family):
     model = build(family, coef = 0.25)
     model.config.get_text_config().num_experts_per_tok = 3
@@ -391,7 +400,7 @@ def test_wrapper_aux_plan_reads_text_config(family):
 
 def test_registry_rows_follow_this_file():
     from unsloth import parallel_capabilities as caps
-    for family in ("qwen3_5_moe", "qwen4_exp"):
+    for family in FAMILIES:
         for expert_lora in (False, True):
             for aux in (False, True):
                 query = caps.Query(

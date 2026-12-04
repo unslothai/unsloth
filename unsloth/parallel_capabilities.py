@@ -990,6 +990,7 @@ MOE_FAMILIES = (
     "gemma4",
     "lfm2_moe",
     "qwen4_exp",
+    "qwen4_moe",
 )
 _MOE_PRECISION = {
     "lora": {"mode": ("lora",), "expert_lora": (False,)},
@@ -1250,7 +1251,7 @@ _MOE_EVIDENCE = {
     **{
         (family, precision, aux, "pp"): (f"{_MOE_PP_MM}[{family}_{case}]",) * 2
         + ("eager: no compiled region",)
-        for family in ("qwen3_5_moe", "qwen4_exp")
+        for family in ("qwen3_5_moe", "qwen4_exp", "qwen4_moe")
         for (precision, aux), case in _MOE_PP_MM_CASES.items()
     },
     # Gemma 4 26B-style MoE has no router auxiliary loss: pp2 text-only vs one process (losses, every gradient).
@@ -1407,6 +1408,7 @@ def _moe_note(family, precision, aux, mode):
             "gemma4",
             "qwen3_5_moe",
             "qwen4_exp",
+            "qwen4_moe",
             "deepseek_v41",
             "gpt_oss",
             *_MOE_PP_FAMILIES,
@@ -1417,7 +1419,7 @@ def _moe_note(family, precision, aux, mode):
                     "covers this family under pipeline parallel yet"
                 )
             return (
-                "pipeline parallel carries the router auxiliary loss for Qwen3-MoE, Qwen3.5-MoE, Qwen4Exp, "
+                "pipeline parallel carries the router auxiliary loss for Qwen3-MoE, Qwen3.5-MoE, Qwen4Exp, Qwen4-MoE, "
                 "Mixtral, OLMoE, Qwen2-MoE and Ernie 4.5 MoE only (refused at the split)"
             )
         if precision == "full":
