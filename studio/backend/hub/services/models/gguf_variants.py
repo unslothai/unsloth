@@ -1618,8 +1618,14 @@ def _reused_variant_gguf(
     variant,
     local_path: Optional[str] = None,
 ) -> Optional[str]:
-    """The cached GGUF a load of ``variant`` reuses (``cached_gguf_for_load``), else the row's own."""
-    if not is_local_path(repo_id) and _is_valid_repo_id(repo_id) and variant.quant:
+    """The cached GGUF a load of ``variant`` reuses (``cached_gguf_for_load``), else the row's own;
+    a request pinned to a snapshot loads from that snapshot only."""
+    if (
+        not is_local_path(repo_id)
+        and _is_valid_repo_id(repo_id)
+        and variant.quant
+        and _snapshot_scope_for_request(repo_id, local_path) is None
+    ):
         try:
             from core.inference.llama_cpp import cached_gguf_for_load
             path = cached_gguf_for_load(repo_id, str(variant.quant))

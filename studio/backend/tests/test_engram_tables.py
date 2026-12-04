@@ -1272,6 +1272,23 @@ class TestSingleFileQuants:
         assert variants[0].engram_precision == "IQ4_NL"
         assert variants[0].engram_ready == ["IQ4_NL"]
 
+    def test_a_pinned_snapshot_is_read_not_the_copy_an_unpinned_load_reuses(
+        self, monkeypatch, tmp_path
+    ):
+        import core.inference.llama_cpp as llama_cpp
+        from hub.services.models import gguf_variants as gv
+
+        pinned = tmp_path / "models--unsloth--Single-File-GGUF" / "snapshots" / "abc"
+        pinned.mkdir(parents = True)
+        monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda *a, **k: "/cache/other.gguf")
+        monkeypatch.setattr(gv, "_local_variant_gguf", lambda *a: str(pinned / SINGLE_QUANT))
+        answer = self._answer(downloaded = True, lookup_table_bytes = 0)
+        row = answer.response.variants[0]
+        assert gv._reused_variant_gguf(answer, SINGLE_REPO, row) == "/cache/other.gguf"
+        assert gv._reused_variant_gguf(answer, SINGLE_REPO, row, str(pinned)) == str(
+            pinned / SINGLE_QUANT
+        )
+
     def test_a_download_with_another_table_fetches_it_beside_the_quant(self):
         files = [(SINGLE_QUANT, 20000000000)] + [
             (_single_table_name(p), s) for p, s in SINGLE_TABLES.items()
