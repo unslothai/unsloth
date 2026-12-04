@@ -2057,6 +2057,7 @@ class GraphedForward:
             "eager_seen": 0,
             "compiled_seen": 0,
             "graph_keys": set(),
+            "image": _image_scope(args, kwargs),
             "verdict": None,
             "eager_ms": None,
             "compiled_ms": None,
@@ -2104,9 +2105,7 @@ class GraphedForward:
 
     def _verdict_eager(self, args: tuple, kwargs: dict) -> Any:
         """A shape whose verdict is eager: the step a pending background compile runs (compiled blocks routed eager)."""
-        self.stats["compile_eager"] = self.stats.get("compile_eager", 0) + 1
-        with _bg_force_eager():
-            return self._eager(args, kwargs)
+        return self._eager(args, kwargs)
 
     def _plain_call(
         self,
@@ -2260,7 +2259,39 @@ class GraphedForward:
 
     def _eager(self, args: tuple, kwargs: dict) -> Any:
         self.stats["eager_calls"] += 1
+        if self._verdict_says_eager(args, kwargs):
+            # Every unrecorded path (``return_dict``, step cache, a cap hit, ...) lands here: the plain call is the
+            # compiled one, so an eager-verdict shape takes the eager route here too, not only in ``__call__``.
+            self.stats["compile_eager"] = self.stats.get("compile_eager", 0) + 1
+            with _bg_force_eager():
+                return self.orig(*args, **kwargs)
         return self.orig(*args, **kwargs)
+
+    def _verdict_says_eager(self, args: tuple, kwargs: dict) -> bool:
+        """This call's shape has an eager verdict (lookup only; never starts a verdict). A shape with no timings of its
+        own (a prompt length first seen after the first render: never recorded, never timed eager) takes the verdict
+        of the timed shapes at the same image latent, when every decided one of them says eager."""
+        table = self.__dict__.get("_cverdict")
+        if not table or _bg_eager_forced():
+            return False
+        try:
+            state = table.get(graph_key((args, kwargs)))
+            if state is not None and (
+                state["verdict"] is not None or state["eager_seen"] or state["eager"]
+            ):
+                # its own verdict, or a shape whose eager side is being timed: today's path until it is decided
+                return state["verdict"] == "eager"
+            image = _image_scope(args, kwargs)
+        except Exception:  # noqa: BLE001 - an unkeyable call keeps today's path
+            return False
+        if image is None:
+            return False
+        same = [
+            s["verdict"]
+            for s in table.values()
+            if s.get("image") == image and s["verdict"] is not None
+        ]
+        return bool(same) and all(v == "eager" for v in same)
 
     def _eager_as_recorded(self, args: tuple, kwargs: dict) -> Any:
         """Eager step makes plain copies of inference leaves, else dispatch guards recompile."""

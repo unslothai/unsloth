@@ -4,9 +4,9 @@
 """Compiled or eager, per denoiser input shape, from timed calls a load runs anyway; persisted per card.
 
 The CUDA graph layer times a resident compiled denoiser's eager steps (the renders a background compile leaves eager)
-and its compiled steps (replays, or the compiled call when nothing replays) at the same input shape. A shape keeps the
-compiled path only where it measured faster than eager by more than ``MARGIN``; else it runs eager from the next
-render on. A verdict is stored in the Studio cache keyed by torch / driver / card / source, so the next load on this
+and its compiled steps (replays, or the compiled call when nothing replays) at the same input shape. A shape goes eager
+only where eager measured faster than compiled by more than ``MARGIN`` (a tie keeps today's compiled path); it then
+runs eager from the next render on. A verdict is stored in the Studio cache keyed by torch / driver / card / source, so the next load on this
 card starts from it: an eager shape then never records a graph. UNSLOTH_DIFFUSION_COMPILE_VERDICT=0 disables."""
 
 from __future__ import annotations
@@ -27,9 +27,10 @@ _FILE_NAME = "diffusion_compile_verdict.json"
 _FORMAT = 1
 _MAX_ENTRIES = 32
 _MAX_SHAPES = 64
-# Compiled must beat eager by more than this (best timed call of each) to stay: a tie runs eager, which holds no
-# graph pool. Min-of-N CUDA-event timing of one call repeats to well under this on an idle card.
-MARGIN = 0.005
+# Eager must beat compiled by more than this (best timed call of each) to replace it: a tie keeps today's compiled
+# path. Wider than the A/A band of a whole step (base vs base steady: 0.1-0.2% on A100 and RTX PRO 6000) and of
+# min-of-N CUDA-event timings of one call (FLUX.2 klein-base: 171.5 vs 171.3 ms).
+MARGIN = 0.01
 # Timed calls per side before a verdict; the first eager call of a shape is never timed (lazy init, autotune).
 EAGER_SAMPLES = 3
 COMPILED_SAMPLES = 3
@@ -61,8 +62,8 @@ def cache_enabled() -> bool:
 
 
 def keep_compiled(eager_ms: float, compiled_ms: float) -> bool:
-    """True when the compiled call beat the eager one by more than MARGIN."""
-    return compiled_ms < eager_ms * (1.0 - MARGIN)
+    """False only when the eager call beat the compiled one by more than MARGIN (a tie stays compiled)."""
+    return not eager_ms < compiled_ms * (1.0 - MARGIN)
 
 
 def _source_digest() -> str:

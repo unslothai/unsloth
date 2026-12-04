@@ -165,10 +165,17 @@ def test_compiled_faster_keeps_its_graph(stub):
 
 @pytest.mark.parametrize(
     "compiled_ms, verdict",
-    [(386.0, "eager"), (385.0, "eager"), (383.5, "eager"), (382.0, "compiled")],
+    [
+        (382.0, "compiled"),
+        (385.0, "compiled"),
+        (386.0, "compiled"),
+        (388.0, "compiled"),
+        (390.0, "eager"),
+    ],
 )
-def test_compiled_must_win_by_more_than_the_margin(stub, compiled_ms, verdict):
-    """FLUX.2 klein-base on an A100 measured a tie (387 vs 385 ms): a tie runs eager, which holds no graph pool."""
+def test_eager_must_win_by_more_than_the_margin(stub, compiled_ms, verdict):
+    """A tie keeps today's compiled path: FLUX.2 klein-base measured 171.5 eager vs 171.3 compiled (A100) and 105.1 vs
+    104.8 (RTX PRO 6000), inside the A/A band; only an eager step faster by more than MARGIN replaces it."""
     _, handle = _load(stub, 385.0, compiled_ms)
     _render(handle, 6, pending = True)
     _render(handle, 6)
@@ -292,8 +299,12 @@ def test_a_persisted_verdict_from_another_card_is_a_miss(persisted, monkeypatch)
 
 def test_keep_compiled_margin():
     assert cv.keep_compiled(294.0, 250.0)
-    assert not cv.keep_compiled(294.0, 337.0)
-    assert not cv.keep_compiled(229.0, 228.5)  # a tie (FLUX.2 klein-base, RTX PRO 6000)
+    assert not cv.keep_compiled(287.5, 326.2)  # Z-Image-Turbo, A100: eager 12% faster
+    assert cv.keep_compiled(229.0, 228.5)  # ties stay compiled (FLUX.2 klein-base)
+    assert cv.keep_compiled(171.5, 171.3)
+    assert cv.keep_compiled(
+        171.3, 172.9
+    )  # eager under 1% faster: inside the A/A band, still compiled
     assert cv.keep_compiled(171.3, 169.5)  # Z-Image-Turbo, RTX PRO 6000: compiled 1% faster stays
 
 
@@ -305,3 +316,59 @@ def test_shape_text_is_stable_and_object_free(stub):
     assert cv.shape_text(key) != cv.shape_text(
         cg.graph_key(((_t((2, 16)),), {"timestep": _t((1,)), "return_dict": False}))
     )
+
+
+@pytest.mark.parametrize("route", ["step_cache", "forced_eager"])
+def test_an_eager_verdict_routes_every_unrecorded_call_eager(stub, route):
+    """Z-Image-Turbo on an A100 got an eager verdict (287.5 vs 326.2 ms) and lost its graph, but its renders kept the
+    compiled step (329 ms, bytes equal to compiled, compile_eager 0): calls that bypass the recording (a step cache
+    belt, a forced-eager context) ran the plain call, which is the compiled one. Each such call of
+    an eager-verdict shape now runs the eager step."""
+    module, handle = _load(stub, 294.0, 337.0)
+    _render(handle, 9, pending = True)
+    _render(handle, 9)
+    (state,) = handle._cverdict.values()
+    assert state["verdict"] == "eager"
+    module.paths.clear()
+    before = handle.stats["compile_eager"]
+    if route == "step_cache":
+        module._unsloth_step_cache = object()
+        _render(handle, 3)
+    else:
+        token = cg._FORCED_EAGER.set(True)
+        try:
+            _render(handle, 3)
+        finally:
+            cg._FORCED_EAGER.reset(token)
+    assert module.paths == ["eager"] * 3
+    assert handle.stats["compile_eager"] == before + 3
+
+
+def test_a_compiled_verdict_leaves_unrecorded_calls_compiled(stub):
+    module, handle = _load(stub, 294.0, 250.0)
+    _render(handle, 9, pending = True)
+    _render(handle, 9)
+    module.paths.clear()
+    module._unsloth_step_cache = object()
+    _render(handle, 3)
+    assert module.paths == ["compiled"] * 3 and handle.stats["compile_eager"] == 0
+
+
+@pytest.mark.parametrize("image_rows, path", [(1, "eager"), (2, "compiled")])
+def test_a_new_prompt_length_takes_the_verdict_of_its_image_latent(stub, image_rows, path):
+    """Z-Image-Turbo keys its calls on the prompt length too: a length first seen after the first render is never
+    recorded nor timed eager, so it had no verdict and ran the compiled step (A100: 329 ms against 289 ms eager). It now
+    takes the eager verdict of the timed shapes at the same image latent; another latent keeps today's path."""
+    module, handle = _load(stub, 294.0, 337.0)
+    handle.length_varies = True
+    _render(handle, 9, pending = True)
+    _render(handle, 9)
+    assert [s["verdict"] for s in handle._cverdict.values()] == ["eager"]
+    module.paths.clear()
+    cg.note_render_steps([handle], 3)
+    for _ in range(3):
+        handle(_t((image_rows, 16)), timestep = _t((2,)), return_dict = False)
+    cg.seal_lengths([handle])
+    assert set(module.paths) == {
+        path
+    }  # another latent records its own graph (warm-ups, capture): never eager
