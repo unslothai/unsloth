@@ -1580,6 +1580,28 @@ def _get_snapshot_model_size_bytes(snapshot_path: str) -> Optional[int]:
     return total if total > 0 and not scan_failed else None
 
 
+def _cached_snapshot_has_gguf(local_path: Optional[str], repo_id: str) -> bool:
+    """True when `local_path` is a cached snapshot (or the repo folder) of `repo_id` that holds a model .gguf."""
+    from hub.utils.hf_cache_state import validated_repo_cache_path
+
+    validated = validated_repo_cache_path(local_path, "model", repo_id)
+    if validated is None:
+        return False
+    repo_dir, selected = validated
+
+    def _model_gguf(path: Path) -> bool:
+        return path.suffix.lower() == ".gguf" and not path.name.lower().startswith("mmproj")
+
+    try:
+        if selected.is_file():
+            # A snapshot's .gguf is a symlink to an extensionless blob: judge the name that was passed.
+            return _model_gguf(Path(local_path))
+        root = selected if selected != repo_dir else repo_dir / "snapshots"
+        return any(_model_gguf(path) for path in root.rglob("*.gguf"))
+    except OSError:
+        return False
+
+
 def _model_config_inspection_target(
     model_name: str,
     prefer_local_cache: bool,
@@ -1605,6 +1627,9 @@ def _model_config_inspection_target(
     if snapshot is None:
         # A cached Laya checkpoint has no config.json; the probes read it by repo id.
         if is_decision_model(model_name, hf_token, local_files_only = True):
+            return model_name
+        # A GGUF repo has no config.json either; Train lists it for GGUF LoRA training, so it is read by repo id.
+        if _cached_snapshot_has_gguf(local_path, canonical_model_repo_id(model_name)):
             return model_name
         raise HTTPException(
             status_code = 404,

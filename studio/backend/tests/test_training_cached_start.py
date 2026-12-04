@@ -4097,3 +4097,22 @@ def test_the_shared_cadence_gate_survives_an_unrepresentable_integer():
     """`evaluation_enabled` caught only TypeError and ValueError, so this took down every caller."""
     from core.training.eval_dataset import evaluation_enabled
     assert evaluation_enabled(int("1" + "0" * 310)) is False
+
+
+def test_a_cached_gguf_start_does_not_announce_a_download(tmp_path, monkeypatch):
+    # A GGUF repo snapshot has no config.json, so the model pin finds no snapshot; the run trains the .gguf its
+    # preflight resolved, and saying "not found on disk; downloading" misreports a cached GGUF.
+    from core.training import training as training_module
+
+    monkeypatch.setattr(training_module, "_resolve_model_snapshot", lambda *a, **k: None)
+    base = {"model_name": "unsloth/Qwen3.5-0.8B-GGUF", "model_known_cached": True}
+
+    warnings: list[str] = []
+    training_module._apply_model_cache_pin(
+        {**base, "gguf_file": str(tmp_path / "Qwen3.5-0.8B-Q4_K_M.gguf")}, warnings
+    )
+    assert warnings == []
+
+    warnings = []
+    training_module._apply_model_cache_pin(dict(base), warnings)
+    assert any("not found on disk" in w for w in warnings)
