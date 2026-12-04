@@ -1089,14 +1089,18 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
 
 # (card, N, K) -> owner: shapes whose race waits for an idle spell (``native_prepare_or_defer``)
 _NATIVE_DEFERRED: dict = {}
+# (card, N, K) whose weight sat offloaded at idle: raced inline in the next forward, as before
+_NATIVE_INLINE: set = set()
+# back-to-back renders before a never-idle client's queued shapes race one per render end
+_NATIVE_TRICKLE_AFTER = 3
 
 
 def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
     """The layer forward's hook (request path). On an image render or load (``diffusion_int8_cutlass_defer.allow``)
     a shape with no stored verdict is not raced here, where its race (seconds per shape on a T4) landed in the first
     denoise step: it runs the stock ``_int_mm`` path (``native_tile`` None) and ``native_prepare`` races it on the
-    deferred-race thread once Studio is idle, one shape per unit, idle spells only. A stored verdict is served at
-    once, as before. Not armed (video) or ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0``: ``native_prepare`` inline."""
+    deferred-race thread once Studio is idle, one shape per unit (a client busy past ``_NATIVE_TRICKLE_AFTER``
+    renders: one per render end). A stored verdict is served at once, as before. Not armed (video) or ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0``: ``native_prepare`` inline."""
     import torch
     try:
         index = weight_q.device.index
@@ -1107,16 +1111,18 @@ def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None
 
         if (
             not defer.allowed()
+            or key in _NATIVE_INLINE
             or mode() == "off"
             or has_bias
             or x_dtype != torch.float16
             or not weight_q.is_cuda
             or torch.cuda.is_current_stream_capturing()
-            or torch.compiler.is_compiling()
-            or family(torch.cuda.get_device_capability(index)) != 75
-            or not probed_tiles(index)
+            or _thread_compiling()
         ):
             native_prepare(weight_q, x_dtype, has_bias)
+            return
+        if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
+            _NATIVE_PLAN[key] = {}  # what native_prepare stores here, without probing twice
             return
         cached = _native_cache_get(index, key)
         if cached is not None:
@@ -1134,8 +1140,9 @@ def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None
             before = _native_defer_before,
             after = _native_defer_after,
             owner = owner,
-            # idle spells only: a back-to-back render never waits for the queued shapes, only for one in flight
+            # idle spells first: only a client that stays busy past this many renders waits for one shape per render
             drain = False,
+            promote_after = _NATIVE_TRICKLE_AFTER,
         )
     except Exception:  # noqa: BLE001 - the stock path serves; the next load races
         return
@@ -1168,6 +1175,10 @@ def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
     if weight_q is None:
         _NATIVE_DEFERRED.pop(key, None)  # unloaded: the next load that needs it queues it again
         return 0
+    if not weight_q.is_cuda:
+        _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
+        _NATIVE_DEFERRED.pop(key, None)
+        return 0
     with hold_device_off_capture(key[0] if key[0] is not None else 0) as safe:
         if not safe:
             return False
@@ -1185,6 +1196,8 @@ def native_cancel(owner: Any = None) -> None:
     for key, o in list(_NATIVE_DEFERRED.items()):
         if owner is None or o == owner:
             _NATIVE_DEFERRED.pop(key, None)
+    if owner is None:
+        _NATIVE_INLINE.clear()
 
 
 def _native_cache_key(index: int) -> Optional[str]:

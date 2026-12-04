@@ -123,6 +123,7 @@ class _Job:
         "won",
         "cancelled",
         "drain",
+        "promote_after",
     )
 
     def __init__(
@@ -133,10 +134,13 @@ class _Job:
         before: Callable,
         after: Callable,
         drain: bool = True,
+        promote_after: int = 0,
     ) -> None:
         self.index = index
         self.owner = owner
         self.drain = drain
+        # idle-only job: becomes a drain job once this many renders ran back to back with it pending (0 = never)
+        self.promote_after = promote_after
         # callables, one weight shape each: False = retried after _RETRY_S, an int = shapes whose winner it published
         self.units: list = []
         self.logger = logger
@@ -207,17 +211,18 @@ def schedule(
     after: Callable,
     owner: Any = None,
     drain: bool = True,
+    promote_after: int = 0,
 ) -> None:
     """Queue ``units`` (one weight shape each) for card ``index`` under ``owner`` (default: this context's
     ``current_owner``); ``before()`` runs once ahead of them, ``after()`` once they are done (not after a cancel).
-    ``drain = False``: idle spells only, never drained into a back-to-back render."""
+    ``drain = False``: idle spells only, until ``promote_after`` (> 0) renders ran back to back with it pending."""
     if owner is None:
         owner = current_owner() or 0
     key = (index, owner) if drain else (index, owner, "idle")
     with _COND:
         job = _JOBS.get(key)
         if job is None:
-            job = _JOBS[key] = _Job(index, owner, logger, before, after, drain)
+            job = _JOBS[key] = _Job(index, owner, logger, before, after, drain, promote_after)
             job.units.append(before)
         elif after is not job.after:
             job.after = _chain(job.after, after)
@@ -403,6 +408,9 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
             _STATE["busy"] = busy
         if _JOBS and not _STATE["active"]:
             _STATE["ended"] += 1
+            for job in _JOBS.values():
+                if not job.drain and 0 < job.promote_after <= _STATE["ended"]:
+                    job.drain = True  # a never-idle client still converges
             if _starved():
                 drained = _arm_drain()
             elif _drain_jobs() and not _STATE["gave_up"] and not _busy():

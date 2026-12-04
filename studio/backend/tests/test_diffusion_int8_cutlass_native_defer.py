@@ -51,6 +51,7 @@ def env(monkeypatch):
     cut._NATIVE_PLAN.clear()
     cut._NATIVE_RACES.clear()
     cut._NATIVE_DEFERRED.clear()
+    cut._NATIVE_INLINE.clear()
     table: dict = {}
     raced: list = []
     gate: list = []
@@ -91,6 +92,7 @@ def env(monkeypatch):
     cut._NATIVE_PLAN.clear()
     cut._NATIVE_RACES.clear()
     cut._NATIVE_DEFERRED.clear()
+    cut._NATIVE_INLINE.clear()
 
 
 def _wait_state(*states, timeout = 10.0):
@@ -198,8 +200,9 @@ def test_a_request_arriving_mid_race_waits_for_one_unit_only(env):
     assert len(raced) == 6
 
 
-def test_a_back_to_back_client_never_drains_the_race_into_a_render(env, monkeypatch):
-    """Idle only: a render after a render never waits for queued shapes (only for one in flight)."""
+def test_a_back_to_back_client_waits_for_nothing_in_its_first_renders(env, monkeypatch):
+    """Before ``_NATIVE_TRICKLE_AFTER`` back-to-back renders no queued shape races (a render waits only for one in
+    flight)."""
     table, raced, gate = env
     monkeypatch.setenv(defer.IDLE_ENV, "600")  # no idle spell between renders
     w1 = _Wq(3072, 3072)
@@ -208,7 +211,7 @@ def test_a_back_to_back_client_never_drains_the_race_into_a_render(env, monkeypa
         if defer._STATE["active"]
         else None
     )
-    for _ in range(4):
+    for _ in range(cut._NATIVE_TRICKLE_AFTER - 1):
         _render(w1)
         defer.render_end()
     time.sleep(0.3)
@@ -218,6 +221,56 @@ def test_a_back_to_back_client_never_drains_the_race_into_a_render(env, monkeypa
         defer._COND.notify_all()
     _wait_state("done")
     assert len(raced) == 2
+
+
+def test_a_never_idle_client_still_converges_one_shape_per_render(env, monkeypatch):
+    table, raced, _ = env
+    monkeypatch.setenv(defer.IDLE_ENV, "600")
+    w1, w2 = _Wq(3072, 3072), _Wq(9216, 3072)
+    for _ in range(cut._NATIVE_TRICKLE_AFTER - 1):
+        _render(w1, w2)
+        defer.render_end()
+    time.sleep(0.3)
+    assert raced == []
+    _render(w1, w2)
+    defer.render_end()  # the Nth: its end races one shape
+    _render(w1, w2)  # waits for it, if still in flight
+    assert [s for s, _m, _t in raced] == [(3072, 3072), (3072, 3072)]
+    defer.render_end()
+    _wait_state("done")
+    assert len(raced) == 4 and defer.status()["drains"] == 0
+    assert (
+        cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES and cut._NATIVE_PLAN[(0, 9216, 3072)] == _TILES
+    )
+    assert _render(w1, w2) is True  # re-records its CUDA graphs on the winners
+    defer.render_end()
+
+
+def test_a_weight_offloaded_at_idle_races_inline_in_the_next_forward(env):
+    table, raced, _ = env
+    w = _Wq(3072, 3072)
+    _render(w)
+    w.is_cuda = False  # group offload parked it on the host
+    defer.render_end()
+    _wait_state("done")
+    assert raced == [] and (0, 3072, 3072) in cut._NATIVE_INLINE
+    w.is_cuda = True  # onloaded for the next forward
+    _render(w)
+    assert len(raced) == 2 and cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES
+    defer.render_end()
+    g8.cancel_deferred_race()
+    assert not cut._NATIVE_INLINE
+
+
+def test_a_card_that_is_not_sm75_never_probes_tiles(env, monkeypatch):
+    table, raced, _ = env
+    probes = []
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
+    monkeypatch.setattr(cut, "probed_tiles", lambda index: probes.append(index) or (1, 2, 3))
+    _render(_Wq(3072, 3072))
+    defer.render_end()
+    assert probes == [] and raced == [] and cut._NATIVE_PLAN[(0, 3072, 3072)] == {}
+    assert defer.status()["state"] == "none"
 
 
 def test_the_verdict_persists_and_a_fresh_process_races_nothing(env):
