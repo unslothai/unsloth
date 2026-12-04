@@ -20,7 +20,13 @@ def _snapshot(tmp_path, revision = "0123456789abcdef0123456789abcdef01234567"):
     return hub, revision, first
 
 
-def _fake_download(calls, fail = ()):
+def _fake_download(
+    calls,
+    fail = (),
+    tokens = None,
+):
+    tokens = [] if tokens is None else tokens
+
     def hf_hub_download(
         repo_id,
         filename,
@@ -29,6 +35,7 @@ def _fake_download(calls, fail = ()):
         **kwargs,
     ):
         calls.append((repo_id, filename, revision, os.fspath(cache_dir)))
+        tokens.append(kwargs.get("token"))
         if filename in fail:
             raise OSError("not found")
         path = os.path.join(cache_dir, "models--org--Model-GGUF", "snapshots", revision, filename)
@@ -114,3 +121,19 @@ def test_local_files_only_load_never_downloads(tmp_path, monkeypatch):
     finally:
         gguf_packed.check_gguf_packed_request({})
     assert calls == []
+
+
+def test_the_load_token_reaches_the_shard_fetch(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    calls, tokens = [], []
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _fake_download(calls, tokens = tokens))
+    hub, revision, first = _snapshot(tmp_path)
+    gguf_packed.check_gguf_packed_request({"gguf_file": str(first)}, token = "hf_private")
+    try:
+        gguf_packed.gguf_split_paths(str(first))
+    finally:
+        gguf_packed.check_gguf_packed_request({})
+    assert tokens == ["hf_private", "hf_private"]
