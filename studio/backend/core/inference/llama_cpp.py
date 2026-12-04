@@ -5927,15 +5927,6 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 _SSM_FFN_FREE_LAYER_ARCHS = frozenset({"nemotron_h", "nemotron_h_moe"})
 
 
-# Per-token indexer key rows cached beside the K/V of each attention layer, by arch. Qwen4 QSA keeps the raw key and its
-# pooled block key (llama-memory-hybrid-idx.cpp, indexer_kpool_row), at the -ctk type; unlisted archs price none.
-_INDEXER_KEY_ROWS_BY_ARCH = {"qwen4exp": 2}
-
-# Indexer scratch per KV cell and micro-batch row beyond the f16 mask, by arch: the scores over every pooled key block and
-# their top-k. Qwen4 on CUDA measures 8.3 to 9.2 bytes per cell and row in all (target), 6.4 to 7.1 (MTP head).
-_INDEXER_SCORE_BYTES_PER_UB_ROW = {"qwen4exp": 7.2}
-
-
 # Listed archs drop MTP/NextN from target KV; unlisted keep all, since under-reserving OOMs.
 _TARGET_KV_EXCLUDES_NEXTN_ARCHS = frozenset(
     {
@@ -9493,7 +9484,6 @@ class LlamaCppBackend:
         self._ssm_group_count: Optional[int] = None
         self._ssm_conv_kernel: Optional[int] = None
         self._kda_head_dim: Optional[int] = None
-        self._indexer_key_length: Optional[int] = None
         # Last N layers reuse earlier KV (Gemma 3n / Gemma 4 shared_kv_layers).
         self._shared_kv_layers: Optional[int] = None
         # MTP head count (llama.cpp #22673); >0 enables --spec-type draft-mtp.
@@ -19589,23 +19579,6 @@ class LlamaCppBackend:
         )
         return bounded
 
-    def _indexer_bytes_per_cell(self, bpe_k: float) -> float:
-        """Sparse-attention indexer cache per attention layer and KV cell; 0 for archs without one."""
-        rows = _INDEXER_KEY_ROWS_BY_ARCH.get(
-            str(getattr(self, "_architecture", None) or "").lower()
-        )
-        key_len = getattr(self, "_indexer_key_length", None) or 0
-        return float(rows * key_len * bpe_k) if rows and key_len > 0 else 0.0
-
-    def _indexer_score_bytes_per_cell(self, n_ubatch: int) -> float:
-        """Compute scratch the sparse-attention indexer adds per KV cell at this micro-batch; 0 for other archs."""
-        rate = _INDEXER_SCORE_BYTES_PER_UB_ROW.get(
-            str(getattr(self, "_architecture", None) or "").lower()
-        )
-        if not rate or not (getattr(self, "_indexer_key_length", None) or 0):
-            return 0.0
-        return float(rate * max(1, int(n_ubatch)))
-
     def _spilled_moe_context(
         self,
         model_path: Optional[str],
@@ -19649,12 +19622,6 @@ class LlamaCppBackend:
             if ctx > floor:
                 return ctx
         return floor
-
-    def _is_mtp_head_file(self) -> bool:
-        """A GGUF holding only its NextN blocks past the trunk (block_count > nextn_predict_layers): llama.cpp opens
-        it in an MTP context whose cache keeps those blocks alone (llama-model.cpp: il >= n_layer)."""
-        nextn = self._nextn_predict_layers or 0
-        return nextn > 0 and (self._n_layers or 0) > nextn
 
     def _target_kv_excludes_nextn(self) -> bool:
         """Whether target KV skips MTP blocks: hybrid recurrent yes; other archs only if listed in _TARGET_KV_EXCLUDES_NEXTN_ARCHS; unknown keeps all."""
@@ -19849,19 +19816,16 @@ class LlamaCppBackend:
             fai = self._full_attention_interval
             n_attn = -(-n_layers // fai) if fai > 0 else n_layers  # ceiling division
             recurrent = self._mamba_recurrent_state_bytes(n_parallel)
-            indexer = int(n_attn * total_cells * self._indexer_bytes_per_cell(bpe_k))
             if key_len is not None and val_len is not None:
                 v_width = n_kv * val_len if flash_attn else self._max_kv_value_width(val_len)
                 return (
                     int(n_attn * total_cells * (n_kv * key_len * bpe_k + v_width * bpe_v))
-                    + indexer
                     + recurrent
                     + recurrent_checkpoints
                 )
             head_dim = self._legacy_head_dim()
             return (
                 int(n_attn * total_cells * n_kv * 2 * head_dim * bpe_k)
-                + indexer
                 + recurrent
                 + recurrent_checkpoints
             )
@@ -19977,7 +19941,6 @@ class LlamaCppBackend:
                 "_kv_value_length_swa",
                 "_shared_kv_layers",
                 "_nextn_predict_layers",
-                "_indexer_key_length",
             ):
                 setattr(db, attr, None)
             db._model_identifier = "mtp-draft"
@@ -20014,19 +19977,6 @@ class LlamaCppBackend:
             if getattr(db, "_architecture", None) == "gemma4-assistant":
                 return 0
             heavier = draft_cache_type_k if bpe_k >= bpe_v else draft_cache_type_v
-            is_head = getattr(db, "_is_mtp_head_file", None)
-            if callable(is_head) and is_head():
-                # A standalone MTP head caches its NextN blocks only, not the trunk its block_count also counts.
-                kv = db._nextn_head_kv_bytes(
-                    n_ctx,
-                    heavier,
-                    heavier,
-                    n_parallel = n_parallel,
-                    kv_unified = kv_unified,
-                    flash_attn = flash_attn,
-                )
-                if kv is not None:
-                    return kv
             # The drafter follows the main model's slot and stream layout.
             kv = db._estimate_kv_cache_bytes(
                 n_ctx,
@@ -20038,26 +19988,6 @@ class LlamaCppBackend:
                 flash_attn = flash_attn,
             )
             return kv if kv > 0 else None
-        return self._nextn_head_kv_bytes(
-            n_ctx,
-            draft_cache_type_k,
-            draft_cache_type_v,
-            n_parallel = n_parallel,
-            kv_unified = kv_unified,
-            flash_attn = flash_attn,
-        )
-
-    def _nextn_head_kv_bytes(
-        self,
-        n_ctx: int,
-        cache_type_k: Optional[str],
-        cache_type_v: Optional[str],
-        *,
-        n_parallel: int = 1,
-        kv_unified: bool = True,
-        flash_attn: bool = True,
-    ) -> Optional[int]:
-        """KV of this model's NextN blocks alone, as the MTP draft context allocates it; None when dims are missing."""
         nextn = self._nextn_predict_layers or 0
         n_kv = self._n_kv_heads or self._n_heads
         k_len = self._kv_key_length
@@ -20066,8 +19996,8 @@ class LlamaCppBackend:
             return None
         # A one-layer MTP head fits less context with a quantized KV than f16, so floor it at f16.
         f16_bpe = _kv_bytes_per_elem("f16")
-        bpe_k = max(_kv_bytes_per_elem(cache_type_k), f16_bpe)
-        bpe_v = max(_kv_bytes_per_elem(cache_type_v), f16_bpe)
+        bpe_k = max(bpe_k, f16_bpe)
+        bpe_v = max(bpe_v, f16_bpe)
         _, streams, cells_per_stream = _kv_cache_cell_layout(n_ctx, n_parallel, kv_unified)
         v_width = n_kv * v_len
         if not flash_attn:
@@ -20075,8 +20005,7 @@ class LlamaCppBackend:
                 v_len,
                 self._kv_value_length_swa,
             )
-        per_cell = n_kv * k_len * bpe_k + v_width * bpe_v + self._indexer_bytes_per_cell(bpe_k)
-        return int(nextn * per_cell * cells_per_stream * streams)
+        return int(nextn * (n_kv * k_len * bpe_k + v_width * bpe_v) * cells_per_stream * streams)
 
     def _cpu_resident_draft_bytes(
         self,
@@ -20214,11 +20143,7 @@ class LlamaCppBackend:
                 )
                 width = max(width, 2 * vocab + 2 * heads + draft_width)
         activations = int(width * ub * 4 * self._COMPUTE_BUFFER_SAFETY)
-        # The draft graph scores the same context as the target, indexer scratch included.
-        score_fn = getattr(db if db is not None else self, "_indexer_score_bytes_per_cell", None)
-        score = score_fn(ub) if callable(score_fn) else 0.0
-        mask = int((ub * 2 + score) * n_ctx)
-        spec = verify_rows + max(0, mask + activations - self._MTP_DRAFT_COMPUTE_BYTES)
+        spec = verify_rows + max(0, ub * 2 * n_ctx + activations - self._MTP_DRAFT_COMPUTE_BYTES)
         if getattr(db, "_architecture", None) == "dflash":
             spec = max(spec, self._DFLASH_DRAFT_COMPUTE_BYTES)
         return spec
@@ -20840,7 +20765,7 @@ class LlamaCppBackend:
             if not flash_attn:
                 per_tok += ub * n_head * 4
             return int(per_tok * n_ctx)
-        per_tok = mask_rate + self._indexer_score_bytes_per_cell(ub)
+        per_tok = mask_rate
         if _kv_bytes_per_elem(cache_type_kv) < 2.0:
             # Quantized cache: the f16 K/V copy, independent of the micro-batch.
             per_tok += self._attention_dequant_width() * 2
@@ -21803,7 +21728,6 @@ class LlamaCppBackend:
         self._ssm_group_count = None
         self._ssm_conv_kernel = None
         self._kda_head_dim = None
-        self._indexer_key_length = None
         self._shared_kv_layers = None
         self._nextn_predict_layers = None
         self._architecture = None
@@ -21935,7 +21859,6 @@ class LlamaCppBackend:
                                         f"{arch}.ssm.group_count": "ssm_group_count",
                                         f"{arch}.ssm.conv_kernel": "ssm_conv_kernel",
                                         f"{arch}.kda.head_dim": "kda_head_dim",
-                                        f"{arch}.attention.indexer.key_length": "indexer_key_length",
                                         f"{arch}.nextn_predict_layers": "nextn_predict_layers",
                                         f"{arch}.attn_res.block_size": "attn_res_block_size",
                                         f"{arch}.loop.start": "loop_start",
@@ -38022,7 +37945,6 @@ class LlamaCppBackend:
             self._ssm_group_count = None
             self._ssm_conv_kernel = None
             self._kda_head_dim = None
-            self._indexer_key_length = None
             self._shared_kv_layers = None
             self._nextn_predict_layers = None
             if hasattr(self, "_chat_template_file") and self._chat_template_file:
