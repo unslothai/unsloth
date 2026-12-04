@@ -335,7 +335,7 @@ def test_the_spilled_qwen4_residency_floor():
     floor = lc._SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
     assert lc._spill_mtp_below_floor(floor / 2)
     assert not lc._spill_mtp_below_floor(floor)
-    assert not lc._spill_mtp_below_floor(None)  # unpriced: keep the head
+    assert not lc._spill_mtp_below_floor(None)
 
 
 @pytest.mark.parametrize("below, kept", [(True, False), (False, True)])
@@ -352,7 +352,6 @@ def test_a_spilled_qwen4_keeps_mtp_only_above_the_residency_floor(
             lc._SPILLED_MOE_MTP_SCRATCH_MIB
         )
     else:
-        # Too few experts on the GPU: MTP stands down and its scratch is not kept free.
         assert _flag(cmd, "--spec-type") == "none", cmd
         assert backend.spec_fallback_reason == "mtp_partial_offload"
         assert _flag(cmd, "--fit-target") == _flag(flash_cmd, "--fit-target"), cmd
@@ -364,7 +363,6 @@ def test_an_explicit_mtp_keeps_its_reserve_below_the_residency_floor(tmp_path, m
     flash, flash_cmd = _spilled_hybrid_launch(
         tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF", speculative_type = "mtp"
     )
-    # The floor only steers Auto; an explicit MTP still runs and still needs its scratch kept free.
     assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
     assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
         lc._SPILLED_MOE_MTP_SCRATCH_MIB
