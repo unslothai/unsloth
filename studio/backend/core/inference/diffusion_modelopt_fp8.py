@@ -18,6 +18,7 @@ import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FP8_E4M3_MAX = 448.0
 # "static" (the checkpoint's calibrated input scale) or "dynamic" (per-row activation scales, Studio's fp8 runtime).
@@ -724,7 +725,7 @@ def fp8_linear_class():
             if not (x2.is_cuda and x2.shape[0] > 0 and self.weight_q.is_cuda):
                 return False
             probe = _GEMM_PROBE.get(x2.device.index)
-            if probe is None and not torch.compiler.is_compiling():
+            if probe is None and not _thread_compiling():
                 from .diffusion_fp8_act_quant import capturing
 
                 if capturing(x2.device):
@@ -763,7 +764,7 @@ def fp8_linear_class():
             bias = self.bias
             if self.policy is not None and self.policy.high_precision(self.path):
                 # W8A16: the activation stays in its dtype, the weight widens (the step policy's a16 mode)
-                if not torch.compiler.is_compiling():
+                if not _thread_compiling():
                     self.a16_calls += 1
                 # exactly diffusers' Cosmos3 W8A16 (pipelines/cosmos/mixed_precision.py ``_w8a16_linear``, the policy's
                 # reference runtime): the scale in the activation dtype, the weight widened and scaled in it
@@ -785,12 +786,12 @@ def fp8_linear_class():
                 and not (_GEMM_PROBE.get(x2.device.index) or {}).get(ACT_DYNAMIC)
             )
             if unit_scale:
-                if not torch.compiler.is_compiling():
+                if not _thread_compiling():
                     self.gemm_calls += 1
                     self.unit_scale_calls += 1
                 out = self._unit_scale_gemm(xq, s_x, s_w, bias).to(out_dtype)
             elif gemm:
-                if not torch.compiler.is_compiling():
+                if not _thread_compiling():
                     self.gemm_calls += 1
                 rowwise = self.act == ACT_DYNAMIC
                 out = torch._scaled_mm(

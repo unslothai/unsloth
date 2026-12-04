@@ -4290,7 +4290,9 @@ export const ja = {
       reasonInvalidHubId:
         "有効な Hugging Face モデル ID を入力してください。形式は repo または owner/repo で、ピリオドやハイフンを連続させず、末尾に .git を付けないでください（各部分は最大 96 文字）。",
       reasonEmptyId: "モデル ID またはローカルモデルのパスを入力してください。",
-      reasonGguf: "GGUF モデルはトレーニングに使用できません。",
+      reasonGguf: "このデバイスにダウンロード済みの GGUF のみトレーニングできます。先にチャットでダウンロードしてください。",
+      reasonGgufNeedsLora:
+        "GGUF でのトレーニングでは、GGUF 自体の重みの上で LoRA をトレーニングします。トレーニング方法として LoRA を選択してください。",
       reasonAdapter:
         "アダプターの出力はベーストレーニングモデルとして使用できません。",
       reasonNotTrainable:
@@ -4711,6 +4713,8 @@ export const ja = {
         learningRatePositive: "0 より大きい学習率を入力してください。",
         embeddingLearningRateRange:
           "0 より大きく 1 より小さい埋め込み学習率を入力してください。",
+        cptLoraTargetRequired:
+          "q_proj などのプロジェクションモジュールを 1 つ以上選択してください。embed_tokens と lm_head は LoRA と一緒に学習され、単独では学習できません。",
         decisionColumnsMissing:
           "判定モデルには state、questions、gold（または answers）列が必要です。不足している列: {columns}",
         decisionOwnerOnly:
@@ -5202,12 +5206,11 @@ export const ja = {
       projectNone: "なし",
       model: "モデル",
       modelLoaded: "その時に読み込まれているモデル",
-      modelOnDevice: "このデバイス",
       modelNote: "実行時にこのモデルが読み込まれていなければ、先に確認します。",
       modelNoteAllowed: "Unsloth を使っていない間だけこのモデルに切り替え、終わったら元に戻します。",
-      modelEmpty: "別のモデルを選ぶには、Model Hub でダウンロードするか接続を追加してください。",
       modelMissing: "{model}（このデバイスにありません）",
       modelIncompatible: "{model}（テキスト出力に非対応）",
+      modelAdapter: "{model} はアダプターです。マージまたはエクスポートした先のモデルを選んでください。",
       allowLoad: "離席中は自動で切り替える",
       allowLoadHint:
         "このタスクの時刻になり、Unsloth を 5 分間使っていない場合は、確認せずにこのモデルを読み込んでタスクを実行し、その後元のモデルに戻します。その時点で Unsloth を使用中か学習中の場合、実行はスキップされ、モデルはそのままです。オフにすると、読み込む前に Unsloth が確認します。",

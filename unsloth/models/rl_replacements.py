@@ -400,6 +400,7 @@ _PPO_FUSED_IMPORT = (
     "    ppo_forward as _unsloth_ppo_forward,",
     "    ppo_score as _unsloth_ppo_score,",
     "    ppo_policy_logprobs as _unsloth_ppo_policy_logprobs,",
+    "    PPOSampledLogprobs as _UnslothPPOSampledLogprobs,",
     ")",
     "_unsloth_ppo_route = _unsloth_ppo_route_of(self)",
 )
@@ -428,6 +429,8 @@ _PPO_FUSED_BLOCKS = (
             "        _unsloth_ppo_route, forward, selective_log_softmax, model, query_response, response,",
             "        context_length, processing_class.pad_token_id, args.temperature + 1e-7,",
             "    )",
+            "elif isinstance(logitss, _UnslothPPOSampledLogprobs):",
+            "    logprob = logitss.logprobs[i : i + args.local_rollout_forward_batch_size]",
             "else:",
             "    logits = logitss[i : i + args.local_rollout_forward_batch_size]",
             "    logprob = selective_log_softmax(logits, response)",
@@ -3503,8 +3506,10 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             # Left pad prompt before calculation old and ref hidden states
             left_pad_tokens_per_prompt = calculate_pad_tokens_in_prompt(prompt_completion_ids, logits_to_keep, self.processing_class.pad_token_id)
             max_left_pad = torch.max(left_pad_tokens_per_prompt).item()
-        _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
-        self.model.for_training(use_gradient_checkpointing=_use_gc)"""
+        # A plain transformers / PEFT model (not loaded through FastLanguageModel) has no for_training.
+        if hasattr(self.model, 'for_training'):
+            _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
+            self.model.for_training(use_gradient_checkpointing=_use_gc)"""
 
     # TRL 0.22.x-0.23.x has no forward_kwargs / num_images, so a multi-image row is sliced as several
     # rows. Count images off the same normalised cells. Emitted only for those versions so newer
@@ -4212,9 +4217,163 @@ def _unsloth_rank_count_process_slice(source):
     )
 
 
+_TOOL_ROW_LOOP = re.compile(
+    r"^(?P<indent>[ \t]*)for idx in range\(len\(idxs_with_tool\)\):\n", re.MULTILINE
+)
+_TOOL_ROW_ASYNC_RESULT = re.compile(
+    r"asyncio\.run_coroutine_threadsafe\(\s*_run_async_tools\(async_coros\),\s*self\.async_loop\s*\)\.result\(\)"
+)
+_TOOL_ROW_CARRIED = (
+    "idx",
+    "idx_with_tool",
+    "prompt_completion_tool",
+    "async_coros",
+    "tool_call_results",
+)
+
+
+def _unsloth_block_names(text, store):
+    import ast
+    import textwrap
+
+    ctx = ast.Store if store else ast.Load
+    tree = ast.parse(textwrap.dedent(text))
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ctx)}
+
+
+def _unsloth_concurrent_tool_rows(source):
+    """One gather for every row's async tools: later rows' sync tools now run before earlier rows' async tools finish."""
+    if "_unsloth_tool_rows" in source:
+        return source
+    lines = source.split("\n")
+    for match in _TOOL_ROW_LOOP.finditer(source):
+        start = source.count("\n", 0, match.start())
+        indent = match.group("indent")
+        body_indent = None
+        end = start + 1
+        while end < len(lines):
+            line = lines[end]
+            if line.strip():
+                width = len(line) - len(line.lstrip())
+                if width <= len(indent):
+                    break
+                if body_indent is None:
+                    body_indent = line[:width]
+            end += 1
+        body = lines[start + 1 : end]
+        if body_indent is None or not _TOOL_ROW_ASYNC_RESULT.search("\n".join(body)):
+            continue
+        splits = [i for i, line in enumerate(body) if line == f"{body_indent}if async_coros:"]
+        if len(splits) != 1:
+            return source
+        head, tail = body[: splits[0]], body[splits[0] :]
+        while tail and not tail[-1].strip():
+            tail.pop()
+        trailing = body[splits[0] + len(tail) :]
+        head_text, tail_text = "\n".join(head), "\n".join(tail)
+        new_tail_text, count = _TOOL_ROW_ASYNC_RESULT.subn(
+            "_unsloth_tool_row_results[idx]", tail_text
+        )
+        if count != 1:
+            return source
+        try:
+            head_stores = _unsloth_block_names(head_text, True)
+            tail_loads = _unsloth_block_names(new_tail_text, False)
+            tail_stores = _unsloth_block_names(new_tail_text, True)
+        except SyntaxError:
+            return source
+        if not set(_TOOL_ROW_CARRIED[1:]) <= head_stores:
+            return source
+        # Pass 2 only sees the carried names; refuse if TRL's tail reads any other name pass 1 sets.
+        if (tail_loads & head_stores) - set(_TOOL_ROW_CARRIED) - tail_stores:
+            return source
+        carried = ", ".join(_TOOL_ROW_CARRIED)
+        new_lines = (
+            [
+                f"{indent}from unsloth.models._grpo_tool_loop import run_tool_rows as _unsloth_run_tool_rows",
+                f"{indent}_unsloth_tool_rows = []",
+                lines[start],
+            ]
+            + head
+            + [
+                f"{body_indent}_unsloth_tool_rows.append(({carried}))",
+                f"{indent}_unsloth_tool_row_results = (",
+                f"{indent}    _unsloth_run_tool_rows(self.async_loop, [_row[3] for _row in _unsloth_tool_rows])",
+                f"{indent}    if any(_row[3] for _row in _unsloth_tool_rows)",
+                f"{indent}    else None",
+                f"{indent})",
+                f"{indent}for {carried} in _unsloth_tool_rows:",
+            ]
+            + new_tail_text.split("\n")
+            + trailing
+        )
+        return "\n".join(lines[:start] + new_lines + lines[end:])
+    return source
+
+
+_POST_TOOL_GENERATE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<lhs>[A-Za-z_][\w, ]*) = self\._generate_single_turn\(\s*prompt_completion_tool_ids\s*,",
+    re.MULTILINE,
+)
+
+
+def _unsloth_post_tool_budget(source):
+    """Wrap TRL's post-tool `_generate_single_turn` in the budget scope; only TRL >= 1.0 passes the token ids in, so older TRL is skipped."""
+    if "_unsloth_post_tool_budget_scope" in source:
+        return source
+    matches = list(_POST_TOOL_GENERATE.finditer(source))
+    if len(matches) != 1:
+        return source
+    match = matches[0]
+    open_paren = source.index("(", source.index("self._generate_single_turn", match.start()))
+    depth = 0
+    close = None
+    for i in range(open_paren, len(source)):
+        ch = source[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                close = i
+                break
+    if close is None:
+        return source
+    line_end = source.find("\n", close)
+    if line_end == -1:
+        line_end = len(source)
+    if source[close + 1 : line_end].strip():
+        return source
+    statement = source[match.start() : line_end]
+    indent = match.group("indent")
+    wrapped = "\n".join("    " + line if line.strip() else line for line in statement.split("\n"))
+    new = (
+        f"{indent}from unsloth.models._grpo_tool_loop import post_tool_budget_scope as _unsloth_post_tool_budget_scope\n"
+        f"{indent}with _unsloth_post_tool_budget_scope(\n"
+        f"{indent}    self,\n"
+        f"{indent}    [len(_pct) - len(prompt_ids[_i]) for _i, _pct in zip(idxs_with_tool, prompt_completion_tool_ids)],\n"
+        f"{indent}):\n" + wrapped
+    )
+    return source[: match.start()] + new + source[line_end:]
+
+
 def trainer__tool_call_loop(function_name, function):
     if function_name != "_tool_call_loop":
         return function
+    if os.environ.get("UNSLOTH_GRPO_CONCURRENT_TOOLS", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        function = _unsloth_concurrent_tool_rows(function)
+    if os.environ.get("UNSLOTH_GRPO_POST_TOOL_BUDGET", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        function = _unsloth_post_tool_budget(function)
     if os.environ.get("UNSLOTH_GRPO_SYNC_TOOL_LOOP", "1") == "0":
         return function
     return _unsloth_sync_server_tool_loop(function)
@@ -4397,7 +4556,7 @@ def _unsloth_vllm_shared_targets(model):
     return list(shared.values())
 
 
-def _unsloth_vllm_offloaded(model):
+def _unsloth_vllm_offloaded(model, meta = True):
     """How the model keeps weights off the device between forwards, or None: a sync would read the
     empty or meta placeholders."""
     for module in model.modules():
@@ -4407,7 +4566,7 @@ def _unsloth_vllm_offloaded(model):
         hooks = getattr(hook, "hooks", None) or ([hook] if hook is not None else [])
         if any(getattr(h, "offload", False) for h in hooks):
             return "CPU / disk offloaded layers (Accelerate device_map)"
-    if any(param.device.type == "meta" for param in model.parameters()):
+    if meta and any(param.device.type == "meta" for param in model.parameters()):
         return "meta (offloaded) parameters"
     return None
 
@@ -4920,13 +5079,131 @@ class _UnslothVllmFrozenSync:
         return True
 
 
-@torch.no_grad()
+_UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
+
+
+def _unsloth_vllm_checkpoint_reverter(model):
+    base = model
+    get_base_model = getattr(base, "get_base_model", None)
+    if callable(get_base_model):
+        base = get_base_model()
+    base = getattr(base, "_orig_mod", base)
+    if not isinstance(base, torch.nn.Module):
+        return None
+    cached = base.__dict__.get("_unsloth_vllm_checkpoint_reverter")
+    conversions = base.__dict__.get("_weight_conversions")
+    if cached is not None and cached[0] is conversions:
+        return cached[1]
+    reverter = None
+    try:
+        from transformers.core_model_loading import WeightConverter, WeightRenaming
+
+        if conversions is None:
+            # Not built by from_pretrained: use the mapping transformers' save path uses.
+            from transformers.conversion_mapping import get_model_conversion_mapping
+            conversions = get_model_conversion_mapping(base, add_legacy = False)
+            conversions = [c for c in conversions if type(c).__name__ != "PrefixChange"]
+        reverse = []
+        for conversion in list(conversions or ())[::-1]:
+            try:
+                reverse.append(conversion.reverse_transform())
+            except Exception:
+                continue
+        renamings = [c for c in reverse if isinstance(c, WeightRenaming)]
+        converters = [c for c in reverse if isinstance(c, WeightConverter)]
+        if renamings:
+            reverter = (base, renamings, converters)
+            if all(
+                _unsloth_vllm_checkpoint_name(reverter, name) == name
+                for name, _ in base.named_parameters()
+            ):
+                reverter = None
+    except Exception:
+        reverter = None
+    base.__dict__["_unsloth_vllm_checkpoint_reverter"] = (
+        base.__dict__.get("_weight_conversions"),
+        reverter,
+    )
+    return reverter
+
+
+def _unsloth_vllm_checkpoint_name(reverter, name):
+    for renaming in reverter[1]:
+        name = renaming.rename_source_key(name)[0]
+    return name
+
+
+def _unsloth_vllm_checkpoint_names(
+    model,
+    items,
+    hold_copies = False,
+):
+    """hold_copies: clone held tensors; uncloned ones are valid only until the next item."""
+    reverter = _unsloth_vllm_checkpoint_reverter(model)
+    if reverter is None:
+        yield from items
+        return
+    base, _, converters = reverter
+    from transformers.core_model_loading import revert_weight_conversion
+
+    def revert(group):
+        try:
+            with torch.no_grad():
+                reverted = revert_weight_conversion(base, {k: v[0] for k, v in group.items()})
+        except Exception:
+            for name, (tensor, param) in group.items():
+                yield name, tensor, param
+            return
+        for name, tensor in reverted.items():
+            yield name, tensor, None
+
+    pending, pending_group = {}, None
+    for name, tensor, param in items:
+        group = _UNSLOTH_VLLM_LAYER_GROUP.match(name)
+        group = group.group(1) if group is not None else name.rpartition(".")[0]
+        if pending and group != pending_group:
+            yield from revert(pending)
+            pending = {}
+        checkpoint_name = _unsloth_vllm_checkpoint_name(reverter, name)
+        converter = None
+        if checkpoint_name != name:
+            converter = next(
+                (
+                    c
+                    for c in converters
+                    for key in (name, checkpoint_name)
+                    if c.rename_source_key(key)[1] is not None
+                ),
+                None,
+            )
+        if converter is None:
+            yield checkpoint_name, tensor, param
+        elif len(converter.source_patterns) == 1:
+            yield from revert({name: (tensor, param)})
+        else:
+            pending[name] = (tensor.detach().clone() if hold_copies else tensor, param)
+            pending_group = group
+    if pending:
+        yield from revert(pending)
+
+
 def _unsloth_vllm_iter_peft_merged(
     model,
     fix_name = None,
     keep_packed = None,
 ):
-    """Yield (vLLM name, merged tensor, live param), computed out of place so frozen base weights keep their bytes."""
+    yield from _unsloth_vllm_checkpoint_names(
+        model, _unsloth_vllm_iter_runtime(model, fix_name, keep_packed)
+    )
+
+
+@torch.no_grad()
+def _unsloth_vllm_iter_runtime(
+    model,
+    fix_name = None,
+    keep_packed = None,
+):
+    """Merge out of place so frozen base weights keep their bytes."""
     # Plain LoRA: W + sum of deltas in fp32, rounded once. Anything else: PEFT's merge on a copy.
     plain = _unsloth_vllm_plain_lora(model)
     lora_of = {}
@@ -5222,7 +5499,10 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
                 )
             if _unsloth_vllm_generation_refuses_quantized(self, original):
                 return
-            yield from original(self)
+            pairs = ((name, tensor, None) for name, tensor in original(self))
+            model = getattr(self, "model", None)
+            for name, tensor, _ in _unsloth_vllm_checkpoint_names(model, pairs, hold_copies = True):
+                yield name, tensor
             return
         self._unsloth_vllm_out_of_place_syncs = (
             getattr(self, "_unsloth_vllm_out_of_place_syncs", 0) + 1
@@ -6657,6 +6937,17 @@ def _unsloth_grpo_returns_hidden_states(model, tensor, lm_head):
     return _unsloth_grpo_hidden_states_signal(model) is not False
 
 
+def _unsloth_head_vocab_padded(model, weight):
+    """Head padded past ``unpadded_vocab_size``: a scorer reading ``weight`` would normalize over the padding rows."""
+    if not isinstance(weight, torch.Tensor) or weight.dim() != 2:
+        return False
+    for config in _unsloth_text_configs(_unsloth_get_model_config(model)):
+        unpadded = getattr(config, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return True
+    return False
+
+
 def _unsloth_grpo_head_hooked(model):
     """True when GRPO must score real logits from the head's own call: hidden-states scorers read ``lm_head.weight``
     and bypass its hooks / patched ``forward``, and on a PEFT LoRA head ``.weight`` is the base weight alone. Unsloth,
@@ -6675,6 +6966,13 @@ def _unsloth_grpo_head_hooked(model):
         and weight.shape[0] == weight.shape[1]
     ):
         return False
+    if isinstance(weight, torch.Tensor) and weight.dim() == 2:
+        # Inlined, not a helper call: generated trainers embed this source and may lack the helper.
+        _config = getattr(model, "config", None)
+        for _holder in (_config, getattr(_config, "text_config", None)):
+            _unpadded = getattr(_holder, "unpadded_vocab_size", None)
+            if type(_unpadded) is int and 0 < _unpadded < weight.shape[0]:
+                return True
     from torch.nn.modules import module as _module
 
     if (
@@ -9472,6 +9770,12 @@ def _unsloth_gkd_dense_head(model):
         return None
     if weight.is_meta or (bias is not None and bias.is_meta):
         return None
+    # Inlined, not a helper call: generated trainers embed this source and may lack the helper.
+    _config = getattr(model, "config", None)
+    for _holder in (_config, getattr(_config, "text_config", None)):
+        _unpadded = getattr(_holder, "unpadded_vocab_size", None)
+        if type(_unpadded) is int and 0 < _unpadded < weight.shape[0]:
+            return None
     return head
 
 
@@ -9633,6 +9937,24 @@ def _unsloth_gkd_right_align(
     return aligned
 
 
+def _unsloth_no_kv_cache_kwargs(model, model_kwargs = None):
+    if model_kwargs is not None and "use_cache" in model_kwargs:
+        return {}
+    # Gemma 3n/4 KV-shared layers read K/V from the cache on transformers 4.x; without it they recompute K/V.
+    config = getattr(getattr(model, "module", model), "config", None)
+    for c in (config, getattr(config, "text_config", None)):
+        if getattr(c, "num_kv_shared_layers", None):
+            return {}
+    try:
+        from unsloth.models._utils import _forward_takes_use_cache
+    except Exception:
+        return {}
+    try:
+        return {"use_cache": False} if _forward_takes_use_cache(model) else {}
+    except Exception:
+        return {}
+
+
 def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
     """TRL's GKD loss without either full logits tensor, or ``None`` to run TRL's own ``compute_loss``."""
     if layout is None:
@@ -9710,12 +10032,14 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
         student_outputs = model(
             input_ids = inputs["input_ids"],
             attention_mask = inputs["attention_mask"],
+            **_unsloth_no_kv_cache_kwargs(model),
         )
         teacher_model.eval()
         with torch.no_grad():
             teacher_outputs = teacher_model(
                 input_ids = inputs["input_ids"],
                 attention_mask = inputs["attention_mask"],
+                **_unsloth_no_kv_cache_kwargs(teacher_model),
             )
     finally:
         if prior_hidden_states is None:
@@ -10004,6 +10328,7 @@ for _gkd_item in (
     _unsloth_gkd_project,
     _unsloth_gkd_chunk_size,
     _unsloth_gkd_right_align,
+    _unsloth_no_kv_cache_kwargs,
     _unsloth_gkd_chunked_loss,
     _unsloth_prepare_frozen_teacher,
 ):
@@ -10481,6 +10806,7 @@ def _unsloth_dpo_lssp_kwargs(fn, _cache = {}):
 
 
 def _unsloth_dpo_model_forward(model, input_ids, model_kwargs, want_hidden_states):
+    model_kwargs = {**model_kwargs, **_unsloth_no_kv_cache_kwargs(model, model_kwargs)}
     if not want_hidden_states:
         return model(input_ids, **model_kwargs)
     prior = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
@@ -10974,6 +11300,7 @@ for _dpo_item in (
     _unsloth_stock_logps_hook,
     _unsloth_dpo_lssp_kwargs,
     _unsloth_dpo_chunked_head,
+    _unsloth_no_kv_cache_kwargs,
     _unsloth_dpo_model_forward,
     _unsloth_dpo_returns_hidden_states,
     _unsloth_dpo_hidden_logps,
@@ -11202,6 +11529,7 @@ for _kto_item in (
     _unsloth_stock_logps_hook,
     _unsloth_dpo_lssp_kwargs,
     _unsloth_dpo_chunked_head,
+    _unsloth_no_kv_cache_kwargs,
     _unsloth_dpo_model_forward,
     _unsloth_dpo_returns_hidden_states,
     _unsloth_kto_hidden_logps,
@@ -12146,6 +12474,7 @@ for _odpo_trainer in ("bco_trainer", "online_dpo_trainer", "xpo_trainer", "nash_
         _unsloth_pref_logit_transforms,
         _unsloth_stock_logps_hook,
         _unsloth_dpo_chunked_head,
+        _unsloth_no_kv_cache_kwargs,
         _unsloth_dpo_model_forward,
         _unsloth_dpo_returns_hidden_states,
         _unsloth_preference_chunked_off,
@@ -12256,3 +12585,46 @@ def sdft_trainer_skip_unread_old_logps(function_name, function):
 
 
 RL_FUNCTIONS["sdft_trainer"].append(sdft_trainer_skip_unread_old_logps)
+
+
+def _unsloth_paged_generation_supported(model, enabled):
+    """Unsloth's fast forwards (and its compiled model modules) do not read transformers' paged KV cache, so
+    generate_batch fails every request and GRPO / RLOO crash on empty completions. Generate with model.generate
+    for those models; models running transformers' own forward keep continuous batching."""
+    if not enabled or isinstance(model, str):
+        return enabled
+    base = model
+    get_base_model = getattr(base, "get_base_model", None)
+    if callable(get_base_model):
+        try:
+            base = get_base_model()
+        except Exception:
+            pass
+    modules = [base, getattr(base, "model", None)]
+    for module in modules:
+        forward = getattr(type(module), "forward", None) if module is not None else None
+        owner = getattr(forward, "__module__", "") or ""
+        if owner.split(".")[0].startswith("unsloth"):
+            logger.warning(
+                "Unsloth: transformers paged / continuous batching generation does not run on Unsloth's fast "
+                "forward, so this trainer generates with model.generate instead. Use fast_inference = True for "
+                "vLLM rollouts."
+            )
+            return False
+    return enabled
+
+
+def rl_trainer_paged_generation_fallback(function_name, function):
+    if function_name != "__init__":
+        return function
+    return re.sub(
+        r"\n(\s+)self\.(use_transformers_paged|use_transformers_continuous_batching) = args\.\2\n",
+        r"\n\1from unsloth.models.rl_replacements import _unsloth_paged_generation_supported\n"
+        r"\1self.\2 = _unsloth_paged_generation_supported(model, args.\2)\n",
+        function,
+        count = 1,
+    )
+
+
+RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_paged_generation_fallback)
+RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_paged_generation_fallback)

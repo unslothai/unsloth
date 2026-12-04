@@ -62,7 +62,7 @@ def _case(rank, world, tmp):
     def from_pretrained(model_name, **kwargs):
         config = json.load(open(os.path.join(model_name, "adapter_config.json")))
         model = _load(config["base_model_name_or_path"])
-        return PeftModel.from_pretrained(model, model_name, is_trainable = True)
+        return PeftModel.from_pretrained(model, model_name, is_trainable = True, torch_device = "cpu")
 
     ids = torch.randint(0, 64, (2, 7), generator = torch.Generator().manual_seed(3))
     ref = from_pretrained(adapter_dir).eval()  # one process, whole model

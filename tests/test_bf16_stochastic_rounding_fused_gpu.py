@@ -546,6 +546,12 @@ def _bnb_ordered(t):
     return torch.where(v < 0, -(v & 0x7FFF), v)
 
 
+def _multi_tensor_rounds(multi):
+    """Whether Unsloth's multi-tensor launch takes the step: it has no bfloat16 Triton route below sm80
+    (ROCm always has one), so there it declines and each weight takes the one-kernel route."""
+    return multi and (torch.version.hip is not None or torch.cuda.get_device_capability()[0] >= 8)
+
+
 def _bnb_train(
     sr,
     monkeypatch,
@@ -557,6 +563,8 @@ def _bnb_train(
 ):
     bnb = pytest.importorskip("bitsandbytes")
     monkeypatch.setenv("UNSLOTH_BF16_SR_FUSED_BNB", "1" if fused else "0")
+    # one launch per weight: the one-kernel route under test, not the multi-tensor launch that rounds them all
+    monkeypatch.setenv("UNSLOTH_BNB_SHIM_MULTI_TENSOR", "0")
     g = torch.Generator(device = "cuda").manual_seed(0)
     # 8-bit blockwise state for all but the first; sizes off the 256-element block too
     shapes = [(1000,), (5000,), (37, 1409), (16, 352, 64), (4096, 256)]
@@ -588,7 +596,8 @@ def test_bitsandbytes_8bit_adam_one_kernel_matches_the_float32_copy_route(
     sr, monkeypatch, steps, weight_decay, nan_step
 ):
     """One-kernel 8-bit AdamW matches the float32-copy route: states bitwise, weights within a few bfloat16
-    steps (same draws; only last-bit float32 differences can flip a rounding)."""
+    steps (same draws; only last-bit float32 differences can flip a rounding). The multi-tensor launch that
+    rounds every weight at once is covered by tests/test_own_8bit_sr_gpu.py."""
     fused, opt, start, first = _bnb_train(sr, monkeypatch, True, steps, weight_decay, nan_step)
     assert opt.__dict__.get("_unsloth_sr_bnb_fused_steps") == 5 * steps
     assert opt.__dict__.get("_unsloth_sr_triton_rounds", 0) == 0
@@ -674,9 +683,11 @@ def test_bitsandbytes_8bit_adam_one_kernel_keeps_no_float32_copy(sr, monkeypatch
     assert peaks[True] < p.numel()
 
 
-def test_bitsandbytes_32bit_state_override_takes_one_kernel(sr, monkeypatch):
+@pytest.mark.parametrize("multi", [False, True], ids = ["per_weight", "multi_tensor"])
+def test_bitsandbytes_32bit_state_override_takes_one_kernel(sr, monkeypatch, multi):
     """Trainer's 32-bit-state embeddings (GlobalOptimManager override) take the one-kernel route too."""
     bnb = pytest.importorskip("bitsandbytes")
+    monkeypatch.setenv("UNSLOTH_BNB_SHIM_MULTI_TENSOR", "1" if multi else "0")
     emb = torch.nn.Embedding(4096, 1024, device = "cuda", dtype = torch.bfloat16)
     manager = bnb.optim.GlobalOptimManager.get_instance()
     manager.register_module_override(emb, "weight", {"optim_bits": 32})
@@ -695,13 +706,19 @@ def test_bitsandbytes_32bit_state_override_takes_one_kernel(sr, monkeypatch):
     finally:
         manager.initialize()  # the override is process-wide: keep it out of later tests
     assert torch.cuda.max_memory_allocated() - base < p.numel()
-    assert opt.__dict__.get("_unsloth_sr_bnb_fused_steps") == 2
+    if _multi_tensor_rounds(multi):
+        assert opt.__dict__.get("_unsloth_sr_multi_tensor_steps") == 2
+        assert opt.__dict__.get("_unsloth_sr_bnb_fused_steps", 0) == 0
+    else:
+        assert opt.__dict__.get("_unsloth_sr_bnb_fused_steps") == 2
     assert opt.__dict__.get("_unsloth_sr_triton_rounds", 0) == 0
 
 
 def test_bitsandbytes_8bit_adam_launch_failure_falls_back(sr, monkeypatch, capsys):
     bnb = pytest.importorskip("bitsandbytes")
     monkeypatch.delenv("UNSLOTH_BF16_SR_FUSED_BNB", raising = False)
+    # the per-weight kernel is the one broken below
+    monkeypatch.setenv("UNSLOTH_BNB_SHIM_MULTI_TENSOR", "0")
     p = torch.nn.Parameter((torch.randn(256, 192, device = "cuda") * 0.05).to(torch.bfloat16))
     opt = bnb.optim.AdamW8bit([p], lr = 1e-3)
     sr.enable_bf16_stochastic_rounding(opt, verbose = False)

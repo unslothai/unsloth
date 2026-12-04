@@ -4629,7 +4629,10 @@ export const cs = {
       reasonTypeMismatch:
         "Tento model neodpovídá typu trénování vybranému v předchozím kroku.",
       reasonEmptyId: "Zadejte ID modelu nebo místní cestu k modelu.",
-      reasonGguf: "Modely GGUF nelze použít k trénování.",
+      reasonGguf:
+        "Trénovat lze pouze GGUF, který je už stažený v tomto zařízení. Nejprve ho stáhněte v Chatu.",
+      reasonGgufNeedsLora:
+        "Trénování na GGUF trénuje LoRA nad vlastními vahami GGUF. Jako metodu trénování zvolte LoRA.",
       reasonAdapter:
         "Výstupy adaptérů nelze použít jako základní modely pro trénování.",
       reasonNotTrainable: "Tento model v zařízení nelze trénovat.",
@@ -5067,6 +5070,8 @@ export const cs = {
         learningRatePositive: "Zadejte rychlost učení větší než nula.",
         embeddingLearningRateRange:
           "Zadejte rychlost učení embeddingů větší než 0 a menší než 1.",
+        cptLoraTargetRequired:
+          "Vyberte alespoň jeden projekční modul, například q_proj. embed_tokens a lm_head se trénují spolu s LoRA, ne samostatně.",
         decisionColumnsMissing:
           "Rozhodovací modely potřebují sloupce state, questions a gold (nebo answers). Chybí: {columns}.",
         decisionOwnerOnly:
@@ -5618,15 +5623,13 @@ export const cs = {
       projectNone: "Žádný",
       model: "Model",
       modelLoaded: "Aktuálně načtený model",
-      modelOnDevice: "V tomto zařízení",
       modelNote:
         "Pokud tento model při spuštění úlohy nebude načtený, Unsloth se nejprve zeptá.",
       modelNoteAllowed:
         "Tento model se načte jen tehdy, když Unsloth nepoužíváte, a pak se obnoví původní stav.",
-      modelEmpty:
-        "Chcete-li vybrat jiný, stáhněte model v Centru modelů nebo přidejte připojení.",
       modelMissing: "{model} (není v tomto zařízení)",
       modelIncompatible: "{model} (nepodporuje textový výstup)",
+      modelAdapter: "{model} je adaptér. Vyberte model, do kterého jste ho sloučili nebo exportovali.",
       allowLoad: "Přepnout automaticky, když nejsem u počítače",
       allowLoadHint:
         "Když je úloha na řadě a vy jste Unsloth 5 minut nepoužili, načte se tento model bez ptaní, úloha se spustí a pak se přepne zpět na váš původní model. Pokud v tu dobu Unsloth používáte nebo trénujete, běh se přeskočí a váš model zůstane beze změny. Když je volba vypnutá, Unsloth se před načtením zeptá.",

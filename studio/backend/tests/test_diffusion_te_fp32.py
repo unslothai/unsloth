@@ -73,7 +73,34 @@ def test_klein_family_is_eligible_for_fp32_encode():
     assert _family("flux.2-klein").te_fp32_compute is True
     assert _family("flux.3-klein").te_fp32_compute is True
     assert _family("qwen-image-2.1").te_fp32_compute is True
+    assert _family("moss-image").te_fp32_compute is True
     assert _family("flux.1").te_fp32_compute is False
+
+
+def test_zimage_offers_the_fp32_encode(monkeypatch):
+    assert _family("flux.3-klein-base").te_fp32_compute is False
+    assert _family("krea-2").te_fp32_compute is False
+    ref = _tiny_qwen3().model
+    enc = copy.deepcopy(ref).to(torch.bfloat16)
+    bf16 = copy.deepcopy(enc)
+    pipe = type("Pipe", (), {})()
+    pipe.text_encoder = enc
+    monkeypatch.setenv(te32.TE_FP32_ENV, "1")
+    assert te32.apply_te_fp32(pipe, family = _family("z-image"))["applied"]["text_encoder"] > 0
+    ids = torch.randint(0, 256, (2, 20))
+    mask = torch.ones_like(ids, dtype = torch.bool)
+    mask[1, 12:] = False
+
+    def encode(model):
+        with torch.no_grad():
+            h = model(input_ids = ids, attention_mask = mask, output_hidden_states = True).hidden_states[
+                -2
+            ]
+        assert h.dtype == torch.bfloat16 or model is ref
+        return torch.cat([h[i][mask[i]] for i in range(2)]).float()[:, 4:]
+
+    want = encode(ref)
+    assert _rel(encode(enc), want) < _rel(encode(bf16), want)
 
 
 def test_installed_encoder_matches_fp32_reference():
@@ -180,7 +207,7 @@ def test_apply_is_opt_in_and_respects_family_and_quant(monkeypatch):
 
 
 def test_load_path_installs_before_placement():
-    src = (BACKEND / "core" / "inference" / "diffusion.py").read_text()
+    src = (BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8")
     call = src.index("apply_te_fp32(pipe, family = fam, te_quant = te_quant")
     assert src.index("te_outcome = quantize_text_encoders(") < call
     assert call < src.index("refined_plan = refine_memory_plan_for_components(")
@@ -278,3 +305,126 @@ def test_qwen3_vl_with_an_image_keeps_the_vision_tower_in_bf16():
         out = model(**kwargs)
     assert out.hidden_states[-1].dtype == torch.bfloat16
     assert torch.isfinite(out.hidden_states[-1].float()).all()
+
+
+class _GatedDeltaShaped(torch.nn.Module):
+    def __init__(self, hidden, conv_dim, kernel, direct):
+        super().__init__()
+        self.direct = direct
+        self.in_proj_qkv = torch.nn.Linear(hidden, conv_dim, bias = False)
+        self.conv1d = torch.nn.Conv1d(
+            conv_dim, conv_dim, kernel, groups = conv_dim, padding = kernel - 1, bias = False
+        )
+        self.out_proj = torch.nn.Linear(conv_dim, hidden, bias = False)
+
+    def forward(self, x):
+        qkv = self.in_proj_qkv(x).transpose(1, 2)
+        seq = qkv.shape[-1]
+        if self.direct:
+            w = self.conv1d.weight
+            out = torch.nn.functional.conv1d(
+                qkv, w, None, padding = w.shape[-1] - 1, groups = w.shape[0]
+            )
+        else:
+            out = self.conv1d(qkv)
+        out = torch.nn.functional.silu(out[:, :, :seq]).transpose(1, 2)
+        return x + self.out_proj(out)
+
+
+class _TinyGatedDeltaEncoder(torch.nn.Module):
+    def __init__(
+        self,
+        direct,
+        seed = 0,
+    ):
+        super().__init__()
+        torch.manual_seed(seed)
+        self.embed_tokens = torch.nn.Embedding(256, 64)
+        self.layers = torch.nn.ModuleList(_GatedDeltaShaped(64, 96, 4, direct) for _ in range(3))
+        with torch.no_grad():
+            self.embed_tokens.weight[:, 3] = 4096.0
+
+    def get_input_embeddings(self):
+        return self.embed_tokens
+
+    def forward(self, input_ids):
+        x = self.embed_tokens(input_ids)
+        for layer in self.layers:
+            x = layer(x)
+        return x
+
+
+def _layer_states(model, run):
+    got = []
+    handles = [
+        layer.register_forward_hook(lambda m, a, o: got.append(o.float())) for layer in model.layers
+    ]
+    try:
+        with torch.no_grad():
+            run()
+    finally:
+        for h in handles:
+            h.remove()
+    return torch.stack(got)
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_gated_delta_causal_conv_runs_in_fp32(direct):
+    ids = torch.randint(0, 256, (2, 24))
+    ref = _TinyGatedDeltaEncoder(direct).to(torch.bfloat16).float()
+    enc = _TinyGatedDeltaEncoder(direct).to(torch.bfloat16)
+    convs = [layer.conv1d.weight for layer in enc.layers]
+    assert te32.install_te_fp32(enc) == 6
+    # Group offloading (use_stream) looks each Parameter up in a dict of pinned copies: the objects must not change.
+    params = {p: None for layer in enc.layers for p in layer.conv1d.parameters()}
+    seen = []
+    for layer in enc.layers:
+        inner = layer._unsloth_te_fp32_parent_forward
+
+        def check(
+            *a,
+            _layer = layer,
+            _inner = inner,
+            **k,
+        ):
+            seen.append([p.dtype for p in _layer.conv1d.parameters() if params.get(p, 1) is None])
+            return _inner(*a, **k)
+
+        layer._unsloth_te_fp32_parent_forward = check
+    got = _layer_states(enc, lambda: enc(ids))
+    want = _layer_states(ref, lambda: ref(ids))
+    assert _rel(got, want) < 1e-5
+    assert seen and all(dtypes == [torch.float32] for dtypes in seen)
+    assert [layer.conv1d.weight for layer in enc.layers] == convs
+    assert all(layer.conv1d.weight.dtype == torch.bfloat16 for layer in enc.layers)
+    assert enc(ids).dtype == torch.bfloat16
+
+
+def test_qwen3_5_gated_delta_encoder_matches_fp32_reference():
+    tf = pytest.importorskip(
+        "transformers.models.qwen3_5", reason = "Qwen3.5 needs transformers >= 5.3"
+    )
+    cfg = tf.Qwen3_5TextConfig(
+        vocab_size = 256,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        linear_num_key_heads = 2,
+        linear_num_value_heads = 2,
+        linear_key_head_dim = 16,
+        linear_value_head_dim = 16,
+        linear_conv_kernel_dim = 4,
+        layer_types = ["linear_attention", "full_attention"],
+    )
+    torch.manual_seed(0)
+    enc = tf.Qwen3_5TextModel(cfg).eval().to(torch.bfloat16)
+    ref = copy.deepcopy(enc).float()
+    te32.install_te_fp32(enc)
+    ids = torch.randint(0, 256, (1, 24))
+    got = _layer_states(enc, lambda: enc(input_ids = ids, use_cache = False))
+    want = _layer_states(ref, lambda: ref(input_ids = ids, use_cache = False))
+    assert _rel(got, want) < 1e-5
+    assert enc.layers[0].linear_attn.conv1d.weight.dtype == torch.bfloat16

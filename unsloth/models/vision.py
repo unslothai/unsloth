@@ -1154,6 +1154,8 @@ def _embeddings_are_tied(input_embeddings, output_embeddings):
     # A tied lm_head reuses this weight, so offloading to CPU would strand the output projection.
     if input_embeddings is None or output_embeddings is None:
         return False
+    if getattr(output_embeddings, "_unsloth_packed_lm_head", False):
+        return False  # packed heads are untied by construction; .weight would decode them
     w_in = getattr(input_embeddings, "weight", None)
     w_out = getattr(output_embeddings, "weight", None)
     if w_in is None or w_out is None:
@@ -2958,6 +2960,68 @@ def _preprocessor_config_exists(
     )
 
 
+def _compat_chat_template(
+    tokenizer_name,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    try:
+        from transformers.utils import cached_file
+
+        path = cached_file(
+            tokenizer_name,
+            "tokenizer-compat/chat_template.jinja",
+            token = token,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+            revision = revision,
+            _raise_exceptions_for_missing_entries = False,
+            _raise_exceptions_for_connection_errors = False,
+        )
+        if path is None:
+            return None
+        with open(path, "r", encoding = "utf-8") as f:
+            return f.read() or None
+    except Exception:
+        return None
+
+
+def _compat_tokenizer_dir(
+    tokenizer_name,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    """Local folder of a repo's tokenizer-compat/ (a conventional tokenizer.json + Jinja template), else None. Qwen4's
+    root tokenizer is tiktoken remote code: without trust_remote_code transformers converts it only from a local
+    folder, so a Hub id finds no tokenizer at the root."""
+    try:
+        from transformers.utils import cached_file
+
+        found = None
+        for name in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja"):
+            path = cached_file(
+                tokenizer_name,
+                f"tokenizer-compat/{name}",
+                token = token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                revision = revision,
+                _raise_exceptions_for_missing_entries = False,
+                _raise_exceptions_for_connection_errors = False,
+            )
+            if name == "tokenizer.json":
+                if path is None:
+                    return None
+                found = os.path.dirname(path)
+        return found
+    except Exception:
+        return None
+
+
 def _native_default_image_processor(
     load_path,
     model_type,
@@ -3067,15 +3131,31 @@ def _construct_vlm_processor_fallback(
             if image_processor is None:
                 raise
         # Load the tokenizer via PreTrainedTokenizerFast, bypassing the tokenizer_class check and resolving the cached snapshot first so transformers does not call model_info (#7481).
-        tok = _load_pretrained_tokenizer_fast(
-            tokenizer_name,
-            padding_side = "left",
-            token = token,
-            trust_remote_code = trust_remote_code,
-            cache_dir = cache_dir,
-            local_files_only = local_files_only,
-            revision = revision,
-        )
+        try:
+            tok = _load_pretrained_tokenizer_fast(
+                tokenizer_name,
+                padding_side = "left",
+                token = token,
+                trust_remote_code = trust_remote_code,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                revision = revision,
+            )
+        except Exception:
+            _compat_dir = (
+                None
+                if trust_remote_code
+                else _compat_tokenizer_dir(
+                    tokenizer_name,
+                    token = token,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    revision = revision,
+                )
+            )
+            if _compat_dir is None:
+                raise
+            tok = _load_pretrained_tokenizer_fast(_compat_dir, padding_side = "left")
         # Read tokenizer_config.json for special tokens: prefer the local file (offline / local checkpoint dir), else hf_hub_download with local_files_only forwarded.
         try:
             import json as _json
@@ -3139,7 +3219,24 @@ def _construct_vlm_processor_fallback(
             import transformers
             proc_class = getattr(transformers, proc_class_name, None)
             if proc_class is not None:
-                processor = proc_class(image_processor = image_processor, tokenizer = tok)
+                proc_kwargs = {"image_processor": image_processor, "tokenizer": tok}
+                # Qwen3-VL-style processors (Qwen4 MoE) refuse a missing video_processor.
+                _get_attributes = getattr(proc_class, "get_attributes", None)
+                _attributes = (
+                    _get_attributes()
+                    if callable(_get_attributes)
+                    else getattr(proc_class, "attributes", ())
+                )
+                if "video_processor" in _attributes:
+                    from transformers import AutoVideoProcessor
+                    proc_kwargs["video_processor"] = AutoVideoProcessor.from_pretrained(
+                        load_path,
+                        token = token,
+                        cache_dir = cache_dir,
+                        local_files_only = local_files_only,
+                        revision = revision,
+                    )
+                processor = proc_class(**proc_kwargs)
                 if not getattr(processor, "chat_template", None) and getattr(
                     tok, "chat_template", None
                 ):
@@ -5972,6 +6069,24 @@ class FastBaseModel:
                 f"needs the processor: `pip install {_audio_backend}`, then load again.",
                 file = sys.stderr,
             )
+        # Remote-code tokenizer without trust_remote_code has no Jinja template: use the repo's compat one.
+        if (
+            tokenizer is not None
+            and not trust_remote_code
+            and getattr(tokenizer, "chat_template", None) is None
+            and getattr(getattr(tokenizer, "tokenizer", tokenizer), "chat_template", None) is None
+        ):
+            _compat_template = _compat_chat_template(
+                tokenizer_name,
+                token = token,
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+                revision = _tokenizer_revision,
+            )
+            if _compat_template is not None:
+                tokenizer.chat_template = _compat_template
+                if hasattr(tokenizer, "tokenizer"):
+                    tokenizer.tokenizer.chat_template = _compat_template
         # Backwards compat: if the processor has no chat_template (old saves without chat_template.jinja) but the inner tokenizer does, copy it to the processor.
         if (
             hasattr(tokenizer, "tokenizer")
@@ -6084,15 +6199,31 @@ class FastBaseModel:
                         revision = _tokenizer_revision,
                     )
                 except Exception:
-                    return _load_pretrained_tokenizer_fast(
-                        tokenizer_name,
-                        padding_side = "left",
-                        token = token,
-                        trust_remote_code = trust_remote_code,
-                        cache_dir = kwargs.get("cache_dir"),
-                        local_files_only = lfo,
-                        revision = _tokenizer_revision,
-                    )
+                    try:
+                        return _load_pretrained_tokenizer_fast(
+                            tokenizer_name,
+                            padding_side = "left",
+                            token = token,
+                            trust_remote_code = trust_remote_code,
+                            cache_dir = kwargs.get("cache_dir"),
+                            local_files_only = lfo,
+                            revision = _tokenizer_revision,
+                        )
+                    except Exception:
+                        _compat_dir = (
+                            None
+                            if trust_remote_code
+                            else _compat_tokenizer_dir(
+                                tokenizer_name,
+                                token = token,
+                                cache_dir = kwargs.get("cache_dir"),
+                                local_files_only = lfo,
+                                revision = _tokenizer_revision,
+                            )
+                        )
+                        if _compat_dir is None:
+                            raise
+                        return _AutoTokenizer.from_pretrained(_compat_dir, padding_side = "left")
 
             _last_resort_err = None
             try:
@@ -6808,9 +6939,12 @@ class FastBaseModel:
             from ._qat_distill import set_qat_distill
 
             set_qat_distill(model, qat_distill)
-            model = _prepare_model_for_qat(
-                model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
-            )
+            from ._qat_lora_merged_experts import offload_planned
+
+            with offload_planned(offload_layers):
+                model = _prepare_model_for_qat(
+                    model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+                )
         elif qat_distill not in (None, False):
             raise ValueError(
                 "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."

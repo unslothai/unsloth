@@ -11,6 +11,7 @@ through the real VideoBackend; they skip where this Diffusers has no Wan pipelin
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import pickle
 import threading
 import time
@@ -504,6 +505,29 @@ def test_auto_batches_a_guided_clip_on_a_low_vram_load(monkeypatch, saved):
     assert {"l2", "r2"} <= set(saved)
 
 
+def test_auto_step_cache_judges_a_blank_step_count_on_the_load_default(monkeypatch, saved):
+    backend = _backend(monkeypatch)
+    monkeypatch.setattr(video_module, "maybe_toggle_step_cache", lambda view, **kw: None)
+    monkeypatch.setattr(
+        "core.inference.diffusion_autoopt.runtime.auto_cache_steps",
+        lambda base, runner, steps: (steps, None),
+    )
+    monkeypatch.setattr(backend, "_reset_step_cache", lambda pipe: None)
+    monkeypatch.setattr(video_module, "_generation_defaults", lambda state: (3, 4.0), raising = False)
+    object.__setattr__(backend._state, "cache_auto", True)
+    object.__setattr__(
+        backend._state, "family", dataclasses.replace(backend._state.family, default_steps = 50)
+    )
+    blank = {k: v for k, v in _SHAPE.items() if k != "steps"}
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **blank)
+    backend.begin_generate(prompt = "b", seed = 2, video_id = "ride", join = True, **_SHAPE)
+    assert backend.seal_batch() == 2
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead", "ride"}
+
+
 def test_auto_step_cache_keeps_clips_apart(monkeypatch, saved):
     """FBCache's residual test spans the whole batch: Auto's cache refuses a join at its step count, and a cache
     that engages anyway renders the clips one at a time, each its own solo render."""
@@ -649,6 +673,27 @@ def test_join_is_refused_without_a_gathering_batch_or_with_another_shape(monkeyp
     release.set()
     _wait_idle(backend)
     assert set(saved) == {"lead"}
+
+
+@pytest.mark.parametrize("lead_blank", [False, True])
+def test_a_blank_guidance_joins_a_batch_at_its_explicit_default(monkeypatch, saved, lead_blank):
+    backend = _backend(monkeypatch)
+    default = float(backend.status()["defaults"]["guidance"])
+    explicit = {**_SHAPE, "guidance": default}
+    blank = {k: v for k, v in _SHAPE.items() if k != "guidance"}
+    lead, ride = (blank, explicit) if lead_blank else (explicit, blank)
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **lead)
+    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+        backend.begin_generate(
+            prompt = "c", video_id = "other", join = True, **{**_SHAPE, "guidance": default + 1.0}
+        )
+    backend.begin_generate(prompt = "b", seed = 2, video_id = "ride", join = True, **ride)
+    assert backend.seal_batch() == 2
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead", "ride"}
+    assert saved["lead"][1]["guidance"] == saved["ride"][1]["guidance"] == default
 
 
 def test_a_single_clip_never_waits_or_forms_a_batch(monkeypatch, saved):
@@ -979,6 +1024,48 @@ def test_batch_mates_are_the_compatible_clips_right_behind_the_head(monkeypatch)
     ltx, _ = _entry("l")
     ltx.clip_key = ("ltx-2.5", 1280, 704, 121)
     assert routes._batch_mates(ltx, [ltx, same]) == []
+
+
+_CFG = types.SimpleNamespace(supports_cfg = True, default_guidance = 4.0)
+_NO_CFG = types.SimpleNamespace(supports_cfg = False, default_guidance = 1.0)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "fam, a, b, together",
+    [
+        (_CFG, None, 5.0, True),
+        (_CFG, None, None, True),
+        (_CFG, 5.0, 5.0, True),
+        (_CFG, None, 3.0, False),
+        (_NO_CFG, None, 3.0, True),
+    ],
+    ids = ["blank_vs_default", "both_blank", "both_explicit", "blank_vs_other", "guidance_free"],
+)
+def test_batch_mates_key_on_the_guidance_the_clip_runs(
+    monkeypatch, fam, a, b, together, reverse, kind
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    defaults = {"steps": 30, "guidance": 5.0}
+    entries = []
+    for name, guidance in (("h", a), ("m", b)):
+        entry, routes = _entry(name, name, kind = kind, guidance = guidance)
+        if kind == "api":
+            entry.body = types.SimpleNamespace(
+                last_frame = None, reference_images = None, guidance = guidance, fps = 24, model = None
+            )
+            entry.inputs = types.SimpleNamespace(reference_audios = None, decoded_images = None)
+        resolve = getattr(routes, "_queued_guidance", None)
+        if resolve is not None:
+            entry.batch_guidance = resolve(fam, defaults, guidance)
+        entries.append(entry)
+    head, mate = entries[::-1] if reverse else entries
+    assert routes._batch_mates(head, [head, mate]) == ([mate] if together else [])
+
+
+@pytest.fixture(params = ["page", "api"])
+def kind(request):
+    return request.param
 
 
 def test_the_drainer_opens_a_batch_hands_over_its_mates_and_seals(monkeypatch):

@@ -35,6 +35,8 @@ ON_DEVICE_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_CHECK"
 ON_DEVICE_BUDGET_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_BUDGET_S"
 ON_DEVICE_BUDGET_S = 240.0
 ON_DEVICE_RULE = "on_device_psnr"
+# Bump when the batch race's measurement changes: older on-device passes are then ignored.
+ON_DEVICE_VERSION = 3
 # Held-out pairs must all reach this (dB, RGB 8-bit): kernel-tiling noise clears it, a visible change does not.
 PSNR_MIN = 40.0
 PSNR_CAP = 99.0
@@ -228,7 +230,7 @@ def path_of(verdict: Any) -> str:
 
 
 def device_class(state: Any) -> Optional[str]:
-    """The card's model name (``NVIDIA A100-SXM4-40GB``), None off CUDA / ROCm or when it cannot be read."""
+    """The card's model name (``NVIDIA A100-SXM4-40GB``, ``Apple M5 Max``), None when unknown."""
     named = getattr(state, "device_name", None)
     if isinstance(named, str) and named:
         return named
@@ -237,6 +239,8 @@ def device_class(state: Any) -> Optional[str]:
     card = card_of(state)
     if card is None:
         return None
+    if card.startswith("mps"):
+        return _mps_class()
     if card not in _DEVICE_CLASS:
         try:
             import torch
@@ -246,13 +250,30 @@ def device_class(state: Any) -> Optional[str]:
     return _DEVICE_CLASS[card]
 
 
+def _mps_class() -> Optional[str]:
+    """The Mac's chip (``Apple M5 Max``): numerics are the chip's, so core count and memory do not split verdicts."""
+    from .diffusion_probe_cache import mps_identity
+
+    found = mps_identity()
+    return str(found["chip"]) if found else None
+
+
+def _pipe_on_mps(pipe: Any) -> bool:
+    model = getattr(pipe, "transformer", None)
+    if model is None or not hasattr(model, "parameters"):
+        return False
+    for param in model.parameters():
+        return param.device.type == "mps"
+    return False
+
+
 def pipe_device_class(pipe: Any) -> Optional[str]:
-    """Card of the pipe's first CUDA weight, else its execution device, else the current device; None without CUDA."""
+    """Card of the pipe's first CUDA weight, else its execution device, else the current device; the chip on MPS."""
     try:
         import torch
 
         if not torch.cuda.is_available():
-            return None
+            return _mps_class() if _pipe_on_mps(pipe) else None
         index = None
         model = getattr(pipe, "transformer", None)
         if model is not None and hasattr(model, "parameters"):
@@ -396,6 +417,8 @@ def lookup(
                 continue
             if found.get("rule") != ON_DEVICE_RULE:
                 return found
+            if int(found.get("version") or 1) < ON_DEVICE_VERSION:
+                continue
             if on_device is None and on_device_enabled():
                 on_device = found
     return on_device
@@ -483,6 +506,7 @@ def on_device_verdict(
     return {
         "verdict": "PASS" if ok else "FAIL",
         "rule": ON_DEVICE_RULE,
+        "version": ON_DEVICE_VERSION,
         "n": len(scored),
         "worst_psnr": None if worst is None else round(worst, 2),
         "mean_psnr": round(sum(scored) / len(scored), 2) if scored else None,

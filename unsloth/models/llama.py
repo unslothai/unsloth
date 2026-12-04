@@ -262,6 +262,14 @@ def fake_quantize_lm_head_inputs(lm_head_module, hidden_states, weight):
     return hidden_states, weight
 
 
+def output_head_weight(lm_head_module):
+    """A packed GGUF head gives (None, meta): its `.weight` would decode the whole head."""
+    if getattr(lm_head_module, "_unsloth_packed_lm_head", False):
+        return None, lm_head_module.unsloth_weight_meta()
+    weight = lm_head_module.weight
+    return weight, weight
+
+
 def lm_head_needs_forward(lm_head_module):
     # NVFP4 / MX QAT linears fake-quantize inside forward() with no quantizer children: fused CE cannot mirror them.
     # modules() also reaches the copy inside a PEFT modules_to_save wrapper, which isinstance alone misses.
@@ -2208,8 +2216,8 @@ def _run_backbone(self, **kwargs):
 
 def _decode_logits(self, hidden_states):
     """The decode branch of CausalLM_fast_forward's head (q_len == 1, no labels), for captured steps."""
-    lm_head = self.lm_head.weight
-    dtype = lm_head.dtype
+    lm_head, lm_head_meta = output_head_weight(self.lm_head)
+    dtype = lm_head_meta.dtype
     if (
         hidden_states.shape[0] == 1
         and type(self.lm_head) is torch.nn.Linear
@@ -2322,10 +2330,11 @@ def CausalLM_fast_forward(fast_forward_inference):
         bsz, q_len, hd = hidden_states.shape
         # FSDP2 shards an untied lm_head in its own group, gathered only when lm_head is called.
         unsloth_fsdp_unshard(self.lm_head)
-        lm_head = self.lm_head.weight
-        lm_head_device = lm_head.device
+        # Packed GGUF head: lm_head is None here; the fused loss takes the module instead.
+        lm_head, lm_head_meta = output_head_weight(self.lm_head)
+        lm_head_device = lm_head_meta.device
 
-        dtype = lm_head.dtype
+        dtype = lm_head_meta.dtype
         keep = logits_to_keep_tensor(num_logits_to_keep, logits_to_keep)
         if keep is not None and (labels is not None or shift_labels is not None):
             keep = None
@@ -2447,6 +2456,7 @@ def CausalLM_fast_forward(fast_forward_inference):
                         logit_scale_multiply = logit_scale_multiply,
                         logit_scale_divide = logit_scale_divide,
                         shift_labels = shift_labels is None,
+                        **({"lm_head_module": self.lm_head} if lm_head is None else {}),
                     )
                 if not return_dict:
                     # Fused CE never materializes logits; use EMPTY_LOGITS like the return_dict branch below (#2068).
@@ -5781,7 +5791,7 @@ class FastLlamaModel:
         if is_classification:
             output_embeddings_device = model.score.weight.device
         else:
-            output_embeddings_device = model.get_output_embeddings().weight.device
+            output_embeddings_device = output_head_weight(model.get_output_embeddings())[1].device
 
         if use_gradient_checkpointing == "unsloth":
             if train_embed_tokens:
@@ -5831,9 +5841,12 @@ class FastLlamaModel:
             from ._qat_distill import set_qat_distill
 
             set_qat_distill(model, qat_distill)
-            model = FastLlamaModel._prepare_for_qat(
-                model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
-            )
+            from ._qat_lora_merged_experts import offload_planned
+
+            with offload_planned(offload_layers):
+                model = FastLlamaModel._prepare_for_qat(
+                    model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+                )
         elif qat_distill not in (None, False):
             raise ValueError(
                 "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."

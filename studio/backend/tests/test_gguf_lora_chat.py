@@ -360,7 +360,8 @@ def test_the_memory_estimate_charges_the_adapter(tmp_path):
     assert not paired.adapters_unsized
 
 
-def test_the_lora_scan_marks_a_chattable_gguf_lora(tmp_path, base, monkeypatch):
+@pytest.mark.parametrize("listing", ["base_first", "lora_first"])
+def test_the_lora_scan_marks_a_chattable_gguf_lora(tmp_path, base, monkeypatch, listing):
     outputs = tmp_path / "outputs"
     exports = tmp_path / "exports"
     run = outputs / "run1"
@@ -376,6 +377,16 @@ def test_the_lora_scan_marks_a_chattable_gguf_lora(tmp_path, base, monkeypatch):
     monkeypatch.setattr(model_config, "resolve_export_dir", lambda p: Path(p))
     monkeypatch.setattr(model_config, "within_account", lambda _p: True)
     monkeypatch.setattr(models_routes, "_audio_type_of_checkpoint", lambda *a, **k: None)
+    # The pick must not follow listing order (ext4 hash order put the base first on CI).
+    listed = model_config._iter_gguf_files
+    adapter_last = listing == "base_first"
+    monkeypatch.setattr(
+        model_config,
+        "_iter_gguf_files",
+        lambda d, recursive = False: sorted(
+            listed(d, recursive), key = lambda f: ("-lora-" in f.name) == adapter_last
+        ),
+    )
 
     rows = {
         row.adapter_path: row

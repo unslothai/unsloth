@@ -199,7 +199,9 @@ def test_request_cfg_counts_either_scale():
 
 
 def test_video_render_enters_the_stage_gate_with_guidance_scale_2():
-    source = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text()
+    source = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text(
+        encoding = "utf-8"
+    )
     tree = ast.parse(source)
     for node in ast.walk(tree):
         if isinstance(node, ast.If) and "fam.cfg2_kwarg" in ast.unparse(node.test):

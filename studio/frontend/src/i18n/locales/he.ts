@@ -4387,7 +4387,9 @@ export const he = {
       cantUseModel: "לא ניתן להשתמש במודל לאימון",
       reasonTypeMismatch: "מודל זה אינו תואם לסוג האימון שנבחר בשלב הקודם.",
       reasonEmptyId: "הזן מזהה מודל או נתיב מודל מקומי.",
-      reasonGguf: "לא ניתן להשתמש במודלי GGUF לצורך אימון.",
+      reasonGguf: "ניתן לאמן רק GGUF שכבר הורד למכשיר הזה. הורד אותו קודם בצ'אט.",
+      reasonGgufNeedsLora:
+        "אימון על GGUF מאמן LoRA על המשקלים של ה-GGUF עצמו. בחר LoRA כשיטת האימון.",
       reasonAdapter:
         "לא ניתן להשתמש בתוצרי מתאמים (Adapters) כמודלי בסיס לאימון.",
       reasonNotTrainable: "מודל מקומי זה אינו ניתן לאימון.",
@@ -4804,6 +4806,8 @@ export const he = {
         learningRatePositive: "הזן קצב למידה הגדול מאפס.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        cptLoraTargetRequired:
+          "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:
           "מודלי החלטה צריכים את העמודות state, questions ו-gold (או answers). חסרות: {columns}.",
         decisionOwnerOnly:
@@ -5334,12 +5338,11 @@ export const he = {
       projectNone: "ללא",
       model: "מודל",
       modelLoaded: "המודל שטעון באותו רגע",
-      modelOnDevice: "במכשיר הזה",
       modelNote: "אם המודל הזה לא טעון כשהמשימה רצה, Unsloth שואל קודם.",
       modelNoteAllowed: "עובר למודל הזה רק כשאינך משתמש ב-Unsloth, ואז חוזר למה שהיה.",
-      modelEmpty: "הורד מודל ממרכז המודלים או הוסף חיבור כדי לבחור מודל אחר.",
       modelMissing: "{model} (לא במכשיר הזה)",
       modelIncompatible: "{model} (לא תומך בפלט טקסט)",
+      modelAdapter: "{model} הוא מתאם. בחרו את המודל שאליו מיזגתם או ייצאתם אותו.",
       allowLoad: "להחליף אוטומטית כשאני לא כאן",
       allowLoadHint:
         "כשמגיע זמן המשימה ולא השתמשת ב-Unsloth במשך 5 דקות, היא טוענת את המודל הזה בלי לשאול, מריצה את המשימה ואז חוזרת למודל שהיה לך. אם באותו זמן אתה משתמש ב-Unsloth או שמתבצע אימון, ההרצה מדולגת והמודל שלך נשאר כמו שהוא. כשהאפשרות כבויה, Unsloth שואל לפני הטעינה.",

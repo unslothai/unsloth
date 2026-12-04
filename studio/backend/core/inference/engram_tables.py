@@ -256,6 +256,21 @@ def bundled_table(
     return matches[0] if len(matches) == 1 else None
 
 
+# A standalone table file is the tensor plus a one-tensor GGUF header (192 bytes in practice).
+_STANDALONE_HEADER_MAX_BYTES = 1 << 20
+
+
+def single_file_bundled_table(
+    table_bytes: int, tables: Sequence[EngramTable]
+) -> Optional[EngramTable]:
+    """The published table a single-file quant carries, matched on the byte size of its
+    ``per_layer_token_embd`` tensor; one match is required."""
+    if table_bytes <= 0:
+        return None
+    matches = [t for t in tables if 0 <= t.size_bytes - table_bytes <= _STANDALONE_HEADER_MAX_BYTES]
+    return matches[0] if len(matches) == 1 else None
+
+
 def files_llama_reads(shard_paths: Sequence[str], ple_path: Optional[str]) -> list[str]:
     """The GGUF files llama-server reads for ``shard_paths`` launched with ``--ple ple_path``.
 

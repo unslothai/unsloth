@@ -4370,7 +4370,10 @@ export const fr = {
         "Saisissez un ID de modèle ou le chemin d'un modèle local.",
       reasonInvalidHubId:
         "Saisissez un ID de modèle Hugging Face valide : dépôt ou propriétaire/dépôt, sans points ni tirets consécutifs et sans suffixe .git (96 caractères maximum par partie).",
-      reasonGguf: "Les modèles GGUF ne peuvent pas être entraînés.",
+      reasonGguf:
+        "Seul un GGUF déjà téléchargé sur cet appareil peut être entraîné. Téléchargez-le d'abord dans Chat.",
+      reasonGgufNeedsLora:
+        "Entraîner sur un GGUF entraîne une LoRA sur les poids du GGUF lui-même. Choisissez LoRA comme méthode d'entraînement.",
       reasonAdapter:
         "Les sorties d'adaptateur ne peuvent pas servir de modèles de base pour l'entraînement.",
       reasonNotTrainable:
@@ -4820,6 +4823,8 @@ export const fr = {
         learningRatePositive: "Saisissez un taux d'apprentissage supérieur à zéro.",
         embeddingLearningRateRange:
           "Saisissez un taux d'apprentissage des embeddings supérieur à 0 et inférieur à 1.",
+        cptLoraTargetRequired:
+          "Sélectionnez au moins un module de projection, comme q_proj. embed_tokens et lm_head s'entraînent avec LoRA, pas seuls.",
         decisionColumnsMissing:
           "Les modèles de décision ont besoin des colonnes state, questions et gold (ou answers). Colonnes manquantes : {columns}.",
         decisionOwnerOnly:
@@ -5337,12 +5342,11 @@ export const fr = {
       projectNone: "Aucun",
       model: "Modèle",
       modelLoaded: "Le modèle chargé à ce moment-là",
-      modelOnDevice: "Sur cet appareil",
       modelNote: "Si ce modèle n’est pas chargé au moment de la tâche, Unsloth demande d’abord.",
       modelNoteAllowed: "Passe à ce modèle uniquement quand vous n’utilisez pas Unsloth, puis revient au vôtre.",
-      modelEmpty: "Téléchargez un modèle dans Model Hub ou ajoutez une connexion pour en choisir un autre.",
       modelMissing: "{model} (absent de cet appareil)",
       modelIncompatible: "{model} (ne prend pas en charge la sortie texte)",
+      modelAdapter: "{model} est un adaptateur. Choisissez le modèle dans lequel vous l’avez fusionné ou exporté.",
       allowLoad: "Changer automatiquement en mon absence",
       allowLoadHint:
         "Quand cette tâche arrive à échéance et que vous n'avez pas utilisé Unsloth depuis 5 minutes, elle charge ce modèle sans demander, exécute la tâche, puis revient au modèle que vous aviez. Si vous utilisez Unsloth ou qu'un entraînement est en cours, l'exécution est ignorée et votre modèle n'est pas touché. Désactivé, Unsloth demande avant de charger.",

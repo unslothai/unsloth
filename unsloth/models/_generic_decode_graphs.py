@@ -615,7 +615,10 @@ def replayable(kwargs):
     return not (
         kwargs.get("streamer", None) is not None
         or get_cache_kwarg(kwargs) is not None
-        or kwargs.get("stopping_criteria", None)
+        or not all(
+            getattr(c, "_unsloth_restartable", False)
+            for c in (kwargs.get("stopping_criteria", None) or ())
+        )
         or kwargs.get("logits_processor", None)
     )
 

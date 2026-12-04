@@ -57,7 +57,22 @@ import gc
 import contextvars
 import functools
 from transformers.models.llama.modeling_llama import logger
-from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+
+try:
+    from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+except ImportError:
+    # No Triton (macOS CPU): only merging LoRA into 4-bit weights needs these, so a LoRA-only export must not.
+    def _lazy_kernel(name):
+        def call(*args, **kwargs):
+            from . import kernels
+            return getattr(kernels, name)(*args, **kwargs)
+
+        call.__name__ = name
+        return call
+
+    fast_dequantize = _lazy_kernel("fast_dequantize")
+    QUANT_STATE = _lazy_kernel("QUANT_STATE")
+    get_lora_parameters_bias = _lazy_kernel("get_lora_parameters_bias")
 import subprocess
 import traceback
 import psutil
@@ -79,6 +94,7 @@ from .models._utils import (
     _refuse_model_parallel_export,
     _convert_torchao_model,
     _merged_torchao_config_for_peft_qat,
+    _finite_float8_zero_scales,
     _peft_merged_module_name,
     _peft_untied_lm_head,
     _strip_torchao_fake_quantization,
@@ -89,6 +105,7 @@ from .models._utils import (
 from .models.mistral_format import raise_if_merging_mistral_format_view
 from .models.inkling2 import (
     inkling2_lora_gguf_adapter,
+    inkling2_release_dtype,
     is_inkling2_config,
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
@@ -1783,6 +1800,17 @@ def unsloth_save_model(
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
     if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+        if not _inkling2_writer_saves(model):
+            return unsloth_generic_save(
+                model,
+                tokenizer,
+                save_directory,
+                save_method = save_method,
+                push_to_hub = push_to_hub,
+                token = token,
+                is_main_process = is_main_process,
+                private = private,
+            )
         # The Inkling 2 writer has no rank guard and fixed shard names: only the writing rank runs it.
         if not is_main_process:
             return
@@ -6143,6 +6171,15 @@ def _is_fsdp1(model):
         return False
 
 
+def _inkling2_writer_saves(model):
+    """Whether merged_16bit goes through `save_inkling2_merged_16bit`; packed GGUF has no checkpoint to reread."""
+    if not is_inkling2_config(getattr(model, "config", None)):
+        return False
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    return not is_gguf_packed_model(model)
+
+
 def _defer_to_main_process(is_main_process, model = None):
     """A non-main rank skips the export, except the FSDP2 writer (any rank of its mesh), which
     reaches it inside the gather that chose it, and an FSDP1 `model`, whose state dict every rank
@@ -6577,7 +6614,9 @@ def _live_base_config_dir(model):
         config["text_config"].pop("quantization_config", None)
     if not config.get("architectures"):
         config["architectures"] = [type(base).__name__]
-    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next", "qwen4_exp")):
+    if str(config.get("model_type", "")).startswith(
+        ("qwen3_5", "qwen3_next", "qwen4_exp", "qwen4_moe")
+    ):
         # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
         config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
     for part in (config, config.get("text_config")):
@@ -6595,6 +6634,9 @@ def _live_base_config_dir(model):
                 "gate_rank": part["loop_gate_rank"],
                 "is_varloop": False,
             }
+    if config.get("model_type") == "glm5_next_text":
+        from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
+        config = glm5_next_lora_gguf_base_config(config)
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
@@ -6741,6 +6783,11 @@ def _lora_gguf_conversion_error(returncode, cause, expert_targets) -> Exception:
     )
 
 
+def _is_glm5_next_config(config) -> bool:
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    return getattr(text, "model_type", None) == "glm5_next_text"
+
+
 def _lora_gguf_converter_input(
     model,
     tokenizer,
@@ -6833,7 +6880,19 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
+    "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
+    "qwen4_exp_text": ("gate_proj", "up_proj", "down_proj"),
+    "qwen4_moe_text": ("gate_proj", "up_proj", "down_proj"),
     "lfm2_moe": ("w1", "w3", "w2"),
+}
+# gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write
+# ready (E, r, in) / (E, out, r) pairs under names mapping to ffn_*_exps that GptOssModel.modify_tensors passes through.
+_GGUF_LORA_STACKED_EXPERT_NAMES = {
+    "gpt_oss": (
+        "block_sparse_moe.experts.w1",
+        "block_sparse_moe.experts.w3",
+        "block_sparse_moe.experts.w2",
+    ),
 }
 _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
@@ -6849,13 +6908,18 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         return None
     config = getattr(model, "config", None)
     text_config = getattr(config, "text_config", None) or config
-    leaves = None
+    leaves = stacked = None
     for candidate in (config, text_config):
-        leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(getattr(candidate, "model_type", None))
-    if leaves is None:
+        model_type = getattr(candidate, "model_type", None)
+        leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(model_type)
+        stacked = stacked or _GGUF_LORA_STACKED_EXPERT_NAMES.get(model_type)
+    if stacked is not None:
+        leaves = stacked
+    elif leaves is None:
         return None
     hidden = int(text_config.hidden_size)
-    ffn = int(text_config.moe_intermediate_size)
+    # gpt-oss has no moe_intermediate_size: intermediate_size is its expert width.
+    ffn = int(text_config.intermediate_size if stacked else text_config.moe_intermediate_size)
     stacks = {
         "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
         "down_proj": ((hidden, ffn), leaves[2:]),
@@ -6912,10 +6976,13 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             )
         (out_features, in_features), targets = stacks[parameter]
         got = (B.shape[1], A.shape[-1])
-        square = out_features == in_features
-        if got == (out_features, in_features) and (
-            not square or getattr(module, "_did_swap_in_out_features", False)
-        ):
+        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff it swapped; gpt-oss stores (E, in, out).
+        if out_features == in_features:
+            swapped = bool(getattr(module, "_did_swap_in_out_features", False))
+            oriented = swapped != bool(stacked)
+        else:
+            oriented = got == (out_features, in_features)
+        if oriented and got == (out_features, in_features):
             pass
         elif got == (in_features, out_features):
             A, B = B.transpose(1, 2), A.transpose(1, 2)
@@ -6930,8 +6997,26 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             owner = owner[: -len(".base_layer")]
         rows = B.shape[1] // len(targets)
         for i, leaf in enumerate(targets):
-            owners.setdefault(owner, {})[leaf] = (A, B[:, i * rows : (i + 1) * rows])
+            # gpt-oss interleaves gate / up (even / odd rows), the others concatenate them gate first.
+            part = B[:, i :: len(targets)] if stacked else B[:, i * rows : (i + 1) * rows]
+            owners.setdefault(owner, {})[leaf] = (A, part)
     for owner, adapted in owners.items():
+        if stacked:
+            if not owner.endswith(".mlp.experts"):
+                raise NotImplementedError(
+                    f"Unsloth: LoRA GGUF export: unexpected gpt-oss expert module {owner}. "
+                    "Export the merged model as GGUF instead."
+                )
+            layer = owner[: -len(".mlp.experts")]
+            for leaf, (A, B) in adapted.items():
+                # gate and up share lora_A: clone, safetensors refuses tensors that share memory.
+                out[f"{layer}.{leaf}.lora_A.weight"] = A.clone(
+                    memory_format = torch.contiguous_format
+                )
+                out[f"{layer}.{leaf}.lora_B.weight"] = B.clone(
+                    memory_format = torch.contiguous_format
+                )
+            continue
         experts = next(iter(adapted.values()))[0].shape[0]
         dtype = next(iter(adapted.values()))[0].dtype
         for parameter, ((out_features, in_features), targets) in stacks.items():
@@ -7045,6 +7130,11 @@ def _unsloth_save_lora_gguf(
         converter_input = _lora_gguf_converter_input(
             model, tokenizer, lora_dir, scratch_dir, fold_scale = not inkling2
         )
+        if _is_glm5_next_config(getattr(model, "config", None)):
+            from .models.gguf_packed_archs import glm5_next_lora_gguf_adapter
+            converter_input = glm5_next_lora_gguf_adapter(
+                converter_input, model.config, os.path.join(scratch_dir, "glm5_next")
+            )
         if inkling2:
             # The converter maps Inkling 2's original checkpoint names, PEFT saves transformers names.
             converted = ()
@@ -7136,9 +7226,44 @@ def _unsloth_save_lora_gguf(
         if base_gguf:
             from .models.gguf_packed import lora_gguf_base_note, stamp_lora_gguf_base
             stamp_lora_gguf_base(partial_gguf, base_gguf, base_model_id)
+        else:
+            # Core installs lack gguf: read with the converter's own gguf-py.
+            try:
+                from .models.gguf_packed import fuse_hf_lora_gguf_halves
+                with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
+                    fused = fuse_hf_lora_gguf_halves(partial_gguf, model)
+            except Exception as error:
+                fused = 0
+                print(
+                    "Unsloth: could not merge the LoRA halves of fused GGUF tensors "
+                    f"({type(error).__name__}: {error}); llama.cpp may refuse this LoRA on a fused base GGUF."
+                )
+            if fused:
+                print(
+                    f"Unsloth: {fused} LoRA pairs target the fused GGUF tensors (attn_qkv_gate, ssm_beta_alpha, "
+                    "hc_*_down_inject) current llama.cpp converters write. UNSLOTH_LORA_GGUF_FUSE=0 keeps them split."
+                )
         _place_gguf_output(partial_gguf, out_gguf)
         if base_gguf:
             print(lora_gguf_base_note(base_gguf))
+        else:
+            # One file can't load split (Hub) and fused (newer llama.cpp) Qwen3.5 GDN names: write a sibling.
+            try:
+                from .models.gguf_packed import fuse_hf_lora_gguf_halves, fused_lora_gguf_sibling
+                with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
+                    sibling = fuse_hf_lora_gguf_halves(out_gguf, model, sibling = True)
+            except Exception as error:
+                sibling = 0
+                print(
+                    "Unsloth: could not write the fused-name LoRA GGUF "
+                    f"({type(error).__name__}: {error}); llama.cpp may refuse this LoRA on a fused base GGUF."
+                )
+            if sibling:
+                print(
+                    f"Unsloth: '{out_gguf}' targets base GGUFs with split GDN projections (attn_qkv / attn_gate, "
+                    f"ssm_beta / ssm_alpha). For a base converted by llama.cpp from 2026-11-12 on, which fuses them, "
+                    f"use '{fused_lora_gguf_sibling(out_gguf)}'."
+                )
 
         if not push_to_hub:
             print(f"Unsloth: Done. Saved LoRA GGUF to '{out_gguf}'")
@@ -7677,6 +7802,11 @@ def _refuse_unsaveable_text_core(model, save_method):
 
 def _cast_state_dict_16bit(model, state_dict, target_dtype):
     """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)."""
+    if is_inkling2_config(getattr(model, "config", None)):
+        return {
+            k: v.to(dtype = inkling2_release_dtype(k, target_dtype)) if v.is_floating_point() else v
+            for k, v in state_dict.items()
+        }
     names = set()
     for module in model.modules() if hasattr(model, "modules") else ():
         names.update(getattr(module, "_keep_in_fp32_modules_strict", None) or ())
@@ -8232,7 +8362,7 @@ def unsloth_generic_save(
             maximum_memory_usage = maximum_memory_usage,
             datasets = datasets,
         )
-    elif save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+    elif save_method == "merged_16bit" and _inkling2_writer_saves(model):
         # The generic merge cannot place Inkling 2's LoRA weights (own key names, NVFP4 / MXFP8 experts).
         # Its writer has no rank guard and fixed shard names: only the writing rank runs it.
         if is_main_process:
@@ -9225,6 +9355,8 @@ def _unsloth_save_torchao_with_given_config(
                     quantization_config = quantization_config,
                     **kwargs,
                 )
+            # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+            _finite_float8_zero_scales(quantized_model)
 
             # TorchAO does not support safe_serialization right now; 0.14.0 seems broken.
             safe_serialization = Version(importlib_version("torchao")) > Version("0.14.0")

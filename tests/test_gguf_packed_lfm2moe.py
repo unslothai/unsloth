@@ -164,9 +164,30 @@ def _build():
     return config, state, tensors
 
 
-def _write(path, config, tensors):
+def _write(
+    path,
+    config,
+    tensors,
+    split = None,
+    vocab_key = True,
+):
     a = "lfm2moe"
     w = gguf.GGUFWriter(str(path), a)
+    if split is not None:
+        shard, count, total = split
+        if shard:
+            w.kv_data[0].pop("general.architecture", None)
+        w.add_uint16("split.no", shard)
+        w.add_uint16("split.count", count)
+        w.add_int32("split.tensors.count", total)
+        if shard:
+            for name, (kind, data) in tensors.items():
+                w.add_tensor(name, data.numpy(), raw_dtype = gguf.GGMLQuantizationType(_TYPES[kind]))
+            w.write_header_to_file()
+            w.write_kv_data_to_file()
+            w.write_tensors_to_file()
+            w.close()
+            return str(path)
     w.add_uint32(f"{a}.block_count", config.num_hidden_layers)
     w.add_uint32(f"{a}.context_length", config.max_position_embeddings)
     w.add_uint32(f"{a}.embedding_length", config.hidden_size)
@@ -186,7 +207,8 @@ def _write(path, config, tensors):
     w.add_uint32(f"{a}.expert_feed_forward_length", config.moe_intermediate_size)
     w.add_uint32(f"{a}.leading_dense_block_count", config.num_dense_layers)
     w.add_uint32(f"{a}.expert_gating_func", 2)
-    w.add_uint32(f"{a}.vocab_size", _VOCAB)
+    if vocab_key:
+        w.add_uint32(f"{a}.vocab_size", _VOCAB)
     w.add_uint32(f"{a}.shortconv.l_cache", config.conv_L_cache)
     w.add_string("tokenizer.ggml.model", "gpt2")
     w.add_array("tokenizer.ggml.tokens", [f"<t{i}>" for i in range(_VOCAB)])
@@ -338,7 +360,7 @@ def test_packed_load_matches_the_dense_reference(fixture):
     assert packed.lm_head.weight.data_ptr() == packed.model.embed_tokens.weight.data_ptr()
     got = {}
     for name, module in packed.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             got[name + ".weight"] = module.dequantize_weight(torch.float32)
     for name, value in packed.state_dict().items():
         if name not in got:
@@ -406,6 +428,56 @@ def test_lora_trains_and_adapter_reloads(fixture):
     ).eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, want, rtol = 0, atol = 0)
+
+
+def _untied_head(tensors):
+    from unsloth_zoo.gguf_kernels import dequantize_reference
+    from unsloth_zoo.gguf_kernels.testing import random_packed
+
+    packed = random_packed(_TYPES["Q8_0"], _VOCAB, 256, seed = 77, special = False)
+    head = dequantize_reference(packed.reshape(-1), _TYPES["Q8_0"], (_VOCAB, 256), torch.float32)
+    return head, {**tensors, "output.weight": ("Q8_0", packed.view(_VOCAB, -1).contiguous())}
+
+
+def test_split_gguf_with_metadata_only_first_shard_keeps_untied_head(tmp_path):
+    """A metadata-only first shard must not read as tied: tie_weights() would overwrite the real head."""
+    _skip_unless_supported()
+    import unsloth  # noqa: F401
+
+    config, state, tensors = _build()
+    head, tensors = _untied_head(tensors)
+    paths = [str(tmp_path / f"tiny-lfm2moe-0000{i + 1}-of-00002.gguf") for i in range(2)]
+    _write(paths[0], config, {}, split = (0, 2, len(tensors)))
+    _write(paths[1], config, tensors, split = (1, 2, len(tensors)))
+    (tmp_path / "single").mkdir()
+    single = _write(tmp_path / "single" / "tiny-lfm2moe.gguf", config, tensors)
+    for path in (single, paths[0]):
+        packed = _gguf_load(path)
+        assert not packed.config.tie_word_embeddings, path
+        assert packed.lm_head.weight.data_ptr() != packed.model.embed_tokens.weight.data_ptr(), path
+        assert torch.equal(packed.lm_head.weight.float(), head), path
+
+
+def test_vocab_size_from_an_int_token_count():
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
+
+    metadata = {f"lfm2moe.{k}": v for k, v in _REAL_METADATA.items() if k != "vocab_size"}
+    metadata["tokenizer.ggml.tokens"] = 128000
+    assert EXTRA_GGUF_CONFIG_ARCHS["lfm2moe"](metadata, ())["vocab_size"] == 128000
+    metadata["tokenizer.ggml.tokens"] = [f"<t{i}>" for i in range(7)]
+    assert EXTRA_GGUF_CONFIG_ARCHS["lfm2moe"](metadata, ())["vocab_size"] == 7
+
+
+def test_autoconfig_without_vocab_size_key(tmp_path):
+    _skip_unless_supported()
+    from transformers import AutoConfig
+
+    config, state, tensors = _build()
+    path = _write(tmp_path / "tiny-lfm2moe.gguf", config, tensors, vocab_key = False)
+    with gp._extra_gguf_config_archs():
+        got = AutoConfig.from_pretrained(str(tmp_path), gguf_file = os.path.basename(path))
+    assert got.vocab_size == _VOCAB
 
 
 def test_non_sigmoid_routing_is_refused():
