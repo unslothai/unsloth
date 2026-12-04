@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Q-GaLore without weight quantization (the default) rounds the bfloat16 weight update stochastically. CPU."""
-
 import importlib.util
 import os
 import subprocess
@@ -47,7 +45,7 @@ print("KEPT", kept(run(torch.bfloat16)), kept(run(torch.bfloat16, stochastic_rou
 
 
 def _run(env):
-    # Out of the suite's GPU-less guard: unsloth_zoo's device probe must pick the CPU here.
+    # Bypass the suite's GPU-less guard so unsloth_zoo's device probe picks the CPU.
     env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_DISABLE_CPU_FALLBACK"} | {
         "UNSLOTH_IS_PRESENT": "1",
         **env,
@@ -69,6 +67,5 @@ def test_bf16_weight_keeps_the_float32_update():
         pytest.skip("unsloth_zoo not installed")
     on, opted_out = _run({"UNSLOTH_BF16_STOCHASTIC_ROUNDING": "1"})
     off, _ = _run({"UNSLOTH_BF16_STOCHASTIC_ROUNDING": "0"})
-    # Round to nearest kept about 7% of the float32 run's update; stochastic rounding keeps it on average.
     assert abs(on - 1) < 0.1, on
     assert off < 0.3 and opted_out < 0.3, (off, opted_out)

@@ -174,12 +174,11 @@ _NORM_TYPES = (
 
 
 def _is_norm(module):
-    # Norm weights are scales even when 2-D (LayerNorm((8, 16))); model norms match by class name too.
     return isinstance(module, _NORM_TYPES) or "norm" in type(module).__name__.lower()
 
 
 def _adamw_only_ids(model, legacy = False):
-    # legacy: the routing before norms and biases moved to AdamW, to load checkpoints saved under it.
+    # legacy: routing from before norms and biases moved to AdamW, for old checkpoints.
     ids = set(_embedding_weight_ids(model))
     for module in model.modules():
         if isinstance(module, torch.nn.Embedding) or (not legacy and _is_norm(module)):
@@ -353,7 +352,6 @@ class UnslothMuon(torch.optim.Optimizer):
         self.__dict__.setdefault("_legacy_layout", None)
 
     def add_param_group(self, param_group):
-        """Route groups without use_muon like the constructor: 2-D / 3-D weights to Muon, the rest to AdamW."""
         routes = self.__dict__.get("_route_defaults")
         if routes is None or "use_muon" in param_group:
             if routes is not None:
@@ -396,8 +394,6 @@ class UnslothMuon(torch.optim.Optimizer):
         self._load(state_dict)
 
     def _load_legacy(self, state_dict, legacy):
-        """A checkpoint saved before norms / biases moved to AdamW: load it into that layout, then regroup.
-        Moved weights restart their state (Muon momentum does not carry over to AdamW)."""
         current = self.param_groups
         owner = {id(p): g for g in current for p in g["params"]}
         self.param_groups = []
@@ -434,14 +430,11 @@ class UnslothMuon(torch.optim.Optimizer):
         routes = [group.get("use_muon", False) for group in self.param_groups]
         saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
         super().load_state_dict(state_dict)
-        # torch casts moments to the weight dtype; weights under stochastic rounding take float32 ones back
-        # (bf16 moments freeze), the plain AdamW step needs them in the weight's dtype.
+        # torch casts moments to the weight dtype; CPU SR weights take the saved float32 ones back (bf16 freezes).
         sr = self.__dict__.get("_unsloth_sr_muon")
         params = [p for group in self.param_groups for p in group["params"]]
         for i, p in zip(saved_ids, params):
-            if (
-                sr is None or not sr.covers(p) or p.device.type != "cpu"
-            ):  # only the CPU route keeps float32
+            if sr is None or not sr.covers(p) or p.device.type != "cpu":
                 continue
             saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
             for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
@@ -649,7 +642,7 @@ class UnslothMuon(torch.optim.Optimizer):
             for key in (
                 "exp_avg",
                 "exp_avg_sq",
-            ):  # float32 ones from the rounded CPU route / a checkpoint
+            ):
                 if state[key].dtype != p.dtype:
                     state[key] = state[key].to(p.dtype)
             params.append(p)
@@ -758,8 +751,7 @@ def unmark_muon(training_args):
 
 
 def _translates(args_cls, flag):
-    """args_cls translates the optim name itself: the class setting flag wrote the __init__ args_cls runs.
-    A dataclass subclass (DiffusionConfig) inherits the flag but gets a generated __init__ that does not."""
+    """True if flag's class provides args_cls.__init__; a dataclass subclass's generated one skips translation."""
     for klass in getattr(args_cls, "__mro__", ()):
         if flag in vars(klass):
             return bool(vars(klass)[flag]) and args_cls.__init__ is klass.__init__
@@ -887,7 +879,6 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
 
 def _wrapped_with(fn, mark):
-    """True if fn or anything it wraps has mark, so another optimizer's wrapper can't make us wrap again."""
     seen = set()
     while fn is not None and id(fn) not in seen:
         seen.add(id(fn))

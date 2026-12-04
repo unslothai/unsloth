@@ -79,7 +79,6 @@ def _train(
 
 
 def _kept(delta, ref):
-    # Share of ref's update that delta keeps (projection): about 1 when unbiased.
     ref = ref.double()
     return float((delta.double() * ref).sum() / (ref * ref).sum())
 
@@ -90,7 +89,6 @@ def test_bf16_muon_keeps_the_float32_update(sr, batched):
     rne, _ = _train(sr, "rne", batched = batched)
     rounded, opt = _train(sr, "sr", batched = batched)
     for i, (r, a, b) in enumerate(zip(ref[:4], rne, rounded)):
-        # Round to nearest drops most updates smaller than a bfloat16 spacing; the rounded run keeps them.
         assert _kept(a, r) < 0.2, (i, _kept(a, r))
         assert abs(_kept(b, r) - 1) < 0.1, (i, _kept(b, r))
         assert (b != 0).float().mean() > 2 * (a != 0).float().mean()
@@ -131,8 +129,7 @@ def test_adamw_group_exp_avg_sq_keeps_decaying(sr):
 
 @pytest.mark.parametrize("kind", ["muon"])
 def test_cpu_route_keeps_exp_avg_sq_decaying(sr, kind):
-    # zoo's CPU step (when unsloth_zoo is importable) rounds bfloat16 moments to nearest, which froze exp_avg_sq:
-    # Muon's AdamW group keeps float32 moments there (else the float32 copy rounds them stochastically).
+    # zoo's CPU step rounds bf16 moments to nearest, which froze exp_avg_sq; Muon's AdamW group keeps float32 ones.
     p = torch.nn.Parameter(torch.full((96, 16), 0.05, dtype = torch.bfloat16))
     if kind == "adamw":
         opt = torch.optim.AdamW([p], lr = 5e-5, weight_decay = 0.0)
@@ -169,7 +166,6 @@ def test_resume_draws_what_an_uninterrupted_run_draws(sr):
 
 
 def test_float32_checkpoint_into_bf16_weights_without_rounding():
-    # The plain AdamW step needs moments in the weight's dtype: only rounded weights keep float32 ones.
     fp32 = _weights(torch.float32)
     saved = _make(fp32)
     _grads(fp32, 0)
@@ -183,7 +179,6 @@ def test_float32_checkpoint_into_bf16_weights_without_rounding():
 
 
 def test_expert_stack_slices_and_weight_decay(sr, monkeypatch):
-    # _MAX_STACK_BYTES of one 16x24 slice: each slice rounds at its own offset.
     monkeypatch.setattr(M, "_MAX_STACK_BYTES", 16 * 24 * 4)
     ref, _ = _train(sr, "fp32", weight_decay = 0.1, lr = 1e-4)
     rounded, opt = _train(sr, "sr", weight_decay = 0.1, lr = 1e-4)

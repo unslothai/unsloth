@@ -84,7 +84,7 @@ if triton is not None:
         U,
         N,
         SEED,
-        OFFSET,  # P[0]'s element index in its weight: an expert slice draws what the whole stack would
+        OFFSET,  # P[0]'s index in its weight: an expert slice draws the noise the whole stack would.
         DECAY,
         ALPHA,
         BLOCK: tl.constexpr,
@@ -1158,8 +1158,7 @@ def _cpu_adamw_step(
     seed,
     float32_moments = False,
 ):
-    """Noise hashes (seed, step, weight index, chunk), not torch's RNG, so replicas round alike.
-    float32_moments: keep moments float32; without zoo's FLOAT32_MOMENTS, returns them for the caller's own step."""
+    """Noise hashes (seed, step, weight index, chunk), not torch's RNG, so replicas round alike."""
     sr = _zoo_cpu_sr()
     if sr is None:
         return params
@@ -1655,8 +1654,6 @@ _MUON_OK = {}
 
 
 class _MuonRounding:
-    """Steps UnslothMuon's bfloat16 weights with stochastic rounding; round to nearest freezes exp_avg_sq."""
-
     def __init__(self, tracked, seed):
         self.tracked = tracked
         self.seed = seed
@@ -1665,15 +1662,13 @@ class _MuonRounding:
         return id(p) in self.tracked and p.dtype == torch.bfloat16 and not _is_dtensor(p)
 
     def track(self, params):
-        """Weights added by add_param_group after the rounding was enabled."""
         for p in params:
             if id(p) not in self.tracked and _tracked(p):
                 self.tracked[id(p)] = len(self.tracked)
 
     @staticmethod
     def active():
-        """Off under torch.compile, tracing and CUDA graph capture: the seed would be baked into the graph and
-        the Triton write is invisible to tracers. The plain step runs there."""
+        """Off under torch.compile, tracing or CUDA graph capture: a baked-in seed and an unseen Triton write."""
         compiler = getattr(torch, "compiler", None)
         if compiler is not None and getattr(compiler, "is_compiling", lambda: False)():
             return False
@@ -1705,7 +1700,6 @@ class _MuonRounding:
         return _MUON_OK[key]
 
     def count_step(self, optimizer, p):
-        """Muon has no step count: seed by state["step"], as AdamW, so resumes draw alike."""
         state = optimizer.state[p]
         step = state.get("step")
         if not torch.is_tensor(step):
@@ -1826,7 +1820,7 @@ def enable_bf16_stochastic_rounding(
         p
         for group in optimizer.param_groups
         for p in group["params"]
-        if _tracked(p, dtensor = kind != "muon")  # UnslothMuon steps DTensors on its own path
+        if _tracked(p, dtensor = kind != "muon")
     ]
     if not params:
         return 0

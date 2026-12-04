@@ -624,8 +624,6 @@ def _load_path(name, path):
 
 
 def test_dataclass_subclass_of_translating_config_takes_optim_muon(tmp_path):
-    # DiffusionConfig: a @dataclass subclass inherits the acceptance flag but its generated __init__ skips the
-    # parent's translation, so build_training_args must translate for it.
     import dataclasses
 
     transformers = pytest.importorskip("transformers")
@@ -651,7 +649,6 @@ def test_dataclass_subclass_of_translating_config_takes_optim_muon(tmp_path):
 
 
 def test_checkpoint_saved_before_norm_routing_still_loads():
-    # Saved when a 2-D LayerNorm weight was a Muon matrix: one group of [proj, norm]; now [proj] + [norm].
     class Block(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -675,7 +672,7 @@ def test_checkpoint_saved_before_norm_routing_still_loads():
         opt.state[new.proj.weight]["momentum_buffer"],
         saved.state[old.proj.weight]["momentum_buffer"],
     )
-    assert not opt.state.get(new.norm.weight)  # moved to AdamW: fresh state
+    assert not opt.state.get(new.norm.weight)
     for p in new.parameters():
         p.grad = torch.randn_like(p)
     opt.step()

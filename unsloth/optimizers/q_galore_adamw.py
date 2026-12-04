@@ -267,9 +267,6 @@ class QGaLoreAdamW8bit(Optimizer2State):
                         )
 
                 stochastic = has_weight_quant and group.get("stochastic_round", True)
-                # Without weight quantization (the default) a bfloat16 weight takes the projected-back update in
-                # float32 and is rounded back stochastically, as Unsloth's bfloat16 stochastic rounding does for
-                # other optimizers; round to nearest dropped updates below the weight's spacing.
                 sr_weight = (
                     not has_weight_quant
                     and "rank" in group
