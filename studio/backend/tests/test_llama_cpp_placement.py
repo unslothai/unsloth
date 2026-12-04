@@ -7886,3 +7886,37 @@ def test_the_text_only_notice_keeps_who_chose_the_unmapped_mode(note, expected):
         avail_mib = 60 * 1024,
     )
     assert backend._last_load_warning == expected
+
+
+@pytest.mark.parametrize(
+    "cache_switch, ubatch, cached",
+    # ~44% resident; 2048 costs 3 GiB (the cache would keep under half its room), 1536 costs 1.5 GiB
+    # (over the 10% rule, but the cache keeps most of its room), 1024 also over the rule.
+    [("auto", ["1536"], True), ("off", [], False)],
+    ids = ["cache_serves_1536", "no_cache_no_raise"],
+)
+def test_the_expert_cache_serves_a_smaller_raise_too(
+    tmp_path, _moe_cache_host, monkeypatch, cache_switch, ubatch, cached
+):
+    costs = {2048: 3.0, 1536: 1.5, 1024: 1.0}
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        n_parallel = 1,
+        per_device_tensor = False,
+        **_kw,
+    ):
+        return _GIB // 2 + int(costs.get(int(n_ubatch or 512), 0.0) * _GIB)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE", cache_switch)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)])
+
+    assert _ubatch_values(cmd) == ubatch, cmd
+    assert _has_moe_cache(cmd) is cached, cmd
+    if ubatch:
+        # Kept only while the cache serves it: a retry without the cache goes back to the default.
+        retry = backend._drop_moe_cache(cmd, "retry")
+        assert _ubatch_values(retry) in ([], ["512"]), retry

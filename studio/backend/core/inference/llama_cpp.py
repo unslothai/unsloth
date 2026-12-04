@@ -28524,6 +28524,10 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
+                # Auto dropped the drafter so the target alone fits the GPU (residency first).
+                _drafter_dropped_for_fit = False
+                # A spilled Qwen4 Auto MTP head stood down before the micro-batch raise was priced.
+                _spill_mtp_early_down = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
                 # The default slot count before the small-card host-RAM cut, None if not cut.
@@ -29819,6 +29823,16 @@ class LlamaCppBackend:
                                 else 0.0
                             )
 
+                        # The embedded MTP head's blocks load only with draft-mtp: the target alone
+                        # does not carry them (the same bytes the no-drafter launch drops below).
+                        _probe_head_bytes = (
+                            self._unloaded_nextn_bytes(model_path)
+                            if _engaged_is_mtp
+                            and not _nextn_unloaded
+                            and not _draft_file_may_infer_mtp(extra_args)
+                            else 0
+                        )
+
                         def _probe_base(
                             drafter: bool,
                             n: int,
@@ -29832,6 +29846,8 @@ class LlamaCppBackend:
                                 _soft += self._MTP_DRAFT_COMPUTE_BYTES
                             return (
                                 model_size
+                                # Without draft-mtp the embedded head's blocks never load.
+                                - (0 if drafter else _probe_head_bytes)
                                 - _host_input_bytes_now(model_size)
                                 + (
                                     _layer_compute_buffer(slots)
@@ -30183,6 +30199,12 @@ class LlamaCppBackend:
                         if _target_fits_somewhere and not _both_fit_somewhere:
                             _spec_dropped_no_vram = True
                             _mtp_will_engage = False
+                            _drafter_dropped_for_fit = True
+                            if _probe_head_bytes:
+                                # No draft-mtp: the head's blocks leave the fit, as in the probe.
+                                _nextn_unloaded = _probe_head_bytes
+                                gguf_size -= _nextn_unloaded
+                                model_size -= _nextn_unloaded
                             # Clearing the flag alone leaves the reserve (the fit calls any non-None mtp_overhead_fn): clear that and _mtp_kv_unsized too, or the flat fraction returns.
                             mtp_overhead_fn = None
                             _mtp_kv_unsized = False
@@ -31749,6 +31771,31 @@ class LlamaCppBackend:
                         user_named_batch = _user_named_batch,
                     )
                     _moe_ub_switch = _moe_switch(_MOE_SPILL_UBATCH_ENV)
+                    # The floor (_spill_mtp_below_floor) steers only an Auto head with no named depth.
+                    _spill_mtp_floor_applies = bool(
+                        _mtp_will_engage
+                        # The embedded head of a hybrid target (_build_speculative_flags' spill arm).
+                        and _engaged_is_mtp
+                        and not mtp_draft_path
+                        and self._ssm_inner_size is not None
+                        and self._full_attention_interval is not None
+                        and not _extra_args_set_spec_type(extra_args)
+                        and _spec_canon == "auto"
+                        and spec_draft_n_max is None
+                        and _extra_args_spec_draft_n_max(extra_args) is None
+                        and self._moe_cache_on_any_spill(model_path)
+                    )
+                    if (
+                        _spill_mtp_floor_applies
+                        and _spill_n_ubatch != n_ubatch
+                        and _spill_mtp_below_floor(_moe_resident_share_now())
+                    ):
+                        # A spilled Qwen4 MTP head is decided first, at the default micro-batch:
+                        # below the floor it stands down, so its reserve leaves the raise's price.
+                        _spill_mtp_early_down = True
+                        _spill_mtp_floor_applies = False
+                        _mtp_will_engage = False
+                        mtp_overhead_fn = None
                     if _spill_n_ubatch != n_ubatch and _moe_ub_switch != "off":
                         _share_before = (
                             _moe_resident_share_now() if _moe_ub_switch == "auto" else None
@@ -31829,22 +31876,8 @@ class LlamaCppBackend:
                         # Experts the larger compute buffer evicts are served by the expert cache, at
                         # about the same decode hit rate, so its residency loss is not a decode loss.
                         _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
-                        _cache_serves_raise = bool(
+                        _cache_can_serve = bool(
                             _moe_ub_switch == "auto"
-                            and _full_fits
-                            # The cache keeps at least half its room, or it no longer serves them;
-                            # nor does it serve a spilled MTP drafter the raise makes stand down.
-                            and _moe_cache_serves_raise_share(
-                                _share_before,
-                                _share_after,
-                                mtp_floor_applies = bool(
-                                    _mtp_will_engage
-                                    and _spec_canon == "auto"
-                                    and spec_draft_n_max is None
-                                    and _extra_args_spec_draft_n_max(extra_args) is None
-                                    and self._moe_cache_on_any_spill(model_path)
-                                ),
-                            )
                             and _cache_switch_now != "off"
                             and self._moe_cache_auto_eligible(
                                 caps = server_caps,
@@ -31859,13 +31892,27 @@ class LlamaCppBackend:
                                 extra_args = extra_args,
                                 env = os.environ,
                             )
-                            and _moe_cache_share_admits(
-                                _share_after,
-                                drafter = _mtp_will_engage,
-                                switch = _cache_switch_now,
-                                any_spill = self._moe_cache_on_any_spill(model_path),
-                            )
                         )
+
+                        def _cache_serves(share_after: Optional[float]) -> bool:
+                            # The cache keeps at least half its room, or it no longer serves them;
+                            # nor does it serve a spilled MTP drafter the raise makes stand down.
+                            return bool(
+                                _cache_can_serve
+                                and _moe_cache_serves_raise_share(
+                                    _share_before,
+                                    share_after,
+                                    mtp_floor_applies = _spill_mtp_floor_applies,
+                                )
+                                and _moe_cache_share_admits(
+                                    share_after,
+                                    drafter = _mtp_will_engage,
+                                    switch = _cache_switch_now,
+                                    any_spill = self._moe_cache_on_any_spill(model_path),
+                                )
+                            )
+
+                        _cache_serves_raise = bool(_full_fits and _cache_serves(_share_after))
                         _raise_rides_cache = _cache_serves_raise and not (
                             _moe_spill_raise_keeps_experts(
                                 _share_before, _share_after, switch = _moe_ub_switch
@@ -31881,9 +31928,12 @@ class LlamaCppBackend:
                             _compute_buffer_tensor,
                         )
 
-                        def _partial_raise() -> Optional[tuple[int, Optional[float]]]:
+                        def _partial_raise(
+                            cache_ok: bool = False,
+                        ) -> Optional[tuple[int, Optional[float], bool]]:
                             # A smaller raise grows the compute buffer less: keep the context and
                             # most of the prompt speed-up before trading context for the full one.
+                            # With ``cache_ok`` the expert cache may serve its evictions too.
                             nonlocal n_ubatch, _effective_ubatch
                             nonlocal _compute_buffer_pipeline, _compute_buffer_tensor
                             _default_ub = (
@@ -31907,23 +31957,28 @@ class LlamaCppBackend:
                                     per_device_tensor = True,
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
-                                if (
-                                    _moe_spill_raise_keeps_experts(
-                                        _share_before, _partial_after, switch = _moe_ub_switch
-                                    )
-                                    and _raise_fits_now()
+                                if not _raise_fits_now():
+                                    continue
+                                if _moe_spill_raise_keeps_experts(
+                                    _share_before, _partial_after, switch = _moe_ub_switch
                                 ):
-                                    return _ub, _partial_after
+                                    return _ub, _partial_after, False
+                                if cache_ok and _cache_serves(_partial_after):
+                                    return _ub, _partial_after, True
                             return None
 
                         _raise_ok = _full_fits and _moe_spill_raise_keeps_experts(
                             _share_before, _share_after, switch = _moe_ub_switch
                         )
                         if _moe_ub_switch == "auto" and not _raise_ok:
-                            _partial = _partial_raise()
+                            _partial = _partial_raise(cache_ok = True)
                             _raise_ok = _partial is not None
                             if _partial is not None:
-                                _raised_ubatch, _share_after = _partial
+                                _raised_ubatch, _share_after, _partial_rides = _partial
+                                if _partial_rides:
+                                    # Like the full raise: kept only while the cache is added.
+                                    _raise_rides_cache = True
+                                    _share_after = _share_before
                             else:
                                 (
                                     n_batch,
@@ -32164,6 +32219,102 @@ class LlamaCppBackend:
                                     _ink_budget_mib,
                                     _INKLING_UBATCH_MIN_FREE_MIB,
                                 )
+
+                    # Qwen4 whose Auto drafter was dropped so every routed expert stays on the card:
+                    # the largest spill micro-batch (2048, 1536, 1024) that keeps that full fit, for
+                    # prompt speed at the same decode; priced like the Inkling 2 raise above.
+                    if (
+                        _drafter_dropped_for_fit
+                        and _inkling_resident
+                        and _moe_ub_switch != "off"
+                        and not _user_named_batch
+                        and self._moe_cache_on_any_spill(model_path)
+                        and effective_ctx > 0
+                        and self._can_estimate_kv()
+                    ):
+                        _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
+                        _res_n = max(1, len(_res_on))
+                        _pre_raise = (
+                            n_batch,
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        )
+                        _res_from = int(
+                            _pre_raise[1] if _pre_raise[1] is not None else _DEFAULT_LLAMA_N_UBATCH
+                        )
+
+                        def _res_footprint_mib() -> float:
+                            # Chosen-card footprint; KV/compute terms read _effective_ubatch.
+                            return (
+                                model_size_fit
+                                - _pre_raise[3]
+                                + _compute_buffer_pipeline
+                                + (_res_n - 1) * _pipeline_overhead_bytes
+                                - _discrete_host_only(_res_on)
+                                + _kv_bytes(effective_ctx)
+                                + _cc_bytes(effective_ctx, _res_n)
+                            ) / (1024 * 1024)
+
+                        _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
+                        _res_free_mib = sum(max(0.0, float(f)) for _i, f in _res_on)
+                        _res_kept = None
+                        for _ub in (_MOE_SPILL_N_UBATCH, *_MOE_SPILL_PARTIAL_N_UBATCHES):
+                            if _ub <= _res_from:
+                                continue
+                            n_ubatch = _ub
+                            _batch = (
+                                _DEFAULT_LLAMA_N_BATCH
+                                if _pre_raise[0] is None
+                                else int(_pre_raise[0])
+                            )
+                            n_batch = _ub if _batch < _ub else _pre_raise[0]
+                            _effective_ubatch = _ubatch_for_slots(n_parallel)
+                            _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
+                                n_ubatch = _effective_ubatch,
+                                n_parallel = n_parallel,
+                                per_device_tensor = False,
+                            ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                            _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                                n_ubatch = _effective_ubatch,
+                                n_parallel = n_parallel,
+                                per_device_tensor = True,
+                            ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                            _need = _res_footprint_mib()
+                            if (
+                                _res_on
+                                and int(_effective_ubatch or 0) > int(_pre_raise[2] or _res_from)
+                                and _need <= _res_budget_mib
+                                and _res_free_mib - _need >= _INKLING_UBATCH_MIN_FREE_MIB
+                                and (
+                                    _res_n == 1
+                                    or self._every_gpu_holds_reserve(
+                                        [_gpu_usable(g, _pin_fraction) for g in _res_on],
+                                        _pipeline_overhead_bytes
+                                        + _cc_bytes(effective_ctx, _res_n) // _res_n,
+                                    )
+                                )
+                            ):
+                                _res_kept = _ub
+                                break
+                        if _res_kept is not None:
+                            logger.info(
+                                "MoE experts all on the GPU without the drafter; raising "
+                                "--ubatch-size %s -> %s for faster prompt processing.",
+                                _res_from,
+                                _res_kept,
+                            )
+                            # A CPU replay or a compute-buffer retry hands back the pair as it was.
+                            self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                        else:
+                            (
+                                n_batch,
+                                n_ubatch,
+                                _effective_ubatch,
+                                _compute_buffer_pipeline,
+                                _compute_buffer_tensor,
+                            ) = _pre_raise
 
                     _moe_cache_candidate = self._moe_cache_auto_eligible(
                         caps = server_caps,
@@ -33698,7 +33849,7 @@ class LlamaCppBackend:
                     _spec_canon == "auto"
                     and spec_draft_n_max is None
                     and _extra_args_spec_draft_n_max(extra_args) is None
-                    and _spill_mtp_below_floor(_spill_mtp_share)
+                    and (_spill_mtp_early_down or _spill_mtp_below_floor(_spill_mtp_share))
                 )
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
                     _regrowth_mib = self._inkling2_fit_regrowth_mib(

@@ -623,6 +623,12 @@ def _spilled_mtp_moe(
         backend._embedding_length = 2048
         backend._kv_key_length = 256
         backend._kv_value_length = 256
+        # Hybrid (recurrent + full attention), like Qwen4.
+        backend._full_attention_interval = 4
+        backend._ssm_inner_size = 4096
+        backend._ssm_state_size = 128
+        backend._ssm_group_count = 16
+        backend._ssm_conv_kernel = 4
 
     backend._read_gguf_metadata = read_qwen4exp
     backend._context_length = 1048576
@@ -666,3 +672,74 @@ def test_a_cache_served_raise_never_drops_a_spilled_mtp_head(
     _backend, cmd = _spilled_mtp_moe(tmp_path, **load_kwargs)
     assert placement._has_moe_cache(cmd), cmd
     assert placement._ubatch_values(cmd) == [ubatch], cmd
+
+
+@pytest.mark.parametrize(
+    "head_gib, spill_ub, resident",
+    [
+        # The head's blocks load only with draft-mtp: without them the target fits the card, so Auto
+        # drops the drafter for full residency and takes the largest micro-batch that still fits.
+        (2, "auto", True),
+        (2, "off", True),
+        # The same card when the head costs nothing to drop: the spilled MTP plan stays.
+        (0, "auto", False),
+    ],
+    ids = ["head_freed", "head_freed_no_raise", "no_head_bytes"],
+)
+def test_a_qwen4_drafter_gives_way_to_a_full_fit(
+    tmp_path, _moe_cache_host, monkeypatch, head_gib, spill_ub, resident
+):
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_unloaded_nextn_bytes",
+        lambda self, _path, experts_only = False: int(head_gib * GIB * (0.9 if experts_only else 1)),
+    )
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", spill_ub)
+    real = placement._moe_backend
+    monkeypatch.setattr(
+        placement,
+        "_moe_backend",
+        lambda tmp_path, *, size_gib, memory, moe = True: real(
+            tmp_path, size_gib = size_gib, memory = [(0, 28_000, 48_000)], moe = moe
+        ),
+    )
+    _backend, cmd = _spilled_mtp_moe(tmp_path)
+    if resident:
+        assert _flag(cmd, "--fit") == "off", cmd
+        assert _flag(cmd, "--spec-type") != "draft-mtp", cmd
+        assert not placement._has_moe_cache(cmd), cmd
+        assert placement._ubatch_values(cmd) == (["1536"] if spill_ub == "auto" else []), cmd
+    else:
+        assert _flag(cmd, "--fit") == "on", cmd
+        assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+        assert _flag(cmd, "--spec-draft-n-max") == "1", cmd
+
+
+@pytest.mark.parametrize(
+    "free_mib, spec, n_max, ubatch",
+    [
+        # ~44% resident with the head at the default micro-batch: below its floor the head stands down
+        # first, so the raise is priced without it (the cache serves the full one).
+        (14_000, "none", None, "2048"),
+        # ~54%: the head stays and the raise must not take it under the floor: the smaller one.
+        (16_000, "draft-mtp", "1", "1536"),
+    ],
+    ids = ["below_floor", "above_floor"],
+)
+def test_a_spilled_qwen4_head_is_decided_before_the_raise(
+    tmp_path, _moe_cache_host, monkeypatch, free_mib, spec, n_max, ubatch
+):
+    placement._ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    real = placement._moe_backend
+    monkeypatch.setattr(
+        placement,
+        "_moe_backend",
+        lambda tmp_path, *, size_gib, memory, moe = True: real(
+            tmp_path, size_gib = size_gib, memory = [(0, free_mib, 32_000)], moe = moe
+        ),
+    )
+    _backend, cmd = _spilled_mtp_moe(tmp_path)
+    assert _flag(cmd, "--spec-type") == spec, cmd
+    assert _flag(cmd, "--spec-draft-n-max") == n_max, cmd
+    assert placement._ubatch_values(cmd) == [ubatch], cmd
+    assert placement._has_moe_cache(cmd), cmd
