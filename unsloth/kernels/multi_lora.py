@@ -530,9 +530,9 @@ class MultiLoRA_W(torch.autograd.Function):
         W, W_quant = ctx.custom_saved_tensors
         X, H, A, B, scales, sorted_idx, seg_start = ctx.saved_tensors
         batch = MultiLoraBatch(sorted_idx, seg_start, A.shape[0])
-        dY = dY.reshape(-1, dY.shape[-1])
-        if not dY.is_contiguous():
-            dY = dY.contiguous()
+        # No dY.is_contiguous(): torch 2.6 Dynamo bans is_* on backward inputs (fullgraph fails, else a
+        # graph break). contiguous() is a no-op on a contiguous tensor.
+        dY = dY.reshape(-1, dY.shape[-1]).contiguous()
         dtype = X.dtype
         if dY.dtype != dtype:
             dY = dY.to(dtype)

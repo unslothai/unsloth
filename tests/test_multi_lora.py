@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 import sys
 import textwrap
+from typing import Optional
 
 import pytest
 import torch
@@ -895,6 +896,67 @@ def test_compiles_fullgraph_without_recompiling_per_batch(triton_kernels):
     finally:
         ml.set_multi_lora_triton(True)
         torch._dynamo.reset()
+
+
+def test_backward_traces_fullgraph_cpu(monkeypatch):
+    # torch 2.6 Dynamo bans is_contiguous / stride / ... on tensors born in an autograd.Function backward.
+    # The kernel launches are stood in by no-op custom ops: only the Dynamo trace of fwd + bwd is checked.
+    lib = "unsloth_test_bwd_trace"
+    if not hasattr(getattr(torch.ops, lib), "seg_mm"):
+
+        @torch.library.custom_op(f"{lib}::seg_mm", mutates_args = {"out"})
+        def seg_mm(
+            inp: torch.Tensor,
+            W: torch.Tensor,
+            out: torch.Tensor,
+            scales: Optional[torch.Tensor],
+            idx: torch.Tensor,
+            seg: torch.Tensor,
+            N: int,
+            stride_wu: int,
+            stride_wk: int,
+            stride_wn: int,
+            in_sorted: bool,
+            out_sorted: bool,
+            add: bool,
+        ) -> None:
+            pass
+
+        @torch.library.custom_op(f"{lib}::seg_wgrad", mutates_args = {"out"})
+        def seg_wgrad(
+            P: torch.Tensor,
+            Q: torch.Tensor,
+            out: torch.Tensor,
+            scales: Optional[torch.Tensor],
+            idx: torch.Tensor,
+            seg: torch.Tensor,
+            p_sorted: bool,
+            q_sorted: bool,
+        ) -> None:
+            pass
+
+    ops = getattr(torch.ops, lib)
+    monkeypatch.setattr(ml, "_seg_mm_op", ops.seg_mm)
+    monkeypatch.setattr(ml, "_seg_wgrad_op", ops.seg_wgrad)
+    g = torch.Generator().manual_seed(0)
+    U, M, K, N, R = 3, 16, 32, 24, 4
+    X = torch.randn(M, K, generator = g, requires_grad = True)
+    W = torch.randn(N, K, generator = g)
+    A = torch.randn(U, R, K, generator = g, requires_grad = True)
+    B = torch.randn(U, N, R, generator = g, requires_grad = True)
+    scales = torch.ones(U)
+    batch = ml.MultiLoraBatch.from_adapter_ids(torch.randint(-1, U, (M,), generator = g), U)
+
+    def f(X, A, B):
+        return ml.MultiLoRA_W.apply(X, W, None, A, B, scales, batch.sorted_idx, batch.seg_start)
+
+    torch._dynamo.reset()
+    try:
+        y = torch.compile(f, backend = "eager", fullgraph = True)(X, A, B)
+        y.float().pow(2).mean().backward()
+    finally:
+        torch._dynamo.reset()
+    assert X.grad is not None and A.grad is not None and B.grad is not None
 
 
 def _tiny_qwen3(attn):
