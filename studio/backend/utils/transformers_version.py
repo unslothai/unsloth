@@ -1294,6 +1294,13 @@ def _remote_code_min_version(cfg: dict | None) -> tuple[int, int, int] | None:
     return (v[0], v[1], 0)
 
 
+def config_maps_custom_config(cfg: dict | None) -> bool:
+    """Whether config.json maps AutoConfig to repo code; a tokenizer- or processor-only auto_map
+    (Qwen4-35B-A3B) cannot build an architecture the installed transformers lacks."""
+    auto_map = cfg.get("auto_map") if isinstance(cfg, dict) else None
+    return isinstance(auto_map, dict) and "AutoConfig" in auto_map
+
+
 def _remote_code_tier(cfg: dict | None) -> str | None:
     """Default if new enough, else the oldest sidecar at or above the saving version; None if none is."""
     required = _remote_code_min_version(cfg)
@@ -3340,19 +3347,26 @@ def _is_valid_version_string(version: str) -> bool:
     return isinstance(version, str) and re.fullmatch(_LATEST_VERSION_RE, version) is not None
 
 
+# Deps utils.transformers_latest may pin into the latest sidecar when the base env does not meet a
+# release's requirement (transformers 5.26 needs huggingface-hub 2.x and kernels 0.19).
+LATEST_SIDECAR_SHADOW_DEPS = frozenset(
+    {
+        "huggingface-hub",
+        "hf-xet",
+        "tokenizers",
+        "safetensors",
+        "kernels",
+        "tomlkit",
+        "click",
+        "httpx2",
+        "httpcore2",
+    }
+)
+
 # Only plain recipe package specs may come from the on-disk pin; anything else is rebuilt.
 _PIN_SPEC_RE = re.compile(r"^[A-Za-z0-9_.-]+(==[A-Za-z0-9_.+-]+)?$")
 _PIN_ALLOWED_NAMES = frozenset(
-    {
-        "transformers",
-        "huggingface_hub",
-        "huggingface-hub",
-        "hf_xet",
-        "hf-xet",
-        "tiktoken",
-        "tokenizers",
-        "safetensors",
-    }
+    {"transformers", "huggingface_hub", "hf_xet", "tiktoken"} | LATEST_SIDECAR_SHADOW_DEPS
 )
 
 

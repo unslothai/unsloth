@@ -33,6 +33,7 @@ def _stub(
     upgrade = None,
     latest_tier = False,
     trust_remote_code = False,
+    tokenizer_only_remote_code = False,
     inspected = None,
 ):
     """Answers only the three preflights; inspected records each target, to check which copy was read."""
@@ -63,9 +64,10 @@ def _stub(
     monkeypatch.setattr(latest_mod, "check_upgrade_for_model", _check_upgrade)
     monkeypatch.setattr(tv, "latest_tier_active_for", _latest_tier)
     monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **kw: None)
-    monkeypatch.setattr(
-        tv, "_load_config_json", lambda *a, **kw: {"model_type": "muse_glimmer", "num_experts": 64}
-    )
+    config = {"model_type": "muse_glimmer", "num_experts": 64}
+    if trust_remote_code and not tokenizer_only_remote_code:
+        config["auto_map"] = {"AutoConfig": "configuration_muse.MuseConfig"}
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
     monkeypatch.setattr(
         "utils.models.model_config.get_base_model_from_lora_identifier", lambda *a, **k: None
     )
@@ -138,6 +140,26 @@ def test_supported_model_needs_nothing(monkeypatch):
 
 def test_custom_code_fallback_is_reported(monkeypatch):
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
+    assert _call(inf_mod).requires_trust_remote_code is True
+
+
+def test_tokenizer_only_custom_code_is_no_fallback(monkeypatch):
+    # Qwen4-35B-A3B: auto_map only on the tokenizer/processor, so its code cannot build the model
+    # on the installed transformers and the install is the only path (16-bit).
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    response = _call(inf_mod)
+    assert response.requires_transformers_upgrade is True
+    assert response.requires_trust_remote_code is False
+    assert response.forces_16bit is True
+
+
+def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
+    inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: None)
     assert _call(inf_mod).requires_trust_remote_code is True
 
 
