@@ -26951,6 +26951,8 @@ class LlamaCppBackend:
             # How far this budget moves llama.cpp's fitter margin once devices are known; signed
             # (lowering holds more back, raising packs closer to the card); zero by default.
             _fit_target_delta_mib = 0.0
+            # Context the spilled-MoE search started from (None: it did not raise the context).
+            _spilled_ctx_floor: Optional[int] = None
             # The same delta per physical GPU id, when the per-device list applies.
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             # Studio's emitted margins per card, spelled into --fit-target at spawn.
@@ -30274,6 +30276,7 @@ class LlamaCppBackend:
                                                 _moe_ctx,
                                                 round(_SPILLED_MOE_CTX_SHARE * 100),
                                             )
+                                            _spilled_ctx_floor = effective_ctx
                                             effective_ctx = _moe_ctx
                                             max_available_ctx = max(
                                                 max_available_ctx or 0, _moe_ctx
@@ -31258,6 +31261,82 @@ class LlamaCppBackend:
                                 _spill_n_ubatch,
                             )
                             self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                        elif _spilled_ctx_floor and effective_ctx > _spilled_ctx_floor:
+                            # The spilled Auto context must not cost the raise: keep the largest
+                            # context at which it still passes, if it passes at the search's floor.
+                            _raised = (
+                                n_batch,
+                                n_ubatch,
+                                _effective_ubatch,
+                                _compute_buffer_pipeline,
+                                _compute_buffer_tensor,
+                            )
+                            _searched_ctx = effective_ctx
+                            _lo, _hi = _spilled_ctx_floor // 256, _searched_ctx // 256
+                            _probe = _lo
+                            _kept_ctx = None
+                            while True:
+                                effective_ctx = _probe * 256
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _pre_raise
+                                _before = _moe_resident_share_now()
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _raised
+                                _after = _moe_resident_share_now()
+                                if _moe_spill_raise_keeps_experts(
+                                    _before, _after, switch = _moe_ub_switch
+                                ):
+                                    _kept_ctx = effective_ctx
+                                    _lo = _probe
+                                elif _probe == _spilled_ctx_floor // 256:
+                                    break
+                                else:
+                                    _hi = _probe
+                                if _hi - _lo <= 1:
+                                    break
+                                _probe = (_lo + _hi) // 2
+                            if _kept_ctx is not None:
+                                effective_ctx = max(_spilled_ctx_floor, _kept_ctx)
+                                logger.info(
+                                    "MoE experts are offloaded to system RAM; raising "
+                                    "--ubatch-size %s -> %s for faster prompt processing, with "
+                                    "the Auto context capped %d -> %d to keep it.",
+                                    (
+                                        _pre_raise[1]
+                                        if _pre_raise[1] is not None
+                                        else _DEFAULT_LLAMA_N_UBATCH
+                                    ),
+                                    _spill_n_ubatch,
+                                    _searched_ctx,
+                                    effective_ctx,
+                                )
+                                self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                            else:
+                                effective_ctx = _searched_ctx
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _pre_raise
+                                logger.info(
+                                    "MoE experts: keeping the default --ubatch-size; %s would "
+                                    "move the GPU's resident share of the routed experts below "
+                                    "the limit even at %d context.",
+                                    _spill_n_ubatch,
+                                    _spilled_ctx_floor,
+                                )
                         else:
                             (
                                 n_batch,

@@ -329,3 +329,25 @@ def test_auto_context_shrinks_to_keep_the_qwen4_mtp_head(
         assert "draft-mtp" not in cmd, cmd
         assert _last_value(cmd, "-c") == "8192", cmd
         assert backend.spec_fallback_reason == "drafter_no_vram"
+
+
+@pytest.mark.parametrize("raise_cost_gib, kept", [(1.5, True), (2.0, False)])
+def test_the_spilled_context_never_costs_the_ubatch_raise(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, kept
+):
+    placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    if kept:
+        # The raise passes at the floor context: the context stops where it still passes.
+        assert placement._ubatch_values(cmd) == ["2048"], cmd
+        assert lc._AUTO_OFFLOAD_CTX < _ctx(cmd) < searched, cmd
+    else:
+        # Not even the floor keeps it: the context is not traded for nothing.
+        assert placement._ubatch_values(cmd) == [], cmd
+        assert _ctx(cmd) == searched, cmd
