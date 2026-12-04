@@ -20,8 +20,7 @@ __all__ = [
 
 
 def meta_load_kwargs(kwargs):
-    """Hub kernels off for a meta skeleton: transformers 5.25+ defaults use_kernels on and kernelize refuses
-    device 'meta'. 5.24 forces use_kernels on for any kernel_config; before 4.53 use_kernels reaches __init__."""
+    """Hub kernels off on meta (kernelize refuses it); drop kernel_config, since 5.24 forces use_kernels on when set."""
     kwargs = {k: v for k, v in kwargs.items() if k != "kernel_config"}
     try:
         import transformers

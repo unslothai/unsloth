@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Sharded loading builds a meta skeleton, which kernelize refuses; transformers 5.25+ defaults use_kernels on.
-The spy refuses kernels on meta like kernelize, so this holds without the `kernels` package."""
+"""Sharded loading builds a meta skeleton, which kernelize refuses; transformers 5.25+ defaults use_kernels on."""
 
 import multiprocessing
 import os
@@ -10,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -42,11 +41,11 @@ def _case_load(rank, world, tmp, ckpt):
             seen.append(kwargs.get("use_kernels", "absent"))
         return real(cls, name, *args, **kwargs)
 
-    real_set = getattr(PreTrainedModel, "set_use_kernels", None)  # transformers 5.x
+    real_set = getattr(PreTrainedModel, "set_use_kernels", None)
 
     def set_use_kernels(self, use_kernels, *args, **kwargs):
         if use_kernels and any(p.device.type == "meta" for p in self.parameters()):
-            raise ValueError("Unsupported device type 'meta'")  # kernelize on a meta skeleton
+            raise ValueError("Unsupported device type 'meta'")
         return real_set(self, use_kernels, *args, **kwargs)
 
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
@@ -125,8 +124,8 @@ def test_tensor_parallel_sharded_load_keeps_hub_kernels_off_on_meta():
         ]
     for res in results:
         assert res["error"] is None, res["error"]
-        assert res["seen"] == [False], res["seen"]  # the meta skeleton never asks for hub kernels
-        assert res["stats"]["sharded_numel"] > 0, res["stats"]  # the sharded path ran
+        assert res["seen"] == [False], res["seen"]
+        assert res["stats"]["sharded_numel"] > 0, res["stats"]
 
 
 def test_meta_load_kwargs_drops_kernel_config():
