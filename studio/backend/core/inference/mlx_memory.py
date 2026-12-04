@@ -496,11 +496,28 @@ def _unread_vision_bytes(model_dir: str, config: dict) -> int:
 def _builds_on_mlx_vlm(config: dict) -> bool:
     """Whether mlx-vlm builds the weights: on a vision route, or for a text model unsloth_zoo builds
     there because mlx-lm cannot; that one is still served as text."""
+    from core.inference.mlx_model_support import install_mlx_model_aliases
+
+    install_mlx_model_aliases()
     if _loads_as_vision(config):
         return True
     try:
         from unsloth_zoo.mlx.loader import _mlx_vlm_only_text_model
-        return bool(_mlx_vlm_only_text_model(config, config.get("model_type") or ""))
+        if _mlx_vlm_only_text_model(config, config.get("model_type") or ""):
+            return True
+    except Exception:
+        pass
+    # mlx-lm without qwen4_exp cannot build Qwen4 MoE, so its text load also runs on mlx-vlm.
+    try:
+        from core.inference.mlx_model_support import _lm_builds
+        from core.inference.mlx_qwen4_moe import QWEN4_MOE_MODEL_TYPES
+
+        if config.get("model_type") not in QWEN4_MOE_MODEL_TYPES or _lm_builds(config):
+            return False
+        from mlx_vlm.utils import get_model_and_args
+
+        get_model_and_args(config = dict(config))
+        return True
     except Exception:
         return False
 

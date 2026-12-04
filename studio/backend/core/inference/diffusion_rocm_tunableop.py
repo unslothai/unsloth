@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 TUNABLEOP_ENV = "UNSLOTH_DIFFUSION_ROCM_TUNABLEOP"
 # Measured archs only; widen with evidence.
@@ -187,7 +188,7 @@ def _pre(_module: Any, args: Any, kwargs: Any) -> None:
     import torch
 
     # Whole-module compiles trace hooks: lock and global switch break fullgraph; tune eagerly.
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return
     key = _call_key(args, kwargs)
     with _LOCK:
@@ -204,7 +205,7 @@ def _pre(_module: Any, args: Any, kwargs: Any) -> None:
 
 def _post(_module: Any, _args: Any, _kwargs: Any, _out: Any) -> None:
     import torch
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return
     with _LOCK:
         if not _STATE["active"] or _STATE["depth"] == 0:

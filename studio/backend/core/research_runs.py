@@ -99,6 +99,14 @@ _URL_BLOCK = re.compile(
     r"Title:\s*(?P<title>[^\n]*)\nURL:\s*(?P<url>https?://[^\s]+)\nSnippet:\s*(?P<snippet>.*?)(?=\n\n---|\Z)",
     re.DOTALL,
 )
+_ATTACHMENT_WRAPPER_LINE = re.compile(
+    r"^(?:\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]"
+    r"|\[[^\n]*(?:: only the python tool can read this file| could not be uploaded, so it cannot be read)\]"
+    r"|PDF (?:has no readable text|file could not be read): [^\n]*"
+    r"|Slide \d+|Sheet: [^\t\n]*|\[Truncated: [^\n]*\]|\[Evidence truncated\]"
+    r"|<(?:attachment|pasted_text) name=[^\n]*>|</(?:attachment|pasted_text)>)$",
+    re.MULTILINE,
+)
 _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL = re.compile(
     r"^(?:gpt-6-astra(?:[-.]|$)|gpt-5(?:[-.]|$)|gpt-4\.5(?:[-.]|$)|"
     r"o\d+(?:[-.]|$)|codex-mini(?:[-.]|$))"
@@ -364,6 +372,33 @@ def _research_question_context(
             break
     turns.reverse()
     return question, json.dumps(turns, ensure_ascii = False), user_text
+
+
+def _fit_conversation_context(context: str, limit: int) -> str:
+    if len(context) <= limit or limit < len("[]"):
+        return context[:limit]
+    remaining = limit - len("[]")
+    turns: list[dict[str, str]] = []
+    for turn in reversed(json.loads(context)):
+        cost = len(json.dumps(turn, ensure_ascii = False)) + (len(", ") if turns else 0)
+        if cost > remaining:
+            separator = len(", ") if turns else 0
+            low, high = 0, len(turn["content"])
+            while low < high:
+                mid = (low + high + 1) // 2
+                candidate = {**turn, "content": turn["content"][:mid]}
+                if len(json.dumps(candidate, ensure_ascii = False)) + separator <= remaining:
+                    low = mid
+                else:
+                    high = mid - 1
+            content = turn["content"][:low]
+            if content:
+                turns.append({**turn, "content": content})
+            break
+        turns.append(turn)
+        remaining -= cost
+    turns.reverse()
+    return json.dumps(turns, ensure_ascii = False)
 
 
 def _research_attachments(thread_id: str, user_message_id: str, question: str) -> list[str]:
@@ -2389,11 +2424,12 @@ class ResearchSupervisor:
                 ),
             )
         ]
-        planning_context = conversation_context[
-            : _trimmable_budget(
+        planning_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 planning_total, len(planner_system) + len(planning_question), _MAX_CONTEXT_CHARS
-            )
-        ]
+            ),
+        )
         response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
             run,
             [
@@ -2671,11 +2707,12 @@ class ResearchSupervisor:
                 evidence_chars = _trimmable_budget(
                     decision_total, decision_scaffold, _MAX_SYNTHESIS_EVIDENCE_CHARS
                 )
-                decision_context = conversation_context[
-                    : _trimmable_budget(
+                decision_context = _fit_conversation_context(
+                    conversation_context,
+                    _trimmable_budget(
                         decision_total, decision_scaffold + evidence_chars, _MAX_CONTEXT_CHARS
-                    )
-                ]
+                    ),
+                )
                 (
                     decision,
                     decision_reasoning,
@@ -3016,8 +3053,16 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
         await self._check_active(run["id"])
+        attachments_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
-            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+            # Undeduplicated: a paste already inlined in the question is still the user's material.
+            attached = await asyncio.to_thread(
+                _research_attachments, run["threadId"], run["userMessageId"], ""
+            )
+            readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+            if not readable:
+                raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+            attachments_are_only_evidence = all(text in attachments for text in readable)
         web_entries = [
             f"{index}. Title: {_citation_title(source, source['url'])}\n   URL: {source['url']}"
             for index, source in enumerate(sources, 1)
@@ -3079,6 +3124,11 @@ class ResearchSupervisor:
             if attachments
             else ""
         )
+        if (
+            attachments_are_only_evidence
+            and not _ATTACHMENT_WRAPPER_LINE.sub("", attachment_text).strip()
+        ):
+            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
         attachments_block = (
             f"<user_attachments>\n{_shield_untrusted(attachment_text)}\n</user_attachments>\n\n"
             if attachment_text
@@ -3098,13 +3148,14 @@ class ResearchSupervisor:
             audit_scaffold_chars,
             _run_inference_request(run),
         )
-        audit_conversation_context = conversation_context[
-            : _trimmable_budget(
+        audit_conversation_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 total_budget,
                 audit_scaffold_chars + len(audit_evidence_text) + len(audit_state_json),
                 _MAX_CONTEXT_CHARS,
-            )
-        ]
+            ),
+        )
         (
             audit_response,
             audit_reasoning,
@@ -3177,16 +3228,17 @@ class ResearchSupervisor:
             report_scaffold_chars,
             _run_inference_request(run),
         )
-        synthesis_conversation_context = conversation_context[
-            : _trimmable_budget(
+        synthesis_conversation_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 total_budget,
                 report_scaffold_chars
                 + len(evidence_text)
                 + len(synthesis_audit_json)
                 + len(synthesis_state_json),
                 _MAX_CONTEXT_CHARS,
-            )
-        ]
+            ),
+        )
         synthesis_messages = [
             {
                 "role": "system",

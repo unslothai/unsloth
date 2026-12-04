@@ -16,6 +16,7 @@ import re
 import threading
 import weakref
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ATTN_AUTO = "auto"
 ATTN_NATIVE = "native"
@@ -2630,8 +2631,7 @@ def _sage_reroute_reason(query: Any, key: Any, value: Any, attn_mask: Any) -> Op
 def _note_reroute(label: str, reason: str, counts: dict, logged: set) -> None:
     """Count and log once per reason. Eager only: under torch.compile it would be a traced side effect."""
     try:
-        import torch
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
     except Exception:  # noqa: BLE001
         pass
@@ -2868,8 +2868,7 @@ def _with_rocm_flash_replicas(dits: list) -> list:
 
 def _compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

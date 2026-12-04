@@ -481,9 +481,8 @@ def unsloth_fused_dpo_concatenated_forward(
             )
 
     if getattr(args, "rpo_alpha", None) is not None or "sft" in loss_type:
-        # F.cross_entropy(chosen logits[:, :-1], labels[:, :-1], ignore_index = 0), mean over kept tokens.
-        chosen_labels = labels[:num_examples, :-1]
-        keep = chosen_labels != 0
+        # Mask by completion, not token id: legacy TRL's ``ignore_index = 0`` dropped real id-0 tokens.
+        keep = loss_mask[:num_examples, :-1]
         output["nll_loss"] = -(unrolled_logps[:num_examples, :-1] * keep).sum() / keep.sum()
 
     if "ipo" in loss_type:
@@ -491,21 +490,22 @@ def unsloth_fused_dpo_concatenated_forward(
 
     ld_alpha = getattr(args, "ld_alpha", None)
     if ld_alpha is not None and not is_ref_model:
-        completion_lengths = loss_mask.sum(dim = 1)
-        chosen_lengths = completion_lengths[:num_examples]
-        rejected_lengths = completion_lengths[num_examples:]
-        public_lengths = torch.min(chosen_lengths, rejected_lengths)
-        public_lengths = torch.cat([public_lengths, public_lengths], dim = 0)
-        seq_len = per_token_logps.size(1)
-        position_ids = torch.arange(seq_len, device = per_token_logps.device).expand_as(
-            per_token_logps
-        )
-        ld_mask = position_ids < public_lengths.unsqueeze(1)
-        mask = position_ids < completion_lengths.unsqueeze(1)
-        front_mask = (ld_mask & mask).float()
-        rear_mask = (~ld_mask & mask).float()
-        front_logps = (per_token_logps * front_mask).sum(dim = 1)
-        rear_logps = (per_token_logps * rear_mask).sum(dim = 1)
+        # LD positions count from the first completion token (TRL 1.x), not absolute position.
+        if padding_free:
+            comp_mask = loss_mask.new_zeros(attention_mask.shape)
+            comp_mask[attention_mask.bool()] = torch.roll(loss_mask, shifts = 1, dims = 1)[0]
+        else:
+            comp_mask = torch.roll(loss_mask, shifts = 1, dims = 1)
+        comp_mask = comp_mask[:, 1:]
+        comp_pos = comp_mask.cumsum(dim = 1)
+        comp_lens = comp_mask.sum(dim = 1)
+        public_lengths = torch.minimum(comp_lens[:num_examples], comp_lens[num_examples:])
+        public_lengths = torch.cat([public_lengths, public_lengths], dim = 0).unsqueeze(1)
+        front_mask = comp_mask & (comp_pos <= public_lengths)
+        rear_mask = comp_mask & (comp_pos > public_lengths)
+        ld_logps = per_token_logps[:, 1:]
+        front_logps = (ld_logps * front_mask).sum(dim = 1)
+        rear_logps = (ld_logps * rear_mask).sum(dim = 1)
         all_logps = front_logps + ld_alpha * rear_logps
 
     output["chosen_logps"] = all_logps[:num_examples]

@@ -134,6 +134,7 @@ def test_routes_that_hand_a_hub_id_to_transformers_check_the_raw_config():
         i
         for i in range(len(source))
         if source.startswith("_refuse_network_share_raw_adapter_base(\n", i)
+        and not source.startswith("def ", i - 4)
     ]
     assert len(calls) == 2
     for c in calls:
@@ -191,3 +192,32 @@ def test_text_diffusion_loader_refuses_a_hub_adapter_with_unc_base(monkeypatch):
     with pytest.raises(ValueError, match = "network share"):
         diffusion.FastDiffusionModel.from_pretrained("someone/adapter")
     assert opened == []
+
+
+def test_modelscope_download_is_checked_under_its_repo_id(windows, monkeypatch, tmp_path):
+    import json
+
+    utils = pytest.importorskip("transformers.utils")
+    monkeypatch.setattr(utils, "find_adapter_config_file", lambda name, **kwargs: None)
+    guard = _helper("_refuse_network_share_raw_adapter_base")
+    config = tmp_path / "adapter_config.json"
+    config.write_text(json.dumps({"base_model_name_or_path": r"\\evil.example\share\m"}))
+    with pytest.raises(ValueError, match = "network share"):
+        guard("someone/adapter", local_dir = str(tmp_path))
+    config.write_text(json.dumps({"base_model_name_or_path": "owner/base"}))
+    guard("someone/adapter", local_dir = str(tmp_path))
+    guard("someone/model", local_dir = str(tmp_path / "missing"))
+
+
+def test_modelscope_routes_check_the_download_before_loading():
+    source = LOADER.read_text(encoding = "utf-8")
+    start = source.index("        def _dispatch_diffusion():")
+    body = source[start : source.index("FastDiffusionModel.from_pretrained(", start)]
+    # The legacy diffusion_gemma fallback dispatches before the FastModel check runs.
+    assert "_refuse_network_share_raw_adapter_base(modelscope_repo_id, modelscope_dir)" in body
+    assert (
+        source.count(
+            "modelscope_repo_id or model_name,\n                local_dir = modelscope_dir,"
+        )
+        == 2
+    )

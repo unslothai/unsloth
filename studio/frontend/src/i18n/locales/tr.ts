@@ -4608,7 +4608,10 @@ export const tr = {
       reasonTypeMismatch:
         "Bu model, önceki adımda seçilen eğitim türüyle eşleşmiyor.",
       reasonEmptyId: "Bir model kimliği veya yerel model yolu girin.",
-      reasonGguf: "GGUF modelleri eğitim için kullanılamaz.",
+      reasonGguf:
+        "Yalnızca bu cihaza önceden indirilmiş bir GGUF eğitilebilir. Önce Sohbet'te indirin.",
+      reasonGgufNeedsLora:
+        "Bir GGUF üzerinde eğitim, GGUF'un kendi ağırlıkları üzerinde bir LoRA eğitir. Eğitim yöntemi olarak LoRA'yı seçin.",
       reasonAdapter:
         "Adaptör çıktıları temel eğitim modeli olarak kullanılamaz.",
       reasonNotTrainable: "Bu cihazdaki model eğitilemez.",
@@ -5596,15 +5599,13 @@ export const tr = {
       projectNone: "Yok",
       model: "Model",
       modelLoaded: "Hangi model yüklüyse",
-      modelOnDevice: "Bu cihazda",
       modelNote:
         "Görev çalıştığında bu model yüklü değilse Unsloth önce size sorar.",
       modelNoteAllowed:
         "Bu modeli yalnızca siz Unsloth'tan uzaktayken yükler, ardından önceki modelinizi geri getirir.",
-      modelEmpty:
-        "Başka bir model seçmek için Model merkezinden bir model indirin veya bir bağlantı ekleyin.",
       modelMissing: "{model} (bu cihazda değil)",
       modelIncompatible: "{model} (metin çıktısını desteklemiyor)",
+      modelAdapter: "{model} bir bağdaştırıcıdır. Birleştirdiğiniz veya dışa aktardığınız modeli seçin.",
       allowLoad: "Uzaktayken otomatik olarak geçiş yap",
       allowLoadHint:
         "Bu görevin zamanı geldiğinde ve Unsloth'u 5 dakikadır kullanmadıysanız, bu modeli sormadan yükler, görevi çalıştırır ve ardından önceki modelinize geri döner. O sırada Unsloth'u kullanıyor veya eğitim yapıyorsanız çalıştırma atlanır ve modelinize dokunulmaz. Kapalıyken Unsloth yüklemeden önce sorar.",

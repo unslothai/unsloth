@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
 
@@ -67,7 +68,7 @@ export interface LoadModelRequest {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   model_path: string;
   load_request_id?: string | null;
 
@@ -234,7 +235,7 @@ export interface LoadModelResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   evicted?: string[];
   is_npu?: boolean;
@@ -282,6 +283,7 @@ export interface LoadModelResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
@@ -365,7 +367,7 @@ export interface InferenceStatusResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   is_npu?: boolean;
   /** What the resident NPU load asked FastFlowLM for; null is its default. */
@@ -440,6 +442,7 @@ export interface InferenceStatusResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   chat_template?: string | null;
   context_length?: number | null;

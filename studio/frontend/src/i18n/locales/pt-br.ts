@@ -4334,7 +4334,10 @@ export const ptBR = {
       reasonEmptyId: "Informe um ID de modelo ou um caminho de modelo local.",
       reasonInvalidHubId:
         "Insira um ID válido de modelo do Hugging Face: repositório ou proprietário/repositório, sem pontos ou hifens consecutivos e sem o sufixo .git (no máximo 96 caracteres por parte).",
-      reasonGguf: "Modelos GGUF não podem ser treinados.",
+      reasonGguf:
+        "Só é possível treinar um GGUF já baixado neste dispositivo. Baixe-o primeiro no Chat.",
+      reasonGgufNeedsLora:
+        "Treinar em um GGUF treina uma LoRA sobre os pesos do próprio GGUF. Escolha LoRA como método de treinamento.",
       reasonAdapter:
         "Saídas de adaptadores não podem ser usadas como modelos base para treinamento.",
       reasonNotTrainable:
@@ -5284,12 +5287,11 @@ export const ptBR = {
       projectNone: "Nenhum",
       model: "Modelo",
       modelLoaded: "O modelo que estiver carregado",
-      modelOnDevice: "Neste dispositivo",
       modelNote: "Se este modelo não estiver carregado quando a tarefa rodar, o Unsloth pergunta antes.",
       modelNoteAllowed: "Muda para este modelo só enquanto você não usa o Unsloth e depois volta ao que você tinha.",
-      modelEmpty: "Baixe um modelo no Model Hub ou adicione uma conexão para escolher outro.",
       modelMissing: "{model} (não está neste dispositivo)",
       modelIncompatible: "{model} (não oferece suporte a saída de texto)",
+      modelAdapter: "{model} é um adaptador. Escolha o modelo em que você o mesclou ou para o qual o exportou.",
       allowLoad: "Trocar automaticamente quando eu estiver fora",
       allowLoadHint:
         "Quando esta tarefa vence e você não usa o Unsloth há 5 minutos, ela carrega este modelo sem perguntar, executa a tarefa e depois volta para o modelo que você tinha. Se você estiver usando o Unsloth ou treinando nesse momento, a execução é pulada e seu modelo fica como está. Desativado, o Unsloth pergunta antes de carregar.",

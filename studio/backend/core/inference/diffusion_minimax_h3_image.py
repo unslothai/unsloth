@@ -38,6 +38,7 @@ from typing import Any, Callable, Optional, Sequence
 from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = get_logger(__name__)
 
@@ -638,7 +639,7 @@ def _grid_embedder_class() -> Any:
             dist = (t - grid[None, :]).abs()
             best, index = dist.min(dim = 1)
             # A timestep off the grid has no table row: refuse rather than return a neighbour's modulation.
-            if not torch.compiler.is_compiling() and bool((best > 1e-6).any()):
+            if not _thread_compiling() and bool((best > 1e-6).any()):
                 raise ValueError(
                     "MiniMax-H3-Image's AdaLN table holds only the reference sampler's timesteps for 1 to "
                     f"{H3_IMAGE_MAX_STEPS} steps; got timesteps {timestep.tolist()}"
@@ -1069,6 +1070,14 @@ def reference_noise(rows: Any, seed: int) -> Any:
 
 
 VAE_ENCODE_HALF_ENV = "UNSLOTH_H3_IMAGE_VAE_ENCODE_HALF"
+
+
+def _reference_cache_key(image: Any, array: Any, vae: Any, vae_dtype: Any, device: Any) -> tuple:
+    digest = (
+        getattr(image, "digest", None)
+        or hashlib.blake2b(array.tobytes(), digest_size = 16).hexdigest()
+    )
+    return (id(vae), str(vae_dtype), str(device), tuple(array.shape), digest)
 
 
 def reference_encode_dtype(device: Any, vae: Any = None) -> Any:
@@ -2653,6 +2662,33 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         stats = getattr(cache, "stats", None)
         return int(stats.get("hits", 0)) if isinstance(stats, dict) else 0
 
+    def _cached_references(self, images: list, device: Any) -> Optional[list]:
+        """Cached latents if every picture hits, else None; a miss counts and reorders nothing."""
+        import numpy as np
+
+        cache = self.__dict__.get("_unsloth_h3_ref_posteriors")
+        vae = getattr(self, "vae", None)
+        if not images or not cache or vae is None or not ref_cache_enabled():
+            return None
+        vae_dtype = reference_encode_dtype(device, vae)
+        r = H3_IMAGE_VAE_SCALE
+        keys = []
+        for image in images:
+            array = np.asarray(image)
+            if array.shape[0] % (2 * r) or array.shape[1] % (2 * r):
+                return None
+            key = _reference_cache_key(image, array, vae, vae_dtype, device)
+            if key not in cache:
+                return None
+            keys.append(key)
+        stats = self.__dict__.setdefault("_unsloth_h3_ref_stats", {"hits": 0, "misses": 0})
+        out = []
+        for key in keys:
+            cache.move_to_end(key)
+            stats["hits"] += 1
+            out.append(cache[key])
+        return out
+
     def _encode_references(self, images: list) -> list:
         """Normalized reference latents ``(1, C, h, w)`` float32, one per picture (sized to multiples of 32 by
         ``prepare_references``). The posterior sample is seeded, so the whole latent is cached per picture."""
@@ -2660,6 +2696,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         import torch
 
         device = self._device()
+        cached = self._cached_references(images, device)
+        if cached is not None:
+            return cached
         vae = self._enter("vae")
         try:
             vae_dtype = reference_encode_dtype(device, vae)
@@ -2678,13 +2717,11 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     raise ValueError(
                         f"a reference must be sized to multiples of {2 * r} pixels, got {array.shape[1]}x{array.shape[0]}"
                     )
-                key = None
-                if ref_cache_enabled():
-                    digest = (
-                        getattr(image, "digest", None)
-                        or hashlib.blake2b(array.tobytes(), digest_size = 16).hexdigest()
-                    )
-                    key = (id(vae), str(vae_dtype), str(device), tuple(array.shape), digest)
+                key = (
+                    _reference_cache_key(image, array, vae, vae_dtype, device)
+                    if ref_cache_enabled()
+                    else None
+                )
                 cache = self.__dict__.setdefault("_unsloth_h3_ref_posteriors", OrderedDict())
                 stats = self.__dict__.setdefault("_unsloth_h3_ref_stats", {"hits": 0, "misses": 0})
                 latents = cache.get(key) if key is not None else None
@@ -4042,9 +4079,10 @@ def resolve_dit_scheme(
         if req in QUANT_SCHEMES:
             return None, f"{req} needs a CUDA device; {dev.type} runs bf16"
         return None, f"{dev.type}: bf16"
-    try:
-        import torchao  # noqa: F401
-    except Exception:  # noqa: BLE001 - torchao absent
+    from .diffusion_precision import torchao_quantize_importable
+
+    # Not a bare import: on Windows ROCm torchao is Studio's stub, which imports but cannot quantize.
+    if not torchao_quantize_importable():
         return None, "torchao unavailable: bf16"
     if req == "fp8":
         cap = torch.cuda.get_device_capability(dev)

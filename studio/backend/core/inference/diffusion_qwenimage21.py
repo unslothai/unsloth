@@ -18,6 +18,7 @@ import weakref
 from typing import Any, Optional
 
 from .diffusion_autoopt.patches import source_digest
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FAST_STEP_ENV = "UNSLOTH_DIFFUSION_Q21_FAST_STEP"
 COMPACT_KV_ENV = "UNSLOTH_DIFFUSION_Q21_COMPACT_KV"
@@ -193,8 +194,12 @@ def warming_mixed_lengths():
 
 
 def _note_mixed_forward(model: Any, rows: int) -> None:
-    import torch
-    if not torch.compiler.is_compiling() and _blocks_compiled(model):
+    from .diffusion_batch_race import stance_forced_eager
+
+    # A forced-eager forward compiled nothing: marking it would let a later request compile this signature.
+    if stance_forced_eager():
+        return
+    if not _thread_compiling() and _blocks_compiled(model):
         model.__dict__.setdefault(MIXED_WARM_ATTR, set()).add(int(rows))
 
 
@@ -437,9 +442,11 @@ def _cached_core(
 
     batch_size = hidden_states.shape[0]
     device = hidden_states.device
-    hidden_states = model.img_in(hidden_states)
-    full = torch.empty((batch_size, total, hidden_states.shape[2]), dtype = text_dtype, device = device)
-    full[:, prefix_len:] = hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :]
+    # Project only the target tokens (references live in the prefix K/V). Copy first: a strided slice (batch > 1 with
+    # references) takes another GEMM path that is slower and not bit-identical to the stock full projection.
+    target = hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :].contiguous()
+    hidden_states = model.img_in(target)
+    joint_hidden_states = hidden_states.to(text_dtype)
 
     timestep = timestep.to(hidden_states.dtype)
     timestep = torch.cat([timestep, timestep.new_zeros(1)], dim = 0)
@@ -455,7 +462,6 @@ def _cached_core(
     block_modulation, block_rows = modulation, modulation_mask
     if broadcast_modulation:
         block_modulation, block_rows = modulation[:-1], None
-    joint_hidden_states = full[:, prefix_len:]
     for index_block, block in enumerate(model.transformer_blocks):
         joint_hidden_states = block(
             hidden_states = joint_hidden_states,
@@ -722,7 +728,7 @@ def _make_forward(mod: Any, stock: Any) -> Any:
     ):
         if kv_cache_mode == GRAPH_STEP_MODE:
             return _graph_step(self, **kv_cache)
-        if torch.is_grad_enabled() or torch.compiler.is_compiling() or fast_step_disabled():
+        if torch.is_grad_enabled() or _thread_compiling() or fast_step_disabled():
             return stock_inner(
                 self,
                 hidden_states,
@@ -989,7 +995,7 @@ def share_prefix_rows(entries: Any) -> int:
     import torch
 
     oom = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return 0
     if torch.cuda.is_available() and _capturing_on(torch.device("cuda")):
         return 0

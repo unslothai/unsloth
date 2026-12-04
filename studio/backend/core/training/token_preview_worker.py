@@ -193,23 +193,27 @@ def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, reque
     """IDs, labels, full lengths and masking for pre-tokenized rows, as training prepares them: truncated by
     prepare_pretokenized_dataset, trained where the rows' own labels say, else masked from input_ids."""
     from datasets import Dataset
-    from utils.datasets.pretokenized import has_custom_labels, prepare_pretokenized_dataset
+    from utils.datasets.pretokenized import (
+        _checked_masks,
+        effective_labels,
+        has_custom_labels,
+        prepare_pretokenized_dataset,
+        resolve_completion_only_loss,
+    )
 
     # Lengths after masked padding is trimmed, so only a real max_seq_length cut reads as truncation.
     dataset = prepare_pretokenized_dataset(Dataset.from_list(rows), max_seq_length = None)
     full_lengths = [len(ids) for ids in dataset["input_ids"]]
     dataset = prepare_pretokenized_dataset(dataset, max_seq_length = max_length)
     input_ids = [list(ids) for ids in dataset["input_ids"]]
-    if has_custom_labels(dataset):
-        return (
-            input_ids,
-            [list(row) for row in dataset["labels"]],
-            full_lengths,
-            {"applied": False, "notes": []},
-        )
-    if request.get("train_on_completions"):
+    custom = has_custom_labels(dataset)
+    if not custom and request.get("train_on_completions"):
         labels, masking = _mask(tokenizer, model_name, {"input_ids": input_ids})
         return input_ids, labels, full_lengths, masking
+    completion_only = resolve_completion_only_loss(dataset, request.get("completion_only_loss"))
+    if custom or _checked_masks(dataset.column_names, completion_only):
+        labels = [effective_labels(row, completion_only) for row in dataset]
+        return input_ids, labels, full_lengths, {"applied": False, "notes": []}
     return input_ids, [None] * len(input_ids), full_lengths, {"applied": False, "notes": []}
 
 

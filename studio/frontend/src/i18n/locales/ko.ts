@@ -4310,7 +4310,8 @@ export const ko = {
       reasonInvalidHubId:
         "유효한 Hugging Face 모델 ID를 입력하세요. 형식은 repo 또는 owner/repo이며, 마침표나 하이픈을 연속으로 쓸 수 없고 .git 접미사를 붙일 수 없습니다(각 부분 최대 96자).",
       reasonEmptyId: "모델 ID 또는 로컬 모델 경로를 입력하세요.",
-      reasonGguf: "GGUF 모델은 학습에 사용할 수 없습니다.",
+      reasonGguf: "이 기기에 이미 다운로드된 GGUF만 학습할 수 있습니다. 먼저 채팅에서 다운로드하세요.",
+      reasonGgufNeedsLora: "GGUF로 학습하면 GGUF 자체 가중치 위에서 LoRA를 학습합니다. 학습 방법으로 LoRA를 선택하세요.",
       reasonAdapter:
         "어댑터 출력은 기본 학습 모델로 사용할 수 없습니다.",
       reasonNotTrainable: "기기에 있는 이 모델은 학습할 수 없습니다.",
@@ -5244,12 +5245,11 @@ export const ko = {
       projectNone: "없음",
       model: "모델",
       modelLoaded: "로드되어 있는 모델",
-      modelOnDevice: "이 기기",
       modelNote: "작업 실행 시 이 모델이 로드되어 있지 않으면 먼저 묻습니다.",
       modelNoteAllowed: "Unsloth를 사용하지 않는 동안에만 이 모델로 전환하고, 끝나면 원래 모델로 돌아갑니다.",
-      modelEmpty: "다른 모델을 고르려면 Model Hub에서 모델을 다운로드하거나 연결을 추가하세요.",
       modelMissing: "{model} (이 기기에 없음)",
       modelIncompatible: "{model} (텍스트 출력 미지원)",
+      modelAdapter: "{model}은(는) 어댑터입니다. 병합하거나 내보낸 모델을 선택하세요.",
       allowLoad: "자리를 비우면 자동으로 전환",
       allowLoadHint:
         "이 작업 시간이 되었고 5분 동안 Unsloth를 사용하지 않았다면, 묻지 않고 이 모델을 로드해 작업을 실행한 뒤 원래 모델로 되돌립니다. 그때 Unsloth를 사용 중이거나 학습 중이면 실행을 건너뛰고 모델은 그대로 둡니다. 끄면 로드하기 전에 Unsloth가 묻습니다.",

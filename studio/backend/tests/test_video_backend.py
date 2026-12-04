@@ -9899,6 +9899,23 @@ def test_fp16_native_wan_is_planned_at_fp16_size(fake_runtime, monkeypatch):
     assert calls[0]["model_dense_mib"] == int(sum(components) * _MIB_PER_GB)
 
 
+@pytest.mark.parametrize(
+    "repo", ("Wan-AI/Wan2.2-T2V-A14B-Diffusers", "Wan-AI/Wan2.1-T2V-14B-Diffusers")
+)
+def test_fp16_native_wan_14b_is_planned_at_fp16_size(fake_runtime, monkeypatch, repo):
+    # sm75 (T4): the 14B Wan DiTs stay fp16 instead of the fp32 promotion (A14B 57.2 GB, not 114.4 GB).
+    from core.inference.diffusion_fp16_guard import FP16_GUARD_ENV
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(FP16_GUARD_ENV, raising = False)
+    _fp32_promoted_cuda_target(monkeypatch)
+    components = detect_video_family(repo).bf16_components_gb
+
+    calls = _capture_plan(monkeypatch)
+    VideoBackend().load_pipeline(repo, model_kind = "pipeline")
+    assert calls[0]["model_dense_mib"] == int(sum(components) * _MIB_PER_GB)
+
+
 def test_the_fp32_promotion_still_doubles_a_bf16_vae(fake_runtime, monkeypatch):
     # LTX-2 does not force fp32, so its VAE term IS a bf16 one and must keep scaling with the rest.
     from core.inference.video_families import detect_video_family

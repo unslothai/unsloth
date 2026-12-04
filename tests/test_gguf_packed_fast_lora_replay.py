@@ -71,3 +71,27 @@ def test_fused_lora_replay_releases_the_weight_through_dequantize(monkeypatch):
     assert "_unsloth_recompute_weight" not in state.__dict__
     assert torch.equal(dx, g @ kept)
     assert torch.allclose(dx, g @ module.weight)
+
+
+def test_traced_fused_lora_keeps_one_graph_and_leaves_a_replay_weight():
+    from unsloth.kernels.utils import matmul_lora
+
+    module = _cpu_linear()
+    state = module.mxfp4_quant_state()
+    W = module.weight_packed
+    x = torch.randn(16, 256)
+    fn = lambda x: matmul_lora(x, W, state, None, None, None) * 2
+    torch._dynamo.reset()
+    try:
+        explain = torch._dynamo.explain(fn)(x)
+        assert explain.graph_break_count == 0, [str(r.reason)[:200] for r in explain.break_reasons]
+        # An eager replay's kept decode belongs to its own dX; a traced call never consumes it.
+        kept = torch.zeros(1)
+        state.__dict__["_unsloth_recompute_weight"] = kept
+        torch._dynamo.reset()
+        y = torch.compile(fn, backend = "eager", fullgraph = True)(x)
+        assert state.__dict__.get("_unsloth_recompute_weight") is kept
+        assert torch.allclose(y, 2 * (x @ module.weight.t()))
+    finally:
+        state.__dict__.pop("_unsloth_recompute_weight", None)
+        torch._dynamo.reset()

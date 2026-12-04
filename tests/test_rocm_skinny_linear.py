@@ -937,6 +937,40 @@ def test_sum_only_reduce_gets_fixed_lora_arguments(hip):
     assert keys == {(0, 0, 0, 0.0, 16)}, keys
 
 
+@pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
+@pytest.mark.parametrize("hip", ["7.0", None])
+def test_split_k_lora_after_reduce_by_rank(hip):
+    mod = _load(hip = hip)
+    calls = []
+
+    class Rec:
+        def __init__(self, name):
+            self.name = name
+
+        def __getitem__(self, grid):
+            return lambda *a, **k: calls.append((self.name, k))
+
+    mod._skinny_linear_kernel = Rec("main")
+    mod._splitk_reduce_kernel = Rec("reduce")
+    X, W = torch.randn(4, 512).half(), torch.randn(64, 512).half()
+    got = {}
+    for R in (16, 32, 48, 64, 128):
+        calls.clear()
+        mod._launch(
+            X,
+            W,
+            torch.randn(R, 512).half(),
+            torch.randn(64, R).half(),
+            2.0,
+            None,
+            (64, 64, 2, 2, 2),
+        )
+        ((_, k),) = [c for c in calls if c[0] == "reduce"]
+        got[R] = k["LORA_IN_REDUCE"]
+    want = {R: (hip is None or R > 32) for R in got}
+    assert got == want, got
+
+
 def test_launch_oom_and_device_errors_raise_and_do_not_latch(monkeypatch):
     """OOM goes to the caller's recovery (generate()'s graph-OOM eager redo), and a HIP launch error is not
     hidden: neither returns None nor turns the kernel off. Only a compile failure falls back and latches."""
