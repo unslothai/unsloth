@@ -556,7 +556,8 @@ def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
     elif model_claimed:
         pinned_repo_id = canonical_model_repo_id(model_name)
         pin = _resolve_model_snapshot(model_name, config.get("model_local_path"))
-        if pin is None:
+        # GGUF snapshots have no config.json, so a None pin is expected here.
+        if pin is None and not config.get("gguf_file"):
             warnings.append(
                 f"Cached copy of {model_name} not found on disk; downloading from Hugging Face."
             )
