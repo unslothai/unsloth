@@ -752,7 +752,7 @@
       "sink": "spec_from_file_location",
       "digest": "be603db04b5469ca",
       "count": 1,
-      "reason": "Standalone fallback when loaded without its package (tests): loads the sibling _residual_width.py beside this shipped file, path built from __file__."
+      "reason": "Standalone fallback when loaded by path (tests): loads Unsloth's own sibling _residual_width.py beside this file, path built from __file__; no caller input selects it."
     },
     {
       "file": "unsloth/models/_utils.py",
