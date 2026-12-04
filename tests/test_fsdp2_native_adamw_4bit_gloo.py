@@ -49,7 +49,6 @@ def _load_adamw_4bit():
 
 def _full_params(model):
     from torch.distributed.tensor import DTensor
-
     return {
         n: (p.full_tensor() if isinstance(p, DTensor) else p).detach().clone()
         for n, p in model.named_parameters()
@@ -137,7 +136,9 @@ def _tp_case(rank):
     for name in ("adamw", "adamw_4bit"):
         torch.manual_seed(0)
         model = torch.nn.Sequential(
-            torch.nn.Linear(256, 512, bias = False), torch.nn.GELU(), torch.nn.Linear(512, 256, bias = False)
+            torch.nn.Linear(256, 512, bias = False),
+            torch.nn.GELU(),
+            torch.nn.Linear(512, 256, bias = False),
         )
         parallelize_module(model, mesh, {"0": ColwiseParallel(), "2": RowwiseParallel()})
         opt = (
@@ -157,17 +158,88 @@ def _tp_case(rank):
         out[name] = losses
         if name == "adamw_4bit":
             out["state_4bit"] = _kinds(opt)[0]
-    out["max_rel_vs_adamw"] = max(abs(a - b) / abs(b) for a, b in zip(out["adamw_4bit"], out["adamw"]))
+    out["max_rel_vs_adamw"] = max(
+        abs(a - b) / abs(b) for a, b in zip(out["adamw_4bit"], out["adamw"])
+    )
     return out
+
+
+def _trainer_run(
+    A,
+    tmp,
+    resume_from = None,
+):
+    from datasets import Dataset
+    from test_fsdp2_native_trainer_args_gloo import _install_wrapped_trainer_init
+    from test_fsdp2_native_trainer_ckpt_gloo import _model as _ckpt_model
+    from transformers import Trainer, TrainingArguments
+
+    _install_wrapped_trainer_init()
+    rows = [{"input_ids": list(range(5, 37)), "labels": list(range(5, 37))}] * 8
+    args = TrainingArguments(
+        output_dir = os.path.join(tmp, "out"),
+        report_to = [],
+        use_cpu = True,
+        optim = "adamw_torch",
+        max_steps = 4,
+        learning_rate = 1e-3,
+        per_device_train_batch_size = 1,
+        lr_scheduler_type = "linear",
+        save_strategy = "steps",
+        save_steps = 2,
+        logging_steps = 1,
+        seed = 0,
+        data_seed = 0,
+    )
+    A.mark_adamw_4bit(args)  # what UnslothTrainingArguments(optim = "adamw_4bit_unsloth") does
+    trainer = Trainer(
+        model = _ckpt_model(False, 1, tmp), args = args, train_dataset = Dataset.from_list(rows)
+    )
+    trainer.train(resume_from_checkpoint = resume_from)
+    return trainer
+
+
+def _trainer_case(native, rank, tmp):
+    """Trainer with optim = "adamw_4bit_unsloth" under native FSDP2: save_steps checkpoint and resume."""
+    import torch.distributed as dist
+    from test_fsdp2_native_trainer_ckpt_gloo import _stub_unsloth_save
+
+    A = _load_adamw_4bit()
+    _stub_unsloth_save()
+    trainer = _trainer_run(A, tmp)
+    inner = native._inner_optimizer(trainer.optimizer)
+    model = native._native_root(trainer.model)
+    res = {
+        "cls": type(inner).__name__,
+        "native": native.is_native_fsdp2(trainer.model),
+        "losses": [h["loss"] for h in trainer.state.log_history if "loss" in h],
+        "state_4bit": _kinds(inner)[0],
+    }
+    final = _full_params(model)
+    ckpt = os.path.join(tmp, "out", "checkpoint-2")
+    res["ckpt"] = os.path.isfile(os.path.join(ckpt, "optimizer.pt"))
+    dist.barrier()
+    resumed = _trainer_run(A, tmp, resume_from = ckpt)
+    again = _full_params(native._native_root(resumed.model))
+    res["resume_state_4bit"] = _kinds(native._inner_optimizer(resumed.optimizer))[0]
+    res["resume_max_diff"] = max((again[n] - final[n]).abs().max().item() for n in final)
+    res["param_scale"] = max(final[n].abs().max().item() for n in final)
+    res["resume_steps"] = resumed.state.global_step
+    return res
 
 
 def _worker(rank, world, port, out, tmp):
     dist = _init(rank, world, port, timeout = 120)
     try:
-        out.put((rank, _tp_case(rank) if tmp is None else _case(_load_native(), rank, tmp)))
+        if tmp is None:
+            r = _tp_case(rank)
+        elif tmp.endswith("trainer"):
+            r = _trainer_case(_load_native(), rank, tmp)
+        else:
+            r = _case(_load_native(), rank, tmp)
+        out.put((rank, r))
     except BaseException as exc:
         import traceback
-
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))
     finally:
         try:
@@ -176,7 +248,11 @@ def _worker(rank, world, port, out, tmp):
             pass
 
 
-def _run(tmp, world = 2, timeout = 600):
+def _run(
+    tmp,
+    world = 2,
+    timeout = 600,
+):
     import queue
 
     import torch.multiprocessing as mp
@@ -226,3 +302,15 @@ def test_tensor_parallel_steps_4bit_adamw_on_local_shards():
     for rank, r in _run(None).items():
         assert r["state_4bit"] == 2, r
         assert r["max_rel_vs_adamw"] < 2e-2, r
+
+
+def test_trainer_4bit_adamw_checkpoints_and_resumes_under_native_fsdp2(tmp_path):
+    pytest.importorskip("datasets")
+    tmp = tmp_path / "trainer"
+    tmp.mkdir()
+    for rank, r in _run(str(tmp)).items():
+        assert r["native"] and r["cls"] == "AdamW4bitFromTrainer", r
+        assert r["state_4bit"] > 0 and r["resume_state_4bit"] == r["state_4bit"], r
+        assert len(r["losses"]) == 4 and all(x == x for x in r["losses"]), r
+        assert r["ckpt"] and r["resume_steps"] == 4, r
+        assert r["resume_max_diff"] < 1e-3 * r["param_scale"], r
