@@ -6394,7 +6394,7 @@ def _checkpoint_tensor_index(checkpoint_dir):
 
 
 def _group_of_state_dict_key(key):
-    # Conversions never fuse or split across numbered blocks, so each block is reverted as one group.
+    # Conversions never fuse or split across numbered blocks, so each block reverts as one group.
     parts = key.split(".")
     for i, part in enumerate(parts):
         if part.isdigit():
@@ -6403,7 +6403,6 @@ def _group_of_state_dict_key(key):
 
 
 def restore_converted_checkpoint_weights(model, checkpoint_dir):
-    """Restore converted-layout tensors into `model` by reverting element ids; returns restored keys."""
     import torch
 
     try:
@@ -6472,7 +6471,6 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
                     continue
                 first = bisect.bisect_right(starts, lo) - 1
                 if first == bisect.bisect_right(starts, hi) - 1:
-                    # Usual case (one expert's slice of a fused tensor): no per-element owner search.
                     parts = [(first, slice(None))]
                 else:
                     owner = torch.searchsorted(starts_t, where, right = True) - 1
@@ -6501,7 +6499,6 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
 
 
 def patch_trainer_resume_converted_weights():
-    """transformers 5: Trainer resume / load_best_model_at_end left converted (MoE expert) weights stale."""
     if importlib.util.find_spec("transformers") is None:
         return
     try:
@@ -6526,7 +6523,6 @@ def patch_trainer_resume_converted_weights():
         model = trainer.model if model is None else model
         while hasattr(model, "module") and not hasattr(model, "config"):
             model = model.module
-        # PEFT checkpoints hold an adapter, loaded by name through PEFT.
         if hasattr(model, "peft_config") or not hasattr(model, "state_dict"):
             return None
         return model
@@ -6544,7 +6540,6 @@ def patch_trainer_resume_converted_weights():
                 restored = []
         if not restored:
             return call()
-        # The plain load reports the restored tensors as missing and their saved names as unexpected.
         import types as _types
 
         restored_set = set(restored)

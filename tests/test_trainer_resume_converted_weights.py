@@ -23,7 +23,7 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _load_import_fixes():
-    # By path: importing the unsloth package needs an accelerator.
+    # By path: importing unsloth needs an accelerator.
     spec = importlib.util.spec_from_file_location(
         "unsloth_import_fixes_resume_under_test", _REPO_ROOT / "unsloth" / "import_fixes.py"
     )
@@ -165,7 +165,6 @@ def _straight_and_resumed(tmp_path):
 
 
 def test_trainer_resume_matches_a_straight_run(tmp_path, patched):
-    # Unpatched transformers 5: the experts keep their step-0 values on resume.
     straight, resumed, _ = _straight_and_resumed(tmp_path / "plain")
     assert any(".experts." in k for k in _equal(straight, resumed))
 
