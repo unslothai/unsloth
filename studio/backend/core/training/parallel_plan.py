@@ -773,18 +773,18 @@ def _parse_spec(raw: str, world: int) -> dict:
     sizes["dp"] = dp
     translate = getattr(env, "translate", None)
     if translate is not None and sizes["ep"] > 1:
-        # Core's own launch-time check (ep must divide the dp x cp ranks), so the run is refused before any spawn.
+        # Core's launch-time ep divisibility check, so the run is refused before any spawn. Its other refusals
+        # (ep x tp / pp / fsdp) are left to _core_check, which names them parallel_unsupported with a hint.
         try:
             translate(spec, environ = {"WORLD_SIZE": str(world)})
         except ValueError as exc:
-            if "must divide" not in str(exc):
-                raise ParallelPlanError("parallel_mode_unavailable", CUSTOM, str(exc)) from None
-            raise ParallelPlanError(
-                "parallel_world_mismatch",
-                CUSTOM,
-                f"The layout {raw!r} splits the experts over ep={sizes['ep']} GPUs, which must divide the "
-                f"{dp * sizes['cp']} data-parallel GPUs; this run has {world}.",
-            ) from None
+            if "must divide" in str(exc):
+                raise ParallelPlanError(
+                    "parallel_world_mismatch",
+                    CUSTOM,
+                    f"The layout {raw!r} splits the experts over ep={sizes['ep']} GPUs, which must divide the "
+                    f"{dp * sizes['cp']} data-parallel GPUs; this run has {world}.",
+                ) from None
     sizes["fsdp"] = bool(spec.get("fsdp")) or int(spec.get("dp_shard", 1) or 1) > 1
     sizes["cp_backend"] = spec.get("cp_backend")
     sizes["pp_schedule"] = spec.get("pp_schedule")
