@@ -6994,7 +6994,6 @@ def _clear_pi_user_resources(agent_dir: Path) -> None:
 
 
 def _pi_user_agent_dir(agent_dir: Path) -> tuple:
-    """(the user's own Pi agent directory, whether PI_CODING_AGENT_DIR named it)."""
     user_home = Path.home()
     configured = os.environ.get("PI_CODING_AGENT_DIR")
     configured = configured.strip() if configured else ""
@@ -7116,7 +7115,6 @@ def _read_pi_user_json(path: Path) -> Optional[dict]:
 
 
 def _merge_pi_user_entries(own: dict, user: dict, previous) -> list:
-    """Refresh the user's entries in own, keeping the session's. Returns the names copied."""
     for name in previous if isinstance(previous, list) else []:
         own.pop(name, None)
     copied = [name for name in user if name not in own]
@@ -7136,7 +7134,6 @@ def _link_pi_user_file(source: Path, target: Path) -> Optional[str]:
 
 
 def _share_pi_user_file(source: Optional[Path], target: Path, previous) -> Optional[dict]:
-    """Refresh one user credential file in the session, or drop it when source is None."""
     previous = previous if isinstance(previous, dict) else {}
     if target.is_symlink() or previous.get("mode") == "hardlink":
         with contextlib.suppress(OSError):
@@ -7185,7 +7182,6 @@ def _share_pi_user_file(source: Optional[Path], target: Path, previous) -> Optio
 
 
 def write_pi_user_providers(agent_dir: Path, share: bool) -> None:
-    """Share the user's own Pi providers and logins with the session, or undo it."""
     source, _ = _pi_user_agent_dir(agent_dir)
     if share and _wsl_windows_executable(["pi"]):
         typer.echo(
