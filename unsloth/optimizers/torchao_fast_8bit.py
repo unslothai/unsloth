@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchao's 8-bit Adam / AdamW (optim = "adamw_torch_8bit") stepped by Unsloth's Triton 8-bit Adam kernel,
-on torchao's own state.
-
-torchao's OptimState8bit holds the same bytes as bitsandbytes' blockwise 8-bit state: uint8 codes shaped like the
-weight, one float32 absmax per 256 elements, and the same dynamic maps (create_dynamic_map, equal values). So
-unsloth/kernels/adam8bit_blockwise.py steps those buffers in place, every quantized weight in one launch per weight
-dtype, instead of torchao's compiled step per weight (3.5x to 9x slower per optimizer step). The optimizer, its
-state and its state_dict() stay torchao's: a checkpoint resumes with or without this, in either direction.
-Weights torchao keeps unquantized (fewer than 4096 elements) with float32 moments (float32 weights) take the
-32-bit launch; DTensors, amsgrad and half-precision unquantized moments keep torchao's own step.
-The math is bitsandbytes' 8-bit Adam (same formula as torchao's, fp32 update, the decay factor 1 - lr * wd), with
-its quantization rounding (nearest code, first moment sign kept); bfloat16 weights round stochastically when
-torchao's bf16_stochastic_round is set, as Unsloth sets it.
-UNSLOTH_TORCHAO_FAST_8BIT=0 (read per step) keeps torchao's own step."""
+"""torchao's 8-bit Adam/AdamW, stepped by Unsloth's Triton kernel on torchao's own state (bitsandbytes' layout)."""
 
 import os
 import types
@@ -47,7 +34,6 @@ def _is_torchao_8bit(optimizer):
 
 
 def _state8(t):
-    """(codes, scale, qmap) of a plain torchao OptimState8bit with 256-element blocks, else None."""
     if type(t).__name__ != "OptimState8bit":
         return None
     codes, scale, qmap = (
@@ -83,7 +69,6 @@ def _kernels(device, dtypes):
 
 
 def _collect(optimizer):
-    """[(slot, group scalars, p, state, view)] of the weights this step covers, or None for none."""
     if len(optimizer.param_groups) > 4 or torch.compiler.is_compiling():
         return None
     if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
@@ -113,15 +98,13 @@ def _collect(optimizer):
                 or (device is not None and p.device != device)
             ):
                 continue
-            # float16 weights stay on torchao's step: it rounds once after decay and update, the reused kernel
-            # rounds after each, which can lose a whole small update in float16
+            # float16 stays on torchao's step: the kernel's extra rounding would lose small fp16 updates.
             if p.dtype not in (torch.float32, torch.bfloat16) or g.dtype != p.dtype:
                 continue
             if not p.is_contiguous() or not g.is_contiguous():
                 continue
             state = optimizer.state[p]
             if len(state) == 0:
-                # torchao's own initialisation
                 state["step"] = torch.tensor(0.0)
                 state["exp_avg"] = optimizer._new_buffer(p, True)
                 state["exp_avg_sq"] = optimizer._new_buffer(p, False)
@@ -141,14 +124,13 @@ def _collect(optimizer):
                     "qmap2": v[2],
                 }
             elif _dense32(exp_avg, p) and _dense32(exp_avg_sq, p):
-                # unquantized float32 moments (small weights): the 32-bit launch, not a compiled call per weight
                 view = {"state1": exp_avg, "state2": exp_avg_sq}
             else:
                 continue
             device = p.device
             view["step"] = int(state["step"].item())
             out.append((slot, scalars, p, state, view))
-    # weights sharing storage would be updated by independent programs of one launch: torchao's sequential step
+    # weights sharing storage would race in one launch: torchao's sequential step instead
     storages = [m[2].untyped_storage().data_ptr() for m in out]
     if len(set(storages)) != len(storages):
         return None
@@ -181,7 +163,6 @@ def _ptrs(p, view):
 
 
 def _fast_step(optimizer):
-    """Steps the covered weights; returns them (their gradients are then hidden from torchao's loop)."""
     members = _collect(optimizer)
     if members is None:
         return []
@@ -194,7 +175,7 @@ def _fast_step(optimizer):
     for slot, value, *_ in members:
         scalars[slot] = value
     group_scalars = [scalars[s] for s in slots]
-    by_kind = {}  # (weight dtype, 8-bit state)
+    by_kind = {}
     for m in members:
         by_kind.setdefault((m[2].dtype, "qmap1" in m[4]), []).append(m)
     plans = optimizer.__dict__.setdefault(_PLANS, {})
@@ -203,8 +184,7 @@ def _fast_step(optimizer):
     for (dtype, eight), part in by_kind.items():
         plan = plans.get((dtype, eight))
         if plan is None or not _plan_ok(plan, part) or plan.slots != [index[m[0]] for m in part]:
-            # one launch reads the first weight's maps: torchao builds the same ones for every weight (checked once
-            # per build, a device compare per weight per step would cost more than the launch)
+            # one launch reads the first weight's qmaps: compare on build (a per-step check costs more than the launch).
             if eight and any(
                 not torch.equal(m[4]["qmap1"], part[0][4]["qmap1"])
                 or not torch.equal(m[4]["qmap2"], part[0][4]["qmap2"])
@@ -222,8 +202,7 @@ def _fast_step(optimizer):
             plan.set_grads([m[2].grad for m in part])
             seeds = None
             if stochastic and dtype is torch.bfloat16:
-                # the default generator, as torchao's own rounding: the Trainer's rounding wrapper seeds it from the
-                # training seed and step, so a resumed run draws the same bits (a private generator would not)
+                # default generator, not a private one: the Trainer seeds it per step, so resumes draw the same bits.
                 seeds = torch.randint(0, 2**62, (len(part),)).tolist()
             plan.set_seeds(seeds)
             plan.launch(group_scalars)
@@ -243,8 +222,7 @@ def _fast_step(optimizer):
 
 
 def fast_torchao_8bit_step(optimizer):
-    """Route a torchao Adam8bit / AdamW8bit's quantized weights through Unsloth's Triton 8-bit Adam (one launch per
-    weight dtype). Returns True if it hooked the optimizer. Call before an LR scheduler wraps its step."""
+    """Hook torchao's 8-bit Adam/AdamW step; True if hooked. Call before an LR scheduler wraps optimizer.step."""
     if optimizer is None or not _is_torchao_8bit(optimizer) or optimizer.__dict__.get(_MARK):
         return False
     if int(getattr(optimizer, "block_size", 0)) != _BLOCK or "step" in vars(optimizer):

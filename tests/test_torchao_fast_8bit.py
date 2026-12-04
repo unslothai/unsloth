@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/optimizers/torchao_fast_8bit.py without a GPU: torchao's 8-bit state uses bitsandbytes' dynamic maps (the
-maps Unsloth's Triton 8-bit Adam is verified against, when bitsandbytes is installed), the hook installs once, and CPU weights (and the kill switch)
-keep torchao's own step bit for bit."""
-
 import importlib.util
 import os
 
@@ -50,7 +46,7 @@ def _run(
     opt = AdamW8bit([big, small], lr = 1e-3, weight_decay = 0.01)
     if hook:
         assert fast.fast_torchao_8bit_step(opt) is True
-        assert fast.fast_torchao_8bit_step(opt) is False  # once
+        assert fast.fast_torchao_8bit_step(opt) is False
     g = torch.Generator().manual_seed(1)
     for _ in range(steps):
         big.grad = torch.randn(big.shape, generator = g)
