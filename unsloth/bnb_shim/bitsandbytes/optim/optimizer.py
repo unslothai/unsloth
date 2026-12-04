@@ -427,6 +427,7 @@ def _multi_tensor_step(
             plan.set_seeds(seeds)
             rounded = rounded or seeds is not None
             plan.launch(group_scalars)
+            kernels.bump_versions([p for _, p, _ in members])
         except Exception as error:
             # A failed launch leaves this plan's device step counts unknown: rebuild next time.
             plans.clear()

@@ -26,6 +26,7 @@ from .adam8bit_blockwise import (
     _quantize,
     _run,
     _sqrt,
+    bump_versions,
 )
 from .triton_launch import tag_compile_cache
 
@@ -394,6 +395,7 @@ def lion_8bit_blockwise_step(
             BLOCK = BLOCKSIZE,
             EXACT = _EXACT,
         )  # fmt: skip
+    bump_versions((p,))
 
 
 _FUSED = {}
@@ -435,6 +437,7 @@ def lion_32bit_step(
             BLOCK = _ELEMS_32,
             EXACT = _EXACT,
         )
+    bump_versions((p,))
 
 
 def ademamix_8bit_blockwise_step(
@@ -487,6 +490,7 @@ def ademamix_8bit_blockwise_step(
             BLOCK = BLOCKSIZE,
             EXACT = _EXACT,
         )  # fmt: skip
+    bump_versions((p,))
 
 
 def ademamix_32bit_step(
@@ -519,6 +523,7 @@ def ademamix_32bit_step(
             BLOCK = _ELEMS_32,
             EXACT = _EXACT,
         )  # fmt: skip
+    bump_versions((p,))
 
 
 # Opaque ops for steps inside torch.compile'd code (Dynamo would otherwise trace the launcher).

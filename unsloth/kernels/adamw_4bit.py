@@ -16,6 +16,9 @@ import triton
 import triton.language as tl
 
 from .adam8bit_blockwise import _run  # cached CompiledKernel launch (skips argument binding)
+from .adam8bit_blockwise import (
+    bump_versions,
+)  # raw-pointer weight writes: autograd version counters
 from .triton_launch import tag_compile_cache
 
 __all__ = ["adamw_32bit_sr_step", "MultiTensorPlan4bit", "MAX_GROUPS", "BLOCK"]
@@ -267,6 +270,7 @@ def adamw_32bit_sr_step(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_
             E = _E32,
             num_warps = 4,
         )  # fmt: skip
+    bump_versions((p,))
 
 
 def _chunk_table(counts, device):
