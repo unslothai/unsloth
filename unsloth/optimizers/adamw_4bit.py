@@ -413,11 +413,13 @@ class AdamW4bit(torch.optim.Optimizer):
                 loss = closure()
         batches = {}
         index = -1
+        order = self.__dict__.get("_param_order", {})
         for gi, group in enumerate(self.param_groups):
             for p in group["params"]:
                 if p.grad is None:
                     continue
-                index += 1
+                # Position among all weights, so a subset step (in-backward tier) seeds as the full step does.
+                index = order.get(id(p), index + 1)
                 if p.grad.is_sparse:
                     raise RuntimeError("Unsloth: AdamW4bit does not support sparse gradients.")
                 st = self.state[p]
@@ -477,6 +479,14 @@ class AdamW4bit(torch.optim.Optimizer):
                     for p, g, st, gi, index in chunk_items:
                         self._step_one(p, g, st, self.param_groups[gi], index)
         return loss
+
+    _unsloth_per_weight_step = True  # auto_fit's in-backward tier may step any subset
+
+    def add_param_group(self, param_group):
+        super().add_param_group(param_group)
+        order = self.__dict__.setdefault("_param_order", {})
+        for p in self.param_groups[-1]["params"]:
+            order.setdefault(id(p), len(order))
 
     def state_bytes(self):
         return sum(
