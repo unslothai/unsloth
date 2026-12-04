@@ -249,7 +249,6 @@ class UnslothMuon(torch.optim.Optimizer):
         self.batched = batched
         self.ns_dtype = ns_dtype
         self.ns_fp16_accumulate = ns_fp16_accumulate
-        # DDP: each rank runs Newton-Schulz on its share of the stacks, then the results are all-gathered.
         self.distributed_ns = bool(distributed_ns)
         self.process_group = process_group
         self._ns_replicated = {}
@@ -471,11 +470,8 @@ class UnslothMuon(torch.optim.Optimizer):
         torch._foreach_add_(targets, outs, alpha = alpha)
 
     def _ns_group(self, params, chunks):
-        """The process group to split Newton-Schulz over, or None to run every stack here.
-
-        Every rank-local reason to step locally is decided after the layout all_gather, so no rank is left
-        waiting in a collective its peers skipped. Only for replicated (DDP) parameters: the same stacks on
-        every rank, on the device the group's backend carries, and equal contents (checked once per layout)."""
+        """The process group to split Newton-Schulz over, or None to run every stack here (DDP-replicated only).
+        Stack, device and content checks follow the layout all_gather, so any disagreement steps every rank locally."""
         if not self.distributed_ns or not self.batched:
             return None
         if _compiling():
@@ -520,8 +516,7 @@ class UnslothMuon(torch.optim.Optimizer):
         return pg if self._ns_replicated[key] else None
 
     def _ns_process_group(self):
-        """An explicit process_group, else the group of the one DistributedDataParallel model holding every
-        parameter of this optimizer (WORLD alone could join independent DDP replica groups)."""
+        """An explicit process_group, else the one DDP model's group: WORLD could join independent replica groups."""
         if self.process_group is not None:
             return self.process_group
         if "_ns_ddp_group" not in self.__dict__:
@@ -531,7 +526,6 @@ class UnslothMuon(torch.optim.Optimizer):
         return self._ns_ddp_group
 
     def _ns_owned(self, chunks, ns, lr, weight_decay, pg):
-        """Newton-Schulz for the stacks this rank owns (balanced by matmul FLOPs), results all-gathered per round."""
         import torch.distributed as dist
 
         world, rank = dist.get_world_size(pg), dist.get_rank(pg)
@@ -544,8 +538,7 @@ class UnslothMuon(torch.optim.Optimizer):
         device, dtype = chunks[0][4], chunks[0][5]
         pending = None
         for k in range(max(len(o) for o in owned)):
-            # Newton-Schulz of this round overlaps the previous round's gather, whose buffers are freed
-            # before this round's are allocated.
+            # Previous round's gather buffers are freed before this round's send buffer is allocated.
             O = self._ns_chunk(chunks[owned[rank][k]], ns) if k < len(owned[rank]) else None
             if pending is not None:
                 self._ns_receive(pending, chunks, owned, lr, weight_decay)
@@ -663,8 +656,6 @@ _CHECKSUM_SLICE = 1 << 22
 
 
 def _content_checksum(tensors):
-    """Per tensor, fp64 sum of its elements times a fixed per-position pattern: equal on every rank only when
-    the contents are (norms miss sign flips and permutations)."""
     sums = []
     for t in tensors:
         flat = t.detach().reshape(-1)
@@ -684,7 +675,6 @@ def _all_gather(
     pg,
     async_op = False,
 ):
-    """Every rank's ``tensor`` (all the same size) concatenated in rank order."""
     import torch.distributed as dist
 
     world = dist.get_world_size(pg)
