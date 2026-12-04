@@ -225,7 +225,7 @@ function ChatFileRow({
         data-chat-file={file.id}
         onClick={() => (file.messageId ? onJump(file.messageId) : save())}
         className="flex min-w-0 flex-1 items-center gap-2 rounded-full min-h-8 px-3 py-1.5 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
-        title={file.messageId ? t("chatFiles.showInChat") : undefined}
+        aria-description={file.messageId ? t("chatFiles.showInChat") : undefined}
       >
         <HugeiconsIcon
           icon={KIND_ICON[file.kind]}
@@ -506,7 +506,7 @@ function ChatFilesContents({
                   ) : (
                     <button
                       type="button"
-                      title={t("chatFiles.showInChat")}
+                      aria-description={t("chatFiles.showInChat")}
                       onClick={() => onJump(promptId)}
                       className="flex max-w-full items-center gap-2 rounded-sm text-start hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
                     >
