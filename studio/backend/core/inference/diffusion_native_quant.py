@@ -1135,9 +1135,9 @@ def native_linear_class():
                 and x.dtype == torch.float16
                 and not _thread_compiling()
             ):
-                # race once per card and shape, before any graph capture
+                # once per card and shape, before any graph capture: a stored verdict, or a race at idle
                 from . import diffusion_int8_cutlass as _cut  # noqa: PLC0415
-                _cut.native_prepare(self.weight_q, x.dtype, False)
+                _cut.native_prepare_or_defer(self.weight_q, x.dtype, False)
             if self._int8pack_ok(x):
                 out = self._forward_int8pack(x)
                 if out is not None:
