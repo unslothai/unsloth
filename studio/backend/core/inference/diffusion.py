@@ -2020,6 +2020,9 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
     return wrapper
 
 
+FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
+
+
 def _generation_chunks(
     family: Any,
     jobs: list,
@@ -2027,6 +2030,7 @@ def _generation_chunks(
     *,
     layer_count: Any = None,
     pipe: Any = None,
+    rows_alone: bool = False,
 ) -> list:
     """Per-forward chunks of ``(prompt, seed)`` jobs. Layered: one input per forward. FLUX.3 and Anima run one image
     per modular call, so each image is its own chunk: every one then gets its own encode, denoise and decode phase, and
@@ -2034,6 +2038,10 @@ def _generation_chunks(
     and the next image's encode would bring it back for the rest of the chunk)."""
     from .diffusion_batch_adapters import BATCHED_FORWARD_ATTR, batched_forward
 
+    # ``rows_alone``: this load renders concurrent requests one at a time; a multi-image request does the same, so
+    # each image is the single request's render (same graphs, no batch-size compile) (_flux3_rows_alone).
+    if rows_alone:
+        return [[job] for job in jobs]
     # Anima fuses rows only on a card with a G2c verdict (diffusion_batch_adapters).
     if getattr(family, BATCHED_FORWARD_ATTR, None) is not True and (
         layer_count
@@ -18396,7 +18404,12 @@ class DiffusionBackend:
                 # Chunks: all jobs in one forward unless batch_size caps it; OOM backoff halves a
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
                 chunks = _generation_chunks(
-                    state.family, jobs, batch_size, layer_count = layer_count, pipe = pipe
+                    state.family,
+                    jobs,
+                    batch_size,
+                    layer_count = layer_count,
+                    pipe = pipe,
+                    rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state),
                 )
                 # Qwen-Image-2.1 lays out a batch from one row: prompts of different text lengths render apart.
                 from .diffusion_qwenimage21 import text_length_runs
@@ -19574,6 +19587,28 @@ class DiffusionBackend:
             except Exception:  # noqa: BLE001 - an unreadable folder may still hold one
                 private = True
         return prompt_key, private
+
+    def _flux3_rows_alone(self, state: Any) -> bool:
+        """A multi-image FLUX.3 request renders one image per modular call wherever concurrent requests render one at
+        a time (``request_batching`` serial: resident weights, CUDA graphs of one batch size). Batched rows there run
+        the same cycles per image (L4: 652 vs 649 Mcycles per image-step) but at a lower clock under the power cap
+        (1044 vs 1135 MHz), compile and capture a new batch size on the first such request, and round differently
+        from the single-image renders. The idle batch race keeps its rows (it measures them);
+        ``UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL=0`` keeps the batched call."""
+        if not is_flux3_family(getattr(state, "family", None)) or batch_idle_race.racing():
+            return False
+        if (os.environ.get(FLUX3_ROWS_SERIAL_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        ):
+            return False
+        try:
+            policy = self.request_batching() or {}
+        except Exception:  # noqa: BLE001 - unreadable: today's batched call
+            return False
+        return policy.get("mode") == "serial"
 
     def request_batching(self) -> Optional[dict[str, str]]:
         """``mode`` (``any`` / ``compiled_sizes`` / ``measured`` / ``serial``) and reason for status; None when nothing
