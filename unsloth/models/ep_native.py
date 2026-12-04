@@ -538,7 +538,6 @@ _PAD_KEEP = weakref.WeakKeyDictionary()
 # Plain reentrant checkpoint: its no_grad first pass stores kept rows under that call's autograd node, which runs the
 # recompute; two outstanding forwards cannot read each other's rows. No checkpoint function is rebound.
 _PAD_PENDING = "_unsloth_ep_pad_pending"
-_PAD_PENDING_MAX = 64
 _MISSING_KEEP = object()
 
 
@@ -676,10 +675,9 @@ def _kept_rows(
         ckpt = _checkpoint_call()
         if ckpt is None:
             return keep
-        pending = owner.__dict__.setdefault(_PAD_PENDING, {})
+        # Weak keys: a forward whose backward never runs frees its graph and the entry with it.
+        pending = owner.__dict__.setdefault(_PAD_PENDING, weakref.WeakKeyDictionary())
         pending[ckpt] = keep
-        while len(pending) > _PAD_PENDING_MAX:  # forwards whose backward never ran
-            pending.pop(next(iter(pending)))
     return keep
 
 

@@ -239,6 +239,21 @@ def _case_two_forwards(rank, world, tmp, repo):
             m.__dict__.get("_gradient_checkpointing_func") is funcs.get(n)
             for n, m in model.named_modules()
         )
+        if arm == "reentrant":
+            import gc
+
+            del losses
+            _loss(model, *batches[0])  # no backward: its graph and saved rows must be freed
+            gc.collect()
+            stale = [
+                len(b.__dict__["_unsloth_tp_expert_shard"].__dict__.get(epn._PAD_PENDING, ()))
+                for b in tpn.moe_blocks_with_experts(model)
+            ]
+            assert any(
+                epn._PAD_PENDING in b.__dict__["_unsloth_tp_expert_shard"].__dict__
+                for b in tpn.moe_blocks_with_experts(model)
+            )
+            assert stale and not any(stale), stale
         out[arm] = {
             "grads": {
                 k: p.grad.detach().clone()
