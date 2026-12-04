@@ -4,7 +4,7 @@
 import { useIsAccountOwner } from "@/features/auth";
 import { toast } from "@/lib/toast";
 import { useEffect } from "react";
-import { loadCorsOrigins, updateCorsOrigins } from "../api/cors-origins";
+import { changeCorsOrigins, loadCorsOrigins } from "../api/cors-origins";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 const POLL_MS = 5000;
@@ -13,11 +13,10 @@ const toastId = (origin: string) => `cors-blocked:${origin}`;
 
 async function allow(origin: string) {
   try {
-    const current = await loadCorsOrigins();
-    await updateCorsOrigins(
-      [...new Set([...current.origins, origin])],
-      current.allowLoopback,
-    );
+    await changeCorsOrigins((current) => ({
+      origins: [...new Set([...current.origins, origin])],
+      allowLoopback: current.allowLoopback,
+    }));
     toast.success(`Allowed ${origin}`, { description: "Try your app again." });
   } catch (cause: unknown) {
     toast.error(
@@ -69,6 +68,7 @@ export function BlockedOriginPrompt() {
           announced.set(fresh.origin, fresh.lastSeen);
           toast("A web page was blocked", {
             id: toastId(fresh.origin),
+            className: "toast-action-pair",
             description: `${fresh.origin} tried to call Unsloth. Allow it only if you recognise it.`,
             duration: Number.POSITIVE_INFINITY,
             action: { label: "Allow", onClick: () => void allow(fresh.origin) },

@@ -7,8 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
   type CorsOriginsSettings,
+  changeCorsOrigins,
   loadCorsOrigins,
-  updateCorsOrigins,
+  onCorsOriginsChanged,
 } from "@/features/settings/api/cors-origins";
 import { Cancel01Icon, Globe02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -58,17 +59,19 @@ export function CorsOriginsSection() {
     };
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", onVisible);
+    const stopListening = onCorsOriginsChanged(refresh);
     return () => {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", onVisible);
+      stopListening();
     };
   }, [refresh]);
 
-  const save = async (origins: string[], allowLoopback: boolean) => {
+  const save = async (change: Parameters<typeof changeCorsOrigins>[0]) => {
     setSaving(true);
     setError(null);
     try {
-      setSettings(await updateCorsOrigins(origins, allowLoopback));
+      setSettings(await changeCorsOrigins(change));
       return true;
     } catch (cause: unknown) {
       setError(
@@ -90,7 +93,10 @@ export function CorsOriginsSection() {
   if (!settings.restricted) return null;
 
   const allow = (origin: string) =>
-    save([...settings.origins, origin], settings.allowLoopback);
+    save((current) => ({
+      origins: [...new Set([...current.origins, origin])],
+      allowLoopback: current.allowLoopback,
+    }));
   const submitDraft = async () => {
     const value = draft.trim();
     if (!value) return;
@@ -182,10 +188,12 @@ export function CorsOriginsSection() {
                   disabled={saving}
                   aria-label={`Remove ${origin}`}
                   onClick={() =>
-                    void save(
-                      settings.origins.filter((item) => item !== origin),
-                      settings.allowLoopback,
-                    )
+                    void save((current) => ({
+                      origins: current.origins.filter(
+                        (item) => item !== origin,
+                      ),
+                      allowLoopback: current.allowLoopback,
+                    }))
                   }
                 >
                   <HugeiconsIcon icon={Cancel01Icon} />
@@ -234,7 +242,12 @@ export function CorsOriginsSection() {
           <Switch
             checked={settings.allowLoopback || settings.envAllowLoopback}
             disabled={saving || settings.envAllowLoopback}
-            onCheckedChange={(on) => void save(settings.origins, on)}
+            onCheckedChange={(on) =>
+              void save((current) => ({
+                origins: current.origins,
+                allowLoopback: on,
+              }))
+            }
             aria-label="Any page on this computer"
           />
         </SettingsRow>

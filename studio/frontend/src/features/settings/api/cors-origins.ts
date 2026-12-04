@@ -53,7 +53,14 @@ export async function loadCorsOrigins(): Promise<CorsOriginsSettings> {
   return fromApi(await res.json());
 }
 
-export async function updateCorsOrigins(
+const CHANGED_EVENT = "unsloth:cors-origins-changed";
+
+export function onCorsOriginsChanged(listener: () => void): () => void {
+  window.addEventListener(CHANGED_EVENT, listener);
+  return () => window.removeEventListener(CHANGED_EVENT, listener);
+}
+
+async function updateCorsOrigins(
   origins: string[],
   allowLoopback: boolean,
 ): Promise<CorsOriginsSettings> {
@@ -69,4 +76,17 @@ export async function updateCorsOrigins(
     );
   }
   return fromApi(await res.json());
+}
+
+/** Applies the change to what the server holds now, not to a copy on screen that another grant may have outdated. */
+export async function changeCorsOrigins(
+  change: (current: CorsOriginsSettings) => {
+    origins: string[];
+    allowLoopback: boolean;
+  },
+): Promise<CorsOriginsSettings> {
+  const next = change(await loadCorsOrigins());
+  const saved = await updateCorsOrigins(next.origins, next.allowLoopback);
+  window.dispatchEvent(new Event(CHANGED_EVENT));
+  return saved;
 }
