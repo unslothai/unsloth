@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import string
+import time
 import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
@@ -47,7 +48,19 @@ _ATEM_END_OF_TURN = "<|eot|>"
 # <|eom|> ends a block, <|eot|> ends the whole turn; either terminates the block in hand.
 _ATEM_BLOCK_ENDS = (_ATEM_CLOSE, _ATEM_END_OF_TURN)
 _ATEM_BLOCK_END_MAX_LEN = max(len(marker) for marker in _ATEM_BLOCK_ENDS)
-_ATEM_TEMPLATE_OPENER = "<|start|>assistant to=self<|message|>"
+_ATEM_GENERATED_THOUGHT_OPENER = f"to={_ATEM_REASONING_RECIPIENT}<|message|>"
+_ATEM_TEMPLATE_OPENER = "<|start|>assistant " + _ATEM_GENERATED_THOUGHT_OPENER
+NATIVE_THOUGHT_PAIRS = (
+    (_GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE),
+    (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    (_INKLING_ROLE_OPEN + _INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    *(
+        (opener, closer)
+        for opener in (_ATEM_GENERATED_THOUGHT_OPENER, _ATEM_TEMPLATE_OPENER)
+        for closer in _ATEM_BLOCK_ENDS
+    ),
+)
+INLINE_THOUGHT_PAIRS = ((_THINK_OPEN, _THINK_CLOSE), ("[THINK]", "[/THINK]"), *NATIVE_THOUGHT_PAIRS)
 _ATEM_HEADER_PREFIXES = ("<|start|>assistant to=", "to=")
 # Generous, not a name cap: keeps the holdback below at least as long as any real header.
 _ATEM_RECIPIENT_MAX_LEN = 256
@@ -245,6 +258,51 @@ _DYNAMIC_ATTR_OPENER = re.compile(
 # tool_call_parser accepts the space and backslash-escaped DeepSeek spellings too.
 _FULLWIDTH_MARKER = re.compile("\\A<\uff5c([A-Za-z][A-Za-z\u2581_ \\\\]{0,39})\uff5c>\\Z")
 _ALIAS_SEPARATORS = "(?:\u2581|\\\\?_| )"
+
+
+def chat_template_tojson(
+    value,
+    ensure_ascii = False,
+    indent = None,
+    separators = None,
+    sort_keys = False,
+):
+    return json.dumps(
+        value,
+        ensure_ascii = ensure_ascii,
+        indent = indent,
+        separators = separators,
+        sort_keys = sort_keys,
+    )
+
+
+@functools.lru_cache(maxsize = 32)
+def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
+    from jinja2 import nodes
+    from jinja2.ext import Extension
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    class GenerationScope(Extension):
+        tags = {"generation"}
+
+        def parse(self, parser):
+            line = next(parser.stream).lineno
+            body = parser.parse_statements(("name:endgeneration",), drop_needle = True)
+            return nodes.Scope(body).set_lineno(line)
+
+    def raise_exception(message):
+        raise ValueError(message)
+
+    environment = ImmutableSandboxedEnvironment(
+        trim_blocks = trim_blocks,
+        lstrip_blocks = trim_blocks,
+        extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do", GenerationScope],
+    )
+    environment.filters["tojson"] = chat_template_tojson
+    environment.globals.update(
+        raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)
+    )
+    return environment.from_string(template)
 
 
 @functools.lru_cache(maxsize = 1)
@@ -2789,6 +2847,67 @@ def alternating_turns(messages: list) -> list:
         elif turns or turn["role"] == "user":
             turns.append(turn)
     return turns
+
+
+def merge_user_content(
+    a: Any,
+    b: Any,
+    *,
+    join_text_seam: bool = False,
+) -> Any:
+    """Join two user ``content`` values: strings with a blank line, else as concatenated parts.
+    ``join_text_seam`` also joins text parts meeting at the seam, for templates that render parts bare."""
+    if isinstance(a, str) and isinstance(b, str):
+        if not a:
+            return b
+        if not b:
+            return a
+        return a + "\n\n" + b
+
+    def _parts(c: Any) -> list:
+        if c is None:
+            return []
+        if isinstance(c, str):
+            return [{"type": "text", "text": c}] if c else []
+        if isinstance(c, list):
+            return list(c)
+        return [{"type": "text", "text": str(c)}]
+
+    def _prose(part: Any) -> Any:
+        from core.inference.mcp_images import _is_image_turn_note
+        text = part.get("text") if isinstance(part, dict) and part.get("type") == "text" else None
+        # A tool picture's note stays its own part: image trimming finds it by its prefix.
+        return (
+            text
+            if isinstance(text, str) and text.strip() and not _is_image_turn_note(text)
+            else None
+        )
+
+    head, tail = _parts(a), _parts(b)
+    if join_text_seam and head and tail and _prose(head[-1]) and _prose(tail[0]):
+        # Templates concatenate text parts bare, which would glue the two turns' words together.
+        seam = {**head[-1], "text": _prose(head[-1]) + "\n\n" + _prose(tail[0])}
+        return [*head[:-1], seam, *tail[1:]]
+    return head + tail
+
+
+def coalesce_consecutive_user_turns(
+    messages: list[dict], *, join_text_seam: bool = False
+) -> list[dict]:
+    """Merges adjacent user turns only, never assistant or tool; strict templates reject two in a row."""
+    out: list[dict] = []
+    for m in messages:
+        if m.get("role") == "user" and out and out[-1].get("role") == "user":
+            prev = dict(out[-1])
+            prev["content"] = merge_user_content(
+                prev.get("content"), m.get("content"), join_text_seam = join_text_seam
+            )
+            if prev.get("name") != m.get("name"):
+                prev.pop("name", None)
+            out[-1] = prev
+            continue
+        out.append(m)
+    return out
 
 
 def messages_with_attached_image(

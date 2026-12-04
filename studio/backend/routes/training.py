@@ -245,6 +245,7 @@ class _ModelPreflightResult:
     cached_model_pin: Optional[tuple[str, str]]
     # The base an admitted adapter named at preflight; the worker refuses a different one.
     adapter_base_pin: Optional[str] = None
+    gguf_file: Optional[str] = None
 
 
 # ~30 min of 1s polls. Applied only once stepping: model load + tokenization can take far longer.
@@ -1039,18 +1040,78 @@ def _is_decision_checkpoint(request: TrainingStartRequest) -> bool:
     return bool(request.is_decision) and request.decision_layout != "llm"
 
 
+def _repo_cache_path(model_name: str, model_local_path: Optional[str]) -> Optional[str]:
+    """The client's model_local_path only when it is a snapshot of this repo's cache, as for safetensors."""
+    if not model_local_path:
+        return None
+    from hub.utils.hf_cache_state import latest_snapshot_from_cache_path
+
+    return latest_snapshot_from_cache_path(
+        model_local_path, "model", canonical_model_repo_id(model_name)
+    )
+
+
+def _gguf_training_preflight(
+    request: TrainingStartRequest,
+    model_name: str,
+    model_local_path: Optional[str],
+    search_path: Optional[str] = None,
+) -> _ModelPreflightResult:
+    """Find the GGUF chat would load and refuse, with the picker's reason, if it or the run's settings cannot train."""
+    from utils.models.gguf_training import (
+        gguf_architecture,
+        gguf_training_block_reason,
+        resolve_training_gguf,
+    )
+
+    gguf_file = resolve_training_gguf(
+        model_name, request.gguf_variant, search_path or model_local_path
+    )
+    if gguf_file is None:
+        raise _training_start_error(
+            400,
+            "training_gguf_not_downloaded",
+            "This GGUF is not on this device. Download it from Chat first, then train on it.",
+        )
+    reason = gguf_training_block_reason(gguf_file)
+    if reason is not None:
+        raise _training_start_error(400, "training_gguf_unsupported", reason)
+    refused = []
+    if request.training_type != "LoRA/QLoRA" or not request.use_lora:
+        refused.append("full finetuning or continued pretraining")
+    if request.is_dataset_image or request.is_dataset_audio:
+        refused.append("image or audio datasets")
+    if request.is_embedding or request.is_decision:
+        refused.append("embedding or decision training")
+    if request.use_dora or request.use_loftq:
+        refused.append("DoRA or LoftQ")
+    if request.drafter is not None and request.drafter.enabled:
+        refused.append("drafter training")
+    if refused:
+        raise _training_start_error(
+            400,
+            "training_gguf_settings_unsupported",
+            "Training on a GGUF trains a LoRA on the frozen GGUF weights; it does not support "
+            + ", ".join(refused)
+            + ".",
+        )
+    from utils.transformers_version import gguf_training_transformers_ready
+
+    ready, detail = gguf_training_transformers_ready()
+    if not ready:
+        raise _training_start_error(409, "training_gguf_needs_transformers", detail)
+    logger.info(
+        "Training a LoRA on GGUF %s (architecture %s)", gguf_file, gguf_architecture(gguf_file)
+    )
+    return _ModelPreflightResult(model_name, model_local_path, None, gguf_file = gguf_file)
+
+
 def _reject_untrainable_model_request(
     request: TrainingStartRequest,
     actual_model_repo_id: Optional[str] = None,
     hf_token: HfTokenArg = None,
 ) -> _ModelPreflightResult:
     model_format = (request.model_format or "").strip().lower()
-    if model_format == "gguf":
-        raise _training_start_error(
-            400,
-            "training_model_gguf_not_trainable",
-            "GGUF models are inference-only and cannot be trained.",
-        )
     if model_format == "adapter" and not _continue_from_adapter_allowed(request):
         raise _training_start_error(
             400,
@@ -1175,6 +1236,15 @@ def _reject_untrainable_model_request(
             ):
                 refuse_unauthorized_cache(lambda: True)
                 return _ModelPreflightResult(model_name, model_local_path, None)
+        if snapshot is None and (request.model_format or "").strip().lower() == "gguf":
+            from utils.models.gguf_training import resolve_training_gguf
+
+            # A GGUF snapshot has no config.json, so the lookup above misses it; train the cached file, offline too.
+            gguf_local = _repo_cache_path(request.model_name, model_local_path)
+            if resolve_training_gguf(request.model_name, request.gguf_variant, gguf_local):
+                refuse_unauthorized_cache(lambda: True)
+                _authorize_cache_fallback(request.model_name)
+                return _gguf_training_preflight(request, model_name, gguf_local)
     if path is None and offline_mode:
         raise _hf_preflight_error(
             409,
@@ -1242,10 +1312,8 @@ def _reject_untrainable_model_request(
                     _authorize_adapter_base(request.model_name, hf_token)
                 return _ModelPreflightResult(model_name, model_local_path, cached_model_pin)
             if remote_format == "gguf":
-                raise _training_start_error(
-                    400,
-                    "training_remote_model_gguf_only",
-                    "GGUF-only remote models are inference-only and cannot be trained.",
+                return _gguf_training_preflight(
+                    request, model_name, _repo_cache_path(request.model_name, model_local_path)
                 )
             if not _continue_from_adapter_allowed(request):
                 raise _training_start_error(
@@ -1287,7 +1355,10 @@ def _reject_untrainable_model_request(
             pin = None if request.model_subfolder else base or ""
             return _ModelPreflightResult(model_name, model_local_path, None, adapter_base_pin = pin)
         return _ModelPreflightResult(model_name, model_local_path, None)
-    has_trainable_weights = _has_trainable_local_weights(path, request.model_name)
+    # A picked GGUF row trains its GGUF even when the folder also holds safetensors.
+    has_trainable_weights = model_format != "gguf" and _has_trainable_local_weights(
+        path, request.model_name
+    )
     if has_trainable_weights:
         if managed_account() and _has_adapter_metadata(path):
             # The loader still follows adapter_config.json to its base, so check and pin it.
@@ -1324,8 +1395,15 @@ def _reject_untrainable_model_request(
         return _ModelPreflightResult(
             model_name, model_local_path, cached_model_pin, adapter_base_pin = adapter_base or ""
         )
+    selected = Path(normalize_path(request.model_name)).expanduser().absolute()
+    if selected.suffix.lower() == ".gguf" and selected != path and path.is_file():
+        # A symlinked .gguf (Hub snapshot layout) resolves to an extensionless blob; the loader needs the name.
+        return _gguf_training_preflight(
+            request, str(selected), model_local_path, search_path = str(selected)
+        )
     try:
-        has_gguf = _detect_local_gguf(path) is not None
+        gguf_hit = _detect_local_gguf(path)
+        has_gguf = gguf_hit is not None
     except _LocalModelProbeIncomplete:
         raise _training_start_error(
             400,
@@ -1336,10 +1414,12 @@ def _reject_untrainable_model_request(
             ),
         )
     if has_gguf:
-        raise _training_start_error(
-            400,
-            "training_local_model_gguf_only",
-            "GGUF-only local models are inference-only and cannot be trained.",
+        # The folder's default (largest complete) GGUF, as chat picks it; the scan hit only when that finds none.
+        search_path = str(path)
+        if not request.gguf_variant and detect_gguf_model(search_path) is None:
+            search_path = gguf_hit
+        return _gguf_training_preflight(
+            request, model_name, model_local_path, search_path = search_path
         )
     if metadata_error is not None:
         raise metadata_error
@@ -2305,6 +2385,7 @@ async def _admit_training_request(
         "warmup_ratio": request.warmup_ratio,
         "max_steps": request.max_steps,
         "save_steps": request.save_steps,
+        "save_total_limit": request.save_total_limit,
         "weight_decay": request.weight_decay,
         "max_grad_norm": request.max_grad_norm,
         "max_grad_value": request.max_grad_value,
@@ -2353,6 +2434,7 @@ async def _admit_training_request(
         "require_exact_dataset_resource": resume_requires_exact_dataset,
         "require_validated_model_snapshot": cached_model_pin is not None,
         "adapter_base_pin": getattr(model_preflight, "adapter_base_pin", None),
+        "gguf_file": model_preflight.gguf_file,
         # A managed account never forwards remote code to the worker.
         "trust_remote_code": request.trust_remote_code and not managed_remote_code_refused(),
         "approved_remote_code_fingerprint": request.approved_remote_code_fingerprint,
@@ -2361,6 +2443,9 @@ async def _admit_training_request(
         "s3_config": request.s3_config.model_dump() if request.s3_config else None,
     }
     training_kwargs.update(resume_overrides)
+    if training_kwargs["gguf_file"]:
+        # gguf_packed trains on the GGUF's own packed blocks; there is no 4-bit load of it.
+        training_kwargs["load_in_4bit"] = False
 
     # Latest-sidecar models size and train 16-bit (same flip as chat load): 4-bit is disabled for brand-new
     # architectures, so VRAM checks must not underestimate a load the worker refuses.

@@ -113,6 +113,10 @@ def _plan(
     with ExitStack() as stack:
         # Never os.name: it swaps pathlib's flavour and the temp GGUF stops opening.
         stack.enter_context(patch.object(llama_mod.sys, "platform", sys_platform))
+        # A cpuset-limited runner would add its own --threads; this matrix grades an unrestricted host.
+        stack.enter_context(
+            patch.object(llama_mod, "_restricted_cpu_default_threads", lambda *_a: None)
+        )
         stack.enter_context(patch.object(_platform, "system", lambda: system))
         # The Metal budget selects the Apple arm; 0 elsewhere keeps it inert.
         stack.enter_context(

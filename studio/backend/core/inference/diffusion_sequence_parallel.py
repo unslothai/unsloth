@@ -3,7 +3,7 @@
 
 """Two-card Ulysses sequence parallel (guidance-free); bit-exact only if GEMMs keep a row's bits at
 any row count; swaps match by module and call kind, not call order; plan mismatch or error keeps
-one card; UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL: 0 never, unset from MIN_TOKENS, force any length.
+one card.
 FLUX.2 runs one joint text + image sequence: each card holds half the text and half the image tokens,
 and every self-attention rebuilds the one-card key order (all text, then all image tokens)."""
 
@@ -11,14 +11,20 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import math
 import os
 import sys
 import threading
+import weakref
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 SP_ENV = "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL"
 # Below this many tokens per call the two swaps per layer cost more than half the step saves (images, short clips).
 MIN_TOKENS = 4096
+# Min priced one-card step for a split to pay; 0.15 s measured on Kaggle 2x T4.
+SPLIT_MIN_STEP_S = 0.15
+_LOAD_MIN_TOKENS: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
 # A card waiting longer than this on the other card's half gives up (both abort, the step reruns on one card).
 WAIT_S = 600.0
 
@@ -168,6 +174,36 @@ def read_plan(cls: Any) -> Optional[tuple]:
     return SP_EXEC_PLANS.get(cls.__name__, tuple(found))
 
 
+def priced_min_tokens(
+    params: float,
+    tflops: Optional[float],
+    efficiency: float = 1.0,
+) -> int:
+    try:
+        rate = float(tflops) * 1e12
+        flops_per_token = 2.0 * float(params) * float(efficiency)
+    except (TypeError, ValueError):
+        return MIN_TOKENS
+    if not (rate > 0 and flops_per_token > 0) or math.isinf(rate):
+        return MIN_TOKENS
+    return max(1, min(MIN_TOKENS, int(math.ceil(SPLIT_MIN_STEP_S * rate / flops_per_token))))
+
+
+def note_min_tokens(module: Any, tokens: Optional[int]) -> None:
+    with contextlib.suppress(TypeError):
+        if tokens is None:
+            _LOAD_MIN_TOKENS.pop(module, None)
+        else:
+            _LOAD_MIN_TOKENS[module] = max(1, min(MIN_TOKENS, int(tokens)))
+
+
+def min_tokens(module: Any) -> int:
+    try:
+        return int(_LOAD_MIN_TOKENS.get(module, MIN_TOKENS))
+    except TypeError:
+        return MIN_TOKENS
+
+
 def refusal(module: Any, tokens: Optional[int] = None) -> Optional[str]:
     """Why a call of ``module`` is not split across two cards, or None."""
     if mode() == "off":
@@ -175,7 +211,7 @@ def refusal(module: Any, tokens: Optional[int] = None) -> Optional[str]:
     torch = _torch()
     if torch.is_grad_enabled():
         return "gradients enabled"
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return "inside a compile"
     cls = type(module)
     if read_plan(cls) is None:
@@ -200,8 +236,9 @@ def refusal(module: Any, tokens: Optional[int] = None) -> Optional[str]:
             return f"{name} already has a context-parallel config"
         if int(sub.heads) % 2:
             return f"{name} has an odd head count ({sub.heads})"
-    if tokens is not None and mode() != "force" and int(tokens) < MIN_TOKENS:
-        return f"{tokens} tokens, under {MIN_TOKENS}"
+    floor = min_tokens(module)
+    if tokens is not None and mode() != "force" and int(tokens) < floor:
+        return f"{tokens} tokens, under {floor}"
     return None
 
 

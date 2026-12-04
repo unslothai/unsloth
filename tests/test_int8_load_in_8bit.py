@@ -186,7 +186,7 @@ def test_false_and_fp8_untouched(wrapped, int8_gpu):
         ((9, 0), None, False),  # unprobed
         ((8, 9), None, True),
         ((8, 0), None, True),
-        ((7, 5), None, False),  # refused
+        ((7, 5), None, True),
         ((12, 0), "6.4", False),
     ],
 )
@@ -444,7 +444,7 @@ REFUSE = (False, True, False, None)  # load_in_8bit = True reaches the loader's 
 @pytest.mark.parametrize(
     "capability, want",
     [
-        ((7, 5), REFUSE),  # no fp8, int8 refused
+        ((7, 5), INT8),
         ((8, 0), INT8),  # int8 gate explicit (#20112), no fp8 hardware
         ((8, 9), INT8),  # on-the-fly load_in_fp8 needs 9.0+; the int8 gate is explicit
         ((9, 0), FP8),  # int8 unprobed

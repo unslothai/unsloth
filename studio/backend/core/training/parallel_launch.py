@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import atexit
 import dataclasses
+import importlib.util
 import json
 import os
 import re
@@ -51,6 +52,7 @@ _LAYOUT_ENV = (
     "UNSLOTH_FSDP2_BACKEND",
     "UNSLOTH_PP_SCHEDULE",
     "UNSLOTH_PP_MICROBATCHES",
+    "UNSLOTH_PP_STAGES_PER_RANK",
     "UNSLOTH_PARALLEL_AUTO_RESOLVED",
 )
 _PLAN_ENV = ("UNSLOTH_FSDP2_LAYOUT",)
@@ -185,6 +187,61 @@ def wait_for_ranks(timeout: float = 600.0) -> Optional[str]:
     return None
 
 
+_NCCL_ENV_MODULE = "_studio_unsloth_nccl_env"
+
+
+def _core_nccl_env():
+    """unsloth/nccl_env.py loaded by file path (importing unsloth would patch torch); None without Core."""
+    module = sys.modules.get(_NCCL_ENV_MODULE)
+    if module is not None:
+        return module
+    here = os.path.dirname(os.path.abspath(__file__))
+    paths = [os.path.normpath(os.path.join(here, *[os.pardir] * 4, "unsloth", "nccl_env.py"))]
+    try:
+        spec = importlib.util.find_spec("unsloth")
+        paths += [
+            os.path.join(root, "nccl_env.py") for root in (spec.submodule_search_locations or [])
+        ]
+    except (ImportError, ValueError, AttributeError):
+        pass
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location(_NCCL_ENV_MODULE, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception:  # noqa: BLE001 -- a broken Core file leaves the plain init
+            continue
+        sys.modules[_NCCL_ENV_MODULE] = module
+        return module
+    return None
+
+
+def _init_group(backend: str, store, r: int, world: int) -> None:
+    """Join as Core's init_default_process_group does: NCCL defaults before the communicator exists, and on NCCL
+    the rank's own GPU current and bound, so mesh sub-groups split from the default communicator."""
+    import torch
+    import torch.distributed as dist
+
+    kwargs = {"store": store, "rank": r, "world_size": world, "timeout": _timeout()}
+    core = _core_nccl_env()
+    if core is not None:
+        try:
+            core.apply_nccl_default_env()
+        except Exception:  # noqa: BLE001
+            pass
+    if backend == "nccl" and torch.cuda.is_available() and 0 <= r < torch.cuda.device_count():
+        # Every rank sees the same mask; rank r trains on cuda:LOCAL_RANK.
+        device = torch.device("cuda", r)
+        torch.cuda.set_device(device)
+        init = getattr(core, "init_default_process_group", None)
+        if callable(init):
+            init(backend, device = device, **kwargs)
+            return
+    dist.init_process_group(backend, **kwargs)
+
+
 def _group_backend(plan: dict) -> str:
     import torch
     import torch.distributed as dist
@@ -200,6 +257,24 @@ def _group_backend(plan: dict) -> str:
 
 def _jsonable(value):
     return str(value)
+
+
+def _child_config(config: dict) -> dict:
+    """Config for ranks 1..N-1: they inherit rank 0's narrowed mask, so drop the ids (no double narrowing) and
+    re-index the physical-id VRAM budget by mask ordinal."""
+    child = dict(config)
+    ids = config.get("resolved_gpu_ids")
+    child["resolved_gpu_ids"] = None
+    per_device = config.get("offload_vram_gb_per_device")
+    if ids and per_device:
+        remapped = []
+        for gpu in ids:
+            try:
+                remapped.append(per_device[int(gpu)])
+            except (IndexError, TypeError, ValueError):
+                remapped.append(None)  # no cap, as rank 0 reads it
+        child["offload_vram_gb_per_device"] = remapped
+    return child
 
 
 def launch_ranks(
@@ -258,9 +333,7 @@ def launch_ranks(
     base["PYTHONPATH"] = os.pathsep.join([_backend_dir(), *filter(None, [base.get("PYTHONPATH")])])
     base[_PARENT_ENV] = str(os.getpid())
     base["PYTHONUNBUFFERED"] = "1"
-    child_config = dict(config)
-    # Children inherit rank 0's narrowed mask; re-applying ids would narrow twice.
-    child_config["resolved_gpu_ids"] = None
+    child_config = _child_config(config)
     try:
         from utils.account_context import current_account
         account = dataclasses.asdict(
@@ -327,9 +400,7 @@ def launch_ranks(
             time.sleep(0.5)
 
     threading.Thread(target = _watch, name = "studio-parallel-watch", daemon = True).start()
-    import torch.distributed as dist
-
-    dist.init_process_group(backend, store = store, rank = 0, world_size = world, timeout = _timeout())
+    _init_group(backend, store, 0, world)
     return world
 
 
@@ -404,9 +475,7 @@ def rank_main(target: Callable[..., Any]) -> None:
         store = dist.TCPStore(
             _HOST, int(payload["port"]), world_size(), is_master = False, timeout = _timeout()
         )
-        dist.init_process_group(
-            payload["backend"], store = store, rank = r, world_size = world_size(), timeout = _timeout()
-        )
+        _init_group(payload["backend"], store, r, world_size())
         kwargs = {"event_queue": sink, "stop_queue": _NoStop(), "config": payload["config"]}
         account = payload.get("account")
         if account:

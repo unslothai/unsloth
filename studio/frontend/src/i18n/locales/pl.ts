@@ -695,6 +695,12 @@ export const pl = {
         "Nie udało się wyczyścić danych witryn. Spróbuj ponownie.",
     },
   },
+  toolApproval: {
+    sandboxed: "Pozostaje w piaskownicy systemu. Widzi tylko: {paths}.",
+    sandboxedNoPaths: "Pozostaje w piaskownicy systemu. Wymienione ścieżki pozostają ukryte.",
+    readOnly: "{path} (tylko odczyt)",
+    writable: "{path} (zapis)",
+  },
   computerUse: {
     label: "Korzystanie z komputera",
     pill: "Komputer",
@@ -3285,6 +3291,16 @@ export const pl = {
           "Gdzie przechowywane są pobrane modele. Zmień, aby trzymać modele poza dyskiem systemowym. Dotyczy tylko nowych pobrań. Już posiadane modele pozostają na miejscu.",
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face modele folder katalog ścieżka lokalizacja pobieranie pamięć podręczna dysk przenieś",
+        projectsFolder: {
+          label: "Domyślna lokalizacja nowych projektów",
+          description: "Miejsce tworzenia obszarów roboczych nowych projektów. Istniejące projekty pozostaną w swoich lokalizacjach.",
+          chooseTitle: "Wybierz folder projektów",
+          chooseAction: "Użyj dla nowych projektów",
+          saved: "Zaktualizowano folder projektów",
+          loadError: "Nie udało się wczytać folderu projektów",
+          saveError: "Nie udało się zaktualizować folderu projektów",
+          keywords: "Folder projektów projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Tylko nowe pobrania",
         environmentManaged: "Zarządzane przez zmienną środowiskową {variable}.",
         locationFree: "Wolne: {free}",
@@ -4643,7 +4659,10 @@ export const pl = {
       reasonTypeMismatch:
         "Ten model nie pasuje do typu trenowania wybranego w poprzednim kroku.",
       reasonEmptyId: "Wpisz identyfikator modelu lub ścieżkę modelu lokalnego.",
-      reasonGguf: "Modeli GGUF nie można używać do trenowania.",
+      reasonGguf:
+        "Trenować można tylko plik GGUF już pobrany na tym urządzeniu. Najpierw pobierz go w Czacie.",
+      reasonGgufNeedsLora:
+        "Trenowanie na GGUF trenuje LoRA na własnych wagach GGUF. Wybierz LoRA jako metodę trenowania.",
       reasonAdapter:
         "Wyników w postaci adapterów nie można używać jako bazowych modeli do trenowania.",
       reasonNotTrainable: "Tego modelu na urządzeniu nie można trenować.",
@@ -5011,6 +5030,10 @@ export const pl = {
         "Liczba pełnych przejść przez zbiór danych. Ustaw 0, aby trenować według maks. liczby kroków.",
       saveSteps: "Kroki zapisu",
       saveStepsTooltip: "Zapisuj punkt kontrolny co N kroków. 0, aby wyłączyć.",
+      keepLatestCheckpoints: "Ogranicz liczbę punktów kontrolnych",
+      keepLatestCheckpointsTooltip:
+        "Zachowuje podaną liczbę najnowszych punktów kontrolnych i usuwa starsze. Wyłącz tę opcję, aby zachować wszystkie punkty.",
+      checkpointLimit: "Liczba punktów kontrolnych do zachowania",
       evalSteps: "Kroki ewaluacji",
       evalStepsTooltip:
         "Część łącznej liczby kroków trenowania między ewaluacjami (0-1). Ustaw 0, aby wyłączyć ewaluację. Np. 0,01 = ewaluacja co 1% kroków.",
@@ -5508,7 +5531,7 @@ export const pl = {
       auto: "Tłumacz podczas pisania",
       autoDescription: "Uruchamia się automatycznie po załadowaniu modelu.",
       saveHistory: "Zapisuj historię",
-      saveHistoryDescription: "Przechowywana tylko w tej przeglądarce.",
+      saveHistoryDescription: "Zapisywana w Unsloth i wspólna dla wszystkich Twoich urządzeń.",
       showPrompt: "Pokaż prompt",
       showPromptDescription: "Zobacz dokładne instrukcje wysyłane do modelu.",
       keepNames: "Zachowaj oryginalne nazwy",
@@ -5516,14 +5539,14 @@ export const pl = {
         "Pokazuj oryginalną pisownię po każdym imieniu, np. डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Nie zapisano w historii: pamięć przeglądarki jest pełna.",
+      notSaved: "Nie zapisano w historii.",
       title: "Historia",
       search: "Szukaj w historii",
       empty: "Tutaj pojawią się Twoje tłumaczenia.",
       noMatches: "Brak pasujących tłumaczeń.",
       clearAll: "Wyczyść wszystko",
       clearTitle: "Wyczyścić historię tłumaczeń?",
-      clearDescription: "Spowoduje to usunięcie wszystkich zapisanych tłumaczeń z tej przeglądarki.",
+      clearDescription: "Spowoduje to usunięcie wszystkich zapisanych tłumaczeń na wszystkich Twoich urządzeniach.",
       delete: "Usuń tłumaczenie",
       export: "Eksportuj",
       chatRecent: "Czat z ostatnimi tłumaczeniami",
@@ -5626,15 +5649,13 @@ export const pl = {
       projectNone: "Brak",
       model: "Model",
       modelLoaded: "Dowolny wczytany model",
-      modelOnDevice: "Na tym urządzeniu",
       modelNote:
         "Jeśli ten model nie jest wczytany w chwili uruchomienia zadania, Unsloth najpierw zapyta.",
       modelNoteAllowed:
         "Wczytuje ten model tylko wtedy, gdy nie korzystasz z Unsloth, a potem przywraca poprzedni stan.",
-      modelEmpty:
-        "Pobierz model w Centrum modeli lub dodaj połączenie, aby wybrać inny.",
       modelMissing: "{model} (brak na tym urządzeniu)",
       modelIncompatible: "{model} (nie obsługuje wyjścia tekstowego)",
+      modelAdapter: "{model} to adapter. Wybierz model, z którym go scalono lub do którego go wyeksportowano.",
       allowLoad: "Przełączaj automatycznie podczas mojej nieobecności",
       allowLoadHint:
         "Gdy nadejdzie termin zadania, a Unsloth nie był używany przez 5 minut, zadanie wczytuje ten model bez pytania, wykonuje się, a następnie przełącza z powrotem na poprzedni model. Jeśli w tym czasie korzystasz z Unsloth lub trwa trenowanie, uruchomienie jest pomijane, a Twój model pozostaje nietknięty. Po wyłączeniu Unsloth pyta przed wczytaniem.",

@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 VAE_FUSED_ENV = "UNSLOTH_VAE_FUSED"
 DEVICE_SCOPE_ENV = "UNSLOTH_DIFFUSION_TRITON_DEVICE_SCOPE"
@@ -562,7 +563,7 @@ _NO_SCOPE = contextlib.nullcontext()
 def _on_card(t: Any) -> Any:
     """Triton launches on the current device: a tensor on another card fails the launch."""
     torch = _torch()
-    if not t.is_cuda or torch.compiler.is_compiling():
+    if not t.is_cuda or _thread_compiling():
         return _NO_SCOPE
     index = t.device.index
     # same card (every single-card render): no device switch, ~1 us instead of ~4 us per launch
@@ -659,7 +660,7 @@ def group_norm_act(
             CPG = cpg, ACT = bool(act), HAS_IN_BIAS = in_bias is not None, BLOCK_P = block_p2, BLOCK_C = block_c,
             num_warps = 4,
         )  # fmt: skip
-    if on_kernel is not None and not torch.compiler.is_compiling():
+    if on_kernel is not None and not _thread_compiling():
         on_kernel()  # read by the structural calibration: only a completed Triton launch counts
     out = out.permute(0, 4, 1, 2, 3)  # B, C, T', H', W'
     shape = x.shape
@@ -853,6 +854,7 @@ PREPAD_ENV = "UNSLOTH_VAE_FUSED_PREPAD"
 T1_CONV2D_ENV = "UNSLOTH_VAE_FUSED_T1_CONV2D"
 LTX2_REFLECT_ENV = "UNSLOTH_VAE_FUSED_LTX2_REFLECT"
 BIAS_FOLD_ENV = "UNSLOTH_VAE_FUSED_BIAS_FOLD"
+LTX2_FRAME_CHUNK_ENV = "UNSLOTH_VAE_FUSED_LTX2_FRAME_CHUNK"
 # Decode A/B (RTX PRO 6000 / A100): PREPAD and T1_CONV2D measured inside the A/A spread, so opt-in.
 _LEVER_DEFAULTS = {
     CAUSAL_TAIL_ENV: True,
@@ -860,6 +862,7 @@ _LEVER_DEFAULTS = {
     T1_CONV2D_ENV: False,
     LTX2_REFLECT_ENV: True,
     BIAS_FOLD_ENV: True,
+    LTX2_FRAME_CHUNK_ENV: True,
 }
 # Per-lever engagement counts (a silent fallback shows as 0).
 ENGAGED: dict = {}
@@ -873,7 +876,7 @@ def lever_on(env: str) -> bool:
 
 
 def _count(name: str) -> None:
-    if not _torch().compiler.is_compiling():
+    if not _thread_compiling():
         ENGAGED[name] = ENGAGED.get(name, 0) + 1
 
 
@@ -1466,13 +1469,16 @@ def _fast_wan_resblock(block: Any) -> Any:
         h_bias = None
         if isinstance(sc, _torch().nn.Identity):
             h = x
-        elif _conv_kind(sc) == "2d":
-            h = F.conv2d(x[:, :, 0], sc.weight, sc.bias, sc.stride, 0).unsqueeze(2)
         else:
+            # shortcut bias rides the residual add below, as in Wan's causal 3D shortcut
             if sc.bias is not None and lever_on(BIAS_FOLD_ENV):
                 h_bias = sc.bias
                 _count("bias_fold")
-            h = conv3d_t1(sc, x, None if h_bias is not None else sc.bias)
+            b_sc = None if h_bias is not None else sc.bias
+            if _conv_kind(sc) == "2d":
+                h = F.conv2d(x[:, :, 0], sc.weight, b_sc, sc.stride, 0).unsqueeze(2)
+            else:
+                h = conv3d_t1(sc, x, b_sc)
         if feat_cache is not None:
             idx = feat_idx[0]
             out, new = causal_conv(
@@ -1577,37 +1583,85 @@ def up_nearest2x(
     return out.permute(0, 3, 1, 2), t_o
 
 
-def _wan_folded_upsample(conv: Any, x: Any) -> Any:
+def _wan_interleave_frames(y: Any, bias: Any = None) -> Any:
+    """Frame 2t+j = channels [jC, (j+1)C) of y[:, :, t]; bias is rounded once, as in up_nearest2x."""
+    torch = _torch()
+    b, c2, t, h, w = y.shape
+    c = c2 // 2
+    out = torch.empty((b, t, 2, h, w, c), dtype = y.dtype, device = y.device)
+    src = y.permute(0, 2, 3, 4, 1).unflatten(-1, (2, c)).permute(0, 1, 4, 2, 3, 5)
+    if bias is None:
+        out.copy_(src)
+    else:
+        torch.add(src, bias.view(2, 1, 1, c).to(y.dtype), out = out)
+    return out.view(b * t * 2, h, w, c).permute(0, 3, 1, 2)
+
+
+def _wan_folded_upsample(
+    conv: Any,
+    x: Any,
+    interleave: bool = False,
+    bias: Any = None,
+) -> Any:
     """Per-frame ``conv(nearest_2x(x))`` via diffusion_vae_strips' folded ConvTranspose2d. None = use the 2x path; also
     under torch.compile (the mutable fold cache would add guards) and when autograd needs the detached folded weight."""
     torch = _torch()
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return None
     if torch.is_grad_enabled() and (conv.weight.requires_grad or x.requires_grad):
         return None
     from . import diffusion_vae_strips as strips
 
     b, c, t, h, w = x.shape
-    frames = x.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
+    if interleave:
+        c, t = c // 2, 2 * t
+        probe = x[:, :c, 0]  # gates read only rank, dtype and device
+    else:
+        probe = frames = x.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
     if not (
         strips._fold_allowed()
-        and strips._fold_on(frames)
-        and strips._fold_ok(conv, frames)
+        and strips._fold_on(probe, conv)
+        and strips._fold_ok(conv, probe)
         and strips.fold_finite(conv)
     ):
         return None
     elems = conv.out_channels * 4 * h * w
-    full_max = strips._fold_full_max(frames)
+    full_max = strips._fold_full_max(probe)
     full_max = strips.FOLD_FULL_MAX_ELEMS if full_max is None else full_max
-    if b * t != 1 and b * t * elems > full_max:
-        return None  # the strip fold writes one frame
+    if interleave:
+        frames = _wan_interleave_frames(x, bias)
     _count("upsample_fold")
-    return strips._fold_upsample(conv, frames, conv.bias, full_max = full_max)
+    n = b * t
+    if n == 1 or n * elems <= full_max:
+        return strips._fold_upsample(conv, frames, conv.bias, full_max = full_max)
+    out = torch.empty(
+        (n, 2 * h, 2 * w, conv.out_channels), dtype = frames.dtype, device = frames.device
+    )
+    out = out.permute(0, 3, 1, 2)
+    for i in range(n):
+        out[i : i + 1].copy_(
+            strips._fold_upsample(conv, frames[i : i + 1], conv.bias, full_max = full_max)
+        )
+    return out
+
+
+def _wan_upsample_conv(
+    conv: Any,
+    y: Any,
+    interleave: bool = False,
+    t_bias: Any = None,
+) -> tuple:
+    """``conv(nearest_2x(frames of y))`` as (B*T', C', 2H, 2W), T'; shared by the decode and the fold race."""
+    import torch.nn.functional as F
+
+    out = _wan_folded_upsample(conv, y, interleave, t_bias)
+    if out is not None:
+        return out, (2 if interleave else 1) * y.shape[2]
+    up, t_o = up_nearest2x(y, interleave, t_bias)
+    return F.conv2d(up, conv.weight, conv.bias, conv.stride, conv.padding), t_o
 
 
 def _fast_wan_resample(mod: Any) -> Any:
-    import torch.nn.functional as F
-
     conv = mod.resample[1]
     # Qwen-Image-2.1's Conv2d time_conv: only the first chunk (which never runs it) is fast; later chunks stay stock.
     time_2d = mod.mode == "upsample3d" and _conv_kind(getattr(mod, "time_conv", None)) == "2d"
@@ -1640,15 +1694,7 @@ def _fast_wan_resample(mod: Any) -> Any:
                 feat_cache[idx] = new
                 interleave = True
             feat_idx[0] += 1
-        if not interleave:
-            out = _wan_folded_upsample(conv, y)
-            if out is not None:
-                t_o = y.shape[2]
-                return out.view(b, t_o, out.shape[1], out.shape[2], out.shape[3]).permute(
-                    0, 2, 1, 3, 4
-                )
-        up, t_o = up_nearest2x(y, interleave, t_bias)
-        out = F.conv2d(up, conv.weight, conv.bias, conv.stride, conv.padding)
+        out, t_o = _wan_upsample_conv(conv, y, interleave, t_bias)
         return out.view(b, t_o, out.shape[1], out.shape[2], out.shape[3]).permute(0, 2, 1, 3, 4)
 
     return fast
@@ -2441,21 +2487,26 @@ def _ltx_conv_ok(conv: Any) -> bool:
     )
 
 
-def ltx_conv(
+def _ltx_conv_frames(
     conv: Any,
     x: Any,
     causal: bool,
-    *,
-    norm: Any = None,
-    act: bool = False,
-    in_bias: Any = None,
-    with_bias: bool = True,
+    start: int,
+    stop: int,
+    norm: Any,
+    act: bool,
+    in_bias: Any,
+    bias: Any,
 ) -> Any:
-    """``LTX2VideoCausalConv3d.forward`` over ``silu?(pixel_norm?(x + in_bias))``, pad + norm + act in one pass."""
     import torch.nn.functional as F
 
     kt = conv.kernel_size[0]
     front, back = (kt - 1, 0) if causal else ((kt - 1) // 2, (kt - 1) // 2)
+    t = int(x.shape[2])
+    lo, hi = start - front, stop + back
+    if lo > 0 or hi < t:
+        x = x[:, :, max(lo, 0) : min(hi, t)]
+    front, back = max(0, -lo), max(0, hi - t)
     inner = conv.conv
     conv_pad = inner.padding
     if inner.padding_mode == "reflect":
@@ -2471,7 +2522,6 @@ def ltx_conv(
         y = rms_norm_act(
             x, norm, act, front = front, back = back, in_bias = in_bias, replicate_pad = (0, 0)
         )
-    bias = inner.bias if with_bias else None
     out = (
         conv_frames(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
         if kt == 1
@@ -2480,6 +2530,86 @@ def ltx_conv(
     if out is None:
         out = F.conv3d(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
     return out
+
+
+LTX2_CHUNK_MIB_ENV = "UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB"
+_LTX2_CHUNK_MIB = 128
+
+
+def ltx_chunk_budget_mib() -> float:
+    try:
+        return float(os.environ.get(LTX2_CHUNK_MIB_ENV) or _LTX2_CHUNK_MIB)
+    except ValueError:
+        return float(_LTX2_CHUNK_MIB)
+
+
+def ltx_chunk_frames(x: Any, kt: int) -> int:
+    t = int(x.shape[2])
+    if kt < 2 or not lever_on(LTX2_FRAME_CHUNK_ENV) or _torch().is_grad_enabled():
+        return t
+    budget = ltx_chunk_budget_mib()
+    per_frame = (
+        int(x.shape[0]) * int(x.shape[1]) * int(x.shape[3]) * int(x.shape[4]) * x.element_size()
+    )
+    # never below kt: the in-place resnet needs a chunk's halo to stay within the previous chunk
+    return max(kt, int(budget * 2**20) // max(1, per_frame))
+
+
+def _frames_like(chunk: Any, frames: int) -> Any:
+    torch = _torch()
+    fmt = torch.channels_last_3d if _cl_contig(chunk) else torch.contiguous_format
+    return torch.empty(
+        (chunk.shape[0], chunk.shape[1], frames, *chunk.shape[3:]),
+        dtype = chunk.dtype,
+        device = chunk.device,
+        memory_format = fmt,
+    )
+
+
+def ltx_conv(
+    conv: Any,
+    x: Any,
+    causal: bool,
+    *,
+    norm: Any = None,
+    act: bool = False,
+    in_bias: Any = None,
+    with_bias: bool = True,
+) -> Any:
+    bias = conv.conv.bias if with_bias else None
+    t = int(x.shape[2])
+    step = ltx_chunk_frames(x, conv.kernel_size[0])
+    if step >= t:
+        return _ltx_conv_frames(conv, x, causal, 0, t, norm, act, in_bias, bias)
+    out = None
+    for start in range(0, t, step):
+        stop = min(t, start + step)
+        chunk = _ltx_conv_frames(conv, x, causal, start, stop, norm, act, in_bias, bias)
+        if out is None:
+            out = _frames_like(chunk, t)
+        out[:, :, start:stop].copy_(chunk)
+        del chunk
+    _count("ltx2_frame_chunk")
+    return out
+
+
+def _ltx_conv2_residual_into(block: Any, h: Any, inputs: Any, causal: bool, step: int) -> Any:
+    """Writes ``h`` back one chunk late, after the next chunk has read its halo (needs ``step >= kt``)."""
+    conv = block.conv2
+    t = int(h.shape[2])
+    pending = None
+    for start in range(0, t, step):
+        stop = min(t, start + step)
+        chunk = _ltx_conv_frames(
+            conv, h, causal, start, stop, block.norm2, True, block.conv1.conv.bias, None
+        )
+        if pending is not None:
+            h[:, :, pending[0] : start].copy_(pending[1])
+        pending = (start, add_bias_residual(chunk, conv.conv.bias, inputs[:, :, start:stop]))
+        del chunk
+    h[:, :, pending[0] :].copy_(pending[1])
+    _count("ltx2_resnet_in_place")
+    return h
 
 
 def _ltx_resnet_ok(block: Any) -> bool:
@@ -2507,6 +2637,14 @@ def _fast_ltx_resnet(block: Any) -> Any:
         if block.training and block.dropout.p:
             return _stock_forward(block)(inputs, temb, generator, causal = causal)
         h = ltx_conv(block.conv1, inputs, causal, norm = block.norm1, act = True, with_bias = False)
+        step = ltx_chunk_frames(h, block.conv2.kernel_size[0])
+        if (
+            step < h.shape[2]
+            and block.norm3 is None
+            and block.conv_shortcut is None
+            and h.shape == inputs.shape
+        ):
+            return _ltx_conv2_residual_into(block, h, inputs, causal, step)
         h = ltx_conv(
             block.conv2,
             h,
@@ -2533,6 +2671,56 @@ def _fast_ltx_resnet(block: Any) -> Any:
 def _fast_ltx_conv(conv: Any) -> Any:
     def fast(hidden_states: Any, causal: bool = True) -> Any:
         return ltx_conv(conv, hidden_states, causal)
+
+    return fast
+
+
+def _ltx_upsampler_ok(up: Any) -> bool:
+    return (
+        type(up).__name__ == "LTX2VideoUpsampler3d"
+        and not getattr(up, "residual", True)
+        and len(getattr(up, "stride", ())) == 3
+        and _ltx_conv_ok(getattr(up, "conv", None))
+    )
+
+
+def _fast_ltx_upsampler(up: Any) -> Any:
+    """Depth-to-space each chunk into the result; stock holds the conv output and its copy at once."""
+
+    def fast(hidden_states: Any, causal: bool = True) -> Any:
+        x = hidden_states
+        b, _, t, height, width = (int(v) for v in x.shape)
+        step = ltx_chunk_frames(x, up.conv.kernel_size[0])
+        if step >= t:
+            return _stock_forward(up)(x, causal = causal)
+        s0, s1, s2 = up.stride
+        out = None
+        for start in range(0, t, step):
+            stop = min(t, start + step)
+            n = stop - start
+            chunk = _ltx_conv_frames(
+                up.conv, x, causal, start, stop, None, False, None, up.conv.conv.bias
+            )
+            if out is None:
+                torch = _torch()
+                out = torch.empty(
+                    (b, chunk.shape[1] // (s0 * s1 * s2), t * s0, height * s1, width * s2),
+                    dtype = chunk.dtype,
+                    device = chunk.device,
+                    memory_format = torch.channels_last_3d
+                    if _cl_contig(chunk)
+                    else torch.contiguous_format,
+                )
+            src = chunk.reshape(b, -1, s0, s1, s2, n, height, width).permute(0, 1, 5, 2, 6, 3, 7, 4)
+            dst = (
+                out[:, :, start * s0 : stop * s0]
+                .unflatten(4, (width, s2))
+                .unflatten(3, (height, s1))
+            )
+            dst.unflatten(2, (n, s0)).copy_(src)
+            del chunk, src, dst
+        _count("ltx2_upsample_chunk")
+        return out[:, :, s0 - 1 :]
 
     return fast
 
@@ -2588,6 +2776,14 @@ def install_ltx2_vae(vae: Any, logger: Any = None) -> int:
                 continue
             if type(module).__name__.endswith("ResnetBlock3d") and _ltx_resnet_ok(module):
                 _guard(module, _fast_ltx_resnet(module), _stock_forward(module), "resnet", logger)
+                n += 1
+        for module in part.modules():
+            if "forward" in module.__dict__:
+                continue
+            if _ltx_upsampler_ok(module):
+                _guard(
+                    module, _fast_ltx_upsampler(module), _stock_forward(module), "upsampler", logger
+                )
                 n += 1
         for module in part.modules():
             if "forward" in module.__dict__:
@@ -3211,7 +3407,7 @@ def _plain(t: Any) -> Any:
 
 def _compiling() -> bool:
     try:
-        return bool(_torch().compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

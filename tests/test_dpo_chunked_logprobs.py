@@ -8,6 +8,7 @@ path, so neither package import (which wants a GPU) runs."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import importlib.util
 import inspect
@@ -44,6 +45,7 @@ HELPERS = (
     "_unsloth_pref_logit_transforms",
     "_unsloth_stock_logps_hook",
     "_unsloth_dpo_chunked_head",
+    "_unsloth_no_kv_cache_kwargs",
     "_unsloth_dpo_model_forward",
     "_unsloth_dpo_returns_hidden_states",
     "_unsloth_dpo_hidden_logps",
@@ -62,6 +64,8 @@ CONSTANTS = (
     "_KTO_FORWARD",
     "_KTO_LOGPS",
 )
+# Absent on older trees: not required here, so the WPO tests fail on behaviour instead.
+OPTIONAL = ("_unsloth_dpo_lssp_kwargs", "_DPO_CF_WPO")
 
 
 def _zoo_kernel():
@@ -107,10 +111,10 @@ def _helpers():
     nodes = [
         n
         for n in tree.body
-        if (isinstance(n, ast.FunctionDef) and n.name in HELPERS)
+        if (isinstance(n, ast.FunctionDef) and n.name in HELPERS + OPTIONAL)
         or (
             isinstance(n, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id in CONSTANTS for t in n.targets)
+            and any(isinstance(t, ast.Name) and t.id in CONSTANTS + OPTIONAL for t in n.targets)
         )
     ]
     ns = {
@@ -132,6 +136,11 @@ def _helpers():
     except Exception:
         linear_mean_logits = None
     ns["_unsloth_linear_mean_logits"] = linear_mean_logits
+    try:
+        from unsloth_zoo.fused_losses.fused_linear import fused_linear_logprobs
+    except Exception:
+        fused_linear_logprobs = None
+    ns["_unsloth_fused_linear_logprobs"] = fused_linear_logprobs
     return ns
 
 
@@ -193,6 +202,51 @@ def _honour_hidden_states(model):
     return model
 
 
+def _honour_hidden_states_no_logits(model):
+    original = model.forward
+
+    def forward(input_ids = None, **kwargs):
+        if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1":
+            return original(input_ids, **kwargs)
+        kwargs.pop("output_hidden_states", None)
+        kwargs.pop("logits_to_keep", None)
+        out = model.model(input_ids, **kwargs)
+        return types.SimpleNamespace(logits = out.last_hidden_state)
+
+    model.forward = forward
+    return model
+
+
+class _VocabAllocations:
+    def __init__(self, vocab):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        sizes = self.sizes = []
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(
+                self,
+                func,
+                types_,
+                args = (),
+                kwargs = None,
+            ):
+                out = func(*args, **(kwargs or {}))
+                for t in out if isinstance(out, (tuple, list)) else (out,):
+                    if torch.is_tensor(t) and t.dim() >= 2 and t.shape[-1] == vocab:
+                        sizes.append(t.numel())
+                return out
+
+        self.mode = Mode()
+
+    def __enter__(self):
+        self.mode.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.mode.__exit__(*exc)
+
+
 def _dataset():
     from datasets import Dataset
 
@@ -218,22 +272,30 @@ def _run(
     ref = "model",
     honour = True,
     peft_ref = False,
+    dtype = torch.float32,
+    grad_accum = 1,
+    count_vocab = False,
 ):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     torch.manual_seed(0)
-    model = AutoModelForCausalLM.from_pretrained(TINY, torch_dtype = torch.float32)
+    model = AutoModelForCausalLM.from_pretrained(TINY, torch_dtype = dtype)
     if not hasattr(model, "warnings_issued"):
         model.warnings_issued = {}  # transformers 5 dropped it; stock TRL < 0.26 still writes to it
     tok = AutoTokenizer.from_pretrained(TINY)
+    if cfg_kwargs.get("use_weighting"):
+        # Near-uniform logits clamp every WPO weight to 1; sharpening them keeps the weights below 1.
+        with torch.no_grad():
+            model.get_output_embeddings().weight.mul_(30.0)
     ref_model = copy.deepcopy(model) if ref == "model" else None
     with torch.no_grad():  # a ref that differs from the policy, so the margins are not all zero
         for p in model.parameters():
             p.add_(0.02 * torch.randn_like(p))
     if honour:
-        _honour_hidden_states(model)
+        wrap = _honour_hidden_states_no_logits if count_vocab else _honour_hidden_states
+        wrap(model)
         if ref_model is not None:
-            _honour_hidden_states(ref_model)
+            wrap(ref_model)
     cls = _stock(dpo_mod, "DPOTrainer")
     if chunked:
         cls = type(
@@ -254,9 +316,28 @@ def _run(
         model = model, ref_model = ref_model, args = cfg, train_dataset = _dataset(), processing_class = tok
     )
     batch = next(iter(trainer.get_train_dataloader()))
-    loss, metrics = trainer.get_batch_loss_metrics(trainer.model, batch, train_eval = "train")
-    loss.backward()
+    vocab = trainer.model.get_output_embeddings().weight.shape[0]
+    counter = _VocabAllocations(vocab) if count_vocab else contextlib.nullcontext()
+    rows = batch["prompt_input_ids"].shape[0]
+    step = rows // grad_accum
+    losses, metrics = [], {}
+    with counter:
+        for start in range(0, rows, step):
+            micro = {k: v[start : start + step] for k, v in batch.items()}
+            loss, metrics_ = trainer.get_batch_loss_metrics(
+                trainer.model, micro, train_eval = "train"
+            )
+            (loss / grad_accum).backward()
+            losses.append(loss.detach())
+            for k, v in metrics_.items():
+                metrics.setdefault(k, []).append(v)
+    loss = torch.stack(losses).mean()
+    metrics = {k: sum(v) / len(v) for k, v in metrics.items()}
     grads = {n: p.grad.clone() for n, p in trainer.model.named_parameters() if p.grad is not None}
+    if count_vocab:
+        lengths = [b.shape[1] for k, b in batch.items() if k.endswith("input_ids")]
+        trainer._test_vocab_sizes = counter.sizes
+        trainer._test_full_logits = 2 * step * (max(lengths) if lengths else 0) * vocab
     return trainer, loss.detach(), metrics, grads
 
 
@@ -321,10 +402,76 @@ def test_forward_without_flag_keeps_trl_math(env):
     assert "UNSLOTH_RETURN_HIDDEN_STATES" not in os.environ
 
 
-def test_use_weighting_falls_back(env):
+def _rel_grad_diff(grads, want):
+    assert grads.keys() == want.keys()
+    return max(
+        (grads[n] - want[n]).abs().max().item() / (want[n].abs().max().item() + 1e-12) for n in want
+    )
+
+
+WPO_CASES = {
+    "sigmoid": {"loss_type": "sigmoid"},
+    "ipo_rpo": {"loss_type": "ipo", "rpo_alpha": 0.5},
+}
+
+
+@pytest.mark.parametrize("grad_accum", [1, 2])
+@pytest.mark.parametrize("case", list(WPO_CASES))
+def test_use_weighting_is_chunked_and_matches_trl(env, case, grad_accum):
     dpo_mod, forward = env
-    _, base_loss, _, _ = _run(dpo_mod, forward, {"use_weighting": True}, chunked = False)
-    trainer, loss, _, _ = _run(dpo_mod, forward, {"use_weighting": True}, chunked = True)
+    kwargs = {"use_weighting": True, **WPO_CASES[case]}
+    run = dict(count_vocab = True, grad_accum = grad_accum)
+    _, oracle_loss, oracle_metrics, oracle_grads = _run(
+        dpo_mod, forward, kwargs, chunked = False, dtype = torch.float64, **run
+    )
+    trl_trainer, trl_loss, trl_metrics, trl_grads = _run(
+        dpo_mod, forward, kwargs, chunked = False, **run
+    )
+    trainer, loss, metrics, grads = _run(dpo_mod, forward, kwargs, chunked = True, **run)
+    fallbacks = getattr(trainer, "_unsloth_dpo_chunked_fallbacks", {})
+    assert getattr(trainer, "_unsloth_dpo_chunked_calls", 0) >= 2 * grad_accum, fallbacks
+    assert not fallbacks, fallbacks
+    full = trainer._test_full_logits
+    assert max(trl_trainer._test_vocab_sizes) >= full
+    assert max(trainer._test_vocab_sizes, default = 0) < full, (max(trainer._test_vocab_sizes), full)
+    _, plain_loss, _, _ = _run(
+        dpo_mod, forward, WPO_CASES[case], chunked = True, grad_accum = grad_accum
+    )
+    assert not torch.allclose(plain_loss, loss, atol = 1e-6, rtol = 1e-6)
+    assert torch.allclose(loss, trl_loss, atol = 1e-5, rtol = 1e-5), (loss, trl_loss)
+    assert metrics.keys() == trl_metrics.keys()
+    for k in trl_metrics:
+        assert abs(metrics[k] - trl_metrics[k]) <= 1e-5 + 1e-5 * abs(trl_metrics[k]), (
+            k,
+            metrics[k],
+            trl_metrics[k],
+        )
+    assert _rel_grad_diff(grads, trl_grads) < 1e-4
+    oracle_grads = {n: g.float() for n, g in oracle_grads.items()}
+    err_loss = (loss.double() - oracle_loss).abs().item()
+    trl_err_loss = (trl_loss.double() - oracle_loss).abs().item()
+    assert err_loss <= 4 * trl_err_loss + 1e-6, (err_loss, trl_err_loss)
+    err_grad = _rel_grad_diff(grads, oracle_grads)
+    trl_err_grad = _rel_grad_diff(trl_grads, oracle_grads)
+    assert err_grad <= 4 * trl_err_grad + 1e-5, (err_grad, trl_err_grad)
+    w = "policy_weights"
+    print(
+        f"wpo {case} ga={grad_accum}: loss {loss.item():.8f} trl {trl_loss.item():.8f} fp64 {oracle_loss.item():.8f}"
+        f" | grad rel err vs fp64 {err_grad:.2e} (trl fp32 {trl_err_grad:.2e}) | max vocab tensor"
+        f" {max(trainer._test_vocab_sizes, default = 0)} vs TRL {max(trl_trainer._test_vocab_sizes)} (full {full})"
+    )
+
+
+def test_use_weighting_falls_back_without_the_kernel_statistic(env):
+    dpo_mod, forward = env
+    g = forward.__globals__["_unsloth_dpo_chunked_head"].__globals__
+    saved = g["_unsloth_fused_linear_logprobs"]
+    g["_unsloth_fused_linear_logprobs"] = lambda hidden, weight, targets, **kw: None
+    try:
+        _, base_loss, _, _ = _run(dpo_mod, forward, {"use_weighting": True}, chunked = False)
+        trainer, loss, _, _ = _run(dpo_mod, forward, {"use_weighting": True}, chunked = True)
+    finally:
+        g["_unsloth_fused_linear_logprobs"] = saved
     assert getattr(trainer, "_unsloth_dpo_chunked_calls", 0) == 0
     assert "use_weighting needs full-vocabulary log-probs" in trainer._unsloth_dpo_chunked_fallbacks
     assert torch.allclose(loss, base_loss, atol = 1e-6)

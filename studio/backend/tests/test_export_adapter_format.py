@@ -23,6 +23,7 @@ def _backend(monkeypatch, is_mlx, tmp_path):
     backend = export_mod.ExportBackend.__new__(export_mod.ExportBackend)
     backend.current_model = MagicMock()
     backend.current_tokenizer = MagicMock()
+    backend.current_checkpoint = None
     backend.is_peft = True
     return backend
 

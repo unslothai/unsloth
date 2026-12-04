@@ -47,6 +47,48 @@ def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
     return out if mode == "RGB" else out.convert(mode)
 
 
+_OVERLAY_FIX_MARK = "_unsloth_crop_overlay_scaled"
+
+
+def fix_crop_overlay_scale(pipe: Any) -> bool:
+    """Scale the only-masked render into the crop box; True when patched.
+
+    ``Flux2ImageProcessor._resize_and_crop`` is a pure centre crop, so diffusers <= 0.43 pastes a
+    magnified centre (fixed in diffusers #15186, whose own apply_overlay retires this).
+    """
+    proc = getattr(pipe, "image_processor", None)
+    if proc is None or getattr(proc, _OVERLAY_FIX_MARK, False):
+        return False
+    try:
+        from diffusers.image_processor import VaeImageProcessor
+    except Exception:  # noqa: BLE001 - no diffusers, nothing to fix
+        return False
+    cls = type(proc)
+    if (
+        not isinstance(proc, VaeImageProcessor)
+        or getattr(cls, "_resize_and_crop", None) is VaeImageProcessor._resize_and_crop
+        or getattr(cls, "apply_overlay", None) is not VaeImageProcessor.apply_overlay
+    ):
+        return False
+    stock = proc.apply_overlay
+
+    def apply_overlay(
+        mask,
+        init_image,
+        image,
+        crop_coords = None,
+    ):
+        if crop_coords is not None:
+            x, y, x2, y2 = crop_coords
+            # Exactly box sized after this, so the stock call's own centre crop is the identity.
+            image = VaeImageProcessor._resize_and_crop(proc, image, x2 - x, y2 - y)
+        return stock(mask, init_image, image, crop_coords)
+
+    proc.apply_overlay = apply_overlay
+    setattr(proc, _OVERLAY_FIX_MARK, True)
+    return True
+
+
 def resolve_padding(only_masked: Optional[bool], padding: Optional[int]) -> Optional[int]:
     """The ``padding_mask_crop`` value, or None when "Only masked" is off."""
     if not only_masked:

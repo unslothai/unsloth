@@ -87,7 +87,17 @@ def _key(name, parameter_name):
     return f"{name}.{parameter_name}"
 
 
-def _export(tmp_path):
+def _hold_vllm_stacks(lm):
+    """What fast_inference leaves: the stacks re-pointed at vLLM's w13 [E, 2I, H] / w2 [E, H, I]."""
+    for layer in lm.layers:
+        experts = layer.mlp.experts
+        for name in ("gate_up_proj", "down_proj"):
+            W = getattr(experts, name)
+            setattr(experts, name, torch.nn.Parameter(W.detach().transpose(1, 2).contiguous()))
+        experts._unsloth_grouped_mm_format = False
+
+
+def _export(tmp_path, vllm_stacks = False):
     """A tiny Qwen3-VL-MoE with adapter 0 trained (non-zero B) and exported as Studio's batched trainer does."""
     swap = pytest.importorskip("unsloth_zoo.temporary_patches.moe_lora_factor_swap")
     _apply_zoo_patches()
@@ -98,6 +108,8 @@ def _export(tmp_path):
     experts_cls = type(lm.layers[0].mlp.experts)
     if not swap._factors_swapped(experts_cls):
         pytest.skip(f"this Zoo does not re-lay out {experts_cls.__name__}")
+    if vllm_stacks:
+        _hold_vllm_stacks(lm)
     ml.inject_multi_lora(lm, ["q_proj"], 2, R, ALPHA)
     assert ml.inject_multi_lora_experts(lm, EXPERTS, 2, R, ALPHA)
     with torch.no_grad():
@@ -138,9 +150,10 @@ def _vanilla_load(tmp_path, adapter_dir):
     return proc, out
 
 
-def test_multi_lora_expert_export_loads_in_vanilla_peft(tmp_path, monkeypatch):
+@pytest.mark.parametrize("vllm_stacks", [False, True], ids = ["zoo_stacks", "fast_inference_stacks"])
+def test_multi_lora_expert_export_loads_in_vanilla_peft(tmp_path, monkeypatch, vllm_stacks):
     monkeypatch.delenv("UNSLOTH_MOE_LORA_B_LAYOUT", raising = False)
-    model, build, adapter_dir = _export(tmp_path)
+    model, build, adapter_dir = _export(tmp_path, vllm_stacks)
     mine = {}
     for name, experts in model.named_modules():
         if isinstance(experts, ml.MultiLoraExperts):
@@ -154,11 +167,12 @@ def test_multi_lora_expert_export_loads_in_vanilla_peft(tmp_path, monkeypatch):
     assert proc.returncode == 0, proc.stderr[-3000:]
     vanilla = torch.load(out)
     assert set(vanilla) == set(mine), (sorted(vanilla), sorted(mine))
-    for key, delta in mine.items():
-        # Qwen3-VL-MoE: Zoo stores [E, H, 2I] / [E, I, H] where vanilla stores [E, 2I, H] / [E, H, I].
-        assert vanilla[key].shape == delta.transpose(1, 2).shape, key
+    # Qwen3-VL-MoE: Zoo stores [E, H, 2I] / [E, I, H] where vanilla (and vLLM) store [E, 2I, H] / [E, H, I].
+    as_vanilla = {k: d if vllm_stacks else d.transpose(1, 2) for k, d in mine.items()}
+    for key, delta in as_vanilla.items():
+        assert vanilla[key].shape == delta.shape, key
         assert vanilla[key].abs().max() > 1e-3, key
-        torch.testing.assert_close(vanilla[key], delta.transpose(1, 2), atol = 1e-6, rtol = 1e-5)
+        torch.testing.assert_close(vanilla[key], delta, atol = 1e-6, rtol = 1e-5)
 
     # The same folder still reloads under Unsloth (Zoo maps the vanilla pair back) with the trained delta.
     reloaded = peft.PeftModel.from_pretrained(build(), str(adapter_dir), torch_device = "cpu")
@@ -166,8 +180,12 @@ def test_multi_lora_expert_export_loads_in_vanilla_peft(tmp_path, monkeypatch):
     for name, module in reloaded.named_modules():
         if type(module).__name__ == "ParamWrapper":
             key = _key(name, module.parameter_name)
+            # build() holds Zoo's stacks: the vanilla delta transposed back
             torch.testing.assert_close(
-                module.get_delta_weight("default"), mine[key], atol = 1e-6, rtol = 1e-5
+                module.get_delta_weight("default"),
+                as_vanilla[key].transpose(1, 2),
+                atol = 1e-6,
+                rtol = 1e-5,
             )
             seen += 1
     assert seen == len(mine)

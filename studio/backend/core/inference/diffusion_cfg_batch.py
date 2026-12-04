@@ -14,6 +14,7 @@ import sys
 import time
 import weakref
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 CFG_BATCH_ENV = "UNSLOTH_DIFFUSION_CFG_BATCH"
 COMPILED_RESIDENT_ENV = "UNSLOTH_DIFFUSION_CFG_BATCH_COMPILED"
@@ -554,9 +555,7 @@ class CfgBatchRouter:
     ) -> None:
         self.module_ref = weakref.ref(module)
         # Under Dynamo tracing: pass straight through (no graph breaks, no doubled-shape recompile).
-        self._is_compiling = getattr(getattr(_torch(), "compiler", None), "is_compiling", None) or (
-            lambda: False
-        )
+        self._is_compiling = _thread_compiling
         self.orig_forward = module.forward
         self._mirror_signature()
         self.had_override = "forward" in module.__dict__

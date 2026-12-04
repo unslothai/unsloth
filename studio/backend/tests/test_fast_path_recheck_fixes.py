@@ -235,11 +235,24 @@ def test_qkrope_prepare_declines_a_replaced_rope(monkeypatch):
     torch._dynamo.reset()
     assert torch._dynamo.explain(call)(q).graph_break_count == 0
     assert reached == [1]
-    monkeypatch.setattr(qmod, "apply_rotary_emb_qwen", q21_rope._make_rope(stock, [False]))
+    wrapper = q21_rope._make_rope(stock, [False])
+    monkeypatch.setattr(q21_rope, "_LIVE", [wrapper])
+    monkeypatch.setattr(qmod, "apply_rotary_emb_qwen", wrapper)
     call(q)
     assert reached == [1, 1]
     torch._dynamo.reset()
     assert torch._dynamo.explain(call)(q).graph_break_count == 0
+    reached.clear()
+
+    import functools
+
+    @functools.wraps(wrapper)
+    def decorated(x, *a, **k):
+        return x * 0
+
+    monkeypatch.setattr(qmod, "apply_rotary_emb_qwen", decorated)
+    call(q)
+    assert reached == []
 
 
 def test_real_rope_resolves_a_conjugated_table():

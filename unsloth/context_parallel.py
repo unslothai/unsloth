@@ -255,16 +255,39 @@ def _pads_ulysses_heads(model) -> bool:
     )
 
 
+def _auto_padded_ulysses_enabled() -> bool:
+    # Kill switch: UNSLOTH_CP_AUTO_PADDED_ULYSSES=0 restores ring for heads that do not split over cp.
+    import os
+    value = os.environ.get("UNSLOTH_CP_AUTO_PADDED_ULYSSES", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def packs_rows(config) -> Optional[bool]:
+    """False only when the trainer arguments turn both packing and padding-free off; None when unknown."""
+    if config is None:
+        return None
+    if isinstance(config, dict):
+        packing, padding_free = config.get("packing"), config.get("padding_free")
+    else:
+        packing = getattr(config, "packing", None)
+        padding_free = getattr(config, "padding_free", None)
+    if packing is False and padding_free is False:
+        return False
+    return True if (packing or padding_free) else None
+
+
 def resolve_cp_backend(
     backend,
     size: int,
     model = None,
     tp: int = 1,
     rl: bool = False,
+    packed: Optional[bool] = None,
 ) -> str:
     """context_parallel_backend = 'auto' (the default): Ulysses, which keeps packing, hybrids, RL, T4 / V100
-    and needs no flash kernels; ring only when the attention heads (per tensor parallel rank) cannot be split
-    over cp. An explicit backend is returned as given (the checks then honour or refuse it)."""
+    and needs no flash kernels. Heads (per tensor parallel rank) that do not split over cp are padded by
+    Unsloth's attention forwards (utils/ulysses.py); ring only when they cannot be, or with `packed = False`.
+    An explicit backend is returned as given (the checks then honour or refuse it)."""
     backend = backend or "auto"
     if backend != "auto" or size <= 1:
         return backend
@@ -273,7 +296,13 @@ def resolve_cp_backend(
     try:
         _ulysses_head_plans(model, size, tp)
     except ValueError:
-        # Ring does no padding FLOPs. The pick never reads this rank's GPU: ranks on mixed GPUs must agree.
+        # Ring drops packed rows and needs sm >= 8.0. Never read this rank's GPU: mixed-GPU ranks must agree.
+        if packed is not False and _auto_padded_ulysses_enabled() and _pads_ulysses_heads(model):
+            try:
+                _ulysses_head_plans(model, size, tp, padded = True)
+            except ValueError:
+                return "ring"
+            return "ulysses"
         return "ring"
     return "ulysses"
 
@@ -363,8 +392,15 @@ def _rope_over_full_positions(module) -> None:
             return forward(x, position_ids, *args, **kwargs)
         start = manager.mesh.get_local_rank() * local
         full = full.to(position_ids.device)
+        # The caller's bound, not the alignment positions appended after it: those would switch
+        # LongRoPE factors / dynamic NTK scaling for every real token. Cap the appended ones at it.
+        bound = getattr(manager, "position_bound", None)
+        if not isinstance(bound, torch.Tensor) or bound.numel() != 1:
+            bound = full.max()
+        bound = bound.to(device = full.device, dtype = full.dtype)
         ids = torch.cat(
-            [full[:, start : start + local], full.max().expand(full.shape[0], 1)], dim = -1
+            [full[:, start : start + local].clamp_max(bound), bound.expand(full.shape[0], 1)],
+            dim = -1,
         )
         cos, sin = forward(x, ids, *args, **kwargs)
         return cos[:, :local], sin[:, :local]
@@ -410,7 +446,6 @@ _ULYSSES_OWN_MASK_LAYER_TYPES.update(
 # shift_labels is built before sharding so each shard's last token keeps its next-token target.
 _BUFFER_NAMES = ("input_ids", "attention_mask", "labels", "position_ids", "shift_labels")
 _PAD_VALUES = {"labels": -100, "shift_labels": -100, "attention_mask": 0, "input_ids": 0}
-# Only the text buffers above are sharded; image / video / audio features would stay whole on every rank.
 _MULTIMODAL_INPUTS = (
     "pixel_values",
     "pixel_values_videos",
@@ -426,6 +461,64 @@ def _multimodal_inputs(inputs: dict) -> list:
         for name, value in inputs.items()
         if value is not None and (name in _MULTIMODAL_INPUTS or name.startswith("pixel_values"))
     )
+
+
+# Models listed here call language_model(inputs_embeds = ..., position_ids = ...) with nothing else per token.
+_MEDIA_CP_MODEL_TYPES = frozenset(("qwen2_vl", "qwen2_5_vl"))
+_MEDIA_CP_INPUTS = frozenset(
+    ("pixel_values", "pixel_values_videos", "image_grid_thw", "video_grid_thw")
+)
+_MEDIA_ROW_BUFFERS = ("mm_token_type_ids", "token_type_ids")
+_MEDIA_CP_SHARDS = [0]
+
+
+def _media_cp_enabled() -> bool:
+    import os
+    return os.environ.get("UNSLOTH_CP_MEDIA", "1") != "0"
+
+
+def _media_language_models(model) -> list:
+    config = getattr(model, "config", None)
+    if getattr(config, "model_type", None) not in _MEDIA_CP_MODEL_TYPES:
+        return []
+    return [
+        module
+        for name, module in model.named_modules()
+        if name.rpartition(".")[2] == "language_model" and not _in_media_tower(name)
+    ]
+
+
+def _media_language_model_pre_hook(_module, module_args, module_kwargs):
+    manager = get_cp_manager()
+    shard = None if manager is None else manager.__dict__.get("_media_shard")
+    if shard is None:
+        return module_args, module_kwargs
+    rank, size, total = shard
+    embeds = module_kwargs.get("inputs_embeds")
+    if module_args or not isinstance(embeds, torch.Tensor) or embeds.shape[1] != total:
+        raise RuntimeError(
+            "Unsloth: context parallelism on image / video batches expects the language model to get the "
+            f"whole row ({total} tokens) as inputs_embeds."
+        )
+    local = total // size
+    start, end = rank * local, (rank + 1) * local
+    module_kwargs["inputs_embeds"] = embeds[:, start:end].contiguous()
+    positions = module_kwargs.get("position_ids")
+    if not isinstance(positions, torch.Tensor) or positions.shape[-1] != total:
+        raise RuntimeError(
+            "Unsloth: context parallelism on image / video batches needs the model's whole-row M-RoPE "
+            f"position_ids, got {None if positions is None else tuple(positions.shape)} for a {total} token "
+            "row. Pass mm_token_type_ids from the processor."
+        )
+    module_kwargs["position_ids"] = positions[..., start:end].contiguous()
+    mask = module_kwargs.get("attention_mask")
+    if isinstance(mask, torch.Tensor) and mask.ndim == 2 and mask.shape[1] == total:
+        module_kwargs["attention_mask"] = mask[:, start:end].contiguous()
+    cache_position = module_kwargs.get("cache_position")
+    if isinstance(cache_position, torch.Tensor) and cache_position.shape[-1] == total:
+        module_kwargs["cache_position"] = cache_position[..., start:end].contiguous()
+    _MEDIA_CP_SHARDS[0] += 1
+    return module_args, module_kwargs
 
 
 _INSTALLED_MESH = []
@@ -448,7 +541,7 @@ def _positions_restart(position_ids, attention_mask) -> bool:
 
 def _hybrid_config_blocker(model) -> Optional[str]:
     config = getattr(model, "config", None)
-    # vision_config is allowed (Qwen3.5 ships one); image / video batches are refused in _prepare_inputs.
+    # vision_config is allowed (Qwen3.5 ships one); image / video batches are checked in _prepare_inputs.
     text_config = getattr(config, "text_config", None) or config
     if getattr(text_config, "output_router_logits", False) and _cp_router_aux_target(model) is None:
         # The load balancing loss is a product of per-sequence means, not a sum over shards.
@@ -769,7 +862,7 @@ def _optimizer_window(trainer):
 
 
 def _in_media_tower(name: str) -> bool:
-    # CP only takes text batches: vision / audio encoders (Gemma 4's towers name theirs self_attn too) never run.
+    # Media towers run whole on every rank (Gemma 4's towers also name theirs self_attn).
     return not _MEDIA_TOWER_NAMES.isdisjoint(name.split("."))
 
 
@@ -971,6 +1064,14 @@ class ContextParallelManager:
             # Caller padding counts as expert usage in one process, so the mixers keep its activations.
             self._match_caller_padding = True
         if self.backend == "ulysses":
+            media = _media_language_models(model) if _media_cp_enabled() else []
+            for module in media:
+                if not getattr(module, "_unsloth_cp_media_hooked", False):
+                    module.register_forward_pre_hook(
+                        _media_language_model_pre_hook, with_kwargs = True, prepend = True
+                    )
+                    module._unsloth_cp_media_hooked = True
+            self._media_ready = bool(media)
             for module, _ in _stateful_mixers(model):
                 if is_ulysses_mixer(module):
                     wrap_ulysses_mixer_forward(module, get_cp_manager)
@@ -1032,15 +1133,17 @@ class ContextParallelManager:
                 "Unsloth: context parallelism needs input_ids batches (not inputs_embeds)."
             )
         multimodal = _multimodal_inputs(inputs)
-        if multimodal:
-            raise ValueError(
-                "Unsloth: context parallelism shards text tokens only; batches with image / video "
-                f"inputs ({', '.join(multimodal)}) are not supported. Train on text-only data, or "
-                "use context_parallel_size = 1."
-            )
         bsz, seq_len = input_ids.shape
         packed_seq_lengths = inputs.get("packed_seq_lengths")
         ulysses = self.backend == "ulysses"
+        media = self._media_reason(inputs, multimodal, ulysses, packed_seq_lengths)
+        if media is not None:
+            raise ValueError(
+                "Unsloth: context parallelism shards text tokens only; batches with image / video "
+                f"inputs ({', '.join(multimodal)}) are not supported ({media}). Train on text-only data, "
+                "or use context_parallel_size = 1."
+            )
+        self._media_rows = bool(multimodal)
         if packed_seq_lengths is not None and not ulysses:
             raise ValueError("Unsloth: ring context parallelism does not support packing.")
         if packed_seq_lengths is not None:
@@ -1063,19 +1166,27 @@ class ContextParallelManager:
                 f"Unsloth: context parallelism needs 2D [batch, seq] position_ids, got {position_ids.ndim}D."
             )
         if (
-            ulysses
-            and packed_seq_lengths is None
+            packed_seq_lengths is None
             and isinstance(position_ids, torch.Tensor)
             and position_ids.ndim == 2
             and _positions_restart(position_ids, inputs.get("attention_mask"))
         ):
-            # Restarting positions mark packed documents that attention and scans could not see.
+            # Restarting positions mark packed documents that attention and scans could not see, and
+            # without lengths the target crossing each document boundary stays supervised.
+            if not ulysses:
+                raise ValueError(
+                    "Unsloth: ring context parallelism does not support packed batches (position_ids "
+                    "that restart). Pass unpacked rows, or use context_parallel_backend = 'ulysses' "
+                    "with packed_seq_lengths."
+                )
             raise ValueError(
                 "Unsloth: Ulysses context parallelism needs packed_seq_lengths for packed batches; "
                 "position_ids that restart are not enough."
             )
         # .get: a collator may carry the key with None, which would leave positions shard-local.
-        if inputs.get("position_ids") is None and packed_seq_lengths is not None:
+        if self._media_rows:
+            inputs.pop("position_ids", None)
+        elif inputs.get("position_ids") is None and packed_seq_lengths is not None:
             inputs["position_ids"] = _document_positions(
                 packed_seq_lengths, seq_len, input_ids.device
             )
@@ -1119,8 +1230,34 @@ class ContextParallelManager:
                     inputs[name] = torch.cat([tensor, extra.to(tensor.dtype)], dim = 1)
                 else:
                     inputs[name] = F.pad(tensor, (0, pad), value = _PAD_VALUES.get(name, 0))
+            for name in _MEDIA_ROW_BUFFERS if self._media_rows else ():
+                tensor = inputs.get(name)
+                if isinstance(tensor, torch.Tensor) and tensor.ndim == 2:
+                    inputs[name] = F.pad(tensor, (0, pad), value = 0)
             # The appended tokens are not in the single-process batch: the MoE must not count their routes.
             self._padded_input_ids = (weakref.ref(inputs["input_ids"]), seq_len)
+
+    def _media_reason(self, inputs, multimodal, ulysses, packed_seq_lengths) -> Optional[str]:
+        if not multimodal:
+            return None
+        if not _media_cp_enabled():
+            return "UNSLOTH_CP_MEDIA = 0"
+        unsupported = [name for name in multimodal if name not in _MEDIA_CP_INPUTS]
+        if unsupported:
+            return (
+                f"only image / video inputs of Qwen2-VL / Qwen2.5-VL, not {', '.join(unsupported)}"
+            )
+        if not ulysses:
+            return "image / video rows need context_parallel_backend = 'ulysses'"
+        if not self.__dict__.get("_media_ready", False):
+            return "only Qwen2-VL / Qwen2.5-VL image / video rows are supported"
+        if packed_seq_lengths is not None:
+            return "packed image / video rows are not supported"
+        if inputs.get("position_ids") is not None:
+            return (
+                "the model builds M-RoPE position_ids from the whole row; do not pass position_ids"
+            )
+        return None
 
     def _real_tokens(self, input_ids) -> Optional[torch.Tensor]:
         # [batch, padded seq] True on tokens of the caller's batch, None when nothing was appended.
@@ -1202,12 +1339,22 @@ class ContextParallelManager:
         if real is not None:
             local = real.shape[1] // self.size
             real = real[:, rank * local : (rank + 1) * local]
+        media = self.__dict__.get("_media_rows", False)
+        total = inputs["input_ids"].shape[1]
+        # Media rows: input_ids, mask and position_ids stay whole here; the LM pre-hook shards the decoder inputs.
+        self._media_shard = (rank, self.size, total) if media else None
         for name in _BUFFER_NAMES:
+            if media and name in ("input_ids", "attention_mask", "position_ids"):
+                continue
             tensor = inputs.get(name)
             if isinstance(tensor, torch.Tensor) and tensor.ndim > 1:
                 local = tensor.shape[1] // self.size
                 inputs[name] = tensor[:, rank * local : (rank + 1) * local].contiguous()
-        self._note_real_tokens(inputs.get("input_ids"), real)
+        local_ids = inputs.get("input_ids")
+        if media:
+            local = total // self.size
+            local_ids = local_ids[:, rank * local : (rank + 1) * local]
+        self._note_real_tokens(local_ids, real)
 
     @contextlib.contextmanager
     def _ulysses_scope(self, inputs: dict) -> Iterator[None]:
@@ -1229,6 +1376,7 @@ class ContextParallelManager:
             _ACTIVE_MANAGER = previous
             self.packed_seq_lengths = None
             self.full_position_ids = None
+            self._media_shard = None
 
     @contextlib.contextmanager
     def apply(self, inputs: dict) -> Iterator[None]:
@@ -1490,11 +1638,29 @@ def _install_accelerator_state(self):
         _restore_parallelism_config(accelerator.state)
     _cp_scaler_start(self, accelerator)
     # PEFT makes the Trainer ask DDP for find_unused_parameters, which breaks reentrant checkpointing.
-    if getattr(self.args, "ddp_find_unused_parameters", None) in (None, False):
-        self.args.ddp_find_unused_parameters = False
+    # Layer-skipping models (layerdrop, cross-attention) need it on by default: False fails at step 2.
+    value = getattr(self.args, "ddp_find_unused_parameters", None)
+    if value in (None, False):
+        value = value is None and _model_may_skip_layers(getattr(self, "model", None))
+        self.args.ddp_find_unused_parameters = value
         handler = getattr(accelerator, "ddp_handler", None)
         if handler is not None:
-            handler.find_unused_parameters = False
+            handler.find_unused_parameters = value
+    if self.args.ddp_find_unused_parameters:
+        try:
+            from .models._ddp_defaults import install_ddp_skip_anchor
+            install_ddp_skip_anchor(getattr(self, "model", None))
+        except Exception:
+            pass
+
+
+def _model_may_skip_layers(model) -> bool:
+    # Sparse per-expert MoE and media towers are refused before training (_hybrid_config_blocker).
+    from .models._ddp_defaults import _config_skips_layers
+    try:
+        return _config_skips_layers(getattr(model, "config", None))
+    except Exception:
+        return False
 
 
 def _cp_scaler_start(trainer, accelerator) -> None:
@@ -1844,7 +2010,12 @@ def _resolve_auto_backend(
             model = None
     layout = _composed_layout(size)
     resolved = resolve_cp_backend(
-        "auto", size, model, tp = layout.tp if layout is not None else 1, rl = rl
+        "auto",
+        size,
+        model,
+        tp = layout.tp if layout is not None else 1,
+        rl = rl,
+        packed = packs_rows(_effective_config(config, kwargs) if config is not None else kwargs),
     )
     if in_kwargs or config is None:
         kwargs["context_parallel_backend"] = resolved
@@ -2138,6 +2309,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
     original_predict = _original("predict")
     original_evaluation_loop = _original("evaluation_loop")
     original_save_model = _original("save_model")
+    original_get_train_dataloader = _original("get_train_dataloader")
     has_total_train_batch_size = hasattr(trainer_cls, "get_total_train_batch_size")
     if has_total_train_batch_size:
         original_get_total_train_batch_size = _original("get_total_train_batch_size")
@@ -2229,6 +2401,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
                 size,
                 getattr(self, "model", None),
                 tp = layout.tp if layout is not None else 1,
+                packed = packs_rows(getattr(self, "args", None)),
             )
             self.args.context_parallel_backend = backend
         if size <= 1:
@@ -2386,6 +2559,11 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
         finally:
             state.parallelism_config = installed
 
+    @functools.wraps(original_get_train_dataloader)
+    def patched_get_train_dataloader(self, *args, **kwargs):
+        loader = original_get_train_dataloader(self, *args, **kwargs)
+        return _seed_workers_by_data_rank(self, loader)
+
     @functools.wraps(original_evaluation_loop)
     def patched_evaluation_loop(self, *args, **kwargs):
         manager = getattr(self, "_context_parallel_manager", None)
@@ -2412,6 +2590,9 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
                 args = (args[0] // manager.size, *args[1:])
             elif kwargs.get("num_items_in_batch") is not None:
                 kwargs["num_items_in_batch"] = kwargs["num_items_in_batch"] // manager.size
+            if not self.__dict__.get("_unsloth_cp_batch_checked"):
+                _check_same_batch(inputs, manager)
+                self._unsloth_cp_batch_checked = True
             # Without gradient checkpointing the model would build a cache for the sharded scans.
             if hasattr(inputs, "setdefault"):
                 inputs.setdefault("use_cache", False)
@@ -2450,6 +2631,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
         "evaluation_loop": patched_evaluation_loop,
         "save_model": patched_save_model,
         "training_step": patched_training_step,
+        "get_train_dataloader": patched_get_train_dataloader,
     }
     if has_total_train_batch_size:
         cp_methods["get_total_train_batch_size"] = patched_get_total_train_batch_size
@@ -3208,6 +3390,60 @@ def _check_same_prompts(prompts, manager) -> None:
         )
 
 
+_BATCH_DIGEST_KEYS = ("input_ids", "labels", "attention_mask", "position_ids", "token_type_ids")
+_BATCH_DIGEST_MODALITY = ("pixel_", "image_", "video_", "audio_", "input_features", "aspect_ratio")
+
+
+def _batch_digest_keys(inputs):
+    if not hasattr(inputs, "get") or not hasattr(inputs, "keys"):
+        return []
+    return sorted(
+        key
+        for key in inputs.keys()
+        if isinstance(key, str)
+        and (key in _BATCH_DIGEST_KEYS or key.startswith(_BATCH_DIGEST_MODALITY))
+    )
+
+
+def _check_same_batch(inputs, manager) -> None:
+    import hashlib
+
+    if not (dist.is_available() and dist.is_initialized()):
+        return
+    digest = hashlib.sha256()
+    for name in _batch_digest_keys(inputs):
+        tensor = inputs.get(name)
+        if isinstance(tensor, torch.Tensor):
+            digest.update(f"{name}:{tuple(tensor.shape)}:{tensor.dtype}".encode())
+            # A byte view hashes bf16 / fp16 pixels too (numpy has no bfloat16).
+            flat = tensor.detach().cpu().contiguous().reshape(-1)
+            digest.update(flat.view(torch.uint8).numpy().tobytes())
+    digests = [None] * manager.size
+    dist.all_gather_object(digests, digest.hexdigest(), group = manager.group)
+    if len(set(digests)) != 1:
+        raise RuntimeError(
+            "Unsloth: context parallel peers received different batches. Random per-sample transforms "
+            "in the dataset or collator must draw from the same seed on every peer of a cp group."
+        )
+
+
+def _seed_workers_by_data_rank(trainer, loader):
+    """transformers seeds dataloader workers by process_index; cp peers share rows, so seed by dp rank."""
+    manager = getattr(trainer, "_context_parallel_manager", None)
+    mesh = getattr(manager, "device_mesh", None)
+    # A root-mesh manager (parallel_env): tensor parallel's prepare_data_loader seeds by dp rank already.
+    if mesh is None or manager.size <= 1:
+        return loader
+    # accelerate's DataLoaderShard iterates its base_dataloader; skip_first_batches copies the shard's.
+    for target in (loader, getattr(loader, "base_dataloader", None)):
+        init_fn = getattr(target, "worker_init_fn", None)
+        if isinstance(init_fn, functools.partial) and "rank" in (init_fn.keywords or {}):
+            target.worker_init_fn = functools.partial(
+                init_fn.func, *init_fn.args, **{**init_fn.keywords, "rank": mesh.get_local_rank(0)}
+            )
+    return loader
+
+
 def _grpo_eval_groups_fit(args) -> bool:
     generations = (
         getattr(args, "num_generations_eval", None) or getattr(args, "num_generations", None) or 1
@@ -3347,6 +3583,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             "_get_per_token_logps",
             "_get_per_token_logps_and_entropies",
             "_get_train_sampler",
+            "get_train_dataloader",
         )
     }
     # GRPO generates (and scores rewards) inside training_step, so it switches CP on only for the
@@ -3441,6 +3678,11 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
                 module._unsloth_seq_packing_grad_ok = False
                 module._unsloth_seq_packing_nograd_ok = False
                 module._unsloth_prefix_grouper_nograd_disabled = True
+            try:
+                from .models.rl_replacements import _unsloth_grpo_collective_notice
+                _unsloth_grpo_collective_notice(self.model, "context parallel")
+            except Exception:
+                pass
         if isinstance(ref_model, torch.nn.Module):
             attach_rl_hooks(manager, ref_model)
         print(f"Unsloth: Context parallelism enabled with size = {size} (ulysses, {kind}).")
@@ -3569,6 +3811,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             self.gather_function = _cp_gather_for_metrics(self.accelerator, manager.size)
         return originals["evaluation_loop"](self, *args, **kwargs)
 
+    def patched_get_train_dataloader(self, *args, **kwargs):
+        loader = originals["get_train_dataloader"](self, *args, **kwargs)
+        return _seed_workers_by_data_rank(self, loader)
+
     # Bound per CP-enabling trainer, as for SFT; trainers without CP keep the class's methods.
     cp_methods = {
         "training_step": _step_wrapper("training_step"),
@@ -3579,6 +3825,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
     }
     if originals["predict"] is not None:
         cp_methods["predict"] = functools.wraps(originals["predict"])(patched_predict)
+    if originals["get_train_dataloader"] is not None:
+        cp_methods["get_train_dataloader"] = functools.wraps(originals["get_train_dataloader"])(
+            patched_get_train_dataloader
+        )
     if kind == "grpo_trainer":
         cp_methods["compute_loss"] = _scoped("compute_loss", sticky = True)
         for name in ("_get_per_token_logps", "_get_per_token_logps_and_entropies"):

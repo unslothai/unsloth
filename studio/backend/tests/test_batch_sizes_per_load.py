@@ -679,3 +679,68 @@ def test_the_remote_guard_charges_the_flat_output_buffer():
         tensor_1, tensor_2 = _split(True, 1), _split(True, 2)
     assert layer_2 - layer_1 < 30.0
     assert tensor_2 > tensor_1 * 1.8
+
+
+def test_launched_batch_sizes_apply_llama_defaults_and_clamps():
+    from core.inference.llama_cpp import _launched_batch_sizes
+
+    base = ["llama-server", "-m", "m.gguf", "--parallel", "1"]
+    assert _launched_batch_sizes(base, {}, 32768, causal = True) == (2048, 512)
+    # llama_context caps batch at a causal n_ctx, then ubatch at batch.
+    assert _launched_batch_sizes(base, {}, 1024, causal = True) == (1024, 512)
+    assert _launched_batch_sizes(base, {}, 256, causal = True) == (256, 256)
+    assert _launched_batch_sizes(base, {}, 256, causal = False) == (2048, 512)
+    # Last flag wins over env; ubatch 0 means batch.
+    env = {"LLAMA_ARG_BATCH": "4096", "LLAMA_ARG_UBATCH": "1024"}
+    assert _launched_batch_sizes(base, env, None, causal = True) == (4096, 1024)
+    cmd = [*base, "--batch-size", "1024", "--ubatch-size", "2048", "-b", "512", "-ub", "0"]
+    assert _launched_batch_sizes(cmd, env, None, causal = True) == (512, 512)
+    # The cap uses the launched -c, not /props' padded per-slot context.
+    assert _launched_batch_sizes([*base, "-c", "1000"], {}, 1024, causal = True) == (1000, 512)
+    assert _launched_batch_sizes([*base, "-c", "0"], {}, 1024, causal = True) == (1024, 512)
+    # An embedding or rerank server runs the whole batch in one micro-batch.
+    emb = [*base, "--embedding"]
+    assert _launched_batch_sizes(emb, {}, 8192, causal = False) == (512, 512)
+    assert _launched_batch_sizes([*emb, "-ub", "1024"], {}, 8192, causal = False) == (1024, 1024)
+    assert _launched_batch_sizes([*base, "--rerank"], {}, 8192, causal = False) == (512, 512)
+    assert _launched_batch_sizes([*emb, "-b", "256"], {}, 8192, causal = False) == (256, 256)
+
+
+def test_status_reports_the_running_batch_sizes_beside_the_requested_ones():
+    from models.inference import InferenceStatusResponse, LoadResponse
+    from routes.inference import _llama_runtime_fields
+    from .llama_backend_double import FakeLlamaCppBackend
+
+    assert {"effective_n_batch", "effective_n_ubatch"} <= set(LoadResponse.model_fields)
+    assert {"effective_n_batch", "effective_n_ubatch"} <= set(InferenceStatusResponse.model_fields)
+
+    backend = LlamaCppBackend()
+    assert backend.effective_n_batch is None and backend.effective_n_ubatch is None
+    backend._launched_batch_sizes = (2048, 512)
+    assert (backend.effective_n_batch, backend.effective_n_ubatch) == (2048, 512)
+
+    class _Loaded(FakeLlamaCppBackend):
+        effective_n_batch = 2048
+        effective_n_ubatch = 1120
+        requested_n_batch = None
+        requested_n_ubatch = None
+
+    fields = _llama_runtime_fields(_Loaded())
+    assert (fields["effective_n_batch"], fields["effective_n_ubatch"]) == (2048, 1120)
+    assert (fields["requested_n_batch"], fields["requested_n_ubatch"]) == (None, None)
+
+
+def test_the_running_batch_sizes_are_recorded_from_the_launched_argv_and_cleared_on_unload():
+    import inspect
+    import textwrap
+
+    compact = "".join(textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model)).split())
+    assert (
+        "self._launched_batch_sizes=_launched_batch_sizes(_last_spawn_cmd,env,"
+        "self._kv_cache_context_total" in compact
+    )
+    assert compact.index("self._launched_batch_sizes=_launched_batch_sizes(") > compact.index(
+        "self._reconcile_effective_ctx_with_server("
+    )
+    module = inspect.getsource(sys.modules[LlamaCppBackend.__module__])
+    assert module.count("self._launched_batch_sizes = None") >= 2

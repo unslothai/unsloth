@@ -43,6 +43,7 @@ import weakref
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_ATTENTION_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL"
 IMPL_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_IMPL"
@@ -1867,7 +1868,7 @@ def int8_attention_call(
         type(q) is torch.Tensor
         and type(k) is torch.Tensor
         and type(v) is torch.Tensor
-        and not torch.compiler.is_compiling()
+        and not _thread_compiling()
         and not _tracing()
     ):
         return int8_attention_impl(q, k, v, mode) if mode else int8_attention_impl(q, k, v)
@@ -1980,6 +1981,31 @@ def _median_ms(fns: dict, rounds: int = 5) -> dict:
     return {name: sorted(ts)[len(ts) // 2] for name, ts in times.items()}
 
 
+def _long_aligned_keys(config: dict) -> int:
+    """First long key count with a full last key tile: EVEN_K (a constexpr) makes it its own Triton binary."""
+    long_keys = int(config["long_keys"])
+    bn = int(select_config(config, long_keys)["bn"])
+    return -(-long_keys // bn) * bn
+
+
+def _long_aligned_check(device: Any, dtype: Any, head_dim: int, config: dict, found: dict) -> None:
+    import torch
+
+    keys = _long_aligned_keys(config)
+    q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
+    q = q[:, :LONG_PROBE_QUERIES]
+    out = int8_attention(q, k, v, config = config)
+    if found.get("vblk_equal"):
+        try:
+            same = torch.equal(int8_attention(q, k, v, config = {**config, "vblk": 1}), out)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            found.update(vblk_equal = False, vblk_error = repr(exc)[:300])
+        else:
+            found["vblk_equal"] = bool(same)
+
+
 def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[dict]:
     """The accuracy check of the card's long variant (``long_keys`` / ``long`` in its config), once per card, head
     dim, dtype and implementation, or None where the config has no long variant. It compiles that kernel here,
@@ -2018,6 +2044,8 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
                 except Exception as exc:  # noqa: BLE001 -- the layout cannot run here: channel-major stays
                     found.update(vblk_equal = False, vblk_error = repr(exc)[:300])
             del out
+            if impl == "triton":
+                _long_aligned_check(device, dtype, hd, config, found)
             q, k = q * SHARP_GAIN, k * SHARP_GAIN
             sharp = int8_attention(q, k, v, config = config)
             finite = bool(torch.isfinite(sharp).all())
@@ -2132,8 +2160,8 @@ def _verdict_key(key: tuple) -> str:
 
 
 def _storable(found: dict) -> bool:
-    """Reusable only if exception-free (failures may be transient) and, when timed and passing, has all race sizes."""
-    if found.get("error") or found.get("failed") or (found.get("long") or {}).get("failed"):
+    long = found.get("long") or {}
+    if found.get("error") or found.get("failed") or long.get("failed") or long.get("vblk_error"):
         return False
     return not (
         found.get("ok") and found.get("timed") and len(found.get("ms") or {}) < len(RACE_TOKENS)
@@ -2159,9 +2187,36 @@ def _warm(index: int, dtype: Any, head_dim: int, impl: str, found: dict) -> None
         _run(q, k, v, impl, config = select_config(device_config(index, head_dim, impl), 0))
         if (found.get("long") or {}).get("ok"):
             config = device_config(index, head_dim, impl)
-            keys = int(config["long_keys"]) + LONG_PROBE_EXTRA
-            q, k, v = probe_inputs(device, dtype, keys, 1, head_dim, seed = keys)
-            _run(q[:, :WARM_TOKENS], k, v, impl, config = config)
+            lengths = (int(config["long_keys"]) + LONG_PROBE_EXTRA,)
+            if impl == "triton":
+                lengths += (_long_aligned_keys(config),)
+            for keys in lengths:
+                q, k, v = probe_inputs(device, dtype, keys, 1, head_dim, seed = keys)
+                _run(q[:, :WARM_TOKENS], k, v, impl, config = config)
+            long = found["long"]
+            if (
+                impl == "triton"
+                and long.get("vblk_equal")
+                and config.get("long_vblk_heads")
+                and vblk_enabled()
+            ):
+                try:
+                    for keys in lengths:
+                        q, k, v = probe_inputs(
+                            device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys
+                        )
+                        _run(q[:, :WARM_TOKENS], k, v, impl, config = {**config, "vblk": 1})
+                except torch.OutOfMemoryError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    found["long"] = dict(long, vblk_equal = False, vblk_error = repr(exc)[:300])
+                    _log().warning(
+                        "diffusion.int8_attention: block V^T long kernel no longer runs on cuda:%d "
+                        "(head_dim=%d), channel-major runs: %s",
+                        index,
+                        int(head_dim),
+                        exc,
+                    )
         torch.cuda.synchronize(device)
 
 

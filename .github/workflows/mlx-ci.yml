@@ -18,6 +18,8 @@ on:
       - 'studio/backend/utils/hardware/**'
       - 'studio/backend/core/training/worker.py'
       - 'studio/backend/core/inference/mlx_inference.py'
+      - 'studio/backend/core/inference/mlx_qwen4_moe.py'
+      - 'studio/backend/core/inference/mlx_model_support.py'
       - 'unsloth-cli.py'
       - 'unsloth_cli/_inference.py'
       - 'unsloth_cli/commands/train.py'
@@ -27,6 +29,7 @@ on:
       - 'studio/backend/utils/mlx_repair.py'
       # The spoofed dispatch tests are deliberately absent: studio-backend-ci.yml runs them on Linux.
       - 'studio/backend/tests/test_mlx_inference_backend.py'
+      - 'studio/backend/tests/test_mlx_qwen4_moe.py'
       - 'tests/studio/test_mlx_training_worker_behaviors.py'
       - 'tests/studio/run_real_mlx_smoke.py'
       - 'tests/studio/mac_capability_verdict_smoke.py'
@@ -61,6 +64,8 @@ on:
       - 'studio/backend/utils/hardware/**'
       - 'studio/backend/core/training/worker.py'
       - 'studio/backend/core/inference/mlx_inference.py'
+      - 'studio/backend/core/inference/mlx_qwen4_moe.py'
+      - 'studio/backend/core/inference/mlx_model_support.py'
       - 'unsloth-cli.py'
       - 'unsloth_cli/_inference.py'
       - 'unsloth_cli/commands/train.py'
@@ -68,6 +73,7 @@ on:
       - 'studio/backend/main.py'
       - 'studio/backend/utils/mlx_repair.py'
       - 'studio/backend/tests/test_mlx_inference_backend.py'
+      - 'studio/backend/tests/test_mlx_qwen4_moe.py'
       - 'tests/studio/test_mlx_training_worker_behaviors.py'
       - 'tests/studio/run_real_mlx_smoke.py'
       - 'tests/studio/mac_capability_verdict_smoke.py'
@@ -229,7 +235,7 @@ jobs:
         env:
           UNSLOTH_COMPILE_DISABLE: '1'
         run: |
-          python -m pytest -v --tb=short tests/test_mlx_inference_backend.py
+          python -m pytest -v --tb=short tests/test_mlx_inference_backend.py tests/test_mlx_qwen4_moe.py
 
       # Every case skips off the MLX backend, so a real Mac is the only place they execute.
       - name: MLX public trainer API tests

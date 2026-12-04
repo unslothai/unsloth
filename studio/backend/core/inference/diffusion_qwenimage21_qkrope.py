@@ -584,8 +584,10 @@ def prepare(
         return None
     if rotary_emb is None or _hooked(attn.norm_q) or _hooked(attn.norm_k):
         return None
+    from . import diffusion_qwenimage21_rope as q21_rope
+
     rope = getattr(_ROPE[0], "apply_rotary_emb_qwen", None)
-    if rope is not _ROPE[1] and not getattr(rope, "__unsloth_real_rope__", False):
+    if rope is not _ROPE[1] and rope is not q21_rope._LIVE[0]:
         return None  # replaced after install: the stock body calls the replacement
     nq, nk = _norm_args(attn.norm_q), _norm_args(attn.norm_k)
     if nq is None or nk is None:
@@ -665,11 +667,13 @@ def install_modules(transformer: Any, logger: Any = None) -> int:
         return 0
     from diffusers.models.transformers import transformer_qwenimage21 as mod
 
-    from .diffusion_qwenimage21_rope import _FINGERPRINTS, _digest
+    from . import diffusion_qwenimage21_rope as q21_rope
 
     rope = getattr(mod, "apply_rotary_emb_qwen", None)
-    if not getattr(rope, "__unsloth_real_rope__", False) and (
-        _digest(rope) not in _FINGERPRINTS["apply_rotary_emb_qwen"]
+    # Studio's wrapper by identity; else undecorated stock only (source_digest unwraps __wrapped__)
+    if rope is not q21_rope._LIVE[0] and (
+        getattr(rope, "__wrapped__", None) is not None
+        or q21_rope._digest(rope) not in q21_rope._FINGERPRINTS["apply_rotary_emb_qwen"]
     ):
         rope = None
     register_ops()

@@ -89,6 +89,7 @@ function userTexts(
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { computerUseAsk } from "@/features/computer-use/summary";
+import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
@@ -172,9 +173,9 @@ import {
 } from "../utils/deep-research-handoff";
 import {
   consumeQueuedChatRunSettings,
-  shouldPersistRunModel,
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
+import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -318,17 +319,23 @@ import {
   withChatOwnedSettings,
   withLoadedModelOverrides,
   localMediaToolsForTurn,
+  chatOwnedSamplingKeys,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
+  RECOMMENDED_SAMPLING_KEYS,
+  type RecommendedSamplingKey,
   loadedContextForParams,
   localMaxTokensCeiling,
+  mergeBackendRecommendedInference,
+  recommendedValuesForPick,
   unreportedWindowMaxTokens,
   resolveFitMaxSeqLength,
   resolveExplicitCtxPin,
   retainedContextPin,
   replayMaxTokensCap,
 } from "../presets/preset-policy";
+import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
@@ -347,6 +354,7 @@ import type {
   GgufVariantDetail,
   InferenceStatusResponse,
   LoadModelRequest,
+  LoadModelResponse,
   OpenAIChatChunk,
   OpenAIChatCompletionsRequest,
   OpenAIChatMessage,
@@ -354,7 +362,7 @@ import type {
   OpenAIReasoningContentPart,
   ProviderCompactionContentPart,
 } from "../types/api";
-import { modelReadsSamplingSeed, type ChatModelRow } from "../types/runtime";
+import { type InferenceParams, modelReadsSamplingSeed } from "../types/runtime";
 import { loadFallbackNotice } from "../utils/mmproj-fallback";
 import {
   getStoredChatThread,
@@ -410,6 +418,7 @@ import {
   stripTrailingTemplatePlaceholder,
 } from "../utils/trailing-template-placeholder";
 import {
+  MAX_HELD_CHARS,
   TRAILING_PUBLISH,
   createStreamPublishGate,
   withTrailingPublish,
@@ -460,6 +469,7 @@ import {
   listCachedGguf,
   listCachedModels,
   listGgufVariants,
+  LoadModelError,
   loadModel,
   streamChatCompletions,
   StreamInterruptedError,
@@ -2558,12 +2568,21 @@ async function resolveUseAdapter(
   }
 }
 
-async function resolveProjectInstructions(projectId: string | null): Promise<string> {
+async function resolveProjectInstructions(
+  projectId: string | null,
+  requireWorkspace = true,
+): Promise<string> {
   if (!projectId) {
     return "";
   }
 
-  const project = await getStoredChatProject(projectId).catch(() => null);
+  const project = await getStoredChatProject(projectId, {
+    requireWorkspace,
+  }).catch((error) => {
+    // An unavailable project workspace must stop the send, not drop its instructions.
+    if (error instanceof LoadModelError && error.status === 503) throw error;
+    return null;
+  });
   if (!project || project.archived) {
     return "";
   }
@@ -2608,7 +2627,8 @@ export async function resolveChatInstructions(
       : "";
   const projectId = await resolveProjectId(threadId, readThreadRecord);
   const [projectInstructions, agentsMd] = await Promise.all([
-    resolveProjectInstructions(projectId),
+    // Copies and exports need the saved instructions even when the folder is offline.
+    resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
   return composeChatInstructions({
@@ -2787,6 +2807,9 @@ type QueuedResolvedModelRuntime = {
   loadedIsMlx: boolean | null;
   loadedIsMultimodal: boolean;
   modelCapabilities: QueuedModelCapabilities | null;
+  sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
+  samplingThreadId?: string | null;
+  samplingReasoningEnabled?: boolean;
 };
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -2801,6 +2824,8 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedContextEnforced",
   "loadedContextUnboundedWhenBatched",
   "loadedParallelSlots",
+  "loadedEffectiveNBatch",
+  "loadedEffectiveNUbatch",
   "maxContextLength",
   "nativeContextLength",
   "loadedIsGguf",
@@ -2946,6 +2971,7 @@ function queuedResolvedModelFromStore(
   const activeModel = state.models.find(
     (model) => model.id === state.params.checkpoint,
   );
+  const chatOwned = new Set<string>(chatOwnedSamplingKeys());
   return {
     checkpoint: state.params.checkpoint,
     activeGgufVariant: state.activeGgufVariant,
@@ -2961,6 +2987,20 @@ function queuedResolvedModelFromStore(
     loadedIsGguf: state.loadedIsGguf,
     loadedIsMlx: state.loadedIsMlx,
     loadedIsMultimodal: state.loadedIsMultimodal,
+    // Only model-owned keys: the user's and the chat's own values stay as the queued snapshot took them.
+    sampling:
+      recommendedValuesForPick(
+        Object.fromEntries(
+          RECOMMENDED_SAMPLING_KEYS.filter((key) => !chatOwned.has(key)).map((key) => [
+            key,
+            state.params[key],
+          ]),
+        ) as Pick<InferenceParams, RecommendedSamplingKey>,
+        state.activePresetSource,
+        state.presetEditedKeys,
+      ) ?? undefined,
+    samplingThreadId: state.activeThreadId,
+    samplingReasoningEnabled: state.reasoningAlwaysOn || state.reasoningEnabled,
     modelCapabilities: activeModel
       ? {
           isVision: activeModel.isVision,
@@ -2983,6 +3023,31 @@ type AutoLoadOptions = {
   captureResolvedRuntime?: (runtime: QueuedResolvedModelRuntime) => void;
   abortSignal?: AbortSignal;
 };
+
+function withLoadRecommendedSampling(
+  current: InferenceParams,
+  loadResp: LoadModelResponse,
+  modelId: string,
+): InferenceParams {
+  const { activePresetSource, presetEditedKeys } = useChatRuntimeStore.getState();
+  return {
+    ...mergeBackendRecommendedInference({
+      current,
+      response: loadResp,
+      modelId,
+      presetSource: activePresetSource,
+      presetEditedKeys,
+      loadedContextLength: loadedContextFields(loadResp).loadedContextLength,
+    }),
+    ...(loadResp.supports_reasoning
+      ? recommendedValuesForPick(
+          resolveQwenThinkingParams(modelId, true),
+          activePresetSource,
+          presetEditedKeys,
+        )
+      : null),
+  };
+}
 
 function applyAutoLoadRuntimeState(
   options: AutoLoadOptions | undefined,
@@ -4034,7 +4099,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       );
       store.setParams(
         {
-          ...store.params,
+          ...withLoadRecommendedSampling(store.params, loadResp, loadedModelId),
           ...(candidate.kind === "gguf" ? {} : { maxSeqLength: loadedWindow }),
           // Through the ceiling so value and slider agree; the app default could halve Max Tokens.
           maxTokens: localMaxTokensCeiling(
@@ -4476,7 +4541,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         );
         store.setParams(
           {
-            ...store.params,
+            ...withLoadRecommendedSampling(
+              store.params,
+              loadResp,
+              DEFAULT_CHAT_MODEL_REPO,
+            ),
             maxTokens: localMaxTokensCeiling(
               loadedContextFields(loadResp).loadedContextLength,
               unreportedWindowMaxTokens(loadResp.is_gguf ?? false, store.params.maxTokens),
@@ -4491,19 +4560,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             ),
           },
         );
-        const defaultModel: ChatModelRow = {
-          id: DEFAULT_CHAT_MODEL_REPO,
-          name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
-          isVision: loadResp.is_vision ?? false,
-          isLora: false,
-          isGguf: true,
-          isMlx: false,
-          isAudio: false,
-          hasAudioInput: false,
-        };
-        if (!store.models.some((m) => m.id === DEFAULT_CHAT_MODEL_REPO)) {
-          store.setModels([...store.models, defaultModel]);
-        }
+        syncModelCapabilities(DEFAULT_CHAT_MODEL_REPO, {
+          ...loadResp,
+          display_name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
+          is_gguf: loadResp.is_gguf ?? true,
+        });
         useChatRuntimeStore.setState({
           ...loadedContextFields(loadResp),
           supportsReasoning: loadResp.supports_reasoning ?? false,
@@ -4720,6 +4781,8 @@ export function createOpenAIStreamAdapter(
       unstable_threadId,
       unstable_assistantMessageId,
     }) {
+      // Before the first await: a pick made while this send is admitted is newer than its model.
+      const runModelIntentAtStart = persistChatModelSelection.intent();
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -4775,25 +4838,63 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
+      const runModelIntent =
+        queuedRunSettings?.modelIntent ?? runModelIntentAtStart;
+      let runModelPersisted = false;
+      // A snapshot queued before its model resolved holds pre-load sampling: take the load's for keys neither the preset nor the chat owned.
+      const queuedEmptyModelSampling = (
+        live: ChatRuntimeState,
+      ): Partial<InferenceParams> | undefined => {
+        const loaded = queuedEmptyModelRuntime;
+        if (
+          !queuedRunSettings ||
+          live.threadScopedSettingsPending ||
+          resolvedThreadId === undefined ||
+          live.activeThreadId !== resolvedThreadId ||
+          loaded?.samplingThreadId !== resolvedThreadId ||
+          !loaded.sampling
+        ) {
+          return undefined;
+        }
+        // The run thinks in the queued mode (always on for a thinking-only model); Qwen's sampling differs per mode.
+        // Only values still at the other mode's recommendation switch, so remembered ones stay.
+        const thinking = loaded.reasoningAlwaysOn || queuedRunSettings.reasoningEnabled;
+        const from: Record<string, unknown> | null =
+          loaded.supportsReasoning && thinking !== loaded.samplingReasoningEnabled
+            ? resolveQwenThinkingParams(loaded.checkpoint, !thinking)
+            : null;
+        const to: Record<string, unknown> | null = from
+          ? resolveQwenThinkingParams(loaded.checkpoint, thinking)
+          : null;
+        const sampling = Object.fromEntries(
+          Object.entries(loaded.sampling).map(([key, value]) => [
+            key,
+            from && to && key in to && from[key] === value ? to[key] : value,
+          ]),
+        );
+        const chatOwned = new Set<string>(queuedRunSettings.chatOwnedSamplingKeys ?? []);
+        return (
+          recommendedValuesForPick(
+            Object.fromEntries(Object.entries(sampling).filter(([key]) => !chatOwned.has(key))),
+            queuedRunSettings.activePresetSource,
+            queuedRunSettings.presetEditedKeys,
+          ) ?? undefined
+        );
+      };
       const persistRunModel = async (
         modelId: string,
         modelGgufVariant: string | null,
       ) => {
-        if (!resolvedThreadId || !modelId) {
+        if (!resolvedThreadId || !modelId || runModelPersisted) {
           return;
         }
-        try {
-          const storedThread = await readThreadRecord?.();
-          if (!shouldPersistRunModel(storedThread, modelId, modelGgufVariant)) {
-            return;
-          }
-          await updateStoredChatThread(resolvedThreadId, {
-            modelId,
-            modelGgufVariant,
-          });
-        } catch {
-          // Only what the chat offers back on reopen.
-        }
+        runModelPersisted = true;
+        await persistChatModelSelection(
+          resolvedThreadId,
+          modelId,
+          modelGgufVariant,
+          runModelIntent,
+        );
       };
       if (queuedRunSettings) {
         runtime = { ...runtime, ...queuedRunSettings };
@@ -4889,6 +4990,7 @@ export function createOpenAIStreamAdapter(
                 // The queued snapshot carries no model of its own.
                 params: {
                   ...queuedRunSettings.params,
+                  ...queuedEmptyModelSampling(sendTimeRuntime),
                   checkpoint: sendTimeRuntime.params.checkpoint,
                 },
               })
@@ -5243,6 +5345,7 @@ export function createOpenAIStreamAdapter(
               ...queuedRunSettings,
               params: {
                 ...queuedRunSettings.params,
+                ...queuedEmptyModelSampling(liveRuntime),
                 checkpoint:
                   queuedEmptyModelRuntime?.checkpoint ??
                   liveRuntime.params.checkpoint,
@@ -5480,6 +5583,7 @@ export function createOpenAIStreamAdapter(
         ? providerModelTakesMcpImages(
             externalProvider?.providerType,
             externalSelection?.modelId,
+            externalProvider ?? undefined,
           )
         : localTargetReadsImages(runtime);
       // A non-GGUF local target renders replayed pictures as markers, so bound the upload accordingly.
@@ -6168,8 +6272,14 @@ export function createOpenAIStreamAdapter(
           ? continuation?.providerCompactionConnectionKey
           : undefined;
 
-      const liveAssistantContent = () =>
-        buildAssistantContent(mergeContinuation(cumulativeText));
+      const liveAssistantContent = () => {
+        livePreviewBuild = true;
+        try {
+          return buildAssistantContent(mergeContinuation(cumulativeText));
+        } finally {
+          livePreviewBuild = false;
+        }
+      };
       // Declared above the live metadata that reads it, or it is in its temporal dead zone.
       let contextWindowExceeded = false;
       let quoteCut = false;
@@ -6349,6 +6459,7 @@ export function createOpenAIStreamAdapter(
       };
       // The backend streams partial arguments; this accumulates them for the live parse.
       const liveArgsTextById = new Map<string, string>();
+      const unparsedLiveArgs = new Set<string>();
       // A dropped card gives its id back: holding it makes the next round's mint skip a number it then reuses.
       const releaseStreamedCard = (partId: string): void => {
         reservedToolCallIds.delete(partId);
@@ -6363,6 +6474,7 @@ export function createOpenAIStreamAdapter(
         boundaryScans.delete(partId);
         openTailIds.delete(partId);
         liveArgsTextById.delete(partId);
+        unparsedLiveArgs.delete(partId);
         pendingExtraByPartId.delete(partId);
       };
       // The backend reserves provider ids before minting; renumber in its walk order or tool_start
@@ -6377,6 +6489,7 @@ export function createOpenAIStreamAdapter(
         const live = liveArgsTextById.get(from);
         if (live !== undefined) liveArgsTextById.set(to, live);
         liveArgsTextById.delete(from);
+        if (unparsedLiveArgs.delete(from)) unparsedLiveArgs.add(to);
         // The turn-end sweep looks up parked metadata by current part id, so move it with the rename.
         const pending = pendingExtraByPartId.get(from);
         if (pending) pendingExtraByPartId.set(to, pending);
@@ -6397,6 +6510,7 @@ export function createOpenAIStreamAdapter(
           from: part.toolCallId,
           scan: boundaryScans.get(part.toolCallId),
           live: liveArgsTextById.get(part.toolCallId),
+          unparsed: unparsedLiveArgs.has(part.toolCallId),
           openTail: openTailIds.has(part.toolCallId),
           pending: pendingExtraByPartId.get(part.toolCallId),
         }));
@@ -6405,6 +6519,7 @@ export function createOpenAIStreamAdapter(
           toolPartIdByBackendId.delete(held.from);
           boundaryScans.delete(held.from);
           liveArgsTextById.delete(held.from);
+          unparsedLiveArgs.delete(held.from);
           openTailIds.delete(held.from);
           pendingExtraByPartId.delete(held.from);
           // Clear before minting: the mint reads held ids, and a stale one skips a number.
@@ -6418,6 +6533,7 @@ export function createOpenAIStreamAdapter(
           paintStreamedCard(to);
           if (held.scan) boundaryScans.set(to, held.scan);
           if (held.live !== undefined) liveArgsTextById.set(to, held.live);
+          if (held.unparsed) unparsedLiveArgs.add(to);
           if (held.openTail) openTailIds.add(to);
           if (held.pending) pendingExtraByPartId.set(to, held.pending);
           const at = codexRoundToolCallIds.indexOf(held.from);
@@ -6491,7 +6607,43 @@ export function createOpenAIStreamAdapter(
             })) ?? []);
       // A spoken reply's audio, kept apart from the text so the player renders on its own.
       let spokenReplyPart: { type: "text"; text: string } | null = null;
+      // Previews cap parse cost at ~20% of main-thread time, lagging at most MAX_HELD_CHARS; final builds always parse.
+      let livePreviewBuild = false;
+      let nextLiveArgsParseAt = 0;
+      let unparsedLiveArgsChars = 0;
+      // A skipped parse must hold the publish gate, or a pause leaves the preview stale.
+      let deferLiveArgsParse = (): void => {};
+      const parseLiveToolArgsFor = (id: string): void => {
+        unparsedLiveArgs.delete(id);
+        const accum = liveArgsTextById.get(id);
+        const idx = toolCallParts.findIndex((p) => p.toolCallId === id);
+        const partial = accum === undefined ? null : parseLiveToolArgs(accum);
+        if (partial && idx !== -1) {
+          toolCallParts[idx] = {
+            ...toolCallParts[idx],
+            args: partial.args as ToolCallMessagePart["args"],
+            argsText: partial.argsText,
+          } as PositionedToolCallPart;
+        }
+      };
+      const flushLiveToolArgs = (): void => {
+        if (unparsedLiveArgs.size === 0) return;
+        const startedAt = performance.now();
+        if (
+          livePreviewBuild &&
+          startedAt < nextLiveArgsParseAt &&
+          unparsedLiveArgsChars < MAX_HELD_CHARS
+        ) {
+          deferLiveArgsParse();
+          return;
+        }
+        for (const id of [...unparsedLiveArgs]) parseLiveToolArgsFor(id);
+        unparsedLiveArgsChars = 0;
+        const finishedAt = performance.now();
+        nextLiveArgsParseAt = finishedAt + 4 * (finishedAt - startedAt);
+      };
       const buildAssistantContent = (rawText: string) => {
+        flushLiveToolArgs();
         const positionedTools = toolCallParts
           .map((part, index) => {
             const cursor = (part as PositionedToolCallPart).textCursor;
@@ -7528,6 +7680,7 @@ export function createOpenAIStreamAdapter(
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();
+            deferLiveArgsParse = () => canPublish.hold();
             const stream = withTrailingPublish(sourceStream, canPublish);
 
             for await (const chunk of stream) {
@@ -7933,19 +8086,12 @@ export function createOpenAIStreamAdapter(
                       (liveArgsTextById.get(liveId) ?? "") + fragment;
                     liveArgsTextById.set(liveId, accum);
                     streamedChars += fragment.length;
-                    const partial = parseLiveToolArgs(accum);
-                    const idx = toolCallParts.findIndex(
+                    const hasCard = toolCallParts.some(
                       (p) => p.toolCallId === liveId,
                     );
-                    if (partial && idx !== -1) {
-                      const existing = toolCallParts[
-                        idx
-                      ] as PositionedToolCallPart;
-                      toolCallParts[idx] = {
-                        ...existing,
-                        args: partial.args as ToolCallMessagePart["args"],
-                        argsText: partial.argsText,
-                      };
+                    if (hasCard) {
+                      unparsedLiveArgs.add(liveId);
+                      unparsedLiveArgsChars += fragment.length;
                       // Pace previews only; tool events carry state, so they stay ungated.
                       if (canPublish(streamedChars)) {
                         yield {
@@ -7994,6 +8140,8 @@ export function createOpenAIStreamAdapter(
                   const staleKey = scopedToolOutputKey(id);
                   useChatRuntimeStore.getState().clearToolLiveOutput(staleKey);
                   useChatRuntimeStore.getState().clearToolFullOutput(staleKey);
+                  // The final arguments land below; a deferred partial parse must not overwrite them.
+                  unparsedLiveArgs.delete(id);
                   const toolArgs = (toolEvent.arguments ??
                     {}) as ToolCallMessagePart["args"];
                   const toolArgsText = toolCallArgumentsText(
@@ -8054,6 +8202,7 @@ export function createOpenAIStreamAdapter(
                         cancelId,
                         computerUseAsk(toolEvent.computer_use),
                         toolEvent.tool_name as string,
+                        sandboxPathsFrom(toolEvent.sandbox_paths),
                       );
                   }
                 } else if (toolEvent.type === "tool_end") {
@@ -8085,6 +8234,8 @@ export function createOpenAIStreamAdapter(
                   }
                   useChatRuntimeStore.getState().clearToolLiveOutput(liveKey);
                   runToolLiveOutputKeys.delete(liveKey);
+                  // A cut turn ends a card with no tool_start: parse its pending argument tail before the buffer goes.
+                  if (unparsedLiveArgs.has(id)) parseLiveToolArgsFor(id);
                   liveArgsTextById.delete(id);
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,

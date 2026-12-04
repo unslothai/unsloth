@@ -501,7 +501,7 @@ _BATCH_MEMBER_FIELDS = frozenset(
         "packing",
     }
 )
-_BATCH_OPTIMIZERS = ("adamw_8bit", "adamw_torch")
+_BATCH_OPTIMIZERS = ("adamw_8bit", "adamw_torch", "muon")
 _BATCH_MAX_DEFAULT = 4
 
 
@@ -730,8 +730,6 @@ def _batch_key(entry: _Queued) -> Optional[tuple]:
     )
 
 
-_MOE_COUNT_KEYS = ("num_experts", "n_routed_experts", "num_local_experts")
-
 _BATCHED_MOE_TYPES = frozenset({"qwen3_moe", "qwen3_5_moe", "qwen3_5_moe_text"})
 # Recurrent / conv state is not checked batched; Gated DeltaNet ("linear_attention") is, and is not matched here.
 _SSM_MODEL_TYPES = frozenset(
@@ -765,16 +763,22 @@ _SSM_KEYS = (
 )
 
 
+# transformers Conv1D projections; the multi-LoRA layers wrap nn.Linear only.
+_CONV1D_MODEL_TYPES = frozenset({"gpt2", "openai-gpt", "imagegpt", "decision_transformer"})
+
+
+def _conv1d_config(config: dict) -> bool:
+    return any(c.get("model_type") in _CONV1D_MODEL_TYPES for c in _configs(config))
+
+
 def _configs(config: dict) -> list[dict]:
     return [c for c in (config, config.get("text_config") or {}) if isinstance(c, dict) and c]
 
 
 def _moe_config(config: dict) -> bool:
-    for cfg in _configs(config):
-        count = next((cfg[k] for k in _MOE_COUNT_KEYS if cfg.get(k) is not None), None)
-        if count is not None:
-            return isinstance(count, int) and count > 0
-    return False
+    # The worker's own refusal reads the loaded config with this predicate.
+    from core.training.multi_lora_trainer import moe_config
+    return moe_config(config)
 
 
 def _moe_batches(config: dict, request: TrainingStartRequest) -> bool:
@@ -829,7 +833,7 @@ async def _trains_alone(request: TrainingStartRequest) -> bool:
             config = _read_raw_config_json(request.model_name, request.hf_token)
         except Exception:
             return True
-        if config is None or _ssm_config(config):
+        if config is None or _ssm_config(config) or _conv1d_config(config):
             return True
         return _moe_config(config) and not _moe_batches(config, request)
 

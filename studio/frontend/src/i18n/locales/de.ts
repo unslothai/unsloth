@@ -630,6 +630,12 @@ export const de = {
       clearDataFailed: "Websitedaten konnten nicht gelöscht werden. Versuche es erneut.",
     },
   },
+  toolApproval: {
+    sandboxed: "Bleibt in der OS-Sandbox. Sichtbar ist nur: {paths}.",
+    sandboxedNoPaths: "Bleibt in der OS-Sandbox. Die genannten Pfade bleiben verborgen.",
+    readOnly: "{path} (nur lesen)",
+    writable: "{path} (beschreibbar)",
+  },
   computerUse: {
     label: "Computernutzung",
     pill: "Computer",
@@ -3055,6 +3061,16 @@ export const de = {
         modelsFolderHint: "Wo heruntergeladene Modelle gespeichert werden. Ändern Sie den Pfad, um Modelle von Ihrem Systemlaufwerk fernzuhalten. Gilt nur für neue Downloads. Bereits vorhandene Modelle bleiben, wo sie sind.",
         modelsFolderKeywords:
           "Modelle Ordner Verzeichnis Pfad Speicherort Download Downloads Cache Speicher Festplatte Laufwerk verschieben ändern hugging face",
+        projectsFolder: {
+          label: "Standardspeicherort für neue Projekte",
+          description: "Hier werden Arbeitsordner für neue Projekte erstellt. Bestehende Projekte bleiben an ihrem bisherigen Ort.",
+          chooseTitle: "Projektordner auswählen",
+          chooseAction: "Für neue Projekte verwenden",
+          saved: "Projektordner aktualisiert",
+          loadError: "Projektordner konnte nicht geladen werden",
+          saveError: "Projektordner konnte nicht aktualisiert werden",
+          keywords: "Projektordner projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Nur neue Downloads",
         environmentManaged:
           "Wird über die Umgebungsvariable {variable} verwaltet.",
@@ -4351,7 +4367,10 @@ export const de = {
       reasonEmptyId: "Geben Sie eine Modell-ID oder einen lokalen Modellpfad ein.",
       reasonInvalidHubId:
         "Geben Sie eine gültige Hugging Face-Modell-ID ein: Repository oder Besitzer/Repository, ohne aufeinanderfolgende Punkte oder Bindestriche und ohne .git-Endung (maximal 96 Zeichen pro Teil).",
-      reasonGguf: "GGUF-Modelle können nicht trainiert werden.",
+      reasonGguf:
+        "Nur ein bereits auf diesem Gerät heruntergeladenes GGUF kann trainiert werden. Laden Sie es zuerst im Chat herunter.",
+      reasonGgufNeedsLora:
+        "Training auf einem GGUF trainiert eine LoRA auf den eigenen Gewichten des GGUF. Wählen Sie LoRA als Trainingsmethode.",
       reasonAdapter:
         "Adapterausgaben können nicht als Basismodelle für das Training verwendet werden.",
       reasonNotTrainable:
@@ -4710,6 +4729,10 @@ export const de = {
       saveSteps: "Speicherintervall in Schritten",
       saveStepsTooltip:
         "Speichert alle N Schritte einen Checkpoint. 0 zum Deaktivieren.",
+      keepLatestCheckpoints: "Anzahl der Checkpoints begrenzen",
+      keepLatestCheckpointsTooltip:
+        "Behält die angegebene Anzahl der neuesten Checkpoints und löscht ältere. Deaktivieren, um alle Checkpoints zu behalten.",
+      checkpointLimit: "Anzahl der zu behaltenden Checkpoints",
       evalSteps: "Eval-Schritte",
       evalStepsTooltip:
         "Anteil der gesamten Trainingsschritte zwischen Auswertungen (0-1). Auf 0 setzen, um die Auswertung zu deaktivieren. Z. B. 0.01 = alle 1 % der Schritte auswerten.",
@@ -5192,7 +5215,7 @@ export const de = {
       auto: "Beim Tippen übersetzen",
       autoDescription: "Startet automatisch, sobald das Modell geladen ist.",
       saveHistory: "Verlauf speichern",
-      saveHistoryDescription: "Wird nur in diesem Browser gespeichert.",
+      saveHistoryDescription: "In Unsloth gespeichert und auf allen deinen Geräten verfügbar.",
       showPrompt: "Prompt anzeigen",
       showPromptDescription: "Genaue Anweisungen an das Modell anzeigen.",
       keepNames: "Originalnamen beibehalten",
@@ -5200,14 +5223,14 @@ export const de = {
         "Zeigt nach jedem Namen seine Originalschreibweise, z. B. डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Nicht im Verlauf gespeichert: Der Browserspeicher ist voll.",
+      notSaved: "Nicht im Verlauf gespeichert.",
       title: "Verlauf",
       search: "Verlauf durchsuchen",
       empty: "Deine Übersetzungen erscheinen hier.",
       noMatches: "Keine passenden Übersetzungen.",
       clearAll: "Alle löschen",
       clearTitle: "Übersetzungsverlauf löschen?",
-      clearDescription: "Dadurch werden alle gespeicherten Übersetzungen aus diesem Browser entfernt.",
+      clearDescription: "Dadurch werden alle gespeicherten Übersetzungen auf all deinen Geräten entfernt.",
       delete: "Übersetzung löschen",
       export: "Exportieren",
       chatRecent: "Mit letzten Übersetzungen chatten",
@@ -5307,12 +5330,11 @@ export const de = {
       projectNone: "Keins",
       model: "Modell",
       modelLoaded: "Das jeweils geladene Modell",
-      modelOnDevice: "Auf diesem Gerät",
       modelNote: "Ist dieses Modell beim Ausführen nicht geladen, fragt Unsloth zuerst.",
       modelNoteAllowed: "Wechselt nur zu diesem Modell, während Sie Unsloth nicht nutzen, und danach zurück.",
-      modelEmpty: "Laden Sie ein Modell im Model Hub herunter oder fügen Sie eine Verbindung hinzu, um ein anderes zu wählen.",
       modelMissing: "{model} (nicht auf diesem Gerät)",
       modelIncompatible: "{model} (unterstützt keine Textausgabe)",
+      modelAdapter: "{model} ist ein Adapter. Wählen Sie das Modell, in das Sie ihn zusammengeführt oder exportiert haben.",
       allowLoad: "Automatisch wechseln, wenn ich weg bin",
       allowLoadHint:
         "Wenn diese Aufgabe fällig ist und du Unsloth seit 5 Minuten nicht benutzt hast, lädt sie dieses Modell ohne Nachfrage, führt die Aufgabe aus und wechselt dann zurück zu deinem vorherigen Modell. Benutzt du Unsloth gerade oder läuft ein Training, wird der Lauf übersprungen und dein Modell bleibt unverändert. Ist die Option aus, fragt Unsloth vor dem Laden.",

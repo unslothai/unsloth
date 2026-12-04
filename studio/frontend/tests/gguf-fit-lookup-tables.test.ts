@@ -68,11 +68,20 @@ test("a streamed quant runs but ranks below one that fits with everything reside
   assert.notEqual(classifyGgufVariantFit(smaller, HOST_24_64), "streamed");
 });
 
-test("a resident fit the table only improves keeps its own verdict", () => {
+test("a table held in RAM is not charged to VRAM", () => {
   const fitOf = (bytes: number) =>
     bytes > 60 * GIB ? "partial" : bytes > 40 * GIB ? "marginal" : "fits";
   const variant = { quant: "Q4", size_bytes: 70 * GIB, lookup_table_bytes: 20 * GIB };
-  assert.equal(classifyGgufFitWithLookupTables(fitOf, variant), "partial");
+  assert.equal(classifyGgufFitWithLookupTables(fitOf, variant), "marginal");
+  const small = { quant: "Q2", size_bytes: 65 * GIB, lookup_table_bytes: 30 * GIB };
+  assert.equal(classifyGgufFitWithLookupTables(fitOf, small), "fits");
+});
+
+test("Flash-Next whose weights fit the card is not flagged for offloading", () => {
+  const host = { gpuGb: 72, systemRamGb: 96 };
+  const iq1 = { quant: "UD-IQ1_S", size_bytes: 61.8 * GIB, lookup_table_bytes: 26.82 * GIB };
+  assert.equal(classifyGgufFit(iq1.size_bytes, host), "partial");
+  assert.equal(classifyGgufVariantFit(iq1, host), "fits");
 });
 
 test("a malformed table size is ignored", () => {
