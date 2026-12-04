@@ -283,12 +283,148 @@ def _patch_vlm_text_config(cfg_mod) -> None:
     TextConfig._unsloth_qwen4_moe = True
 
 
+# mlx-lm's qwen4_exp checkpoint stores these norms folded as 1 + w; mlx-vlm's adds the 1 itself.
+_MLX_LM_FOLDED_NORMS = tuple(
+    f".{name}.weight"
+    for name in (
+        "q_layernorm",
+        "k_layernorm",
+        "q_norm",
+        "k_norm",
+        "hc_norm",
+        "norm_key",
+        "norm_query",
+        "norm_conv",
+    )
+)
+_NGRAM_HEAD_RE = re.compile(r"^(.*\.ngram_embedding)\.(\d+)\.(weight|scales|biases)$")
+_NGRAM_SHARD_PATH_RE = re.compile(r"^(.*\.ngram_embedding)\.shards\.\d+$")
+_NGRAM_CONSTANTS = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
+_QUANT_PARTS = ("weight", "scales", "biases")
+
+
+def _is_mlx_lm_checkpoint(weights) -> bool:
+    """A checkpoint saved by mlx-lm's qwen4_exp: flat ``model.layers.`` names, experts stacked."""
+    has_flat = any(k.startswith("model.layers.") for k in weights)
+    has_nested = any(k.startswith(("model.language_model.", "language_model.")) for k in weights)
+    return has_flat and not has_nested and any(".switch_mlp." in k for k in weights)
+
+
+def _rows(tables, start: int, end: int):
+    """Rows [start, end) of ``tables`` read as one table, zero rows past its end."""
+    import mlx.core as mx
+
+    pieces, offset = [], 0
+    for table in tables:
+        size = table.shape[0]
+        lo, hi = max(start, offset), min(end, offset + size)
+        if lo < hi:
+            pieces.append(table[lo - offset : hi - offset])
+        offset += size
+    pad = end - max(start, offset)
+    if pad > 0:
+        pieces.append(mx.zeros((pad, *tables[0].shape[1:]), dtype = tables[0].dtype))
+    return pieces[0] if len(pieces) == 1 else mx.concatenate(pieces)
+
+
+def _mlx_lm_to_vlm_weights(model, weights):
+    """Inverse of mlx-lm's qwen4_exp sanitize, in mlx-vlm's qwen4_exp names: unfold the 1 + w norms,
+    split the block inject back out of the mix down, re-shard the per-head n-gram tables."""
+    import mlx.core as mx
+    from mlx.utils import tree_flatten
+
+    text = model.config.text_config
+    lowrank = int(text.hc_lowrank)
+    params = dict(tree_flatten(model.parameters()))
+    out, heads = {}, {}
+    for key, value in weights.items():
+        key = "language_model." + key
+        match = _NGRAM_HEAD_RE.match(key)
+        if match:
+            heads.setdefault(match[1], {}).setdefault(match[3], {})[int(match[2])] = value
+            continue
+        if key.endswith(_MLX_LM_FOLDED_NORMS):
+            value = value.astype(mx.float32) - 1.0
+        out[key] = value
+    for key in [k for k in out if k.endswith(".input_mix_weight_down.weight")]:
+        down = key[: -len(".weight")]
+        if f"{down[: -len('input_mix_weight_down')]}block_inject_weight.weight" not in params:
+            continue
+        if out[key].shape[-2] == lowrank:
+            continue
+        inject = down[: -len("input_mix_weight_down")] + "block_inject_weight"
+        for part in _QUANT_PARTS:
+            merged = out.get(f"{down}.{part}")
+            if merged is not None:
+                out[f"{down}.{part}"] = merged[..., :lowrank, :]
+                out[f"{inject}.{part}"] = merged[..., lowrank:, :]
+    for base, parts in heads.items():
+        sizes, index = [], 0
+        while f"{base}.shards.{index}.weight" in params:
+            sizes.append(params[f"{base}.shards.{index}.weight"].shape[0])
+            index += 1
+        if not sizes:
+            raise ValueError(f"Unsloth: mlx-vlm's qwen4_exp has no n-gram shards for {base}")
+        for part, tables in parts.items():
+            tables = [tables[h] for h in sorted(tables)]
+            start = 0
+            for index, size in enumerate(sizes):
+                out[f"{base}.shards.{index}.{part}"] = _rows(tables, start, start + size)
+                start += size
+    # mlx-lm drops the n-gram hash constants and rebuilds them from the config, as mlx-vlm does.
+    for key, value in params.items():
+        if key.rsplit(".", 1)[-1] in _NGRAM_CONSTANTS and key not in out:
+            out[key] = value
+    return out
+
+
+def _patch_vlm_mlx_lm_checkpoints() -> None:
+    """mlx-vlm <= 0.8.2's qwen4_exp only reads its own and HF names; released mlx-lm has no qwen4_exp,
+    so a checkpoint saved by mlx-lm's must load there."""
+    try:
+        from mlx_vlm.models.qwen4_exp import qwen4_exp as vlm_qwen4
+    except Exception:  # noqa: BLE001
+        return
+    Model = vlm_qwen4.Model
+    if getattr(Model, "_unsloth_mlx_lm_layout", False):
+        return
+    sanitize = Model.sanitize
+    aliases = getattr(Model, "quantization_path_aliases", None)
+
+    @wraps(sanitize)
+    def patched_sanitize(self, weights):
+        if _is_mlx_lm_checkpoint(weights):
+            weights = _mlx_lm_to_vlm_weights(self, weights)
+            self._unsloth_from_mlx_lm = True
+        return sanitize(self, weights)
+
+    def quantization_path_aliases(self, path):
+        found = list(aliases(self, path)) if aliases is not None else []
+        if getattr(self, "_unsloth_from_mlx_lm", False):
+            # The split-out rows keep the mix down's (or the first head table's) quantization.
+            short = path.removeprefix("language_model.")
+            if short.endswith(".block_inject_weight"):
+                found.append(short[: -len("block_inject_weight")] + "input_mix_weight_down")
+            match = _NGRAM_SHARD_PATH_RE.match(short)
+            if match:
+                found.append(match[1] + ".0")
+        return found
+
+    Model.sanitize = patched_sanitize
+    Model.quantization_path_aliases = quantization_path_aliases
+    Model._unsloth_mlx_lm_layout = True
+
+
 def _patch_mlx_vlm() -> bool:
     try:
         import mlx_vlm.utils as vlm_utils
         cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
     except Exception:  # noqa: BLE001
         return False
+    try:
+        _patch_vlm_mlx_lm_checkpoints()
+    except Exception:  # noqa: BLE001
+        pass
     try:
         _patch_vlm_processor()
     except Exception:  # noqa: BLE001
