@@ -955,15 +955,14 @@ def _drop_dense_twin_files(
     keys: dict[str, str],
     expected: int,
 ) -> int:
-    """Drop (in place) the dense files a cached twin supplies; returns the new expected total.
-    Never raises: on doubt every file stays listed."""
+    """Drop (in place) the dense files a cached twin supplies; never raises: on doubt every file stays listed."""
     try:
         from .diffusion_dense_twins import twin_plan_drop
         listed = {name: (int(sizes.get(name, 0) or 0), keys.get(name)) for name in base_files}
         folders, dropped = twin_plan_drop(
             fetch_repo, listed, {name.split("/", 1)[0] for name in base_files if "/" in name}
         )
-    except Exception as exc:  # noqa: BLE001 - an optimisation: the full download still works
+    except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.dense_twins: plan check skipped: %r", exc)
         return expected
     if not dropped:
@@ -6269,9 +6268,7 @@ class DiffusionBackend:
             return False
 
     def _dense_twins_ok(self, fam: Optional[DiffusionFamily], ordinal: Optional[int]) -> bool:
-        """Whether this pick may read a cached twin's dense encoder: only where the small-host route cannot engage. A
-        CUDA fp16 / fp32 load would convert the twin's bf16 weights in host RAM outside that route's decision. The
-        plan and the load ask the same target, so they agree. Never raises (False: download as before)."""
+        """Read a cached twin where the small-host route cannot engage (CUDA fp16/fp32 converts bf16 in host RAM)."""
         try:
             from .diffusion_small_host import small_host_ineligible
 
@@ -7596,7 +7593,7 @@ class DiffusionBackend:
                 and base_files
                 and self._dense_twins_ok(fam, kwargs.get("gpu_ordinal"))
             ):
-                # load_pipeline reads the dense encoder from a cached twin, so its second copy is not downloaded.
+                # Safe only because the load reads the dense encoder from the twin under the same _dense_twins_ok gate.
                 expected = _drop_dense_twin_files(
                     fetch_repos.get(base) or base,
                     base_files,

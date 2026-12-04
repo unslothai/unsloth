@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dense text encoders: twin reads, full-disk fallback notes, and the bf16 encoder's disk room check."""
-
 from __future__ import annotations
 
 import hashlib
@@ -43,7 +41,6 @@ def _snapshot(
     rev = "r1",
     xet_layout = False,
 ):
-    """A Hub cache snapshot of ``repo`` holding ``files``; blobs are named by sha256, or by Xet hash with ``xet_layout``."""
     repo_dir = root / f"models--{repo.replace('/', '--')}"
     snap = repo_dir / "snapshots" / rev
     (repo_dir / "refs").mkdir(parents = True, exist_ok = True)
@@ -207,7 +204,6 @@ def test_its_own_cached_encoder_wins_and_the_kill_switch_turns_twins_off(
 
 def test_a_twin_whose_blob_is_not_the_pinned_file_is_not_used(tiny, _hub_cache):
     files = dict(tiny.base_files)
-    # Same size, different bytes (a re-upload): the blob name (its sha256) no longer matches the pin.
     blob = bytearray(files["text_encoder/model-00002-of-00002.safetensors"])
     blob[-1] ^= 0xFF
     files["text_encoder/model-00002-of-00002.safetensors"] = bytes(blob)
@@ -216,7 +212,6 @@ def test_a_twin_whose_blob_is_not_the_pinned_file_is_not_used(tiny, _hub_cache):
 
 
 def test_a_cache_without_symlinks_is_verified_by_its_tensor_headers(tiny, _hub_cache, monkeypatch):
-    # Without symlinks the file keeps its name, so the headers' tensor digest decides.
     base = _snapshot(_hub_cache, "o/Base", tiny.base_files, symlinks = False)
     assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
     monkeypatch.setattr(
@@ -419,13 +414,11 @@ def test_the_bf16_encoder_is_not_kept_when_its_download_does_not_fit(
 
 
 def test_a_cached_dense_encoder_or_twin_needs_no_disk(monkeypatch, tiny, _hub_cache):
-    # Twin cached, so nothing to download: the pick stands even on a full disk.
     _snapshot(_hub_cache, "o/Base", tiny.base_files)
     _snapshot(_hub_cache, "o/Turbo", {"model_index.json": tiny.turbo_files["model_index.json"]})
     _te_listing(monkeypatch, len(tiny.single))
     _free(monkeypatch, 0)
     assert dmod._te_bf16_auto_disk_shortfall("o/Turbo", None) is None
-    # A load that may not read the twin (CUDA fp16 / fp32) downloads its own copy: that needs the disk.
     assert dmod._te_bf16_auto_disk_shortfall("o/Turbo", None, twins = False) is not None
     monkeypatch.setenv(twins.DENSE_TWINS_ENV, "0")
     assert dmod._te_bf16_auto_disk_shortfall("o/Turbo", None) is not None
@@ -467,7 +460,6 @@ def test_the_room_check_declines_bf16_on_a_full_disk_and_records_why(monkeypatch
 
 
 def test_a_twin_cached_at_a_pinned_commit_without_refs_main_is_found(tiny, _hub_cache):
-    # A load pinned to a commit writes the snapshot but no refs/main: the twin is still found.
     base = _snapshot(_hub_cache, "o/Base", tiny.base_files)
     (_hub_cache / "models--o--Base" / "refs" / "main").unlink()
     assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
@@ -499,7 +491,7 @@ def test_an_hf_xet_writer_error_while_too_little_is_free_counts_as_a_full_disk(m
 
 
 def test_huggingface_hub_1x_xet_named_blobs_are_verified(tiny, _hub_cache):
-    """Regression (L4 run): the twin was refused on the sha256 of a hub 1.x Xet-named blob."""
+    """Regression: the twin was refused on the sha256 of a hub 1.x Xet-named blob."""
     base = _snapshot(_hub_cache, "o/Base", tiny.base_files, xet_layout = True)
     assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
 
@@ -512,7 +504,6 @@ def test_the_real_pins_carry_both_hashes():
 
 
 def test_a_partly_cached_own_copy_reads_the_twin_the_plan_left_it_to(tiny, _hub_cache):
-    # An interrupted earlier download left one of the two shards: the plan drops both, so the load must read the twin.
     _snapshot(_hub_cache, "o/Turbo", tiny.turbo_files)
     partial = {
         k: v for k, v in tiny.base_files.items() if not k.endswith("00002-of-00002.safetensors")
@@ -525,7 +516,6 @@ def test_a_partly_cached_own_copy_reads_the_twin_the_plan_left_it_to(tiny, _hub_
     dmod._drop_dense_twin_files("o/Base", base_files, sizes, keys, sum(sizes.values()))
     assert not any(n.endswith(".safetensors") for n in base_files)
     assert twins.dense_twin_folder(str(base), "text_encoder") is not None
-    # Weight files the pin does not name (the repo changed its layout) still win.
     _snapshot(_hub_cache, "o/Base", {**partial, "text_encoder/other.safetensors": b"x"}, rev = "r2")
     assert (
         twins.dense_twin_folder(
@@ -536,7 +526,6 @@ def test_a_partly_cached_own_copy_reads_the_twin_the_plan_left_it_to(tiny, _hub_
 
 
 def test_a_cache_without_symlinks_refuses_a_copy_whose_payload_differs(tiny, _hub_cache):
-    # Same header, same size, different tensor bytes (a fine-tuned re-upload): only the file hash can tell.
     files = dict(tiny.base_files)
     blob = bytearray(files["text_encoder/model-00002-of-00002.safetensors"])
     blob[-1] ^= 0xFF
@@ -559,7 +548,6 @@ def test_a_cache_without_symlinks_refuses_a_copy_whose_payload_differs(tiny, _hu
     ],
 )
 def test_twins_only_where_the_small_host_route_cannot_engage(monkeypatch, device, dtype, ok):
-    # A CUDA fp16 / fp32 load would widen the twin's bf16 encoder in host RAM outside the small-host decision.
     backend = dmod.DiffusionBackend.__new__(dmod.DiffusionBackend)
     monkeypatch.setattr(
         backend,
@@ -571,7 +559,6 @@ def test_twins_only_where_the_small_host_route_cannot_engage(monkeypatch, device
 
 
 def test_own_shards_without_their_index_read_the_twin(tiny, _hub_cache):
-    # The plan counts the own copy incomplete without its index and leaves it all to the twin.
     _snapshot(_hub_cache, "o/Turbo", tiny.turbo_files)
     files = {
         k: v

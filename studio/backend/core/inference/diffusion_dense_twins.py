@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read a dense component from a cached twin repo whose files match the pins exactly. Nothing is linked or copied.
-
-``UNSLOTH_DIFFUSION_DENSE_TWINS=0`` turns it off.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -93,7 +88,6 @@ def dense_twins_enabled() -> bool:
 
 
 def _repo_of(source: Any) -> Optional[str]:
-    """The repo id of a Hub id or of a Hub cache snapshot folder; None for any other local folder."""
     text = str(source or "")
     if not text:
         return None
@@ -152,7 +146,6 @@ def _cached_file(repo: str, rfilename: str, root: Optional[str]) -> Optional[str
 
 
 def tensor_digest(paths: Iterable[Any]) -> Optional[str]:
-    """sha256 over the sorted (name, dtype, shape, nbytes) rows of every tensor in ``paths``; None if unreadable."""
     from .diffusion_component_sizes import read_safetensors_header, tensor_entries
 
     rows: list[list[Any]] = []
@@ -173,7 +166,6 @@ _HASHED: dict[tuple[str, int, int], str] = {}
 
 
 def _file_sha256(path: str) -> str:
-    """sha256 of a file, once per (path, size, mtime) in this process."""
     st = os.stat(path)
     key = (os.path.realpath(path), st.st_size, st.st_mtime_ns)
     if key not in _HASHED:
@@ -186,8 +178,7 @@ def _file_sha256(path: str) -> str:
 
 
 def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
-    """Sizes always; the blob name where the cache keeps blobs (LFS sha256 or Xet hash). A cache without symlinks keeps
-    the file under its own name: the headers' tensor digest first, then the file's sha256 (headers miss payload edits)."""
+    """Blob name (sha256 or Xet) when hash-named; else tensor digest, then file sha256 (headers miss payload edits)."""
     unhashed = []
     for path, (_name, size, sha, xet) in zip(paths, copy.files):
         try:
@@ -230,9 +221,7 @@ def _cached_copy_folder(group: TwinGroup, copy: TwinCopy) -> Optional[str]:
 
 
 def _own_weights_present(source: Any, repo: str, component: str, own: TwinCopy) -> bool:
-    """Whether the load's own folder holds a usable ``component``: a weight file the pin does not name (the repo ships
-    another layout now), or every pinned file and its index. A partial pinned copy does not count: the plan left it to
-    the twin."""
+    """A partial pinned copy does not count: the plan left it to the twin."""
     pinned = {name for name, _s, _h, _x in own.files}
     folders: list[Path] = []
     if os.path.isdir(str(source)):
@@ -259,7 +248,6 @@ def _own_weights_present(source: Any, repo: str, component: str, own: TwinCopy) 
 
 
 def dense_twin_folder(source: Any, component: str) -> Optional[str]:
-    """A cached twin's verified ``component`` folder, or None (not a twin, own weights on disk, or no twin cached)."""
     if not dense_twins_enabled():
         return None
     repo = _repo_of(source)
@@ -326,7 +314,6 @@ def twin_plan_drop(
 def load_twin_component(
     folder: str, component: str, *, config_dir: Optional[str], class_spec: Any, dtype: Any
 ) -> Any:
-    """Load ``component`` from the twin's ``folder``, with the load's own config when it has one."""
     import importlib
 
     library, class_name = class_spec[0], class_spec[1]
@@ -362,7 +349,6 @@ def dense_twin_pipe_kwargs(
     supplied: Iterable[str] = (),
     logger: Any = None,
 ) -> dict[str, Any]:
-    """Read components whose own weights are not on disk from a cached twin; on failure the normal load runs."""
     out: dict[str, Any] = {}
     skip = set(supplied)
     for component in components:
@@ -387,7 +373,7 @@ def dense_twin_pipe_kwargs(
                     source,
                     folder,
                 )
-        except Exception as exc:  # noqa: BLE001 - an optimisation: the normal load still runs
+        except Exception as exc:  # noqa: BLE001
             if logger is not None:
                 logger.warning(
                     "diffusion.dense_twins: could not read %s for %s from its cached twin (%r); loading it normally",
@@ -416,7 +402,6 @@ def _class_spec(source: Any, folder: str, component: str) -> Optional[tuple[str,
 
 
 def _source_dir(source: Any) -> Optional[str]:
-    """``source`` itself when it is a folder, else its cached snapshot (the one holding ``model_index.json``)."""
     if os.path.isdir(str(source)):
         return str(source)
     repo = _repo_of(source)
