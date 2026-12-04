@@ -414,8 +414,9 @@ def _mirror_checkpoint_recompute():
 
 
 # Under torch.compile, a shared-graph Linear passes the ggml type from `_ggml_tag`'s shape to the zoo ops, not as a
-# constant. The zoo ops cost ~240 us CPU per call (Qwen3-0.6B UD +47% s/step), so "auto" shares only where per-type
-# graphs would not fit (`choose_shared_graph`); "1" always shares, "0" never.
+# constant. Those ops cost CPU per call (small host-bound models step slower), while every extra mix compiles the block
+# again, so "auto" shares above 4 mixes or where per-type graphs would not fit (`choose_shared_graph`); "1" always
+# shares, "0" never.
 def _shared_graph_mode(raw):
     raw = (raw or "auto").strip().lower()
     if raw in ("0", "false", "no", "off"):
@@ -426,9 +427,9 @@ def _shared_graph_mode(raw):
 _SHARED_GRAPH_MODE = _shared_graph_mode(os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH"))
 _SHARED_GRAPH_ENV = _SHARED_GRAPH_MODE != "off"
 try:
-    _SHARED_GRAPH_MIXES = int(os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH_MIXES", "8"))
+    _SHARED_GRAPH_MIXES = int(os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH_MIXES", "4"))
 except ValueError:
-    _SHARED_GRAPH_MIXES = 8
+    _SHARED_GRAPH_MIXES = 4
 # Per-type graphs per (layer kind, type mix): forward, recompute, grad mode, CUDA graph phase (Qwen3-0.6B UD: 12 for 4).
 _GRAPHS_PER_MIX = 4
 SHARED_GRAPH_ACTIVE = [False]

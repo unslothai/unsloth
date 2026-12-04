@@ -5965,14 +5965,34 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 _QWEN4_MTP_DRAFT_N_MAX = 2
 
 
+_HF_CACHE_REPO_RE = re.compile(r"models--[^/\\]+--([^/\\]+)")
+
+
+def _model_name_tails(name: str) -> List[str]:
+    """The parts of a model id or path that name the model: a local file's name, a Hub id's repo (variant
+    dropped), and the repo a Hub-cache path caches (a split file there may be named only by its shard).
+    Other parent folders never count: a Flash-Next file under a folder called Qwen4-comparisons is not Qwen4."""
+    text = str(name).strip().rstrip("/\\")
+    # "org/repo:variant", but not a Windows drive letter.
+    text = re.sub(r"(?<=..):[^:/\\]*$", "", text)
+    tail = re.split(r"[/\\]", text)[-1]
+    cache_repo = _HF_CACHE_REPO_RE.search(text)
+    if not cache_repo:
+        return [tail]
+    if tail.lower().endswith(".gguf"):
+        return [tail, cache_repo.group(1)]
+    return [cache_repo.group(1)]
+
+
 def _is_qwen4_family(
     model_names: Iterable[Optional[str]] = (), header_names: Iterable[Optional[str]] = ()
 ) -> bool:
-    """Qwen4 by the sampling-defaults family of its id / repo / path, or a GGUF general.name / basename starting
-    with Qwen4; never by architecture, which other models share. Any name of another family vetoes it."""
+    """Qwen4 by the sampling-defaults family of its id / repo / file name (_model_name_tails), or a GGUF
+    general.name / basename starting with Qwen4; never by architecture, which other models share. Any name of
+    another family vetoes it. Every Qwen4-only rule goes through this."""
     from utils.inference.inference_config import get_inference_family
 
-    model_names = [str(n) for n in model_names if n]
+    model_names = [t for n in model_names if n for t in _model_name_tails(n)]
     header_names = [str(n) for n in header_names if n]
     families = {get_inference_family(n) for n in model_names + header_names} - {None}
     if families - {"qwen4"}:
@@ -8057,14 +8077,15 @@ def _moe_resident_expert_share(
 
 
 # Qwen4 takes the cache whenever routed experts spill, below the band too. Other qwen4exp models (Flash-Next)
-# keep the band, so the model is told apart by name: a model id, path or GGUF general.name starting "Qwen4-".
+# keep the band, so the model is told apart by name (_is_qwen4_family).
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
 # Draft depth for the same models when their experts spill: one drafted token gains, two lose.
 _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
-_MOE_CACHE_ANY_SPILL_NAME_RE = re.compile(r"(?:^|[^a-z0-9.])qwen4-", re.IGNORECASE)
+# Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
+_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.5
 
 
 def _moe_cache_share_admits(
@@ -8075,7 +8096,7 @@ def _moe_cache_share_admits(
     any_spill: bool = False,
 ) -> bool:
     """Whether ``--moe-cache-mib auto`` beats the --fit split at this resident share; ``any_spill``
-    admits every spilled share (see _MOE_CACHE_ANY_SPILL_NAME_RE)."""
+    admits every spilled share (see _is_qwen4_family)."""
     if switch != "auto":
         return switch == "on"
     if drafter and not _MOE_CACHE_WITH_DRAFTER:
@@ -8086,6 +8107,10 @@ def _moe_cache_share_admits(
         resident_share is not None
         and _MOE_CACHE_MIN_RESIDENT_SHARE <= resident_share <= _MOE_CACHE_MAX_RESIDENT_SHARE
     )
+
+
+def _spill_mtp_below_floor(resident_share: Optional[float]) -> bool:
+    return resident_share is not None and resident_share < _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
 
 
 def _moe_spill_raise_keeps_experts(
@@ -19705,12 +19730,13 @@ class LlamaCppBackend:
                 arch = None
         if arch != _MOE_CACHE_ANY_SPILL_ARCH:
             return False
-        names = (
-            getattr(self, "_model_identifier", None),
-            model_path,
-            getattr(self, "_gguf_general_name", None),
+        return _is_qwen4_family(
+            (getattr(self, "_model_identifier", None), model_path),
+            (
+                getattr(self, "_gguf_general_name", None),
+                *(getattr(self, "_gguf_general_names", None) or ()),
+            ),
         )
-        return any(_MOE_CACHE_ANY_SPILL_NAME_RE.search(str(n)) for n in names if n)
 
     def _spilled_mtp_scratch_mib(
         self,
@@ -26951,6 +26977,7 @@ class LlamaCppBackend:
             # How far this budget moves llama.cpp's fitter margin once devices are known; signed
             # (lowering holds more back, raising packs closer to the card); zero by default.
             _fit_target_delta_mib = 0.0
+            _spill_mtp_share: Optional[float] = None
             # The same delta per physical GPU id, when the per-device list applies.
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             # Studio's emitted margins per card, spelled into --fit-target at spawn.
@@ -29358,6 +29385,7 @@ class LlamaCppBackend:
                             _probe_orders.append(_ranked_w)
                         _target_fits_somewhere = False
                         _both_fit_somewhere = False
+                        _qwen4_ctx_shrink: Optional[tuple] = None
                         _probe_ctx = 0
                         _probe_need = _probe_have = 0.0
                         # (GPU count, target-only ctx, budget with drafter, checkpoints) per
@@ -29587,15 +29615,12 @@ class LlamaCppBackend:
                                     <= _budget_w
                                 ):
                                     # A NextN-only head is the main decode speedup: pay context.
-                                    # Qwen4 (by name, as for the expert cache) always pays it.
-                                    if _engaged_is_mtp and (
-                                        (
-                                            _arch_has_fast_mla_mtp(
-                                                getattr(self, "_architecture", None)
-                                            )
-                                            and _ctx_w >= min(_ctx_wo, _FAST_MTP_MIN_CTX)
+                                    if (
+                                        _engaged_is_mtp
+                                        and _arch_has_fast_mla_mtp(
+                                            getattr(self, "_architecture", None)
                                         )
-                                        or self._moe_cache_on_any_spill(model_path)
+                                        and _ctx_w >= min(_ctx_wo, _FAST_MTP_MIN_CTX)
                                     ):
                                         _both_fit_somewhere = True
                                         logger.info(
@@ -29605,6 +29630,11 @@ class LlamaCppBackend:
                                             _ctx_w,
                                             _budget_w / 1024,
                                         )
+                                    elif _engaged_is_mtp and self._moe_cache_on_any_spill(
+                                        model_path
+                                    ):
+                                        # Qwen4 (by name, like the expert cache): slots shrink first, then context.
+                                        _qwen4_ctx_shrink = (_ctx_wo, _ctx_w, _budget_w)
                                     break
                         # Fewer slots before no drafter; the first drafter subset keeps target-only
                         # ctx less one-slot trim; extras --parallel kept, env twin scrubbed.
@@ -29647,6 +29677,15 @@ class LlamaCppBackend:
                                         _n_ubatch = _effective_ubatch,
                                     )
                                 _both_fit_somewhere = True
+                        if _target_fits_somewhere and not _both_fit_somewhere and _qwen4_ctx_shrink:
+                            _both_fit_somewhere = True
+                            logger.info(
+                                "Auto: keeping the embedded MTP head; context %d -> %d so it fits "
+                                "(%.1f GB budget).",
+                                _qwen4_ctx_shrink[0],
+                                _qwen4_ctx_shrink[1],
+                                _qwen4_ctx_shrink[2] / 1024,
+                            )
                         if _target_fits_somewhere and not _both_fit_somewhere:
                             _spec_dropped_no_vram = True
                             _mtp_will_engage = False
@@ -32144,6 +32183,8 @@ class LlamaCppBackend:
                             ),
                         ):
                             _fit_load_mode = None
+                    if self._moe_cache_on_any_spill(model_path):
+                        _spill_mtp_share = _moe_resident_share_now()
                     if _moe_cache_candidate:
                         _moe_cache_switch = _moe_switch(_MOE_CACHE_ENV)
                         _moe_share = (
@@ -32899,6 +32940,13 @@ class LlamaCppBackend:
                 # buffer regrows past it after the first prompt, so keep that growth free too.
                 _regrowth_mib = 0
                 _regrowth_of = ("Inkling 2", "compute buffer's")
+                # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
+                _spill_mtp_stands_down = (
+                    _spec_canon == "auto"
+                    and spec_draft_n_max is None
+                    and _extra_args_spec_draft_n_max(extra_args) is None
+                    and _spill_mtp_below_floor(_spill_mtp_share)
+                )
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
                     _regrowth_mib = self._inkling2_fit_regrowth_mib(
                         # No -c: the fitter picks the context, from the --fit-ctx floor up.
@@ -32909,7 +32957,7 @@ class LlamaCppBackend:
                         n_parallel = n_parallel,
                         n_ctx_max = None if effective_ctx > 0 else self._context_length,
                     )
-                elif _placed_by_fitter:
+                elif _placed_by_fitter and not _spill_mtp_stands_down:
                     _regrowth_mib = self._spilled_mtp_scratch_mib(
                         model_path, _spec_canon, mtp_draft_path, extra_args
                     )
@@ -33206,7 +33254,8 @@ class LlamaCppBackend:
                             ),
                         )
                     ),
-                    embedded_mtp_spill_keeps = self._moe_cache_on_any_spill(model_path),
+                    embedded_mtp_spill_keeps = self._moe_cache_on_any_spill(model_path)
+                    and not _spill_mtp_stands_down,
                     draft_device = _draft_device,
                 )
                 # Restore the requested spec view, or the spec-mode compare never matches.
