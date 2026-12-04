@@ -1080,6 +1080,7 @@ def _state_bytes(
     model,
     args = None,
     world = 1,
+    options = None,
 ):
     """GPU bytes the optimizer state takes for `params` (paged state can live in host RAM: counted as 0)."""
     name = (optim_name or "").lower()
@@ -1094,9 +1095,9 @@ def _state_bytes(
     total_state_bytes = _state_size().total_state_bytes
     for known in ("muon", "adamw_4bit_unsloth", "adamw_torch_8bit", "adamw_torch_4bit"):
         if known in label or (known == "muon" and "unslothmuon" in label):
-            return total_state_bytes(known, params, model, args, world)
+            return total_state_bytes(known, params, model, args, world, options)
     if "adamw4bit" in label:  # AdamW4bit / AdamW4bitFromTrainer passed as optimizer_cls
-        return total_state_bytes("adamw_4bit_unsloth", params, model, args, world)
+        return total_state_bytes("adamw_4bit_unsloth", params, model, args, world, options)
     if "8bit" in label or "8_bit" in label:
         embedding = _bitsandbytes_embedding_ids(model) if model is not None else set()
         total = 0
@@ -1227,10 +1228,15 @@ def plan_auto_fit(
     largest_bytes = max((p.numel() * p.element_size() for p in params), default = 0) // world
     optim_name = _state_size().resolve_optim_name(args) if args is not None else ""
     custom = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    options, priced_args = None, args
     if optimizer_cls is None and custom is not None:
         optimizer_cls = custom[0]
         optim_name = ""
-    states = _state_bytes(optim_name, optimizer_cls, params, model, args, world) // world
+        # The Trainer builds it from these kwargs, not from args.optim_args.
+        options, priced_args = dict(custom[1] or {}), None
+    states = (
+        _state_bytes(optim_name, optimizer_cls, params, model, priced_args, world, options) // world
+    )
     label = (optim_name + " " + getattr(optimizer_cls, "__name__", "")).lower()
     # Measured on Llama-3.2-3B and Qwen3-0.6B / Qwen3-4B full finetuning (adamw_8bit, Unsloth checkpointing):
     # the standard step peaks at gradients + state + about the activations. torch's foreach AdamW (without the
@@ -1246,7 +1252,7 @@ def plan_auto_fit(
     )
     step_temp = 0 if per_weight else states // 2
     if "muon" in label:
-        step_temp = _state_size().muon_workspace_bytes(params, model)
+        step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options)
     # In backward: the batch of ready gradients being stepped (at most the largest weight's size) and the
     # gradient that arrived while it waited. A multi-tensor update without a one-pass kernel (torch foreach
     # AdamW on float32 weights, or with stochastic rounding off) also holds a moment-sized temporary over that
@@ -1298,7 +1304,11 @@ def plan_auto_fit(
     owned_ids = {id(p) for p in owned}
     unowned = [p for p in params if id(p) not in owned_ids]
     unowned_bytes = sum(p.numel() * p.element_size() for p in unowned)
-    unowned_states = _state_bytes(optim_name, optimizer_cls, unowned, model, args) if unowned else 0
+    unowned_states = (
+        _state_bytes(optim_name, optimizer_cls, unowned, model, priced_args, 1, options)
+        if unowned
+        else 0
+    )
     largest_owned = max((p.numel() * p.element_size() for p in owned), default = 0)
     cpu_run = max(activations, largest_owned * 2)
     cpu_kept = cpu_run + owned_bytes if accumulation > 1 else cpu_run

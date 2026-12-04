@@ -1763,3 +1763,56 @@ def test_muon_plan_budgets_the_newton_schulz_workspace(af):
         usable_bytes = 0,
     )
     assert plan["standard"] >= plan["grads"] + plan["states"] + ws
+
+
+def test_uneven_shards_are_priced_by_the_costliest_rank():
+    """63 x 128 over 2 ranks: a 4096-element shard (quantized) and a 3968-element one under torchao's threshold,
+    which keeps two dense float32 moments (31744 B). Every rank is charged that."""
+    S = _load("_test_state_size_uneven", "unsloth/optimizers/state_size.py")
+    w = torch.nn.Parameter(torch.zeros(63, 128))
+    assert S.state_bytes_fn("adamw_torch_4bit", world = 2)(w) == 2 * 31744
+    assert S.state_bytes_fn("adamw_4bit_unsloth", world = 2)(w) == 2 * 8 * 3968
+
+
+def test_planned_state_honours_optimizer_cls_and_kwargs(af):
+    """optimizer_cls_and_kwargs = (AdamW4bit, {"min_4bit_numel": 2**20}) keeps float32 moments everywhere."""
+    A = _load("_test_auto_fit_adamw_4bit_kwargs", "unsloth/optimizers/adamw_4bit.py")
+    model = _PricedModel()
+    kwargs = {"min_4bit_numel": 1 << 20}
+    real = _real_state_bytes(lambda m: A.AdamW4bit(m.parameters(), lr = 1e-3, **kwargs), model)
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (A.AdamW4bit, kwargs)
+    plan = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plan["states"] == real == sum(8 * p.numel() for p in model.parameters())
+
+
+@pytest.mark.parametrize("ns_dtype, factor", [("bf16", 1), ("fp32", 2)])
+def test_muon_workspace_follows_ns_dtype(ns_dtype, factor):
+    """A 2 x 1024 x 2048 bfloat16 expert stack: 32 MiB of Newton-Schulz workspace in bfloat16, 64 MiB in float32
+    (measured on B200)."""
+    S = _load("_test_state_size_ns_dtype", "unsloth/optimizers/state_size.py")
+    stack = torch.nn.Parameter(torch.empty(2, 1024, 2048, dtype = torch.bfloat16, device = "meta"))
+    args = _Args(optim = "adamw_torch", optim_args = f"unsloth_muon=1,ns_dtype={ns_dtype}")
+    assert S.muon_workspace_bytes([stack], args = args) == factor * (32 << 20)
+    import torch as _t
+
+    options = {"ns_dtype": _t.float32 if ns_dtype == "fp32" else _t.bfloat16}
+    assert S.muon_workspace_bytes([stack], options = options) == factor * (32 << 20)
+
+
+def test_muon_workspace_covers_the_adamw_group_foreach_temporary():
+    """Embeddings / lm_head take Muon's AdamW route, whose CUDA foreach step holds a moment-sized temporary:
+    a 100000 x 64 embedding (12.8 MB) outweighs a 64 x 64 matrix's Newton-Schulz stack."""
+    S = _load("_test_state_size_adamw_temp", "unsloth/optimizers/state_size.py")
+
+    class _Big(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(100000, 64, dtype = torch.bfloat16, device = "meta")
+            self.proj = torch.nn.Linear(64, 64, bias = False, dtype = torch.bfloat16, device = "meta")
+
+        def get_input_embeddings(self):
+            return self.embed_tokens
+
+    model = _Big()
+    assert S.muon_workspace_bytes(list(model.parameters()), model) == 100000 * 64 * 2

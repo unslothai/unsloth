@@ -517,3 +517,27 @@ def test_load_state_dict_keeps_the_object_the_policy_returned(monkeypatch):
         assert opt2.state[q][k] is v
         assert v.data_ptr() != sd["state"][0][k].data_ptr()
         assert torch.equal(v, opt.state[p][k])
+
+
+def test_load_state_dict_hooks_see_full_state_and_unmapped_state_is_kept():
+    """Post-load hooks run once every tensor is restored; state not mapped to a parameter survives the load."""
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.randn(32, 256).to(torch.bfloat16))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    p.grad = torch.randn_like(p) * 1e-3
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    sd["state"]["global"] = {"extra_tensor": torch.arange(3)}
+    expected = set(opt.state[p])
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    seen, pre_seen = [], []
+    opt2.register_load_state_dict_pre_hook(lambda o, d: pre_seen.append(set(d["state"][0])))
+    opt2.register_load_state_dict_post_hook(lambda o: seen.append(set(o.state[q])))
+    opt2.load_state_dict(sd)
+    assert pre_seen == [expected]
+    assert seen == [expected]
+    assert torch.equal(opt2.state["global"]["extra_tensor"], torch.arange(3))
+    opt2.load_state_dict(copy.deepcopy(sd))  # hooks stay registered and run once per load
+    assert len(seen) == 2

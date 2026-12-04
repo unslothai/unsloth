@@ -9,6 +9,8 @@ import importlib.util
 import os
 import sys
 
+import torch
+
 __all__ = ["resolve_optim_name", "state_bytes_fn", "total_state_bytes", "muon_workspace_bytes"]
 
 
@@ -51,22 +53,33 @@ def resolve_optim_name(args):
     return name
 
 
-def _adamw_4bit_options(args, model):
-    """(min_4bit_numel, embedding numels kept in float32) from adamw_4bit_unsloth's optim_args."""
-    A = _sibling("adamw_4bit")
+def _parsed_optim_args(module, args):
     try:
-        parsed = A._parse_optim_args(getattr(args, "optim_args", None)) if args is not None else {}
+        return (
+            module._parse_optim_args(getattr(args, "optim_args", None)) if args is not None else {}
+        )
     except ValueError:
-        parsed = {}  # the Trainer raises on it when it builds the optimizer
+        return {}  # the Trainer raises on it when it builds the optimizer
+
+
+def _adamw_4bit_options(args, model, options):
+    """(min_4bit_numel, embedding numels kept in float32): optim_args, then explicit optimizer kwargs."""
+    settings = {**_parsed_optim_args(_sibling("adamw_4bit"), args), **(options or {})}
     embeddings = set()
-    if parsed.get("embedding_32bit") and hasattr(model, "get_input_embeddings"):
+    if settings.get("embedding_32bit") and hasattr(model, "get_input_embeddings"):
         # AdamW4bitFromTrainer matches input / output embeddings by element count.
         found = [
             model.get_input_embeddings(),
             getattr(model, "get_output_embeddings", lambda: None)(),
         ]
         embeddings = {m.weight.numel() for m in found if m is not None and hasattr(m, "weight")}
-    return int(parsed.get("min_4bit_numel", _4BIT_MIN)), embeddings
+    return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings
+
+
+def _rank_rows(rows, world):
+    """Dim-0 rows of each FSDP2 shard (torch.chunk: equal shards, then a short or empty tail)."""
+    chunk = -(-rows // world)
+    return {max(0, min(chunk, rows - r * chunk)) for r in range(world)}
 
 
 def state_bytes_fn(
@@ -74,12 +87,16 @@ def state_bytes_fn(
     model = None,
     args = None,
     world = 1,
+    options = None,
 ):
     """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
-    world > 1: priced per FSDP2 dim-0 shard (the layout follows the local shard), times world."""
+    options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
+    rank's FSDP2 dim-0 shard; charged as the costliest rank's shard times world."""
     name = str(getattr(name, "value", name) or "").strip().lower()
+    options = options or {}
     if name in _TORCHAO:
         block, code_bytes, qmap = _TORCHAO[name]
+        block = int(options.get("block_size", block))
 
         def per_shard(p, shape, n):
             if n >= _TORCHAO_MIN and n % block == 0:
@@ -87,7 +104,7 @@ def state_bytes_fn(
             return 2 * n * p.element_size()
 
     elif name == "adamw_4bit_unsloth":
-        min_numel, embeddings = _adamw_4bit_options(args, model)
+        min_numel, embeddings = _adamw_4bit_options(args, model, options)
 
         def per_shard(p, shape, n):
             if p.numel() not in embeddings and n >= min_numel and n % _4BIT_BLOCK == 0:
@@ -111,12 +128,12 @@ def state_bytes_fn(
 
     def state_bytes(p):
         shape = tuple(p.shape)
-        if world > 1 and shape:
-            shape = (-(-shape[0] // world),) + shape[1:]
-        n = 1
-        for d in shape:
-            n *= d
-        return world * per_shard(p, shape, n)
+        if world == 1 or not shape:
+            return per_shard(p, shape, p.numel())
+        rest = p.numel() // shape[0] if shape[0] else 0
+        return world * max(
+            per_shard(p, (rows,) + shape[1:], rows * rest) for rows in _rank_rows(shape[0], world)
+        )
 
     return state_bytes
 
@@ -127,27 +144,41 @@ def total_state_bytes(
     model = None,
     args = None,
     world = 1,
+    options = None,
 ):
-    fn = state_bytes_fn(name, model, args, world)
+    fn = state_bytes_fn(name, model, args, world, options)
     if fn is None:
         return None
     return int(sum(fn(p) for p in params))
 
 
-def muon_workspace_bytes(params, model = None):
-    """Peak Newton-Schulz workspace of one UnslothMuon stack (matrices of one shape, at most _MAX_STACK_BYTES):
-    the stack, normalized and next iterates and two Gram matrices per matrix. Priced at 2-byte elements; an fp32
-    stack (CPU, fp16 on pre-Ampere) holds half as many matrices, so this bounds those too."""
+def muon_workspace_bytes(
+    params,
+    model = None,
+    args = None,
+    options = None,
+):
+    """Peak UnslothMuon step workspace: the larger of the AdamW group's foreach temporary and one Newton-Schulz
+    stack (matrices of one shape, at most _MAX_STACK_BYTES of stack dtype: the stack, normalized and next
+    iterates and two Gram matrices per matrix in the NS dtype)."""
     M = _sibling("muon")
+    settings = {**_parsed_optim_args(M, args), **(options or {})}
     adamw_ids = set(M.adamw_param_ids_for(model)) if model is not None else set()
     counts = {}
+    # The AdamW-routed weights step through torch's foreach AdamW (CUDA): one moment-sized temporary over them.
+    adamw_temp = sum(
+        p.numel() * p.element_size() for p in params if p.ndim not in (2, 3) or id(p) in adamw_ids
+    )
     for p in params:
         if p.ndim in (2, 3) and id(p) not in adamw_ids:
-            shape = tuple(p.shape[-2:])
-            counts[shape] = counts.get(shape, 0) + (1 if p.ndim == 2 else p.shape[0])
-    peak = 0
-    for (m, n), count in counts.items():
-        k = min(count, max(1, M._MAX_STACK_BYTES // max(1, m * n * 2)))
+            dtype = M._ns_dtype(p.device, settings.get("ns_dtype"))
+            key = (tuple(p.shape[-2:]), dtype)
+            counts[key] = counts.get(key, 0) + (1 if p.ndim == 2 else p.shape[0])
+    peak = adamw_temp
+    for ((m, n), dtype), count in counts.items():
+        ns = torch.empty((), dtype = dtype).element_size()
+        stack = 4 if dtype == torch.float16 else ns  # fp16 NS keeps an fp32 stack
+        k = min(count, max(1, M._MAX_STACK_BYTES // max(1, m * n * stack)))
         s = min(m, n)
-        peak = max(peak, k * (3 * m * n + 2 * s * s) * 2)
+        peak = max(peak, k * (m * n * stack + 2 * m * n * ns + 2 * s * s * ns))
     return peak
