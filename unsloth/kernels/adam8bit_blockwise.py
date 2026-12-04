@@ -887,10 +887,13 @@ class MultiTensorPlan:
         self,
         group_scalars,
         gnorm_scale = 1.0,
+        decay_before = None,
     ):
-        """group_scalars: up to MAX_GROUPS (lr, beta1, beta2, eps, weight_decay) tuples."""
+        """group_scalars: up to MAX_GROUPS (lr, beta1, beta2, eps, weight_decay) tuples. decay_before: None follows
+        decay_first() (bitsandbytes' installed order), True / False pins it."""
         if self.blocks == 0:
             return
+        first = decay_first() if decay_before is None else bool(decay_before)
         cols = list(zip(*group_scalars))
         pad = lambda xs: [float(x) for x in xs] + [0.0] * (MAX_GROUPS - len(xs))
         scalars = []
@@ -907,7 +910,7 @@ class MultiTensorPlan:
                      self.T, self.qmap1, self.qmap2, self.seeds, *scalars, float(gnorm_scale)),
                     DTYPE = _TL_DTYPE[self.dtype],
                     STOCHASTIC = self.stochastic,
-                    DECAY_FIRST = decay_first(),
+                    DECAY_FIRST = first,
                     S2_PRODUCT_FMA = _S2_PRODUCT_FMA[self.dtype],
                     ALIGNED = aligned,
                     ROWS = _ROWS,
@@ -922,7 +925,7 @@ class MultiTensorPlan:
                      self.T, self.seeds, *scalars, float(gnorm_scale)),
                     DTYPE = _TL_DTYPE[self.dtype],
                     STOCHASTIC = self.stochastic,
-                    DECAY_FIRST = decay_first(),
+                    DECAY_FIRST = first,
                     FUSED_DECAY = _fused_decay(self.device, self.dtype),
                     ALIGNED = aligned,
                     BLOCK = _MULTI_BLOCK_32,

@@ -183,6 +183,18 @@ before = dict(fast.STATS)
 train(o, ps, 1, 1)
 out["versions_bumped"] = [p._version > v for p, v in zip(ps, v0)]
 out["version_fast_steps"] = fast.STATS["fast_steps"] - before["fast_steps"]
+
+# 7. torchao's decay order (decay, then update) even when bitsandbytes' old order is switched on in the process
+def decayed(after):
+    os.environ["UNSLOTH_BNB_DECAY_AFTER_STEP"] = after
+    K.reset_decay_order()
+    ps = build(); o = make(ps, True); train(o, ps, 0, 5)
+    return [p.detach().clone() for p in ps]
+
+first, after = decayed("0"), decayed("1")
+os.environ.pop("UNSLOTH_BNB_DECAY_AFTER_STEP")
+K.reset_decay_order()
+out["decay_order_pinned"] = all(bool(torch.equal(a, b)) for a, b in zip(first, after))
 print("OUT " + json.dumps(out))
 """
 
@@ -221,6 +233,7 @@ def test_bitwise_with_unsloth_kernel_on_same_layout():
     assert o["small_state"] in ("torch.bfloat16", "torch.float16") and o["small_moved"]
     assert o["steps"] == [40.0] * 5
     assert o["version_fast_steps"] == 1 and all(o["versions_bumped"]), o["versions_bumped"]
+    assert o["decay_order_pinned"]
 
 
 def test_error_vs_float64_adamw_no_worse_than_torchao():

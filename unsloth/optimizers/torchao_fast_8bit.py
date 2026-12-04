@@ -205,7 +205,9 @@ def _fast_step(optimizer):
                 # default generator, not a private one: the Trainer seeds it per step, so resumes draw the same bits.
                 seeds = torch.randint(0, 2**62, (len(part),)).tolist()
             plan.set_seeds(seeds)
-            plan.launch(group_scalars)
+            plan.launch(
+                group_scalars, decay_before = True
+            )  # torchao's AdamW order, not bitsandbytes'
             kernels.bump_versions(
                 [m[2] for m in part]
             )  # raw-pointer writes, as an in-place op (#21446)
