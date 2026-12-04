@@ -49,6 +49,7 @@ def _replay(
     tmp_path,
     outcomes,
     envs = None,
+    extra_args = ("--flash-attn", "on"),
 ):
     """Each spawn takes the next (exit code, output) from ``outcomes``; past the end, healthy."""
     backend, gguf = placement._backend_non_vulkan(tmp_path, memory = [(0, 24_000, 24_576)])
@@ -95,7 +96,7 @@ def _replay(
                     # Manual layers with the fitter off, as in the report: no fit-on recovery.
                     gpu_memory_mode = "manual",
                     gpu_layers = 14,
-                    extra_args = ["--flash-attn", "on"],
+                    extra_args = list(extra_args),
                 )
             )
         except Exception:
@@ -143,3 +144,17 @@ def test_the_hand_back_restores_the_env_the_flash_attention_off_rung_dropped(tmp
     assert envs[0].get("LLAMA_ARG_CACHE_TYPE_V") == "q8_0", envs[0]
     assert "LLAMA_ARG_CACHE_TYPE_V" not in envs[1], envs[1]
     assert all(e.get("LLAMA_ARG_CACHE_TYPE_V") == "q8_0" for e in envs[2:]), envs[2:]
+
+
+def test_a_projector_oom_with_mtp_skips_the_drafter_retry(tmp_path):
+    spawned = _replay(
+        tmp_path,
+        [(-6, PROJECTOR_OOM_ABORT)],
+        extra_args = ("--flash-attn", "on", "--spec-type", "mtp"),
+    )
+    assert "mtp" in " ".join(spawned[0]), spawned[0]
+    assert len(spawned) == 2, spawned
+    # Straight to the CPU projector: the drafter was not the cause, so MTP stays.
+    assert "--no-mmproj-offload" in spawned[1], spawned[1]
+    assert "mtp" in " ".join(spawned[1]), spawned[1]
+    assert _flash(spawned[1]) == "on", spawned[1]
