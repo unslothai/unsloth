@@ -699,7 +699,12 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
-        if self.mng.index2config or self.mng.pid2config:
+        # Overrides scanned first: Trainer's optim_bits override on embeddings is always present.
+        if any(
+            _unsupported(c)
+            for d in (self.mng.index2config, self.mng.pid2config)
+            for c in d.values()
+        ):
             # Refuse before any param steps: a later refusal must not leave earlier weights stepped.
             for gindex, group in enumerate(self.param_groups):
                 for pindex, p in enumerate(group["params"]):
@@ -1158,8 +1163,12 @@ class Optimizer1State(Optimizer8bit):
             lion_32bit_torch(p, grad, state["state1"], step, lr, beta1, beta2, weight_decay)
 
 
+def _unsupported(config):
+    return config.get("max_unorm", 0.0) > 0.0 or config.get("skip_zeros", False)
+
+
 def _refuse_unsupported(config):
-    if config.get("max_unorm", 0.0) > 0.0 or config.get("skip_zeros", False):
+    if _unsupported(config):
         raise ValueError(
             "Unsloth: max_unorm and skip_zeros need the bitsandbytes package; the stand-in "
             "supports max_unorm=0.0, skip_zeros=False (also as a per-parameter override)."
