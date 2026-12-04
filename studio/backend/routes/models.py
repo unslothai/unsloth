@@ -3794,11 +3794,16 @@ async def get_kv_cache_estimate(
                             except Exception as e:
                                 logger.debug(f"draft depth default failed: {e}")
                                 _effective_draft_n_max = 0
+                        from core.inference.llama_cpp import _draft_cache_type_to_emit
+
+                        _draft_cache = spec_draft_cache_type or _draft_cache_type_to_emit(
+                            None, cache_type_kv, [], os.environ
+                        )
                         spec = be._estimate_mtp_overhead_bytes(
                             n_ctx,
-                            # Draft K/V default to f16 at load; passing it keeps a quantized main cache from underpricing
-                            draft_cache_type_k = spec_draft_cache_type,
-                            draft_cache_type_v = spec_draft_cache_type,
+                            # The launch mirrors the main KV type onto the draft cache when none is named
+                            draft_cache_type_k = _draft_cache,
+                            draft_cache_type_v = _draft_cache,
                             drafter_path = drafter_path,
                             draft_weights_bytes = drafter_bytes,
                             n_parallel = n_parallel,

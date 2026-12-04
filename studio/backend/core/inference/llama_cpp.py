@@ -7149,6 +7149,36 @@ def _extra_args_draft_cache_types(
     return k_type, v_type
 
 
+def _draft_cache_type_to_emit(
+    spec_draft_cache_type: Optional[str],
+    cache_type_kv: Optional[str],
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """The requested draft KV type, else the main one: llama.cpp keeps a draft or MTP cache at f16 without -ctkd/-ctvd.
+
+    The mirror stands down when extras or env set either side, since an MLA draft context refuses K != V."""
+    explicit = spec_draft_cache_type.strip().lower() if spec_draft_cache_type else None
+    if explicit:
+        return explicit if explicit in _VALID_KV_CACHE_TYPES else None
+    if any(_extra_args_draft_cache_types(extra_args, env)):
+        return None
+    mirrored = cache_type_kv.strip().lower() if cache_type_kv else None
+    if mirrored in _VALID_KV_CACHE_TYPES and mirrored != "f16":
+        return mirrored
+    return None
+
+
+def _args_run_a_draft_context(
+    args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """A draft model or a draft spec type (MTP included) gives llama-server a second KV cache."""
+    tokens = [str(a) for a in args or ()]
+    return any(_flag_name(t) in _LOCAL_DRAFT_FLAGS for t in tokens) or bool(
+        _accumulated_spec_types(tokens, env or {}) & _TARGET_ROLLBACK_SPEC_TYPES
+    )
+
+
 _DRAFT_GPU_LAYER_FLAGS = frozenset(
     {"--spec-draft-ngl", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft"}
 )
@@ -29247,12 +29277,19 @@ class LlamaCppBackend:
                         except Exception:
                             _mtp_draft_weights = 0
                     # Draft K/V types (f16 by default; independent extras overrides).
-                    _mtp_draft_ck, _mtp_draft_cv = _extra_args_draft_cache_types(extra_args)
-                    # Emitted before the extras, so an extra still last-wins.
-                    _budget_draft_cache = (
-                        spec_draft_cache_type.strip().lower() if spec_draft_cache_type else None
+                    _mtp_draft_ck, _mtp_draft_cv = _extra_args_draft_cache_types(
+                        extra_args, os.environ
                     )
-                    if _budget_draft_cache in _VALID_KV_CACHE_TYPES:
+                    # Priced as the launch emits it, which needs the build's draft cache flags.
+                    _budget_draft_cache = (
+                        _draft_cache_type_to_emit(
+                            spec_draft_cache_type, cache_type_kv, extra_args, os.environ
+                        )
+                        if server_caps.get("spec_draft_cache_k_flag")
+                        and server_caps.get("spec_draft_cache_v_flag")
+                        else None
+                    )
+                    if _budget_draft_cache:
                         _mtp_draft_ck = _mtp_draft_ck or _budget_draft_cache
                         _mtp_draft_cv = _mtp_draft_cv or _budget_draft_cache
 
@@ -33984,17 +34021,20 @@ class LlamaCppBackend:
                 # Restore the requested spec view, or the spec-mode compare never matches.
                 if _extra_args_set_spec_type(_pv_suppressed_spec_extra_args):
                     self._requested_spec_mode = None
-                # Draft KV dtype applies only with --model-draft, judged on flags actually built, not the requested mode; unknown values are dropped since llama-server exits
-                _draft_cache_type = (
-                    spec_draft_cache_type.strip().lower() if spec_draft_cache_type else None
-                )
-                if _draft_cache_type and _draft_cache_type not in _VALID_KV_CACHE_TYPES:
+                # Draft KV dtype (the requested one, else the main KV type) applies only when a draft context runs, judged on flags actually built; unknown values are dropped since llama-server exits
+                if (
+                    spec_draft_cache_type
+                    and spec_draft_cache_type.strip().lower() not in _VALID_KV_CACHE_TYPES
+                ):
                     logger.warning(
                         "Ignoring unsupported draft KV cache type %r", spec_draft_cache_type
                     )
-                    _draft_cache_type = None
-                if _draft_cache_type and any(
-                    _flag_name(tok) in _LOCAL_DRAFT_FLAGS for tok in spec_flags
+                _draft_cache_type = _draft_cache_type_to_emit(
+                    spec_draft_cache_type, self._cache_type_kv, extra_args, os.environ
+                )
+                if _draft_cache_type and (
+                    _args_run_a_draft_context(spec_flags)
+                    or _args_run_a_draft_context(extra_args, os.environ)
                 ):
                     _draft_k_flag = server_caps.get("spec_draft_cache_k_flag")
                     _draft_v_flag = server_caps.get("spec_draft_cache_v_flag")

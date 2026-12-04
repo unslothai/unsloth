@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A quantized main KV cache reaches the MTP or draft-model cache too; llama.cpp keeps it at f16 without -ctkd/-ctvd."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import pytest  # noqa: E402
+
+from test_llama_cpp_placement import _hybrid_mtp_backend, _launch_auto_spec  # noqa: E402
+
+import core.inference.llama_cpp as lc  # noqa: E402
+
+_DRAFT_CAPS = {
+    "mtp_token": "draft-mtp",
+    "supports_ngram_mod": True,
+    "spec_draft_n_max_flag": "--spec-draft-n-max",
+    "spec_draft_cache_k_flag": "--spec-draft-type-k",
+    "spec_draft_cache_v_flag": "--spec-draft-type-v",
+}
+
+
+def _value(cmd, flag):
+    values = [cmd[i + 1] for i, t in enumerate(cmd[:-1]) if t == flag]
+    return values[-1] if values else None
+
+
+def _launch(
+    tmp_path,
+    monkeypatch,
+    caps = _DRAFT_CAPS,
+    **kwargs,
+):
+    for name in ("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"):
+        monkeypatch.delenv(name, raising = False)
+    backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
+    backend.probe_server_capabilities = lambda _binary = None: dict(caps)
+    cmd = _launch_auto_spec(backend, gguf, **kwargs)["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp", cmd
+    return cmd
+
+
+@pytest.mark.parametrize("kv", ["q8_0", "q4_0"])
+def test_the_mtp_cache_takes_the_main_kv_type(tmp_path, monkeypatch, kv):
+    cmd = _launch(tmp_path, monkeypatch, cache_type_kv = kv)
+    assert _value(cmd, "--cache-type-k") == kv, cmd
+    assert _value(cmd, "--spec-draft-type-k") == kv, cmd
+    assert _value(cmd, "--spec-draft-type-v") == kv, cmd
+
+
+def test_an_f16_or_unset_main_cache_adds_no_draft_flags(tmp_path, monkeypatch):
+    for kwargs in ({}, {"cache_type_kv": "f16"}):
+        cmd = _launch(tmp_path, monkeypatch, **kwargs)
+        assert "--spec-draft-type-k" not in cmd and "--spec-draft-type-v" not in cmd, cmd
+
+
+def test_the_draft_cache_field_still_wins(tmp_path, monkeypatch):
+    cmd = _launch(tmp_path, monkeypatch, cache_type_kv = "q4_0", spec_draft_cache_type = "q8_0")
+    assert _value(cmd, "--spec-draft-type-k") == "q8_0", cmd
+    assert _value(cmd, "--spec-draft-type-v") == "q8_0", cmd
+
+
+def test_a_user_draft_flag_stops_the_mirror(tmp_path, monkeypatch):
+    cmd = _launch(tmp_path, monkeypatch, cache_type_kv = "q4_0", extra_args = ["-ctkd", "f16"])
+    assert "--spec-draft-type-k" not in cmd and "--spec-draft-type-v" not in cmd, cmd
+    assert _value(cmd, "-ctkd") == "f16", cmd
+
+
+def test_an_env_draft_type_stops_the_mirror(tmp_path, monkeypatch):
+    backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
+    backend.probe_server_capabilities = lambda _binary = None: dict(_DRAFT_CAPS)
+    monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", "f16")
+    cmd = _launch_auto_spec(backend, gguf, cache_type_kv = "q4_0")["cmd"]
+    assert "--spec-draft-type-k" not in cmd and "--spec-draft-type-v" not in cmd, cmd
+
+
+def test_a_build_without_the_draft_flags_is_left_alone(tmp_path, monkeypatch):
+    caps = {k: v for k, v in _DRAFT_CAPS.items() if not k.startswith("spec_draft_cache")}
+    cmd = _launch(tmp_path, monkeypatch, caps = caps, cache_type_kv = "q4_0")
+    assert "--spec-draft-type-k" not in cmd and "--spec-draft-type-v" not in cmd, cmd
+
+
+def test_the_helper():
+    emit = lc._draft_cache_type_to_emit
+    assert emit(None, "q4_0", [], {}) == "q4_0"
+    assert emit(None, "Q8_0", [], {}) == "q8_0"
+    assert emit(None, "f16", [], {}) is None
+    assert emit(None, None, [], {}) is None
+    assert emit(None, "bogus", [], {}) is None
+    assert emit("q8_0", "q4_0", [], {}) == "q8_0"
+    # An explicit field keeps its old precedence: emitted before extras, which still win per side.
+    assert emit("q8_0", "q4_0", ["-ctkd", "f16"], {}) == "q8_0"
+    assert emit(None, "q4_0", ["--spec-draft-type-v", "f16"], {}) is None
+    assert emit(None, "q4_0", [], {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "f16"}) is None
+
+
+@pytest.mark.parametrize(
+    "args, env, expected",
+    [
+        (["--spec-type", "draft-mtp"], {}, True),
+        (["--spec-type", "mtp"], {}, True),
+        (["--spec-type", "ngram-mod,draft-mtp"], {}, True),
+        (["-md", "d.gguf"], {}, True),
+        (["--spec-type", "ngram-mod"], {}, False),
+        ([], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}, True),
+        ([], {}, False),
+    ],
+)
+def test_a_draft_context_is_read_off_the_args(args, env, expected):
+    assert lc._args_run_a_draft_context(args, env) is expected

@@ -16335,6 +16335,7 @@ def _gguf_memory_breakdown(
     from core.inference.llama_cpp import (
         _canonicalize_spec_mode,
         _device_selection_is_cpu,
+        _draft_cache_type_to_emit,
         _extra_args_draft_cache_types,
         _extra_args_draft_offloaded_to_cpu,
         _extra_args_mtp_draft_source,
@@ -16431,7 +16432,12 @@ def _gguf_memory_breakdown(
                 _managed_draft_cache = False
         except Exception as _dc_exc:
             logger.debug("draft cache-type capability probe failed: %s", _dc_exc)
-        _field_draft_cache = spec_draft_cache_type if _managed_draft_cache else None
+        # The launch mirrors the main KV type onto the draft cache when nothing names one.
+        _field_draft_cache = (
+            _draft_cache_type_to_emit(spec_draft_cache_type, cache_type_kv, extras, os.environ)
+            if _managed_draft_cache
+            else None
+        )
         draft_n_max = _estimate_draft_n_max(
             config,
             drafter_path,
