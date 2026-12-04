@@ -218,6 +218,33 @@ def test_a_named_cuda_backend_outranks_the_record(monkeypatch, tmp_path):
     assert module._cuda_torch_needs_dependency_pass() is True
 
 
+def test_an_unimportable_rocm_torch_keeps_the_record(monkeypatch, tmp_path):
+    """A HIP load failure leaves the wheel on disk; that is no evidence the AMD choice went away."""
+    _venv(tmp_path, **_FORCED)
+    module = _update_on_mixed_host(monkeypatch, tmp_path, env = "1")
+    monkeypatch.setattr(module, "_probe_torch_runtime", lambda *a, **k: (True, False, None, "", ""))
+    monkeypatch.setattr(module, "_installed_torch_label_on_disk", lambda: "2.11.0+rocm7.0")
+    assert module._rocm_torch_request_to_record() is True
+
+
+def test_a_fast_path_record_outlives_losing_every_manifest_copy(tmp_path):
+    """setup.ps1 drops the manifest before pip; a resumed update can consume the only parked copy."""
+    _venv(tmp_path, expected_torch_tag = "rocm", rocm_torch_requested = False)
+    assert install_manifest.record_rocm_torch_requested(True, tmp_path) is True
+    install_manifest.remove_manifest(tmp_path)
+    install_manifest.consume_previous_manifest(tmp_path)
+    assert install_manifest.recorded_rocm_torch_requested(tmp_path) is True
+    assert _recorded_by_shell(tmp_path) == "true"
+
+
+def test_writing_a_false_record_clears_the_marker(tmp_path):
+    _venv(tmp_path, **_FORCED)
+    _venv(tmp_path, expected_torch_tag = "cu130", rocm_torch_requested = False)
+    install_manifest.remove_manifest(tmp_path)
+    install_manifest.consume_previous_manifest(tmp_path)
+    assert install_manifest.recorded_rocm_torch_requested(tmp_path) is False
+
+
 def test_a_record_whose_amd_card_is_gone_is_ignored(monkeypatch, tmp_path):
     _venv(tmp_path, **_FORCED)
     module = _update_on_mixed_host(monkeypatch, tmp_path, rocm_gpu = False, archs = [])

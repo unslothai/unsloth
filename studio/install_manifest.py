@@ -742,6 +742,9 @@ def write_manifest(
         previous_manifest_path(root).unlink()
     except OSError:
         pass
+    # The marker mirrors the record, so a later run that loses every manifest copy still has it.
+    if rocm_torch_requested is not None:
+        set_rocm_torch_marker(rocm_torch_requested, root)
     return path
 
 
@@ -768,7 +771,10 @@ def update_manifest(root: Optional[Path] = None, **extra: object) -> bool:
 
 def record_rocm_torch_requested(requested: bool, root: Optional[Path] = None) -> bool:
     """For setup.sh's fast path, which skips the pass that records an explicit FORCE change."""
-    return _merge_manifest(root, {"rocm_torch_requested": bool(requested)})
+    if not _merge_manifest(root, {"rocm_torch_requested": bool(requested)}):
+        return False
+    set_rocm_torch_marker(requested, root)
+    return True
 
 
 def _merge_manifest(root: Optional[Path], values: Dict[str, object]) -> bool:

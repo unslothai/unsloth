@@ -5032,7 +5032,9 @@ def _rocm_torch_request_to_record() -> bool:
         return False
     if not (_rocm_torch_explicitly_requested() or _rocm_pinned_this_run()):
         return False
-    return _resident_torch_flavor_tag().startswith("rocm")
+    # A torch that will not import (a HIP load failure) is unknown, not CUDA: ask its version.py.
+    resident = _resident_torch_flavor_tag() or _torch_flavor_tag(_installed_torch_label_on_disk())
+    return resident.startswith("rocm")
 
 
 def _rocm_pinned_this_run() -> bool:
