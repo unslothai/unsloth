@@ -1480,7 +1480,6 @@ def test_auto_drops_a_sidecar_that_leaves_a_spilled_moe_few_experts(tmp_path):
     assert cmd[cmd.index("--fit") + 1] == "on"
     assert "--model-draft" not in cmd
     assert "draft-dspark" not in cmd
-    # The zero-VRAM stand-in the fits-alone drop also uses.
     assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
     assert backend.spec_fallback_reason == "drafter_moe_spill"
     # Same bookkeeping as the fits-alone drop, so a repeat Apply dedupes.
@@ -1571,8 +1570,7 @@ def test_the_visit_indexed_mini_layout_is_gated_too(tmp_path):
     ],
 )
 def test_user_fit_settings_leave_the_sidecar_alone(tmp_path, monkeypatch, extra_args, env):
-    """The launch resolves a user --fit / --fit-target (forcing the fitter on, or Studio's margin
-    overriding the env), so the decision Studio makes before placement does not price it."""
+    """A user --fit / --fit-target is resolved only at launch, after the check."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -1596,8 +1594,7 @@ def test_user_fit_settings_leave_the_sidecar_alone(tmp_path, monkeypatch, extra_
 def test_the_share_is_bounded_at_the_micro_batch_set_before_the_check(
     tmp_path, monkeypatch, how, dropped
 ):
-    """The check prices the micro-batch known before it runs; at 14 GB the experts look resident
-    enough at 512 and not at a user-set 2048."""
+    """At 14 GB the experts look resident enough at 512 and not at a user-set 2048."""
     mib = 1024 * 1024
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 14 * 1024)
     # A compute buffer of 1 MiB per micro-batch row: 0.5 GB at 512, 2 GB at 2048.

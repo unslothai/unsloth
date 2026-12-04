@@ -5426,9 +5426,7 @@ _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exce
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
-# Auto keeps Inkling 2 Mini's DSpark sidecar when it spills experts to host RAM only if the GPU
-# holds at least this share of them without the drafter. Inkling-2-Mini on one CUDA card at 8192
-# context (b12858), DSpark vs no drafter by that share: 54% 0.90-0.92x, 59% 0.97x, 71% 1.04-1.07x.
+# Min drafter-free GPU expert share for Auto to keep a spilled Inkling 2 Mini's DSpark (54% lost, 71% won).
 _SIDECAR_SPILL_MIN_RESIDENT_SHARE = 0.65
 # 386 fix drops dense reserve; attn_inp_k_pos*/attn_inp_rel_shift* survive strip only from it.
 _INKLING2_BANDED_POS_RES = (
@@ -27560,7 +27558,6 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
-                # Set with it when the drop is a sidecar on a spilled MoE, not a target that fits.
                 _spec_dropped_moe_spill = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
@@ -29214,11 +29211,8 @@ class LlamaCppBackend:
                                 _probe_have / 1024,
                             )
 
-                        # A MoE that spills anyway pays for a DSpark sidecar in experts: its reserve
-                        # moves more of them to host RAM, where each verify step reads several
-                        # tokens' worth. The drafter-free share is priced as an upper bound for Studio's
-                        # own --fit on one discrete card; None (keep the drafter) where user settings
-                        # or the device could let that launch keep more experts than priced.
+                        # Upper bound on the drafter-free expert share under Studio's own --fit on one
+                        # discrete card; None where user settings or the device could keep more.
                         def _sidecar_spill_expert_shares() -> Optional[tuple[float, float]]:
                             from core.inference.offload_planner import smart_offload_enabled
 
@@ -29229,13 +29223,11 @@ class LlamaCppBackend:
                                 else min(_AUTO_OFFLOAD_CTX, effective_ctx)
                             )
                             _draft_bytes = _mtp_bytes(_ctx)
-                            # An unsized reserve has no figure to price.
                             if _mtp_kv_unsized or _draft_bytes <= 0:
                                 return None
                             _np_override = _extra_args_n_parallel(extra_args, {})
                             try:
-                                # A user --fit / --fit-target is resolved only at launch (a
-                                # fitter forced on for it, Studio's margin overriding the env).
+                                # A user --fit / --fit-target is resolved only at launch.
                                 _user_fit = _last_flag_value(
                                     extra_args, {"-fit", "--fit", "-fitt", "--fit-target"}
                                 ) is not None or any(
@@ -29249,13 +29241,11 @@ class LlamaCppBackend:
                                 or (gpu_memory_mode == "manual" and gpu_layers >= 0)
                                 # The whole selection, iGPUs included: a mixed pair is two devices.
                                 or len(gpus) != 1
-                                # Unified memory (Vulkan iGPU, ROCm APU, integrated CUDA) has no
-                                # host-RAM experts to stream.
+                                # Unified memory has no host-RAM experts to stream.
                                 or not self._discrete_gpu_for_expert_spill(
                                     [gpus[0][0]], _detected_gpus, _shared_gpu_ids
                                 )
                                 or smart_offload_enabled(_env)
-                                # Priced at Studio's --parallel; a pass-through count wins.
                                 or (_np_override is not None and _np_override != n_parallel)
                                 or _pass_through_overrides_placement(
                                     extra_args,
@@ -29270,9 +29260,7 @@ class LlamaCppBackend:
                                 return None
                             _scan = self._gguf_tensor_scan(model_path)
                             _expert_bytes = _scan[2] if _scan else 0
-                            # Upper bound: after this check the launch only adds to this margin (Inkling 2's
-                            # regrowth) and only raises this micro-batch (the MoE spill raise to 2048). A drop
-                            # decided here holds; a load just above the cut keeps DSpark as before.
+                            # The launch only grows this margin and micro-batch later, so a drop here holds.
                             _margin_mib = self._fit_target_margin_mib(
                                 auto_fit = gpu_memory_mode == "manual" and gpu_layers < 0,
                                 fit_target_delta_mib = _fit_target_delta_mib,
@@ -29295,8 +29283,7 @@ class LlamaCppBackend:
                                 return None
                             return _without, _with
 
-                        # Measured on Inkling 2 Mini only, the looped Inkling 2 in either GGUF layout
-                        # (Small has no loop keys); other DSpark targets and DFlash keep it.
+                        # Measured on Inkling 2 Mini only: loop keys in either GGUF layout, Small has none.
                         if (
                             not _target_fits_somewhere
                             and _mtp_effective == "dspark"
