@@ -101,6 +101,22 @@ def test_the_powershell_reader_agrees_with_the_python_one(tmp_path, files):
 
 
 @requires_pwsh
+@pytest.mark.parametrize("manifest", ['{"no_torch": true}', '{"rocm_torch_requested": true}'])
+def test_the_reader_survives_strict_mode_without_optional_keys(tmp_path, manifest):
+    """setup.ps1 supports Set-StrictMode callers, where a missing property throws."""
+    (tmp_path / _MANIFEST).write_text(manifest, encoding = "utf-8")
+    kv = _ps_kv(
+        _script(
+            "Set-StrictMode -Version Latest",
+            "$ErrorActionPreference = 'Stop'",
+            functions(SETUP_SRC, "Get-RecordedRocmTorchRequest"),
+            f"Write-Output \"R=$(Get-RecordedRocmTorchRequest -VenvPath '{tmp_path}')\"",
+        )
+    )
+    assert kv["R"] == str(install_manifest.recorded_rocm_torch_requested(tmp_path))
+
+
+@requires_pwsh
 @pytest.mark.parametrize(
     "flag, recorded, backend, expected",
     [

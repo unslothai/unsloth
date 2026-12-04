@@ -7222,11 +7222,13 @@ exit 0
             }
             if ($payload -isnot [System.Management.Automation.PSCustomObject]) { continue }
             # JSON booleans only, as Python's `is True`: -eq would also accept the string "true".
-            if ($payload.PSObject.Properties.Name -contains "rocm_torch_requested") {
+            $names = $payload.PSObject.Properties.Name
+            if ($names -contains "rocm_torch_requested") {
                 return (($payload.rocm_torch_requested -is [bool]) -and $payload.rocm_torch_requested)
             }
-            $tag = $payload.expected_torch_tag
-            $pinned = $payload.expected_torch_tag_pinned
+            # Optional keys (a no-torch install writes no tag): unguarded reads throw under Set-StrictMode.
+            $tag = if ($names -contains "expected_torch_tag") { $payload.expected_torch_tag } else { $null }
+            $pinned = if ($names -contains "expected_torch_tag_pinned") { $payload.expected_torch_tag_pinned } else { $null }
             return (($tag -is [string]) -and $tag.Trim().ToLowerInvariant().StartsWith("rocm") -and
                 ($pinned -is [bool]) -and $pinned)
         }
