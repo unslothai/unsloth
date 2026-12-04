@@ -1865,20 +1865,6 @@ class GraphedForward:
         self._release()
         return self
 
-    def rejudge(self) -> "GraphedForward":
-        """Forget the replay-vs-eager timings the kernels under the graph have since replaced (the deferred CUTLASS
-        race's winners): kept and pending keys time their eager step and replay again. Dropped keys stay eager."""
-        for key, state in list(getattr(self, "_judge", {}).items()):
-            if state.get("verdict") in (None, ""):
-                self._judge.pop(key, None)
-        handle = getattr(self, "fallback_handle", None)
-        if handle is not None and callable(getattr(handle, "rejudge", None)):
-            try:
-                handle.rejudge()
-            except Exception:  # noqa: BLE001
-                pass
-        return self
-
     def poison(self, exc: BaseException) -> "GraphedForward":
         """Record why capture failed and run eager for the rest of this wrapper's life."""
         self.capture_error = {
@@ -3688,24 +3674,17 @@ def _holds_graphs(handle: Any) -> bool:
     return fallback is not None and fallback is not handle and _holds_graphs(fallback)
 
 
-def reset_all(
-    handles: Any,
-    strict: bool = False,
-    rejudge: bool = False,
-) -> None:
+def reset_all(handles: Any, strict: bool = False) -> None:
     """Drop every captured graph, for every handle (the weights changed).
 
     Drops the pool token with the last graph: a stale token dies on the allocator's
     "use_count > 0 INTERNAL ASSERT FAILED", raised after ``torch.cuda.graph`` entered its side
     stream, so the thread is left off the default stream too. ``strict``: raise when a handle failed
-    to reset or still holds a graph (a caller about to move weights must not leave one that could replay).
-    ``rejudge``: the kernels changed, not the weights; offloaded keys re-time replay against eager (``rejudge``)."""
+    to reset or still holds a graph (a caller about to move weights must not leave one that could replay)."""
     failed: list = []
     for handle in handles or ():
         try:
             handle.reset()
-            if rejudge and callable(getattr(handle, "rejudge", None)):
-                handle.rejudge()
         except Exception as exc:  # noqa: BLE001 - optimisation only, unless strict
             failed.append(f"{type(handle).__name__}: {type(exc).__name__}: {exc}")
             continue

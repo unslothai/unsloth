@@ -309,6 +309,9 @@ from .diffusion_memory import (
     release_for_decode,
     chained_restore,
     defer_resident_restore,
+    restore_in_background,
+    take_background_restore,
+    te_yields_to_edit,
     take_deferred_restore,
     resident_group_mib,
     hook_resident_denoiser,
@@ -5649,6 +5652,18 @@ class DiffusionBackend:
             except Exception:  # noqa: BLE001 - a listener never breaks the slot
                 pass
 
+    def _te_restore_busy(self) -> bool:
+        """A request waits or is about to launch, a load runs, or a model transition is in flight (a running request
+        holds ``_generate_lock``, which the background re-pin takes per chunk)."""
+        if (
+            self._loading is not None
+            or getattr(self, "_prelaunch", None)
+            or getattr(self, "_transition_owns_slot", False)
+        ):
+            return True
+        with self._slot_turn_changed:
+            return bool(self._slot_turns)
+
     def _gc_settle_busy(self) -> bool:
         """A generation or load is running, queued, or about to launch."""
         if (
@@ -7233,8 +7248,7 @@ class DiffusionBackend:
                 with self._lock:
                     state = self._state
                     if state is not None and getattr(state, "cuda_graphs", ()):
-                        # the replay-vs-eager verdicts timed the Triton kernels: a streamed graph kept then may lose now
-                        cuda_graph.reset_all(state.cuda_graphs, rejudge = True)
+                        cuda_graph.reset_all(state.cuda_graphs)
                         logger.info(
                             "diffusion.int8_gemm: CUDA graphs re-record on the deferred CUTLASS race's winners"
                         )
@@ -17626,6 +17640,8 @@ class DiffusionBackend:
             restore_vae: Optional[Callable[[], None]] = None
             restore_vae_park: Optional[Callable[[], None]] = None
             restore_resident: Optional[Callable[[], None]] = None
+            # Encoder groups an earlier edit yielded that the background re-pin had not brought back yet.
+            te_bg_left: Optional[Callable[[], None]] = None
             bg = None
             # Kicked from the finally below: an offloaded denoiser's placement (restore_resident) must be back first.
             kick_bg = False
@@ -18276,6 +18292,9 @@ class DiffusionBackend:
                         guard_capture_gen = cuda_graph.capture_generation(_peak_device_index(state))
                     # groups an earlier oversized request streamed out stay out when this one streams them all too
                     carried_restore, extra_mib = take_deferred_restore(state.pipe, extra_mib)
+                    # still streamed after an edit: this request streams them (as without residency), then they
+                    # go back to the background re-pin with whatever it yields itself
+                    te_bg_left = take_background_restore(state.pipe)
 
                     # The measured row the placement was sized from: the load's reserve, else the same row the plan read.
                     guard_flux3_denoise = _flux3_guard_denoise_mib(
@@ -18426,7 +18445,11 @@ class DiffusionBackend:
                             if te_short > 0:
                                 te_restore = release_resident_groups(
                                     state.pipe,
-                                    te_short,
+                                    # every resident encoder group: the request then sees the card as a load
+                                    # that streams the encoder would (no captured graph released for it)
+                                    int(residency.resident_mib())
+                                    if te_yields_to_edit(state.pipe)
+                                    else te_short,
                                     logger,
                                     reason = "a request the guard would refuse beside them",
                                     device = guard_target.torch_device,
@@ -19216,10 +19239,26 @@ class DiffusionBackend:
                 from .diffusion_krea2_text_cache import end_render as end_krea2_text_render
 
                 end_krea2_text_render(getattr(state, "pipe", None))
+                if te_bg_left is not None:
+                    restore_resident = (
+                        te_bg_left
+                        if restore_resident is None
+                        else chained_restore(restore_resident, te_bg_left)
+                    )
                 if restore_resident is not None:
                     try:
-                        if kick_bg or not defer_resident_restore(state.pipe, restore_resident):
+                        if kick_bg:
                             restore_resident()  # a background compile kicked below needs it back first
+                        elif restore_in_background(
+                            state.pipe,
+                            restore_resident,
+                            lock = self._generate_lock,
+                            busy = self._te_restore_busy,
+                            logger = logger,
+                        ):
+                            pass  # yielded encoder groups come back between requests, off the request path
+                        elif not defer_resident_restore(state.pipe, restore_resident):
+                            restore_resident()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
                 if kick_bg and bg is not None:

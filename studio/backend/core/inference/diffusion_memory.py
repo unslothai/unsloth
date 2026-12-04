@@ -4571,6 +4571,25 @@ TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
 # =0: an edit-capable group load sizes the reference's encoder release on the flat room only (streams every encoder
 # layer for text-to-image when that room cannot cover an edit, even if the wider free-memory room could).
 EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
+# Set on the pipe and its text encoders when that wider room is what kept encoder groups resident: an edit streams
+# them again (host copies kept pinned, so that costs no copy back) and they return off the request path.
+TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"
+# "0": re-pin the yielded encoder groups at the end of the edit, on the request path (as before).
+TE_BACKGROUND_RESTORE_ENV = "UNSLOTH_DIFFUSION_TE_BACKGROUND_RESTORE"
+
+
+def _mark_te_yields(pipe: Any, yields: bool) -> None:
+    try:
+        setattr(pipe, TE_YIELDS_ATTR, bool(yields))
+        for name, module in (getattr(pipe, "components", {}) or {}).items():
+            if str(name).startswith("text_encoder") and module is not None:
+                setattr(module, TE_YIELDS_ATTR, bool(yields))
+    except Exception:  # noqa: BLE001 - unmarked: the load behaves as before
+        pass
+
+
+def te_yields_to_edit(pipe: Any) -> bool:
+    return bool(getattr(pipe, TE_YIELDS_ATTR, False))
 
 
 def _free_reading_untrusted() -> bool:
@@ -4830,6 +4849,24 @@ def refine_plan_from_loaded_weights(
     refined = _refine_plan_from_loaded_weights(
         pipe, plan, family = family, speed_mode = speed_mode, logger = logger, **labels
     )
+    chosen = _refine_streamed_alternative(pipe, plan, refined, family, speed_mode, logger, labels)
+    _mark_te_yields(
+        pipe,
+        bool((getattr(chosen, "estimates", None) or {}).get("te_yields_to_edit"))
+        and bool(getattr(chosen, "resident_text_encoder_mib", None)),
+    )
+    return chosen
+
+
+def _refine_streamed_alternative(
+    pipe: Any,
+    plan: MemoryPlan,
+    refined: MemoryPlan,
+    family: Optional[str],
+    speed_mode: Optional[str],
+    logger: Any,
+    labels: dict,
+) -> MemoryPlan:
     if (
         getattr(plan, "requested_mode", None) != MEMORY_MODE_AUTO
         or plan.offload_policy != OFFLOAD_GROUP
@@ -5541,6 +5578,7 @@ def _refine_plan_from_loaded_weights(
                 )
         reference_cut = 0
         reference = None
+        te_yields = False
         if (
             policy == OFFLOAD_GROUP
             and stream_te
@@ -5571,6 +5609,7 @@ def _refine_plan_from_loaded_weights(
                     )
                 # Cut the encoder only when a render-time release of it could not cover the reference.
                 reference_cut = int(te_room) if short > cover else 0
+                te_yields = int(te_room) < short <= cover
                 te_room -= reference_cut
                 if lend > 0:
                     lend = max(0, lend - reference_cut)
@@ -5610,6 +5649,7 @@ def _refine_plan_from_loaded_weights(
                     unlend = False
                     wide_te = te_room
                 else:
+                    te_yields = te_yields or short > int(flat_te_room)
                     ref_update = {
                         "measured_reference_reserve_mib": int(headroom) + spare,
                         "measured_reference_te_cut_mib": 0,
@@ -5631,6 +5671,8 @@ def _refine_plan_from_loaded_weights(
                 estimates["flat_resident_text_encoder_mib"] = int(te_room)
                 estimates["resident_te_slack_mib"] = _resident_dit_slack_mib(memory)
                 te_room = wide_te
+        if te_yields and te_room > 0:
+            estimates["te_yields_to_edit"] = True
         if dit_room <= 0 and te_room <= 0 and not reference_cut:
             return plan
         if whole_dit or wide_dit:
@@ -5888,36 +5930,6 @@ def _keep_groups_resident(
 _VISION_SUBMODULES = ("visual", "vision_tower", "vision_model")
 
 
-# Denoiser submodules that run only with a reference image (FLUX.3 ``mode_blocks.image_cond``): text-to-image never
-# calls them, so their offload groups go resident after the blocks every step runs. =0 keeps registration order.
-_COND_ONLY_SUBMODULES = ("image_cond",)
-COND_BLOCKS_LAST_ENV = "UNSLOTH_DIFFUSION_COND_BLOCKS_LAST"
-
-
-def _cond_only_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
-    """Predicate for denoiser offload groups under a reference-only block list (placed last); None if absent / off."""
-    if _env_off(COND_BLOCKS_LAST_ENV):
-        return None
-    try:
-        cond: set = set()
-        for name, sub in module.named_modules():
-            parts = str(name).split(".")
-            if any(p in _COND_ONLY_SUBMODULES for p in parts[:-1]) or (
-                parts and parts[-1] in _COND_ONLY_SUBMODULES
-            ):
-                cond.add(id(sub))
-        if not cond:
-            return None
-
-        def _test(group: Any) -> bool:
-            members = list(getattr(group, "modules", None) or ())
-            return bool(members) and all(id(m) in cond for m in members)
-
-        return _test
-    except Exception:  # noqa: BLE001 - module order stands
-        return None
-
-
 def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
     """Predicate for offload groups under a vision tower (placed last: text prompts never run them); None if absent."""
     try:
@@ -6136,6 +6148,9 @@ def release_resident_groups(
                 reason,
             )
         restore.released_mib = (int(need_mib) * 1024 * 1024 - left) >> 20  # take_deferred_restore
+        # For restore_in_background: what to pin back, and whether only text encoders yielded.
+        restore.parts = [(module, frozenset(streamed)) for module in released]
+        restore.encoders_only = all(_is_text_encoder_module(pipe, m) for m in released)
         return restore
     except Exception as exc:  # noqa: BLE001 - the guard still refuses what cannot fit
         if logger is not None:
@@ -6167,7 +6182,181 @@ def chained_restore(first: Callable[[], None], second: Callable[[], None]) -> Ca
     restore.released_mib = int(getattr(first, "released_mib", 0) or 0) + int(
         getattr(second, "released_mib", 0) or 0
     )
+    parts = (getattr(first, "parts", None), getattr(second, "parts", None))
+    if all(p is not None for p in parts):
+        restore.parts = list(parts[0]) + list(parts[1])
+        restore.encoders_only = bool(getattr(first, "encoders_only", False)) and bool(
+            getattr(second, "encoders_only", False)
+        )
     return restore
+
+
+_BG_RESTORE_ATTR = "_unsloth_background_te_restore"
+# Groups re-pinned per turn of the generation lock, so a request arriving meanwhile waits at most one chunk's copy.
+_BG_RESTORE_CHUNK_MIB = 256
+# Quiet time after a request before the first chunk: back-to-back requests keep streaming as without residency.
+_BG_RESTORE_QUIET_S = 0.25
+_BG_RESTORE_POLL_S = 0.02
+
+
+class _BackgroundRestore:
+    """Re-pins yielded encoder groups between requests, a chunk at a time under the generation lock."""
+
+    def __init__(
+        self, pipe: Any, parts: list, lock: Any, busy: Callable[[], bool], logger: Any
+    ) -> None:
+        import threading
+        import weakref
+
+        self.pipe = weakref.ref(pipe)
+        self.pending = [(module, set(ids)) for module, ids in parts if ids]
+        self.lock = lock
+        self.busy = busy
+        self.logger = logger
+        self.stop = threading.Event()
+        self.restored_mib = 0
+        self.flushed = False
+        self.thread = threading.Thread(target = self._run, name = "unsloth-te-restore", daemon = True)
+
+    def _left(self) -> list:
+        return [(module, ids) for module, ids in self.pending if ids]
+
+    def _chunk(self) -> bool:
+        """Re-pin up to one chunk; False when nothing is left."""
+        import torch
+
+        left = self._left()
+        if not left:
+            return False
+        if not self.flushed:
+            # The yielding request's activation blocks go back first, so the groups land where the load put them.
+            self.flushed = True
+            device = getattr(left[0][0], "_unsloth_resident_device", None)
+            if device is not None and torch.device(device).type == "cuda":
+                from .diffusion_cuda_graph import synchronize_outside_capture
+                synchronize_outside_capture(device)
+                torch.cuda.empty_cache()
+        module, ids = left[0]
+        budget = _BG_RESTORE_CHUNK_MIB << 20
+        chunk: set = set()
+        for group in _offload_groups(module) or ():
+            if id(group) not in ids:
+                continue
+            chunk.add(id(group))
+            budget -= sum(sum(_storage_nbytes(t)) for t in _resident_tensors(group))
+            if budget <= 0:
+                break
+        self.restored_mib += _keep_groups_resident(
+            module,
+            module._unsloth_resident_room,
+            module._unsloth_resident_device,
+            None,
+            only = chunk,
+        )
+        ids.difference_update(chunk)
+        return True
+
+    def _run(self) -> None:
+        import time
+        quiet_since: Optional[float] = None
+        try:
+            while not self.stop.is_set() and self.pipe() is not None and self._left():
+                if self.busy() or self.lock.locked():
+                    quiet_since = None
+                    time.sleep(_BG_RESTORE_POLL_S)
+                    continue
+                now = time.monotonic()
+                if quiet_since is None:
+                    quiet_since = now
+                if now - quiet_since < _BG_RESTORE_QUIET_S:
+                    time.sleep(_BG_RESTORE_POLL_S)
+                    continue
+                if not self.lock.acquire(blocking = False):
+                    quiet_since = None
+                    continue
+                try:
+                    if self.stop.is_set() or self.busy():
+                        continue
+                    self._chunk()
+                finally:
+                    self.lock.release()
+            if not self._left() and self.logger is not None:
+                self.logger.info(
+                    "diffusion.memory: re-pinned %d MiB of yielded text-encoder groups between requests",
+                    self.restored_mib,
+                )
+        except Exception as exc:  # noqa: BLE001 - the groups keep streaming, as without residency
+            if self.logger is not None:
+                self.logger.warning("diffusion.memory: background re-residency stopped: %s", exc)
+            self.pending = []
+
+    def leftover(self) -> Optional[Callable[[], None]]:
+        """What is still streamed, as a restore callable with ``parts`` (None when everything is back)."""
+        left = [(module, frozenset(ids)) for module, ids in self._left()]
+        if not left:
+            return None
+
+        def restore() -> None:
+            for module, ids in left:
+                _keep_groups_resident(
+                    module,
+                    module._unsloth_resident_room,
+                    module._unsloth_resident_device,
+                    self.logger,
+                    only = set(ids),
+                )
+
+        restore.parts = left
+        restore.encoders_only = True
+        restore.released_mib = 0
+        return restore
+
+
+def background_restore_enabled() -> bool:
+    return not _env_off(TE_BACKGROUND_RESTORE_ENV)
+
+
+def restore_in_background(
+    pipe: Any,
+    restore: Optional[Callable[[], None]],
+    *,
+    lock: Any,
+    busy: Callable[[], bool],
+    logger: Any = None,
+) -> bool:
+    """Hand ``restore`` (yielded encoder groups of a ``te_yields_to_edit`` pipe) to a thread that re-pins them once
+    no request runs or waits, a chunk per turn of ``lock``. True when handed off; False: the caller restores now."""
+    if (
+        restore is None
+        or not background_restore_enabled()
+        or not te_yields_to_edit(pipe)
+        or not getattr(restore, "encoders_only", False)
+        or getattr(restore, "parts", None) is None
+    ):
+        return False
+    try:
+        job = _BackgroundRestore(pipe, list(restore.parts), lock, busy, logger)
+        if not job.pending:
+            return False
+        setattr(pipe, _BG_RESTORE_ATTR, job)
+        job.thread.start()
+    except Exception:  # noqa: BLE001 - unhanded: restore now
+        return False
+    return True
+
+
+def take_background_restore(pipe: Any) -> Optional[Callable[[], None]]:
+    """Stop ``pipe``'s background re-pin (call holding the generation lock) and return what it left streamed."""
+    job = getattr(pipe, _BG_RESTORE_ATTR, None)
+    if job is None:
+        return None
+    try:
+        setattr(pipe, _BG_RESTORE_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    job.stop.set()
+    # A chunk runs only under the lock the caller holds, so none is in flight.
+    return job.leftover()
 
 
 def defer_resident_restore(pipe: Any, restore: Optional[Callable[[], None]]) -> bool:
@@ -8965,7 +9154,11 @@ class _GroupPinner:
         failed = None
         pool = None
         try:
-            if self.lazy_resident and _resident_host_drop_enabled():
+            if (
+                self.lazy_resident
+                and _resident_host_drop_enabled()
+                and not te_yields_to_edit(self.module)
+            ):
                 # Resident groups are read from the card; pinning their host copy only cost RAM and load time.
                 kept, _freed = drop_resident_host_copies(self.groups, self.logger, self.label)
                 kept_ids = {id(g) for g in kept}
@@ -9769,9 +9962,7 @@ def _apply_group_offload(
         if resident_transformer_mib:
             room = int(resident_transformer_mib)
             for module in streamed.values():
-                room -= _keep_groups_resident(
-                    module, room, onload, logger, last = _cond_only_group_test(module)
-                )
+                room -= _keep_groups_resident(module, room, onload, logger)
         if defer_dit_pin:
             install_group_pin_wait()
             if logger is not None:
@@ -10744,9 +10935,7 @@ def _apply_streaming_offload(
             room = int(resident_transformer_mib)
             for module, offload_type in streamed.values():
                 if offload_type == "block_level":
-                    room -= _keep_groups_resident(
-                        module, room, onload, logger, last = _cond_only_group_test(module)
-                    )
+                    room -= _keep_groups_resident(module, room, onload, logger)
         if resident_transformer_mib and resident_text_encoder_mib:
             te_room = int(resident_text_encoder_mib)
             for comp_name, (module, offload_type) in streamed.items():

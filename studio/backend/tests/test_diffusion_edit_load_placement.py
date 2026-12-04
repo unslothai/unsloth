@@ -206,6 +206,7 @@ def test_the_encoders_give_way_down_to_none(q21, monkeypatch):
     plan = _refine(q21, _plan(13407, 16376))
     assert _room(13407) == 1489 < 4096 - 2304
     assert plan.resident_text_encoder_mib is None
+    assert not plan.estimates.get("te_yields_to_edit")
     assert plan.estimates["measured_reference_te_cut_mib"] == 1489
     assert plan.estimates["measured_reference_reserve_mib"] == 2304 + 1489
     assert 0 < _edit_extra(q21, plan) == 4096 - 3793 < FLAT_EXTRA
@@ -223,6 +224,8 @@ def test_the_free_memory_room_covers_the_edit_so_text_to_image_keeps_the_encoder
     plan = _refine(q21, plan)
     assert plan.estimates["measured_reference_te_cut_mib"] == 0
     assert plan.resident_text_encoder_mib == wide
+    # the edit yields those groups (background re-pin, pinned host copies): marked for the pinner and the guard
+    assert plan.estimates.get("te_yields_to_edit") is True
     assert plan.resident_transformer_mib in (None, 6922)
     # the first edit's release fits inside the resident encoder: the transformer is never hooked
     assert 0 < _edit_extra(q21, plan) <= plan.resident_text_encoder_mib
