@@ -263,7 +263,8 @@ class _Layer(nn.Module):
     "mode, n_mixes, budget, shared",
     (
         ("auto", 4, 32, False),  # Qwen3 UD: per-type graphs are faster in steady state
-        ("auto", 9, 999, True),  # more mixes than UNSLOTH_GGUF_SHARED_GRAPH_MIXES
+        ("auto", 5, 999, True),  # more mixes than UNSLOTH_GGUF_SHARED_GRAPH_MIXES (4)
+        ("auto", 7, 999, True),  # Qwen3.5 UD: one graph instead of a compile per mix
         ("auto", 4, 8, True),  # per-type graphs would pass the recompile limit (torch < 2.13)
         ("on", 1, 32, True),
         ("off", 20, 32, False),

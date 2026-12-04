@@ -992,16 +992,23 @@ def test_parallel_audio_errors_raise_the_earliest_key(monkeypatch, tmp_path):
         monkeypatch, ["datasets/metadata.jsonl", *keys], {"datasets/metadata.jsonl": "{}\n"}
     )
     later_failed = threading.Event()
+    earliest_failed = threading.Event()
     original = client.download_file
 
     def download_file(bucket, key, local_path, **kwargs):
         if key == keys[3]:
             later_failed.wait(5)
             time.sleep(0.05)
+            earliest_failed.set()
             raise OSError(f"boom {key}")
         if key == keys[10]:
             later_failed.set()
             raise OSError(f"boom {key}")
+        if key in keys[11:]:
+            # Keys after keys[10] hold their slot until keys[3] fails, so only earlier keys free
+            # slots before the pool sees an error: keys[-1] starts only if the pool keeps
+            # submitting after seeing one, however slow the box.
+            earliest_failed.wait(5)
         original(bucket, key, local_path, **kwargs)
 
     client.download_file = download_file
