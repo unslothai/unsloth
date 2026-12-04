@@ -6214,6 +6214,14 @@ class _BackgroundRestore:
         self.busy = busy
         self.logger = logger
         self.stop = threading.Event()
+        # The request thread's card (a device scope there), so ``"cuda"`` resolves to the same one here.
+        self.cuda_index: Optional[int] = None
+        try:
+            import torch
+            if torch.cuda.is_available():
+                self.cuda_index = torch.cuda.current_device()
+        except Exception:  # noqa: BLE001 - no CUDA: nothing to select
+            self.cuda_index = None
         self.restored_mib = 0
         self.flushed = False
         self.thread = threading.Thread(target = self._run, name = "unsloth-te-restore", daemon = True)
@@ -6260,6 +6268,9 @@ class _BackgroundRestore:
         import time
         quiet_since: Optional[float] = None
         try:
+            if self.cuda_index is not None:
+                import torch
+                torch.cuda.set_device(self.cuda_index)
             while not self.stop.is_set() and self.pipe() is not None and self._left():
                 if self.busy() or self.lock.locked():
                     quiet_since = None
