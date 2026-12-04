@@ -4480,7 +4480,9 @@ _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION = 0.125
 
 # WDDM backs GPU allocations with system commit the process never touches (#16015).
 _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB = 2048
-_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 4096
+# Commit a discrete GPU load leaves free on Windows: Auto sizes to it, and the notices warn under it.
+_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024
+_WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB = _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
 
 
 def _windows_host_commit_headroom_mib() -> Optional[int]:
@@ -14412,6 +14414,63 @@ class LlamaCppBackend:
         return out
 
     @staticmethod
+    def _cap_windows_discrete_commit_rows(
+        gpus: list[tuple[int, int, int]],
+    ) -> list[tuple[int, int, int]]:
+        """Windows backs every discrete GPU allocation with system commit (#16015): cap the free rows
+        so the load leaves _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB of commit, counting page file growth.
+        The gap goes to --fit-target via _note_commit_fit_headroom, so llama.cpp's fitter keeps it free."""
+        if sys.platform != "win32" or not gpus:
+            return gpus
+        if os.environ.get("UNSLOTH_WINDOWS_GPU_COMMIT_CAP", "1").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return gpus
+        try:
+            integrated = set(LlamaCppBackend._integrated_cuda_gpu_ids() or ())
+            discrete = [g for g in gpus if g[0] not in integrated]
+            if not discrete:
+                return gpus
+            headroom = _windows_host_commit_headroom_mib()
+            if headroom is None:
+                return gpus
+            pagefile = _windows_pagefile_state()
+            growth = pagefile.growth_mib if pagefile is not None else 0
+            budget = max(0, int(headroom) + int(growth) - _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB)
+            free_total = sum(max(0, int(f)) for _i, f, _t in discrete)
+            if free_total <= budget:
+                for idx, _f, _t in discrete:
+                    LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB.pop(idx, None)
+                    LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.pop(idx, None)
+                return gpus
+            logger.info(
+                "Windows commit: capping free GPU memory at %d MiB (of %d MiB) so the load leaves "
+                "%d MiB of system commit (headroom %d MiB, page file growth %d MiB).",
+                budget,
+                free_total,
+                _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB,
+                int(headroom),
+                int(growth),
+            )
+            out = []
+            for idx, free_mib, total_mib in gpus:
+                if idx in integrated:
+                    out.append((idx, free_mib, total_mib))
+                    continue
+                capped = max(0, int(free_mib)) * budget // free_total
+                LlamaCppBackend._note_commit_fit_headroom(
+                    idx, int(free_mib), (capped, total_mib), 1
+                )
+                out.append((idx, capped, total_mib))
+            return out
+        except Exception as e:  # noqa: BLE001 - an unread commit keeps the driver's rows
+            logger.debug(f"Windows discrete GPU commit cap failed: {e}")
+            return gpus
+
+    @staticmethod
     def _integrated_cuda_unified_memory(gpu_indices = None) -> bool:
         """True if any credited CUDA device is an integrated SoC, since its pool would be double counted."""
         try:
@@ -16595,7 +16654,9 @@ class LlamaCppBackend:
                     if for_llama_server:
                         gpus = LlamaCppBackend._cuda_sm_gate_keep(binary, gpus)
                     # The CLI row is the carve-out, not the pool. Discrete rows unchanged.
-                    return LlamaCppBackend._widen_integrated_cuda_rows(gpus)
+                    return LlamaCppBackend._cap_windows_discrete_commit_rows(
+                        LlamaCppBackend._widen_integrated_cuda_rows(gpus)
+                    )
         except Exception as e:
             logger.debug(f"nvidia-smi probe failed: {e}")
 
@@ -16606,7 +16667,9 @@ class LlamaCppBackend:
             if for_llama_server:
                 nvml_gpus = LlamaCppBackend._cuda_sm_gate_keep(binary, nvml_gpus)
             # nvidia-smi IS NVML: same carve-out, same PCI indexing, same correction.
-            return LlamaCppBackend._widen_integrated_cuda_rows(nvml_gpus)
+            return LlamaCppBackend._cap_windows_discrete_commit_rows(
+                LlamaCppBackend._widen_integrated_cuda_rows(nvml_gpus)
+            )
 
         # ── AMD ROCm via amd-smi ─────────────────────────────────────
         rocm_gpus = LlamaCppBackend._get_gpu_memory_amd_smi(
@@ -16623,7 +16686,9 @@ class LlamaCppBackend:
         )
         if not gpus and mig_card_rows:
             LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = True
-            return LlamaCppBackend._widen_integrated_cuda_rows(mig_card_rows)
+            return LlamaCppBackend._cap_windows_discrete_commit_rows(
+                LlamaCppBackend._widen_integrated_cuda_rows(mig_card_rows)
+            )
         if gpus or not (for_llama_server and unsized_ids):
             return gpus
         return LlamaCppBackend._tegra_unified_memory_rows(unsized_ids)
