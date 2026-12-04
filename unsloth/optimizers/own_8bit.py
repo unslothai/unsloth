@@ -293,7 +293,8 @@ def _ademamix_8bit(a):
     # block shares a slot with the fast EMA's last block (and both blocks race on it). Unsloth's kernels keep
     # absmax1[1, b], so those weights stay on bitsandbytes' kernel: one layout per weight, whichever
     # kernel or checkpoint comes next.
-    if a.get("state2") is None or p.numel() % 256:
+    # compiled callers never route (_kernels_for): decide that before the shape test, which would add a guard
+    if a.get("state2") is None or torch.compiler.is_compiling() or p.numel() % 256:
         return False
     operands = (a["state1"], a["state2"], a["qmap1"], a["qmap2"], a["absmax1"], a["absmax2"])
     kernels = _kernels_for(p, g, operands, "ademamix")
