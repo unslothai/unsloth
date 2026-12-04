@@ -517,3 +517,111 @@ def test_backend_imports_muon_at_module_scope(backend):
         tree = ast.parse(f.read())
     names = {a.name for node in tree.body if isinstance(node, ast.Import) for a in node.names}
     assert "unsloth.optimizers.muon" in names
+
+
+@needs_torch_muon
+def test_native_torch_muon_checkpoint_resumes_in_unsloth_muon():
+    # torch replaces each group with the saved one, which has no use_muon: the momentum buffer used to land on
+    # the AdamW branch and the first resumed step raised KeyError('exp_avg').
+    def make(shapes = ((24, 48), (48, 24))):
+        g = torch.Generator().manual_seed(0)
+        return [torch.nn.Parameter(torch.randn(s, generator = g) * 0.1) for s in shapes]
+
+    native_params = make()
+    native = torch.optim.Muon(native_params, lr = 0.02, weight_decay = 0.1)
+    _set_grads(native_params, 0)
+    native.step()
+    saved = copy.deepcopy(native.state_dict())
+    resumed_params = [torch.nn.Parameter(p.detach().clone()) for p in native_params]
+    # bfloat16 Newton-Schulz as torch runs it (UnslothMuon defaults to float32 on CPU).
+    resumed = M.UnslothMuon(resumed_params, lr = 0.02, weight_decay = 0.1, ns_dtype = torch.bfloat16)
+    resumed.load_state_dict(saved)
+    assert resumed.param_groups[0]["use_muon"] is True
+    for step in (1, 2):
+        _set_grads(native_params, step)
+        for a, b in zip(resumed_params, native_params):
+            a.grad = b.grad.clone()
+        native.step()
+        resumed.step()
+    for a, b in zip(resumed_params, native_params):
+        torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
+
+
+def test_add_param_group_routes_like_the_constructor():
+    # Progressive unfreezing through the public method: a bias used to step with no betas (KeyError).
+    w = torch.nn.Parameter(torch.randn(16, 8) * 0.1)
+    opt = M.UnslothMuon([w], lr = 1e-2)
+    extra_w = torch.nn.Parameter(torch.randn(8, 16) * 0.1)
+    bias = torch.nn.Parameter(torch.zeros(16))
+    opt.add_param_group({"params": [extra_w, bias], "lr": 5e-3})
+    routed = {id(p): g["use_muon"] for g in opt.param_groups for p in g["params"]}
+    assert routed[id(extra_w)] is True and routed[id(bias)] is False
+    for g in opt.param_groups:
+        assert ("betas" in g) != g["use_muon"] and ("ns_steps" in g) == g["use_muon"]
+    for p in (w, extra_w, bias):
+        p.grad = torch.randn_like(p)
+    opt.step()
+    assert bias.abs().sum() > 0 and opt.state[bias]["exp_avg"].shape == bias.shape
+
+
+def test_multidimensional_norm_weights_and_biases_take_adamw():
+    # LayerNorm((8, 16)) has 2-D affine weights: scales, not matrices to orthogonalize.
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = torch.nn.LayerNorm((8, 16))
+            self.proj = torch.nn.Linear(16, 8)
+
+    class QwenLikeRMSNorm(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.ones(4, 16))
+
+    model = Block()
+    model.extra_norm = QwenLikeRMSNorm()
+    groups = M.muon_param_groups(model)
+    muon = {id(p) for g in groups if g["use_muon"] for p in g["params"]}
+    assert muon == {id(model.proj.weight)}
+
+
+def test_alternating_optimizer_marks_do_not_grow_the_trainer_wrapper_chain():
+    transformers = pytest.importorskip("transformers")
+    A = _load("_test_muon_adamw_4bit", "adamw_4bit.py")
+    Trainer = transformers.Trainer
+    saved = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
+    try:
+        for _ in range(20):
+            M._patch_trainer_get_optimizer_cls_and_kwargs()
+            A._patch_trainer_get_optimizer_cls_and_kwargs()
+        fn, depth = Trainer.__dict__["get_optimizer_cls_and_kwargs"], 0
+        fn = getattr(fn, "__func__", fn)
+        while getattr(fn, "__wrapped__", None) is not None:
+            fn, depth = fn.__wrapped__, depth + 1
+        assert depth <= 4, depth
+    finally:
+        Trainer.get_optimizer_cls_and_kwargs = saved
+
+
+def test_parallel_preflight_sees_the_muon_marker():
+    import types
+
+    PC = _load_path(
+        "_test_muon_parallel_caps", os.path.join(_ROOT, "unsloth", "parallel_capabilities.py")
+    )
+    for placeholder in ("adamw_torch", "adamw_torch_fused"):
+        args = types.SimpleNamespace(optim = placeholder, optim_args = "unsloth_muon=1,ns_steps=5")
+        assert PC._optimizer_name(args) == "muon"
+    assert (
+        PC._optimizer_name(types.SimpleNamespace(optim = "adamw_torch", optim_args = None))
+        == "adamw_torch"
+    )
+
+
+def _load_path(name, path):
+    import sys
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses resolve annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module

@@ -165,15 +165,28 @@ def _embedding_weight_ids(model):
 
 
 _ADAMW_NAME_HINTS = ("embed", "lm_head", "wte", "wpe", "modules_to_save")
+_NORM_TYPES = (
+    torch.nn.LayerNorm,
+    torch.nn.GroupNorm,
+    torch.nn.modules.batchnorm._NormBase,
+    getattr(torch.nn, "RMSNorm", torch.nn.LayerNorm),
+)
+
+
+def _is_norm(module):
+    # torch norms, and model-specific ones (Qwen3RMSNorm, LlamaRMSNorm, ...) by class name: a LayerNorm over
+    # (8, 16) has 2-D affine weights, which are scales, not matrices to orthogonalize.
+    return isinstance(module, _NORM_TYPES) or "norm" in type(module).__name__.lower()
 
 
 def _adamw_only_ids(model):
     ids = set(_embedding_weight_ids(model))
     for module in model.modules():
-        if isinstance(module, torch.nn.Embedding):
-            ids.update(id(p) for p in module.parameters())
+        if isinstance(module, torch.nn.Embedding) or _is_norm(module):
+            ids.update(id(p) for p in module.parameters(recurse = False))
     for name, p in model.named_parameters():
-        if any(hint in name.lower() for hint in _ADAMW_NAME_HINTS):
+        lowered = name.lower()
+        if any(hint in lowered for hint in _ADAMW_NAME_HINTS) or lowered.endswith("bias"):
             ids.add(id(p))
     return ids
 
@@ -266,6 +279,9 @@ class UnslothMuon(torch.optim.Optimizer):
         if adamw_lr is not None:
             adamw_defaults["lr"] = adamw_lr
         adamw_ids = set(adamw_param_ids)
+        # add_param_group (progressive unfreezing) and load_state_dict route with these.
+        self._route_defaults = {True: dict(muon_defaults), False: dict(adamw_defaults)}
+        self._adamw_ids = adamw_ids
 
         if isinstance(params, torch.Tensor):
             raise TypeError(
@@ -317,6 +333,42 @@ class UnslothMuon(torch.optim.Optimizer):
         self.__dict__.setdefault("batched", True)
         self.__dict__.setdefault("ns_dtype", None)
         self.__dict__.setdefault("ns_fp16_accumulate", False)
+        self.__dict__.setdefault("_adamw_ids", set())
+        self.__dict__.setdefault("_route_defaults", _default_routes())
+
+    def add_param_group(self, param_group):
+        """Groups without use_muon (progressive unfreezing via the public method) are routed like the constructor
+        routes them: 2-D / 3-D weights to Muon, the rest to AdamW, each with its optimizer's defaults."""
+        routes = self.__dict__.get("_route_defaults")
+        if routes is None or "use_muon" in param_group:
+            if routes is not None:
+                param_group = dict(param_group)
+                for key, value in routes[bool(param_group["use_muon"])].items():
+                    param_group.setdefault(key, value)
+            return super().add_param_group(param_group)
+        group = dict(param_group)
+        members = group.pop("params")
+        members = [members] if isinstance(members, torch.Tensor) else list(members)
+        adamw_ids = self.__dict__.get("_adamw_ids", set())
+        split = {True: [], False: []}
+        for p in members:
+            split[_is_muon_shape(p) and id(p) not in adamw_ids].append(p)
+        for use_muon in (True, False):
+            if split[use_muon]:
+                super().add_param_group(
+                    {**routes[use_muon], **group, "params": split[use_muon], "use_muon": use_muon}
+                )
+
+    def load_state_dict(self, state_dict):
+        """torch replaces each group with the saved one: a torch.optim.Muon checkpoint (no use_muon) would land on
+        the AdamW branch. Keep each group's route, and fill its optimizer's keys the checkpoint lacks."""
+        routes = [group.get("use_muon", False) for group in self.param_groups]
+        super().load_state_dict(state_dict)
+        defaults = self.__dict__.get("_route_defaults") or _default_routes()
+        for group, use_muon in zip(self.param_groups, routes):
+            use_muon = bool(group.setdefault("use_muon", use_muon))
+            for key, value in defaults[use_muon].items():
+                group.setdefault(key, value)
 
     @torch.no_grad()
     def step(self, closure = None):
@@ -538,6 +590,20 @@ class UnslothMuon(torch.optim.Optimizer):
         )
 
 
+def _default_routes():
+    return {
+        True: {
+            "momentum": 0.95,
+            "nesterov": True,
+            "ns_coefficients": DEFAULT_NS_COEFFICIENTS,
+            "eps": DEFAULT_EPS,
+            "ns_steps": DEFAULT_NS_STEPS,
+            "adjust_lr_fn": "match_rms_adamw",
+        },
+        False: {"betas": (0.9, 0.999), "eps": 1e-8, "amsgrad": False, "maximize": False},
+    }
+
+
 def _foreach_ok(tensors):
     # foreach needs plain tensors; DTensor shards (FSDP2) take the per-matrix path.
     return all(type(t) in (torch.Tensor, torch.nn.Parameter) for t in tensors)
@@ -692,7 +758,7 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
     original = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
     original = getattr(original, "__func__", original)
-    if getattr(original, "_unsloth_muon", False):
+    if _wrapped_with(original, "_unsloth_muon"):
         return
 
     def get_optimizer_cls_and_kwargs(
@@ -713,6 +779,18 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
     get_optimizer_cls_and_kwargs.__wrapped__ = original
     get_optimizer_cls_and_kwargs.__doc__ = original.__doc__
     Trainer.get_optimizer_cls_and_kwargs = staticmethod(get_optimizer_cls_and_kwargs)
+
+
+def _wrapped_with(fn, mark):
+    """True when fn or anything it wraps carries mark: another optimizer's wrapper (4-bit AdamW, flash AdamW)
+    installed over this one must not make us wrap again (alternating optims grew the chain without bound)."""
+    seen = set()
+    while fn is not None and id(fn) not in seen:
+        seen.add(id(fn))
+        if getattr(fn, mark, False):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+    return False
 
 
 def _patch_hf_argument_parser():
