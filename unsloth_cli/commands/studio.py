@@ -4380,6 +4380,8 @@ def _fail_if_install_damaged(package_name: str = "unsloth") -> None:
             prefix = "$env:UNSLOTH_STUDIO_HOME = '{}'; ".format(str(STUDIO_HOME).replace("'", "''"))
         if no_torch:
             prefix += "$env:UNSLOTH_NO_TORCH = '1'; "
+        elif rocm_requested:
+            prefix += "$env:UNSLOTH_FORCE_ROCM_TORCH = '1'; "
         typer.echo(f"  {prefix}irm https://unsloth.ai/install.ps1 | iex", err = True)
     else:
         # The assignments go before `sh`, not before `curl`: that is the form install.sh documents.

@@ -7206,6 +7206,32 @@ exit 0
     $script:ExistingInstall = $false
     # The release being replaced, shown next to the new one at the end (#9910).
     $script:PrevPackageVersion = ""
+    # A ROCm torch the previous install chose with UNSLOTH_FORCE_ROCM_TORCH or a ROCm pin.
+    $script:RocmTorchRecorded = $false
+
+    # Mirrors install_manifest.recorded_rocm_torch_requested and setup.ps1's copy (pinned equal).
+    function Get-RecordedRocmTorchRequest {
+        param([Parameter(Mandatory = $true)][string]$VenvPath)
+        foreach ($name in @("unsloth_install_manifest.json", "unsloth_install_manifest.previous.json")) {
+            $path = Join-Path $VenvPath $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+            try {
+                $payload = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            } catch {
+                continue
+            }
+            if ($payload -isnot [System.Management.Automation.PSCustomObject]) { continue }
+            # JSON booleans only, as Python's `is True`: -eq would also accept the string "true".
+            if ($payload.PSObject.Properties.Name -contains "rocm_torch_requested") {
+                return (($payload.rocm_torch_requested -is [bool]) -and $payload.rocm_torch_requested)
+            }
+            $tag = $payload.expected_torch_tag
+            $pinned = $payload.expected_torch_tag_pinned
+            return (($tag -is [string]) -and $tag.Trim().ToLowerInvariant().StartsWith("rocm") -and
+                ($pinned -is [bool]) -and $pinned)
+        }
+        return (Test-Path -LiteralPath (Join-Path $VenvPath ".unsloth-rocm-torch-requested") -PathType Leaf)
+    }
 
     function Test-VenvPythonReady {
         param([Parameter(Mandatory = $true)][string]$PythonExe)
@@ -7752,6 +7778,8 @@ exit 0
             # A missing or broken interpreter still leaves torch's version.py: without it a
             # 2.13/2.14 install would fall to the <2.12 default on a plain re-run.
             if (-not $script:PrevTorchVer) { $script:PrevTorchVer = Get-TorchVersionFromDisk -VenvRoot $VenvDir }
+            # Read before the venv moves aside: a ROCm choice made with UNSLOTH_FORCE_ROCM_TORCH or a pin.
+            $script:RocmTorchRecorded = Get-RecordedRocmTorchRequest -VenvPath $VenvDir
         }
         # Record the interpreter's arch now, before the move takes $VenvPython away.
         if ((Get-HostMachineArch) -eq "arm64" -and (Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
@@ -9035,8 +9063,13 @@ main()
         $mask = $env:CUDA_VISIBLE_DEVICES -replace '\s', ''
         return ($mask -eq '' -or $mask -eq '-1')
     }
+    # Unset, the previous install's record answers unless a backend is named; =0 clears it.
+    # Mirrors install_python_stack._rocm_torch_explicitly_requested and setup.ps1's copy.
     function Test-RocmTorchExplicitlyRequested {
-        return ("$env:UNSLOTH_FORCE_ROCM_TORCH".Trim() -match '^(?i)(1|true|yes|on)$')
+        $flag = "$env:UNSLOTH_FORCE_ROCM_TORCH".Trim()
+        if ($flag) { return ($flag -match '^(?i)(1|true|yes|on)$') }
+        $recorded = Get-Variable -Name RocmTorchRecorded -Scope Script -ValueOnly -ErrorAction Ignore
+        return (($recorded -eq $true) -and ("$env:UNSLOTH_TORCH_BACKEND".Trim() -match '^(?i)(rocm)?$'))
     }
     # install.sh get_torch_index_url on an NVIDIA host; "cuda-forced" = flag set but no AMD wheels.
     function Get-MixedHostTorchRoute {
@@ -9549,8 +9582,8 @@ main()
             $RocmTorchOverNvidia = $true
             $HasNvidiaSmi = $false
             if (Test-RocmTorchExplicitlyRequested) {
-                Write-StudioLine "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." -ForegroundColor Cyan
-                Write-StudioLine "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until this is unset and the installer re-run." -ForegroundColor Cyan
+                Write-StudioLine "[INFO] ROCm torch was requested (UNSLOTH_FORCE_ROCM_TORCH or its install record) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." -ForegroundColor Cyan
+                Write-StudioLine '[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with $env:UNSLOTH_FORCE_ROCM_TORCH = "0".' -ForegroundColor Cyan
             }
             if ($nvMaskHidesAll -and $null -eq $env:HIP_VISIBLE_DEVICES) { Write-CudaMaskHidesAmdWarning }
         } else {
@@ -10150,7 +10183,7 @@ main()
                         (-not [string]::IsNullOrWhiteSpace($env:UNSLOTH_TORCH_INDEX_FAMILY))
     $TorchIndexUrl = Get-TorchIndexUrl
     if ($MixedHostRoute -eq "cuda-forced") {
-        Write-StudioLine "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set, but no ROCm wheel index could be selected for this host." -ForegroundColor Yellow
+        Write-StudioLine "[WARN] ROCm torch was requested (UNSLOTH_FORCE_ROCM_TORCH or its install record), but no ROCm wheel index could be selected for this host." -ForegroundColor Yellow
         Write-StudioLine "[WARN] Keeping the CUDA build rather than installing CPU PyTorch on a machine with a working NVIDIA GPU." -ForegroundColor Yellow
     } elseif ($MixedHostAmdArch -and (Get-TorchIndexLeafName $TorchIndexUrl) -match '^cu\d') {
         Write-MixedHostCudaNotice -Arch $MixedHostAmdArch
@@ -11280,6 +11313,8 @@ sys.exit(2 if conflict else (0 if installed else 1))
     $hadPreviousWoaSelectedTorchIndex = ($null -ne $previousWoaSelectedTorchIndex)
     $previousWoaPyPIProvided = $env:UNSLOTH_WOA_PYPI_PROVIDED
     $hadPreviousWoaPyPIProvided = ($null -ne $previousWoaPyPIProvided)
+    $previousForceRocmTorch = $env:UNSLOTH_FORCE_ROCM_TORCH
+    $hadPreviousForceRocmTorch = ($null -ne $previousForceRocmTorch)
     try {
         $env:SKIP_STUDIO_BASE = "1"
         $env:STUDIO_PACKAGE_NAME = $PackageName
@@ -11288,6 +11323,12 @@ sys.exit(2 if conflict else (0 if installed else 1))
         # touches torch. Empty = unknown; always assigned so a previous session value cannot leak.
         $env:UNSLOTH_INSTALLER_TORCH_TAG = if ($SkipTorch) { "" } else {
             [string](Get-ExpectedTorchFlavorTag -TorchIndexUrl $TorchIndexUrl -ROCmIndexUrl $ROCmIndexUrl)
+        }
+        # Hand a recorded ROCm choice to setup.ps1 and the dependency pass: the new venv has no manifest.
+        if ($env:UNSLOTH_INSTALLER_TORCH_TAG -eq "rocm" -and
+            [string]::IsNullOrWhiteSpace($env:UNSLOTH_FORCE_ROCM_TORCH) -and (Test-RocmTorchExplicitlyRequested)) {
+            substep 'keeping ROCm torch, recorded at install; $env:UNSLOTH_FORCE_ROCM_TORCH = "0" to switch back'
+            $env:UNSLOTH_FORCE_ROCM_TORCH = "1"
         }
         # Windows on ARM: torchaudio pairing, prerelease flag and index. Not UNSLOTH_WOA_TORCH_INDEX_URL,
         # which a later run would read as a pin.
@@ -11443,6 +11484,11 @@ sys.exit(2 if conflict else (0 if installed else 1))
                 @("UNSLOTH_WOA_PYPI_PROVIDED", $hadPreviousWoaPyPIProvided, $previousWoaPyPIProvided))) {
             if ($_woaPair[1]) { Set-Item "Env:$($_woaPair[0])" $_woaPair[2] }
             else { Remove-Item "Env:$($_woaPair[0])" -ErrorAction SilentlyContinue }
+        }
+        if ($hadPreviousForceRocmTorch) {
+            $env:UNSLOTH_FORCE_ROCM_TORCH = $previousForceRocmTorch
+        } else {
+            Remove-Item Env:UNSLOTH_FORCE_ROCM_TORCH -ErrorAction SilentlyContinue
         }
     }
     # $null: Application Control refused the process. Checked first since $null -ne 0 is true.
