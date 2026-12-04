@@ -966,6 +966,8 @@ def gather_list_state(
                 else:
                     local.append(torch.zeros(meta.numel(), dtype = dtype, device = device))
             flat = torch.cat(local) if local else torch.zeros(0, dtype = dtype, device = device)
+            if dtype in epn._BYTE_GATHER_DTYPES:
+                flat = flat.view(torch.uint8)  # no float8 collectives on gloo / older NCCL
             if dst is None:
                 parts = [torch.empty_like(flat) for _ in range(shard.ep)]
                 dist.all_gather(parts, flat, group = group)
@@ -974,6 +976,7 @@ def gather_list_state(
                 dist.gather(flat, parts, dst = dst, group = group)
             if not receives:
                 continue
+            parts = [part.view(dtype) for part in parts]
             for s, part in enumerate(parts):
                 offset = 0
                 for j, suffix, meta in items:

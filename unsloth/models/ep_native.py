@@ -68,6 +68,19 @@ __all__ = [
 ]
 
 _EP = "_unsloth_ep"  # on each expert parameter: its gather layout; on the model: the mesh
+# One-byte float codes / scales (block FP8 experts, e8m0 scales): gathered as uint8, since gloo and older NCCL have
+# no float8 collectives (fsdp2_load gathers them the same way).
+_BYTE_GATHER_DTYPES = tuple(
+    getattr(torch, n)
+    for n in (
+        "float8_e4m3fn",
+        "float8_e5m2",
+        "float8_e8m0fnu",
+        "float8_e4m3fnuz",
+        "float8_e5m2fnuz",
+    )
+    if hasattr(torch, n)
+)
 _EP_ENV = "UNSLOTH_EP_SIZE"
 _EP_REP = "_unsloth_ep_replicas"  # on the model: the replica mesh (ep < world), or None
 _EP_LORA_B = "_unsloth_ep_lora_b_layout"  # on each sharded expert lora_B: the UNSLOTH_MOE_LORA_B_LAYOUT it was cut by
@@ -1502,6 +1515,9 @@ def _gather_expert(
 
     dim, groups, per, E, E_pad, ep = getattr(p, _EP)
     local = (p if value is None else value).detach().contiguous()
+    byte_dtype = local.dtype if local.dtype in _BYTE_GATHER_DTYPES else None
+    if byte_dtype is not None:
+        local = local.view(torch.uint8)
     if dst is None:
         parts = [torch.empty_like(local) for _ in range(ep)]
         dist.all_gather(parts, local, group = group)
@@ -1510,6 +1526,8 @@ def _gather_expert(
         dist.gather(local, parts, dst = dst, group = group)
         if parts is None:
             return None
+    if byte_dtype is not None:
+        parts = [t.view(byte_dtype) for t in parts]
     per_rank = E_pad // ep
     pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
     full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
