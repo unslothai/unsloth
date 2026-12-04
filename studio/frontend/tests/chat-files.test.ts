@@ -236,6 +236,30 @@ test("a file a later prompt rewrites keeps its id, so an open preview stays on i
   assert.deepEqual(after[0].location, { partIndex: 1, toolCallId: "rewrite" });
 });
 
+test("a file rewritten in the same reply keeps its menu entry and jumps to the last tool call", () => {
+  const firstCall = {
+    type: "tool-call",
+    toolName: "python",
+    toolCallId: "create",
+    result: sandboxResult("t", ["chart.png", "data.csv"]),
+  };
+  const reply = { id: "a1", role: "assistant", content: [firstCall] };
+  const before = collectChatFiles([reply]);
+  const rewrite = {
+    ...firstCall,
+    toolCallId: "rewrite",
+    result: sandboxResult("t", ["chart.png"], ["chart.png"]),
+  };
+  const after = collectChatFiles([{ ...reply, content: [firstCall, rewrite] }]);
+
+  assert.deepEqual(
+    after.map(({ id, name }) => ({ id, name })),
+    before.map(({ id, name }) => ({ id, name })),
+  );
+  assert.deepEqual(after[0].location, { partIndex: 1, toolCallId: "rewrite" });
+  assert.deepEqual(after[1].location, { partIndex: 0, toolCallId: "create" });
+});
+
 test("two fences in the same language in one reply are both listed", () => {
   const files = collectChatFiles([
     {

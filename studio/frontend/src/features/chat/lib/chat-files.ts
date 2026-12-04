@@ -327,13 +327,10 @@ export function collectChatFiles(
       ? `sandbox:${file.sandbox.sessionId}\u0000${file.sandbox.name}`
       : `message:${file.id}`;
     const previous = files.get(key);
-    if (
-      previous &&
-      (file.messageId === null || previous.messageId === file.messageId)
-    ) {
+    if (previous && file.messageId === null) {
       return previous;
     }
-    // Keep the first position within a prompt, even across multiple tool calls.
+    // Keep the first position within a prompt, but point to the latest tool call.
     if (previous && previous.prompt?.id !== prompt?.id) {
       files.delete(key);
     }
