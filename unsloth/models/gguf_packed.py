@@ -470,7 +470,7 @@ def _compiling():
 
 
 def _shared_eligible(module):
-    """Whether this Linear could run the shared ops (_set_type_tag's test, without stamping anything)."""
+    # The raw ops address rows by row_bytes, not the stride: a strided view keeps the per-type path.
     packed = module._parameters.get("weight_packed")
     if packed is None or packed.dim() != 2 or not packed.is_contiguous():
         return False
@@ -481,13 +481,7 @@ def _shared_eligible(module):
 def _set_type_tag(module):
     packed = module._parameters.get("weight_packed")
     ggml_type = module.ggml_type
-    # The raw ops address rows by row_bytes, not the stride: a strided view keeps the per-type path.
-    ops = (
-        _shared_graph_ops()
-        if packed is not None and packed.dim() == 2 and packed.is_contiguous()
-        else None
-    )
-    eligible = ops is not None and (ops.types is None or int(ggml_type) in ops.types)
+    eligible = _shared_eligible(module)
     module.__dict__["_unsloth_gguf_shared_ok"] = eligible
     shared = eligible and module.__dict__.get(
         "_unsloth_gguf_shared_choice", _SHARED_GRAPH_MODE == "on"
