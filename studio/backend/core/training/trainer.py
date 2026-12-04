@@ -573,6 +573,14 @@ def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
             **kwargs,
         )
     except Exception:
+        # Qwen4: a Hub id's root tokenizer is tiktoken remote code that only converts from a local folder.
+        if not kwargs.get("trust_remote_code") and not kwargs.get("subfolder"):
+            try:
+                return AutoTokenizer.from_pretrained(
+                    lookup_name, token = hf_token, subfolder = "tokenizer-compat", **kwargs
+                )
+            except Exception:
+                pass
         from utils.models.model_config import get_base_model_from_lora_identifier
 
         base = get_base_model_from_lora_identifier(lookup_name, hf_token)

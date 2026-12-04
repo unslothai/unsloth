@@ -62,3 +62,51 @@ def test_label_tokenizer_load_goes_through_it():
     start = source.index("def _load_adapter_aware_tokenizer(")
     body = source[start : source.index("\nclass ", start)]
     assert body.count("_with_compat_chat_template(") == 2
+
+
+def _loader():
+    source = TRAINER.read_text(encoding = "utf-8")
+    ns = {"os": os}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef) and node.name in (
+            "_with_compat_chat_template",
+            "_load_adapter_aware_tokenizer",
+        ):
+            exec(ast.get_source_segment(source, node), ns)
+    return ns["_load_adapter_aware_tokenizer"]
+
+
+def test_root_without_a_loadable_tokenizer_takes_tokenizer_compat(tmp_path):
+    """A Hub id of Qwen4-35B-A3B: the root tokenizer is remote code transformers cannot build, tokenizer-compat/ has
+    a conventional one."""
+    import json
+
+    from packaging.version import Version
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    if Version(transformers.__version__).major < 5:
+        pytest.skip(
+            "Qwen4 needs transformers 5.26; 4.x reads the root's remote-code config for a local subfolder"
+        )
+
+    repo = Path(_repo(tmp_path))
+    (repo / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "tokenizer_class": "Qwen4Tokenizer",
+                "auto_map": {"AutoTokenizer": ["tokenization_qwen4.Qwen4Tokenizer", None]},
+            }
+        ),
+        encoding = "utf-8",
+    )
+    tok = Tokenizer(models.WordLevel({"<|im_start|>": 0, "<|im_end|>": 1, "hi": 2}, unk_token = "hi"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    tok.save(str(repo / "tokenizer-compat" / "tokenizer.json"))
+    (repo / "tokenizer-compat" / "tokenizer_config.json").write_text(
+        json.dumps({"eos_token": "<|im_end|>"}), encoding = "utf-8"
+    )
+    with pytest.raises(Exception):
+        transformers.AutoTokenizer.from_pretrained(str(repo))
+    loaded = _loader()(str(repo), None, trust_remote_code = False)
+    assert loaded.convert_tokens_to_ids("hi") == 2
+    assert loaded.chat_template == TEMPLATE
