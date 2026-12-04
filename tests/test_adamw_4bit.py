@@ -395,23 +395,47 @@ def test_embedding_learning_rate_keeps_embedding_32bit(tmp_path):
     assert full == {id(model.embed_tokens.weight), id(model.lm_head.weight)}
 
 
-def test_native_fsdp2_and_tp_refuse_4bit_adamw():
+def test_native_fsdp2_and_tp_accept_4bit_adamw():
+    """AdamW4bit steps DTensor parameters on their local shards (tests/test_fsdp2_native_adamw_4bit_gloo.py)."""
     from types import SimpleNamespace
 
     from unsloth import parallel_capabilities as PC
 
     opt = A.AdamW4bit([torch.nn.Parameter(torch.zeros(4096))])
     for what in ("fsdp2", "tp"):
-        with pytest.raises(Exception, match = "adamw_4bit_unsloth"):
-            PC.refuse_shard_unaware_optimizer(opt, what)
-    PC.refuse_shard_unaware_optimizer(
-        torch.optim.AdamW([torch.nn.Parameter(torch.zeros(4))]), "fsdp2"
-    )
+        PC.refuse_shard_unaware_optimizer(opt, what)
     marked = SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=1")
     assert PC._optimizer_name(marked) == "adamw_4bit_unsloth"
     assert (
         PC._optimizer_name(SimpleNamespace(optim = "adamw_torch", optim_args = None)) == "adamw_torch"
     )
+
+
+@pytest.mark.parametrize("columns", ["1", "0"])
+def test_dense_moments_load_into_4bit_state(monkeypatch, columns):
+    """float32 exp_avg / exp_avg_sq (torch AdamW, or a sharded export) are quantized into the 4-bit state, and
+    dequantizing it gives the moments back within the 4-bit grid's error."""
+    monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_COLUMNS", columns)
+    torch.manual_seed(0)
+    w = torch.nn.Parameter(torch.randn(64, 256))
+    ref = torch.optim.AdamW([w], lr = 1e-3)
+    for _ in range(3):
+        w.grad = torch.randn_like(w)
+        ref.step()
+    dense = ref.state_dict()
+    m_ref, v_ref = (dense["state"][0][k].clone() for k in ("exp_avg", "exp_avg_sq"))
+    p = torch.nn.Parameter(w.detach().clone())
+    opt = A.AdamW4bit([p], lr = 1e-3)
+    opt.load_state_dict(dense)
+    st = opt.state[p]
+    assert st["m_codes"].dtype == torch.uint8 and int(st["step"]) == 3
+    assert ("v_col" in st) == (columns == "1")
+    m, v = A._dequantize_4bit(st, p.numel(), opt._table, 1e-8)
+    rel = lambda a, b: ((a - b.reshape(-1)).norm() / b.norm()).item()
+    assert rel(m, m_ref) < 0.15 and rel(v, v_ref) < 0.35, (rel(m, m_ref), rel(v, v_ref))
+    p.grad = torch.randn_like(p)
+    opt.step()
+    assert torch.isfinite(p).all() and int(opt.state[p]["step"]) == 4
 
 
 def test_build_training_args_marks_plain_hf_arguments(tmp_path):

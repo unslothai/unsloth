@@ -491,7 +491,11 @@ def _gather_to_cpu(entry, writer_rank = 0):
 def full_cpu_state_export(optimizer, writer_rank = 0):
     """Gather + offload each parameter's dequantized state to `writer_rank` as it is exported, instead of
     holding all float32 moments on the device. Every rank must enter it (collectives)."""
-    if not is_local_shard_bnb_optimizer(optimizer):
+    # Also Unsloth's 4-bit AdamW, which exports DTensor parameters' state the same way.
+    if not (
+        is_local_shard_bnb_optimizer(optimizer)
+        or getattr(optimizer, "_unsloth_exports_local_shards", False) is True
+    ):
         yield
         return
     optimizer._unsloth_full_cpu_export = True
