@@ -584,7 +584,9 @@ def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
         # The adapter's revision and subfolder do not apply to its base repo.
         kwargs.pop("revision", None)
         kwargs.pop("subfolder", None)
-        return AutoTokenizer.from_pretrained(base, token = hf_token, **kwargs)
+        return _with_compat_chat_template(
+            AutoTokenizer.from_pretrained(base, token = hf_token, **kwargs), base, hf_token, **kwargs
+        )
 
 
 class UnslothTrainer:

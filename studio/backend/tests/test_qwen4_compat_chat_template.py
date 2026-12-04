@@ -63,4 +63,5 @@ def test_label_tokenizer_load_goes_through_it():
     source = TRAINER.read_text(encoding = "utf-8")
     start = source.index("def _load_adapter_aware_tokenizer(")
     body = source[start : source.index("\nclass ", start)]
-    assert "_with_compat_chat_template(" in body
+    # Both the direct load and the adapter-without-tokenizer fallback to its base.
+    assert body.count("_with_compat_chat_template(") == 2
