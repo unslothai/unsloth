@@ -621,6 +621,21 @@ def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
         want, got = a(input_ids = ids).logits, b(input_ids = ids).logits
     # Halves of different types were merged as BF16, so the weights differ by BF16 rounding only.
     torch.testing.assert_close(got, want, rtol = 0, atol = 0.05 * float(want.abs().max()))
+    # The LoRA GGUF export targets the fused names, so the load records each fused tensor's halves.
+    assert "fused" not in a._unsloth_gguf_base
+    recorded = b._unsloth_gguf_base["fused"]
+    for i, kind in enumerate(config.layer_types):
+        assert recorded[f"blk.{i}.hc_attn_down_inject.weight"] == [
+            config.hc_lowrank,
+            config.hc_count,
+        ]
+        if kind == "linear_attention":
+            value = config.linear_num_value_heads * config.linear_value_head_dim
+            qkv = 2 * config.linear_num_key_heads * config.linear_key_head_dim + value
+            assert recorded[f"blk.{i}.attn_qkv_gate.weight"] == [qkv, value]
+            assert recorded[f"blk.{i}.ssm_beta_alpha.weight"] == [config.linear_num_value_heads] * 2
+        else:
+            assert f"blk.{i}.attn_qkv_gate.weight" not in recorded
 
 
 def test_fused_tensor_scale_is_applied_to_both_halves(fixture, tmp_path):

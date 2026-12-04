@@ -2525,6 +2525,13 @@ class LoadProgressResponse(BaseModel):
         description = "Total bytes across all GGUF shards for the active model.",
     )
     fraction: float = Field(0.0, description = "bytes_loaded / bytes_total, clamped to 0..1.")
+    warning: Optional[str] = Field(
+        None,
+        description = (
+            "Advisory recorded before the llama-server launch (the Windows GPU commit warning), "
+            "so the UI can show it while the load runs; null when there is none or once ready."
+        ),
+    )
 
 
 class LlamaFlagCatalogResponse(BaseModel):

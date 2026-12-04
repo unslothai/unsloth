@@ -19,7 +19,7 @@ test("the wallpaper mask fades the thread at the composer or its tool status", (
 
 test("the visible status row supplies a fade above the composer", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(thread, /surface\?\.parentElement\?\.querySelector\(\s*':scope > \[data-slot="composer-tool-status"\]',\s*\)/);
+  assert.match(thread, /childWithSlot\(surface\?\.parentElement, "composer-tool-status"\)/);
   assert.match(thread, /toggleAttribute\("data-tool-status-overlay", statusTop !== null\)/);
   assert.match(thread, /statusTop === null \? "" : px\(box\.bottom - statusTop\)/);
   assert.match(css, /--tool-status-mask-end: calc\(100% - var\(--thread-tool-status-clip\)\);/);

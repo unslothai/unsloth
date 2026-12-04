@@ -2960,6 +2960,34 @@ def _preprocessor_config_exists(
     )
 
 
+def _compat_chat_template(
+    tokenizer_name,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    try:
+        from transformers.utils import cached_file
+
+        path = cached_file(
+            tokenizer_name,
+            "tokenizer-compat/chat_template.jinja",
+            token = token,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+            revision = revision,
+            _raise_exceptions_for_missing_entries = False,
+            _raise_exceptions_for_connection_errors = False,
+        )
+        if path is None:
+            return None
+        with open(path, "r", encoding = "utf-8") as f:
+            return f.read() or None
+    except Exception:
+        return None
+
+
 def _native_default_image_processor(
     load_path,
     model_type,
@@ -3141,7 +3169,24 @@ def _construct_vlm_processor_fallback(
             import transformers
             proc_class = getattr(transformers, proc_class_name, None)
             if proc_class is not None:
-                processor = proc_class(image_processor = image_processor, tokenizer = tok)
+                proc_kwargs = {"image_processor": image_processor, "tokenizer": tok}
+                # Qwen3-VL-style processors (Qwen4 MoE) refuse a missing video_processor.
+                _get_attributes = getattr(proc_class, "get_attributes", None)
+                _attributes = (
+                    _get_attributes()
+                    if callable(_get_attributes)
+                    else getattr(proc_class, "attributes", ())
+                )
+                if "video_processor" in _attributes:
+                    from transformers import AutoVideoProcessor
+                    proc_kwargs["video_processor"] = AutoVideoProcessor.from_pretrained(
+                        load_path,
+                        token = token,
+                        cache_dir = cache_dir,
+                        local_files_only = local_files_only,
+                        revision = revision,
+                    )
+                processor = proc_class(**proc_kwargs)
                 if not getattr(processor, "chat_template", None) and getattr(
                     tok, "chat_template", None
                 ):
@@ -5974,6 +6019,24 @@ class FastBaseModel:
                 f"needs the processor: `pip install {_audio_backend}`, then load again.",
                 file = sys.stderr,
             )
+        # Remote-code tokenizer without trust_remote_code has no Jinja template: use the repo's compat one.
+        if (
+            tokenizer is not None
+            and not trust_remote_code
+            and getattr(tokenizer, "chat_template", None) is None
+            and getattr(getattr(tokenizer, "tokenizer", tokenizer), "chat_template", None) is None
+        ):
+            _compat_template = _compat_chat_template(
+                tokenizer_name,
+                token = token,
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+                revision = _tokenizer_revision,
+            )
+            if _compat_template is not None:
+                tokenizer.chat_template = _compat_template
+                if hasattr(tokenizer, "tokenizer"):
+                    tokenizer.tokenizer.chat_template = _compat_template
         # Backwards compat: if the processor has no chat_template (old saves without chat_template.jinja) but the inner tokenizer does, copy it to the processor.
         if (
             hasattr(tokenizer, "tokenizer")

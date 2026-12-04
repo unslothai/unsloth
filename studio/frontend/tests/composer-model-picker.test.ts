@@ -522,10 +522,27 @@ test("On Device sort and format filter follow the header picker's options", asyn
     ["c", "b", "a"],
   );
   assert.deepEqual(
-    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10 : -1)).map(
+    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10_000 : -1)).map(
       (r) => r.label,
     ),
     ["c", "a", "b"],
+  );
+  // Download times arrive in seconds, load times in ms: the newer event wins either way.
+  const sec = 1_700_000_000;
+  const recent = [
+    row("old-load", "gguf", 1, sec),
+    row("new-download", "gguf", 1, sec + 3600),
+    row("never-loaded", "gguf", 1, sec + 60),
+  ];
+  const loadedAt = (when: number) => (r: { label: string }) =>
+    r.label === "old-load" ? when * 1000 : -1;
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 1800)).map((r) => r.label),
+    ["new-download", "old-load", "never-loaded"],
+  );
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 7200)).map((r) => r.label),
+    ["old-load", "new-download", "never-loaded"],
   );
   assert.deepEqual(
     rows.filter((r) => matchesFormat(r, "safetensors")).map((r) => r.label),

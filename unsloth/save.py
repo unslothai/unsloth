@@ -6614,7 +6614,9 @@ def _live_base_config_dir(model):
         config["text_config"].pop("quantization_config", None)
     if not config.get("architectures"):
         config["architectures"] = [type(base).__name__]
-    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next", "qwen4_exp")):
+    if str(config.get("model_type", "")).startswith(
+        ("qwen3_5", "qwen3_next", "qwen4_exp", "qwen4_moe")
+    ):
         # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
         config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
     for part in (config, config.get("text_config")):
@@ -6880,6 +6882,7 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
     "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
     "qwen4_exp_text": ("gate_proj", "up_proj", "down_proj"),
+    "qwen4_moe_text": ("gate_proj", "up_proj", "down_proj"),
     "lfm2_moe": ("w1", "w3", "w2"),
 }
 # gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write

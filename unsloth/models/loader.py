@@ -1524,6 +1524,7 @@ class FastLanguageModel(FastLlamaModel):
             fast_inference = fast_inference,
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
+            token = token,
         )
         refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
         load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
@@ -2590,6 +2591,7 @@ class FastModel(FastBaseModel):
             fast_inference = fast_inference,
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
+            token = token,
         )
         refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
         load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(

@@ -296,6 +296,7 @@ _LM_FOLDED_NORMS = (
     "norm_conv.weight",
 )
 _NGRAM_CONSTANTS = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
+_VISION_PREFIXES = ("vision_tower.", "model.visual.")
 
 
 def _is_mlx_lm_layout(weights) -> bool:
@@ -316,6 +317,10 @@ def _from_mlx_lm_layout(model, weights):
 
     out, derived = {}, []
     for k, v in weights.items():
+        if k.startswith(_VISION_PREFIXES):
+            # Not in mlx-lm's layout; mlx-vlm maps vision keys itself.
+            out[k] = v
+            continue
         if k.endswith(_LM_FOLDED_NORMS):
             v = v.astype(mx.float32) - 1
             derived.append(v)
@@ -447,10 +452,14 @@ def _patch_mlx_vlm() -> bool:
     except Exception:  # noqa: BLE001
         pass
     try:
-        importlib.import_module("mlx_vlm.models.qwen4_moe")
-        return True
+        native = importlib.import_module("mlx_vlm.models.qwen4_moe")
     except ImportError:
-        pass
+        native = None
+    if native is not None:
+        # Native qwen4_moe still reads only its own layout, not mlx-lm's.
+        if (model_cls := getattr(native, "Model", None)) is not None:
+            _patch_vlm_sanitize(model_cls)
+        return True
     remap = getattr(vlm_utils, "MODEL_REMAPPING", None)
     if not isinstance(remap, dict):
         return False

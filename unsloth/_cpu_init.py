@@ -158,6 +158,7 @@ def _cpu_gguf_packed_load(kwargs):
         full_finetuning = kwargs.get("full_finetuning", False),
         load_in_fp8 = kwargs.get("load_in_fp8", False),
         qat_scheme = kwargs.get("qat_scheme"),
+        token = kwargs.get("token"),
     )
     kwargs.pop("gguf_packed", None)
     # The GGUF's own blocks are the quantization: bitsandbytes 4-bit has nothing to add.
