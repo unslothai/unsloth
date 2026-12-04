@@ -144,11 +144,18 @@ def origin_allowed(origin: str) -> bool:
     return allow_loopback and _LOOPBACK_ORIGIN.match(canonical) is not None
 
 
-def note_blocked(origin: str) -> None:
-    """Remember the latest refused origins, memory only, so Settings can offer to admit one."""
+def note_blocked(origin: str, *, own_port: Optional[int] = None) -> None:
+    """Remember the latest refused origins, memory only, so Settings can offer to admit one.
+
+    Studio's own page sends its Origin on same-origin writes; that is not a refusal, so ``own_port`` skips it.
+    """
     canonical = normalize_origin(origin)
     if canonical is None:
         return
+    if own_port is not None and _LOOPBACK_ORIGIN.match(canonical):
+        port = urlsplit(canonical).port or _DEFAULT_PORTS[canonical.split(":", 1)[0]]
+        if port == own_port:
+            return
     with _lock:
         _blocked.pop(canonical, None)
         _blocked[canonical] = time.time()

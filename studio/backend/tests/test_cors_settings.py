@@ -132,6 +132,28 @@ def test_a_refused_origin_is_offered_once_then_disappears_when_admitted():
     assert [item["origin"] for item in cors_settings.blocked_origins()] == ["http://other.example"]
 
 
+def test_studios_own_page_is_not_offered_as_a_refusal():
+    from main import RemoteAccessCORSMiddleware
+
+    middleware = RemoteAccessCORSMiddleware(
+        lambda *_: None,
+        remote_access_state = SimpleNamespace(cloudflare_url = None, server_port = 8888),
+        allow_origins = cors_origins_for_mode(api_only = True, secure = False),
+        allow_origin_regex = None,
+        allow_credentials = True,
+        allow_methods = ["*"],
+        allow_headers = ["*"],
+    )
+    for origin in ("http://127.0.0.1:8888", "http://localhost:8888", "http://[::1]:8888"):
+        _preflight(middleware, origin)
+    _preflight(middleware, "http://localhost:8889")
+    _preflight(middleware, "http://app.example:8888")
+    assert [item["origin"] for item in cors_settings.blocked_origins()] == [
+        "http://app.example:8888",
+        "http://localhost:8889",
+    ]
+
+
 def test_the_refused_list_is_bounded_and_keeps_the_newest():
     for port in range(cors_settings.MAX_BLOCKED_ORIGINS + 5):
         cors_settings.note_blocked(f"http://localhost:{3000 + port}")

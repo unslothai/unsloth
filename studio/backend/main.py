@@ -2216,7 +2216,9 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
         # Settings > Remote & LAN > Browser access; only a locked-down desktop backend refuses origins.
         if _cors_settings.origin_allowed(origin):
             return True
-        _cors_settings.note_blocked(origin)
+        _cors_settings.note_blocked(
+            origin, own_port = getattr(self.remote_access_state, "server_port", None)
+        )
         return False
 
 
