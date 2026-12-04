@@ -106,6 +106,10 @@ const HELP_ROWS: &[Row] = &[
 #[cfg(target_os = "macos")]
 const ID_PREFIX: &str = "app-menu:";
 
+/// Not an action row: main.rs reloads the window itself, so it works when the renderer is gone.
+#[cfg(target_os = "macos")]
+pub const RELOAD_WINDOW_MENU_ID: &str = "reload-window";
+
 #[cfg(target_os = "macos")]
 struct ActionItem {
     action: &'static str,
@@ -124,7 +128,7 @@ pub fn setup_app_menus(
     app: &tauri::App,
     menu: &tauri::menu::Menu<tauri::Wry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use tauri::menu::{PredefinedMenuItem, SubmenuBuilder};
+    use tauri::menu::{MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 
     let find = |title: &str| -> tauri::Result<Option<(usize, tauri::menu::Submenu<tauri::Wry>)>> {
         Ok(menu
@@ -155,6 +159,13 @@ pub fn setup_app_menus(
             submenu.remove(item)?;
         }
         append_rows(app, &submenu, rows, &mut actions)?;
+        if title == "View" {
+            let reload = MenuItemBuilder::with_id(RELOAD_WINDOW_MENU_ID, "Reload Window")
+                .accelerator("CmdOrCtrl+Shift+R")
+                .build(app)?;
+            submenu.append(&reload)?;
+            submenu.append(&PredefinedMenuItem::separator(app)?)?;
+        }
         if title == "File" {
             // The native close, so Cmd+W still goes through the window's close handling.
             submenu.append(&PredefinedMenuItem::close_window(app, Some("Close"))?)?;

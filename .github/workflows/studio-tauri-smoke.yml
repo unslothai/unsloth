@@ -71,7 +71,7 @@ jobs:
           RETRY_ATTEMPT_TIMEOUT: '360'
         run: |
           bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
-            'apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf xvfb || { apt-get update && apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf xvfb; }'
+            'apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf xvfb xdotool || { apt-get update && apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf xvfb xdotool; }'
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
@@ -271,6 +271,82 @@ jobs:
           FLAG="$RUNNER_TEMP/gpu-crash/.config/ai.unsloth.studio/gpu-rendering-unsafe-v1"
           grep -q "reason=error71" "$FLAG" || { echo "::error::fallback flag not written"; exit 1; }
           echo "Error 71: fell back to the CPU path, flag written, stayed up"
+
+      # A dead web process must not leave a blank window: reload, stop after repeated crashes, and
+      # keep Ctrl+Shift+R working with no web process at all.
+      - name: Renderer crash reloads the window under Xvfb
+        run: |
+          set -u
+          BIN="$PWD/studio/src-tauri/target/debug/unsloth-studio"
+          H="$RUNNER_TEMP/recovery"
+          LOG="launch-logs/app-recovery.log"
+          rm -rf "$H"
+          mkdir -p "$H/.unsloth/studio/unsloth_studio/bin" "$H/.config" "$H/xdg" launch-logs
+          cp "$RUNNER_TEMP/stub/unsloth" "$H/.unsloth/studio/unsloth_studio/bin/unsloth"
+          D=96
+          Xvfb ":$D" -screen 0 1440x900x24 -nolisten tcp > "launch-logs/xvfb-recovery.log" 2>&1 &
+          XV=$!
+          for _ in $(seq 1 40); do [ -e "/tmp/.X11-unix/X$D" ] && break; sleep 0.25; done
+          (
+            export DISPLAY=":$D" HOME="$H" XDG_RUNTIME_DIR="$H/xdg" XDG_CONFIG_HOME="$H/.config"
+            export RUST_BACKTRACE=full
+            unset UNSLOTH_STUDIO_HOME STUDIO_HOME
+            exec "$BIN"
+          ) > "$LOG" 2>&1 &
+          APP=$!
+          finish() {
+            kill -TERM "$APP" 2>/dev/null || true
+            wait "$APP" 2>/dev/null || true
+            kill "$XV" 2>/dev/null || true
+            wait "$XV" 2>/dev/null || true
+          }
+          fail() { echo "::error::$1"; tail -40 "$LOG"; finish; exit 1; }
+          renderers() { pgrep -P "$APP" -f WebKitWebProcess || true; }
+          count() { grep -c "$1" "$LOG" 2>/dev/null || true; }
+          wait_for() {
+            n=$(( $1 * 4 )); shift
+            for _ in $(seq 1 "$n"); do "$@" && return 0; sleep 0.25; done
+            return 1
+          }
+          new_renderer() { now="$(renderers | head -n 1)"; [ -n "$now" ] && [ "$now" != "$1" ]; }
+          page_booted() { [ "$(count 'desktop_preflight completed')" -gt "$1" ]; }
+          logged() { [ "$(count "$1")" -ge "$2" ]; }
+
+          wait_for 60 page_booted 0 || fail "the page never ran its first preflight"
+          grep -m1 "WebKit memory pressure monitor" "$LOG" \
+            || fail "no memory pressure monitor line in the startup log"
+
+          for crash in 1 2 3; do
+            old="$(renderers | head -n 1)"
+            [ -n "$old" ] || fail "crash $crash: no web process to kill"
+            boots="$(count 'desktop_preflight completed')"
+            kill -KILL "$old"
+            wait_for 30 logged "reloading the main window" "$crash" || fail "crash $crash: no reload was logged"
+            wait_for 30 new_renderer "$old" || fail "crash $crash: no new web process"
+            wait_for 60 page_booted "$boots" || fail "crash $crash: the reloaded page never ran its preflight"
+            kill -0 "$APP" 2>/dev/null || fail "crash $crash: the app exited"
+            echo "crash $crash: web process $old -> $(renderers | head -n 1), page booted again"
+          done
+
+          # A fourth crash inside the minute must stop the loop, and the app must stay up.
+          kill -KILL "$(renderers | head -n 1)"
+          wait_for 30 logged "not reloading again" 1 || fail "the fourth crash was not refused"
+          sleep 3
+          [ -z "$(renderers)" ] || fail "a web process came back after the reload limit"
+          kill -0 "$APP" 2>/dev/null || fail "the app exited at the reload limit"
+          echo "crash 4: refused, app still running"
+
+          # The window handles Ctrl+Shift+R itself, so it works with no web process.
+          boots="$(count 'desktop_preflight completed')"
+          wid="$(DISPLAY=":$D" xdotool search --name 'Unsloth' 2>/dev/null | head -n 1)"
+          [ -n "$wid" ] || fail "could not find the app window for the key press"
+          DISPLAY=":$D" xdotool windowfocus "$wid" 2>/dev/null || true
+          DISPLAY=":$D" xdotool key --window "$wid" ctrl+shift+r
+          wait_for 30 logged "Reload requested" 1 || fail "Ctrl+Shift+R did not reach the window"
+          wait_for 30 new_renderer "" || fail "Ctrl+Shift+R started no web process"
+          wait_for 60 page_booted "$boots" || fail "Ctrl+Shift+R: the page never ran its preflight"
+          echo "Ctrl+Shift+R: reloaded with no web process running"
+          finish
 
       - name: Upload launch logs
         if: failure()
