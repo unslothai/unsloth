@@ -721,6 +721,20 @@ class TestManualQaFindings:
         backend._launch_ple = (first, str(table))
         assert backend._gguf_read_bytes(first) == size(first) + size(second) + size(table)
 
+    def test_a_single_file_quant_is_not_charged_for_the_table_it_no_longer_reads(self, tmp_path):
+        single = _write(
+            tmp_path / "m.gguf",
+            _gguf([("token_embd.weight", [8, 8], F16), (PLE, [160, 1024], IQ4_NL)], "qwen4exp"),
+        )
+        table = tmp_path / "engram-Q5_1.gguf_file"
+        table.write_bytes(_gguf([(PLE, [160, 1024], IQ4_NL)]))
+        backend = LlamaCppBackend.__new__(LlamaCppBackend)
+        backend._launch_ple = (single, str(table))
+        own = 160 * 1024 // 32 * 18
+        assert backend._gguf_read_bytes(single) == (
+            Path(single).stat().st_size - own + table.stat().st_size
+        )
+
     @pytest.mark.parametrize(
         "xet_off, cached, size, refused",
         [
@@ -1315,6 +1329,35 @@ class TestSingleFileQuants:
         assert gv._reused_variant_gguf(answer, SINGLE_REPO, row, str(pinned)) == str(
             pinned / SINGLE_QUANT
         )
+
+    def test_the_spill_layout_counts_only_the_table_llama_reads(self, tmp_path):
+        import numpy as np
+        from gguf import GGUFWriter
+        from test_offload_planner import _shard_fields
+
+        from core.inference.offload_layout import layout_from_gguf
+
+        def write(name, ple_floats, backbone):
+            path = tmp_path / name
+            writer = GGUFWriter(str(path), "llama")
+            if backbone:
+                for key, value in _shard_fields().items():
+                    if key.startswith("llama.") and isinstance(value, int):
+                        writer.add_uint32(key, 1 if key == "llama.block_count" else value)
+                writer.add_tensor("token_embd.weight", np.zeros(1024, dtype = np.float32))
+                writer.add_tensor("blk.0.attn_q.weight", np.zeros(256, dtype = np.float32))
+            writer.add_tensor(PLE, np.zeros(ple_floats, dtype = np.float32))
+            writer.write_header_to_file()
+            writer.write_kv_data_to_file()
+            writer.write_tensors_to_file()
+            writer.close()
+            return str(path)
+
+        single = write("m.gguf", 4096, True)
+        table = write("engram-Q8_0.gguf_file", 2048, False)
+        layout = layout_from_gguf(single, all_shards = True, files = [single, table])
+        assert layout.per_layer_embd_bytes == 4 * 2048
+        assert layout.tensor_bytes == 4 * (1024 + 256 + 2048)
 
     def test_a_download_with_another_table_fetches_it_beside_the_quant(self):
         files = [(SINGLE_QUANT, 20000000000)] + [
