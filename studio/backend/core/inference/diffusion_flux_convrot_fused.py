@@ -53,7 +53,6 @@ _CALLS = {
     "fp8_shared": [0],
 }
 _F3_MERGED = "_unsloth_f3_merged_qkv_mlp"
-# where the merge is off (sm_89): Q / K / V + MLP input share one fp8 act quant, each keeping its own GEMM
 _F3_FP8_SHARED = "_unsloth_f3_fp8_shared_quant"
 _MERGED_FIRST_CALL = "merged_quant_linears"
 _SHARED_FIRST_CALL = "shared_fp8_act_quant"
@@ -1089,7 +1088,7 @@ def _shared_card_ok(transformer: Any) -> bool:
 
 
 def share_linears(transformer: Any, logger: Any = None) -> int:
-    """Idempotent; run before compile. Resident denoisers only, as ``merge_linears``."""
+    """Idempotent; run before compile."""
     if _mql.shared_disabled() or type(transformer).__name__ != "Flux3Transformer2DModel":
         return 0
     attn_cls, ff_cls = _CLS.get("Flux3Attention"), _CLS.get("Flux3FeedForward")

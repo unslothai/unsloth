@@ -178,10 +178,8 @@ def run(rec: MergedLinears, x: Any) -> list:
     return list(torch.split(rec.module(x), rec.splits, dim = -1))
 
 
-# Shared act quant without the merge (cards where the wider GEMM rounds differently, sm_89): the parts' activation is
-# quantized once and each part runs its own GEMM (the same quant op and GEMM kernels as the per-Linear path: eager is
-# bit-identical; compiled, Inductor fuses the one quant differently, L4 LPIPS vs bf16 0.0713 -> 0.0655, paired 95% CI of
-# the change [-0.018, +0.005] over 16 prompts).
+# Shared act quant where the merge is off (sm_89: the wider GEMM rounds differently). Eager is bit-identical;
+# Inductor fuses the quant differently (L4 LPIPS vs bf16 0.0713 -> 0.0655, change 95% CI [-0.018, +0.005], 16 prompts).
 SHARED_FP8_ACT_QUANT_ENV = "UNSLOTH_DIFFUSION_SHARED_FP8_ACT_QUANT"
 
 
@@ -195,15 +193,12 @@ class SharedQuant:
 
     def __init__(self, parts: tuple, weights: tuple, modules: tuple) -> None:
         self.parts = parts
-        # the Parameters the parts held at share time (a replaced weight retires the group)
         self.weights = weights
-        # per part: a Linear over the same codes / scales with no activation quant (it takes the shared Float8Tensor)
         self.modules = modules
         self.payloads = tuple((w.qdata, w.scale) for w in weights)
 
 
 def _quantize_fn() -> Any:
-    """torchao's own activation quantizer, as its Float8Tensor linear calls it; None on a torchao without it."""
     try:
         from torchao.quantization.quantize_.workflows.float8 import float8_tensor as f8t
     except Exception:  # noqa: BLE001
@@ -213,7 +208,6 @@ def _quantize_fn() -> Any:
 
 
 def _no_act_view(w: Any) -> Optional[Any]:
-    """``w`` as a Float8Tensor over the same qdata / scale with ``act_quant_kwargs`` None, else None."""
     import torch
 
     names, ctx = w.__tensor_flatten__()
@@ -233,7 +227,6 @@ def _no_act_view(w: Any) -> Optional[Any]:
 
 
 def share(linears: tuple) -> Optional[SharedQuant]:
-    """One act quant for ``linears`` (per-row fp8, same quant kwargs and input width), each keeping its own GEMM."""
     if shared_disabled() or not mergeable(linears) or _quantize_fn() is None:
         return None
     modules = []

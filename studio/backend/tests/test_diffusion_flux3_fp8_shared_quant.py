@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 fp8 on cards the merge leaves alone (sm_89): Q / K / V + MLP input quantize their shared input once and
-keep four GEMMs, bit-identical to the per-Linear path."""
+"""FLUX.3 fp8 on cards the merge leaves alone (sm_89): one shared act quant, bit-identical to the per-Linear path."""
 
 from __future__ import annotations
 
@@ -40,7 +39,6 @@ def env(monkeypatch):
     monkeypatch.delenv(mql.MERGED_QUANT_LINEARS_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SHARED_FP8_ACT_QUANT", raising = False)
     _cpu_rowwise_scaled_mm(torch, monkeypatch)
-    # an sm_89-like resident card: the merge is off, the shared quant is on
     monkeypatch.setattr(diffusion_int8_fused, "resident_cuda_cards", lambda module: (0,))
     monkeypatch.setattr(fused, "_merge_card_ok", lambda transformer: False)
     monkeypatch.setattr(
@@ -105,15 +103,13 @@ def test_parts_keep_their_own_weights_and_memory(env):
     rec = mql.share(parts)
     assert rec is not None
     for p, w, m in zip(parts, weights, rec.modules):
-        assert (
-            p.weight is w
-        )  # nothing is re-pointed: the stock path and LoRA see the same Parameters
+        assert p.weight is w
         assert m.weight.qdata.data_ptr() == w.qdata.data_ptr()
         assert m.weight.act_quant_kwargs is None and w.act_quant_kwargs is not None
     x = torch.randn(1, 5, 128, dtype = torch.bfloat16)
     with torch.no_grad():
         assert _same(mql.shared_run(rec, x), [p(x) for p in parts])
-        parts[2].weight.scale.mul_(2)  # an in-place edit reaches both
+        parts[2].weight.scale.mul_(2)
         assert _same(mql.shared_run(rec, x), [p(x) for p in parts])
 
 
@@ -135,7 +131,7 @@ def test_stale_group_runs_stock(env):
     rec = mql.share(parts)
     parts[2].weight = torch.nn.Parameter(parts[2].weight.detach(), requires_grad = False)
     assert not mql.shared_live(rec, parts, x.device)
-    assert mql.share((parts[0], block.ff.linear_out)) is None  # different input width
+    assert mql.share((parts[0], block.ff.linear_out)) is None
 
 
 def test_kill_switch_and_merge_cards(env, monkeypatch):
