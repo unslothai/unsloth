@@ -527,7 +527,6 @@ test("On Device sort and format filter follow the header picker's options", asyn
     ),
     ["c", "a", "b"],
   );
-  // Download times arrive in seconds, load times in ms: the newer event wins either way.
   const sec = 1_700_000_000;
   const recent = [
     row("old-load", "gguf", 1, sec),
