@@ -473,3 +473,32 @@ def test_a_twin_cached_at_a_pinned_commit_without_refs_main_is_found(tiny, _hub_
     base = _snapshot(_hub_cache, "o/Base", tiny.base_files)
     (_hub_cache / "models--o--Base" / "refs" / "main").unlink()
     assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
+
+
+def test_an_hf_xet_writer_error_while_too_little_is_free_counts_as_a_full_disk(monkeypatch):
+    """L4 repro: with 4.0 GB free, the 9.3 GB int8 download failed as "Task error: File reconstruction error: Internal
+    Writer Error: Failed to send data: receiver dropped" (no errno text), and the load said "present but could not be
+    loaded"."""
+    import shutil
+
+    import huggingface_hub
+
+    class _Api:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_paths_info(self, repo, paths, **k):
+            return [types.SimpleNamespace(size = 9_349_769_248)]
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", _Api)
+    src = types.SimpleNamespace(
+        kind = "repo", location = "unsloth/Qwen-Image-2.1-FP8", filename = "f.safetensors"
+    )
+    text = "Task error: File reconstruction error: Internal Writer Error: Failed to send data: receiver dropped"
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: types.SimpleNamespace(free = 4_000_000_000))
+    assert tpq.disk_full_detail(text, src, downloading = False) is None
+    note = tpq.disk_full_detail(text, src, downloading = True)
+    assert note is not None and "9.3 GB" in note and "4.0 GB is free" in note
+    # enough room: a writer error is not called a full disk
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: types.SimpleNamespace(free = 50_000_000_000))
+    assert tpq.disk_full_detail(text, src, downloading = True) is None

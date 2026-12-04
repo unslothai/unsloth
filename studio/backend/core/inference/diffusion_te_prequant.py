@@ -1789,7 +1789,13 @@ def _te_prequant_pipe_kwargs(
                 # The file is there but did not build: the plan priced it, not the dense encoder.
                 built_failed[component] = getattr(source, "filename", None) or str(source.location)
             if encoder is None and failures:
-                full = disk_full_detail(failures[-1], source, hf_token)
+                full = disk_full_detail(
+                    failures[-1],
+                    source,
+                    hf_token,
+                    downloading = source.kind == "repo"
+                    and not _held_locally(source.location, source.filename, hf_token),
+                )
                 if full is not None:
                     disk_full[component] = full
             if encoder is not None:
@@ -2473,9 +2479,14 @@ def disk_full_detail(
     failure: Any,
     source: Any,
     hf_token: Optional[str] = None,
+    *,
+    downloading: bool = False,
 ) -> Optional[str]:
-    """``"needs 9.3 GB, 2.1 GB free in <dir>"`` when ``failure`` (an error's text) is a full disk, else None."""
-    if not _DISK_FULL_TEXT.search(str(failure or "")):
+    """``"the file needs 9.3 GB, 2.1 GB is free in <dir>"`` when ``failure`` (an error's text) is a full disk, else
+    None. ``downloading``: the file was not on disk, so a failure while less is free than the file needs counts too
+    (hf_xet reports a full disk as "Internal Writer Error: Failed to send data: receiver dropped")."""
+    matched = bool(_DISK_FULL_TEXT.search(str(failure or "")))
+    if not matched and not downloading:
         return None
     need: Optional[int] = None
     if getattr(source, "kind", None) == "repo" and getattr(source, "filename", None):
@@ -2491,14 +2502,20 @@ def disk_full_detail(
     root: Optional[str] = None
     free: Optional[int] = None
     try:
+        import os
         import shutil
 
         from utils.hf_cache_settings import active_hf_hub_cache
 
-        root = active_hf_hub_cache()
-        free = int(shutil.disk_usage(str(root)).free)
+        root = str(active_hf_hub_cache())
+        probe = root
+        while probe and not os.path.isdir(probe) and os.path.dirname(probe) != probe:
+            probe = os.path.dirname(probe)
+        free = int(shutil.disk_usage(probe).free)
     except Exception:  # noqa: BLE001
         free = None
+    if not matched and (need is None or free is None or free >= need):
+        return None
     parts = []
     if need is not None:
         parts.append(f"the file needs {need / 1e9:.1f} GB")
