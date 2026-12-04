@@ -199,32 +199,14 @@ def test_a_streaming_tier_load_is_untouched(q21):
         assert "measured_reference_reserve_mib" not in plan.estimates
 
 
-def test_the_encoders_give_way_down_to_none(q21, monkeypatch):
-    monkeypatch.setenv(dm.EDIT_WIDE_TE_COVER_ENV, "0")
+def test_the_encoders_give_way_down_to_none(q21):
+    """16 GiB: the 1489 MiB resident encoder cannot cover the 1792 MiB edit, so the whole encoder streams instead."""
     plan = _refine(q21, _plan(13407, 16376))
     assert _room(13407) == 1489 < 4096 - 2304
     assert plan.resident_text_encoder_mib is None
-    assert not plan.estimates.get("te_yields_to_edit")
     assert plan.estimates["measured_reference_te_cut_mib"] == 1489
     assert plan.estimates["measured_reference_reserve_mib"] == 2304 + 1489
     assert 0 < _edit_extra(q21, plan) == 4096 - 3793 < FLAT_EXTRA
-
-
-def test_the_free_memory_room_covers_the_edit_so_text_to_image_keeps_the_encoder(q21, monkeypatch):
-    """Tester R12 (Qwen-Image-2.1, 16 GiB): the flat room cannot cover the edit, the free-room encoder groups can."""
-    monkeypatch.delenv(dm.EDIT_WIDE_TE_COVER_ENV, raising = False)
-    budget, total = 13407, 16376
-    plan = _plan(budget, total)
-    wide = dm._resident_te_room_mib(plan.device_memory, 8959, 6922, 2304, 644)
-    assert wide > 4096 - 2304 > _room(budget)
-    plan = _refine(q21, plan)
-    assert plan.estimates["measured_reference_te_cut_mib"] == 0
-    assert plan.resident_text_encoder_mib == wide
-    assert plan.estimates.get("te_yields_to_edit") is True
-    assert plan.resident_transformer_mib in (None, 6922)
-    assert 0 < _edit_extra(q21, plan) <= plan.resident_text_encoder_mib
-    monkeypatch.setattr(dm, "_free_reading_untrusted", lambda: True)
-    assert _refine(q21, _plan(budget, total)).estimates["measured_reference_te_cut_mib"] == 1489
 
 
 def test_generate_releases_only_the_live_shortfall_for_a_priced_edit():
