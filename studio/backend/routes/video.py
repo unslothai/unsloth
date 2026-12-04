@@ -111,7 +111,6 @@ def _video_backend():
 
 
 async def _fill_default_gguf(request, kind: str, *, local_files_only: bool) -> str:
-    """A bare ``*-GGUF`` repo with no file named loads its default denoiser instead of failing; returns the kind."""
     if kind != "pipeline" or request.gguf_filename or request.model_kind:
         return kind
     from core.inference.video import resolve_video_model_kind

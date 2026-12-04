@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5's missing transformers 5.10 sidecar names a read-only or full disk as the cause when it is one, instead of
-sending the user to the installer or the network (a Kaggle host whose /tmp overlay had turned read-only)."""
-
 import os
 import shutil
 from collections import namedtuple

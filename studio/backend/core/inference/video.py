@@ -7591,7 +7591,6 @@ class VideoBackend:
         normalize_attention_backend(attention_backend)
         hf_token = (hf_token.strip() if isinstance(hf_token, str) else hf_token) or None
         if not gguf_filename:
-            # A bare *-GGUF repo with no file named loads its default denoiser instead of failing at validation.
             from .video_gguf_default import fill_default_video_gguf
             gguf_filename, model_kind = fill_default_video_gguf(
                 repo_id,

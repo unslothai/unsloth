@@ -841,7 +841,6 @@ def ltx25_te_outcome(client: Any) -> Any:
     return TEQuantOutcome(None)
 
 
-# Below this much free space the sidecar (torch-free, transformers 5.10 + deps) cannot be built beside Studio.
 _SIDECAR_MIN_FREE_BYTES = 1 << 30
 
 

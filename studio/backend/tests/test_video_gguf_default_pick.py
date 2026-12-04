@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A bare video GGUF repo id (no .gguf named) loads the repo's default denoiser instead of failing at validation:
-``unsloth/MiniMax-H3-GGUF`` used to answer "pick one of its .gguf files" to an API or Auto load."""
-
 import asyncio
 from types import SimpleNamespace
 
@@ -11,7 +8,6 @@ import pytest
 
 import core.inference.video_gguf_default as gd
 
-# Published .gguf names (Dec 2026 listings).
 H3_FILES = [
     *(
         f"minimax_h3_fl2va_pruned-{q}.gguf"
@@ -76,7 +72,6 @@ def test_fill_only_touches_a_bare_gguf_repo(monkeypatch):
         "minimax_h3_fl2va_pruned-Q4_K.gguf",
         "gguf",
     )
-    # a named file, an explicit non-GGUF kind, or a non-GGUF repo is left alone
     assert gd.fill_default_video_gguf(repo, "x.gguf", None) == ("x.gguf", None)
     assert gd.fill_default_video_gguf(repo, None, "pipeline") == (None, "pipeline")
     assert gd.fill_default_video_gguf("Lightricks/LTX-2.5-Diffusers", None, None) == (None, None)
@@ -145,7 +140,7 @@ def test_route_fills_the_default_before_validation(monkeypatch):
 
 
 def test_begin_load_validates_the_filled_pick(monkeypatch):
-    """The backend entry (API callers that bypass the route) fills the pick before validate_load_request."""
+    """API callers skip the route, so begin_load itself must fill the pick before validation."""
     import core.inference.video as v
 
     monkeypatch.setattr(

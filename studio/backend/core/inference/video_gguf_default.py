@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The denoiser a bare video GGUF repo id means when no .gguf file is named (an API load, or Auto with no pick).
-
-The Video page always sends a file; a bare ``unsloth/MiniMax-H3-GGUF`` used to fail at once ("pick one of its .gguf
-files"). This names the file the model picker would default to: the repo's default scope (``default_gguf_scope``: a
-curated default subdirectory such as LTX-2.5's ``distilled/``, else the root files), denoisers only (never a text
-encoder, VAE or projector the repo also ships), ranked by the shared ``pick_best_gguf`` order. Whether that pick fits
-this host is judged by the load's own memory checks, which refuse with the reason. Must import nothing heavy."""
+"""Default denoiser for a bare video GGUF repo id (no .gguf named). Must import nothing heavy."""
 
 from __future__ import annotations
 
@@ -19,7 +13,6 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Folders and name fragments of companion files a video GGUF repo ships beside its denoisers.
 _COMPANION_DIRS = frozenset(
     {
         "text_encoders",
@@ -53,7 +46,6 @@ _COMPANION_TOKENS = (
 
 
 def bare_gguf_repo(repo_id: Optional[str]) -> bool:
-    """A ``*-GGUF`` repo id (remote, or a local copy whose folder keeps that name)."""
     text = str(repo_id or "").strip().rstrip("/\\")
     return bool(text) and text.lower().endswith("-gguf")
 
@@ -98,7 +90,6 @@ def pick_default_denoiser(
     *,
     h3_task: Optional[str] = None,
 ) -> Optional[str]:
-    """The default denoiser among a repo's file names (repo-relative), or None."""
     from hub.utils.gguf import default_gguf_scope, pick_best_gguf
 
     names = _first_split_shard_only(
@@ -116,7 +107,6 @@ def _local_names(root: Path) -> list[str]:
 
 
 def _cached_names(repo_id: str) -> list[str]:
-    """.gguf names already in the Hub cache (every snapshot), for an offline load."""
     try:
         from huggingface_hub import constants
 
@@ -130,7 +120,7 @@ def _cached_names(repo_id: str) -> list[str]:
                     if name not in out:
                         out.append(name)
         return out
-    except Exception:  # noqa: BLE001 -- no cache, no names
+    except Exception:  # noqa: BLE001
         return []
 
 
@@ -141,7 +131,6 @@ def resolve_default_video_gguf(
     local_files_only: bool = False,
     h3_task: Optional[str] = None,
 ) -> Optional[str]:
-    """The .gguf a bare video GGUF repo (or local folder of GGUFs) loads by default, else None. Never raises."""
     if not repo_id:
         return None
     try:
@@ -159,7 +148,7 @@ def resolve_default_video_gguf(
                     for n in HfApi(token = hf_token).list_repo_files(str(repo_id))
                     if n.lower().endswith(".gguf")
                 ]
-            except Exception as exc:  # noqa: BLE001 -- offline / gated: fall back to the cache
+            except Exception as exc:  # noqa: BLE001 -- offline or gated
                 logger.info(
                     "video.gguf_default: could not list %s (%s); reading the cache",
                     repo_id,
@@ -182,8 +171,6 @@ def fill_default_video_gguf(
     local_files_only: bool = False,
     h3_task: Optional[str] = None,
 ) -> tuple[Optional[str], Optional[str]]:
-    """(gguf_filename, model_kind) for a load request: a bare ``*-GGUF`` repo with no file named and no explicit
-    non-GGUF kind gets its default denoiser and kind ``gguf``; anything else comes back unchanged."""
     kind = (model_kind or "").strip().lower()
     if gguf_filename or kind not in ("", "auto", "gguf") or not bare_gguf_repo(repo_id):
         return gguf_filename, model_kind
