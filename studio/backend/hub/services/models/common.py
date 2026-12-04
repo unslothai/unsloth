@@ -479,9 +479,7 @@ LOCAL_DELETE_SOURCES = frozenset({"models_dir", "lmstudio", "custom", "ollama", 
 
 
 def _nested_training_gguf(folder: Path) -> Optional[str]:
-    """The GGUF a training start picks from a folder keeping its quants in subfolders (UD-IQ1_S/...-00001-of-00002.gguf)."""
     from utils.models.model_config import _main_gguf_rel_files, _pick_best_gguf, detect_gguf_model
-
     best = _pick_best_gguf(_main_gguf_rel_files(folder))
     return detect_gguf_model(str(folder / best), model_root = str(folder)) if best else None
 

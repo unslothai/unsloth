@@ -132,8 +132,7 @@ def test_inventory_marks_supported_gguf_rows_trainable(tmp_path):
 
 
 def test_inventory_reads_a_split_gguf_kept_in_a_quant_subfolder(tmp_path):
-    # unsloth/Qwen4-35B-A3B-GGUF keeps UD-IQ1_S as UD-IQ1_S/...-0000N-of-00002.gguf; the snapshot root
-    # holds no .gguf, and the Train picker greyed the row out as "This GGUF could not be read."
+    # Regression: the root holds only the mmproj; the split quant is in a subfolder.
     from hub.services.models.common import _capabilities_for_format
 
     snapshot = tmp_path / "snapshot"
@@ -144,12 +143,10 @@ def test_inventory_reads_a_split_gguf_kept_in_a_quant_subfolder(tmp_path):
     _write_gguf(snapshot / "mmproj-F16.gguf", "clip")
     caps = _capabilities_for_format("gguf", "hf_cache", gguf_path = snapshot)
     assert caps.can_train and caps.train_block_reason is None, caps.train_block_reason
-    # The nested file still goes through the architecture check.
     other = tmp_path / "other"
     _write_gguf(other / "Q8_0" / "bert-Q8_0.gguf", "bert")
     caps = _capabilities_for_format("gguf", "hf_cache", gguf_path = other)
     assert not caps.can_train and "bert" in caps.train_block_reason
-    # A folder with only a projector stays unreadable.
     lone = tmp_path / "lone"
     _write_gguf(lone / "sub" / "mmproj-F16.gguf", "clip")
     caps = _capabilities_for_format("gguf", "hf_cache", gguf_path = lone)

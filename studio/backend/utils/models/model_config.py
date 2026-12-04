@@ -3506,7 +3506,6 @@ def _detect_gguf_from_hf_cache(repo_id: str) -> Optional[str]:
 
 
 def _main_gguf_rel_files(folder: Path) -> list[str]:
-    """Paths under folder (recursive, posix, relative) of main model GGUFs: no projector, MTP drafter, imatrix or big-endian file."""
     rel_files = []
     for f in _iter_gguf_files(folder, recursive = True):
         rel = f.relative_to(folder).as_posix()
