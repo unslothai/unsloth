@@ -2451,6 +2451,42 @@ def _finalize_reasoning_only_cumulative(
     return cumulative + "</think>" + visible_fallback
 
 
+def _single_text(content: Any) -> Optional[str]:
+    if isinstance(content, str):
+        return content
+    if (
+        isinstance(content, list)
+        and len(content) == 1
+        and isinstance(content[0], dict)
+        and content[0].get("type") == "text"
+        and isinstance(content[0].get("text"), str)
+    ):
+        return content[0]["text"]
+    return None
+
+
+def _drop_promoted_thought_echo(messages: list[dict]) -> list[dict]:
+    """Empty the answer of a past reasoning-only turn whose answer is the promoted copy of its thought.
+
+    Replayed beside reasoning_content, the copy doubles the turn's tokens, so a long stopped thought
+    pushes the fit into a reset and the next turns reread the whole chat. The trailing message is a
+    resume target and is left alone."""
+    out = None
+    for index, message in enumerate(messages[:-1]):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        reasoning = message.get("reasoning_content")
+        if message.get("tool_calls") or not isinstance(reasoning, str) or not reasoning.strip():
+            continue
+        answer = _single_text(message.get("content"))
+        if answer is None or answer.strip() != reasoning.strip():
+            continue
+        if out is None:
+            out = list(messages)
+        out[index] = {**message, "content": ""}
+    return messages if out is None else out
+
+
 def _ends_inside_quote(text: str) -> bool:
     """Heuristic: text ends on a quote opener left unmatched on its line, or a lone quote."""
     stripped = (text or "").rstrip()
@@ -10620,6 +10656,19 @@ class LlamaCppBackend:
                 getattr(self, "_architecture", None), {"reasoning_effort": effort}
             )
         return {"enable_thinking": enable_thinking}
+
+    def _without_promoted_thought_echo(
+        self, messages: list[dict], preserve_thinking: Optional[bool]
+    ) -> list[dict]:
+        """Only where the template replays past thinking; elsewhere the copy is the model's only record of it."""
+        replays = (
+            preserve_thinking
+            if preserve_thinking is not None
+            else getattr(self, "_preserve_thinking_default", False)
+        )
+        if not (getattr(self, "_supports_preserve_thinking", False) and replays):
+            return messages
+        return _drop_promoted_thought_echo(messages)
 
     def _replay_preserve_thinking(
         self,
@@ -42466,6 +42515,7 @@ class LlamaCppBackend:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
             )
+        messages = self._without_promoted_thought_echo(messages, preserve_thinking)
 
         from core.inference.chat_template_helpers import (
             neutralize_control_markup_in_messages,
@@ -43122,6 +43172,7 @@ class LlamaCppBackend:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
             )
+        messages = self._without_promoted_thought_echo(messages, preserve_thinking)
         from core.inference.tool_stream_exec import (
             accepts_kwarg,
             accepts_output_callback,
