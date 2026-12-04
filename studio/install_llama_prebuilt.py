@@ -3126,9 +3126,7 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
                 continue
             _rocm_seen = True
             _targets = _list_rocm_gfx_targets(_result.stdout)
-            _target = _pick_rocm_gfx_target(
-                _result.stdout, rocr_filtered = _cmd[0] == "rocminfo"
-            )
+            _target = _pick_rocm_gfx_target(_result.stdout, rocr_filtered = _cmd[0] == "rocminfo")
             if not _target:
                 # Presence without an arch (amd-smi list): keep probing for a source that has one.
                 continue

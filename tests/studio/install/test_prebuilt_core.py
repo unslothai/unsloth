@@ -1169,18 +1169,21 @@ class TestAutoDetectBackendMemoryOrdering:
         return SimpleNamespace(**base)
 
     def test_larger_radeon_wins_over_smaller_geforce(self):
-        host = self._host(has_usable_nvidia = True, has_rocm = True,
-                          nvidia_vram_mib = 16380, rocm_vram_mib = 32624)
+        host = self._host(
+            has_usable_nvidia = True, has_rocm = True, nvidia_vram_mib = 16380, rocm_vram_mib = 32624
+        )
         assert core.auto_detect_backend(None, host) == "rocm"
 
     def test_larger_geforce_wins_over_smaller_radeon(self):
-        host = self._host(has_usable_nvidia = True, has_rocm = True,
-                          nvidia_vram_mib = 24564, rocm_vram_mib = 16384)
+        host = self._host(
+            has_usable_nvidia = True, has_rocm = True, nvidia_vram_mib = 24564, rocm_vram_mib = 16384
+        )
         assert core.auto_detect_backend(None, host) == "cuda"
 
     def test_equal_memory_keeps_cuda(self):
-        host = self._host(has_usable_nvidia = True, has_rocm = True,
-                          nvidia_vram_mib = 16384, rocm_vram_mib = 16384)
+        host = self._host(
+            has_usable_nvidia = True, has_rocm = True, nvidia_vram_mib = 16384, rocm_vram_mib = 16384
+        )
         assert core.auto_detect_backend(None, host) == "cuda"
 
     def test_unknown_memory_keeps_the_old_cuda_order(self):

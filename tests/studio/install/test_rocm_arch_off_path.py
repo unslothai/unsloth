@@ -14,7 +14,9 @@ from unittest.mock import MagicMock, patch
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 
 _MODULE_PATH = PACKAGE_ROOT / "studio" / "install_llama_prebuilt.py"
-_SPEC = importlib.util.spec_from_file_location("studio_install_llama_prebuilt_rocm_offpath", _MODULE_PATH)
+_SPEC = importlib.util.spec_from_file_location(
+    "studio_install_llama_prebuilt_rocm_offpath", _MODULE_PATH
+)
 assert _SPEC is not None and _SPEC.loader is not None
 prebuilt_mod = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = prebuilt_mod
@@ -65,7 +67,13 @@ def _result(stdout: str, returncode: int = 0) -> MagicMock:
     return m
 
 
-def _run_detect_host(*, which_map=None, routes=None, access_ok=(), env=None):
+def _run_detect_host(
+    *,
+    which_map = None,
+    routes = None,
+    access_ok = (),
+    env = None,
+):
     """Drive detect_host() against a synthetic host with no NVIDIA and scripted AMD tooling."""
     which_map = which_map or {}
     routes = routes or {}
@@ -87,8 +95,16 @@ def _run_detect_host(*, which_map=None, routes=None, access_ok=(), env=None):
         patch.object(prebuilt_mod.platform, "mac_ver", return_value = ("", ("", "", ""), "")),
         patch.object(prebuilt_mod.shutil, "which", side_effect = lambda n: which_map.get(n)),
         patch.object(prebuilt_mod, "run_capture", side_effect = fake_run_capture),
-        patch.object(prebuilt_mod.os.path, "isdir", side_effect = lambda p: False if "nvidia" in str(p) else real_isdir(p)),
-        patch.object(prebuilt_mod.os, "listdir", side_effect = lambda p: [] if "nvidia" in str(p) else real_listdir(p)),
+        patch.object(
+            prebuilt_mod.os.path,
+            "isdir",
+            side_effect = lambda p: False if "nvidia" in str(p) else real_isdir(p),
+        ),
+        patch.object(
+            prebuilt_mod.os,
+            "listdir",
+            side_effect = lambda p: [] if "nvidia" in str(p) else real_listdir(p),
+        ),
         patch.object(prebuilt_mod.os, "access", side_effect = lambda p, mode = 0: str(p) in access_ok),
         patch.dict(prebuilt_mod.os.environ, env or {}, clear = False),
     ]
