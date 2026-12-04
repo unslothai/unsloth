@@ -2915,6 +2915,15 @@ def _close_quietly(handle) -> None:
         pass
 
 
+def _lock_file_writable(path: str) -> bool:
+    """Whether *path* (a lock file) can be opened for append; False on a read-only or full disk. Never raises."""
+    try:
+        with open(path, "a+b"):
+            return True
+    except OSError:
+        return False
+
+
 @contextlib.contextmanager
 def _file_lock(path: str, wait_seconds: float):
     """A cross-process lock on *path*, waited for up to *wait_seconds*. Yields True when
@@ -3157,8 +3166,17 @@ def _ensure_venv_dir(venv_dir: str, packages: tuple[str, ...], label: str) -> bo
         return _top_up_optional_packages(venv_dir, packages)
 
     # One repair per tier across processes, else the loser can delete the winner's tree.
-    with _file_lock(_rebuild_lock_path(venv_dir), _REBUILD_WAIT_SECONDS) as held:
+    lock_path = _rebuild_lock_path(venv_dir)
+    with _file_lock(lock_path, _REBUILD_WAIT_SECONDS) as held:
         if not held:
+            if not _lock_file_writable(lock_path):
+                # Not contention: the folder cannot take the lock (read-only), so no build can run here.
+                logger.warning(
+                    "%s: cannot write the rebuild lock %s (a read-only disk or folder); the sidecar cannot be built here",
+                    venv_dir,
+                    lock_path,
+                )
+                return False
             # Another process is still building it: deferred, this activation goes without.
             logger.warning(
                 "%s: the rebuild lock was not obtained; leaving the repair to the process holding it",
