@@ -354,7 +354,9 @@ def test_bf16_stochastic_rounding_drives_the_stand_in():
     # The rounding wrapper sees a bitsandbytes Adam with 8-bit state: the multi-tensor launch rounds it (the
     # per-weight one-pass kernel when that launch declines).
     assert out["covered"] == 1 and out["codes"] == "torch.uint8"
-    assert out["multi"] == 3 and out["fused"] == 0, out
+    # below sm80 the stand-in has no bfloat16 Triton route, so the multi-tensor launch declines there
+    multi_ok = not NVIDIA or torch.cuda.get_device_capability()[0] >= 8
+    assert (out["multi"], out["fused"]) == ((3, 0) if multi_ok else (0, 3)), out
 
 
 MULTI_TENSOR = """
