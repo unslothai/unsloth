@@ -953,6 +953,26 @@ def test_tokenizer_reads_without_the_packed_load(fixture, tmp_path):
         AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
 
 
+@pytest.mark.parametrize("pre", ["qwen4", "qwen35"])
+def test_tokenizer_splits_like_qwen35(fixture, tmp_path, pre):
+    """transformers' GPT-2 fallback for an unknown `qwen4` pre-tokenizer cut `\\n\\n` in two."""
+    from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:7] = ["a", "\u010a", "\u010a\u010a", "!"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["\u010a \u010a"])
+    kv["tokenizer.ggml.pre"] = ("str", pre)
+    paths = _write_split(tmp_path, kv, tensors)
+    tokenizer = load_gguf_tokenizer_if_missing(
+        str(tmp_path), os.path.basename(paths[0]), local_files_only = True
+    )
+    ids = tokenizer("a!\n\na", add_special_tokens = False)["input_ids"]
+    assert tokenizer.convert_ids_to_tokens(ids) == ["a", "!", "\u010a\u010a", "a"]
+
+
 _RELOAD_PROBE = r"""
 import json, os, sys
 folder, gguf_file, tests, out = sys.argv[1:5]
