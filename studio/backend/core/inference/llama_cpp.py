@@ -20042,8 +20042,13 @@ class LlamaCppBackend:
         )
         if kv is None:
             return None
-        # The drafter's own context allocates its decode graph on the host here.
-        return int(weights) + max(0, int(kv)) + self._MTP_DRAFT_COMPUTE_BYTES
+        # The drafter's own context allocates its decode graph on the host here, QSA scratch included.
+        db = self._draft_backend_for(drafter_path)
+        ub = max(1, int(self._DEFAULT_N_UBATCH if n_ubatch is None else n_ubatch))
+        qsa = (db or self)._qsa_compute_bytes_per_cell(
+            ub, flash_attn = flash_attn, draft = nextn_only, n_parallel = n_parallel
+        )
+        return int(weights) + max(0, int(kv)) + self._MTP_DRAFT_COMPUTE_BYTES + qsa * max(0, n_ctx)
 
     def _estimate_mtp_overhead_bytes(
         self,
@@ -20105,6 +20110,7 @@ class LlamaCppBackend:
             n_parallel = n_parallel,
             spec_draft_n_max = spec_draft_n_max,
             nextn_only = mtp_keeps_target_ctx,
+            flash_attn = flash_attn,
         )
         if draft_kv is None:
             total = weights + target_ctx_copy + target_recurrent_copies
@@ -20120,6 +20126,7 @@ class LlamaCppBackend:
         n_parallel: int = 1,
         spec_draft_n_max: int = 0,
         nextn_only: bool = True,
+        flash_attn: bool = True,
     ) -> int:
         """Draft mask and activations beyond the separately charged floor, plus target verification
         rows; uses the drafter's dimensions, or the target's for an embedded head."""
@@ -20148,7 +20155,12 @@ class LlamaCppBackend:
         activations = int(width * ub * 4 * self._COMPUTE_BUFFER_SAFETY)
         # The draft graph runs the indexer too: the MTP block's own rate, or a whole trunk's.
         src = db if db is not None else self
-        qsa = src._qsa_compute_bytes_per_cell(ub, draft = nextn_only) * n_ctx
+        qsa = (
+            src._qsa_compute_bytes_per_cell(
+                ub, flash_attn = flash_attn, draft = nextn_only, n_parallel = n_parallel
+            )
+            * n_ctx
+        )
         spec = verify_rows + max(
             0, ub * 2 * n_ctx + qsa + activations - self._MTP_DRAFT_COMPUTE_BYTES
         )
@@ -20257,13 +20269,10 @@ class LlamaCppBackend:
     _DSV41_CTX_COMPUTE_FLAT_BYTES = 2 * 1024**3
     _DSV41_CTX_COMPUTE_BYTES_PER_TOK = 9600  # per token at ub=512 (~11.4 GiB at 1M)
 
-    # QSA indexer scratch per cell beyond the 2 B per ubatch token KQ mask. Measured: target
-    # max(8 * ub + 592, 2 * ub + ~3150 with experts on CPU), MTP draft block max(6 * ub + 574,
-    # 2 * ub + 2622); 640 also covers a ~230 MiB step near 205K cells at ub=512.
-    _QSA_CTX_COMPUTE_BYTES_PER_UB = 6
-    _QSA_DRAFT_CTX_COMPUTE_BYTES_PER_UB = 4
-    _QSA_CTX_COMPUTE_BYTES_PER_CELL = 640
-    _QSA_CTX_COMPUTE_FLOOR_PER_CELL = 3200
+    # Measured residual over the QSA graph terms below (llama.cpp 74e7f44, CUDA, 40- and 48-layer
+    # qwen4exp shapes, 1 to 8 slots, ub 512 and 2048): ~10 B per cell per slot plus ~20 B per cell.
+    _QSA_CTX_COMPUTE_SLACK_PER_SLOT = 16
+    _QSA_CTX_COMPUTE_SLACK_PER_CELL = 48
 
     def _qsa_compute_bytes_per_cell(
         self,
@@ -20271,11 +20280,21 @@ class LlamaCppBackend:
         *,
         flash_attn: bool = True,
         draft: bool = False,
+        n_parallel: int = 1,
     ) -> int:
-        """Indexer scratch per cell beyond the KQ mask; 0 unless some layer runs QSA (compress ratio > 0)."""
-        if getattr(self, "_architecture", None) != "qwen4exp" or not getattr(
-            self, "_indexer_key_length", None
-        ):
+        """Indexer scratch per cell beyond the KQ mask; 0 unless some layer runs QSA (compress ratio > 0).
+
+        Sized from llama.cpp's qwen4exp build_qsa_sel. Pools of ``ratio`` cells, per cell and ubatch
+        token: the f16 pool mask (2 / ratio) and the f32 block scores (4 / ratio); the fused top-k
+        selection mask takes the KQ mask's place at its type, so mask_rate already counts it. Per cell
+        alone: the gathered f32 pooled keys (4 * key_length / ratio) and the I32 pool tables
+        (4 + 4 / ratio). Graph reserve sizes the pool list for every sequence spanning the whole cache
+        (cache cells / ratio * n_seq_max), so all of it scales with the slot count. The allocator reuses
+        one layer's scratch for the next, so the layer and indexer head counts do not enter."""
+        if getattr(self, "_architecture", None) != "qwen4exp":
+            return 0
+        key_len = getattr(self, "_indexer_key_length", None)
+        if not key_len:
             return 0
         ratios = getattr(self, "_compress_ratios", None)
         if isinstance(ratios, list):
@@ -20284,23 +20303,33 @@ class LlamaCppBackend:
                 getattr(self, "_nextn_predict_layers", None) or 0
             )
             ratios = ratios[n_trunk:] if draft else ratios[:n_trunk]
-            if not any(r > 0 for r in ratios):
-                return 0
-        elif not ratios:
+            ratio = max((r for r in ratios if r > 0), default = 0)
+        else:
+            ratio = int(ratios or 0)
+        if ratio <= 0:
             return 0
-        per_ub = (
-            self._QSA_DRAFT_CTX_COMPUTE_BYTES_PER_UB
-            if draft
-            else self._QSA_CTX_COMPUTE_BYTES_PER_UB
+        per_slot = (
+            -(-(6 * ub + 4 * key_len + 4) // ratio) + 4 + self._QSA_CTX_COMPUTE_SLACK_PER_SLOT
         )
-        extra = max(
-            per_ub * ub + self._QSA_CTX_COMPUTE_BYTES_PER_CELL,
-            self._QSA_CTX_COMPUTE_FLOOR_PER_CELL,
-        )
+        # A non-unified cache sizes one stream's pools and stays under this; Studio launches unified.
+        extra = max(1, int(n_parallel)) * per_slot + self._QSA_CTX_COMPUTE_SLACK_PER_CELL
         if not flash_attn:
-            # Without flash attention the selection mask is f32, not f16.
+            # Not measured: llama.cpp's unfused selection path builds an f32 mask plus a scatter copy.
             extra += 2 * ub
         return extra
+
+    # Graph scratch llama.cpp adds once the routed experts run on the CPU, not tied to the context: up to
+    # 435 MiB measured over the estimate below ub 2048 (40- and 48-layer qwen4exp shapes, 1 and 4 slots,
+    # 32K to 256K cells); from ub 2048 the per-cell rate already covers it.
+    _QSA_EXPERTS_ON_HOST_COMPUTE_BYTES = 512 * 1024 * 1024
+    _QSA_EXPERTS_ON_HOST_MAX_UBATCH = 2048
+
+    def _experts_on_host_compute_bytes(self, n_ubatch: Optional[int] = None) -> int:
+        """Flat compute reserve for a placement that keeps the routed experts in host RAM; 0 off QSA."""
+        ub = max(1, int(self._DEFAULT_N_UBATCH if n_ubatch is None else n_ubatch))
+        if ub >= self._QSA_EXPERTS_ON_HOST_MAX_UBATCH or self._qsa_compute_bytes_per_cell(ub) <= 0:
+            return 0
+        return self._QSA_EXPERTS_ON_HOST_COMPUTE_BYTES
 
     # Inkling banded flash path, valid only with the bundled llama.cpp reserve fix: ~5.6 KiB/tok compute at ub=512; 8192 adds ~1.5x headroom.
     _INKLING_CTX_COMPUTE_BYTES_PER_TOK = 8192  # per token at ub=512
@@ -20818,7 +20847,9 @@ class LlamaCppBackend:
             if not flash_attn:
                 per_tok += ub * n_head * 4
             return int(per_tok * n_ctx)
-        per_tok = mask_rate + self._qsa_compute_bytes_per_cell(ub, flash_attn = flash_attn)
+        per_tok = mask_rate + self._qsa_compute_bytes_per_cell(
+            ub, flash_attn = flash_attn, n_parallel = n_parallel
+        )
         if _kv_bytes_per_elem(cache_type_kv) < 2.0:
             # Quantized cache: the f16 K/V copy, independent of the micro-batch.
             per_tok += self._attention_dequant_width() * 2
@@ -31320,6 +31351,7 @@ class LlamaCppBackend:
                                         n_parallel = _np,
                                         spec_draft_n_max = _n,
                                         nextn_only = _mtp,
+                                        flash_attn = _kv_kw["flash_attn"],
                                     )
                                     / (1024 * 1024)
                                 )
@@ -31400,6 +31432,10 @@ class LlamaCppBackend:
                         "extra_gpu_bytes": (mmproj_size + _shared_pool_mmproj + _mtp_reserve_bytes),
                         # Not double-charged; omitting it would OOM in graph_reserve under --fit off.
                         "compute_buffer_flat": int(_compute_buffer_pipeline),
+                        # Charged only by the tensor spill, the placement that moves experts to the host.
+                        "experts_on_host_compute": self._experts_on_host_compute_bytes(
+                            _effective_ubatch
+                        ),
                         "ctx_compute_per_device": (
                             _cc_bytes(effective_ctx, max(1, len(gpus or ())))
                             // max(1, len(gpus or ()))
@@ -38953,6 +38989,7 @@ class LlamaCppBackend:
 
         # Flat compute buffer, charged once on device 0.
         extra_gpu_bytes += int(inputs.get("compute_buffer_flat") or 0)
+        extra_gpu_bytes += int(inputs.get("experts_on_host_compute") or 0)
 
         # A projector set via env that Studio never sized still loads on GPU; decline.
         if inputs.get("env_mmproj_unsized"):
