@@ -283,6 +283,7 @@ export interface LoadModelResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
@@ -441,6 +442,7 @@ export interface InferenceStatusResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   chat_template?: string | null;
   context_length?: number | null;
