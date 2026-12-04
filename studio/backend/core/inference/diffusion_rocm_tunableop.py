@@ -69,9 +69,8 @@ def _validators(text: str) -> dict:
     return out
 
 
-# OS each shipped table was measured on. torch's validators name no OS, and the per-arch gfx1151 build (hip713) exists
-# for Windows too with the same validator strings, but its hipBLASLt solution ids differ: a Linux table read there
-# makes the first matching F.linear raise "Expected iter != ops_.end()" (AMD CI Windows, Dec 3).
+# torch's validators name no OS: the Windows hip713 build matches the Linux table's validators but lacks its hipBLASLt
+# solution ids, so F.linear raised "Expected iter != ops_.end()" there.
 _TABLE_OS = {
     "gfx1151_torch2.11.0_hip713_qwenimage21_flux3klein_1024_flux2klein4b_train.csv": "Linux",
     "gfx1151_torch2.11.0_hip714_qwenimage21_flux3klein_1024.csv": "Windows",
@@ -83,8 +82,7 @@ def shipped_tables(
     validators: dict,
     system: Optional[str] = None,
 ) -> list:
-    """Tables whose validators all match on the OS that measured them: solution indices are only valid for the
-    exact build (and platform) that measured them."""
+    """Tables measured on this OS whose validators all match: solution ids are only valid for that exact build."""
     out = []
     want = {str(k): str(v) for k, v in validators.items()}
     system = system or platform.system()

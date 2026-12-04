@@ -594,3 +594,16 @@ def test_a_table_is_never_read_on_an_os_that_did_not_measure_it():
         other = "Windows" if system == "Linux" else "Linux"
         assert path in rt.shipped_tables("gfx1151", validators, system = system)
         assert path not in rt.shipped_tables("gfx1151", validators, system = other)
+
+
+def test_windows_hip713_build_does_not_read_the_linux_table(monkeypatch):
+    import platform
+    from pathlib import Path
+
+    root = Path(rt.__file__).resolve().parent.joinpath("rocm_gemm_tables")
+    linux = next(p for p in root.glob("gfx1151_*.csv") if "_hip713_" in p.name)
+    validators = rt._validators(linux.read_text(encoding = "utf-8"))
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    assert rt.shipped_tables("gfx1151", validators) == [linux]
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    assert rt.shipped_tables("gfx1151", validators) == []
