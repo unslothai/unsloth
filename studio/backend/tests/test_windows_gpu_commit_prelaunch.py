@@ -522,6 +522,6 @@ def test_every_nvidia_probe_path_applies_the_commit_cap():
 
 def test_shipped_threshold_and_cap_reserve_are_1_gib():
     # The fixture above patches only the notice threshold; read the shipped values from the source.
-    src = Path(llama_cpp_module.__file__).read_text()
+    src = Path(llama_cpp_module.__file__).read_text(encoding = "utf-8")
     assert "\n_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024\n" in src
     assert llama_cpp_module._WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB == 1024
