@@ -561,17 +561,30 @@ def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
     return tokenizer
 
 
-def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
-    """AutoTokenizer for *lookup_name*. A PEFT adapter saved without tokenizer files falls back
-    to the base it names, as Unsloth's own adapter loader does (#13140)."""
+def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
     from transformers import AutoTokenizer
     try:
         return _with_compat_chat_template(
-            AutoTokenizer.from_pretrained(lookup_name, token = hf_token, **kwargs),
-            lookup_name,
-            hf_token,
-            **kwargs,
+            AutoTokenizer.from_pretrained(name, token = hf_token, **kwargs), name, hf_token, **kwargs
         )
+    except Exception:
+        # Qwen4: a Hub id's root tokenizer is tiktoken remote code that only converts from a local folder.
+        if kwargs.get("trust_remote_code") or kwargs.get("subfolder"):
+            raise
+        try:
+            return AutoTokenizer.from_pretrained(
+                name, token = hf_token, subfolder = "tokenizer-compat", **kwargs
+            )
+        except Exception:
+            pass
+        raise
+
+
+def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
+    """AutoTokenizer for *lookup_name*. A PEFT adapter saved without tokenizer files falls back
+    to the base it names, as Unsloth's own adapter loader does (#13140)."""
+    try:
+        return _load_root_or_compat_tokenizer(lookup_name, hf_token, **kwargs)
     except Exception:
         from utils.models.model_config import get_base_model_from_lora_identifier
 
@@ -581,9 +594,7 @@ def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
         # The adapter's revision and subfolder do not apply to its base repo.
         kwargs.pop("revision", None)
         kwargs.pop("subfolder", None)
-        return _with_compat_chat_template(
-            AutoTokenizer.from_pretrained(base, token = hf_token, **kwargs), base, hf_token, **kwargs
-        )
+        return _load_root_or_compat_tokenizer(base, hf_token, **kwargs)
 
 
 class UnslothTrainer:

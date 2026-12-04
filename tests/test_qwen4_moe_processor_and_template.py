@@ -47,6 +47,7 @@ NS, MISSING = _load(
     "_native_default_image_processor",
     "_construct_vlm_processor_fallback",
     "_compat_chat_template",
+    "_compat_tokenizer_dir",
 )
 TEMPLATE = (
     "{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n{% endfor %}"
@@ -172,3 +173,51 @@ def test_loader_applies_the_compat_template_only_without_one():
     condition = source[guard:call]
     assert "not trust_remote_code" in condition
     assert 'getattr(tokenizer, "chat_template", None) is None' in condition
+
+
+def _hub_like_repo(tmp_path):
+    """As a Hub id resolves it: the root has no tokenizer.json (its tiktoken file converts only from a local folder),
+    the conventional tokenizer lives in tokenizer-compat/."""
+    repo = _qwen4_like_repo(tmp_path)
+    compat = tmp_path / "tokenizer-compat"
+    os.replace(tmp_path / "tokenizer.json", compat / "tokenizer.json")
+    config = json.loads((tmp_path / "tokenizer_config.json").read_text())
+    for key in ("tokenizer_class", "auto_map"):
+        config.pop(key)
+    (compat / "tokenizer_config.json").write_text(json.dumps(config))
+    return repo
+
+
+def test_compat_tokenizer_dir(tmp_path):
+    repo = _hub_like_repo(tmp_path)
+    assert NS["_compat_tokenizer_dir"](repo) == str(tmp_path / "tokenizer-compat")
+    assert (
+        NS["_compat_tokenizer_dir"](_qwen4_like_repo(_mkdir(tmp_path / "plain"), compat = False))
+        is None
+    )
+
+
+def test_vlm_fallback_takes_the_compat_tokenizer_when_the_root_has_none(tmp_path):
+    pytest.importorskip("torchvision")
+    from packaging.version import Version
+
+    if (
+        getattr(transformers, "Qwen3VLProcessor", None) is None
+        or Version(transformers.__version__).major < 5
+    ):
+        pytest.skip("needs transformers 5.x Qwen3-VL")
+    repo = _hub_like_repo(tmp_path)
+    with pytest.raises(Exception):
+        transformers.PreTrainedTokenizerFast.from_pretrained(repo)
+    processor, err = NS["_construct_vlm_processor_fallback"](repo, "qwen3_vl", None, False)
+    assert err is None, err
+    assert processor.tokenizer.convert_tokens_to_ids("<|im_start|>") == 1
+    assert processor.chat_template == TEMPLATE
+    # trust_remote_code keeps the repo's own tokenizer: no silent swap to the compat one.
+    processor, err = NS["_construct_vlm_processor_fallback"](repo, "qwen3_vl", None, True)
+    assert processor is None and err is not None
+
+
+def _mkdir(path):
+    path.mkdir()
+    return path

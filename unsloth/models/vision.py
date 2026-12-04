@@ -2988,6 +2988,40 @@ def _compat_chat_template(
         return None
 
 
+def _compat_tokenizer_dir(
+    tokenizer_name,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+    revision = None,
+):
+    """Local folder of a repo's tokenizer-compat/ (a conventional tokenizer.json + Jinja template), else None. Qwen4's
+    root tokenizer is tiktoken remote code: without trust_remote_code transformers converts it only from a local
+    folder, so a Hub id finds no tokenizer at the root."""
+    try:
+        from transformers.utils import cached_file
+
+        found = None
+        for name in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja"):
+            path = cached_file(
+                tokenizer_name,
+                f"tokenizer-compat/{name}",
+                token = token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                revision = revision,
+                _raise_exceptions_for_missing_entries = False,
+                _raise_exceptions_for_connection_errors = False,
+            )
+            if name == "tokenizer.json":
+                if path is None:
+                    return None
+                found = os.path.dirname(path)
+        return found
+    except Exception:
+        return None
+
+
 def _native_default_image_processor(
     load_path,
     model_type,
@@ -3097,15 +3131,31 @@ def _construct_vlm_processor_fallback(
             if image_processor is None:
                 raise
         # Load the tokenizer via PreTrainedTokenizerFast, bypassing the tokenizer_class check and resolving the cached snapshot first so transformers does not call model_info (#7481).
-        tok = _load_pretrained_tokenizer_fast(
-            tokenizer_name,
-            padding_side = "left",
-            token = token,
-            trust_remote_code = trust_remote_code,
-            cache_dir = cache_dir,
-            local_files_only = local_files_only,
-            revision = revision,
-        )
+        try:
+            tok = _load_pretrained_tokenizer_fast(
+                tokenizer_name,
+                padding_side = "left",
+                token = token,
+                trust_remote_code = trust_remote_code,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                revision = revision,
+            )
+        except Exception:
+            _compat_dir = (
+                None
+                if trust_remote_code
+                else _compat_tokenizer_dir(
+                    tokenizer_name,
+                    token = token,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    revision = revision,
+                )
+            )
+            if _compat_dir is None:
+                raise
+            tok = _load_pretrained_tokenizer_fast(_compat_dir, padding_side = "left")
         # Read tokenizer_config.json for special tokens: prefer the local file (offline / local checkpoint dir), else hf_hub_download with local_files_only forwarded.
         try:
             import json as _json
@@ -6149,15 +6199,31 @@ class FastBaseModel:
                         revision = _tokenizer_revision,
                     )
                 except Exception:
-                    return _load_pretrained_tokenizer_fast(
-                        tokenizer_name,
-                        padding_side = "left",
-                        token = token,
-                        trust_remote_code = trust_remote_code,
-                        cache_dir = kwargs.get("cache_dir"),
-                        local_files_only = lfo,
-                        revision = _tokenizer_revision,
-                    )
+                    try:
+                        return _load_pretrained_tokenizer_fast(
+                            tokenizer_name,
+                            padding_side = "left",
+                            token = token,
+                            trust_remote_code = trust_remote_code,
+                            cache_dir = kwargs.get("cache_dir"),
+                            local_files_only = lfo,
+                            revision = _tokenizer_revision,
+                        )
+                    except Exception:
+                        _compat_dir = (
+                            None
+                            if trust_remote_code
+                            else _compat_tokenizer_dir(
+                                tokenizer_name,
+                                token = token,
+                                cache_dir = kwargs.get("cache_dir"),
+                                local_files_only = lfo,
+                                revision = _tokenizer_revision,
+                            )
+                        )
+                        if _compat_dir is None:
+                            raise
+                        return _AutoTokenizer.from_pretrained(_compat_dir, padding_side = "left")
 
             _last_resort_err = None
             try:

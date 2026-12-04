@@ -59,6 +59,85 @@ def test_repo_without_compat_folder_keeps_none(tmp_path):
 
 def test_label_tokenizer_load_goes_through_it():
     source = TRAINER.read_text(encoding = "utf-8")
-    start = source.index("def _load_adapter_aware_tokenizer(")
+    start = source.index("def _load_root_or_compat_tokenizer(")
     body = source[start : source.index("\nclass ", start)]
-    assert body.count("_with_compat_chat_template(") == 2
+    assert body.count("_with_compat_chat_template(") == 1
+    assert body.count("_load_root_or_compat_tokenizer(") == 3
+
+
+def _loader():
+    source = TRAINER.read_text(encoding = "utf-8")
+    ns = {"os": os}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef) and node.name in (
+            "_with_compat_chat_template",
+            "_load_root_or_compat_tokenizer",
+            "_load_adapter_aware_tokenizer",
+        ):
+            exec(ast.get_source_segment(source, node), ns)
+    return ns["_load_adapter_aware_tokenizer"]
+
+
+def test_root_without_a_loadable_tokenizer_takes_tokenizer_compat(tmp_path):
+    """A Hub id of Qwen4-35B-A3B: the root tokenizer is remote code transformers cannot build, tokenizer-compat/ has
+    a conventional one."""
+    _skip_below_5()
+    repo = _hub_like_repo(tmp_path)
+    with pytest.raises(Exception):
+        transformers.AutoTokenizer.from_pretrained(str(repo))
+    loaded = _loader()(str(repo), None, trust_remote_code = False)
+    assert loaded.convert_tokens_to_ids("hi") == 2
+    assert loaded.chat_template == TEMPLATE
+
+
+def test_adapter_without_tokenizer_takes_its_bases_tokenizer_compat(tmp_path, monkeypatch):
+    """A Qwen4 LoRA adapter saved without tokenizer files: its base needs the same tokenizer-compat retry."""
+    import sys
+    import types
+
+    _skip_below_5()
+    base = _hub_like_repo(_mkdir(tmp_path / "base"))
+    adapter = _mkdir(tmp_path / "adapter")
+    module = types.ModuleType("utils.models.model_config")
+    module.get_base_model_from_lora_identifier = lambda name, token: str(base)
+    monkeypatch.setitem(sys.modules, "utils.models.model_config", module)
+    loaded = _loader()(str(adapter), None, trust_remote_code = False)
+    assert loaded.convert_tokens_to_ids("hi") == 2
+    assert loaded.chat_template == TEMPLATE
+
+
+def _mkdir(path):
+    path.mkdir()
+    return path
+
+
+def _skip_below_5():
+    from packaging.version import Version
+    if Version(transformers.__version__).major < 5:
+        pytest.skip(
+            "Qwen4 needs transformers 5.26; 4.x reads the root's remote-code config for a local subfolder"
+        )
+
+
+def _hub_like_repo(tmp_path):
+    import json
+
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    repo = Path(_repo(tmp_path))
+    (repo / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "tokenizer_class": "Qwen4Tokenizer",
+                "auto_map": {"AutoTokenizer": ["tokenization_qwen4.Qwen4Tokenizer", None]},
+            }
+        ),
+        encoding = "utf-8",
+    )
+    tok = Tokenizer(models.WordLevel({"<|im_start|>": 0, "<|im_end|>": 1, "hi": 2}, unk_token = "hi"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    tok.save(str(repo / "tokenizer-compat" / "tokenizer.json"))
+    (repo / "tokenizer-compat" / "tokenizer_config.json").write_text(
+        json.dumps({"eos_token": "<|im_end|>"}), encoding = "utf-8"
+    )
+    return repo
