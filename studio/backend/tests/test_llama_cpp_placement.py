@@ -1667,6 +1667,23 @@ def test_a_selected_igpu_beside_the_card_leaves_the_sidecar_alone(tmp_path):
     assert backend.spec_fallback_reason is None
 
 
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [(["--rpc", "10.0.0.2:50052"], {}), ([], {"LLAMA_ARG_RPC": "10.0.0.2:50052"})],
+)
+def test_an_rpc_device_leaves_the_sidecar_alone(tmp_path, monkeypatch, extra_args, env):
+    """A remote device adds VRAM the single-card estimate does not see."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), extra_args = extra_args)
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
 def test_a_spill_that_fewer_slots_remove_keeps_the_sidecar(tmp_path):
     """Slot KV, not weights, is what spills: the slot pass puts the target on the 24 GB card."""
     gb = 1024**3

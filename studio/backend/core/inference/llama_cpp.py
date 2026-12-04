@@ -29241,6 +29241,9 @@ class LlamaCppBackend:
                                 or (gpu_memory_mode == "manual" and gpu_layers >= 0)
                                 # The whole selection, iGPUs included: a mixed pair is two devices.
                                 or len(gpus) != 1
+                                # Remote devices add VRAM this estimate does not see.
+                                or (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
+                                or str(_env.get("LLAMA_ARG_RPC", "")).strip()
                                 # Unified memory has no host-RAM experts to stream.
                                 or not self._discrete_gpu_for_expert_spill(
                                     [gpus[0][0]], _detected_gpus, _shared_gpu_ids
