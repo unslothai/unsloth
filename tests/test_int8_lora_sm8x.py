@@ -129,10 +129,15 @@ def test_arch_configuration(monkeypatch):
     assert l4.dgrad_tile == a10.dgrad_tile == IL._DGRAD_TILE
     assert a100.rowq_one_pass and l4.rowq_one_pass and a10.rowq_one_pass
     assert l4.rotq_one_pass and not a100.rotq_one_pass and not a10.rotq_one_pass
-    # sm_90 / sm_120 keep the configuration #19965 measured
-    for other in (g4, h100):
-        assert other == (False, IL._DGRAD_TILE, False, False, False)
+    # sm_90 keeps the configuration #19965 measured; sm_120 quantizes in one pass (bit-identical codes)
+    assert h100 == (False, IL._DGRAD_TILE, False, False, False)
+    assert g4 == (False, IL._DGRAD_TILE, True, True, False)
+    # sm_121 (unified memory) is unmeasured and keeps two-pass
+    assert IL._arch_for((12, 1)) == (False, IL._DGRAD_TILE, False, False, False)
     assert not any(a.cublas for a in (a100, l4, a10, g4, h100))
+    # UNSLOTH_INT8_LORA_ONE_PASS_SM120=0: sm_120 back to two-pass
+    monkeypatch.setattr(IL, "_ONE_PASS_SM120", False)
+    assert IL._arch_for((12, 0)) == (False, IL._DGRAD_TILE, False, False, False)
     # kill switch: the prefetch pass stays, and with it the default input-gradient tile
     monkeypatch.setattr(IL, "_SKIP_PREFETCH", False)
     off = IL._arch_for((8, 0))

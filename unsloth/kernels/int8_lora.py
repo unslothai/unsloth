@@ -100,6 +100,9 @@ def _one_pass_block(n) -> Optional[int]:
 # Triton >= 3.8's sm_8x prefetch pass splits 8-bit dots and the tiles spill (0.2x bf16 on A100); skipping it for
 # these kernels gives 1.5x bf16 on A100 / 1.7x on L4, bit-identical. Older Triton keeps it (3.2 is faster with it).
 _SKIP_PREFETCH = os.environ.get("UNSLOTH_INT8_LORA_SKIP_PREFETCH", "1") != "0"
+# One-pass row quantization on sm_120 (RTX 50 / RTX PRO 6000): bit-identical codes; on the RTX PRO 6000 at Qwen3-8B
+# shapes and 2k-8k rows, rotated x 1.07-1.79x and scaled dY 1.0-3.2x faster than two-pass. 0 = two-pass.
+_ONE_PASS_SM120 = os.environ.get("UNSLOTH_INT8_LORA_ONE_PASS_SM120", "1") != "0"
 # sm_75 has no Triton int8 MMA, so its forward runs on cuBLAS torch._int_mm.
 _SM75 = os.environ.get("UNSLOTH_INT8_LORA_SM75", "1") != "0"
 # sm_75 int8 input gradient (torch._int_mm + a register Walsh-Hadamard un-rotation); 0 = 16-bit GEMM on the weight.
@@ -153,7 +156,8 @@ def _arch_for(cap) -> _Arch:
     )
     dgrad_tile = _DGRAD_TILE_SM80 if prefetch_off and cap == (8, 0) else _DGRAD_TILE
     sm75 = cap == (7, 5)
-    return _Arch((prefetch_off, dgrad_tile, sm8x or sm75, cap == (8, 9), sm75))
+    sm120 = cap == (12, 0) and _ONE_PASS_SM120
+    return _Arch((prefetch_off, dgrad_tile, sm8x or sm75 or sm120, cap == (8, 9) or sm120, sm75))
 
 
 _ARCH = {}
