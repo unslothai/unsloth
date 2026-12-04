@@ -97,27 +97,76 @@ def zeropower_via_newtonschulz(
         return _zeropower_2d(
             X[0], ns_coefficients, ns_steps, eps, dtype, fp16_accumulate
         ).unsqueeze(0)
+    return _zeropower_stack(
+        [X], ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned = False
+    )
+
+
+def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned):
+    """Batched Newton-Schulz on holder.pop(). owned: the stack is a scratch buffer only this call holds, so it is
+    normalized in place and freed as soon as possible (one stack less of workspace)."""
+    X = holder.pop()
     a, b, c = ns_coefficients
     transpose = X.size(-2) > X.size(-1)
+    # float16 normalizes in float32 first, so momenta below the float16 range do not flush to zero.
+    Y = X.float() if dtype == torch.float16 else X.to(dtype)
+    own = owned and Y is X
+    del X
+    norm = torch.linalg.vector_norm(Y, dim = (-2, -1), keepdim = True).clamp(min = eps)
+    Y = Y.div_(norm) if own else Y / norm
+    del norm
     if dtype == torch.float16:
-        Y = X.float()
-        Y = (Y / torch.linalg.vector_norm(Y, dim = (-2, -1), keepdim = True).clamp(min = eps)).half()
-    else:
-        Y = X.to(dtype)
-        Y = Y / torch.linalg.vector_norm(Y, dim = (-2, -1), keepdim = True).clamp(min = eps)
+        Y = Y.half()
     if transpose:
         Y = Y.mT
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
             B = torch.baddbmm(A, A, A, beta = b, alpha = c)
+            del A
             Y = torch.baddbmm(Y, B, Y, beta = a)
+            del B
     if transpose:
         Y = Y.mT
     return Y
 
 
+def _orthogonalize_owned(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate):
+    """The step's Newton-Schulz on a scratch stack (holder = [X]) nothing else references."""
+    if holder[0].size(0) == 1:
+        return _zeropower_2d(
+            holder.pop()[0], ns_coefficients, ns_steps, eps, dtype, fp16_accumulate
+        ).unsqueeze(0)
+    return _zeropower_stack(
+        holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned = True
+    )
+
+
 _BIG_MATRIX_NUMEL = 1 << 20
+
+
+# GPUs with fewer SMs than this (L4: 58) ran batched bf16 Newton-Schulz of big matrices slower than one matmul per
+# matrix (Qwen3-0.6B full finetune, L4: optimizer step 454-491 ms at 128 MiB stacks vs 318 ms per matrix, 339 ms at
+# 8 MiB); larger ones gain from it (A100: 80 vs 105 ms, RTX PRO 6000: 59 vs 77 ms at 128 MiB).
+_SMALL_GPU_SMS = 80
+_SMALL_GPU_STACK_BYTES = 8 << 20
+_STACK_BYTES = {}
+
+
+def _stack_bytes(device):
+    key = str(device)
+    if key not in _STACK_BYTES:
+        cap = _MAX_STACK_BYTES
+        if device.type == "cuda":
+            try:
+                sms = torch.cuda.get_device_properties(device).multi_processor_count
+                if sms < _SMALL_GPU_SMS:
+                    cap = min(cap, _SMALL_GPU_STACK_BYTES)
+            except Exception:
+                pass
+        _STACK_BYTES[key] = cap
+    # _MAX_STACK_BYTES set lower (tests, a user) still wins.
+    return min(_STACK_BYTES[key], _MAX_STACK_BYTES)
 
 
 def _per_matrix_device(device):
@@ -535,7 +584,7 @@ class UnslothMuon(torch.optim.Optimizer):
             dtype = _ns_dtype(device, self.ns_dtype)
             stack_dtype = torch.float32 if dtype == torch.float16 else dtype
             itemsize = torch.empty((), dtype = stack_dtype).element_size()
-            per_stack = max(1, _MAX_STACK_BYTES // max(1, m * n * itemsize))
+            per_stack = max(1, _stack_bytes(device) // max(1, m * n * itemsize))
             if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
                 # Pre-Ampere (T4): batched fp16 matmuls of big matrices ran slower; go per matrix.
                 per_stack = 1
@@ -582,7 +631,10 @@ class UnslothMuon(torch.optim.Optimizer):
                     torch._foreach_copy_(
                         views, torch._foreach_lerp(chunk_grads, chunk_bufs, momentum)
                     )
-                O = zeropower_via_newtonschulz(X, coefficients, ns_steps, eps, dtype, fp16_acc)
+                # Hand the stack over, so the Newton-Schulz holds its only reference and frees it early.
+                holder = [X]
+                del X, views
+                O = _orthogonalize_owned(holder, coefficients, ns_steps, eps, dtype, fp16_acc)
                 outs, offset = [], 0
                 for _, g, *_ in chunk:
                     k = g.numel() // (m * n)
