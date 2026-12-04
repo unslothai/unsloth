@@ -57,7 +57,6 @@ _TABLE_A = [
     ("win_short_name", r"C:\Models\MYMODE~1", "MYMODE~1"),
     ("win_double_dot_name", r"C:\Models\MyModel..v2", "MyModel..v2"),
     ("repeated_seps", "D:\\Models\\\\MyModel", "MyModel"),
-    # HF cache snapshots are named after a commit hash: the repo name, a -GGUF suffix dropped
     (
         "hf_snapshot_gguf",
         "/c/hub/models--unsloth--Qwen3.5-0.8B-GGUF/snapshots/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",

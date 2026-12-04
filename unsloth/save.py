@@ -5311,8 +5311,7 @@ def _model_basename(name_or_path, default = "model") -> str:
     if not isinstance(text, str) or not text.strip():
         return default
 
-    # A Hugging Face cache snapshot (.../models--org--repo/snapshots/<commit>) is named after its commit hash: use
-    # the repo name, without a -GGUF suffix (a model trained on a cached GGUF reports its snapshot folder).
+    # HF cache snapshot (models--org--repo/snapshots/<commit>, e.g. a model trained on a cached GGUF): name it after the repo.
     parts = text.replace("\\", "/").rstrip("/").split("/")
     if len(parts) >= 3 and parts[-2] == "snapshots" and parts[-3].startswith("models--"):
         commit = parts[-1].lower()
