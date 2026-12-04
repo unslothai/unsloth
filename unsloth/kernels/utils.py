@@ -1666,8 +1666,17 @@ def _gemv_rows_cap(device):
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
 # gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
-_BNB_GEMM_4BIT_MAX_ROWS = 16
-_BNB_GEMM_4BIT_ARCHS = {(7, 5)}
+# sm89 (L4 / RTX 40, GDDR): 2 to 64 rows, bf16 and fp16, where bitsandbytes' own per-GPU choice picks the fused
+# kernel (elsewhere Unsloth's dequantize + GEMM, faster than bitsandbytes' fallback): L4 Qwen3-4B 4-bit batched
+# decode 1.23-1.47x at batch 8-64, teacher-forced NLL unchanged.
+# Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice per shape).
+_BNB_GEMM_4BIT_ARCH_RULES = {(7, 5): (16, False, False), (8, 9): (64, True, True)}
+_BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
+# ROCm gfx1151 and UNSLOTH_BNB_GEMM_4BIT=1 on any other arch: 2 to 16 rows, any dtype, always fused.
+_BNB_GEMM_4BIT_OTHER_RULE = (16, True, False)
+# fast_linear_forward's cheap pre-check: the most rows any rule takes.
+_BNB_GEMM_4BIT_MAX_ROWS = max(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
+_BNB_GEMM_4BIT_SHIM_ROWS = 16
 _BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151",)
 # sm75 has fp16 MMA only: bitsandbytes itself dequantizes bf16 batches of 8+ there.
 _BNB_GEMM_4BIT_DTYPES = (torch.float16,)
@@ -1698,6 +1707,49 @@ def _bnb_gemm_4bit_device_ok(device):
     return ok
 
 
+_BNB_GEMM_4BIT_RULE = {}
+
+
+def _bnb_gemm_4bit_device_rule(device):
+    """(most rows, bf16 too, follow bitsandbytes' choice) on an eligible device (_bnb_gemm_4bit_device_ok)."""
+    index = device.index
+    rule = _BNB_GEMM_4BIT_RULE.get(index)
+    if rule is None:
+        rule = _BNB_GEMM_4BIT_OTHER_RULE
+        try:
+            if not _is_rocm_torch(torch):
+                cap = tuple(torch.cuda.get_device_capability(device))
+                if cap in _BNB_GEMM_4BIT_ARCHS:
+                    rule = _BNB_GEMM_4BIT_ARCH_RULES.get(cap, rule)
+                    if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+                        rule = (rule[0], True, False)
+        except Exception:
+            pass
+        _BNB_GEMM_4BIT_RULE[index] = rule
+    return rule
+
+
+def _bnb_picks_fused(X, quant_state, rows):
+    """bitsandbytes' own fused-or-dequantize choice for this weight and row count (0.50+), cached on the state."""
+    picks = getattr(quant_state, "_unsloth_bnb_picks", None)
+    take = None if picks is None else picks.get(rows)
+    if take is None:
+        try:
+            from bitsandbytes.backends.cuda import ops as _bnb_cuda_ops
+            N, K = int(quant_state.shape[0]), int(quant_state.shape[-1])
+            take = bool(_bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K))
+        except Exception:
+            take = False
+        if picks is None or len(picks) > 256:
+            picks = {}
+            try:
+                quant_state._unsloth_bnb_picks = picks
+            except Exception:
+                return take
+        picks[rows] = take
+    return take
+
+
 def _bnb_gemm_4bit_ok(X, W, quant_state):
     global _BNB_GEMM_4BIT, _BNB_GEMM_4BIT_DTYPES
     # Before the lazy setup: dynamo cannot trace torch.cuda.device_count().
@@ -1715,11 +1767,13 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
             )
         except Exception:
             _BNB_GEMM_4BIT = False
+    if not (_BNB_GEMM_4BIT and X.is_cuda and _bnb_gemm_4bit_device_ok(X.device)):
+        return False
+    rows_max, bf16_ok, ask_bnb = _bnb_gemm_4bit_device_rule(X.device)
+    rows = X.numel() // X.shape[-1]
     return (
-        _BNB_GEMM_4BIT
-        and X.dtype in _BNB_GEMM_4BIT_DTYPES
-        and X.is_cuda
-        and _bnb_gemm_4bit_device_ok(X.device)
+        (X.dtype in _BNB_GEMM_4BIT_DTYPES or (bf16_ok and X.dtype is torch.bfloat16))
+        and rows <= rows_max
         # bitsandbytes passes raw pointers to the kernel on X's device.
         and W.device == X.device
         # Its fp16 kernels load 16 bytes at a time from both pointers.
@@ -1738,6 +1792,8 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
                 and isinstance(quant_state.offset, torch_Tensor)
             )
         )
+        # Where bitsandbytes would dequantize itself, Unsloth's dequantize + GEMM is faster.
+        and (not ask_bnb or _bnb_picks_fused(X, quant_state, rows))
     )
 
 
@@ -2197,10 +2253,12 @@ def fast_linear_forward(
         _SHIM_ROWS
         and not _is_compiling()
         and not (torch.is_grad_enabled() and X.requires_grad)
-        and 2 <= bsz <= _BNB_GEMM_4BIT_MAX_ROWS
+        and 2 <= bsz <= _BNB_GEMM_4BIT_SHIM_ROWS
         and X.dtype is torch.float16
         and X.is_cuda
         and _bnb_gemm_4bit_device_ok(X.device)
+        # Only where bitsandbytes takes every 2 to 16 row fp16 batch (T4): elsewhere it may dequantize.
+        and not _bnb_gemm_4bit_device_rule(X.device)[2]
         and (rows := _shim_rows_linear(X.reshape(bsz, in_dim), W, W_quant)) is not None
     ):
         out = rows if out is None else out.copy_(rows)

@@ -223,6 +223,8 @@ def test_small_decode_batches_skip_the_dequantize(bsz, monkeypatch):
     monkeypatch.setattr(utils, "_gemv_rows_cap", lambda device: 4)
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", True)
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    # T4 rule (fp16, up to 16 rows, no per-shape choice): the result does not depend on the test GPU
+    monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     monkeypatch.setattr(utils, "fast_dequantize", lambda *a, **k: pytest.fail("dequantized"))
     first = utils.fast_linear_forward(proj, X)
     assert _rel_err(first.view(bsz, -1), ref) < TOL[torch.bfloat16]
@@ -457,6 +459,8 @@ def test_decode_rows_above_the_gemv_cap_use_the_bnb_gemm(bsz, monkeypatch):
     monkeypatch.setattr(utils, "_GEMV_ROWS_BNB_FROM", {X.device.index: 4})
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", True)
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    # T4 rule (fp16, up to 16 rows, no per-shape choice): the result does not depend on the test GPU
+    monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     monkeypatch.setattr(utils, "fast_dequantize", lambda *a, **k: pytest.fail("dequantized"))
     calls = []
     real = utils.bnb.matmul_4bit
@@ -499,6 +503,8 @@ def test_the_bnb_gemm_is_skipped_where_it_does_not_apply(case, monkeypatch):
         monkeypatch.setattr(utils, "_BNB_GEMM_4BIT_DEVICE", {})
     else:
         monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+        # T4 rule (fp16, up to 16 rows, no per-shape choice): the result does not depend on the test GPU
+        monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     if case == "unaligned_k":
         # K not a multiple of the 64 blocksize.
         proj = _linear4bit(1024, 4128, dtype = dtype)
@@ -561,6 +567,8 @@ def test_a_bnb_handoff_at_4_rows_leaves_the_gemv_only_for_a_bnb_gemm_that_runs(c
         utils._gemv_rows_cap(torch.device("cuda", torch.cuda.current_device()))
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", case != "switch_off")
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    # T4 rule (fp16, up to 16 rows, no per-shape choice): the result does not depend on the test GPU
+    monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     if case == "compiling":
         monkeypatch.setattr(utils, "_is_compiling", lambda: True)
     dtype = torch.bfloat16 if case == "bf16" else torch.float16
