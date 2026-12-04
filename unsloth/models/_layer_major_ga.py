@@ -992,10 +992,11 @@ def _requests_router_logits(trainer, samples):
     )
 
 
-def _residual_stream_width(config, hidden):
+@functools.lru_cache(maxsize = 1)
+def _residual_stream_width_fn():
     try:
         from ._residual_width import residual_stream_width
-    except ImportError:  # this file loaded on its own (tests): its sibling by path
+    except ImportError:  # loaded by path (tests): load the sibling by path too
         import importlib.util
 
         spec = importlib.util.spec_from_file_location(
@@ -1005,7 +1006,7 @@ def _residual_stream_width(config, hidden):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         residual_stream_width = module.residual_stream_width
-    return residual_stream_width(config, hidden)
+    return residual_stream_width
 
 
 def _fits(
@@ -1030,8 +1031,8 @@ def _fits(
     element = (
         torch.empty((), dtype = weight.dtype).element_size() if weight.dtype.is_floating_point else 2
     )
-    # The held layer inputs are as wide as the hidden states between layers (Qwen4 hyper-connections: hc_count x).
-    need = boundary_bytes(tokens, _residual_stream_width(config, hidden), len(layers), element)
+    # Qwen4 hyper-connections: layer inputs are hidden_size * hc_count wide.
+    need = boundary_bytes(tokens, _residual_stream_width_fn()(config, hidden), len(layers), element)
     if router_logits or getattr(config, "output_router_logits", False):
         # The router logits of every layer and micro-batch, kept as leaves for the load-balancing loss's gradient.
         experts = max(

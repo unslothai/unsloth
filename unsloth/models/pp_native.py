@@ -444,10 +444,8 @@ def _has_params(module):
 
 
 def _stage_width(model, hidden):
-    """Width of the hidden states between decoder layers: hidden_size, or hidden_size * streams for models that
-    carry several residual streams flattened on the last dim (Qwen4 / Qwen4-MoE / Qwen4Exp hyper-connections:
-    hc_count, see _residual_width). A model
-    class may set `_unsloth_pp_stage_width(config) -> int` instead."""
+    """Width of the hidden states between decoder layers (_residual_width); a model class may set
+    `_unsloth_pp_stage_width(config) -> int` instead."""
     text = _text_config(model)
     for obj in (_unwrap(model), _decoder_of(_unwrap(model))):
         fn = getattr(type(obj), "_unsloth_pp_stage_width", None) if obj is not None else None
