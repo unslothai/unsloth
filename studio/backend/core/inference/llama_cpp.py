@@ -4387,6 +4387,10 @@ _TP_UNMEASURED_CTX = 4096
 # Auto offload context when no GPU subset holds the model; prefers a chat-useful size, kept separate from _FIT_MIN_CTX (search and Apple floor).
 _AUTO_OFFLOAD_CTX = 8192
 
+# A spilling MoE's --fit offloads routed experts first, so Auto may give the context this share of the GPU budget
+# (KV, its compute scratch and the drafter's growth) and leave the rest to dense weights and resident experts.
+_SPILLED_MOE_CTX_SHARE = 0.25
+
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
 _APPLE_AUTO_CTX = 65536
 
@@ -5921,6 +5925,15 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Nemotron-H also zeroes head_count_kv on its MLP/MoE layers; its SSM layers have no FFN.
 _SSM_FFN_FREE_LAYER_ARCHS = frozenset({"nemotron_h", "nemotron_h_moe"})
+
+
+# Per-token indexer key rows cached beside the K/V of each attention layer, by arch. Qwen4 QSA keeps the raw key and its
+# pooled block key (llama-memory-hybrid-idx.cpp, indexer_kpool_row), at the -ctk type; unlisted archs price none.
+_INDEXER_KEY_ROWS_BY_ARCH = {"qwen4exp": 2}
+
+# Indexer scratch per KV cell and micro-batch row beyond the f16 mask, by arch: the scores over every pooled key block and
+# their top-k. Qwen4 on CUDA measures 8.3 to 9.2 bytes per cell and row in all (target), 6.4 to 7.1 (MTP head).
+_INDEXER_SCORE_BYTES_PER_UB_ROW = {"qwen4exp": 7.2}
 
 
 # Listed archs drop MTP/NextN from target KV; unlisted keep all, since under-reserving OOMs.
@@ -7932,6 +7945,43 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
+def _spilled_moe_auto_ctx(
+    floor: int,
+    ceiling: int,
+    budget_bytes: float,
+    dense_bytes: float,
+    ctx_bytes: Callable[[int], float],
+    grow_bytes: Callable[[int], float],
+    *,
+    share: Optional[float] = None,
+    step: int = 256,
+) -> int:
+    """Largest Auto context in [floor, ceiling] for a MoE whose routed experts spill to host: the weights that never
+    spill plus everything the context brings (ctx_bytes) fit the budget, and the part that grows with it (grow_bytes)
+    stays within ``share`` of it; ``floor`` when nothing above it qualifies."""
+    if ceiling <= floor or budget_bytes <= 0 or dense_bytes <= 0:
+        return floor
+    share = _SPILLED_MOE_CTX_SHARE if share is None else share
+
+    def _fits(ctx: int) -> bool:
+        return (
+            grow_bytes(ctx) <= share * budget_bytes and dense_bytes + ctx_bytes(ctx) <= budget_bytes
+        )
+
+    lo, hi = floor // step, ceiling // step
+    if hi <= lo or not _fits(lo * step):
+        return floor
+    if _fits(hi * step):
+        return max(floor, hi * step)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if _fits(mid * step):
+            lo = mid
+        else:
+            hi = mid
+    return max(floor, lo * step)
+
+
 def _moe_resident_expert_share(
     shortfall_bytes: Optional[float], expert_bytes: Optional[int]
 ) -> Optional[float]:
@@ -9443,6 +9493,7 @@ class LlamaCppBackend:
         self._ssm_group_count: Optional[int] = None
         self._ssm_conv_kernel: Optional[int] = None
         self._kda_head_dim: Optional[int] = None
+        self._indexer_key_length: Optional[int] = None
         # Last N layers reuse earlier KV (Gemma 3n / Gemma 4 shared_kv_layers).
         self._shared_kv_layers: Optional[int] = None
         # MTP head count (llama.cpp #22673); >0 enables --spec-type draft-mtp.
@@ -19538,6 +19589,73 @@ class LlamaCppBackend:
         )
         return bounded
 
+    def _indexer_bytes_per_cell(self, bpe_k: float) -> float:
+        """Sparse-attention indexer cache per attention layer and KV cell; 0 for archs without one."""
+        rows = _INDEXER_KEY_ROWS_BY_ARCH.get(
+            str(getattr(self, "_architecture", None) or "").lower()
+        )
+        key_len = getattr(self, "_indexer_key_length", None) or 0
+        return float(rows * key_len * bpe_k) if rows and key_len > 0 else 0.0
+
+    def _indexer_score_bytes_per_cell(self, n_ubatch: int) -> float:
+        """Compute scratch the sparse-attention indexer adds per KV cell at this micro-batch; 0 for other archs."""
+        rate = _INDEXER_SCORE_BYTES_PER_UB_ROW.get(
+            str(getattr(self, "_architecture", None) or "").lower()
+        )
+        if not rate or not (getattr(self, "_indexer_key_length", None) or 0):
+            return 0.0
+        return float(rate * max(1, int(n_ubatch)))
+
+    def _spilled_moe_context(
+        self,
+        model_path: Optional[str],
+        floor: int,
+        ceiling: int,
+        subsets,
+        *,
+        subset_bytes: Callable[[int, Any], float],
+        budget_mib: Callable[[Any], float],
+        kv_bytes: Callable[[int], float],
+        mtp_bytes: Callable[[int], float],
+        cc_bytes: Callable[..., float],
+    ) -> int:
+        """Auto context of a MoE that spills on every GPU subset: _spilled_moe_auto_ctx on the first subset whose
+        non-expert footprint fits; ``floor`` for a dense model or unknown expert bytes."""
+        if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
+            return floor
+        try:
+            scan = self._gguf_tensor_scan(model_path)
+        except Exception:
+            scan = None
+        experts = int(scan[2]) if scan else 0
+        if experts <= 0:
+            return floor
+        for n_gpus, subset in subsets:
+            dense = subset_bytes(n_gpus, subset) - experts
+            budget = budget_mib(subset) * 1024 * 1024
+            if dense <= 0 or budget <= 0:
+                continue
+            base = mtp_bytes(floor)
+            ctx = _spilled_moe_auto_ctx(
+                floor,
+                ceiling,
+                budget,
+                dense,
+                lambda c, n = n_gpus: kv_bytes(c) + mtp_bytes(c) + cc_bytes(c, n),
+                lambda c, n = n_gpus, base = base: kv_bytes(c)
+                + max(0, mtp_bytes(c) - base)
+                + cc_bytes(c, n),
+            )
+            if ctx > floor:
+                return ctx
+        return floor
+
+    def _is_mtp_head_file(self) -> bool:
+        """A GGUF holding only its NextN blocks past the trunk (block_count > nextn_predict_layers): llama.cpp opens
+        it in an MTP context whose cache keeps those blocks alone (llama-model.cpp: il >= n_layer)."""
+        nextn = self._nextn_predict_layers or 0
+        return nextn > 0 and (self._n_layers or 0) > nextn
+
     def _target_kv_excludes_nextn(self) -> bool:
         """Whether target KV skips MTP blocks: hybrid recurrent yes; other archs only if listed in _TARGET_KV_EXCLUDES_NEXTN_ARCHS; unknown keeps all."""
         if not self._nextn_predict_layers:
@@ -19731,16 +19849,19 @@ class LlamaCppBackend:
             fai = self._full_attention_interval
             n_attn = -(-n_layers // fai) if fai > 0 else n_layers  # ceiling division
             recurrent = self._mamba_recurrent_state_bytes(n_parallel)
+            indexer = int(n_attn * total_cells * self._indexer_bytes_per_cell(bpe_k))
             if key_len is not None and val_len is not None:
                 v_width = n_kv * val_len if flash_attn else self._max_kv_value_width(val_len)
                 return (
                     int(n_attn * total_cells * (n_kv * key_len * bpe_k + v_width * bpe_v))
+                    + indexer
                     + recurrent
                     + recurrent_checkpoints
                 )
             head_dim = self._legacy_head_dim()
             return (
                 int(n_attn * total_cells * n_kv * 2 * head_dim * bpe_k)
+                + indexer
                 + recurrent
                 + recurrent_checkpoints
             )
@@ -19856,6 +19977,7 @@ class LlamaCppBackend:
                 "_kv_value_length_swa",
                 "_shared_kv_layers",
                 "_nextn_predict_layers",
+                "_indexer_key_length",
             ):
                 setattr(db, attr, None)
             db._model_identifier = "mtp-draft"
@@ -19892,6 +20014,19 @@ class LlamaCppBackend:
             if getattr(db, "_architecture", None) == "gemma4-assistant":
                 return 0
             heavier = draft_cache_type_k if bpe_k >= bpe_v else draft_cache_type_v
+            is_head = getattr(db, "_is_mtp_head_file", None)
+            if callable(is_head) and is_head():
+                # A standalone MTP head caches its NextN blocks only, not the trunk its block_count also counts.
+                kv = db._nextn_head_kv_bytes(
+                    n_ctx,
+                    heavier,
+                    heavier,
+                    n_parallel = n_parallel,
+                    kv_unified = kv_unified,
+                    flash_attn = flash_attn,
+                )
+                if kv is not None:
+                    return kv
             # The drafter follows the main model's slot and stream layout.
             kv = db._estimate_kv_cache_bytes(
                 n_ctx,
@@ -19903,6 +20038,26 @@ class LlamaCppBackend:
                 flash_attn = flash_attn,
             )
             return kv if kv > 0 else None
+        return self._nextn_head_kv_bytes(
+            n_ctx,
+            draft_cache_type_k,
+            draft_cache_type_v,
+            n_parallel = n_parallel,
+            kv_unified = kv_unified,
+            flash_attn = flash_attn,
+        )
+
+    def _nextn_head_kv_bytes(
+        self,
+        n_ctx: int,
+        cache_type_k: Optional[str],
+        cache_type_v: Optional[str],
+        *,
+        n_parallel: int = 1,
+        kv_unified: bool = True,
+        flash_attn: bool = True,
+    ) -> Optional[int]:
+        """KV of this model's NextN blocks alone, as the MTP draft context allocates it; None when dims are missing."""
         nextn = self._nextn_predict_layers or 0
         n_kv = self._n_kv_heads or self._n_heads
         k_len = self._kv_key_length
@@ -19911,8 +20066,8 @@ class LlamaCppBackend:
             return None
         # A one-layer MTP head fits less context with a quantized KV than f16, so floor it at f16.
         f16_bpe = _kv_bytes_per_elem("f16")
-        bpe_k = max(bpe_k, f16_bpe)
-        bpe_v = max(bpe_v, f16_bpe)
+        bpe_k = max(_kv_bytes_per_elem(cache_type_k), f16_bpe)
+        bpe_v = max(_kv_bytes_per_elem(cache_type_v), f16_bpe)
         _, streams, cells_per_stream = _kv_cache_cell_layout(n_ctx, n_parallel, kv_unified)
         v_width = n_kv * v_len
         if not flash_attn:
@@ -19920,7 +20075,8 @@ class LlamaCppBackend:
                 v_len,
                 self._kv_value_length_swa,
             )
-        return int(nextn * (n_kv * k_len * bpe_k + v_width * bpe_v) * cells_per_stream * streams)
+        per_cell = n_kv * k_len * bpe_k + v_width * bpe_v + self._indexer_bytes_per_cell(bpe_k)
+        return int(nextn * per_cell * cells_per_stream * streams)
 
     def _cpu_resident_draft_bytes(
         self,
@@ -20058,7 +20214,11 @@ class LlamaCppBackend:
                 )
                 width = max(width, 2 * vocab + 2 * heads + draft_width)
         activations = int(width * ub * 4 * self._COMPUTE_BUFFER_SAFETY)
-        spec = verify_rows + max(0, ub * 2 * n_ctx + activations - self._MTP_DRAFT_COMPUTE_BYTES)
+        # The draft graph scores the same context as the target, indexer scratch included.
+        score_fn = getattr(db if db is not None else self, "_indexer_score_bytes_per_cell", None)
+        score = score_fn(ub) if callable(score_fn) else 0.0
+        mask = int((ub * 2 + score) * n_ctx)
+        spec = verify_rows + max(0, mask + activations - self._MTP_DRAFT_COMPUTE_BYTES)
         if getattr(db, "_architecture", None) == "dflash":
             spec = max(spec, self._DFLASH_DRAFT_COMPUTE_BYTES)
         return spec
@@ -20680,7 +20840,7 @@ class LlamaCppBackend:
             if not flash_attn:
                 per_tok += ub * n_head * 4
             return int(per_tok * n_ctx)
-        per_tok = mask_rate
+        per_tok = mask_rate + self._indexer_score_bytes_per_cell(ub)
         if _kv_bytes_per_elem(cache_type_kv) < 2.0:
             # Quantized cache: the f16 K/V copy, independent of the micro-batch.
             per_tok += self._attention_dequant_width() * 2
@@ -21643,6 +21803,7 @@ class LlamaCppBackend:
         self._ssm_group_count = None
         self._ssm_conv_kernel = None
         self._kda_head_dim = None
+        self._indexer_key_length = None
         self._shared_kv_layers = None
         self._nextn_predict_layers = None
         self._architecture = None
@@ -21774,6 +21935,7 @@ class LlamaCppBackend:
                                         f"{arch}.ssm.group_count": "ssm_group_count",
                                         f"{arch}.ssm.conv_kernel": "ssm_conv_kernel",
                                         f"{arch}.kda.head_dim": "kda_head_dim",
+                                        f"{arch}.attention.indexer.key_length": "indexer_key_length",
                                         f"{arch}.nextn_predict_layers": "nextn_predict_layers",
                                         f"{arch}.attn_res.block_size": "attn_res_block_size",
                                         f"{arch}.loop.start": "loop_start",
@@ -29786,6 +29948,32 @@ class LlamaCppBackend:
                                         gpu_indices = sorted(idx for idx, _ in subset)
                                         use_fit = False
                                         break
+                                    else:
+                                        # Still spilling: a MoE offloads routed experts before anything else, so a
+                                        # chat-sized floor wastes the card; size the context on the dense weights.
+                                        _moe_ctx = self._spilled_moe_context(
+                                            model_path,
+                                            effective_ctx,
+                                            _ctx_before_fit,
+                                            _subsets,
+                                            subset_bytes = _subset_ms,
+                                            budget_mib = lambda s: _pool_budget_mib(s, pin_fraction),
+                                            kv_bytes = _kv_bytes,
+                                            mtp_bytes = _mtp_bytes,
+                                            cc_bytes = _cc_bytes,
+                                        )
+                                        if _moe_ctx > effective_ctx:
+                                            logger.info(
+                                                "Auto context for a spilling MoE: %d tokens (routed experts "
+                                                "offload to host RAM first; the context takes at most %d%% of "
+                                                "the GPU budget).",
+                                                _moe_ctx,
+                                                round(_SPILLED_MOE_CTX_SHARE * 100),
+                                            )
+                                            effective_ctx = _moe_ctx
+                                            max_available_ctx = max(
+                                                max_available_ctx or 0, _moe_ctx
+                                            )
 
                     elif gpus:
                         # Without KV metadata llama.cpp owns the fit; keep the Auto default of the measured offload path.
@@ -37834,6 +38022,7 @@ class LlamaCppBackend:
             self._ssm_group_count = None
             self._ssm_conv_kernel = None
             self._kda_head_dim = None
+            self._indexer_key_length = None
             self._shared_kv_layers = None
             self._nextn_predict_layers = None
             if hasattr(self, "_chat_template_file") and self._chat_template_file:
