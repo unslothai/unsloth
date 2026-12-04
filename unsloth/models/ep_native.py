@@ -535,9 +535,7 @@ _PAD_HOOKED = "_unsloth_ep_pad_mask_hook"
 EP_PADDING_STATS = {"masked_calls": 0, "pairs_sent": 0, "pad_rows": 0, "replayed": 0}
 _LIVE_MASKS = threading.local()
 _PAD_KEEP = weakref.WeakKeyDictionary()
-# Plain reentrant checkpoint (torch / transformers use_reentrant = True, no zoo routing frame): the first pass runs
-# under no_grad inside a training forward, the recompute runs in backward after the decoder's mask is gone. Each
-# experts shard keeps its first-pass rows (LIFO, the recompute order) for that recompute.
+# Plain reentrant checkpoint: the no_grad first pass in a training forward stores kept rows; recompute pops LIFO.
 _PAD_PENDING = "_unsloth_ep_pad_pending"
 _PAD_PENDING_MAX = 64
 
@@ -583,7 +581,6 @@ def _install_padding_mask(model):
         stack = getattr(_LIVE_MASKS, "stack", None)
         if stack is None:
             stack = _LIVE_MASKS.stack = []
-        # The third item: a training forward (a reentrant checkpoint's first pass inside it runs under no_grad).
         stack.append([mask, None, torch.is_grad_enabled()])
 
     @_compiler_disable
@@ -636,8 +633,7 @@ def _kept_rows(
     live = stack[-1] if stack else None
     pending = owner.__dict__.get(_PAD_PENDING) if owner is not None else None
     if live is None and pending and call is None and torch.is_grad_enabled():
-        # A plain reentrant checkpoint's recompute (outside the decoder forward): the first pass's rows, or a
-        # different row count changes what the experts compute (dropout draws, order-dependent sums).
+        # Plain reentrant recompute: replay the first pass's rows; another row set draws other dropout masks.
         keep = pending.pop()
         if keep is None or keep.shape[0] != tokens:
             return None
@@ -658,12 +654,9 @@ def _kept_rows(
     if call is not None:
         _PAD_KEEP.setdefault(call[0], {})[call[1]] = keep
     elif owner is not None and live is not None and live[2] and not torch.is_grad_enabled():
-        # The no_grad first pass of a plain reentrant checkpoint inside a training forward.
         pending = owner.__dict__.setdefault(_PAD_PENDING, [])
         pending.append(keep)
-        del pending[
-            :-_PAD_PENDING_MAX
-        ]  # a forward whose backward never ran leaves its entries behind
+        del pending[:-_PAD_PENDING_MAX]
     return keep
 
 

@@ -67,7 +67,6 @@ def _zoo_gc():
 
 
 def _expert_dropout(model, tpn):
-    """Dropout on every experts call's output: a draw per row, so a recompute over other rows draws other masks."""
     for block in tpn.moe_blocks_with_experts(model):
         experts = block._modules["experts"]
         forward = experts.forward
@@ -185,8 +184,6 @@ def _case(
 
 
 def _case_dropout(rank, world, tmp, repo):
-    """Expert dropout with and without plain reentrant checkpointing, padding dropped in both: the recompute must
-    dispatch the first pass's rows, or it draws other dropout masks and the gradients change."""
     from torch.distributed.device_mesh import init_device_mesh
 
     build, tpn, epn = _modules()
@@ -317,16 +314,11 @@ def test_ep_padding_rows_checkpoint_without_routing_record_sends_every_row():
 
 
 def test_ep_padding_rows_plain_reentrant_recompute_reuses_the_first_pass_rows():
-    """torch's own reentrant checkpoint (use_reentrant = True, no zoo routing frame): the first pass runs under
-    no_grad and drops the trailing pads; the recompute in backward runs after the decoder's mask hook popped the
-    mask and used to send every row again. Each experts shard now replays its first-pass rows: the recompute
-    sends exactly what the first pass sent (pairs saved twice per block), and losses / grads match one process."""
     results = _spawn("_case", repo = FAMILIES["qwen3_moe"], checkpointing = "reentrant")
     _check(results, dropped = True, replayed = True)
     for r in results:
         head = r["head"]
-        # Every block masks twice (first pass, recompute) and the recompute is a replay of the first pass;
-        # main masked the first pass only and re-sent every row in the recompute (replayed 0).
+        # Each block masks twice (first pass, recompute); the recompute replays the first pass's rows.
         assert head["masked_calls"] == 2 * head["blocks"], head
         assert head["replayed"] == head["blocks"], head
 
