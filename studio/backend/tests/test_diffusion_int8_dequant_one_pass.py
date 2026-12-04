@@ -72,7 +72,15 @@ def test_gate_is_off_off_windows(win_rocm, monkeypatch, platform):
 
 def test_gate_is_off_on_nvidia(win_rocm, monkeypatch):
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+cu130")
     assert not fd.int8_one_pass_ok(_gpu_codes(), torch.bfloat16, None)
+
+
+def test_gate_opens_on_amd_sdk_wheels_without_version_hip(win_rocm, monkeypatch):
+    # AMD SDK / Radeon Windows wheels leave torch.version.hip unset; the ROCm tag is in __version__.
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.14.0")
+    assert fd.int8_one_pass_ok(_gpu_codes(), torch.bfloat16, None)
 
 
 def test_gate_is_off_for_fp8_cpu_and_odd_shapes(win_rocm):
