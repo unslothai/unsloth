@@ -39,6 +39,7 @@ from utils.process_lifetime import (
 
 from . import config
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.rocm_pal_env import strip_copy_serialize_default
 
 logger = logging.getLogger(__name__)
 
@@ -731,6 +732,7 @@ class LlamaServerBackend:
         from core.inference.llama_cpp import LlamaCppBackend
 
         LlamaCppBackend._sanitize_p2p_env(env)
+        strip_copy_serialize_default(env)
         env["LLAMA_SET_ROWS"] = "1"
         if sys.platform == "darwin":
             # Managed installs put an entrypoint in front; dylibs sit next to the real target (#8566).

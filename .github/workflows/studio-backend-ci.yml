@@ -412,9 +412,26 @@ jobs:
               --ignore=tests/kaggle
               --ignore=tests/security
               --ignore-glob=tests/test_[dimsu]*.py
+              --ignore-glob=tests/test_cpu*.py
+              --ignore-glob=tests/test_gc_skip_auto_dist_c*.py
+              --ignore-glob=tests/test_ge*.py
+              --ignore-glob=tests/test_gra*.py
+              --ignore-glob=tests/test_to*.py
+              --ignore-glob=tests/test_w*.py
+              --ignore-glob=tests/test_y*.py
               --ignore-glob=tests/test_fsdp2*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
+          # Split from rest at its 2100 s cap; no gloo or fsdp2 file may match (tests/test_ci_repo_cpu_shards.py).
+          - shard: rest-3
+            selection: >-
+              tests/test_cpu*.py
+              tests/test_gc_skip_auto_dist_c*.py
+              tests/test_ge*.py
+              tests/test_gra*.py
+              tests/test_to*.py
+              tests/test_w*.py
+              tests/test_y*.py
           # rest-2 takes diffusion, kaggle, security and top-level test_d/i/m/s/u files as the
           # catch-all neared its cap; no gloo or fsdp2 file starts with d, i, m, s or u, so the glob
           # cannot take a file another shard names (tests/test_ci_repo_cpu_shards.py checks it).

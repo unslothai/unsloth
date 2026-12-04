@@ -25,7 +25,9 @@ with Unsloth's dequantize kernels instead of letting it unpack every weight. Aft
 import contextlib
 import contextvars
 import functools
+import math
 import os
+import re
 import threading
 import types
 import warnings
@@ -33,7 +35,12 @@ import warnings
 import torch
 from torch import nn
 
-from .._gguf_load import adapter_base, gguf_only_base_hint
+from .._gguf_load import (
+    ADAPTER_GGUF_RECORD,
+    adapter_base,
+    gguf_only_base_hint,
+    recorded_gguf_retry_kwargs,
+)
 from ..kernels import dequant_cache as _dequant_cache
 from ..kernels import gguf_reference as _ref
 
@@ -1282,10 +1289,189 @@ def _install_autoconfig_hook():
             and os.fspath(pretrained_model_name_or_path) in source[0]
         ):
             kwargs["gguf_file"] = source[1]
-        return original(pretrained_model_name_or_path, *args, **kwargs)
+        config = original(pretrained_model_name_or_path, *args, **kwargs)
+        if kwargs.get("gguf_file") is not None:
+            from ._utils import flush_gguf_dense_notes
+            flush_gguf_dense_notes()
+        return config
 
     AutoConfig.from_pretrained = from_pretrained
     _AUTOCONFIG_HOOKED.append(original)
+
+
+_UNREADABLE_GGUF_ARCH = re.compile(
+    r"GGUF (?:model with )?architecture '?([\w.-]+?)'? is not supported yet"
+)
+
+
+def packed_only_gguf_arch(error):
+    archs = None
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        match = _UNREADABLE_GGUF_ARCH.search(str(error))
+        if match is not None:
+            archs = _packed_config_archs() if archs is None else archs
+            if match.group(1) in archs:
+                return match.group(1)
+        error = error.__cause__ or error.__context__
+    return None
+
+
+def _packed_config_archs():
+    try:
+        from .gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
+        return frozenset(EXTRA_GGUF_CONFIG_ARCHS)
+    except Exception:
+        pass
+    # transformers < 5.18 cannot import the mappings; their names still tell a packed-only GGUF apart.
+    try:
+        import ast
+        with open(
+            os.path.join(os.path.dirname(__file__), "gguf_packed_archs.py"), encoding = "utf-8"
+        ) as file:
+            tree = ast.parse(file.read())
+        for node in tree.body:
+            if (
+                isinstance(node, ast.Assign)
+                and any(getattr(t, "id", None) == "EXTRA_GGUF_CONFIG_ARCHS" for t in node.targets)
+                and isinstance(node.value, ast.Dict)
+            ):
+                return frozenset(k.value for k in node.value.keys if isinstance(k, ast.Constant))
+    except Exception:
+        pass
+    return frozenset()
+
+
+def gguf_packed_retry_kwargs(error, kwargs):
+    arch = packed_only_gguf_arch(error)
+    if arch is None:
+        return None
+    gguf_file = kwargs.get("gguf_file")
+    what = (
+        f"Unsloth: `{gguf_file}` is a `{arch}` GGUF. transformers cannot read this architecture's GGUFs, so "
+        f"Unsloth loads it only with gguf_packed = True (LoRA on the GGUF's frozen packed blocks)"
+    )
+    if kwargs.get(GGUF_PACKED_KWARG) is False:
+        raise ValueError(f"{what}; drop gguf_packed = False to load it.") from error
+    refused = [
+        name
+        for name in ("full_finetuning", "fast_inference", "load_in_fp8", "qat_scheme")
+        if kwargs.get(name) not in (None, False)
+    ]
+    if refused:
+        raise NotImplementedError(
+            f"{what}, which does not support {', '.join(refused)}. Train a LoRA without it."
+        ) from error
+    reason = gguf_packed_supported()
+    if reason is not None:
+        raise ImportError(
+            f"{what}, which needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}).\n"
+            f'Try `pip install --upgrade "transformers>={GGUF_PACKED_MIN_TRANSFORMERS}"`, then restart this session.'
+        ) from error
+    print(f"{what}: loading it with gguf_packed = True.")
+    return {**kwargs, GGUF_PACKED_KWARG: True}
+
+
+def _forget_load_probes():
+    try:
+        from .loader_utils import _LOAD_PROBE_MEMO
+    except Exception:
+        return
+    memo = _LOAD_PROBE_MEMO.get()
+    if memo is not None:
+        memo.clear()
+
+
+def _progress_bars_disabled():
+    try:
+        from huggingface_hub.utils import are_progress_bars_disabled
+        return are_progress_bars_disabled()
+    except Exception:
+        return True
+
+
+def _enable_progress_bars():
+    try:
+        from huggingface_hub.utils import enable_progress_bars
+        enable_progress_bars()
+    except Exception:
+        pass
+
+
+def _remember_gguf_load(
+    model,
+    gguf_file,
+    subfolder = None,
+):
+    """Keep the `gguf_file` (and whether it loaded packed) on `model`, so adapter saves record it for the reload."""
+    try:
+        packed = bool(is_gguf_packed_model(model))
+        gguf_file = os.fspath(gguf_file)
+        if subfolder:
+            # Base-relative: a `subfolder` reload kwarg would also move where PEFT reads the adapter.
+            gguf_file = f"{os.fspath(subfolder).replace(os.sep, '/').strip('/')}/{gguf_file}"
+        model._unsloth_gguf_load_args = {"gguf_file": gguf_file, "gguf_packed": packed}
+    except Exception:
+        return
+    _install_adapter_gguf_record()
+
+
+_ADAPTER_GGUF_RECORD = "_unsloth_adapter_gguf_record"
+
+
+def write_adapter_gguf_record(
+    peft_model,
+    save_directory,
+    selected_adapters = None,
+):
+    """Write the GGUF the base was loaded from beside each adapter a PEFT save just wrote (ADAPTER_GGUF_RECORD)."""
+    import json
+
+    # PeftModel forwards attribute reads to its base: a fresh LoRA keeps the record on the base, a reloaded adapter on
+    # the PeftModel itself.
+    record = getattr(peft_model, "_unsloth_gguf_load_args", None)
+    if not record:
+        return []
+    names = list(selected_adapters) if selected_adapters is not None else None
+    if names is None:
+        names = list(getattr(peft_model, "peft_config", None) or ()) or ["default"]
+    written = []
+    for name in names:
+        directory = (
+            os.fspath(save_directory) if name == "default" else os.path.join(save_directory, name)
+        )
+        if not os.path.isfile(os.path.join(directory, "adapter_config.json")):
+            continue
+        path = os.path.join(directory, ADAPTER_GGUF_RECORD)
+        try:
+            with open(path, "w", encoding = "utf-8") as f:
+                json.dump(record, f, indent = 1, sort_keys = True)
+            written.append(path)
+        except Exception:
+            continue
+    return written
+
+
+def _install_adapter_gguf_record():
+    """Idempotent: every PeftModel.save_pretrained of a model loaded from a GGUF records that GGUF."""
+    try:
+        from peft import PeftModel
+    except Exception:
+        return
+    save = PeftModel.save_pretrained
+    if getattr(save, _ADAPTER_GGUF_RECORD, False):
+        return
+
+    @functools.wraps(save)
+    def save_pretrained(self, save_directory, *args, **kwargs):
+        out = save(self, save_directory, *args, **kwargs)
+        if kwargs.get("is_main_process", True):
+            write_adapter_gguf_record(self, save_directory, kwargs.get("selected_adapters"))
+        return out
+
+    setattr(save_pretrained, _ADAPTER_GGUF_RECORD, True)
+    PeftModel.save_pretrained = save_pretrained
 
 
 def gguf_packed_config_scope(fn):
@@ -1300,6 +1486,12 @@ def gguf_packed_config_scope(fn):
             try:
                 return fn(*args, **kwargs)
             except Exception as error:
+                # An adapter trained on a GGUF records the file (its base holds only GGUFs): load that one.
+                retry = recorded_gguf_retry_kwargs(model_name, kwargs)
+                if retry is not None:
+                    # Same load-probe scope: the failed base config probe is memoized.
+                    _forget_load_probes()
+                    return wrapper(*args, **retry)
                 hint = gguf_only_base_hint(
                     os.fspath(model_name),
                     kwargs.get("token"),
@@ -1317,6 +1509,8 @@ def gguf_packed_config_scope(fn):
         }
         gguf_file, name = kwargs["gguf_file"], os.fspath(model_name)
         _install_autoconfig_hook()
+        # Before the load: patch_saving_functions captures the bound save_pretrained of an adapter it reloads.
+        _install_adapter_gguf_record()
         # A saved adapter loads its base by `base_model_name_or_path`: that is where the GGUF and its config are.
         names = {name}
         base = adapter_base(
@@ -1334,13 +1528,36 @@ def gguf_packed_config_scope(fn):
                 with _extra_gguf_config_archs():
                     loaded = fn(*args, **kwargs)
             else:
-                # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
-                with _extra_gguf_tokenizer_overrides():
-                    loaded = fn(*args, **kwargs)
+                from ._utils import _GGUF_DENSE_NOTES, flush_gguf_dense_notes
+
+                bars_were_off = _progress_bars_disabled()
+                notes = _GGUF_DENSE_NOTES.set([])
+                try:
+                    # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
+                    with _extra_gguf_tokenizer_overrides():
+                        loaded = fn(*args, **kwargs)
+                    flush_gguf_dense_notes()
+                except Exception as error:
+                    packed = gguf_packed_retry_kwargs(error, kwargs)
+                    if packed is None:
+                        flush_gguf_dense_notes()
+                        raise
+                    # The failed probe left the loader's progress bars off, and its config errors memoized.
+                    if not bars_were_off:
+                        _enable_progress_bars()
+                    _forget_load_probes()
+                    _GGUF_DENSE_NOTES.reset(notes)
+                    notes = None
+                    with _extra_gguf_config_archs():
+                        loaded = fn(*args, **packed)
+                finally:
+                    if notes is not None:
+                        _GGUF_DENSE_NOTES.reset(notes)
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
         restore_gguf_rope_freqs(model, name, gguf_file, **where)
+        _remember_gguf_load(model, gguf_file, where["subfolder"])
         return loaded
 
     return wrapper
@@ -3550,6 +3767,8 @@ def _base_state_items(model, dtype):
 
 
 def _base_state_items_of(base, dtype, resident):
+    # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
+    tables = _frozen_tables(base, dtype)
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
@@ -3589,6 +3808,62 @@ def _base_state_items_of(base, dtype, resident):
             continue
         seen.add(name)
         yield name, value
+    # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
+    # save_pretrained: without their decoded rows the saved model reloads a random table.
+    for name, module, out_dtype, nbytes in tables:
+        if name in seen:
+            continue
+        seen.add(name)
+        _check_host_room(name, out_dtype, nbytes)
+        value = torch.empty((module.num_embeddings, *module.row_shape), dtype = out_dtype)
+        chunk = 1 << 20
+        for lo in range(0, module.num_embeddings, chunk):
+            ids = torch.arange(lo, min(lo + chunk, module.num_embeddings))
+            value[lo : lo + ids.numel()] = module.frozen_table_store.gather(
+                ids, dtype = out_dtype
+            ).cpu()
+        yield name, value
+
+
+def _frozen_tables(base, dtype):
+    try:
+        from unsloth_zoo.frozen_table_store import _decoded_export_name, iter_frozen_table_modules
+    except ImportError:
+        return []
+    tables = []
+    for module_name, module in iter_frozen_table_modules(base):
+        suffix = _decoded_export_name(module)
+        if not suffix or module.frozen_table_store is None:
+            continue
+        name = f"{module_name}.{suffix}" if module_name else suffix
+        name = name.replace(".base_layer", "").replace(".original_module", "")
+        out_dtype = (
+            dtype
+            if dtype is not None and module.table_dtype.is_floating_point
+            else module.table_dtype
+        )
+        nbytes = (
+            module.num_embeddings
+            * math.prod(module.row_shape)
+            * torch.empty((), dtype = out_dtype).element_size()
+        )
+        _check_host_room(name, out_dtype, nbytes)
+        tables.append((name, module, out_dtype, nbytes))
+    return tables
+
+
+def _check_host_room(name, out_dtype, nbytes):
+    try:
+        from unsloth_zoo.frozen_table_store import _available_host_bytes
+    except ImportError:
+        return
+    available = _available_host_bytes()
+    if available and nbytes > 0.9 * available:
+        raise RuntimeError(
+            f"Unsloth: the 16-bit base needs the decoded frozen table {name} ({nbytes / 2**30:.1f} GiB in "
+            f"{out_dtype}), more than the {available / 2**30:.1f} GiB of free host RAM. Save the LoRA adapter "
+            "instead, or merge on a machine with more RAM."
+        )
 
 
 _CHECKPOINT_FILES = (

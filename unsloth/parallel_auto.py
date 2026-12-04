@@ -173,6 +173,8 @@ _OPTIM_STATE_BYTES = {
     "paged_ademamix_32bit": 12,
     "ademamix_8bit": 3,
     "paged_ademamix_8bit": 3,
+    # 4-bit codes for m and v plus a float32 scale per 128 elements each (optimizers/adamw_4bit.py)
+    "adamw_4bit_unsloth": 1.0625,
 }
 
 
@@ -1939,6 +1941,10 @@ def _trainer_optim(training_args, optimizer = None):
         item.partition("=")[0] == "unsloth_adamw_flash" for item in optim_args.split(",")
     ):
         return "adamw_flash"
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_adamw_4bit" for item in optim_args.split(",")
+    ):
+        return "adamw_4bit_unsloth"
     if optim == "adamw_torch" and any(
         item.partition("=")[0] == "unsloth_muon" for item in optim_args.split(",")
     ):

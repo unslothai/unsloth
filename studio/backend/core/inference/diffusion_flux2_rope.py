@@ -12,6 +12,7 @@ import threading
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FLUX2_FUSED_ROPE_ENV = "UNSLOTH_DIFFUSION_FLUX2_FUSED_ROPE"
 _MODULE = "diffusers.models.transformers.transformer_flux2"
@@ -181,11 +182,9 @@ def _fused_apply_rotary_emb(
     use_real_unbind_dim: int = -1,
     sequence_dim: int = 2,
 ):
-    import torch
-
     stock = _STOCK.get(_ATTR) or _ORIGINAL[0]
     # Checked before _kernel(): Dynamo graph-breaks on Triton's import path, so a compiled block stays whole on stock.
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return stock(
             x,
             freqs_cis,

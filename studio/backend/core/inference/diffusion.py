@@ -3685,6 +3685,13 @@ def _calibrated_activation(
         return None
 
 
+def _unpriced_reference_activation(fam: Any, target: Any) -> Any:
+    """Measured table for a family with unpriced references (FLUX.2 Klein), else None; planner residency only."""
+    if not _references_unpriced(fam):
+        return None
+    return _calibrated_activation(fam, target, unpriced_references_ok = True, fp32_scaled = True)
+
+
 def _quadratic_attention(
     target: Any,
     engaged_backend: Optional[str] = None,
@@ -4893,8 +4900,11 @@ def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> A
         return None
     pipe = getattr(state, "pipe", None)
     model_offload = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_MODEL
+    resident = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_NONE
+    # A whole-module compile stops only by a freeze, which needs a resident denoiser.
+    stoppable = getattr(bg, "stoppable", None)
     if (
-        bg.yields()
+        (bg.yields() or (resident and callable(stoppable) and stoppable()))
         and not model_offload
         and not _has_active_lora(loras)
         and not getattr(pipe, "_unsloth_loras", ())
@@ -6117,6 +6127,9 @@ class DiffusionBackend:
                 )
                 if missing:
                     te_reason = f"{missing}, and the fp8 fallback cannot run here ({te_reason})"
+                elif te_effective != normalize_te_quant(te_mode):
+                    from .diffusion_te_prequant import explicit_int8_fp8_fallback_reason
+                    te_reason = explicit_int8_fp8_fallback_reason(fam, target, te_reason)
         elif te_quant_needs_resident_weights(te_effective) and _memory_request_forces_offload(
             memory_mode, cpu_offload
         ):
@@ -16028,8 +16041,9 @@ class DiffusionBackend:
             module = getattr(pipe, name, None)
             if not isinstance(module, torch.nn.Module):
                 continue
+            stored = getattr(torch, str(decision.storage_dtypes[name]), None)
             if resident:
-                cast_resident_(module, device, dtype)
+                cast_resident_(module, device, dtype, stored_dtype = stored)
                 info["components"][name] = "cast on device"
             elif name.startswith("text_encoder"):
                 mib = prepare_streamed_encoder_(module, dtype)
@@ -16039,7 +16053,9 @@ class DiffusionBackend:
                 info["components"][name] = "converted"
             elif getattr(decision, "dense_denoiser", False):
                 # the float16 weights each call sees are the ones the dense load converts once, so output is unchanged
-                mib = prepare_streamed_encoder_(module, dtype, keep_mapping = False)
+                mib = prepare_streamed_encoder_(
+                    module, dtype, keep_mapping = False, stored_dtype = stored
+                )
                 info["components"][name] = (
                     f"{MAPPED_DENOISER_PREFIX} {decision.storage_dtypes[name]}, layerwise cast to "
                     f"{str(dtype).replace('torch.', '')} ({mib} MiB)"
@@ -16056,6 +16072,7 @@ class DiffusionBackend:
                         keep_device = "cpu",
                         act_int8 = act_int8,
                         spill_dir = spill_to,
+                        stored_dtype = stored,
                     )
                 except OSError as exc:
                     if spill_to is None:
@@ -16495,6 +16512,9 @@ class DiffusionBackend:
                 calibrated_activation = _calibrated_activation(fam, target, fp32_scaled = True)
                 if probe_calibration
                 else activation,
+                unpriced_reference_activation = _unpriced_reference_activation(fam, target)
+                if probe_calibration
+                else None,
             )
 
         if resident_replan:

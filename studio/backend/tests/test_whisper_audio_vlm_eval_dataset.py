@@ -19,6 +19,11 @@ from unittest.mock import MagicMock  # noqa: E402
 
 import pytest  # noqa: E402
 
+try:  # noqa: E402
+    from ._muon_stand_in import use_muon_stand_in
+except ImportError:
+    from _muon_stand_in import use_muon_stand_in
+
 
 _STUBBED: list[str] = []
 
@@ -430,6 +435,7 @@ def _drive_whisper_branch(
     """Runs the real Whisper _train_worker; only train() is stubbed, so args are real objects."""
     transformers = pytest.importorskip("transformers")
     torch = pytest.importorskip("torch")
+    use_muon_stand_in(monkeypatch)
 
     monkeypatch.setattr(transformers.Seq2SeqTrainer, "train", lambda self, **kw: None)
     monkeypatch.setattr(tmod, "_drop_hf_stdout_callbacks", lambda trainer: None)

@@ -30,6 +30,7 @@ from typing import Any, Optional
 
 from . import diffusion_vae_fused as fused
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 STRIPS_ENV = "UNSLOTH_FLUX_VAE_STRIPS"
 FULL_MAP_ENV = "UNSLOTH_FLUX_VAE_FULL_MAP"
@@ -1039,7 +1040,7 @@ def _call_ok(decoder: Any, z: Any) -> bool:
         and decoder.conv_out.weight.device == z.device
         and not decoder.training
         and not torch.is_grad_enabled()
-        and not torch.compiler.is_compiling()
+        and not _thread_compiling()
     )
 
 

@@ -65,10 +65,19 @@ def _lm_builds(config: dict) -> bool:
     return find_spec(f"mlx_lm.models.{package}") is not None
 
 
+def install_mlx_model_aliases() -> None:
+    try:
+        from core.inference.mlx_qwen4_moe import patch_qwen4_moe
+        patch_qwen4_moe()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("MLX model aliases not installed: %s", exc)
+
+
 def unsupported_model_type(config) -> Optional[str]:
     """The ``model_type`` neither installed mlx-vlm nor mlx-lm has a module for, else None (also if inconclusive)."""
     if not isinstance(config, dict) or config.get("model_file"):
         return None
+    install_mlx_model_aliases()
     model_type = config.get("model_type")
     if not isinstance(model_type, str) or not model_type:
         return None

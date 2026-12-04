@@ -14,6 +14,7 @@ import os
 import re
 import types
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 PERTAP_ENV = "UNSLOTH_VIDEO_VAE_MPS_PERTAP"
 # torch from which MPS Conv3d is native-speed (measured on 2.14.1, M5 Max).
@@ -182,7 +183,7 @@ def _pertap_eligible(conv: Any, x: Any) -> bool:
     import torch
 
     # is_compiling first: a traced env read guards on the env value and recompiles when it flips
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return False
     mode = _mode()
     if mode == "off":

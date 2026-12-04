@@ -22,6 +22,7 @@ import types
 import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 MULTIGPU_ENV = "UNSLOTH_DIFFUSION_MULTIGPU"
 CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL"
@@ -4738,7 +4739,7 @@ class CfgParallelRouter:
         torch = _torch()
         module = self.module_ref()
         allowed, joins_all = _batch_split_kwargs(module)
-        if allowed is None or _batch_split_disabled() or torch.compiler.is_compiling():
+        if allowed is None or _batch_split_disabled() or _thread_compiling():
             return None
         if getattr(module, "_compiled_call_impl", None) is not None:
             return self._skip_split("denoiser is compiled whole")
@@ -5458,7 +5459,7 @@ class UnetCfgParallelRouter(CfgParallelRouter):
             self._pairing
             or self.disabled_reason is not None
             or _background_compile_call()
-            or torch.compiler.is_compiling()
+            or _thread_compiling()
             # compiled whole after the router was installed (a deferred speed profile): its graph owns the call
             or getattr(module, "_compiled_call_impl", None) is not None
         ):

@@ -7,6 +7,7 @@ Parts' weights are views of the merged codes (in-place writes reach both). int8 
 from __future__ import annotations
 
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 MERGED_QUANT_LINEARS_ENV = "UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS"
 _KIND = "Float8Tensor"
@@ -159,11 +160,10 @@ def merge(linears: tuple) -> Optional[MergedLinears]:
 
 def live(rec: Any, linears: tuple, device: Any) -> bool:
     """Traced: attribute reads and identity checks only."""
-    import torch
 
     if rec is None or len(rec.parts) != len(linears):
         return False
-    eager = not torch.compiler.is_compiling()
+    eager = not _thread_compiling()
     for part, lin, view, (qdata, scale) in zip(rec.parts, linears, rec.views, rec.payloads):
         if part is not lin or lin.weight is not view or not _plain(lin):
             return False
