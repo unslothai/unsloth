@@ -4886,7 +4886,12 @@ def _auto_streamed_eager_int8_reason(
             != TQ_INT8
         ):
             return None
+        from .diffusion_native_quant import int8_rotation_group
         from .diffusion_native_w8a8_cuda import eager_route_ready
+
+        # the build must make rotated W8A8 layers: weight-only or unrotated int8 never takes the eager route
+        if not native_int8_act(target) or int8_rotation_group() <= 0:
+            return None
 
         if not eager_route_ready(getattr(target, "ordinal", None)):
             return None

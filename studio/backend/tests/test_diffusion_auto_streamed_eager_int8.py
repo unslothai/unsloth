@@ -31,7 +31,7 @@ def d(monkeypatch):
     return mod, state, target
 
 
-def test_low_vram_without_compile_picks_int8_where_the_route_serves(d):
+def test_low_vram_without_compile_picks_int8_where_the_route_serves(d, monkeypatch):
     mod, state, target = d
     fam = types.SimpleNamespace(name = "flux.3-klein")
     pick = mod._auto_streamed_eager_int8_reason
@@ -51,6 +51,11 @@ def test_low_vram_without_compile_picks_int8_where_the_route_serves(d):
     state["native"] = None
     assert pick(target, fam, "low_vram", "default") is None
     state["native"] = "int8"
+    for env in ("UNSLOTH_NATIVE_INT8_ACT", "UNSLOTH_NATIVE_INT8_ROT"):
+        monkeypatch.setenv(env, "0")
+        assert pick(target, fam, "low_vram", "default") is None
+        monkeypatch.delenv(env)
+    assert pick(target, fam, "low_vram", "default") is not None
     assert (
         pick(target, types.SimpleNamespace(name = "qwen-image-2.1"), "low_vram", "default")
         is not None
