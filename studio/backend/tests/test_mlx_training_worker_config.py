@@ -148,7 +148,6 @@ def test_mlx_studio_optimizer_aliases_are_explicit(monkeypatch):
     ),
 )
 def test_mlx_studio_runs_cuda_only_ui_optimizers_as_adamw(monkeypatch, name):
-    # The UI labels every CUDA-only optimizer AdamW on Mac; the zoo normalizer refuses these names.
     monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.trainer", None)
     assert _normalize_mlx_studio_optimizer(name) == "adamw"
 
