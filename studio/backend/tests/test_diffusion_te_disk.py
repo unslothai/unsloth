@@ -48,8 +48,10 @@ def _snapshot(
     *,
     symlinks = True,
     rev = "r1",
+    xet_layout = False,
 ):
-    """A Hub cache snapshot of ``repo`` holding ``files`` ({rfilename: bytes}); blobs named by sha256 as the Hub does."""
+    """A Hub cache snapshot of ``repo`` holding ``files`` ({rfilename: bytes}); blobs named by sha256 as
+    huggingface_hub < 1 does, or (``xet_layout``) by Xet hash in the shared ``<cache>/blobs/<2 hex>/`` store of 1.x."""
     repo_dir = root / f"models--{repo.replace('/', '--')}"
     snap = repo_dir / "snapshots" / rev
     (repo_dir / "refs").mkdir(parents = True, exist_ok = True)
@@ -59,7 +61,12 @@ def _snapshot(
         dest = snap / name
         dest.parent.mkdir(parents = True, exist_ok = True)
         if symlinks:
-            blob = repo_dir / "blobs" / hashlib.sha256(data).hexdigest()
+            if xet_layout:
+                key = hashlib.sha256(b"xet" + data).hexdigest()
+                blob = root / "blobs" / key[:2] / key
+                blob.parent.mkdir(parents = True, exist_ok = True)
+            else:
+                blob = repo_dir / "blobs" / hashlib.sha256(data).hexdigest()
             blob.write_bytes(data)
             dest.symlink_to(blob)
         else:
@@ -117,6 +124,7 @@ def tiny(monkeypatch):
     """A twin group over a tiny encoder: repo ``o/Base`` holds two shards, ``o/Turbo`` one file."""
     model, config, single, shards, index, digest = _tiny_encoder_files()
     sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
+    xet = lambda b: hashlib.sha256(b"xet" + b).hexdigest()  # noqa: E731 - a stand-in Xet file hash
     group = twins.TwinGroup(
         component = "text_encoder",
         tensor_digest = digest,
@@ -124,14 +132,24 @@ def tiny(monkeypatch):
             twins.TwinCopy(
                 repos = ("o/Base", "m/Base"),
                 files = (
-                    ("model-00001-of-00002.safetensors", len(shards[0]), sha(shards[0])),
-                    ("model-00002-of-00002.safetensors", len(shards[1]), sha(shards[1])),
+                    (
+                        "model-00001-of-00002.safetensors",
+                        len(shards[0]),
+                        sha(shards[0]),
+                        xet(shards[0]),
+                    ),
+                    (
+                        "model-00002-of-00002.safetensors",
+                        len(shards[1]),
+                        sha(shards[1]),
+                        xet(shards[1]),
+                    ),
                 ),
                 index = "model.safetensors.index.json",
             ),
             twins.TwinCopy(
                 repos = ("o/Turbo", "m/Turbo-FP8"),
-                files = (("model.safetensors", len(single), sha(single)),),
+                files = (("model.safetensors", len(single), sha(single), xet(single)),),
             ),
         ),
     )
@@ -165,7 +183,7 @@ def test_the_qwen_image_21_encoder_pins_cover_both_releases_and_their_mirrors():
     assert {fam.base_repo, *fam.named_variant_bases} <= repos
     assert {"unsloth/Qwen-Image-2.1", "unsloth/Qwen-Image-2.1-Turbo-FP8"} <= repos
     # Same tensor bytes either way: 750 tensors, 17,534,247,392 bytes of data; only the headers differ in size.
-    sizes = [sum(size for _n, size, _s in c.files) for c in group.copies]
+    sizes = [sum(size for _n, size, _s, _x in c.files) for c in group.copies]
     assert all(17_534_247_392 < s < 17_534_247_392 + 5 * 2**20 for s in sizes)
 
 
@@ -502,3 +520,16 @@ def test_an_hf_xet_writer_error_while_too_little_is_free_counts_as_a_full_disk(m
     # enough room: a writer error is not called a full disk
     monkeypatch.setattr(shutil, "disk_usage", lambda p: types.SimpleNamespace(free = 50_000_000_000))
     assert tpq.disk_full_detail(text, src, downloading = True) is None
+
+
+def test_huggingface_hub_1x_xet_named_blobs_are_verified(tiny, _hub_cache):
+    """huggingface_hub 1.x names a cached blob by its Xet file hash (L4 run: the twin was refused on the sha256)."""
+    base = _snapshot(_hub_cache, "o/Base", tiny.base_files, xet_layout = True)
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
+
+
+def test_the_real_pins_carry_both_hashes():
+    group = next(g for g in twins.TWIN_GROUPS if g.component == "text_encoder")
+    for copy in group.copies:
+        for _name, _size, sha, xet in copy.files:
+            assert len(sha) == len(xet) == 64 and sha != xet

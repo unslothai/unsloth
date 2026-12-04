@@ -31,8 +31,9 @@ class TwinCopy:
     """One stored copy: the repos that hold it byte-identically (upstream and mirror) and its weight files."""
 
     repos: tuple[str, ...]
-    # (name inside the component folder, size, LFS sha256)
-    files: tuple[tuple[str, int, str], ...]
+    # (name inside the component folder, size, LFS sha256, Xet file hash): huggingface_hub names a cached blob by
+    # the first before 1.x and by the second from 1.x (``<cache>/blobs/<2 hex>/<hash>``)
+    files: tuple[tuple[str, int, str, str], ...]
     index: Optional[str] = None
 
 
@@ -55,21 +56,25 @@ _QWEN21_TE = TwinGroup(
                     "model-00001-of-00004.safetensors",
                     4998056552,
                     "dde00291b5f7fb92013895310a3da0ddba78674df9f10d505d375243dc01fc6f",
+                    "b084d33909ab635a3d94810bb7076bce2f9ac4e1d763df6a53ac8034c31fc930",
                 ),
                 (
                     "model-00002-of-00004.safetensors",
                     4915962464,
                     "9047faccc0a6d98496a52d55f27be1c94a9c259d1e283fbea0128d054a948d42",
+                    "5f45ed80ac4d9d5bff9f9fce29fcc05fdfb859bc701180c97a1b1a12768883cd",
                 ),
                 (
                     "model-00003-of-00004.safetensors",
                     4915962496,
                     "8c54187654c0176b73ae73785bf791dc9a14c9df7fb4310083a09d42048cb57e",
+                    "3e72c3c4e3880fb535950ba95c61ca175ff6771aeddedb5a039a200bd7671240",
                 ),
                 (
                     "model-00004-of-00004.safetensors",
                     2704357976,
                     "5311532aaaeae3259eb6a7b2c600636be1159adf7ded35f53579f7d0e7d43cdd",
+                    "3dfa9e4d464463af2f67570930c1bdceefaa9a3e2a846d4226a278668f086608",
                 ),
             ),
             index = "model.safetensors.index.json",
@@ -81,6 +86,7 @@ _QWEN21_TE = TwinGroup(
                     "model.safetensors",
                     17534340584,
                     "a1eee8233f3063466dd3b06e857b0a2cf13a77c543908374771d51a546beb2e0",
+                    "7ea4519839c2c16e21cb0fe44b45e93ff858bfdf84fdf0e0e99137712534e875",
                 ),
             ),
         ),
@@ -176,9 +182,9 @@ def tensor_digest(paths: Iterable[Any]) -> Optional[str]:
 
 
 def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
-    """Sizes always; the LFS sha256 from the blob name where the cache keeps blobs, else the tensor digest."""
+    """Sizes always; the blob name where the cache keeps blobs (LFS sha256 or Xet hash), else the tensor digest."""
     unhashed = False
-    for path, (_name, size, sha) in zip(paths, copy.files):
+    for path, (_name, size, sha, xet) in zip(paths, copy.files):
         try:
             if os.path.getsize(path) != size:
                 return False
@@ -186,7 +192,7 @@ def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
         except OSError:
             return False
         if _SHA256_RE.match(blob):
-            if blob != sha:
+            if blob not in (sha, xet):
                 return False
         else:
             # A cache without symlinks keeps the file under its own name.
@@ -195,7 +201,7 @@ def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
 
 
 def _cached_copy_folder(group: TwinGroup, copy: TwinCopy) -> Optional[str]:
-    names = [f"{group.component}/{name}" for name, _s, _h in copy.files]
+    names = [f"{group.component}/{name}" for name, _s, _h, _x in copy.files]
     if copy.index:
         names.append(f"{group.component}/{copy.index}")
     for repo in copy.repos:
@@ -273,7 +279,7 @@ def twin_plan_drop(
             for name, meta in listed.items()
             if name.startswith(prefix) and name.endswith((".safetensors", ".bin"))
         }
-        pinned = {name: (size, sha) for name, size, sha in own.files}
+        pinned = {name: (size, sha) for name, size, sha, _xet in own.files}
         if set(weights) != set(pinned):
             continue
         if any(
