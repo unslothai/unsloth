@@ -98,7 +98,10 @@ def test_a_stop_from_outside_is_not_an_mtp_crash(code):
         (0xC0000005, IDLE_TAIL),  # access violation
         (-9, IDLE_TAIL),  # SIGKILL: an OOM kill, so the drafter may be why
         (1, IDLE_TAIL + ["12.03.340.052 E llama_decode: failed to decode, ret = -3"]),
-        (1, IDLE_TAIL + ["\x1b[31m12.03.340.052 \x1b[0mE llama_decode: failed, ret = -3"]),  # coloured
+        (
+            1,
+            IDLE_TAIL + ["\x1b[31m12.03.340.052 \x1b[0mE llama_decode: failed, ret = -3"],
+        ),  # coloured
         (0xFFFFFFFF, IDLE_TAIL + ["GGML_ASSERT(n_tokens <= n_batch) failed"]),
     ],
 )
