@@ -217,12 +217,11 @@ def test_large_inputs_keep_the_row_budget(monkeypatch):
             9216,
             3072,
             4176,
-        ),  # FLUX.3 klein ff.linear_out at 1024^2: int32 budget split it at 3640 rows
-        (512, 16384, 4096),  # wide output: the int32 budget scaled with N, the codes only hold K
+        ),  # FLUX.3 klein ff.linear_out at 1024^2
+        (512, 16384, 4096),
     ],
 )
 def test_cutlass_rows_are_budgeted_by_codes_not_int32(monkeypatch, in_f, out_f, rows):
-    """No int32 [M, N] on this path: a 1024^2 call is one codes step and one GEMM, no chunk copies."""
     layer = _layer(rot = None, in_f = in_f, out_f = out_f)
     _plan(layer, 2, 4)
     calls = []
@@ -246,7 +245,6 @@ def test_cutlass_rows_are_budgeted_by_codes_not_int32(monkeypatch, in_f, out_f, 
 
 
 def test_cutlass_budget_still_splits_huge_row_counts(monkeypatch):
-    """The codes stay bounded: past the byte budget the rows still go in chunks."""
     layer = _layer(rot = None, in_f = 9216, out_f = 64)
     _plan(layer, 2, 4)
     limit = nq._CUT16_CHUNK_BYTES // (3 * 9216)
@@ -274,7 +272,7 @@ def test_a_chunk_whose_race_kept_cublas_declines_before_any_code(monkeypatch):
     """Chunks below the large-M race read the small slot: if it kept cuBLAS, the whole call declines up front."""
     layer = _layer()
     _plan(layer, None, 4)
-    monkeypatch.setattr(nq, "_CUT16_CHUNK_BYTES", 3 * 512 * 800)  # chunks of under 1024 rows
+    monkeypatch.setattr(nq, "_CUT16_CHUNK_BYTES", 3 * 512 * 800)
     calls = []
     nq._FUSED_STATE["codes"] = _codes_spy(calls)
     monkeypatch.setattr(cut, "native_gemm", lambda *a: pytest.fail("no CUTLASS launch"))
@@ -362,7 +360,6 @@ def test_cutlass16_gemm_fault_still_falls_back(monkeypatch):
 
 @pytest.mark.parametrize("ineligible", [True, False])
 def test_int_mm_fallback_keeps_the_int32_row_budget(monkeypatch, ineligible):
-    """One codes step at 4096 x 16384 out, but the fallback's int32 product still goes in budgeted rows."""
     layer = _layer(rot = None, in_f = 512, out_f = 16384)
     _plan(layer, 2, 4)
     nq._FUSED_STATE["codes"] = lambda x2, rot_h: (

@@ -39,8 +39,7 @@ _INT_MM_MIN_ROWS = 17
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Compiled linear holds int32 acc + output chunk (6 B/elem); eager's row budget keeps its peak <= eager's (#15183 used 4x).
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
-# The sm75 CUTLASS path holds no int32 [M, N] and writes its output once: per row only the codes step's rotated fp16
-# copy plus the int8 codes (3 B per input feature), held to the fused path's byte budget (6 B * its elements).
+# Codes step: 3 B per input feature per row (rotated fp16 + int8), no int32 [M, N]; the fused path's byte budget.
 _CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
 _CUT16_ROW_BYTES_PER_IN = 3
 # ``0`` keeps eager CUDA W8A8 kernels instead of one compiled function per linear.
@@ -878,7 +877,6 @@ def native_linear_class():
             )
             if not entry:
                 return None
-            # Rows per chunk from what this path holds (codes, never an int32 accumulator), so a 1024^2 call is one GEMM.
             chunk = _CUT16_CHUNK_BYTES // (_CUT16_ROW_BYTES_PER_IN * max(1, self.in_features))
             parts = (
                 (x2,)
@@ -931,7 +929,7 @@ def native_linear_class():
                     raise  # as for the codes: _int_mm needs more, and every plan stays valid
                 except Exception:  # noqa: BLE001 - the same maths in eager below
                     _cut._NATIVE_PLAN.clear()
-            # The codes budget skips the int32 [M, N]: this fallback keeps the fused path's row budget.
+            # This fallback makes an int32 [M, N] product: its rows keep the fused path's int32 budget.
             acc_rows = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
             n = -(-xq.shape[0] // max(acc_rows, 2 * _INT_MM_MIN_ROWS))
             if n == 1:
