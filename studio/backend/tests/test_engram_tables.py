@@ -1258,6 +1258,37 @@ class TestSingleFileQuants:
         assert variants[1].engram_precision is None
         assert remembered == {"ud-iq1_s": "IQ4_NL"}
 
+    def test_a_downloaded_quant_is_named_from_the_copy_a_load_reuses(self, monkeypatch):
+        import hub.utils.gguf_lookup_tables as glt
+        from hub.services.models import gguf_variants as gv
+
+        # The published header carries Q8_0; the older cached copy a load reuses, IQ4_NL.
+        monkeypatch.setattr(gv, "_reused_variant_gguf", lambda *a: "/cache/old.gguf")
+        monkeypatch.setattr(
+            glt, "local_lookup_info", lambda *a: ("qwen4exp", SINGLE_TABLES["IQ4_NL"] - 192)
+        )
+        answer = self._answer(downloaded = True, lookup_table_bytes = SINGLE_TABLES["Q8_0"] - 192)
+        variants = self._list(monkeypatch, answer, {}).response.variants
+        assert variants[0].engram_precision == "IQ4_NL"
+        assert variants[0].engram_ready == ["IQ4_NL"]
+
+    def test_a_download_with_another_table_fetches_it_beside_the_quant(self):
+        files = [(SINGLE_QUANT, 20000000000)] + [
+            (_single_table_name(p), s) for p, s in SINGLE_TABLES.items()
+        ]
+        siblings = [
+            SimpleNamespace(rfilename = n, size = s, lfs = {"sha256": f"sha-{i}"})
+            for i, (n, s) in enumerate(files)
+        ]
+        plan = build_gguf_variant_plans(siblings)["ud-iq1_s"]
+        swapped = plan.with_engram("Q8_0")
+        assert swapped.target_filenames == (SINGLE_QUANT, _single_table_name("Q8_0"))
+        assert swapped.download_size_bytes == 20000000000 + SINGLE_TABLES["Q8_0"]
+        assert swapped.with_engram("BF16").target_filenames == (
+            SINGLE_QUANT,
+            _single_table_name("BF16"),
+        )
+
     def test_a_quant_not_on_disk_is_named_but_has_nothing_ready(self, monkeypatch):
         answer = self._answer(downloaded = False, lookup_table_bytes = SINGLE_TABLES["Q8_0"] - 192)
         variants = self._list(monkeypatch, answer, {}).response.variants

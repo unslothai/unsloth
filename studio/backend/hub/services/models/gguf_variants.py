@@ -1612,6 +1612,24 @@ def _local_variant_gguf(
     return None
 
 
+def _reused_variant_gguf(
+    answer: "VariantsAnswer",
+    repo_id: str,
+    variant,
+    local_path: Optional[str] = None,
+) -> Optional[str]:
+    """The cached GGUF a load of ``variant`` reuses (``cached_gguf_for_load``), else the row's own."""
+    if not is_local_path(repo_id) and _is_valid_repo_id(repo_id) and variant.quant:
+        try:
+            from core.inference.llama_cpp import cached_gguf_for_load
+            path = cached_gguf_for_load(repo_id, str(variant.quant))
+        except Exception:  # noqa: BLE001 -- fall back to the row's own file
+            path = None
+        if path:
+            return path
+    return _local_variant_gguf(answer, repo_id, variant, local_path)
+
+
 def _remote_lookup_bytes(
     repo_id: str,
     filename: str,
@@ -1783,6 +1801,14 @@ async def _with_single_file_engram(
         found: dict[int, int] = {}
         remote = []
         for index, v in todo:
+            if v.downloaded:
+                # The copy a load reuses, which may predate the header the pricing pass read.
+                path = await listing_thread(
+                    True, _reused_variant_gguf, answer, repo_id, v, local_path
+                )
+                if path:
+                    found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                    continue
             if int(v.lookup_table_bytes or 0) > 0:
                 found[index] = int(v.lookup_table_bytes)
                 continue
