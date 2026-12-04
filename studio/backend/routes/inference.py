@@ -16446,7 +16446,7 @@ def _gguf_memory_breakdown(
                 cache_type_kv,
                 extras,
                 os.environ,
-                mirror = _draft_flags_confirmed,
+                mirror = _draft_flags_confirmed and LlamaCppBackend._is_vulkan_backend(),
             )
             if _managed_draft_cache
             else None

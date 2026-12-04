@@ -211,6 +211,9 @@ class TestMtpReserveFollowsTheLoader:
             return real(self, *args, **kwargs)
 
         monkeypatch.setattr(LlamaCppBackend, "_estimate_mtp_overhead_bytes", record)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda _binary = None: True)
+        )
         out = _call_std_route(
             monkeypatch,
             path = gguf,

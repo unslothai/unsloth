@@ -7157,10 +7157,11 @@ def _draft_cache_type_to_emit(
     *,
     mirror: bool = True,
 ) -> Optional[str]:
-    """The requested draft KV type, else the main one: llama.cpp keeps a draft or MTP cache at f16 without -ctkd/-ctvd.
+    """The requested draft KV type, else (``mirror``) the main one: llama.cpp keeps a draft or MTP cache at f16 without -ctkd/-ctvd.
 
-    The mirror needs the main K and V to match (an MLA draft context refuses K != V) and stands
-    down when extras or env set either draft side."""
+    Callers mirror only on Vulkan: on CUDA (A100) a q4_0 draft KV saved 798 MiB but grew the draft
+    compute buffer by 896 MiB. The mirror needs the main K and V to match (an MLA draft context
+    refuses K != V) and stands down when extras or env set either draft side."""
     explicit = spec_draft_cache_type.strip().lower() if spec_draft_cache_type else None
     if explicit:
         return explicit if explicit in _VALID_KV_CACHE_TYPES else None
@@ -29289,7 +29290,11 @@ class LlamaCppBackend:
                     # Priced as the launch emits it, which needs the build's draft cache flags.
                     _budget_draft_cache = (
                         _draft_cache_type_to_emit(
-                            spec_draft_cache_type, cache_type_kv, extra_args, os.environ
+                            spec_draft_cache_type,
+                            cache_type_kv,
+                            extra_args,
+                            os.environ,
+                            mirror = is_vulkan_backend,
                         )
                         if server_caps.get("spec_draft_cache_k_flag")
                         and server_caps.get("spec_draft_cache_v_flag")
@@ -34035,7 +34040,11 @@ class LlamaCppBackend:
                         "Ignoring unsupported draft KV cache type %r", spec_draft_cache_type
                     )
                 _draft_cache_type = _draft_cache_type_to_emit(
-                    spec_draft_cache_type, self._cache_type_kv, extra_args, os.environ
+                    spec_draft_cache_type,
+                    self._cache_type_kv,
+                    extra_args,
+                    os.environ,
+                    mirror = is_vulkan_backend,
                 )
                 if _draft_cache_type and (
                     _args_run_a_draft_context(spec_flags)

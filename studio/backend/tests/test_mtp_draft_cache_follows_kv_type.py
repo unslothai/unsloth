@@ -32,16 +32,28 @@ def _value(cmd, flag):
     return values[-1] if values else None
 
 
+def _mtp_backend(
+    tmp_path,
+    caps = _DRAFT_CAPS,
+    vulkan = True,
+):
+    backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
+    backend.probe_server_capabilities = lambda _binary = None: dict(caps)
+    # The mirror is measured to help only on Vulkan; CUDA grows the draft compute buffer more.
+    backend._is_vulkan_backend = lambda _binary = None: vulkan
+    return backend, gguf
+
+
 def _launch(
     tmp_path,
     monkeypatch,
     caps = _DRAFT_CAPS,
+    vulkan = True,
     **kwargs,
 ):
     for name in ("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"):
         monkeypatch.delenv(name, raising = False)
-    backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
-    backend.probe_server_capabilities = lambda _binary = None: dict(caps)
+    backend, gguf = _mtp_backend(tmp_path, caps, vulkan)
     cmd = _launch_auto_spec(backend, gguf, **kwargs)["cmd"]
     assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp", cmd
     return cmd
@@ -53,6 +65,22 @@ def test_the_mtp_cache_takes_the_main_kv_type(tmp_path, monkeypatch, kv):
     assert _value(cmd, "--cache-type-k") == kv, cmd
     assert _value(cmd, "--spec-draft-type-k") == kv, cmd
     assert _value(cmd, "--spec-draft-type-v") == kv, cmd
+
+
+def test_a_cuda_or_hip_build_does_not_mirror(tmp_path, monkeypatch):
+    """On an A100 a q4_0 draft KV saved 798 MiB but grew the draft compute buffer by 896 MiB."""
+    cmd = _launch(tmp_path, monkeypatch, vulkan = False, cache_type_kv = "q4_0")
+    assert _value(cmd, "--cache-type-k") == "q4_0", cmd
+    assert "--spec-draft-type-k" not in cmd and "--spec-draft-type-v" not in cmd, cmd
+
+
+@pytest.mark.parametrize("vulkan", [True, False])
+def test_the_draft_cache_field_reaches_the_mtp_head_on_every_backend(tmp_path, monkeypatch, vulkan):
+    cmd = _launch(
+        tmp_path, monkeypatch, vulkan = vulkan, cache_type_kv = "q4_0", spec_draft_cache_type = "q8_0"
+    )
+    assert _value(cmd, "--spec-draft-type-k") == "q8_0", cmd
+    assert _value(cmd, "--spec-draft-type-v") == "q8_0", cmd
 
 
 def test_an_f16_or_unset_main_cache_adds_no_draft_flags(tmp_path, monkeypatch):
@@ -74,8 +102,7 @@ def test_a_user_draft_flag_stops_the_mirror(tmp_path, monkeypatch):
 
 
 def test_an_env_draft_type_stops_the_mirror(tmp_path, monkeypatch):
-    backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
-    backend.probe_server_capabilities = lambda _binary = None: dict(_DRAFT_CAPS)
+    backend, gguf = _mtp_backend(tmp_path)
     monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", "f16")
     cmd = _launch_auto_spec(backend, gguf, cache_type_kv = "q4_0")["cmd"]
     assert "--spec-draft-type-k" not in cmd and "--spec-draft-type-v" not in cmd, cmd
@@ -152,8 +179,7 @@ def test_the_budget_prices_the_field_over_an_inherited_draft_type(tmp_path, monk
     """argv beats env in llama.cpp, so the emitted field, not LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K, sizes K."""
     monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
     monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f32")
-    backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
-    backend.probe_server_capabilities = lambda _binary = None: dict(_DRAFT_CAPS)
+    backend, gguf = _mtp_backend(tmp_path)
     seen = []
     real = backend._estimate_mtp_overhead_bytes
 
@@ -173,8 +199,7 @@ def test_the_budget_prices_the_field_over_an_inherited_draft_type(tmp_path, monk
 def test_the_budget_keeps_an_inherited_draft_type_when_nothing_is_emitted(tmp_path, monkeypatch):
     monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
     monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f32")
-    backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
-    backend.probe_server_capabilities = lambda _binary = None: dict(_DRAFT_CAPS)
+    backend, gguf = _mtp_backend(tmp_path)
     seen = []
     real = backend._estimate_mtp_overhead_bytes
 

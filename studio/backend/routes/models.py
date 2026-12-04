@@ -3798,7 +3798,7 @@ async def get_kv_cache_estimate(
 
                         _draft_cache = spec_draft_cache_type
                         if not _draft_cache:
-                            # The launch mirrors only on a build with both flags; unconfirmed stays f16.
+                            # The launch mirrors only on a Vulkan build with both flags; else f16 stays.
                             try:
                                 _dc_caps = be.probe_server_capabilities() or {}
                             except Exception:
@@ -3807,6 +3807,7 @@ async def get_kv_cache_estimate(
                                 _dc_caps.get("found")
                                 and _dc_caps.get("spec_draft_cache_k_flag")
                                 and _dc_caps.get("spec_draft_cache_v_flag")
+                                and LlamaCppBackend._is_vulkan_backend()
                             ):
                                 _draft_cache = _draft_cache_type_to_emit(
                                     None, cache_type_kv, [], os.environ

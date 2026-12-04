@@ -4261,12 +4261,20 @@ class TestFourMoreLaunchNormalizations:
             gguf_dflash_file = None,
         )
         f16 = ri._gguf_memory_breakdown(config, target, n_ctx = 131072, cache_type_kv = "f16")
-        q4 = ri._gguf_memory_breakdown(config, target, n_ctx = 131072, cache_type_kv = "q4_0")
+
+        def q4_on(vulkan):
+            monkeypatch.setattr(
+                ri.LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda _binary = None: vulkan)
+            )
+            return ri._gguf_memory_breakdown(config, target, n_ctx = 131072, cache_type_kv = "q4_0")
+
         assert f16.drafter_runtime_bytes > 0
+        # Mirrored only on Vulkan, where it was measured to help.
+        assert q4_on(False).drafter_runtime_bytes == f16.drafter_runtime_bytes
         if managed:
-            assert q4.drafter_runtime_bytes < f16.drafter_runtime_bytes
+            assert q4_on(True).drafter_runtime_bytes < f16.drafter_runtime_bytes
         else:
-            assert q4.drafter_runtime_bytes == f16.drafter_runtime_bytes
+            assert q4_on(True).drafter_runtime_bytes == f16.drafter_runtime_bytes
 
     def test_slots_are_clamped_on_a_build_without_kv_unified(self, basic, monkeypatch):
         """load_model drops to one slot there, before it sizes anything."""
