@@ -78,7 +78,8 @@ assuming every layer has the same seven projection modules.
 | `adamw_8bit` | 4 | BNB upcasts to fp32 during step |
 | `adamw_torch` | 6 | Fused, no master copy |
 | `paged_adamw_32bit` | 8 | Full fp32 states |
-| `adamw_torch_8bit`, `adamw_4bit_unsloth`, `lion_8bit` | 4 | Not calibrated; kept at the `adamw_8bit` figure |
+| `adamw_torch_8bit`, `lion_8bit` | 4 | Not calibrated; kept at the `adamw_8bit` figure |
+| `adamw_4bit_unsloth` | 2.1 | 1.0625 B of 4-bit state per element, scaled like `adamw_8bit` (4 for 2.03 B) |
 | `ademamix_8bit` | 5 | Not calibrated; third 8-bit state over `adamw_8bit` |
 | `sgd` | 4 | |
 

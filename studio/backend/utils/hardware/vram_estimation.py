@@ -41,7 +41,7 @@ ATTENTION_TARGET_MODULES = {"q_proj", "k_proj", "v_proj", "o_proj"}
 MLP_TARGET_MODULES = {"gate_proj", "up_proj", "down_proj"}
 
 # Empirically calibrated bytes/param - see VRAM_ESTIMATION.md for rationale.
-OPTIMIZER_BYTES_PER_PARAM: Dict[str, int] = {
+OPTIMIZER_BYTES_PER_PARAM: Dict[str, float] = {
     "adamw_8bit": 4,
     "paged_adamw_8bit": 4,
     "adamw_bnb_8bit": 4,
@@ -49,7 +49,8 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, int] = {
     "adamw_torch": 6,
     "adamw_torch_fused": 6,
     "adamw_torch_8bit": 4,
-    "adamw_4bit_unsloth": 4,
+    # 1.0625 B of 4-bit codes + scales per element, at adamw_8bit's 4 / 2.03 calibration.
+    "adamw_4bit_unsloth": 2.1,
     "lion_8bit": 4,
     "paged_lion_8bit": 4,
     "ademamix_8bit": 5,
@@ -1082,7 +1083,7 @@ def compute_lora_adapter_bytes(lora_params: int) -> int:
 def compute_optimizer_bytes(trainable_params: int, optimizer: str) -> int:
     optimizer_key = optimizer.lower().replace("-", "_")
     bytes_per_param = OPTIMIZER_BYTES_PER_PARAM.get(optimizer_key, 4)
-    return trainable_params * bytes_per_param
+    return int(trainable_params * bytes_per_param)
 
 
 def compute_gradient_bytes(trainable_params: int) -> int:
