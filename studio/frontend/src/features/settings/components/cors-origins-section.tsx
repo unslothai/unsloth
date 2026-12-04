@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
+  type CorsOriginsChange,
   type CorsOriginsSettings,
   changeCorsOrigins,
   loadCorsOrigins,
@@ -67,7 +68,7 @@ export function CorsOriginsSection() {
     };
   }, [refresh]);
 
-  const save = async (change: Parameters<typeof changeCorsOrigins>[0]) => {
+  const save = async (change: CorsOriginsChange) => {
     setSaving(true);
     setError(null);
     try {
@@ -92,11 +93,7 @@ export function CorsOriginsSection() {
   }
   if (!settings.restricted) return null;
 
-  const allow = (origin: string) =>
-    save((current) => ({
-      origins: [...new Set([...current.origins, origin])],
-      allowLoopback: current.allowLoopback,
-    }));
+  const allow = (origin: string) => save({ add: [origin] });
   const submitDraft = async () => {
     const value = draft.trim();
     if (!value) return;
@@ -187,14 +184,7 @@ export function CorsOriginsSection() {
                   variant="ghost"
                   disabled={saving}
                   aria-label={`Remove ${origin}`}
-                  onClick={() =>
-                    void save((current) => ({
-                      origins: current.origins.filter(
-                        (item) => item !== origin,
-                      ),
-                      allowLoopback: current.allowLoopback,
-                    }))
-                  }
+                  onClick={() => void save({ remove: [origin] })}
                 >
                   <HugeiconsIcon icon={Cancel01Icon} />
                 </Button>
@@ -242,12 +232,7 @@ export function CorsOriginsSection() {
           <Switch
             checked={settings.allowLoopback || settings.envAllowLoopback}
             disabled={saving || settings.envAllowLoopback}
-            onCheckedChange={(on) =>
-              void save((current) => ({
-                origins: current.origins,
-                allowLoopback: on,
-              }))
-            }
+            onCheckedChange={(on) => void save({ allowLoopback: on })}
             aria-label="Any page on this computer"
           />
         </SettingsRow>

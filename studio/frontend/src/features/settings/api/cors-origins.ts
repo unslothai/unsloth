@@ -60,33 +60,31 @@ export function onCorsOriginsChanged(listener: () => void): () => void {
   return () => window.removeEventListener(CHANGED_EVENT, listener);
 }
 
-async function updateCorsOrigins(
-  origins: string[],
-  allowLoopback: boolean,
+export type CorsOriginsChange = {
+  add?: string[];
+  remove?: string[];
+  allowLoopback?: boolean;
+};
+
+/** The server applies the change to its own current list, so overlapping changes cannot overwrite each other. */
+export async function changeCorsOrigins(
+  change: CorsOriginsChange,
 ): Promise<CorsOriginsSettings> {
   const res = await authFetch("/api/settings/cors-origins", {
-    method: "PUT",
+    method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    // biome-ignore lint/style/useNamingConvention: API schema
-    body: JSON.stringify({ origins, allow_loopback: allowLoopback }),
+    body: JSON.stringify({
+      add: change.add,
+      remove: change.remove,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      allow_loopback: change.allowLoopback,
+    }),
   });
   if (!res.ok) {
     throw new Error(
       await readFastApiError(res, "Failed to update allowed web origins"),
     );
   }
-  return fromApi(await res.json());
-}
-
-/** Applies the change to what the server holds now, not to a copy on screen that another grant may have outdated. */
-export async function changeCorsOrigins(
-  change: (current: CorsOriginsSettings) => {
-    origins: string[];
-    allowLoopback: boolean;
-  },
-): Promise<CorsOriginsSettings> {
-  const next = change(await loadCorsOrigins());
-  const saved = await updateCorsOrigins(next.origins, next.allowLoopback);
   window.dispatchEvent(new Event(CHANGED_EVENT));
-  return saved;
+  return fromApi(await res.json());
 }

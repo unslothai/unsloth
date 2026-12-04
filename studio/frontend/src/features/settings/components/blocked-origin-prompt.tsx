@@ -13,10 +13,7 @@ const toastId = (origin: string) => `cors-blocked:${origin}`;
 
 async function allow(origin: string) {
   try {
-    await changeCorsOrigins((current) => ({
-      origins: [...new Set([...current.origins, origin])],
-      allowLoopback: current.allowLoopback,
-    }));
+    await changeCorsOrigins({ add: [origin] });
     toast.success(`Allowed ${origin}`, { description: "Try your app again." });
   } catch (cause: unknown) {
     toast.error(
