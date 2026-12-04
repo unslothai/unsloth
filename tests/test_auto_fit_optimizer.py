@@ -1816,3 +1816,16 @@ def test_muon_workspace_covers_the_adamw_group_foreach_temporary():
 
     model = _Big()
     assert S.muon_workspace_bytes(list(model.parameters()), model) == 100000 * 64 * 2
+
+
+def test_muon_pricing_honours_explicit_adamw_param_ids(af):
+    """optimizer_cls_and_kwargs = (UnslothMuon, {"adamw_param_ids": ...}) routes those matrices to AdamW (two
+    moments); the plan must match the real optimizer."""
+    M = _load("_test_auto_fit_muon_ids", "unsloth/optimizers/muon.py")
+    model = _PricedModel()
+    kwargs = {"adamw_param_ids": frozenset({id(model.up.weight), id(model.embed_tokens.weight)})}
+    real = _real_state_bytes(lambda m: M.UnslothMuon(m.parameters(), lr = 1e-3, **kwargs), model)
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (M.UnslothMuon, kwargs)
+    plan = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plan["states"] == real, (plan["states"], real)

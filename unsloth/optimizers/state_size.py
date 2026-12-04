@@ -76,6 +76,14 @@ def _adamw_4bit_options(args, model, options):
     return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings
 
 
+def _muon_adamw_ids(model, options):
+    """Weights UnslothMuon routes to AdamW: explicit adamw_param_ids (a custom optimizer's kwargs), else the
+    model's embeddings / lm_head (get_muon_cls_and_kwargs)."""
+    if options and "adamw_param_ids" in options:
+        return set(options["adamw_param_ids"] or ())
+    return set(_sibling("muon").adamw_param_ids_for(model)) if model is not None else set()
+
+
 def _rank_rows(rows, world):
     """Dim-0 rows of each FSDP2 shard (torch.chunk: equal shards, then a short or empty tail)."""
     chunk = -(-rows // world)
@@ -115,7 +123,7 @@ def state_bytes_fn(
     elif name == "muon":
         # UnslothMuon: one momentum buffer in the gradient's dtype for 2-D / 3-D hidden weights; embeddings,
         # lm_head, norms and biases take AdamW (two moments in the weight's dtype).
-        adamw_ids = set(_sibling("muon").adamw_param_ids_for(model)) if model is not None else set()
+        adamw_ids = _muon_adamw_ids(model, options)
 
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
@@ -163,7 +171,7 @@ def muon_workspace_bytes(
     iterates and two Gram matrices per matrix in the NS dtype)."""
     M = _sibling("muon")
     settings = {**_parsed_optim_args(M, args), **(options or {})}
-    adamw_ids = set(M.adamw_param_ids_for(model)) if model is not None else set()
+    adamw_ids = _muon_adamw_ids(model, options)
     counts = {}
     # The AdamW-routed weights step through torch's foreach AdamW (CUDA): one moment-sized temporary over them.
     adamw_temp = sum(
