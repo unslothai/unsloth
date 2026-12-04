@@ -10,6 +10,7 @@ UNSLOTH_H3_ROW_MOD=0 turns it off),
 h3_qk_rope (bit-identical to the unfused norm + rope of its rounding, checked per device; on for every tier,
 UNSLOTH_H3_IMAGE_QK_ROPE=0 turns it off; h3_qk_rope_once: the reference kernel's single-rounding rotation, as the video
 denoiser, UNSLOTH_H3_QK_ROPE_ROUNDING=eager keeps diffusers' chain), the _native_flash pin on sm80 / sm89, and on Blackwell cuDNN (UNSLOTH_H3_STRIDED_ATTN=0 leaves native).
+ROCm: MIOpen immediate mode, as the generic image load sets it (exact; gfx1151 bf16 1024^2 -8% s/image).
 Tolerance-level: h3_int8_gemm_streamed (the streamed tier's int8 Linears take the int8 GEMM while their weight is on
 the card; not byte-identical to the stock streamed path, the same GEMM the resident tiers run;
 UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED=0 keeps the stock path), h3_fused_swiglu, h3_compiled (opt-in via UNSLOTH_H3_IMAGE_COMPILE=1: workspace
@@ -115,6 +116,7 @@ def install_h3_image_speed(
     env switch ``1``, its ``off`` keeps it off). ``attention_backend``: the load's attention pick; an explicit one other
     than SageAttention replaces the automatic pick here (SageAttention is the DiT blocks' checkpoint route)."""
     levers: list = []
+    _rocm_miopen_immediate(device, logger)
     try:
         levers = _install(
             pipe,
@@ -135,6 +137,33 @@ def install_h3_image_speed(
     if logger is not None and out:
         logger.info("diffusion.minimax_h3_image: speed levers %s", ",".join(out))
     return out
+
+
+def _on_rocm(device: Any) -> bool:
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+        return (
+            torch.device(device).type == "cuda"
+            and is_rocm_torch(torch)
+            and torch.cuda.is_available()
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
+    """MIOpen immediate mode, as the generic image load sets it before its speed tiers: no Find trial launches on
+    unseen VAE conv shapes. This load never reaches ``apply_speed_optims``; under Find, gfx1151's denoise after the
+    first VAE decode ran 1.1 s (9%) slower per 1024^2 image. Process-global, so not under the speed switch."""
+    if not _on_rocm(device):
+        return False
+    try:
+        from .diffusion_speed import _enable_miopen_immediate
+        return _enable_miopen_immediate(logger)
+    except Exception:  # noqa: BLE001 - keep MIOpen's Find path
+        return False
 
 
 def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
