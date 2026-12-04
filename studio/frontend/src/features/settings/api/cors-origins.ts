@@ -5,14 +5,11 @@ import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
 export type CorsOriginsSettings = {
-  /** false when the backend already admits every origin, so nothing here applies */
   restricted: boolean;
   origins: string[];
   allowLoopback: boolean;
-  /** set by UNSLOTH_CORS_ORIGINS at launch; shown, not editable here */
   envOrigins: string[];
   envAllowLoopback: boolean;
-  /** pages the browser was just refused, newest first; lastSeen is epoch seconds */
   blocked: { origin: string; lastSeen: number }[];
 };
 

@@ -5036,7 +5036,6 @@ class CorsOriginsPayload(BaseModel):
 
 
 class CorsOriginsResponse(BaseModel):
-    # False when every origin is already admitted (a web launch), so nothing here applies.
     restricted: bool
     origins: list[str]
     allow_loopback: bool
@@ -5046,7 +5045,6 @@ class CorsOriginsResponse(BaseModel):
 
 
 def _require_ui_session_for_cors(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
-    """Admitting a website lets it call the API from a browser, so an API key or keyless caller must not do it."""
     if via_api_key:
         raise HTTPException(
             status_code = 403,
@@ -5082,7 +5080,6 @@ def update_cors_origins(
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session_for_cors),
 ) -> CorsOriginsResponse:
-    """Choose which web pages may call this backend from a browser, beyond the desktop app itself."""
     try:
         origins, allow_loopback = cors_settings.save_settings(
             payload.origins, payload.allow_loopback

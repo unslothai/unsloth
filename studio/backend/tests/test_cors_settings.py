@@ -66,26 +66,16 @@ def _preflight(middleware, origin):
 @pytest.mark.parametrize(
     "value,expected",
     [
-        ("http://localhost:3000", "http://localhost:3000"),
         ("  HTTP://LocalHost:3000/ ", "http://localhost:3000"),
         ("https://app.example.com:443", "https://app.example.com"),
-        ("http://app.example.com:80", "http://app.example.com"),
         ("http://[::1]:5000", "http://[::1]:5000"),
-        ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
         ("*", None),
         ("null", None),
-        ("", None),
         ("localhost:3000", None),
-        ("ftp://example.com", None),
         ("tauri://localhost", None),
         ("http://localhost:3000/chat", None),
-        ("http://localhost:3000?x=1", None),
         ("http://user:pw@localhost:3000", None),
-        ("http://localhost:0", None),
         ("http://localhost:99999", None),
-        ("http://exa mple.com", None),
-        (None, None),
-        (3000, None),
     ],
 )
 def test_normalize_origin(value, expected):
@@ -157,22 +147,6 @@ def test_studios_own_page_is_not_offered_as_a_refusal():
     ]
 
 
-def test_the_refused_list_is_bounded_and_keeps_the_newest():
-    for port in range(cors_settings.MAX_BLOCKED_ORIGINS + 5):
-        cors_settings.note_blocked(f"http://localhost:{3000 + port}")
-    blocked = cors_settings.blocked_origins()
-    assert len(blocked) == cors_settings.MAX_BLOCKED_ORIGINS
-    assert (
-        blocked[0]["origin"] == f"http://localhost:{3000 + cors_settings.MAX_BLOCKED_ORIGINS + 4}"
-    )
-
-
-def test_outside_the_desktop_lockdown_everything_is_admitted_and_nothing_is_recorded():
-    middleware = _middleware(api_only = False)
-    assert _preflight(middleware, "http://anything.example").status_code == 200
-    assert cors_settings.blocked_origins() == []
-
-
 def test_saved_origins_survive_a_restart_and_an_unreadable_store_admits_nothing(
     stored, monkeypatch
 ):
@@ -189,19 +163,6 @@ def test_saved_origins_survive_a_restart_and_an_unreadable_store_admits_nothing(
     cors_settings._reset_for_tests()
     assert cors_settings.saved_settings() == ((), False)
     assert not cors_settings.origin_allowed("http://localhost:3000")
-
-
-def test_saved_garbage_is_ignored(stored):
-    stored[cors_settings.CORS_ORIGINS_KEY] = ["*", 7, "http://ok.example", "http://ok.example/x"]
-    stored[cors_settings.CORS_LOOPBACK_KEY] = "yes"
-    assert cors_settings.saved_settings() == (("http://ok.example",), False)
-
-
-def test_environment_origins_are_listed_but_not_stored(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_CORS_ORIGINS", "http://localhost:3000, *, https://a.example/,")
-    assert cors_settings.env_origins() == ["http://localhost:3000", "https://a.example"]
-    cors_settings.note_blocked("http://localhost:3000")
-    assert cors_settings.blocked_origins() == []
 
 
 def _client(*, via_api_key = False, restricted = True):

@@ -8,7 +8,6 @@ import { loadCorsOrigins, updateCorsOrigins } from "../api/cors-origins";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 const POLL_MS = 5000;
-// An older refusal is not what the person just tried; it stays listed in Settings.
 const FRESH_SECONDS = 15 * 60;
 const toastId = (origin: string) => `cors-blocked:${origin}`;
 
@@ -27,11 +26,7 @@ async function allow(origin: string) {
   }
 }
 
-/**
- * The refusal happens in the person's browser, where Studio can't speak, so say so here: one prompt per
- * newly refused page, in whatever screen they come back to, with the answer one click away.
- * English like the Remote & LAN section it points to.
- */
+// The refusal happens in the person's browser, so say so here: one prompt per newly refused page.
 export function BlockedOriginPrompt() {
   const isOwner = useIsAccountOwner();
 
@@ -52,7 +47,6 @@ export function BlockedOriginPrompt() {
         if (stopped) {
           return;
         }
-        // A web launch admits every origin, so there is nothing to announce and no reason to ask again.
         if (!settings.restricted) {
           stopped = true;
           return;
@@ -81,17 +75,13 @@ export function BlockedOriginPrompt() {
             cancel: {
               label: "Review",
               onClick: () =>
-                useSettingsDialogStore
-                  .getState()
-                  .openDialog("remote-lan", {
-                    scrollTarget: "remote-lan-cors",
-                  }),
+                useSettingsDialogStore.getState().openDialog("remote-lan", {
+                  scrollTarget: "remote-lan-cors",
+                }),
             },
           });
         }
-      } catch {
-        // Offline or mid-restart: the next tick tries again.
-      }
+      } catch {}
     };
 
     const schedule = () => {

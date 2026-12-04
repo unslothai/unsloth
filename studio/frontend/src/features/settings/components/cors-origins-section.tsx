@@ -30,7 +30,6 @@ function OriginRow({
   );
 }
 
-// English like the other Remote & LAN sections.
 export function CorsOriginsSection() {
   const [settings, setSettings] = useState<CorsOriginsSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +51,6 @@ export function CorsOriginsSection() {
       });
   }, []);
 
-  // The refusal happens in another window, so look again when the person comes back to this one.
   useEffect(() => {
     refresh();
     const onVisible = () => {
@@ -84,7 +82,6 @@ export function CorsOriginsSection() {
     }
   };
 
-  // Nothing to configure when every origin is already admitted, e.g. a web launch.
   if (settings === null) {
     return error ? (
       <p className="text-xs leading-snug text-destructive">{error}</p>
@@ -122,9 +119,9 @@ export function CorsOriginsSection() {
               Browser access (CORS)
             </h2>
             <p className="text-xs text-muted-foreground leading-relaxed">
-              Let a web app on another address, like Open WebUI or your own
-              page, call Unsloth from the browser. Unsloth Desktop itself is
-              always allowed. Command-line tools and servers don&apos;t need
+              Let a web page on another address, such as one running on
+              localhost, call Unsloth from the browser. Unsloth Desktop itself
+              is always allowed. Command-line tools and servers don&apos;t need
               this.
             </p>
           </div>

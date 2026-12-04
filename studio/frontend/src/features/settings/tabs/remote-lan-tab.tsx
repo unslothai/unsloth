@@ -35,7 +35,6 @@ export function RemoteLanTab() {
     };
   }, [consumeScrollTarget, scrollTarget]);
 
-  // The section loads after the tab opens, so land again once it has its height.
   useEffect(() => {
     if (scrollTarget !== "remote-lan-cors") return;
     const land = () => {

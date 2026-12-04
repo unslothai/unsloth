@@ -2213,7 +2213,6 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
                 return True
         if super().is_allowed_origin(origin):
             return True
-        # Settings > Remote & LAN > Browser access; only a locked-down desktop backend refuses origins.
         if _cors_settings.origin_allowed(origin):
             return True
         _cors_settings.note_blocked(

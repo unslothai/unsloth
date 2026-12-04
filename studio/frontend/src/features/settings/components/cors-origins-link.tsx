@@ -7,14 +7,12 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 
-// The list lives on Remote & LAN, beside the other ways of reaching Unsloth. English like that section.
-// Only the desktop backend refuses other origins; a web launch admits them all and hides the list.
 export function CorsOriginsLink() {
   if (!isTauri) return null;
   return (
     <SettingsRow
       label="Browser access (CORS)"
-      description="Let a web app on another address, like Open WebUI or your own page, call Unsloth from the browser. Allow its address in Remote & LAN."
+      description="Let a web page on another address, such as one running on localhost, call Unsloth from the browser. Allow its address in Remote & LAN."
     >
       <button
         type="button"

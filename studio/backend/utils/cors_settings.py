@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Web origins the owner admits from Settings, on top of the desktop CORS lockdown in host_policy.
-
-The desktop backend only answers its own webview. A web app on another origin (Open WebUI, a local dev
-server) is refused by the browser, so Settings lists what was refused and lets the owner admit it.
-"""
+"""Web origins the owner admits from Settings, on top of the desktop CORS lockdown in host_policy."""
 
 from __future__ import annotations
 
@@ -34,11 +30,7 @@ _blocked: "OrderedDict[str, float]" = OrderedDict()
 
 
 def normalize_origin(value: Any) -> Optional[str]:
-    """``scheme://host[:port]`` with the default port dropped, or None for anything that is not one.
-
-    A wildcard, ``null`` and any value with a path, query or credentials are refused rather than trimmed,
-    so a pasted page URL is reported instead of silently admitting a different origin.
-    """
+    """``scheme://host[:port]`` with the default port dropped, or None. A path, query or credentials are refused, not trimmed."""
     if not isinstance(value, str):
         return None
     text = value.strip()
@@ -75,7 +67,7 @@ def normalize_origin(value: Any) -> Optional[str]:
 
 
 def env_origins() -> list[str]:
-    """Origins from UNSLOTH_CORS_ORIGINS; host_policy admits them at startup, Settings only shows them."""
+    """Origins from UNSLOTH_CORS_ORIGINS; host_policy admits them, Settings only shows them."""
     found: list[str] = []
     for entry in os.environ.get("UNSLOTH_CORS_ORIGINS", "").split(","):
         origin = normalize_origin(entry)
@@ -89,7 +81,7 @@ def env_allow_loopback() -> bool:
 
 
 def _read_saved() -> tuple[tuple[str, ...], bool]:
-    """Anything unreadable counts as nothing admitted: this widens who may call the API."""
+    """Unreadable means nothing admitted."""
     try:
         from storage.studio_db import get_app_settings
         stored = get_app_settings([CORS_ORIGINS_KEY, CORS_LOOPBACK_KEY])
@@ -103,7 +95,6 @@ def _read_saved() -> tuple[tuple[str, ...], bool]:
 
 
 def saved_settings() -> tuple[tuple[str, ...], bool]:
-    """Admitted origins in the order the owner added them, and the any-localhost-port switch."""
     global _saved, _saved_set
     with _lock:
         if _saved is None:
@@ -113,7 +104,6 @@ def saved_settings() -> tuple[tuple[str, ...], bool]:
 
 
 def save_settings(origins: list[str], allow_loopback: bool) -> tuple[tuple[str, ...], bool]:
-    """Replace the admitted origins. Raises ValueError naming the first entry that is not an origin."""
     global _saved, _saved_set
     cleaned: list[str] = []
     for entry in origins:
@@ -138,7 +128,6 @@ def save_settings(origins: list[str], allow_loopback: bool) -> tuple[tuple[str, 
 
 
 def origin_allowed(origin: str) -> bool:
-    """Whether Settings admits this Origin header value."""
     canonical = normalize_origin(origin)
     if canonical is None:
         return False
@@ -149,10 +138,7 @@ def origin_allowed(origin: str) -> bool:
 
 
 def note_blocked(origin: str, *, own_port: Optional[int] = None) -> None:
-    """Remember the latest refused origins, memory only, so Settings can offer to admit one.
-
-    Studio's own page sends its Origin on same-origin writes; that is not a refusal, so ``own_port`` skips it.
-    """
+    """Remember recently refused origins (memory only), except Studio's own page at ``own_port``."""
     canonical = normalize_origin(origin)
     if canonical is None:
         return

@@ -5069,7 +5069,7 @@ html[data-chat-font] .aui-root {
 	grid-column: 2;
 }
 
-/* Two actions sit side by side under the text, primary first, instead of stacking into a tall toast. */
+/* Two actions share one row instead of stacking. */
 [data-sonner-toast][data-styled='true']:has([data-button]):has([data-cancel]) {
 	grid-template-columns: auto auto minmax(0, 1fr);
 }
