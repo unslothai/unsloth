@@ -101,6 +101,9 @@ def test_install_ps1_reads_the_record_before_moving_the_venv_aside():
     assert read < moved
     # Reset per run: under `irm | iex` the script scope is the caller's session.
     assert INSTALL_SRC.index("$script:RocmTorchRecorded = $false") < read
+    # Not inside the torch-version guard: a no-torch reinstall replaces the venv too.
+    guard = INSTALL_SRC.rindex("if (-not $SkipTorch) {", 0, read)
+    assert INSTALL_SRC.index("\n        }\n", guard) < read
 
 
 def test_setup_ps1_reads_the_marker_before_using_it():

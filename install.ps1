@@ -7755,9 +7755,9 @@ exit 0
             # A missing or broken interpreter still leaves torch's version.py: without it a
             # 2.13/2.14 install would fall to the <2.12 default on a plain re-run.
             if (-not $script:PrevTorchVer) { $script:PrevTorchVer = Get-TorchVersionFromDisk -VenvRoot $VenvDir }
-            # Read before the venv moves aside; mirrors install_manifest.ROCM_TORCH_MARKER.
-            $script:RocmTorchRecorded = Test-Path -LiteralPath (Join-Path $VenvDir ".unsloth-rocm-torch-requested") -PathType Leaf
         }
+        # Read before the venv moves aside, no-torch runs too; mirrors install_manifest.ROCM_TORCH_MARKER.
+        $script:RocmTorchRecorded = Test-Path -LiteralPath (Join-Path $VenvDir ".unsloth-rocm-torch-requested") -PathType Leaf
         # Record the interpreter's arch now, before the move takes $VenvPython away.
         if ((Get-HostMachineArch) -eq "arm64" -and (Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
             $script:PrevVenvPlatformTag = Get-PythonPlatformTag $VenvPython
