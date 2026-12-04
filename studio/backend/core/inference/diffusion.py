@@ -6263,6 +6263,19 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 - no target: the defaults always load
             return False
 
+    def _dense_twins_ok(self, fam: Optional[DiffusionFamily], ordinal: Optional[int]) -> bool:
+        """Whether this pick may read a cached twin's dense encoder: only where the small-host route cannot engage. A
+        CUDA fp16 / fp32 load would convert the twin's bf16 weights in host RAM outside that route's decision. The
+        plan and the load ask the same target, so they agree. Never raises (False: download as before)."""
+        try:
+            from .diffusion_small_host import small_host_ineligible
+
+            target = self._target_for_ordinal(fam, ordinal)
+            device = str(getattr(target, "backend", None) or getattr(target, "device", ""))
+            return small_host_ineligible(getattr(target, "dtype", None), device = device) is not None
+        except Exception:  # noqa: BLE001
+            return False
+
     def _target_for_ordinal(
         self, fam: Optional[DiffusionFamily], ordinal: Optional[int]
     ) -> DiffusionDeviceTarget:
@@ -7573,7 +7586,11 @@ class DiffusionBackend:
                 file_keys_out = planned_keys,
                 gated_out = listed_gated,
             )
-            if kind == "pipeline" and base_files:
+            if (
+                kind == "pipeline"
+                and base_files
+                and self._dense_twins_ok(fam, kwargs.get("gpu_ordinal"))
+            ):
                 # load_pipeline reads the dense encoder from a cached twin, so its second copy is not downloaded.
                 expected = _drop_dense_twin_files(
                     fetch_repos.get(base) or base,
@@ -9514,7 +9531,11 @@ class DiffusionBackend:
             and allow_device_probe
             and self._fp16_load_target(fam, load_kwargs.get("gpu_ordinal")),
         )
-        if kind == "pipeline" and base_files:
+        if (
+            kind == "pipeline"
+            and base_files
+            and self._dense_twins_ok(fam, load_kwargs.get("gpu_ordinal"))
+        ):
             base_total = sizes.get(base, sizes.get(repo_id, 0))
             kept_total = _drop_dense_twin_files(
                 fetch_repos.get(base) or base,
@@ -11998,6 +12019,7 @@ class DiffusionBackend:
                                         )
                                     )
                                     self._raise_if_load_cancelled(_load_token)
+                                _twins_ok = self._dense_twins_ok(fam, gpu_ordinal)
                                 # A hosted pre-cast fp8 text encoder skips the dense TE download; the cast re-applies idempotently.
                                 pipe_kwargs.update(
                                     te_prequant_pipe_kwargs(
@@ -12022,10 +12044,10 @@ class DiffusionBackend:
                                             if fam.name == KREA2_FAMILY_NAME
                                             else _base_local_dir
                                         ),
-                                        dense_twins = True,
+                                        dense_twins = _twins_ok,
                                     )
                                 )
-                                if fam.name != KREA2_FAMILY_NAME:
+                                if fam.name != KREA2_FAMILY_NAME and _twins_ok:
                                     from .diffusion_dense_twins import dense_twin_pipe_kwargs
                                     pipe_kwargs.update(
                                         dense_twin_pipe_kwargs(

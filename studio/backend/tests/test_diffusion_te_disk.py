@@ -544,3 +544,25 @@ def test_a_cache_without_symlinks_refuses_a_copy_whose_payload_differs(tiny, _hu
     shards = [str(snap / n) for n in files if n.endswith(".safetensors")]
     assert twins.tensor_digest(shards) == tiny.group.tensor_digest
     assert twins.dense_twin_folder("o/Turbo", "text_encoder") is None
+
+
+@pytest.mark.parametrize(
+    "device, dtype, ok",
+    [
+        ("cuda", torch.bfloat16, True),
+        ("cuda", torch.float16, False),
+        ("cuda", torch.float32, False),
+        ("mps", torch.float16, True),
+        ("cpu", torch.float32, True),
+    ],
+)
+def test_twins_only_where_the_small_host_route_cannot_engage(monkeypatch, device, dtype, ok):
+    # A CUDA fp16 / fp32 load would widen the twin's bf16 encoder in host RAM outside the small-host decision.
+    backend = dmod.DiffusionBackend.__new__(dmod.DiffusionBackend)
+    monkeypatch.setattr(
+        backend,
+        "_target_for_ordinal",
+        lambda fam, ordinal: types.SimpleNamespace(device = device, dtype = dtype),
+    )
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SMALL_HOST", raising = False)
+    assert backend._dense_twins_ok(None, None) is ok
