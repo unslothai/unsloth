@@ -316,6 +316,8 @@ def test_sibling_only_for_qwen35_and_only_when_the_gdn_halves_are_adapted(tmp_pa
     path = tmp_path / "attn-only.gguf"
     halves = {k: v for k, v in _qwen35_lora().items() if k.startswith(("blk.0.ssm_out", "blk.1."))}
     _write(path, halves, arch = "qwen35")
+    # A sibling from an earlier save with the GDN projections targeted must not outlive this one.
+    open(gguf_packed.fused_lora_gguf_sibling(str(path)), "wb").close()
     assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), _qwen35_model(), sibling = True) == 0
     assert not os.path.exists(gguf_packed.fused_lora_gguf_sibling(str(path)))
     path = tmp_path / "opt-out.gguf"

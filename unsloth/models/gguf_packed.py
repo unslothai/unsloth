@@ -2275,6 +2275,13 @@ def fuse_hf_lora_gguf_halves(
     arch, names = _gguf_arch_and_tensor_names(gguf, path)
     if (arch in _HF_FUSED_SIBLING_ARCHS) != bool(sibling):
         return 0
+    dest = fused_lora_gguf_sibling(path) if sibling else path
+    if sibling:
+        # A sibling left by an earlier save to this path would pair stale weights with the new split LoRA.
+        try:
+            os.remove(dest)
+        except FileNotFoundError:
+            pass
     fused = _hf_fused_rows(model, arch)
     if not fused:
         return 0
@@ -2292,7 +2299,6 @@ def fuse_hf_lora_gguf_halves(
     import shutil
     import tempfile
 
-    dest = fused_lora_gguf_sibling(path) if sibling else path
     fd, tmp = tempfile.mkstemp(
         prefix = "." + os.path.basename(os.fspath(dest)) + ".",
         suffix = ".fused",
