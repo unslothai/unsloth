@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The background cast cache write never synchronizes the device while another thread records a CUDA graph.
-
-The write starts right after the load, so it runs beside the first render, which records the denoiser's graph. Its
-reader synchronized the tensor's device before each host copy; a device-wide sync while a stream on that device is
-capturing fails ("operation not permitted when stream is capturing") and invalidates the capture, so the render lost
-its graph ("capture failed ... this load runs eager"; bf16 Z-Image on an RTX 5090, twice in a row). The side-stream
-copy itself is safe beside a capture; only the device sync must wait it out, as the native cache writer's does. CPU only: a fake device tensor and a fake capture depth."""
+"""The background cast cache write must not sync the device while another thread records a CUDA graph: a device
+sync during a capture invalidates it (the first render ran eager, the cache was never written). CPU only."""
 
 from __future__ import annotations
 
@@ -85,7 +80,6 @@ def test_device_sync_waits_for_another_threads_capture(reader, monkeypatch):
 
 
 def test_capture_waits_for_the_readers_sync(reader, monkeypatch):
-    """While the reader syncs, captures are held off (its sync is counted as outside work)."""
     seen: list = []
 
     def sync(device = None):
