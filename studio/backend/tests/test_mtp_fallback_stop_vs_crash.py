@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""An MTP llama-server stopped from outside respawns as planned; one that crashed reloads without
+speculation but keeps the context and slots it served with."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+
+IDLE_TAIL = ["39.33.587.864 I srv  update_slots: all slots are idle"] * 3
+
+
+class _Proc:
+    def __init__(
+        self,
+        code,
+        alive_for = 0.0,
+    ):
+        self._code = code
+        self._dies_at = time.monotonic() + alive_for
+
+    def poll(self):
+        return None if time.monotonic() < self._dies_at else self._code
+
+    def terminate(self):
+        pass
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout = None):
+        return self._code
+
+
+def _backend(proc, tail = IDLE_TAIL):
+    b = LlamaCppBackend()
+    b._speculative_type = "draft-mtp"
+    b._mtp_runtime_fallback_active = True
+    b._process = proc
+    b._stdout_lines = list(tail)
+    # Auto asked for the native context and 4 default slots; with the drafter it served 1 x 104,192.
+    b._last_load_intent = GgufLoadIntent(
+        model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+        n_ctx = 1048576,
+        max_seq_length_auto_derived = True,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        speculative_type = "auto",
+    )
+    b._kv_cache_context_total = 104192
+    b._commit_effective_parallel_slots(1)
+    b._slots_cut_for_drafter = True
+    return b
+
+
+def _record_loads(monkeypatch, b):
+    loads, done = [], threading.Event()
+
+    def load_model(intent):
+        loads.append(intent)
+        done.set()
+        return True
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    return loads, done
+
+
+def _settle(b):
+    deadline = time.monotonic() + 5
+    while b._mtp_runtime_fallback_in_progress and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        0xFFFFFFFF,  # Stop-Process on Windows: the 09:09 kill on GR33N
+        1,  # Popen.terminate / taskkill /F
+        -15,  # SIGTERM
+        0,  # llama-server's own graceful SIGTERM / SIGINT exit
+    ],
+)
+def test_a_stop_from_outside_is_not_an_mtp_crash(code):
+    assert _backend(_Proc(code))._exit_shows_a_crash(_Proc(code)) is False
+
+
+@pytest.mark.parametrize(
+    "code, tail",
+    [
+        (-6, IDLE_TAIL),  # SIGABRT
+        (3, IDLE_TAIL),  # MSVC abort()
+        (0xC0000005, IDLE_TAIL),  # access violation
+        (-9, IDLE_TAIL),  # SIGKILL: an OOM kill, so the drafter may be why
+        (1, IDLE_TAIL + ["12.03.340.052 E llama_decode: failed to decode, ret = -3"]),
+        (0xFFFFFFFF, IDLE_TAIL + ["GGML_ASSERT(n_tokens <= n_batch) failed"]),
+    ],
+)
+def test_a_crash_exit_or_an_error_in_the_log_still_counts(code, tail):
+    proc = _Proc(code)
+    assert _backend(proc, tail)._exit_shows_a_crash(proc) is True
+
+
+def test_a_stopped_server_is_left_to_the_respawn_with_mtp(monkeypatch):
+    b = _backend(_Proc(0xFFFFFFFF))
+    loads, _ = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash() is False  # the watchdog then calls _respawn_if_dead
+    assert loads == []
+    assert b._mtp_runtime_fallback_in_progress is False
+
+
+def test_a_server_stopped_while_the_request_was_failing_respawns_as_planned(monkeypatch):
+    # Socket already closed, exit status lands a beat later: the async path decides.
+    b = _backend(_Proc(0xFFFFFFFF, alive_for = 0.3))
+    monkeypatch.setattr(b, "_server_socket_is_open", lambda: False)
+    loads, _ = _record_loads(monkeypatch, b)
+    respawned = threading.Event()
+    monkeypatch.setattr(b, "_respawn_if_dead", lambda: respawned.set() or True)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert respawned.wait(timeout = 5)
+    _settle(b)
+    assert loads == []
+
+
+def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch):
+    b = _backend(_Proc(-6))
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    (fallback,) = loads
+    assert fallback.speculative_type == "off"
+    assert (fallback.n_ctx, fallback.max_seq_length_auto_derived) == (104192, False)
+    assert (fallback.n_parallel, fallback.n_parallel_from_default) == (1, False)
+    # The user's own ask stays recorded, so their next request matches this server.
+    assert b._requested_n_ctx == 1048576
+    assert b._requested_n_parallel == 4
+    assert b._slots_cut_for_drafter is True
+    assert b._spec_fallback_reason == "runtime_error"

@@ -1004,6 +1004,8 @@ _LOG_LEVEL_TOKEN_RE = re.compile(rf"^{_ANSI}(?:\d+\.\d+\.\d+\.\d+{_ANSI} )?{_ANS
 # The startup head is never trimmed: its load lines are read for the server's whole life.
 _STDOUT_TRIM_AT = 20000
 _STDOUT_TAIL_KEEP = 5000
+# An error-level llama.cpp log line, with or without its timestamp: "12.03.340.052 E srv ...".
+_LLAMA_LOG_ERROR_LINE = re.compile(r"^\s*(?:\d+(?:\.\d+)+\s+)?E\s")
 _STDOUT_HEAD_MAX = 5000
 # Bind addresses whose listener accepts the health probe's 127.0.0.1 connection.
 _LOOPBACK_REACHABLE_BIND_IPS = frozenset(
@@ -40829,6 +40831,10 @@ class LlamaCppBackend:
         # Still serving: a transient error, so leave the caller its normal retry.
         if proc.poll() is None and self._server_socket_is_open():
             return False
+        # Stopped from outside, not crashed: the caller's respawn replays the plan with MTP.
+        if not sidecar_oom and proc.poll() is not None and not self._exit_shows_a_crash(proc):
+            self._log_stopped_not_crashed(proc)
+            return False
         with self._mtp_runtime_fallback_lock:
             if self._mtp_runtime_fallback_in_progress:
                 return False
@@ -40842,6 +40848,13 @@ class LlamaCppBackend:
                     time.sleep(0.1)
                 if proc.poll() is None:
                     logger.debug("Generation error but llama-server is alive; keeping MTP.")
+                    return
+                if not sidecar_oom and not self._exit_shows_a_crash(proc):
+                    self._log_stopped_not_crashed(proc)
+                    # Release first: _respawn_if_dead defers to a reload in progress.
+                    with self._mtp_runtime_fallback_lock:
+                        self._mtp_runtime_fallback_in_progress = False
+                    self._respawn_if_dead()
                     return
                 if not sidecar_oom:
                     logger.warning(
@@ -40870,6 +40883,11 @@ class LlamaCppBackend:
                             return
                         unload_epoch = self._unload_epoch
                         dropped_draft = self._mtp_draft_path or self._mtp_draft_suppressed_path
+                        # What served, so the reload drops only speculation: a re-plan without the
+                        # drafter would give Auto back the slots and context it traded for it.
+                        served_ctx = getattr(self, "_kv_cache_context_total", None)
+                        served_slots = self.effective_parallel_slots
+                        slots_were_cut = self._slots_cut_for_drafter
                     # llama.cpp appends spec types, so strip them from extras.
                     _ea = list(snapshot.extra_args or ())
                     fallback_extra_args = snapshot.extra_args
@@ -40888,7 +40906,15 @@ class LlamaCppBackend:
                         snapshot,
                         speculative_type = "off",
                         extra_args = fallback_extra_args,
+                        n_parallel = served_slots,
+                        n_parallel_from_default = False,
                     )
+                    if served_ctx:
+                        fallback = replace(
+                            fallback,
+                            n_ctx = int(served_ctx),
+                            max_seq_length_auto_derived = False,
+                        )
                     with _automatic_recovery_load():
                         started = bool(self.load_model(fallback))
                     if not started:
@@ -40914,6 +40940,10 @@ class LlamaCppBackend:
                                 else _canonicalize_spec_mode(requested_mode)
                             )
                             self._spec_fallback_reason = "runtime_error"
+                            # Requested against requested: the pinned ask must not read as a new load.
+                            self._requested_n_ctx = int(snapshot.n_ctx)
+                            self._requested_n_parallel = max(1, int(snapshot.n_parallel))
+                            self._slots_cut_for_drafter = slots_were_cut
                             # Keep Auto identity so requests match, not a sidecar relaunch.
                             if dropped_draft:
                                 self._mtp_draft_path = None
@@ -42213,6 +42243,40 @@ class LlamaCppBackend:
             # Its last lines can still be in the pipe when the exit status lands.
             drain.join(timeout = 2)
         return proc is not None and getattr(self, "_gpu_oom_process", None) is proc
+
+    # Exit codes a stop from outside leaves: TerminateProcess / Stop-Process (1, -1), SIGTERM, SIGINT, a clean exit.
+    _EXTERNAL_STOP_EXIT_CODES = frozenset((0, 1, -1, 0xFFFFFFFF, -2, -15))
+    _CRASH_LOG_MARKERS = (
+        "ggml_assert",
+        "ggml_abort",
+        "terminate called",
+        "segmentation fault",
+        "out of memory",
+        "device lost",
+        "devicelost",
+        "exception",
+    )
+
+    def _exit_shows_a_crash(self, proc) -> bool:
+        """Whether the dead child crashed, not stopped from outside: a stop exit code and no error in its log tail."""
+        rc = proc.poll()
+        if rc not in self._EXTERNAL_STOP_EXIT_CODES:
+            return True  # SIGKILL (an OOM kill), a fault, abort() or an unknown code
+        drain = getattr(self, "_stdout_thread", None)
+        if drain is not None and drain is not threading.current_thread():
+            drain.join(timeout = 2)
+        for line in list(self._stdout_lines)[-30:]:
+            low = line.lower()
+            if _LLAMA_LOG_ERROR_LINE.match(line) or any(m in low for m in self._CRASH_LOG_MARKERS):
+                return True
+        return False
+
+    def _log_stopped_not_crashed(self, proc) -> None:
+        logger.warning(
+            "llama-server exited (code %s) with no crash in its log, so it was stopped, not an MTP "
+            "failure; respawning with the same settings.",
+            proc.poll(),
+        )
 
     def _note_gpu_oom_strike(self, intent) -> None:
         key = self._metal_oom_key(intent)
