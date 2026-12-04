@@ -1497,6 +1497,25 @@ def test_a_sandbox_file_is_reachable_by_id_only_as_the_listing_walks_it(
     assert not os.path.exists(os.path.join(directory, "a.txt"))
 
 
+def test_tool_caches_in_a_sandbox_stay_out_of_the_library(client, signed_in, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    for name in (
+        "flappy_bird.html",
+        "out/report.md",
+        "unsloth-tmp/node-compile-cache/v24.14.0-arm64-cf738c9d-501/0575f7d0",
+        "Library/Caches/com.apple.python/x/y.cpython-312.pyc",
+        "Library/Caches/pip/http-v2/a/b",
+        "transcript-t-lib.md",
+        "transcript-meeting.md",
+    ):
+        _sandbox_chat(name, b"x")
+    assert set(_items(client)[0]) == {
+        "sandbox:t-lib:flappy_bird.html",
+        "sandbox:t-lib:out/report.md",
+        "sandbox:t-lib:transcript-meeting.md",
+    }
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "no FIFOs on this OS")
 def test_a_file_swapped_for_a_fifo_is_refused_without_waiting_for_a_writer(tmp_path):
     import threading

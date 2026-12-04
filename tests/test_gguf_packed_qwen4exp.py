@@ -621,6 +621,21 @@ def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
         want, got = a(input_ids = ids).logits, b(input_ids = ids).logits
     # Halves of different types were merged as BF16, so the weights differ by BF16 rounding only.
     torch.testing.assert_close(got, want, rtol = 0, atol = 0.05 * float(want.abs().max()))
+    # The LoRA GGUF export targets the fused names, so the load records each fused tensor's halves.
+    assert "fused" not in a._unsloth_gguf_base
+    recorded = b._unsloth_gguf_base["fused"]
+    for i, kind in enumerate(config.layer_types):
+        assert recorded[f"blk.{i}.hc_attn_down_inject.weight"] == [
+            config.hc_lowrank,
+            config.hc_count,
+        ]
+        if kind == "linear_attention":
+            value = config.linear_num_value_heads * config.linear_value_head_dim
+            qkv = 2 * config.linear_num_key_heads * config.linear_key_head_dim + value
+            assert recorded[f"blk.{i}.attn_qkv_gate.weight"] == [qkv, value]
+            assert recorded[f"blk.{i}.ssm_beta_alpha.weight"] == [config.linear_num_value_heads] * 2
+        else:
+            assert f"blk.{i}.attn_qkv_gate.weight" not in recorded
 
 
 def test_fused_tensor_scale_is_applied_to_both_halves(fixture, tmp_path):
@@ -951,6 +966,26 @@ def test_tokenizer_reads_without_the_packed_load(fixture, tmp_path):
     # No scope leak.
     with pytest.raises(ValueError, match = "qwen4exp"):
         AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
+
+
+@pytest.mark.parametrize("pre", ["qwen4", "qwen35"])
+def test_tokenizer_splits_like_qwen35(fixture, tmp_path, pre):
+    """transformers' GPT-2 fallback for an unknown `qwen4` pre-tokenizer cut `\\n\\n` in two."""
+    from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:7] = ["a", "\u010a", "\u010a\u010a", "!"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["\u010a \u010a"])
+    kv["tokenizer.ggml.pre"] = ("str", pre)
+    paths = _write_split(tmp_path, kv, tensors)
+    tokenizer = load_gguf_tokenizer_if_missing(
+        str(tmp_path), os.path.basename(paths[0]), local_files_only = True
+    )
+    ids = tokenizer("a!\n\na", add_special_tokens = False)["input_ids"]
+    assert tokenizer.convert_ids_to_tokens(ids) == ["a", "!", "\u010a\u010a", "a"]
 
 
 _RELOAD_PROBE = r"""
