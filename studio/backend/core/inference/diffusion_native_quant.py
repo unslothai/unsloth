@@ -831,7 +831,8 @@ def native_linear_class():
                 and cuda_rotq.shape_ok(self.in_features, self.rot_group)
             ):
                 return False
-            if x.requires_grad and torch.is_grad_enabled():
+            # autocast would recast the stock rotation matmul; the kernels always rotate and return bf16
+            if (x.requires_grad and torch.is_grad_enabled()) or _autocast_on(x):
                 return False
             rows = x.numel() // max(1, self.in_features)
             index = x.device.index
@@ -840,7 +841,12 @@ def native_linear_class():
             # No fused-dequant GEMM: ``_w8a8_rows`` fuses the epilogue, so defer to it where inductor serves it.
             if not self._eager_gemm_on(index) and _fused_w8a8(x.device) is not None:
                 return False
-            return cuda_rotq.eager_shape_warm((index, rows, self.in_features, self.out_features))
+            bias = (
+                None if self.bias is None else self.bias.dtype
+            )  # the GEMM specialises on HAS_BIAS and its dtype
+            return cuda_rotq.eager_shape_warm(
+                (index, rows, self.in_features, self.out_features, bias)
+            )
 
         def _eager_gemm_on(self, index: Any) -> bool:
             return (

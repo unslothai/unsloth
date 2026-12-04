@@ -115,7 +115,7 @@ def _fake_x(**kw):
         is_cuda = True,
         dtype = torch.bfloat16,
         requires_grad = False,
-        device = types.SimpleNamespace(index = 0),
+        device = types.SimpleNamespace(index = 0, type = "cuda"),
     )
     base.update(kw)
     ns = types.SimpleNamespace(**base)
@@ -770,7 +770,7 @@ def test_eager_gate(eager_cr, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     m = _linear()
     assert m._cuda_eager_on(_fake_x())
-    assert not m._cuda_eager_on(_fake_x(device = types.SimpleNamespace(index = 1)))
+    assert not m._cuda_eager_on(_fake_x(device = types.SimpleNamespace(index = 1, type = "cuda")))
     assert not m._cuda_eager_on(_fake_x(dtype = torch.float16))
     assert not m._cuda_eager_on(_fake_x(is_cuda = False))
     with torch.enable_grad():
@@ -779,6 +779,9 @@ def test_eager_gate(eager_cr, monkeypatch):
     small.numel = lambda: 8 * 512
     assert not m._cuda_eager_on(small)
     assert not _linear(rot_group = 0)._cuda_eager_on(_fake_x())
+    monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a: True)
+    assert not m._cuda_eager_on(_fake_x())
+    monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a: False)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     assert not m._cuda_eager_on(_fake_x())
 
@@ -839,6 +842,20 @@ def test_eager_shape_must_run_once_outside_a_capture(eager_cr, monkeypatch):
     assert cr.eager_shape_warm(key)
     capturing[0] = True
     assert cr.eager_shape_warm(key) and not cr.eager_shape_warm((0, 65, 512, 96))
+
+
+def test_eager_warm_key_tells_bias_from_no_bias(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    monkeypatch.setattr(cr, "eager_ready", lambda index: True)
+    cr._STATE["gemm"] = {0: True}
+    capturing = [False]
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: capturing[0])
+    assert _linear(bias = False)._cuda_eager_on(_fake_x())
+    capturing[0] = True
+    assert not _linear(bias = True)._cuda_eager_on(_fake_x())
+    assert _linear(bias = False)._cuda_eager_on(_fake_x())
 
 
 def test_eager_ready_probes_once_and_remembers_a_decline(eager_cr, monkeypatch):
