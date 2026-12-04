@@ -7300,7 +7300,6 @@ class VideoBackend:
                 gguf_fam = None
             if gguf_fam is not None and gguf_fam.name in COSMOS3_FAMILIES:
                 from .video_cosmos3 import load_request_refusal as cosmos3_load_request_refusal
-
                 raise ValueError(cosmos3_load_request_refusal(gguf_fam.name, "gguf", None))
             raise ValueError(
                 f"'{repo_id}' is a GGUF repo: pick one of its .gguf files "
