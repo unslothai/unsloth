@@ -36,6 +36,7 @@ from typing import Any, Optional
 
 from . import diffusion_int8_attention as _I8
 from . import diffusion_qwenimage21_attn as _Q21
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 DISPATCH_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_DISPATCH"
 _DIFFUSERS_DISPATCH = "diffusers.models.attention_dispatch"
@@ -381,12 +382,11 @@ def _note(outcome: str) -> None:
 
 def routed_dispatch_attention_fn(*args: Any, **kwargs: Any) -> Any:
     """diffusers' ``dispatch_attention_fn`` with the INT8 kernel for the calls of routed processors it can take."""
-    import torch
 
     backend = kwargs.get("backend")
     if isinstance(backend, Int8Route):
         kwargs["backend"] = backend.incumbent
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             # traced once per graph: the checks become guards
             reason = _reason(backend, args, kwargs)
         else:

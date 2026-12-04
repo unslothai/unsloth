@@ -126,6 +126,7 @@ import {
   validateModel,
 } from "../api/chat-api";
 import { formatEta, formatRate } from "../utils/format-transfer";
+import { showLoadWarning } from "../utils/load-warning-toast";
 import {
   ownsModelLoadRun,
   releaseOwnedModelLoadRun,
@@ -163,7 +164,7 @@ import {
   type LoadingModelPick,
   type ReasoningEffort,
 } from "../stores/chat-runtime-store";
-import { clampReasoningEffortToLevels } from "../provider-capabilities";
+import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   applyActiveModelStatusToStore,
   clampLocalReasoningEffort,
@@ -2831,9 +2832,11 @@ export function useChatModelRuntime(options?: UseChatModelRuntimeOptions) {
             const clampedReasoningEffort =
               reasoningStyle === "enable_thinking_effort" ||
               reasoningStyle === "reasoning_effort"
-                ? clampReasoningEffortToLevels(
+                ? reasoningEffortOnLoad(
                     existingReasoningEffort,
                     reasoningEffortLevels,
+                    loadResponse.reasoning_effort_default,
+                    !reloadingSameModel,
                   )
                 : clampLocalReasoningEffort(existingReasoningEffort);
             const nextReasoningEnabled = resolveReasoningEnabledOnLoad({
@@ -3430,6 +3433,7 @@ export function useChatModelRuntime(options?: UseChatModelRuntimeOptions) {
           }
         };
 
+        let shownPrelaunchWarning: string | null = null;
         const pollLoad = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
             if (progressInterval) clearInterval(progressInterval);
@@ -3438,6 +3442,11 @@ export function useChatModelRuntime(options?: UseChatModelRuntimeOptions) {
           try {
             const prog = await getLoadProgress();
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return;
+            if (prog?.warning && prog.warning !== shownPrelaunchWarning) {
+              // Shown during the load; the load response replaces or dismisses it (same toast id).
+              shownPrelaunchWarning = prog.warning;
+              showLoadWarning(prog.warning, "Loading with a warning");
+            }
             if (!prog || prog.phase == null) return;
             if (prog.phase === "ready") {
               if (progressInterval) clearInterval(progressInterval);

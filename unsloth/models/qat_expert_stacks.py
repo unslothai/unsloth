@@ -716,6 +716,14 @@ def prepare_expert_stacks_for_qat(
             )
     merged_count = merged_bytes = host_bytes = 0
     skipped, covered, cache, to_round = [], 0, {}, []
+    auto_host = False
+    if merged_stacks:
+        from ._qat_lora_merged_experts import auto_masters_on_host
+
+        # One decision over every stack, before any is released: per-stack calls would count only their own bytes.
+        auto_host = auto_masters_on_host(
+            [p for _, owner, attr, _, p in stacks if (id(owner), attr) in merged_stacks]
+        )
     for i, (fqn, owner, attr, proj, p) in enumerate(stacks):
         quantizer, transposed, why = _stack_quantizer(
             torchao_config, fqn, owner, attr, proj, p, cache
@@ -731,7 +739,7 @@ def prepare_expert_stacks_for_qat(
 
             wrapper, outermost = merged_stacks[(id(owner), attr)]
             nbytes = install_merged_expert_stack(
-                owner, attr, wrapper, outermost, quantizer, transposed
+                owner, attr, wrapper, outermost, quantizer, transposed, auto_host = auto_host
             )
             merged_bytes += nbytes
             host_bytes += nbytes if is_master_on_host(owner, attr) else 0

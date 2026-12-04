@@ -547,6 +547,12 @@ def unmark_muon(training_args):
 
 
 def build_training_args(args_cls, **kwargs):
+    from .adamw_4bit import is_adamw_4bit, mark_adamw_4bit
+
+    if is_adamw_4bit(kwargs.get("optim")) and not getattr(
+        args_cls, "_unsloth_accepts_adamw_flash", False
+    ):  # Unsloth configs translate it themselves
+        return mark_adamw_4bit(args_cls(**{**kwargs, "optim": "adamw_torch"}))
     if getattr(args_cls, "_unsloth_accepts_muon", False) or not is_muon(kwargs.get("optim")):
         return args_cls(**kwargs)
     return mark_muon(args_cls(**{**kwargs, "optim": _MUON_PLACEHOLDER}))

@@ -326,6 +326,39 @@ def test_the_fused_swiglu_installs_on_every_int8_gemm_route(
     assert ("h3_fused_swiglu" in levers) == want
 
 
+@pytest.mark.parametrize("placement", ["resident", "stream"])
+@pytest.mark.parametrize("compile_env, want", [(None, True), ("0", True), ("1", False)])
+def test_fp8_row_quant_installs_after_the_qkv_merge_and_never_under_compile(
+    monkeypatch, placement, compile_env, want
+):
+    from core.inference import diffusion_attention as D
+    from core.inference import diffusion_fp8_row_quant as R
+
+    order = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(D, "select_attention_backend", lambda *a, **k: None)
+    monkeypatch.setattr(D, "apply_attention_backend", lambda *a, **k: None)
+    monkeypatch.setattr(A, "h3_attention_backend", lambda backend, **k: backend)
+    monkeypatch.setattr(S, "_fuse_qkv", lambda t, logger = None: order.append("qkv") or True)
+    monkeypatch.setattr(
+        R, "install", lambda t, device = None, logger = None: order.append(("rowq", str(device))) or 3
+    )
+    if compile_env is None:
+        monkeypatch.delenv(S.COMPILE_ENV, raising = False)
+    else:
+        monkeypatch.setenv(S.COMPILE_ENV, compile_env)
+    pipe = type("P", (), {})()
+    pipe.transformer = _model()
+    pipe._unsloth_h3_streamers = []
+    plan = type("Plan", (), {"placement": placement})()
+    levers = S._install(pipe, plan, "cuda", None)
+    assert ("fp8_row_quant" in levers) == want
+    calls = [o for o in order if o != "qkv"]
+    assert calls == ([("rowq", "cuda")] if want else [])
+    if want and placement == "resident":
+        assert order.index("qkv") < order.index(calls[0])
+
+
 @pytest.mark.parametrize("env, want", [("1", True), (None, False), ("0", False)])
 def test_forced_int8_attention_installs_over_a_default_sdpa_pick(monkeypatch, env, want):
     """sm75 / gfx1151 keep default SDPA (no cuDNN / flash pick): the INT8 env switch still installs the strided

@@ -2685,6 +2685,17 @@ const childWithClass = (
   return null;
 };
 
+// A walk over the composer form's few children; a `:scope >` query in the dock is banned (composer-dock-column-lookup.test.ts).
+const childWithSlot = (
+  parent: Element | null | undefined,
+  slot: string,
+): Element | null => {
+  for (let child = parent?.firstElementChild ?? null; child; child = child.nextElementSibling) {
+    if (child.getAttribute("data-slot") === slot) return child;
+  }
+  return null;
+};
+
 const ThreadComposerDock: FC<{
   disabled?: boolean;
   threadId?: string | null;
@@ -2759,10 +2770,9 @@ const ThreadComposerDock: FC<{
       const surface = threadIsEmpty
         ? null
         : dock.querySelector<HTMLElement>(".unsloth-composer-surface");
-      const statusRow = surface?.previousElementSibling;
-      const statusTop = statusRow?.matches('[data-slot="composer-tool-status"]')
-        ? statusRow.getBoundingClientRect().top
-        : null;
+      // The queue can sit between the status row and the input surface.
+      const statusRow = childWithSlot(surface?.parentElement, "composer-tool-status");
+      const statusTop = statusRow?.getBoundingClientRect().top ?? null;
       viewport.toggleAttribute("data-tool-status-overlay", statusTop !== null);
       if (!surface) {
         for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
@@ -6556,6 +6566,7 @@ const Composer: FC<{
       aria-disabled={disabled}
       onSubmit={handleSubmit}
     >
+      {!isDictating ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
       <div className={isDictating ? "hidden" : "contents"}>
@@ -6569,7 +6580,6 @@ const Composer: FC<{
           onClose={() => setYoutubeLink(null)}
         />
       ) : null}
-      {!isDictating ? toolStatus : null}
       {isTauri ? (
         <div className="aui-composer-attachment-dropzone unsloth-composer-surface relative z-10">
           {composerContent}
@@ -7056,9 +7066,9 @@ const ToolStatusDisplay: FC = () => {
     <div
       data-slot="composer-tool-status"
       data-testid="composer-tool-status"
-      className="mb-1.5 flex w-full px-2"
+      className="mb-1.5 flex w-full px-5"
     >
-      <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground">
+      <div className="flex min-w-0 items-center gap-2 py-1.5 text-xs text-muted-foreground">
         {kind === "nudge" ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
