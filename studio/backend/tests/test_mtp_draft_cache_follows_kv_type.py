@@ -138,8 +138,51 @@ def test_the_helper():
         (["-md", "d.gguf"], {}, True),
         (["--spec-type", "ngram-mod"], {}, False),
         ([], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}, True),
+        (["--spec-type", "draft-simple"], {"LLAMA_ARG_SPEC_DRAFT_MODEL": "d.gguf"}, True),
+        ([], {"LLAMA_ARG_MODEL_DRAFT": "d.gguf"}, True),
+        (["--spec-draft-hf", "org/drafter-GGUF"], {}, True),
         ([], {}, False),
     ],
 )
 def test_a_draft_context_is_read_off_the_args(args, env, expected):
     assert lc._args_run_a_draft_context(args, env) is expected
+
+
+def test_the_budget_prices_the_field_over_an_inherited_draft_type(tmp_path, monkeypatch):
+    """argv beats env in llama.cpp, so the emitted field, not LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K, sizes K."""
+    monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
+    monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f32")
+    backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
+    backend.probe_server_capabilities = lambda _binary = None: dict(_DRAFT_CAPS)
+    seen = []
+    real = backend._estimate_mtp_overhead_bytes
+
+    def record(*args, **kwargs):
+        seen.append((kwargs.get("draft_cache_type_k"), kwargs.get("draft_cache_type_v")))
+        return real(*args, **kwargs)
+
+    backend._estimate_mtp_overhead_bytes = record
+    cmd = _launch_auto_spec(backend, gguf, cache_type_kv = "q4_0", spec_draft_cache_type = "q8_0")[
+        "cmd"
+    ]
+    assert _value(cmd, "--spec-draft-type-k") == "q8_0", cmd
+    assert seen, "the budget never priced the draft cache"
+    assert all(k == "q8_0" and v == "q8_0" for k, v in seen), seen
+
+
+def test_the_budget_keeps_an_inherited_draft_type_when_nothing_is_emitted(tmp_path, monkeypatch):
+    monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
+    monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f32")
+    backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
+    backend.probe_server_capabilities = lambda _binary = None: dict(_DRAFT_CAPS)
+    seen = []
+    real = backend._estimate_mtp_overhead_bytes
+
+    def record(*args, **kwargs):
+        seen.append((kwargs.get("draft_cache_type_k"), kwargs.get("draft_cache_type_v")))
+        return real(*args, **kwargs)
+
+    backend._estimate_mtp_overhead_bytes = record
+    cmd = _launch_auto_spec(backend, gguf, cache_type_kv = "q4_0")["cmd"]
+    assert "--spec-draft-type-k" not in cmd, cmd
+    assert seen and all(k == "f32" and v is None for k, v in seen), seen

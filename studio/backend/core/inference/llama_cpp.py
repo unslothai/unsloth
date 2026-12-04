@@ -7175,10 +7175,13 @@ def _draft_cache_type_to_emit(
 def _args_run_a_draft_context(
     args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """A draft model or a draft spec type (MTP included) gives llama-server a second KV cache."""
+    """A draft model (argv, Hub or inherited env) or a draft spec type, MTP included, gives llama-server a second KV cache."""
     tokens = [str(a) for a in args or ()]
-    return any(_flag_name(t) in _LOCAL_DRAFT_FLAGS for t in tokens) or bool(
-        _accumulated_spec_types(tokens, env or {}) & _TARGET_ROLLBACK_SPEC_TYPES
+    env = env or {}
+    if _extra_args_mtp_draft_source(tokens, env)[0]:
+        return True
+    return bool(
+        _accumulated_spec_types(tokens, env) & (_TARGET_ROLLBACK_SPEC_TYPES | {"draft-simple"})
     )
 
 
@@ -29279,10 +29282,10 @@ class LlamaCppBackend:
                             _mtp_draft_weights = self._get_gguf_size_bytes(_mtp_draft_for_budget)
                         except Exception:
                             _mtp_draft_weights = 0
-                    # Draft K/V types (f16 by default; independent extras overrides).
-                    _mtp_draft_ck, _mtp_draft_cv = _extra_args_draft_cache_types(
-                        extra_args, os.environ
-                    )
+                    # Draft K/V types per axis as the child resolves them: extras, then the
+                    # emitted field or mirror (argv), then inherited env; f16 when none.
+                    _mtp_draft_ck, _mtp_draft_cv = _extra_args_draft_cache_types(extra_args, {})
+                    _env_draft_ck, _env_draft_cv = _extra_args_draft_cache_types([], os.environ)
                     # Priced as the launch emits it, which needs the build's draft cache flags.
                     _budget_draft_cache = (
                         _draft_cache_type_to_emit(
@@ -29292,9 +29295,8 @@ class LlamaCppBackend:
                         and server_caps.get("spec_draft_cache_v_flag")
                         else None
                     )
-                    if _budget_draft_cache:
-                        _mtp_draft_ck = _mtp_draft_ck or _budget_draft_cache
-                        _mtp_draft_cv = _mtp_draft_cv or _budget_draft_cache
+                    _mtp_draft_ck = _mtp_draft_ck or _budget_draft_cache or _env_draft_ck
+                    _mtp_draft_cv = _mtp_draft_cv or _budget_draft_cache or _env_draft_cv
 
                     # Byte-accurate reserve when dims allow, else None -> flat fallback.
                     mtp_overhead_fn: Optional[Callable[[int], int]] = None
