@@ -165,17 +165,35 @@ def _embedding_weight_ids(model):
 
 
 _ADAMW_NAME_HINTS = ("embed", "lm_head", "wte", "wpe", "modules_to_save")
+_NORM_TYPES = (
+    torch.nn.LayerNorm,
+    torch.nn.GroupNorm,
+    torch.nn.modules.batchnorm._NormBase,
+    getattr(torch.nn, "RMSNorm", torch.nn.LayerNorm),
+)
 
 
-def _adamw_only_ids(model):
+def _is_norm(module):
+    return isinstance(module, _NORM_TYPES) or "norm" in type(module).__name__.lower()
+
+
+def _adamw_only_ids(model, legacy = False):
+    # legacy: routing from before norms and biases moved to AdamW, for old checkpoints.
     ids = set(_embedding_weight_ids(model))
     for module in model.modules():
-        if isinstance(module, torch.nn.Embedding):
-            ids.update(id(p) for p in module.parameters())
+        if isinstance(module, torch.nn.Embedding) or (not legacy and _is_norm(module)):
+            ids.update(id(p) for p in module.parameters(recurse = False))
     for name, p in model.named_parameters():
-        if any(hint in name.lower() for hint in _ADAMW_NAME_HINTS):
+        lowered = name.lower()
+        if any(hint in lowered for hint in _ADAMW_NAME_HINTS) or (
+            not legacy and lowered.endswith("bias")
+        ):
             ids.add(id(p))
     return ids
+
+
+class _AdamwIds(frozenset):
+    legacy = None
 
 
 def muon_param_groups(
@@ -209,6 +227,8 @@ def muon_param_groups(
 
 
 class UnslothMuon(torch.optim.Optimizer):
+    _unsloth_muon_sr = True
+
     def __init__(
         self,
         params,
@@ -263,6 +283,10 @@ class UnslothMuon(torch.optim.Optimizer):
         if adamw_lr is not None:
             adamw_defaults["lr"] = adamw_lr
         adamw_ids = set(adamw_param_ids)
+        legacy_ids = getattr(adamw_param_ids, "legacy", None)
+        legacy_layout = []
+        self._route_defaults = {True: dict(muon_defaults), False: dict(adamw_defaults)}
+        self._adamw_ids = adamw_ids
 
         if isinstance(params, torch.Tensor):
             raise TypeError(
@@ -278,10 +302,15 @@ class UnslothMuon(torch.optim.Optimizer):
             members = [members] if isinstance(members, torch.Tensor) else list(members)
             if "use_muon" in group:
                 split = {bool(group.pop("use_muon")): members}
+                legacy_split = split
             else:
                 split = {True: [], False: []}
+                legacy_split = {True: [], False: []}
                 for p in members:
                     split[_is_muon_shape(p) and id(p) not in adamw_ids].append(p)
+                    old = legacy_ids if legacy_ids is not None else adamw_ids
+                    legacy_split[_is_muon_shape(p) and id(p) not in old].append(p)
+            legacy_layout += [(m, legacy_split[m]) for m in (True, False) if legacy_split.get(m)]
             for use_muon in (True, False):
                 members = split.get(use_muon)
                 if not members:
@@ -308,12 +337,121 @@ class UnslothMuon(torch.optim.Optimizer):
             )
         defaults = {"lr": lr, "weight_decay": weight_decay}
         super().__init__(groups, defaults)
+        layout = [len(m) for _, m in legacy_layout]
+        self._legacy_layout = (
+            legacy_layout if layout != [len(g["params"]) for g in groups] else None
+        )
 
     def __setstate__(self, state):
         super().__setstate__(state)
         self.__dict__.setdefault("batched", True)
         self.__dict__.setdefault("ns_dtype", None)
         self.__dict__.setdefault("ns_fp16_accumulate", False)
+        self.__dict__.setdefault("_adamw_ids", set())
+        self.__dict__.setdefault("_route_defaults", _default_routes())
+        self.__dict__.setdefault("_legacy_layout", None)
+
+    def add_param_group(self, param_group):
+        routes = self.__dict__.get("_route_defaults")
+        if routes is None or "use_muon" in param_group:
+            if routes is not None:
+                param_group = dict(param_group)
+                for key, value in routes[bool(param_group["use_muon"])].items():
+                    param_group.setdefault(key, value)
+            super().add_param_group(param_group)
+            members = param_group["params"]
+            self._track_rounding([members] if isinstance(members, torch.Tensor) else members)
+            return
+        group = dict(param_group)
+        members = group.pop("params")
+        members = [members] if isinstance(members, torch.Tensor) else list(members)
+        adamw_ids = self.__dict__.get("_adamw_ids", set())
+        split = {True: [], False: []}
+        for p in members:
+            split[_is_muon_shape(p) and id(p) not in adamw_ids].append(p)
+        for use_muon in (True, False):
+            if split[use_muon]:
+                super().add_param_group(
+                    {**routes[use_muon], **group, "params": split[use_muon], "use_muon": use_muon}
+                )
+        self._track_rounding(members)
+
+    def _track_rounding(self, params):
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        if sr is not None:
+            sr.track(params)
+
+    def load_state_dict(self, state_dict):
+        """Keep each group's route: torch replaces groups with saved ones, which may lack use_muon."""
+        saved = [len(g["params"]) for g in state_dict["param_groups"]]
+        legacy = self.__dict__.get("_legacy_layout")
+        if (
+            legacy
+            and saved != [len(g["params"]) for g in self.param_groups]
+            and saved == [len(m) for _, m in legacy]
+        ):
+            return self._load_legacy(state_dict, legacy)
+        self._load(state_dict)
+
+    def _load_legacy(self, state_dict, legacy):
+        current = self.param_groups
+        owner = {id(p): g for g in current for p in g["params"]}
+        self.param_groups = []
+        for use_muon, members in legacy:
+            base = next(
+                (owner[id(p)] for p in members if owner[id(p)]["use_muon"] == use_muon),
+                owner[id(members[0])],
+            )
+            group = {k: v for k, v in base.items() if k != "params"}
+            for key, value in self._route_defaults[use_muon].items():
+                group.setdefault(key, value)
+            self.param_groups.append({**group, "use_muon": use_muon, "params": list(members)})
+        self._load(state_dict)
+        where = {id(p): g for g in self.param_groups for p in g["params"]}
+        rebuilt = []
+        for g in current:
+            src = next(
+                (where[id(p)] for p in g["params"] if where[id(p)]["use_muon"] == g["use_muon"]),
+                where[id(g["params"][0])],
+            )
+            new = {k: v for k, v in src.items() if k != "params"}
+            if src["use_muon"] != g["use_muon"]:
+                for key in self._route_defaults[src["use_muon"]]:
+                    new.pop(key, None)
+                new.update({k: g[k] for k in self._route_defaults[g["use_muon"]] if k in g})
+            new["use_muon"], new["params"] = g["use_muon"], g["params"]
+            rebuilt.append(new)
+            for p in g["params"]:
+                if where[id(p)]["use_muon"] != g["use_muon"]:
+                    self.state.pop(p, None)
+        self.param_groups = rebuilt
+
+    def _load(self, state_dict):
+        routes = [group.get("use_muon", False) for group in self.param_groups]
+        saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
+        super().load_state_dict(state_dict)
+        # torch casts moments to the weight dtype; CPU SR weights take the saved float32 ones back (bf16 freezes).
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        params = [p for group in self.param_groups for p in group["params"]]
+        for i, p in zip(saved_ids, params):
+            if sr is None or not sr.covers(p) or p.device.type != "cpu":
+                continue
+            saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
+            for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                value = saved.get(key)
+                if (
+                    torch.is_tensor(value)
+                    and value.dtype == torch.float32
+                    and torch.is_tensor(state.get(key))
+                    and state[key].dtype != torch.float32
+                    and value.shape == state[key].shape
+                ):
+                    state[key] = value.to(state[key].device, copy = True)
+        defaults = self.__dict__.get("_route_defaults") or _default_routes()
+        for group, use_muon in zip(self.param_groups, routes):
+            use_muon = bool(group.setdefault("use_muon", use_muon))
+            for key, value in defaults[use_muon].items():
+                group.setdefault(key, value)
 
     @torch.no_grad()
     def step(self, closure = None):
@@ -347,9 +485,16 @@ class UnslothMuon(torch.optim.Optimizer):
             bufs.append(state["momentum_buffer"])
         if not params:
             return
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        sr_steps = {}
+        if sr is not None and sr.active():
+            for p in params:
+                if sr.covers(p):
+                    sr_steps[id(p)] = sr.count_step(self, p)
         lr = group["lr"]
         lr = lr.item() if isinstance(lr, torch.Tensor) else lr
         weight_decay = group["weight_decay"]
+        decay = 1 - lr * weight_decay if weight_decay != 0 and lr != 0 else 1.0
         momentum = group["momentum"]
         nesterov = group["nesterov"]
         coefficients = group["ns_coefficients"]
@@ -372,8 +517,12 @@ class UnslothMuon(torch.optim.Optimizer):
                             for u in update.unbind(0)
                         ]
                     )
+                alpha = -_adjust_lr(lr, adjust_lr_fn, p.shape)
+                if id(p) in sr_steps:
+                    sr.update_(self, p, p.detach(), update, 0, decay, alpha, sr_steps[id(p)])
+                    continue
                 p.mul_(1 - lr * weight_decay)
-                p.add_(update, alpha = -_adjust_lr(lr, adjust_lr_fn, p.shape))
+                p.add_(update, alpha = alpha)
             return
 
         torch._foreach_lerp_(bufs, grads, 1 - momentum)
@@ -395,10 +544,16 @@ class UnslothMuon(torch.optim.Optimizer):
                 if g.ndim == 3 and g.size(0) > per_stack:
                     for e in range(0, g.size(0), per_stack):
                         pieces.append(
-                            (p[e : e + per_stack], g[e : e + per_stack], buf[e : e + per_stack])
+                            (
+                                p[e : e + per_stack],
+                                g[e : e + per_stack],
+                                buf[e : e + per_stack],
+                                p,
+                                e * m * n,
+                            )
                         )
                 else:
-                    pieces.append((p, g, buf))
+                    pieces.append((p, g, buf, p, 0))
             members = pieces
             start = 0
             while start < len(members):
@@ -412,12 +567,12 @@ class UnslothMuon(torch.optim.Optimizer):
                     start += 1
                 X = torch.empty((count, m, n), dtype = stack_dtype, device = device)
                 views, offset = [], 0
-                for _, g, _ in chunk:
+                for _, g, *_ in chunk:
                     k = g.numel() // (m * n)
                     views.append(X[offset : offset + k].view(g.shape))
                     offset += k
-                chunk_grads = [g for _, g, _ in chunk]
-                chunk_bufs = [buf for _, _, buf in chunk]
+                chunk_grads = [g for _, g, *_ in chunk]
+                chunk_bufs = [buf for _, _, buf, *_ in chunk]
                 if not nesterov:
                     torch._foreach_copy_(views, chunk_bufs)
                 elif all(g.dtype == stack_dtype for g in chunk_grads):
@@ -429,32 +584,67 @@ class UnslothMuon(torch.optim.Optimizer):
                     )
                 O = zeropower_via_newtonschulz(X, coefficients, ns_steps, eps, dtype, fp16_acc)
                 outs, offset = [], 0
-                for _, g, _ in chunk:
+                for _, g, *_ in chunk:
                     k = g.numel() // (m * n)
                     out = O[offset : offset + k]
                     outs.append(out[0] if g.ndim == 2 else out)
                     offset += k
-                targets = [p for p, _, _ in chunk]
+                if sr_steps:
+                    plain = []
+                    for (p, _, _, owner, start_at), out in zip(chunk, outs):
+                        if id(owner) in sr_steps:
+                            sr.update_(
+                                self,
+                                owner,
+                                p.detach(),
+                                out,
+                                start_at,
+                                decay,
+                                alpha,
+                                sr_steps[id(owner)],
+                            )
+                        else:
+                            plain.append((p, out))
+                    if not plain:
+                        continue
+                    targets, outs = [p for p, _ in plain], [o for _, o in plain]
+                else:
+                    targets = [p for p, *_ in chunk]
                 if weight_decay != 0 and lr != 0:
                     # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
-                    decay = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
-                    torch._foreach_mul_(targets, decay)
+                    factor = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
+                    torch._foreach_mul_(targets, factor)
                 torch._foreach_add_(targets, outs, alpha = alpha)
 
     def _adamw_group(self, group):
+        params = [p for p in group["params"] if p.grad is not None]
+        if any(p.grad.is_sparse for p in params):
+            raise RuntimeError("AdamW does not support sparse gradients")
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        if sr is not None and sr.active():
+            covered = [p for p in params if sr.covers(p)]
+            if covered:
+                sr.adamw_(self, group, covered, self._adamw_step)
+                done = {id(p) for p in covered}
+                params = [p for p in params if id(p) not in done]
+        self._adamw_step(group, params)
+
+    def _adamw_step(self, group, members):
         from torch.optim.adamw import adamw
 
         params, grads, exp_avgs, exp_avg_sqs, steps = [], [], [], [], []
-        for p in group["params"]:
-            if p.grad is None:
-                continue
-            if p.grad.is_sparse:
-                raise RuntimeError("AdamW does not support sparse gradients")
+        for p in members:
             state = self.state[p]
             if len(state) == 0:
                 state["step"] = torch.tensor(0.0, dtype = torch.float32)
                 state["exp_avg"] = torch.zeros_like(p, memory_format = torch.preserve_format)
                 state["exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
+            for key in (
+                "exp_avg",
+                "exp_avg_sq",
+            ):
+                if state[key].dtype != p.dtype:
+                    state[key] = state[key].to(p.dtype)
             params.append(p)
             grads.append(p.grad)
             exp_avgs.append(state["exp_avg"])
@@ -485,6 +675,20 @@ class UnslothMuon(torch.optim.Optimizer):
             eps = group["eps"],
             maximize = False,
         )
+
+
+def _default_routes():
+    return {
+        True: {
+            "momentum": 0.95,
+            "nesterov": True,
+            "ns_coefficients": DEFAULT_NS_COEFFICIENTS,
+            "eps": DEFAULT_EPS,
+            "ns_steps": DEFAULT_NS_STEPS,
+            "adjust_lr_fn": "match_rms_adamw",
+        },
+        False: {"betas": (0.9, 0.999), "eps": 1e-8, "amsgrad": False, "maximize": False},
+    }
 
 
 def _foreach_ok(tensors):
@@ -546,14 +750,22 @@ def unmark_muon(training_args):
     return training_args
 
 
+def _translates(args_cls, flag):
+    """True if flag's class provides args_cls.__init__; a dataclass subclass's generated one skips translation."""
+    for klass in getattr(args_cls, "__mro__", ()):
+        if flag in vars(klass):
+            return bool(vars(klass)[flag]) and args_cls.__init__ is klass.__init__
+    return False
+
+
 def build_training_args(args_cls, **kwargs):
     from .adamw_4bit import is_adamw_4bit, mark_adamw_4bit
 
-    if is_adamw_4bit(kwargs.get("optim")) and not getattr(
-        args_cls, "_unsloth_accepts_adamw_flash", False
+    if is_adamw_4bit(kwargs.get("optim")) and not _translates(
+        args_cls, "_unsloth_accepts_adamw_flash"
     ):  # Unsloth configs translate it themselves
         return mark_adamw_4bit(args_cls(**{**kwargs, "optim": "adamw_torch"}))
-    if getattr(args_cls, "_unsloth_accepts_muon", False) or not is_muon(kwargs.get("optim")):
+    if not is_muon(kwargs.get("optim")) or _translates(args_cls, "_unsloth_accepts_muon"):
         return args_cls(**kwargs)
     return mark_muon(args_cls(**{**kwargs, "optim": _MUON_PLACEHOLDER}))
 
@@ -607,7 +819,9 @@ def _parse_optim_args(optim_args):
 
 
 def adamw_param_ids_for(model):
-    return frozenset(_adamw_only_ids(model))
+    ids = _AdamwIds(_adamw_only_ids(model))
+    ids.legacy = frozenset(_adamw_only_ids(model, legacy = True))
+    return ids
 
 
 def get_muon_cls_and_kwargs(args, model):
@@ -641,7 +855,7 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
     original = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
     original = getattr(original, "__func__", original)
-    if getattr(original, "_unsloth_muon", False):
+    if _wrapped_with(original, "_unsloth_muon"):
         return
 
     def get_optimizer_cls_and_kwargs(
@@ -662,6 +876,16 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
     get_optimizer_cls_and_kwargs.__wrapped__ = original
     get_optimizer_cls_and_kwargs.__doc__ = original.__doc__
     Trainer.get_optimizer_cls_and_kwargs = staticmethod(get_optimizer_cls_and_kwargs)
+
+
+def _wrapped_with(fn, mark):
+    seen = set()
+    while fn is not None and id(fn) not in seen:
+        seen.add(id(fn))
+        if getattr(fn, mark, False):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+    return False
 
 
 def _patch_hf_argument_parser():

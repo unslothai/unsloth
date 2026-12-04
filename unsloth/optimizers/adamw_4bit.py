@@ -312,6 +312,9 @@ class AdamW4bit(torch.optim.Optimizer):
             )
         plan.launch(self._table_on(items[0][0].device), b1, b2, first["eps"], inv_sqrt_bc2, step_sizes,
                     wd_factors, self._seed(t, 0))  # fmt: skip
+        from ..kernels.adam8bit_blockwise import bump_versions
+
+        bump_versions([it[0] for it in items])
         self.kernel_calls += 1
 
     @torch.no_grad()
@@ -522,8 +525,12 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
     original = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
     original = getattr(original, "__func__", original)
-    if getattr(original, "_unsloth_adamw_4bit", False):
-        return
+    seen, fn = set(), original
+    while fn is not None and id(fn) not in seen:
+        seen.add(id(fn))
+        if getattr(fn, "_unsloth_adamw_4bit", False):
+            return
+        fn = getattr(fn, "__wrapped__", None)
 
     def get_optimizer_cls_and_kwargs(args, *other, **kwargs):
         if is_adamw_4bit_marked(args):
