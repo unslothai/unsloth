@@ -5083,7 +5083,6 @@ _UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
 
 
 def _unsloth_vllm_checkpoint_reverter(model):
-    """Map transformers >= 5 runtime names back to the checkpoint names vLLM loads; None if no name differs."""
     base = model
     get_base_model = getattr(base, "get_base_model", None)
     if callable(get_base_model):
@@ -5100,7 +5099,7 @@ def _unsloth_vllm_checkpoint_reverter(model):
         from transformers.core_model_loading import WeightConverter, WeightRenaming
 
         if conversions is None:
-            # Not built by from_pretrained: transformers' own save path uses the default mapping.
+            # Not built by from_pretrained: use the mapping transformers' save path uses.
             from transformers.conversion_mapping import get_model_conversion_mapping
             conversions = get_model_conversion_mapping(base, add_legacy = False)
             conversions = [c for c in conversions if type(c).__name__ != "PrefixChange"]
@@ -5139,7 +5138,7 @@ def _unsloth_vllm_checkpoint_names(
     items,
     hold_copies = False,
 ):
-    """hold_copies: clone tensors held for a joined converter; they are only valid until the next item."""
+    """hold_copies: clone held tensors; uncloned ones are valid only until the next item."""
     reverter = _unsloth_vllm_checkpoint_reverter(model)
     if reverter is None:
         yield from items
@@ -5204,7 +5203,7 @@ def _unsloth_vllm_iter_runtime(
     fix_name = None,
     keep_packed = None,
 ):
-    """Yield (runtime name, merged tensor, live param), computed out of place so frozen base weights keep their bytes."""
+    """Merge out of place so frozen base weights keep their bytes."""
     # Plain LoRA: W + sum of deltas in fp32, rounded once. Anything else: PEFT's merge on a copy.
     plain = _unsloth_vllm_plain_lora(model)
     lora_of = {}
