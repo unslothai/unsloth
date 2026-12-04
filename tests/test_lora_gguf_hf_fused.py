@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# A LoRA trained on the Hugging Face weights of Qwen4-35B-A3B (qwen4_moe) converts to one LoRA per half of the
-# tensors the base GGUF stores fused (attn_qkv_gate, ssm_beta_alpha, hc_*_down_inject); llama.cpp refuses those
-# names on that base. The export merges them onto the fused names, with each half's rows read from the model.
-
 import os
 
 import numpy as np
@@ -25,7 +21,6 @@ class _Linear(torch.nn.Module):
 
 
 class _Lora(torch.nn.Module):
-    # PEFT keeps the base module under base_layer.
     def __init__(self, rows):
         super().__init__()
         self.base_layer = _Linear(rows)
@@ -126,7 +121,6 @@ def test_rows_come_from_the_text_decoder_layers():
         "blk.0.ssm_beta_alpha.weight": [_HEADS, _HEADS],
         "blk.0.hc_attn_down_inject.weight": [_LOWRANK, _STREAMS],
         "blk.0.hc_ffn_down_inject.weight": [_LOWRANK, _STREAMS],
-        # Full-attention layers keep their hyper connections fused, but have no GDN pairs.
         "blk.1.hc_attn_down_inject.weight": [_LOWRANK, _STREAMS],
         "blk.1.hc_ffn_down_inject.weight": [_LOWRANK, _STREAMS],
     }
@@ -147,7 +141,6 @@ def test_halves_become_one_lora_on_the_fused_tensor(tmp_path):
         "blk.1.hc_ffn_down_inject.weight",
         "blk.1.attn_q.weight",
     }
-    # Nothing records a base GGUF: the HF weights are the base.
     assert not any(k.startswith(("adapter.unsloth.", "general.base_model.")) for k in keys)
     assert gguf.Keys.Adapter.LORA_ALPHA in keys
 
@@ -163,7 +156,6 @@ def test_halves_become_one_lora_on_the_fused_tensor(tmp_path):
         np.concatenate([half("blk.0.attn_qkv"), half("blk.0.attn_gate")]),
         **tol,
     )
-    # Only the down projection carries a LoRA: the inject rows (from the model) stay zero.
     np.testing.assert_allclose(
         fused("blk.0.hc_attn_down_inject"),
         np.concatenate([half("blk.0.hc_attn_down"), np.zeros((_STREAMS, _HIDDEN))]),
@@ -212,13 +204,11 @@ def test_save_merges_halves_only_without_a_recorded_base_gguf():
 
     source = inspect.getsource(save._unsloth_save_lora_gguf)
     assert "fuse_hf_lora_gguf_halves(partial_gguf, model)" in source
-    # Core installs have no gguf package: the converter's gguf-py must be on the path.
     assert 'use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py"))' in source
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/maps"), reason = "needs /proc/self/maps")
 def test_the_file_is_unmapped_before_the_replace(tmp_path, monkeypatch):
-    # Windows refuses os.replace onto a file still memory mapped by this process.
     path = tmp_path / "Qwen4-35B-A3B-lora-f16.gguf"
     _write(path, _converter_lora())
     real_replace = os.replace

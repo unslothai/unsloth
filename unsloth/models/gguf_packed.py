@@ -2136,7 +2136,6 @@ def _write_stamped_gguf(
     repo,
     fused = None,
 ):
-    """identity None: the tensors only (halves merged onto `fused`), every key kept."""
     reader = gguf.GGUFReader(path)
     arch = _gguf_field_value(reader.fields["general.architecture"], gguf)
     writer = gguf.GGUFWriter(tmp, arch = arch, endianess = reader.endianess)
@@ -2186,7 +2185,6 @@ def _write_lora_tensors(writer, tensors):
     writer.close()
 
 
-# GGUF arch -> (fused leaf, (first, second) module under each decoder layer, linear-attention layers only).
 _HF_FUSED_HALVES = {
     "qwen4exp": (
         ("attn_qkv_gate.weight", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"), True),
@@ -2212,7 +2210,6 @@ _HF_FUSED_HALVES = {
 
 
 def _hf_fused_rows(model, arch):
-    """{`blk.N.<fused leaf>`: [rows of first, rows of second]} for the decoder layers of an HF model."""
     import re
 
     halves = _HF_FUSED_HALVES.get(arch)
@@ -2251,8 +2248,7 @@ def _gguf_arch_and_tensor_names(gguf, path):
 
 
 def fuse_hf_lora_gguf_halves(path, model):
-    """convert_lora_to_gguf.py writes one LoRA per half of a tensor the base GGUF stores fused, which llama.cpp refuses:
-    rewrite them onto the fused name. UNSLOTH_LORA_GGUF_FUSE=0 keeps the halves. Returns the fused LoRA count."""
+    """Merge the per-half LoRAs onto fused tensor names (llama.cpp refuses the halves); returns the fused LoRA count."""
     if os.environ.get("UNSLOTH_LORA_GGUF_FUSE", "1") == "0":
         return 0
     import gguf
