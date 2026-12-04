@@ -27,6 +27,13 @@ _TRL_DIGESTS = {
 }
 
 _logger = logging.getLogger(__name__)
+# torch 2.12-2.14 Dynamo fails tracing TRL's checkpointed chunk loop once a dynamic length crosses a chunk ("lift_tracked_
+# freevar_to_input should not be called on root SubgraphTracer"; fixed in 2.15). There a compiled call stays a graph
+# break and runs eagerly, as before; elsewhere it traces TRL's loop as one graph.
+_TORCH_VERSION = tuple(
+    int(v) for v in torch.__version__.split("+")[0].split(".")[:2] if v.isdigit()
+)
+_TRACE_TRL_LOOP = not ((2, 12) <= _TORCH_VERSION < (2, 15))
 _OOM = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 
 
@@ -295,8 +302,25 @@ def patch_async_distill_fused_jsd(module, log = None):
             teacher_id_idx,
             num_teachers,
         )
-        # Under torch.compile, fused checks read tensor values and break the one-graph trace.
-        kernel = None if torch.compiler.is_compiling() else _kernel()
+        if torch.compiler.is_compiling():
+            # The fused checks read tensor values, which would break the one-graph trace.
+            if _TRACE_TRL_LOOP:
+                return original(*args, chunk_size)
+            return _eager_loss_outside_graph(*args, chunk_size)
+        return _eager_loss(*args, chunk_size)
+
+    def _eager_loss(*args):
+        args, chunk_size = args[:-1], args[-1]
+        kernel = _kernel()
+        (
+            hidden_valid,
+            lm_head_weight,
+            lm_head_bias,
+            logit_scale,
+            final_logit_softcapping,
+            target_ids,
+        ) = args[:6]
+        temperature = args[9]
         if _fused_ok(
             kernel,
             hidden_valid,
@@ -322,6 +346,8 @@ def patch_async_distill_fused_jsd(module, log = None):
                 return out
         _count("stock")
         return original(*args, chunk_size)
+
+    _eager_loss_outside_graph = torch.compiler.disable(_eager_loss)
 
     _chunked_jsd_loss._unsloth_fused_jsd = True
     module._chunked_jsd_loss = _chunked_jsd_loss

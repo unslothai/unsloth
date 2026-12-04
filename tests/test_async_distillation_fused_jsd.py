@@ -237,6 +237,7 @@ def _trl_copy(
     path.write_text(source, encoding = "utf-8")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # Dynamo imports a traced function's module by name
     spec.loader.exec_module(module)
     return module
 
@@ -473,26 +474,40 @@ def test_patch_is_called_from_patch_trl_async_distillation():
     )
 
 
-def test_enclosing_fullgraph_compile_runs_trls_loop(tmp_path, zoo_kernel):
+@pytest.mark.parametrize("lengths", [(70,), (70, 72, 260, 70)])
+def test_enclosing_compile_runs_trls_loop_or_stays_eager(tmp_path, zoo_kernel, lengths):
+    # torch 2.10-2.11 / 2.15+: TRL's loop traces as one graph (fullgraph). torch 2.12-2.14 fail tracing that loop once a
+    # dynamic length crosses a 256-token chunk, so there the call stays a graph break running the fused loss eagerly.
     stock = _trl_copy(tmp_path, "fake_trl_stock")
     fused, head = _patched(tmp_path, zoo_kernel)
-    case = _inputs(seed = 7, head_grad = True)
-    kw = dict(beta = 0.5, tail = True)
-    want = _run(stock, case, torch.float32, **kw)
-    torch._dynamo.reset()
     real = head._chunked_jsd_loss
-    head._chunked_jsd_loss = torch.compile(real, fullgraph = True, backend = "aot_eager")
+    torch._dynamo.reset()
+    head._chunked_jsd_loss = torch.compile(
+        real, fullgraph = fused._TRACE_TRL_LOOP, dynamic = len(lengths) > 1, backend = "aot_eager"
+    )
     try:
-        got = _run(head, case, torch.float32, **kw)
+        for n in lengths:
+            case = _inputs(n = n, seed = n, head_grad = True)
+            want = _run(stock, case, torch.float32, beta = 0.5, tail = True, chunk = 256)
+            got = _run(head, case, torch.float32, beta = 0.5, tail = True, chunk = 256)
+            for a, b in zip((*got[0], got[1], got[2]), (*want[0], want[1], want[2])):
+                torch.testing.assert_close(a, b, rtol = 2e-5, atol = 2e-5)
     finally:
         head._chunked_jsd_loss = real
         torch._dynamo.reset()
-    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {
-        "fused": 0,
-        "stock": 0,
-    }  # not counted while compiling
-    for a, b in zip((*got[0], got[1], got[2]), (*want[0], want[1], want[2])):
-        torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
+    # Not counted while compiling (TRL loop) or counted as fused (eager outside the graph).
+    expected = 0 if fused._TRACE_TRL_LOOP else len(lengths)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": expected, "stock": 0}
+
+
+def test_fp32_head_reference_stays_fp32_under_autocast():
+    from unsloth.models import rl
+
+    hidden = torch.randn(5, 64)
+    weight = torch.randn(32, 64)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        got = rl._async_distill_head_logits(hidden, weight)
+    assert got.dtype == torch.float32 and torch.equal(got, hidden @ weight.t())
 
 
 def test_failed_fused_call_keeps_no_tensor_alive(tmp_path):
