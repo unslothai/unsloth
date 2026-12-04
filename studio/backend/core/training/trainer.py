@@ -5277,8 +5277,6 @@ class UnslothTrainer:
             logger.info(f"The configuration is: {config_args}")
 
             logger.info("Training configuration prepared\n")
-            # optim = "muon" / "adamw_4bit_unsloth" through a config that does not accept them (stock TRL on
-            # the CPU backend, DiffusionConfig): build_training_args translates them.
             from unsloth.optimizers.muon import build_training_args
 
             if self.is_audio_vlm and not raw_text_mode:

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: trl.SFTConfig(optim = "muon") trains with UnslothMuon, bfloat16 weights rounded stochastically."""
 
 from __future__ import annotations
 
@@ -92,5 +91,4 @@ def test_cpu_sftconfig_muon_trains_bf16_with_stochastic_rounding(tmp_path):
     assert on["dtype"] == "torch.bfloat16", on
     assert on["sr"] and on["muon_rounds"] > 0, on
     assert not off["sr"] and off["muon_rounds"] == 0, off
-    # lr 1e-5: round to nearest drops most Muon updates of bfloat16 weights; the rounded run keeps them.
     assert on["moved"] > 2 * off["moved"], (on, off)

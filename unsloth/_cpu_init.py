@@ -384,9 +384,7 @@ import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParse
 
 
 def _install_cpu_muon():
-    # The GPU route's TRL configs translate optim = "muon" (models/rl.py); on CPU stock trl.SFTConfig would
-    # reject it, so translate it there too, and step bfloat16 weights under Muon with stochastic rounding
-    # (unsloth_zoo's CPU rounding covers torch AdamW only).
+    # Stock trl.SFTConfig rejects optim = "muon" on CPU; unsloth_zoo's CPU rounding covers torch AdamW only.
     import functools
 
     from unsloth.optimizers.muon import (
@@ -433,7 +431,7 @@ def _install_cpu_muon():
                     enable_bf16_stochastic_rounding,
                 )
                 enable_bf16_stochastic_rounding(inner, seed = getattr(self.args, "seed", 3407))
-            except Exception as exc:  # never block training on this
+            except Exception as exc:
                 print(f"Unsloth: bfloat16 stochastic rounding was not enabled for Muon ({exc}).")
         return optimizer
 

@@ -521,8 +521,6 @@ def test_backend_imports_muon_at_module_scope(backend):
 
 @needs_torch_muon
 def test_native_torch_muon_checkpoint_resumes_in_unsloth_muon():
-    # torch replaces each group with the saved one, which has no use_muon: the momentum buffer used to land on
-    # the AdamW branch and the first resumed step raised KeyError('exp_avg').
     def make(shapes = ((24, 48), (48, 24))):
         g = torch.Generator().manual_seed(0)
         return [torch.nn.Parameter(torch.randn(s, generator = g) * 0.1) for s in shapes]
@@ -548,7 +546,6 @@ def test_native_torch_muon_checkpoint_resumes_in_unsloth_muon():
 
 
 def test_add_param_group_routes_like_the_constructor():
-    # Progressive unfreezing through the public method: a bias used to step with no betas (KeyError).
     w = torch.nn.Parameter(torch.randn(16, 8) * 0.1)
     opt = M.UnslothMuon([w], lr = 1e-2)
     extra_w = torch.nn.Parameter(torch.randn(8, 16) * 0.1)
@@ -565,7 +562,6 @@ def test_add_param_group_routes_like_the_constructor():
 
 
 def test_multidimensional_norm_weights_and_biases_take_adamw():
-    # LayerNorm((8, 16)) has 2-D affine weights: scales, not matrices to orthogonalize.
     class Block(torch.nn.Module):
         def __init__(self):
             super().__init__()

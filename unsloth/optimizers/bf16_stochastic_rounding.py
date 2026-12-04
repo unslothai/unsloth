@@ -84,12 +84,11 @@ if triton is not None:
         U,
         N,
         SEED,
-        OFFSET,  # element index of P[0] in its weight: an expert slice draws what the whole stack would
-        DECAY,  # 1 - lr * weight_decay
-        ALPHA,  # -adjusted lr
-        BLOCK: tl.constexpr,  # elements per program, fixed at _BLOCK
+        OFFSET,  # P[0]'s element index in its weight: an expert slice draws what the whole stack would
+        DECAY,
+        ALPHA,
+        BLOCK: tl.constexpr,
     ):
-        # UnslothMuon's p.mul_(decay); p.add_(update, alpha) in float32, then one stochastic rounding.
         i = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         valid = i < N
         p = tl.load(P + i, valid, 0).to(tl.float32)
@@ -1159,8 +1158,8 @@ def _cpu_adamw_step(
     seed,
     float32_moments = False,
 ):
-    """Noise hashes (seed, step, weight index, chunk), so replicas round alike; torch's RNG is never touched.
-    float32_moments: keep moments float32 (zoo's own default), since its step rounds bfloat16 moments to nearest."""
+    """Noise hashes (seed, step, weight index, chunk), not torch's RNG, so replicas round alike.
+    float32_moments: keep moments float32; without zoo's FLOAT32_MOMENTS, returns them for the caller's own step."""
     sr = _zoo_cpu_sr()
     if sr is None:
         return params
@@ -1656,10 +1655,7 @@ _MUON_OK = {}
 
 
 class _MuonRounding:
-    """UnslothMuon (optim = "muon") steps its own bfloat16 weights with these hooks (muon.py calls them): the
-    Muon update p * (1 - lr * wd) - lr' * O in float32 with one stochastic rounding, and its AdamW group
-    (embeddings, lm_head, norms) on the routes torch AdamW takes here, moments kept bfloat16 and rounded
-    stochastically (round to nearest freezes exp_avg_sq: v * beta2 rounds back to v)."""
+    """Steps UnslothMuon's bfloat16 weights with stochastic rounding; round to nearest freezes exp_avg_sq."""
 
     def __init__(self, tracked, seed):
         self.tracked = tracked
@@ -1692,7 +1688,7 @@ class _MuonRounding:
         return _MUON_OK[key]
 
     def count_step(self, optimizer, p):
-        """Muon keeps no step count; the rounding seeds by one (state["step"], as AdamW) so resumes draw alike."""
+        """Muon has no step count: seed by state["step"], as AdamW, so resumes draw alike."""
         state = optimizer.state[p]
         step = state.get("step")
         if not torch.is_tensor(step):
@@ -1701,7 +1697,6 @@ class _MuonRounding:
         return int(step.item())
 
     def update_(self, optimizer, owner, view, update, offset, decay, alpha, step):
-        """view (bfloat16, contiguous, owner's elements [offset, offset + numel)) <- round(view * decay + alpha * update)."""
         n = view.numel()
         if n == 0:
             return
@@ -1740,9 +1735,7 @@ class _MuonRounding:
         _count(optimizer, "_unsloth_sr_muon_float32")
 
     def adamw_(self, optimizer, group, params, plain):
-        """Step the AdamW group's covered weights; plain(group, params) is UnslothMuon's own AdamW step."""
         seed = self.seed
-        # UnslothMuon's AdamW group decays decoupled, like torch.optim.AdamW.
         group = dict(group, decoupled_weight_decay = True)
         if _fused_group(optimizer, group):
             fused = [p for p in params if _fused_param(optimizer, p)]

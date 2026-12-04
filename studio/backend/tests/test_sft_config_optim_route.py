@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio builds every SFT / diffusion config through build_training_args, so optim = "muon" and
-"adamw_4bit_unsloth" work where the config class does not accept them (stock TRL on the CPU backend)."""
-
 import ast
 from pathlib import Path
 

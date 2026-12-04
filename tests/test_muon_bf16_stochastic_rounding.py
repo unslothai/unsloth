@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""optim = "muon" on bfloat16 weights (full finetuning) steps with stochastic rounding like AdamW does. CPU."""
-
 import importlib.util
 import os
 
@@ -39,7 +37,7 @@ def _weights(dtype):
     shapes = _SHAPES + [
         (96, 16),
         (48,),
-    ]  # hidden matrices and a stack (Muon), embedding + norm (AdamW)
+    ]
     return [
         torch.nn.Parameter((torch.randn(s, generator = g) * 0.05).to(torch.bfloat16).to(dtype))
         for s in shapes
@@ -81,7 +79,7 @@ def _train(
 
 
 def _kept(delta, ref):
-    # Share of the float32 run's update the bfloat16 run kept (projection): about 1 when unbiased.
+    # Share of ref's update that delta keeps (projection): about 1 when unbiased.
     ref = ref.double()
     return float((delta.double() * ref).sum() / (ref * ref).sum())
 
@@ -109,13 +107,11 @@ def test_bf16_muon_keeps_the_float32_update(sr, batched):
 
 
 def test_unpatched_bf16_muon_loses_small_updates(sr):
-    # The defect the rounding fixes (optim = "muon" without it): most bfloat16 Muon weights never move.
     rne, _ = _train(sr, "rne")
     assert max((d != 0).float().mean().item() for d in rne[:3]) < 0.5
 
 
 def test_adamw_group_exp_avg_sq_keeps_decaying(sr):
-    # beta2 = 0.999: v * beta2 rounds back to v in bfloat16, so round to nearest freezes the second moment.
     def run(mode):
         params = _weights(torch.float32 if mode == "fp32" else torch.bfloat16)
         opt = _make(params)
@@ -129,7 +125,7 @@ def test_adamw_group_exp_avg_sq_keeps_decaying(sr):
 
     ref, rne, rounded = run("fp32"), run("rne"), run("sr")
     assert abs(ref - 1e-3 * 0.999**299) < 1e-7
-    assert rne > 0.99e-3  # frozen
+    assert rne > 0.99e-3
     assert abs(rounded - ref) / ref < 0.01
 
 
@@ -156,7 +152,7 @@ def test_resume_draws_what_an_uninterrupted_run_draws(sr):
 
 
 def test_expert_stack_slices_and_weight_decay(sr, monkeypatch):
-    # A 3-D stack split across stacks (tiny _MAX_STACK_BYTES) rounds each slice at its own offset.
+    # _MAX_STACK_BYTES of one 16x24 slice: each slice rounds at its own offset.
     monkeypatch.setattr(M, "_MAX_STACK_BYTES", 16 * 24 * 4)
     ref, _ = _train(sr, "fp32", weight_decay = 0.1, lr = 1e-4)
     rounded, opt = _train(sr, "sr", weight_decay = 0.1, lr = 1e-4)
@@ -172,8 +168,7 @@ def test_kill_switch_and_kind(sr, monkeypatch):
     monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING")
     assert sr._kind(opt) == "muon"
     assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == len(params)
-    assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == len(params)  # idempotent
-    # float32 weights are left alone.
+    assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == len(params)
     fp32 = _weights(torch.float32)
     assert sr.enable_bf16_stochastic_rounding(_make(fp32), verbose = False) == 0
 
@@ -182,7 +177,7 @@ def _cuda():
     try:
         from real_accelerator import (
             has_real_cuda,
-        )  # tests/_shared, on sys.path via tests/conftest.py
+        )
     except ImportError:
         return torch.cuda.is_available()
     return has_real_cuda()
@@ -209,7 +204,6 @@ def test_muon_kernel_matches_float32_then_round(sr):
             got, u, p.numel(), seed, 0, decay, alpha, BLOCK = sr._BLOCK, enable_fp_fusion = False
         )
         assert torch.equal(got.view(torch.int16), want.view(torch.int16)), u_dtype
-        # A slice at an offset draws what the whole weight draws there.
         part = p.clone().view(-1)
         a = 3 * 1024 + 5
         sr._muon_kernel[sr._grid(part.numel() - a)](
