@@ -503,7 +503,21 @@ def _builds_on_mlx_vlm(config: dict) -> bool:
         return True
     try:
         from unsloth_zoo.mlx.loader import _mlx_vlm_only_text_model
-        return bool(_mlx_vlm_only_text_model(config, config.get("model_type") or ""))
+        if _mlx_vlm_only_text_model(config, config.get("model_type") or ""):
+            return True
+    except Exception:
+        pass
+    # mlx-lm without qwen4_exp cannot build Qwen4 MoE, so its text load also runs on mlx-vlm.
+    try:
+        from core.inference.mlx_model_support import _lm_builds
+        from core.inference.mlx_qwen4_moe import QWEN4_MOE_MODEL_TYPES
+
+        if config.get("model_type") not in QWEN4_MOE_MODEL_TYPES or _lm_builds(config):
+            return False
+        from mlx_vlm.utils import get_model_and_args
+
+        get_model_and_args(config = dict(config))
+        return True
     except Exception:
         return False
 

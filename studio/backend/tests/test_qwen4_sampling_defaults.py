@@ -108,3 +108,53 @@ def test_preserve_thinking_default_stays_family_scoped(model_id):
     flags = detect_reasoning_flags(PRESERVE_TEMPLATE, model_id)
     assert flags["supports_preserve_thinking"] is True
     assert flags["preserve_thinking_default"] is False
+
+
+EFFORT_TEMPLATE = (
+    "{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}\n"
+    "{%- if enable_thinking is defined and enable_thinking %}{{- '<think>' }}{%- endif %}\n"
+    "{%- if reasoning_effort == 'off' %}{%- elif reasoning_effort not in ['xhigh', 'high', 'low'] %}"
+    "{{- raise_exception('Supported efforts are xhigh, high, low and off.') }}{%- endif %}\n"
+    "{%- if preserve_thinking %}{{- 'keep' }}{%- endif %}"
+)
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "org/qwen4-test-gguf",
+        "org/qwen4-test-mlx-4bit",
+        "/data/models/qwen4-test-gguf/qwen4-test.gguf",
+        "C:\\models\\UD-Q4_K_XL\\qwen4-test-UD-Q4_K_XL-00001-of-00002.gguf",
+        "/home/u/.cache/huggingface/hub/models--org--qwen4-test-gguf/snapshots/deadbeef",
+    ],
+)
+def test_qwen4_defaults_to_high_effort_with_preserve_on(model_id):
+    from core.inference.llama_cpp import detect_reasoning_flags
+
+    flags = detect_reasoning_flags(EFFORT_TEMPLATE, model_id)
+    assert flags["reasoning_style"] == "enable_thinking_effort"
+    assert flags["reasoning_effort_levels"] == ["low", "high", "xhigh"]
+    # Studio's global medium is not offered and would clamp down to low.
+    assert flags["reasoning_effort_default"] == "high"
+    assert flags["preserve_thinking_default"] is True
+
+
+@pytest.mark.parametrize("model_id", ["org/qwen40-test", "org/qwen3-4b-test", "org/other-test"])
+def test_effort_default_stays_family_scoped(model_id):
+    from core.inference.llama_cpp import detect_reasoning_flags
+
+    flags = detect_reasoning_flags(EFFORT_TEMPLATE, model_id)
+    assert flags["reasoning_effort_levels"] == ["low", "high", "xhigh"]
+    assert flags["reasoning_effort_default"] is None
+
+
+def test_effort_default_needs_high_on_offer():
+    from core.inference.llama_cpp import detect_reasoning_flags
+
+    tpl = EFFORT_TEMPLATE.replace("'xhigh', 'high', 'low'", "'xhigh', 'medium', 'low'").replace(
+        "else 'high'", "else 'medium'"
+    )
+    flags = detect_reasoning_flags(tpl, "org/qwen4-test-gguf")
+    assert "high" not in flags["reasoning_effort_levels"]
+    assert flags["reasoning_effort_default"] is None

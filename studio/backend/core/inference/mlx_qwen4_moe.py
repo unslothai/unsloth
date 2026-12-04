@@ -12,6 +12,7 @@ import sys
 import types
 from dataclasses import dataclass
 from functools import wraps
+from itertools import accumulate
 
 __all__ = ["patch_qwen4_moe", "QWEN4_MOE_MODEL_TYPES"]
 
@@ -283,6 +284,158 @@ def _patch_vlm_text_config(cfg_mod) -> None:
     TextConfig._unsloth_qwen4_moe = True
 
 
+# mlx-lm's qwen4_exp stores these norms folded as `1 + w`; mlx-vlm keeps `w` and adds 1 in float32.
+_LM_FOLDED_NORMS = (
+    "q_layernorm.weight",
+    "k_layernorm.weight",
+    "q_norm.weight",
+    "k_norm.weight",
+    "hc_norm.weight",
+    "norm_key.weight",
+    "norm_query.weight",
+    "norm_conv.weight",
+)
+_NGRAM_CONSTANTS = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
+
+
+def _is_mlx_lm_layout(weights) -> bool:
+    # mlx-lm drops the language_model prefix and merges block_inject_weight into input_mix_weight_down.
+    return (
+        any(k.startswith("model.layers.") for k in weights)
+        and not any(k.startswith(("language_model.", "model.language_model.")) for k in weights)
+        and not any(".block_inject_weight." in k for k in weights)
+    )
+
+
+_LM_NGRAM_HEAD_RE = re.compile(r"\.ngram_embedding\.(\d+)\.")
+
+
+def _from_mlx_lm_layout(model, weights):
+    """Renames, unfolds and splits mlx-lm's qwen4_exp layout into mlx-vlm's, the n-gram tables staying one per head."""
+    import mlx.core as mx
+
+    out, derived = {}, []
+    for k, v in weights.items():
+        if k.endswith(_LM_FOLDED_NORMS):
+            v = v.astype(mx.float32) - 1
+            derived.append(v)
+        out["language_model." + _LM_NGRAM_HEAD_RE.sub(r".ngram_embedding.shards.\1.", k)] = v
+    for name, module in model.language_model.named_modules():
+        path = "language_model." + name
+        if "block_inject_weight" in module and "input_mix_weight_down" in module:
+            rows = module.input_mix_weight_down.weight.shape[0]
+            down = f"{path}.input_mix_weight_down"
+            if out[f"{down}.weight"].shape[0] != rows + module.block_inject_weight.weight.shape[0]:
+                raise ValueError(f"Unsloth: {down} does not hold the merged block_inject_weight")
+            for part in ("weight", "scales", "biases"):
+                if (merged := out.pop(f"{down}.{part}", None)) is not None:
+                    out[f"{down}.{part}"] = merged[:rows]
+                    out[f"{path}.block_inject_weight.{part}"] = merged[rows:]
+                    derived += (out[f"{down}.{part}"], out[f"{path}.block_inject_weight.{part}"])
+        if name.endswith("ple_embedding"):
+            # mlx-lm dropped these after checking them against the config they are built from.
+            for constant in _NGRAM_CONSTANTS:
+                out[f"{path}.{constant}"] = getattr(module, constant)
+    # Left lazy, these kernels wait in one command buffer on reads of the whole checkpoint, which on a cold page cache
+    # outlasts the Metal watchdog; evaluated now, each reads only its own few rows.
+    mx.eval(derived)
+    return out
+
+
+def _bind_per_head_ngram_tables(model, weights, required: bool) -> bool:
+    """Sizes the n-gram shards as the checkpoint's one table per head (mlx-lm's layout, or a model loaded from it and
+    saved again), so no table is copied. Returns whether any table was bound."""
+    import mlx.nn as nn
+
+    bound = False
+    for name, module in model.language_model.named_modules():
+        table = module.get("ngram_embedding") if name.endswith("ple_embedding") else None
+        if table is None or not hasattr(table, "shard_offsets"):
+            continue
+        prefix = f"language_model.{name}.ngram_embedding.shards."
+        sizes = module.ngram_heads_vocab_sizes.tolist()
+        count = sum(k.startswith(prefix) and k.endswith(".weight") for k in weights)
+        heads = [weights.get(f"{prefix}{h}.weight") for h in range(len(sizes))]
+        if count != len(sizes) or any(t is None or t.shape[0] != s for t, s in zip(heads, sizes)):
+            if required:
+                raise ValueError(
+                    f"Unsloth: language_model.{name} n-gram tables do not match the configured head sizes"
+                )
+            continue
+        bound = True
+        # Idempotent: unsloth-zoo replays sanitize on a loaded model, whose tables are already bound and loaded.
+        if table.shard_sizes == tuple(sizes):
+            continue
+        table.shard_sizes = tuple(sizes)
+        table.shards = [nn.Embedding(size, table.dims) for size in sizes]
+        table.shard_offsets = tuple(accumulate(sizes, initial = 0))
+    return bound
+
+
+def _packed_like_mix_down(weights) -> set:
+    """block_inject_weight modules packed exactly as their input_mix_weight_down, as when split from mlx-lm's merged
+    tensor; a native checkpoint may quantize the two apart."""
+    found = set()
+    for key in weights:
+        if not key.endswith(".block_inject_weight.scales"):
+            continue
+        inject = key[: -len(".scales")]
+        down = inject[: -len("block_inject_weight")] + "input_mix_weight_down"
+        if (
+            all(
+                f"{down}.{part}" in weights
+                and weights[f"{inject}.{part}"].shape[-1] == weights[f"{down}.{part}"].shape[-1]
+                for part in ("weight", "scales")
+            )
+            # Same widths can still be two modes (affine vs mxfp4): those differ in biases and scale dtype.
+            and (f"{inject}.biases" in weights) == (f"{down}.biases" in weights)
+            and weights[f"{inject}.scales"].dtype == weights[f"{down}.scales"].dtype
+        ):
+            found.add(inject)
+    return found
+
+
+def _mlx_lm_quantization_paths(path: str, injects: set, bound: bool) -> tuple:
+    """mlx-lm's quantization key for a module it merged (block_inject_weight, into input_mix_weight_down) or stored
+    per head (n-gram shards)."""
+    short = path.removeprefix("language_model.")
+    if path in injects:
+        return (short[: -len("block_inject_weight")] + "input_mix_weight_down",)
+    head, sep, index = short.rpartition(".ngram_embedding.shards.")
+    return (f"{head}.ngram_embedding.{index}",) if sep and bound else ()
+
+
+def _patch_vlm_sanitize(model_cls) -> None:
+    original = model_cls.sanitize
+    if getattr(original, "_unsloth_qwen4_moe", False):
+        return
+
+    @wraps(original)
+    def sanitize(self, weights):
+        # unsloth-zoo also replays sanitize on stand-ins without the model's modules; those only rename.
+        if (
+            getattr(self.config, "model_type", None) in QWEN4_MOE_MODEL_TYPES
+            and getattr(self, "language_model", None) is not None
+        ):
+            lm_layout = _is_mlx_lm_layout(weights)
+            if lm_layout:
+                weights = _from_mlx_lm_layout(self, weights)
+            bound = _bind_per_head_ngram_tables(self, weights, required = lm_layout)
+            injects = _packed_like_mix_down(weights)
+            # mlx-vlm reads per-module quantization through this hook; keep the model's own aliases first. Decided by
+            # the tensors, not the layout: a model loaded from mlx-lm's layout and saved again keeps mlx-lm's keys.
+            self.__dict__.pop("quantization_path_aliases", None)
+            upstream = getattr(self, "quantization_path_aliases", None)
+            self.quantization_path_aliases = lambda path: (
+                *(upstream(path) if upstream else ()),
+                *_mlx_lm_quantization_paths(path, injects, bound),
+            )
+        return original(self, weights)
+
+    sanitize._unsloth_qwen4_moe = True
+    model_cls.sanitize = sanitize
+
+
 def _patch_mlx_vlm() -> bool:
     try:
         import mlx_vlm.utils as vlm_utils
@@ -303,6 +456,7 @@ def _patch_mlx_vlm() -> bool:
         return False
     remap.setdefault("qwen4_moe", "qwen4_exp")
     _patch_vlm_text_config(cfg_mod)
+    _patch_vlm_sanitize(importlib.import_module("mlx_vlm.models.qwen4_exp").Model)
     VisionConfig = getattr(cfg_mod, "VisionConfig", None)
     if VisionConfig is not None and not getattr(VisionConfig, "_unsloth_qwen4_moe", False):
         original = VisionConfig.__post_init__

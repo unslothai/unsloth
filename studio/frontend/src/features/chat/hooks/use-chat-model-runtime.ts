@@ -155,7 +155,7 @@ import {
   type LoadingModelPick,
   type ReasoningEffort,
 } from "../stores/chat-runtime-store";
-import { clampReasoningEffortToLevels } from "../provider-capabilities";
+import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   applyActiveModelStatusToStore,
   clampLocalReasoningEffort,
@@ -2798,9 +2798,11 @@ export function useChatModelRuntime() {
             const clampedReasoningEffort =
               reasoningStyle === "enable_thinking_effort" ||
               reasoningStyle === "reasoning_effort"
-                ? clampReasoningEffortToLevels(
+                ? reasoningEffortOnLoad(
                     existingReasoningEffort,
                     reasoningEffortLevels,
+                    loadResponse.reasoning_effort_default,
+                    !reloadingSameModel,
                   )
                 : clampLocalReasoningEffort(existingReasoningEffort);
             const nextReasoningEnabled = resolveReasoningEnabledOnLoad({

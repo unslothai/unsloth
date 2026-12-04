@@ -233,17 +233,26 @@ def inactive(page):
 def geometry(page):
     return status_row(page).evaluate("""(row) => {
       const children = row.firstElementChild;
-      const shell = row.nextElementSibling;
+      const shell = row.parentElement.querySelector(':scope > .unsloth-composer-surface');
+      const queue = row.parentElement.querySelector(':scope > [data-queue-frame]');
+      const queueBounds = queue?.getBoundingClientRect();
+      const handle = queue?.querySelector('[data-queue-item-id] button[aria-describedby] svg');
+      const icon = children.querySelector('svg');
+      const rtl = getComputedStyle(row).direction === 'rtl';
+      const start = (svg) => svg.getBoundingClientRect()[rtl ? 'right' : 'left'];
       const viewport = document.querySelector('.aui-thread-viewport');
       const status = row.getBoundingClientRect();
       const input = shell.getBoundingClientRect();
       const [label, timer] = children.querySelectorAll('span');
       return {
-        above: shell.matches('.unsloth-composer-surface') && status.bottom <= input.top,
+        above: status.bottom <= input.top,
+        aboveQueue: queueBounds ? status.bottom <= queueBounds.top : null,
+        queueGap: queueBounds ? input.top - queueBounds.bottom : null,
         clips: label.scrollWidth > label.clientWidth,
         singleLine: label.getBoundingClientRect().height <= parseFloat(getComputedStyle(label).lineHeight) + 1,
         timerFits: timer.getBoundingClientRect().left >= input.left && timer.getBoundingClientRect().right <= input.right,
-        iconWidth: children.querySelector('svg').getBoundingClientRect().width,
+        iconWidth: icon.getBoundingClientRect().width,
+        queueIconOffset: handle ? start(icon) - start(handle) : null,
         clip: parseFloat(viewport.style.getPropertyValue('--thread-tool-status-clip')),
         expectedClip: viewport.getBoundingClientRect().bottom - status.top,
         mask: getComputedStyle(viewport).maskImage,
@@ -507,13 +516,24 @@ def draft_and_queue(page, server):
         }""",
         arg = original["clip"],
     )
+    show(page, run, "Opening: duckduckgo.com", "Opening: duckduckgo.com")
     queued_prompt = "Review the final metric when the current tool finishes."
     composer(page).fill(queued_prompt)
     page.get_by_role("button", name = "Queue message", exact = True).click()
     expect(page.get_by_text(queued_prompt, exact = True)).to_be_visible()
-    expect(status_row(page).get_by_text("Running Python", exact = True)).to_be_visible()
+    expect(status_row(page).get_by_text("Opening: duckduckgo.com", exact = True)).to_be_visible()
     facts = geometry(page)
-    assert facts["above"] and facts["mask"] != "none", facts
+    assert facts["above"] and facts["aboveQueue"] and facts["mask"] != "none", facts
+    assert facts["queueGap"] <= 1, facts
+    assert abs(facts["clip"] - facts["expectedClip"]) <= 1, facts
+    assert abs(facts["queueIconOffset"]) <= 0.5, facts
+    old_viewport = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 740})
+    page.evaluate("document.documentElement.dir = 'rtl'")
+    facts = geometry(page)
+    assert abs(facts["queueIconOffset"]) <= 0.5, facts
+    page.evaluate("document.documentElement.removeAttribute('dir')")
+    page.set_viewport_size(old_viewport)
     run.finish("The current tool finished.")
     next_run = server.runs.get(timeout = 15)
     inactive(page)
