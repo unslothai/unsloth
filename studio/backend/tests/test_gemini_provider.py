@@ -458,9 +458,7 @@ def test_new_gemini_rejects_presence_penalty(monkeypatch, model):
 
 def test_gemini_35_flash_still_forwards_presence_penalty(monkeypatch):
     """Non-lite 3.5 Flash is not in the no-penalty set (#21372)."""
-    body = _capture_body(
-        monkeypatch, model = "gemini-3.5-flash", presence_penalty = 0.5
-    )["body"]
+    body = _capture_body(monkeypatch, model = "gemini-3.5-flash", presence_penalty = 0.5)["body"]
     assert body["generationConfig"]["presencePenalty"] == 0.5
 
 
