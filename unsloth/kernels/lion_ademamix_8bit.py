@@ -26,7 +26,10 @@ from .adam8bit_blockwise import (
     _mul,
     _pow,
     _quantize,
-    _run,
+    _plan,
+    _relaunch,
+    _remember,
+    _run_on,
     _sqrt,
     decay_first,
 )
@@ -408,6 +411,16 @@ def lion_8bit_blockwise_step(
     gnorm_scale = 1.0,
 ):
     """bitsandbytes optimizer_update_8bit_blockwise("lion", ...) in place; step is unused, as in bitsandbytes."""
+    planned = type(lr) is float
+    if planned:
+        tensors = (p, state1, qmap1, absmax1)
+        weight_decay = float(weight_decay)
+        mode = (weight_decay > 0.0,)
+        plan = _plan(state1, tensors, g, mode)
+        if plan is not None:
+            _relaunch(plan, (p, g, state1, qmap1, absmax1, plan.n, plan.sizes, lr, float(beta1), float(beta2),
+                             weight_decay, float(gnorm_scale)))  # fmt: skip
+            return
     n = p.numel()
     blocks = -(n // -BLOCKSIZE)
     _check(
@@ -419,17 +432,20 @@ def lion_8bit_blockwise_step(
     if n == 0:
         return
     lr, weight_decay = _scalar(lr, float), float(weight_decay)
-    with torch.cuda.device(p.device):
-        _run(
-            _lion8bit_blockwise_kernel,
-            (-(blocks // -_ROWS),),
-            (p, g, state1, qmap1, absmax1, n, blocks, lr, float(beta1), float(beta2), weight_decay,
-             float(gnorm_scale)),
-            HAS_DECAY = weight_decay > 0.0,
-            ROWS = _ROWS,
-            BLOCK = BLOCKSIZE,
-            EXACT = _EXACT,
-        )  # fmt: skip
+    grid = (-(blocks // -_ROWS),)
+    entry = _run_on(
+        p.device,
+        _lion8bit_blockwise_kernel,
+        grid,
+        (p, g, state1, qmap1, absmax1, n, blocks, lr, float(beta1), float(beta2), weight_decay,
+         float(gnorm_scale)),
+        HAS_DECAY = weight_decay > 0.0,
+        ROWS = _ROWS,
+        BLOCK = BLOCKSIZE,
+        EXACT = _EXACT,
+    )  # fmt: skip
+    if planned:
+        _remember(state1, tensors, g, mode, entry, grid, blocks)
 
 
 def lion_32bit_step(
@@ -443,21 +459,34 @@ def lion_32bit_step(
     weight_decay,
     gnorm_scale = 1.0,
 ):
+    planned = type(lr) is float
+    if planned:
+        tensors = (p, state1)
+        weight_decay = float(weight_decay)
+        mode = (weight_decay > 0.0, weight_decay > 0.0 and _fused_decay(p.device, p.dtype))
+        plan = _plan(state1, tensors, g, mode)
+        if plan is not None:
+            _relaunch(plan, (p, g, state1, plan.n, lr, float(beta1), float(beta2), weight_decay,
+                             float(gnorm_scale)))  # fmt: skip
+            return
     n = p.numel()
     _check("32-bit Lion", p, g, ((state1, torch.float32, n),))
     if n == 0:
         return
     lr, weight_decay = _scalar(lr, float), float(weight_decay)
-    with torch.cuda.device(p.device):
-        _run(
-            _lion32bit_kernel,
-            (-(n // -_ELEMS_32),),
-            (p, g, state1, n, lr, float(beta1), float(beta2), weight_decay, float(gnorm_scale)),
-            HAS_DECAY = weight_decay > 0.0,
-            FUSED_DECAY = weight_decay > 0.0 and _fused_decay(p.device, p.dtype),
-            BLOCK = _ELEMS_32,
-            EXACT = _EXACT,
-        )
+    grid = (-(n // -_ELEMS_32),)
+    entry = _run_on(
+        p.device,
+        _lion32bit_kernel,
+        grid,
+        (p, g, state1, n, lr, float(beta1), float(beta2), weight_decay, float(gnorm_scale)),
+        HAS_DECAY = weight_decay > 0.0,
+        FUSED_DECAY = weight_decay > 0.0 and _fused_decay(p.device, p.dtype),
+        BLOCK = _ELEMS_32,
+        EXACT = _EXACT,
+    )
+    if planned:
+        _remember(state1, tensors, g, mode, entry, grid, None)
 
 
 def ademamix_8bit_blockwise_step(
@@ -479,6 +508,17 @@ def ademamix_8bit_blockwise_step(
     weight_decay,
     gnorm_scale = 1.0,
 ):
+    planned = type(step) is int and type(lr) is float
+    if planned:
+        tensors = (p, state1, state2, qmap1, qmap2, absmax1, absmax2)
+        weight_decay = float(weight_decay)
+        mode = (weight_decay > 0.0, decay_first())
+        plan = _plan(state1, tensors, g, mode)
+        if plan is not None:
+            _relaunch(plan, (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, plan.n, plan.sizes, step, lr,
+                             float(beta1), float(beta2), float(beta3), float(alpha), float(eps), weight_decay,
+                             float(gnorm_scale)))  # fmt: skip
+            return
     n = p.numel()
     blocks = -(n // -BLOCKSIZE)
     _check(
@@ -497,20 +537,23 @@ def ademamix_8bit_blockwise_step(
     if n == 0:
         return
     step, lr, weight_decay = _scalar(step, int), _scalar(lr, float), float(weight_decay)
-    with torch.cuda.device(p.device):
-        _run(
-            _ademamix8bit_blockwise_kernel,
-            (-(blocks // -_ROWS),),
-            (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, n, blocks, step, lr,
-             float(beta1), float(beta2), float(beta3), float(alpha), float(eps), weight_decay,
-             float(gnorm_scale)),
-            HAS_DECAY = weight_decay > 0.0,
-            DECAY_FIRST = decay_first(),
-            S2_PRODUCT_FMA = _S2_PRODUCT_FMA[p.dtype],
-            ROWS = _ROWS,
-            BLOCK = BLOCKSIZE,
-            EXACT = _EXACT,
-        )  # fmt: skip
+    grid = (-(blocks // -_ROWS),)
+    entry = _run_on(
+        p.device,
+        _ademamix8bit_blockwise_kernel,
+        grid,
+        (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, n, blocks, step, lr,
+         float(beta1), float(beta2), float(beta3), float(alpha), float(eps), weight_decay,
+         float(gnorm_scale)),
+        HAS_DECAY = weight_decay > 0.0,
+        DECAY_FIRST = decay_first(),
+        S2_PRODUCT_FMA = _S2_PRODUCT_FMA[p.dtype],
+        ROWS = _ROWS,
+        BLOCK = BLOCKSIZE,
+        EXACT = _EXACT,
+    )  # fmt: skip
+    if planned:
+        _remember(state1, tensors, g, mode, entry, grid, blocks)
 
 
 def ademamix_32bit_step(
@@ -528,23 +571,40 @@ def ademamix_32bit_step(
     weight_decay,
     gnorm_scale = 1.0,
 ):
+    planned = type(step) is int and type(lr) is float
+    if planned:
+        tensors = (p, state1, state2)
+        weight_decay = float(weight_decay)
+        mode = (
+            weight_decay > 0.0,
+            decay_first(),
+            weight_decay > 0.0 and _fused_decay(p.device, p.dtype),
+        )
+        plan = _plan(state1, tensors, g, mode)
+        if plan is not None:
+            _relaunch(plan, (p, g, state1, state2, plan.n, step, lr, float(beta1), float(beta2), float(beta3),
+                             float(alpha), float(eps), weight_decay, float(gnorm_scale)))  # fmt: skip
+            return
     n = p.numel()
     _check("32-bit AdEMAMix", p, g, ((state1, torch.float32, 2 * n), (state2, torch.float32, n)))
     if n == 0:
         return
     step, lr, weight_decay = _scalar(step, int), _scalar(lr, float), float(weight_decay)
-    with torch.cuda.device(p.device):
-        _run(
-            _ademamix32bit_kernel,
-            (-(n // -_ELEMS_32),),
-            (p, g, state1, state2, n, step, lr, float(beta1), float(beta2), float(beta3),
-             float(alpha), float(eps), weight_decay, float(gnorm_scale)),
-            HAS_DECAY = weight_decay > 0.0,
-            DECAY_FIRST = decay_first(),
-            FUSED_DECAY = weight_decay > 0.0 and _fused_decay(p.device, p.dtype),
-            BLOCK = _ELEMS_32,
-            EXACT = _EXACT,
-        )  # fmt: skip
+    grid = (-(n // -_ELEMS_32),)
+    entry = _run_on(
+        p.device,
+        _ademamix32bit_kernel,
+        grid,
+        (p, g, state1, state2, n, step, lr, float(beta1), float(beta2), float(beta3),
+         float(alpha), float(eps), weight_decay, float(gnorm_scale)),
+        HAS_DECAY = weight_decay > 0.0,
+        DECAY_FIRST = decay_first(),
+        FUSED_DECAY = weight_decay > 0.0 and _fused_decay(p.device, p.dtype),
+        BLOCK = _ELEMS_32,
+        EXACT = _EXACT,
+    )  # fmt: skip
+    if planned:
+        _remember(state1, tensors, g, mode, entry, grid, None)
 
 
 # Opaque ops for steps inside torch.compile'd code (Dynamo would otherwise trace the launcher).
