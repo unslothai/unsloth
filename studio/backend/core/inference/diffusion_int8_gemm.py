@@ -2461,14 +2461,18 @@ def _huge_later(index: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
     from . import diffusion_int8_cutlass as cut
 
     key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
-    seen = _CUT_HUGE_SEEN.setdefault(index, set())
-    if key in seen or key not in (_CUT_HUGE_UNSEEN.get(index) or {}):
+    if key not in (_CUT_HUGE_UNSEEN.get(index) or {}):
         return
-    seen.add(key)
-    _note_rows(index, key, cut._RACE_M_HUGE)
     later = _CUT_LIVE_LATER.get(index)
-    if later is None or (key, cut._RACE_M_HUGE) in later["want"]:
+    # asked once per load: a load after an unload that dropped the queued race asks again
+    asked = later.setdefault("huge", set()) if later is not None else _CUT_HUGE_SEEN.get(index, ())
+    if key in asked:
         return
+    _CUT_HUGE_SEEN.setdefault(index, set()).add(key)
+    _note_rows(index, key, cut._RACE_M_HUGE)
+    if later is None:
+        return
+    asked.add(key)
     later["want"].append((key, cut._RACE_M_HUGE))
     _hook_live_units(index, later)
 

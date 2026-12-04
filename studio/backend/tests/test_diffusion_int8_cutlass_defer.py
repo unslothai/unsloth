@@ -1186,3 +1186,26 @@ def test_the_image_backend_hands_the_generation_cancel_to_the_wait(monkeypatch):
     assert seen == [ev]
     src = __import__("inspect").getsource(DiffusionBackend.generate)
     assert "self._int8_defer_render(cancel)" in src
+
+
+def test_a_new_load_asks_again_for_a_16384_row_race_an_unload_dropped(monkeypatch):
+    monkeypatch.setenv(defer.IDLE_ENV, "600")
+    table: dict = {}
+    raced = _env(monkeypatch, table)
+    _image_load(0, [_rec()])
+    defer.render_begin()
+    g8._defer_note_rows(0, *_call(4176))
+    defer.render_end()
+    defer.render_begin()
+    a, w, xs, ws, bias = _call(16400)
+    g8._huge_later(0, w, xs, ws, bias)
+    g8.cancel_deferred_race()  # unload before the render ends: the queued race goes with it
+    defer.render_end()
+    assert raced == [(64, 512, False), (64, 4224, False)]
+    _image_load(0, [_rec()])  # the same shape again, still waiting for its 16384-row point
+    defer.render_begin()
+    g8._huge_later(0, w, xs, ws, bias)
+    defer.render_end()
+    defer.render_begin()
+    assert raced[2:] == [(64, 16384, False)] and g8._cutlass_tile(0, a, w, xs, ws, bias) == 2
+    defer.render_end()
