@@ -89,7 +89,7 @@ from .loader_utils import (
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
 )
-import os, contextlib, functools, sys
+import os, contextlib, functools, re, sys
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
 
 try:
@@ -529,6 +529,24 @@ def _mistral_format_error(model_name):
         "If you meant a transformers-format repo, check the repo id: the converted uploads carry "
         "a `config.json`."
     )
+
+
+# (model type pattern, name, first transformers release registering it). qwen4_exp shipped earlier.
+_MIN_TRANSFORMERS_FOR_MODEL_TYPE = (
+    (re.compile(r"\bqwen4(?:_moe)?(?:_text)?\b"), "Qwen4", "5.26.0"),
+    (re.compile(r"qwen3_5"), "Qwen3.5", "5.2.0"),
+)
+
+
+def _raise_if_transformers_too_old(autoconfig_error):
+    for pattern, name, minimum in _MIN_TRANSFORMERS_FOR_MODEL_TYPE:
+        if pattern.search(autoconfig_error):
+            raise ImportError(
+                f"Unsloth: Your transformers version of {transformers_version} does not support {name}.\n"
+                f"The minimum required version is {minimum}.\n"
+                f'Try `pip install --upgrade "transformers>={minimum}"`\n'
+                f"to obtain the latest transformers build, then restart this session."
+            )
 
 
 def _has_sequence_classification_architecture(config):
@@ -1873,13 +1891,7 @@ class FastLanguageModel(FastLlamaModel):
             autoconfig_error = str(error)
             autoconfig_exc = error
             if "architecture" in autoconfig_error:
-                if "qwen3_5" in autoconfig_error:
-                    raise ImportError(
-                        f"Unsloth: Your transformers version of {transformers_version} does not support Qwen3.5.\n"
-                        f"The minimum required version is 5.2.0.\n"
-                        f'Try `pip install --upgrade "transformers>=5.2.0"`\n'
-                        f"to obtain the latest transformers build, then restart this session."
-                    )
+                _raise_if_transformers_too_old(autoconfig_error)
                 raise ValueError(
                     f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
                     f"Please update transformers via `pip install --upgrade transformers` and try again."
@@ -2956,13 +2968,7 @@ class FastModel(FastBaseModel):
             if "diffusion_gemma" in autoconfig_error and is_diffusion_model_type("diffusion_gemma"):
                 return _dispatch_diffusion()
             if "architecture" in autoconfig_error:
-                if "qwen3_5" in autoconfig_error:
-                    raise ImportError(
-                        f"Unsloth: Your transformers version of {transformers_version} does not support Qwen3.5.\n"
-                        f"The minimum required version is 5.2.0.\n"
-                        f'Try `pip install --upgrade "transformers>=5.2.0"`\n'
-                        f"to obtain the latest transformers build, then restart this session."
-                    )
+                _raise_if_transformers_too_old(autoconfig_error)
                 raise ValueError(
                     f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
                     f"Please update transformers via `pip install --upgrade transformers` and try again."
