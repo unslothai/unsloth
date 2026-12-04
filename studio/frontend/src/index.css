@@ -7116,21 +7116,24 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     radial-gradient(circle at 100% 100%, transparent var(--radius), #000 calc(var(--radius) + 1px)),
-    radial-gradient(circle at 0 100%, transparent var(--radius), #000 calc(var(--radius) + 1px));
+    radial-gradient(circle at 0 100%, transparent var(--radius), #000 calc(var(--radius) + 1px)),
+    linear-gradient(#000, #000);
   mask-size:
     100% 100%,
     min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%,
     var(--thread-composer-left, 0px) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
     var(--thread-composer-right, 0px) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
     var(--radius) var(--radius),
-    var(--radius) var(--radius);
+    var(--radius) var(--radius),
+    min(var(--thread-scrollbar-gutter, 10px), var(--thread-composer-right, 0px)) var(--thread-composer-bottom, 0px);
   mask-position:
     0 0,
     right,
     left 0 bottom var(--thread-composer-bottom, 0px),
     right 0 bottom var(--thread-composer-bottom, 0px),
     left var(--thread-composer-left, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
-    right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius));
+    right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
+    right bottom;
 }
 /* Compare's model bars take the wash; the page-colour pane fade would read as a band. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .compare-pane-header {
