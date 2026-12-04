@@ -1072,6 +1072,7 @@ _MOE_CP_AUX_FAMILY = (
     "tests/test_cp_router_aux_gloo.py::test_family_router_aux_loss_under_cp_matches_one_process"
 )
 _EP_CP = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_qwen3_moe_lora_matches_one_process"
+_EP_CP_FAMILY = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_moe_family_lora_matches_one_process"
 _MOE_CP_AUX_GC = (
     "lora+experts",
     "cp",
@@ -1220,6 +1221,12 @@ _MOE_EVIDENCE = {
     + ("eager: no compiled region",),
     ("qwen3_moe", "lora+experts", True, "ep_cp"): (_EP_CP + "[ep2_cp2-router_aux]",) * 2
     + ("eager: no compiled region",),
+    # OLMoE adapts its expert stacks too; PEFT adapts gpt-oss's attention only (as in its cp cells).
+    **{
+        (family, precision, False, "ep_cp"): (_EP_CP_FAMILY + f"[{family}]",) * 2
+        + ("eager: no compiled region",)
+        for family, precision in (("olmoe", "lora+experts"), ("gpt_oss", "lora"))
+    },
     ("qwen3_moe", "lora+experts", True, "ddp"): (_MOE_AUX_TEST,) * 2
     + ("eager: no compiled region",),
     ("qwen3_moe", "lora+experts", True, "fsdp2"): (_MOE_AUX_TEST,) * 2

@@ -51,6 +51,35 @@ def test_ep_x_cp_qwen3_moe_lora_matches_one_process(world, ep, aux):
 
 
 @_FUSED
+@pytest.mark.parametrize("arch", ["olmoe", "gpt_oss"])
+def test_ep_x_cp_moe_family_lora_matches_one_process(arch):
+    """Expert parallel x Ulysses cp for the other expert parallel families with a cp cell: OLMoE (q_norm / k_norm
+    over every head, which Ulysses' head exchange keeps whole per rank; LoRA on attention and the expert stacks)
+    and gpt-oss (attention sinks, sliding window layers, eager attention; PEFT adapts its attention). ep2 x cp2
+    on 2 ranks vs one process."""
+    cp = 2
+    kw = dict(arch = arch, mode = "lora")
+    if arch == "gpt_oss":
+        kw["attn"] = "eager"  # its sinks: transformers has no SDPA path for gpt-oss
+    ref = _ref(2, **kw)
+    results = _spawn("train", 2, {"UNSLOTH_EP_SIZE": "2"}, bs = 2, cp = cp, **kw)
+    _same_rows(results, ref, what = arch)
+    for rank, res in enumerate(results):
+        assert "error" not in res, (rank, res.get("error"), res.get("trace"))
+        assert res["is_ep"] and res["cp_backend"] == "ulysses", res
+        assert res["seen_lengths"] == [SEQ // cp] and res["ulysses_calls"] >= 2, res
+        if (
+            arch != "gpt_oss"
+        ):  # PEFT adapts gpt-oss's attention only; its experts still dispatch over ep
+            experts = [k for k in res["grads"] if "experts" in k and "lora_" in k]
+            assert experts and all(res["grads"][k].abs().sum() > 0 for k in experts), (
+                arch,
+                experts,
+            )
+        _close(res, ref, what = (arch, rank))
+
+
+@_FUSED
 def test_ep_x_cp_from_the_launch_variables_matches_one_process():
     """UNSLOTH_PARALLEL="ep=2,cp=2" passes the registry check and trains like one process."""
     kw = dict(arch = "qwen3_moe", mode = "lora")
