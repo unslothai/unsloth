@@ -3295,6 +3295,7 @@ html[data-chat-font] .aui-root {
 	   the active level stays legible (darker in light mode, lighter in dark).
 	   Full access looks like every other level. */
 	.composer-pill-btn.composer-pill-permissions {
+		@apply pl-2.5;
 		color: color-mix(in oklab, var(--foreground) 60%, transparent);
 	}
 	.dark .composer-pill-btn.composer-pill-permissions {
