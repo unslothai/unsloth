@@ -329,3 +329,65 @@ def test_auto_context_shrinks_to_keep_the_qwen4_mtp_head(
         assert "draft-mtp" not in cmd, cmd
         assert _last_value(cmd, "-c") == "8192", cmd
         assert backend.spec_fallback_reason == "drafter_no_vram"
+
+
+def _qwen4_named(backend):
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+        backend._kv_lora_rank = None  # not an MLA head
+
+    backend._read_gguf_metadata = read_qwen4exp
+    return backend
+
+
+def test_qwen4_keeps_its_head_on_fewer_slots_before_less_context(tmp_path):
+    # The head's reserve is per slot and per token: four slots fit it only at half the context,
+    # two slots fit it at the whole context, so serving slots go first.
+    gb = 1024**3
+    backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
+        2.0 * gb * int(_np or n_parallel or 1) * n_ctx / 8192
+    )
+
+    def fit(
+        requested,
+        budget_mib,
+        base,
+        *a,
+        mtp_engaged = False,
+        mtp_overhead_fn = None,
+        **k,
+    ):
+        ctx = requested
+        while (
+            mtp_engaged
+            and mtp_overhead_fn is not None
+            and ctx > 256
+            and base + gb + mtp_overhead_fn(ctx) > budget_mib * MIB
+        ):
+            ctx //= 2
+        return ctx
+
+    backend._fit_context_to_vram = fit
+    _qwen4_named(backend)
+    result = placement._launch_default_slots(backend, gguf, model_identifier = "unsloth/Qwen4-GGUF")
+    assert placement._launched(result, "--spec-type") == "draft-mtp"
+    assert placement._launched(result, "--parallel") == "2"
+    assert placement._launched(result, "-c") == "8192"
+
+
+def test_qwen4_pays_context_when_fewer_slots_cannot_hold_its_head(tmp_path, monkeypatch):
+    # The reserve does not depend on slots here, so only a smaller context keeps the head.
+    backend, gguf = placement._tight_embedded_mtp_backend(
+        tmp_path, monkeypatch, architecture = "qwen4exp", floor = 8192
+    )
+    caps = {**backend.probe_server_capabilities(), "supports_kv_unified": True}
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    _qwen4_named(backend)
+    result = placement._launch_default_slots(backend, gguf, model_identifier = "unsloth/Qwen4-GGUF")
+    assert placement._launched(result, "--spec-type") == "draft-mtp"
+    assert placement._launched(result, "--parallel") == "4"
+    assert placement._launched(result, "-c") == "4096"
