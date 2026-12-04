@@ -65,14 +65,43 @@ def test_every_ui_optimizer_has_a_translated_label():
     assert 'adamwBnb8bit: "AdamW BNB' not in english
 
 
+@pytest.mark.parametrize("stubbed", (True, False))
+def test_torchao_optimizer_falls_back_without_a_working_torchao(monkeypatch, stubbed):
+    import importlib.util
+
+    import core._torchao_stub as stub
+    from core.training import training
+
+    real_find_spec = importlib.util.find_spec
+    if stubbed:
+        monkeypatch.setattr(stub, "_is_windows_rocm", lambda: True)
+    else:
+        monkeypatch.setattr(
+            importlib.util,
+            "find_spec",
+            lambda name, *a: None if name == "torchao" else real_find_spec(name, *a),
+        )
+    swapped = training.normalize_training_optimizer_for_device(
+        "adamw_torch_8bit", device_backend = "cuda"
+    )
+    assert swapped == training.DEFAULT_TRAINING_OPTIMIZER
+    monkeypatch.undo()
+    assert (
+        training.normalize_training_optimizer_for_device("lion_8bit", device_backend = "cuda")
+        == "lion_8bit"
+    )
+
+
 @pytest.mark.parametrize("name", _NEW_OPTIONS)
-def test_xpu_swaps_the_bitsandbytes_lion_and_ademamix_optimizers(name):
+def test_xpu_swaps_the_bitsandbytes_lion_and_ademamix_optimizers(name, monkeypatch):
+    from core.training import training
     from core.training.training import (
         XPU_DEVICE_BACKEND,
         XPU_SAFE_TRAINING_OPTIMIZER,
         normalize_training_optimizer_for_device,
     )
 
+    monkeypatch.setattr(training, "_torchao_usable", lambda: True)
     on_xpu = normalize_training_optimizer_for_device(name, device_backend = XPU_DEVICE_BACKEND)
     expected = name if name == "adamw_torch_8bit" else XPU_SAFE_TRAINING_OPTIMIZER
     assert on_xpu == expected

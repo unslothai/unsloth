@@ -85,6 +85,7 @@ XPU_DEVICE_BACKEND = "xpu"
 PAGED_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_8bit"
 ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER = "adamw_bnb_8bit"
 PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_32bit"
+TORCHAO_TRAINING_OPTIMIZER = "adamw_torch_8bit"
 # transformers builds these from bitsandbytes' Lion8bit / AdEMAMix8bit (Unsloth's stand-in without bitsandbytes).
 LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS = (
     "lion_8bit",
@@ -253,6 +254,17 @@ def should_use_mlx_training_backend(*, device: Optional[Any] = None) -> bool:
     return is_apple_silicon_training_platform()
 
 
+def _torchao_usable() -> bool:
+    from core._torchao_stub import _is_windows_rocm, is_stubbed
+
+    # Windows ROCm swaps torchao for a stub whose AdamW8bit() returns None.
+    if is_stubbed("torchao") or _is_windows_rocm():
+        return False
+    import importlib.util
+
+    return importlib.util.find_spec("torchao") is not None
+
+
 def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: str) -> Any:
     if not isinstance(optimizer, str):
         return optimizer
@@ -262,6 +274,13 @@ def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: s
         and optimizer_key in XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS
     ):
         return XPU_SAFE_TRAINING_OPTIMIZER
+    if optimizer_key == TORCHAO_TRAINING_OPTIMIZER and not _torchao_usable():
+        logger.warning(
+            "torchao is unavailable here; training with %s instead of %s",
+            DEFAULT_TRAINING_OPTIMIZER,
+            optimizer,
+        )
+        return DEFAULT_TRAINING_OPTIMIZER
     return optimizer
 
 
