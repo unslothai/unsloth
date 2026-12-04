@@ -1,0 +1,228 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""optim = "adamw_4bit_unsloth" under native FSDP2 (gloo world of 2, CPU): AdamW4bit steps each rank's local
+shard of the DTensor parameters with 4-bit state per shard, tracks torch AdamW on the same sharded model, and
+native_save_optimizer / native_load_optimizer round trip it (float32 moments in the file, 4-bit codes again
+after the resume)."""
+
+import importlib.util
+import multiprocessing
+import os
+import sys
+import types
+
+if multiprocessing.parent_process() is not None or getattr(
+    multiprocessing.current_process(), "_inheriting", False
+):
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["HIP_VISIBLE_DEVICES"] = ""
+    os.environ["ACCELERATE_USE_CPU"] = "1"
+
+import pytest  # noqa: E402
+import torch  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_fsdp2_native_units import _load_native  # noqa: E402
+from test_fsdp2_native_dcp_resume_gloo import _free_port, _init, _model, _step  # noqa: E402
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _load_adamw_4bit():
+    """unsloth/optimizers/adamw_4bit.py without importing the unsloth package (which needs a GPU)."""
+    _load_native()  # the unsloth / unsloth.models stubs
+    if "unsloth.optimizers" not in sys.modules:
+        pkg = types.ModuleType("unsloth.optimizers")
+        pkg.__path__ = [os.path.join(REPO, "unsloth", "optimizers")]
+        sys.modules["unsloth.optimizers"] = pkg
+    name = "unsloth.optimizers.adamw_4bit"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, os.path.join(REPO, "unsloth", "optimizers", "adamw_4bit.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+def _full_params(model):
+    from torch.distributed.tensor import DTensor
+
+    return {
+        n: (p.full_tensor() if isinstance(p, DTensor) else p).detach().clone()
+        for n, p in model.named_parameters()
+    }
+
+
+def _kinds(opt):
+    four = sum("m_codes" in st for st in opt.state.values())
+    return four, len(opt.state) - four
+
+
+def _case(native, rank, tmp):
+    from torch.distributed.checkpoint.state_dict import (
+        StateDictOptions,
+        get_model_state_dict,
+        set_model_state_dict,
+    )
+    from torch.distributed.tensor import DTensor
+
+    A = _load_adamw_4bit()
+    config = native.FSDP2Config(param_dtype = torch.float32)
+    res = {}
+
+    # Same sharded model and data: torch AdamW (float32 moments) against the 4-bit AdamW.
+    ref_model = native.shard_model(_model(2), config)
+    ref_opt = torch.optim.AdamW(ref_model.parameters(), lr = 1e-3, weight_decay = 0.01)
+    ref_losses = [_step(ref_model, ref_opt, step, rank).item() for step in range(1, 7)]
+
+    model = native.shard_model(_model(2), config)
+    assert any(isinstance(p, DTensor) for p in model.parameters())
+    opt = A.AdamW4bit(model.parameters(), lr = 1e-3, weight_decay = 0.01, min_4bit_numel = 256)
+    losses = [_step(model, opt, step, rank).item() for step in (1, 2, 3, 4)]
+    res["state_4bit"], res["state_32bit"] = _kinds(opt)
+    # Every state tensor is a plain tensor of this rank's shard, not of the whole parameter.
+    shard_sized = all(
+        st["m_codes"].numel() * 2 == p._local_tensor.numel()
+        for p, st in opt.state.items()
+        if "m_codes" in st
+    )
+    res["shard_sized"] = shard_sized
+
+    weights = get_model_state_dict(model, options = StateDictOptions(full_state_dict = True))
+    weights = {k: v.detach().clone() for k, v in weights.items()}
+    path = os.path.join(tmp, "optimizer.pt")
+    native.native_save_optimizer(model, opt, path)
+    after = [_step(model, opt, step, rank).item() for step in (5, 6)]
+    losses += after
+    res["max_rel_vs_adamw"] = max(abs(a - b) / abs(b) for a, b in zip(losses, ref_losses))
+    ref = _full_params(model)
+
+    if rank == 0:
+        saved = torch.load(path, weights_only = True)
+        entries = list(saved["state"].values())
+        res["file_keys"] = sorted({k for e in entries for k in e})
+        res["file_float32"] = all(e["exp_avg"].dtype == torch.float32 for e in entries)
+
+    resumed = native.shard_model(_model(2), config)
+    set_model_state_dict(
+        resumed, weights, options = StateDictOptions(full_state_dict = True, broadcast_from_rank0 = False)
+    )
+    opt2 = A.AdamW4bit(resumed.parameters(), lr = 1e-3, weight_decay = 0.01, min_4bit_numel = 256)
+    native.native_load_optimizer(resumed, opt2, path)
+    res["resumed_4bit"], res["resumed_32bit"] = _kinds(opt2)
+    res["resumed_step"] = sorted({int(st["step"]) for st in opt2.state.values()})
+    resumed_losses = [_step(resumed, opt2, step, rank).item() for step in (5, 6)]
+    res["resume_max_rel"] = max(abs(a - b) / abs(b) for a, b in zip(resumed_losses, after))
+    got = _full_params(resumed)
+    res["resume_max_param_diff"] = max((got[n] - ref[n]).abs().max().item() for n in ref)
+    res["param_scale"] = max(ref[n].abs().max().item() for n in ref)
+    return res
+
+
+def _tp_case(rank):
+    """Tensor parallel (colwise / rowwise DTensor shards, DTensor gradients): the same local-shard stepping."""
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor.parallel import (
+        ColwiseParallel,
+        RowwiseParallel,
+        parallelize_module,
+    )
+
+    A = _load_adamw_4bit()
+    mesh = init_device_mesh("cpu", (2,))
+    out = {}
+    for name in ("adamw", "adamw_4bit"):
+        torch.manual_seed(0)
+        model = torch.nn.Sequential(
+            torch.nn.Linear(256, 512, bias = False), torch.nn.GELU(), torch.nn.Linear(512, 256, bias = False)
+        )
+        parallelize_module(model, mesh, {"0": ColwiseParallel(), "2": RowwiseParallel()})
+        opt = (
+            torch.optim.AdamW(model.parameters(), lr = 1e-3, weight_decay = 0.01)
+            if name == "adamw"
+            else A.AdamW4bit(model.parameters(), lr = 1e-3, weight_decay = 0.01)
+        )
+        losses = []
+        for step in range(8):
+            g = torch.Generator().manual_seed(step)
+            x, y = torch.randn(32, 256, generator = g), torch.randn(32, 256, generator = g)
+            loss = torch.nn.functional.mse_loss(model(x), y)
+            loss.backward()
+            opt.step()
+            opt.zero_grad(set_to_none = True)
+            losses.append(loss.item())
+        out[name] = losses
+        if name == "adamw_4bit":
+            out["state_4bit"] = _kinds(opt)[0]
+    out["max_rel_vs_adamw"] = max(abs(a - b) / abs(b) for a, b in zip(out["adamw_4bit"], out["adamw"]))
+    return out
+
+
+def _worker(rank, world, port, out, tmp):
+    dist = _init(rank, world, port, timeout = 120)
+    try:
+        out.put((rank, _tp_case(rank) if tmp is None else _case(_load_native(), rank, tmp)))
+    except BaseException as exc:
+        import traceback
+
+        out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))
+    finally:
+        try:
+            dist.destroy_process_group()
+        except Exception:
+            pass
+
+
+def _run(tmp, world = 2, timeout = 600):
+    import queue
+
+    import torch.multiprocessing as mp
+
+    ctx = mp.get_context("spawn")
+    out = ctx.Queue()
+    port = _free_port()
+    procs = [ctx.Process(target = _worker, args = (r, world, port, out, tmp)) for r in range(world)]
+    for p in procs:
+        p.start()
+    results = {}
+    try:
+        for _ in procs:
+            rank, r = out.get(timeout = timeout)
+            results[rank] = r
+    except queue.Empty:
+        pass
+    finally:
+        for p in procs:
+            p.join(timeout = 60)
+            if p.is_alive():
+                p.kill()
+    assert sorted(results) == list(range(world)), f"ranks did not report: {results}"
+    for rank, r in results.items():
+        print("ADAMW_4BIT_FSDP2", rank, r)
+        assert "crash" not in r, r["crash"]
+    return results
+
+
+def test_native_fsdp2_steps_saves_and_resumes_4bit_adamw(tmp_path):
+    pytest.importorskip("transformers")
+    results = _run(str(tmp_path))
+    for rank, r in results.items():
+        assert r["state_4bit"] > 0 and r["shard_sized"], r
+        # 4-bit moments track float32 AdamW on the same shards (6 steps, lr 1e-3).
+        assert r["max_rel_vs_adamw"] < 2e-2, r
+        assert (r["resumed_4bit"], r["resumed_32bit"]) == (r["state_4bit"], r["state_32bit"]), r
+        assert r["resumed_step"] == [4], r
+        # The resume requantizes the saved float32 moments: close to, not bitwise, the uninterrupted run.
+        assert r["resume_max_rel"] < 1e-3, r
+        assert r["resume_max_param_diff"] < 1e-3 * r["param_scale"], r
+    assert results[0]["file_keys"] == ["exp_avg", "exp_avg_sq", "step"], results[0]
+    assert results[0]["file_float32"], results[0]
+
+
+def test_tensor_parallel_steps_4bit_adamw_on_local_shards():
+    for rank, r in _run(None).items():
+        assert r["state_4bit"] == 2, r
+        assert r["max_rel_vs_adamw"] < 2e-2, r
