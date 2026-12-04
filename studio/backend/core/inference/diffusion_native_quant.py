@@ -821,7 +821,6 @@ def native_linear_class():
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _cuda_eager_on(self, x: Any) -> bool:
-            """NVIDIA, uncompiled forward: the traced route's probed kernels, launched directly (no inductor needed)."""
             if not (
                 self.rot_group
                 and x.is_cuda
@@ -838,8 +837,7 @@ def native_linear_class():
             index = x.device.index
             if not (self._int_mm_ok(rows) and cuda_rotq.eager_ready(index)):
                 return False
-            # Without the fused-dequant GEMM the cuBLAS epilogue runs as separate passes, which the compiled
-            # ``_w8a8_rows`` fuses: where inductor serves that function it stays in charge, as before.
+            # No fused-dequant GEMM: ``_w8a8_rows`` fuses the epilogue, so defer to it where inductor serves it.
             if not self._eager_gemm_on(index) and _fused_w8a8(x.device) is not None:
                 return False
             return cuda_rotq.eager_shape_warm((index, rows, self.in_features, self.out_features))
@@ -852,7 +850,6 @@ def native_linear_class():
             )
 
         def _forward_cuda_eager(self, x: Any) -> Any:
-            """``_forward_cuda_rotq`` without the custom-op dispatch: the same kernels, codes and epilogue, bit for bit."""
             x2 = x.reshape(-1, self.in_features)
             index = x.device.index
             xq, xs = cuda_rotq._launch(x2, self.rot_group)
@@ -1128,8 +1125,7 @@ def native_linear_class():
                 return self._forward_rdna(x)
             if self.act_int8 and self._cuda_rotq_on(x):
                 return self._forward_cuda_rotq(x)
-            # Uncompiled: the same kernels launched directly, ahead of the compiled ``_w8a8_rows`` (one rotation +
-            # quant kernel and a bf16-out GEMM instead of a rotation GEMM, quant passes and an int32 round trip).
+            # Uncompiled: launch the probed kernels directly, ahead of the compiled ``_w8a8_rows`` below.
             if self.act_int8 and self._cuda_eager_on(x):
                 return self._forward_cuda_eager(x)
             if self.act_int8 and x.is_cuda and not _thread_compiling():

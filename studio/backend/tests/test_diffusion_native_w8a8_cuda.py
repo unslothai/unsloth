@@ -727,9 +727,6 @@ def test_a_later_load_with_the_switch_off_does_not_inherit_the_route(cr, monkeyp
     assert later._cuda_rotq_on(_fake_x()) and later._cuda_gemm_load
 
 
-# Uncompiled forwards (no inductor, or a denoiser the compile did not take): the same probed kernels, launched directly.
-
-
 @pytest.fixture
 def eager_cr(cr, monkeypatch):
     monkeypatch.delenv("UNSLOTH_NATIVE_INT8_EAGER", raising = False)
@@ -743,8 +740,6 @@ def eager_cr(cr, monkeypatch):
 @pytest.mark.parametrize("bias", [True, False])
 @pytest.mark.parametrize("gemm", [True, False])
 def test_eager_route_equals_the_stock_eager_maths(eager_cr, monkeypatch, bias, gemm):
-    """Off card ``_launch`` / ``_gemm_launch`` are the references the kernels are probed against bit for bit, so the
-    eager route's maths equal the Linear's own rotation + ``_int_mm_rows`` + epilogue exactly (and chunked)."""
     import torch
 
     from core.inference import diffusion_native_quant as nq
@@ -761,9 +756,7 @@ def test_eager_route_equals_the_stock_eager_maths(eager_cr, monkeypatch, bias, g
     assert out.dtype == x.dtype and out.shape == (2, 20, 96)
     assert torch.equal(out, stock)
     assert bool(seen) == gemm
-    monkeypatch.setattr(
-        nq, "_INT_MM_CHUNK_ELEMS", 512 * 17 * 2
-    )  # 34-row chunks: the cuBLAS fallback splits
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 512 * 17 * 2)
     assert torch.equal(m._forward_cuda_eager(x), stock)
 
 
@@ -787,12 +780,10 @@ def test_eager_gate(eager_cr, monkeypatch):
     assert not m._cuda_eager_on(small)
     assert not _linear(rot_group = 0)._cuda_eager_on(_fake_x())
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
-    assert not m._cuda_eager_on(_fake_x())  # traced forwards take the custom ops instead
+    assert not m._cuda_eager_on(_fake_x())
 
 
 def test_eager_defers_to_the_compiled_rows_without_the_fused_gemm(eager_cr, monkeypatch):
-    """No fused-dequant GEMM on the card (or for the layer): the cuBLAS epilogue would run unfused, so the compiled
-    ``_w8a8_rows`` keeps the call where inductor serves it; with no inductor the eager kernels still beat stock."""
     import torch
 
     from core.inference import diffusion_native_quant as nq
@@ -807,13 +798,13 @@ def test_eager_defers_to_the_compiled_rows_without_the_fused_gemm(eager_cr, monk
     assert m._cuda_eager_on(_fake_x())
     cr._STATE["gemm"] = {0: False}
     assert not m._cuda_eager_on(_fake_x())
-    fused[0] = None  # no inductor runtime
+    fused[0] = None
     assert m._cuda_eager_on(_fake_x())
     fused[0] = object()
     cr._STATE["gemm"] = {0: True}
-    m._cuda_gemm_load = False  # UNSLOTH_NATIVE_INT8_GEMM=0 at load
+    m._cuda_gemm_load = False
     assert not m._cuda_eager_on(_fake_x())
-    odd = _linear(o = 100)  # N off the GEMM grid
+    odd = _linear(o = 100)
     odd._cuda_gemm_load = True
     assert not odd._cuda_eager_on(_fake_x())
 
@@ -843,9 +834,7 @@ def test_eager_shape_must_run_once_outside_a_capture(eager_cr, monkeypatch):
     capturing = [True]
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: capturing[0])
     key = (0, 64, 512, 96)
-    assert not cr.eager_shape_warm(
-        key
-    )  # first sight inside a capture: the stock maths, no kernel JIT there
+    assert not cr.eager_shape_warm(key)
     capturing[0] = False
     assert cr.eager_shape_warm(key)
     capturing[0] = True
@@ -861,7 +850,7 @@ def test_eager_ready_probes_once_and_remembers_a_decline(eager_cr, monkeypatch):
     calls = []
     monkeypatch.setattr(cr, "prepare", lambda device = None: calls.append(device) or False)
     assert not cr.eager_ready(0) and not cr.eager_ready(0)
-    assert len(calls) == 1  # ROCm / switched off / no CUDA: prepare recorded nothing, asked once
+    assert len(calls) == 1
     assert not cr.eager_ready(None)
 
     def good(device = None):
@@ -873,10 +862,10 @@ def test_eager_ready_probes_once_and_remembers_a_decline(eager_cr, monkeypatch):
 
     monkeypatch.setattr(cr, "prepare", good)
     assert cr.eager_ready(1) and cr.eager_ready(1) and len(calls) == 2
-    cr._STATE["devices"][2] = "codes differ"  # probed bad: no kernel
+    cr._STATE["devices"][2] = "codes differ"
     assert not cr.eager_ready(2) and len(calls) == 2
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
-    assert not cr.eager_ready(3) and len(calls) == 2  # never probes inside a capture
+    assert not cr.eager_ready(3) and len(calls) == 2
 
 
 def test_uncompiled_forward_takes_the_eager_route_ahead_of_the_compiled_rows(eager_cr, monkeypatch):

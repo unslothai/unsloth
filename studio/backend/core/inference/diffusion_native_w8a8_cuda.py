@@ -7,10 +7,7 @@ K] amax pass and a quantise pass. Codes and scales equal the Linear's own ``_rot
 bit for bit (probed per card; a miss keeps the stock maths). The int8 GEMM and its fp32 epilogue stay the Linear's own
 (cuBLAS ``_int_mm``; Inductor fuses the epilogue into the consumer), so only the act quant changes.
 
-A compiled (traced) forward takes it through the custom ops below; an uncompiled one (no inductor, a denoiser the
-compile did not take) launches the same probed kernels directly (``eager_ready``), so it no longer pays the bf16 rotation
-GEMM, the fp32 quant passes and the int32 GEMM output round trip. UNSLOTH_NATIVE_INT8_EAGER=0 keeps the stock eager
-maths there. Every offloaded int8 video DiT read as native Linears (LTX-2.x, Wan, HunyuanVideo-1.5) and every resident one built
+Every offloaded int8 video DiT read as native Linears (LTX-2.x, Wan, HunyuanVideo-1.5) and every resident one built
 that way goes through it, streamed or resident. An opaque custom op, so calls on one input can share one quant.
 UNSLOTH_NATIVE_INT8_ROTQ=0 disables (so do the int8 rotation kernels' own switches, UNSLOTH_DIFFUSION_INT8_ROTQUANT=0
 and UNSLOTH_DIFFUSION_INT8_GEMM=0)."""
@@ -78,14 +75,12 @@ NATIVE_EAGER_ENV = "UNSLOTH_NATIVE_INT8_EAGER"
 
 
 def eager_disabled() -> bool:
-    """Uncompiled forwards keep the stock rotation + quant + cuBLAS maths (the traced route is unaffected)."""
     raw = (os.environ.get(NATIVE_EAGER_ENV) or "").strip().lower()
     return raw in ("0", "off", "false", "no") or disabled()
 
 
 def eager_ready(index: Any) -> bool:
-    """Uncompiled forwards on card ``index``: the fused rotation + act quant probed good there (probed now, outside any
-    capture, when the card is unseen). Never traced."""
+    """Whether the fused rotation + act quant probed good on card ``index``; never traced."""
     if index not in _STATE["devices"]:
         declined = _STATE.setdefault("eager_declined", set())
         if index is None or index in declined:
@@ -106,8 +101,7 @@ def eager_ready(index: Any) -> bool:
 
 
 def eager_shape_warm(key: tuple) -> bool:
-    """Whether this (card, rows, K, N) already ran outside a CUDA graph capture: a capture never JIT-compiles a kernel.
-    Recorded on the first uncaptured call."""
+    """Declines a shape first seen inside a CUDA graph capture: a capture never JIT-compiles a kernel."""
     seen = _STATE.setdefault("eager_seen", set())
     if key in seen:
         return True
