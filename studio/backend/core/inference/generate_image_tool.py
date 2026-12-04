@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import time
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from .diffusion_conditioning import MAX_REQUEST_SIDE
@@ -62,8 +63,233 @@ def _size_limits(status: dict) -> tuple[int, int, int, int]:
     return multiple, min_side, max_side, max_pixels
 
 
+# Keep _MAX_REQUEST_LORAS equal to LoraSpec's per-request ceiling.
+_MAX_REQUEST_LORAS = 8
+_MAX_LISTED_LORAS = 24
+_LORA_TRIGGER_CHARS = 80
+_LORA_MAX_WEIGHT = 2.0
+# Must mirror diffusion._apply_loras's load-time bake (skipped on a TP load, status ``tp_lora``).
+_BAKING_SCHEMES = frozenset({"int8", "fp8", "nvfp4", "mxfp8"})
+_MERGES_LORAS_AT_LOAD = frozenset({"minimax-h3-image"})
+
+
+@dataclass(frozen = True)
+class _ChatLora:
+    id: str
+    name: str
+    weight_default: float
+    trigger: str = ""
+
+
+def _hub_lora_cached(entry) -> bool:
+    return _hub_lora_path(entry) is not None
+
+
+def _hub_lora_path(entry) -> Optional[str]:
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        from utils.hf_cache_settings import get_hf_cache_paths
+
+        # Read per call: Settings can move the hub cache after import.
+        cache_dir = str(get_hf_cache_paths().hub_cache)
+        path = try_to_load_from_cache(entry.repo_id, entry.weight_name, cache_dir = cache_dir)
+        return path if isinstance(path, str) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _tp_refusal(entry) -> Optional[str]:
+    from core.inference.diffusion_tp2 import adapter_file_refusal
+    path = entry.local_path if entry.source == "local" else _hub_lora_path(entry)
+    return adapter_file_refusal(path) if path else "it is not downloaded"
+
+
+def _trigger_of(entry) -> str:
+    if not entry.local_path:
+        return ""
+    from pathlib import Path
+
+    from core.inference import diffusion_lora
+
+    data = diffusion_lora._sidecar_data(Path(entry.local_path)) or {}
+    trigger = data.get("trigger_prompt")
+    if not isinstance(trigger, str):
+        return ""
+    return " ".join(trigger.split())[:_LORA_TRIGGER_CHARS]
+
+
+def _load_specs(status: dict, key: str) -> list[tuple[str, float]]:
+    out = []
+    for spec in status.get(key) or ():
+        try:
+            lora_id, weight = str(spec["id"]).strip(), float(spec.get("weight", 1.0))
+        except Exception:  # noqa: BLE001
+            continue
+        if lora_id:
+            out.append((lora_id, weight))
+    return out
+
+
+def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
+    if not status or not status.get("loaded") or status.get("supports_lora") is not True:
+        return []
+    family = str(status.get("family") or "").strip().lower()
+    if not family or family in _MERGES_LORAS_AT_LOAD:
+        return []
+    from core.inference import diffusion_lora
+    from hub.services.models import account_access
+
+    try:
+        entries = diffusion_lora.list_loras(family = family)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("generate_image: LoRA discovery failed: %s", exc)
+        entries = []
+    baked = _load_specs(status, "baked_lora_specs")
+    quant = str(status.get("transformer_quant") or "").strip().lower()
+    tp = status.get("tp_lora") is True
+    if baked or (quant in _BAKING_SCHEMES and not tp):
+        known = {entry.id: entry for entry in entries}
+        return [
+            _ChatLora(i, known[i].display_name, w or 1.0, _trigger_of(known[i]))
+            if i in known
+            else _ChatLora(i, i, w or 1.0)
+            for i, w in baked
+        ]
+    managed = account_access.managed_account()
+    offers: dict[str, _ChatLora] = {}
+    for entry in entries:
+        # Pairs are video-only; step-distill needs the Images page's steps and guidance.
+        if entry.weight_name_2 or entry.recommended_steps is not None:
+            continue
+        # diffusers and MLX refuse GGUF adapters; only sd.cpp takes them.
+        if entry.fmt != "safetensors" and status.get("engine") != "sd_cpp":
+            continue
+        if entry.source != "local" and (managed or not _hub_lora_cached(entry)):
+            continue
+        if tp and _tp_refusal(entry):
+            continue
+        offers[entry.id] = _ChatLora(
+            entry.id, entry.display_name, float(entry.weight_default or 1.0), _trigger_of(entry)
+        )
+    for lora_id, weight in _load_specs(status, "load_lora_specs"):
+        offers.setdefault(lora_id, _ChatLora(lora_id, lora_id, weight or 1.0))
+    return list(offers.values())
+
+
+def _fmt_weight(weight: float) -> str:
+    return f"{weight:g}"
+
+
+def _loras_property(offers: list[_ChatLora]) -> dict:
+    listed = []
+    for offer in offers[:_MAX_LISTED_LORAS]:
+        text = offer.id if offer.name == offer.id else f"{offer.id} ({offer.name})"
+        text += f", default weight {_fmt_weight(offer.weight_default)}"
+        if offer.trigger:
+            text += f', trigger "{offer.trigger}" (put it in the prompt)'
+        listed.append(text)
+    description = (
+        "Optional LoRA adapters installed in Unsloth Studio for the loaded image model. Use them only when the "
+        "user asks for one or its style clearly fits the request. The list replaces the adapters the model was "
+        "loaded with for this image; omit it to keep those. Weight 0 to 2; 0 turns an adapter off. "
+        "Available: " + "; ".join(listed) + "."
+    )
+    return {
+        "type": "array",
+        "maxItems": _MAX_REQUEST_LORAS,
+        "description": description,
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "enum": [offer.id for offer in offers]},
+                "weight": {"type": "number", "minimum": 0, "maximum": _LORA_MAX_WEIGHT},
+            },
+            "required": ["id"],
+        },
+    }
+
+
+def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
+    if raw is None or (isinstance(raw, list) and not raw):
+        # Models often send [] for "omitted": keep the load's adapters, don't drop them.
+        return None
+    if not isinstance(raw, list):
+        raise ValueError("loras must be a list of {id, weight} objects.")
+    if len(raw) > _MAX_REQUEST_LORAS:
+        raise ValueError(f"loras takes at most {_MAX_REQUEST_LORAS} adapters.")
+    offers = {offer.id: offer for offer in chat_loras(status)}
+    if not offers:
+        reason = str(status.get("lora_unavailable_reason") or "").strip()
+        if status.get("supports_lora") is not True and reason:
+            raise ValueError(f"the loaded image model cannot apply LoRAs here: {reason}")
+        for item in raw:
+            lora_id = item.get("id") if isinstance(item, dict) else item
+            if isinstance(lora_id, str) and lora_id.strip():
+                why = _tp_unfit(lora_id.strip(), _catalog_entry(lora_id.strip()), status)
+                if why:
+                    raise ValueError(f"{why}. Omit loras.")
+        raise ValueError(
+            "no LoRA is available to the chat for the loaded image model. Omit loras, or install and "
+            "pick adapters on the Images page."
+        )
+    selection: list[dict] = []
+    for item in raw:
+        lora_id, weight = item, None
+        if isinstance(item, dict):
+            lora_id, weight = item.get("id"), item.get("weight")
+        lora_id = str(lora_id).strip() if isinstance(lora_id, str) else ""
+        if not lora_id:
+            raise ValueError("each loras entry needs an id.")
+        offer = offers.get(lora_id)
+        if offer is None:
+            raise ValueError(_unknown_lora(lora_id, offers, status))
+        if any(spec["id"] == lora_id for spec in selection):
+            raise ValueError(f"LoRA '{lora_id}' is listed more than once.")
+        if weight is None:
+            weight = offer.weight_default
+        elif isinstance(weight, bool) or not isinstance(weight, (int, float)) or weight != weight:
+            raise ValueError(f"LoRA '{lora_id}' weight must be a number from 0 to 2.")
+        selection.append({"id": lora_id, "weight": min(_LORA_MAX_WEIGHT, max(0.0, float(weight)))})
+    return selection
+
+
+def _catalog_entry(lora_id: str):
+    try:
+        from core.inference import diffusion_lora
+        return next((e for e in diffusion_lora.list_loras() if e.id == lora_id), None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _tp_unfit(lora_id: str, entry, status: dict) -> Optional[str]:
+    family = str(status.get("family") or "").strip().lower()
+    if entry is None or status.get("tp_lora") is not True:
+        return None
+    if entry.families and family not in entry.families:
+        return None
+    why = _tp_refusal(entry)
+    return (
+        f"LoRA '{lora_id}' cannot run on this two-card tensor-parallel load: {why}" if why else None
+    )
+
+
+def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
+    available = ", ".join(list(offers)[:_MAX_LISTED_LORAS])
+    family = str(status.get("family") or "").strip()
+    entry = _catalog_entry(lora_id)
+    why = _tp_unfit(lora_id, entry, status)
+    if why:
+        return f"{why}. Available: {available}."
+    if entry is not None and entry.families and family:
+        return (
+            f"LoRA '{lora_id}' is built for {', '.join(entry.families)}, not the loaded {family} "
+            f"model. Available: {available}."
+        )
+    return f"unknown LoRA '{lora_id}'. Available: {available}."
+
+
 def generate_image_schema(status: dict) -> dict:
-    """The OpenAI function tool for the loaded image model; negative_prompt only when it has one."""
     multiple, min_side, max_side, max_pixels = _size_limits(status)
     bounds = f"{min_side} to {max_side}, a multiple of {multiple}"
     if max_pixels < max_side * max_side:
@@ -88,6 +314,9 @@ def generate_image_schema(status: dict) -> dict:
             "type": "string",
             "description": "What the image should not show.",
         }
+    offers = chat_loras(status)
+    if offers:
+        properties["loras"] = _loras_property(offers)
     from core.inference.chat_media_swap import swap_enabled
 
     description = _DESCRIPTION if swap_enabled() else _DESCRIPTION + _NO_SWAP_NOTE
@@ -139,6 +368,9 @@ def _build_request(arguments: dict, prompt: str, status: dict):
     negative = arguments.get("negative_prompt")
     if status.get("supports_negative_prompt") and isinstance(negative, str) and negative.strip():
         fields["negative_prompt"] = negative.strip()
+    loras = _lora_selection(arguments.get("loras"), status)
+    if loras is not None:
+        fields["loras"] = loras
     return DiffusionGenerateRequest(**fields)
 
 
@@ -151,6 +383,7 @@ async def _generate(
 ):
     from core.inference import media_keepwarm
     from core.inference.diffusion_families import pin_checkpoint
+    from core.inference.diffusion_lora import cache_only_loras
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
     from routes.inference import _generate_diffusion_image_core
@@ -159,7 +392,7 @@ async def _generate(
     if not swap_holds_admission:
         await media_keepwarm.begin_request(DIFFUSION)
     try:
-        with generation_ticket(ticket):
+        with generation_ticket(ticket), cache_only_loras():
             if pinned_resident is None:
                 return await _generate_diffusion_image_core(request)
             identity, filename = pinned_resident

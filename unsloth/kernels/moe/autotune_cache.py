@@ -17,10 +17,28 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from typing import Dict, List, Optional, Tuple, Any
 import torch
 import triton
+import threading
+
+try:
+    from ...rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "rocm_build.py",
+        ),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
 
 logger = logging.getLogger(__name__)
 
@@ -103,11 +121,8 @@ def load_cached_config(cache_key: str, device = None) -> Optional[Dict[str, Any]
         logger.info(f"Loaded cached MoE kernel config: {cache_key}")
         return cached_data
     except Exception as e:
+        # Don't unlink: a concurrent save may have replaced the file since we read it.
         logger.warning(f"Failed to load cache file {cache_file}: {e}")
-        try:
-            os.remove(cache_file)
-        except:
-            pass
         return None
 
 
@@ -137,12 +152,27 @@ def save_cached_config(
         "metadata": metadata or {},
     }
 
+    # os.replace is atomic: readers on other ranks never see a truncated file.
+    tmp_file = f"{cache_file}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
-        with open(cache_file, "w", encoding = "utf-8") as f:
+        with open(tmp_file, "w", encoding = "utf-8") as f:
             json.dump(cache_data, f, indent = 2)
+        # Windows refuses to replace a file another process has open: retry briefly.
+        for attempt in range(5):
+            try:
+                os.replace(tmp_file, cache_file)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
         logger.info(f"Saved MoE kernel config cache: {cache_key}")
     except Exception as e:
         logger.warning(f"Failed to save cache file {cache_file}: {e}")
+        try:
+            os.remove(tmp_file)
+        except OSError:
+            pass
 
 
 # Eager only: a traced .best_config read runs before any kernel, so tuning silently falls back.
@@ -228,7 +258,10 @@ def get_or_autotune_moe_kernels(
                 configs = _fit_configs_to_dims(
                     (config_fwd, config_bwd_dx, config_bwd_dw), 2 * intermediate_dim, hidden_dim
                 )
-                configs = _fit_configs_to_smem(configs, dtype, weight_dtype, **dev_kw)
+                # ROCm: autotuner already launched these on this card; LDS model over-counts.
+                configs = _fit_configs_to_smem(
+                    configs, dtype, weight_dtype, fit_rocm = False, **dev_kw
+                )
                 _kernel_config_cache[cache_key] = configs
                 return configs
             except Exception as e:
@@ -297,8 +330,103 @@ def _operand_cuda_device(device):
 _DEVICE_MODELS: Dict[int, Optional[Tuple[Any, ...]]] = {}
 
 
+_DRIVER_VERSION: List[Optional[str]] = []
+
+
+def _parse_nvrm_version(line: str) -> Optional[str]:
+    match = re.search(r"\s(\d+\.\d+(?:\.\d+)*)\s", line)
+    return match.group(1) if match else None
+
+
+def _nvml_driver_version() -> Optional[str]:
+    # cuDriverGetVersion is too coarse: patch releases share its CUDA API level.
+    import ctypes
+
+    names = ["libnvidia-ml.so.1"]
+    if os.name == "nt":
+        names = [
+            "nvml.dll",
+            os.path.join(
+                os.environ.get("ProgramFiles", r"C:\Program Files"),
+                "NVIDIA Corporation",
+                "NVSMI",
+                "nvml.dll",
+            ),
+        ]
+    for name in names:
+        try:
+            lib = ctypes.CDLL(name)
+        except OSError:
+            continue
+        init = getattr(lib, "nvmlInit_v2", None) or lib.nvmlInit
+        if init() != 0:
+            return None
+        try:
+            buf = ctypes.create_string_buffer(96)
+            if lib.nvmlSystemGetDriverVersion(buf, ctypes.c_uint(96)) != 0:
+                return None
+            return buf.value.decode("ascii", "replace").strip() or None
+        finally:
+            lib.nvmlShutdown()
+    return None
+
+
+def _amdgpu_driver_version() -> Optional[str]:
+    try:
+        with open("/sys/module/amdgpu/version", encoding = "utf-8") as f:
+            version = f.read().strip()
+        if version:
+            return f"amdgpu-{version}"
+    except OSError:
+        pass
+    if os.path.isdir("/sys/module/amdgpu"):
+        import platform
+        return f"amdgpu-kernel-{platform.release()}"
+    return None
+
+
+def _driver_version() -> Optional[str]:
+    if os.environ.get("UNSLOTH_MOE_AUTOTUNE_DRIVER_KEY", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    if not _DRIVER_VERSION:
+        version = None
+        if is_rocm_torch(torch):
+            try:
+                version = _amdgpu_driver_version()
+            except Exception:
+                pass
+        else:
+            try:
+                with open("/proc/driver/nvidia/version", encoding = "utf-8") as f:
+                    version = _parse_nvrm_version(f.readline())
+            except Exception:
+                pass
+            if version is None:
+                try:
+                    version = _nvml_driver_version()
+                except Exception:
+                    pass
+            if version is None:
+                try:
+                    import ctypes
+
+                    lib = ctypes.CDLL("nvcuda.dll" if os.name == "nt" else "libcuda.so.1")
+                    out = ctypes.c_int(0)
+                    if lib.cuDriverGetVersion(ctypes.byref(out)) == 0 and out.value > 0:
+                        version = f"cuda-{out.value}"
+                except Exception:
+                    pass
+        _DRIVER_VERSION.append(version)
+    return _DRIVER_VERSION[0]
+
+
 def _device_model(device = None) -> Optional[Tuple[Any, ...]]:
-    """(name, major, minor, SM count) of the card, as grouped_gemm.interface keys its caches; None if unreadable."""
+    """Driver joins the key: a driver update can change which tile wins."""
     try:
         index = torch.cuda.current_device() if device is None else _cuda_index(device)
     except Exception:
@@ -314,6 +442,9 @@ def _device_model(device = None) -> Optional[Tuple[Any, ...]]:
             )
         except Exception:
             model = None
+        driver = _driver_version() if model is not None else None
+        if driver is not None:
+            model = (*model, driver)
         _DEVICE_MODELS[index] = model
     return _DEVICE_MODELS[index]
 
@@ -340,6 +471,18 @@ def _run_moe_autotuning(
         )
 
 
+_TUNING_SEED = 0
+
+
+def _tuning_generator(device) -> torch.Generator:
+    """Private generator: a global fork/restore would rewind other threads' draws."""
+    if isinstance(device, int):
+        device = torch.device("cuda", device)
+    generator = torch.Generator(device = torch.device(device))
+    generator.manual_seed(_TUNING_SEED)
+    return generator
+
+
 def _run_moe_autotuning_on(
     device,
     num_experts: int,
@@ -353,7 +496,8 @@ def _run_moe_autotuning_on(
     num_tokens = 4096
     total_tokens = num_tokens * top_k
 
-    hidden_states = torch.randn(num_tokens, hidden_dim, device = device, dtype = dtype)
+    gen = _tuning_generator(device)
+    hidden_states = torch.randn(num_tokens, hidden_dim, device = device, dtype = dtype, generator = gen)
 
     gate_up_weights = torch.randn(
         num_experts,
@@ -361,16 +505,19 @@ def _run_moe_autotuning_on(
         hidden_dim,
         device = device,
         dtype = dtype if weight_dtype is None else weight_dtype,
+        generator = gen,
     )
 
-    m_sizes = torch.randint(1, total_tokens // num_experts + 1, (num_experts,), device = device)
+    m_sizes = torch.randint(
+        1, total_tokens // num_experts + 1, (num_experts,), device = device, generator = gen
+    )
     m_sizes = m_sizes * (total_tokens // m_sizes.sum().item())
     diff = total_tokens - m_sizes.sum().item()
     if diff != 0:
         m_sizes[0] += diff
 
     gather_indices = torch.arange(total_tokens, device = device)
-    torch.randperm(total_tokens, out = gather_indices)
+    torch.randperm(total_tokens, out = gather_indices, generator = gen)
 
     # Autotune via the interface function with autotune=True (lets triton tune)
     from .grouped_gemm.interface import (
@@ -412,7 +559,9 @@ def _run_moe_autotuning_on(
     )
 
     logger.info("Autotuning backward dX kernel...")
-    dummy_grad = torch.randn(total_tokens, 2 * intermediate_dim, device = device, dtype = dtype)
+    dummy_grad = torch.randn(
+        total_tokens, 2 * intermediate_dim, device = device, dtype = dtype, generator = gen
+    )
     _ = grouped_gemm_dX(
         dY = dummy_grad,
         W = gate_up_weights,
@@ -520,6 +669,14 @@ def _device_smem_per_block(device = None) -> Optional[int]:
         index = torch.cuda.current_device() if device is None else _cuda_index(device)
     except Exception:
         return None
+    if is_rocm_torch(torch):
+        try:
+            lds = int(
+                triton.runtime.driver.active.utils.get_device_properties(index)["max_shared_mem"]
+            )
+            return lds if lds > 0 else None
+        except Exception:
+            return None
     try:
         return int(torch.cuda.get_device_properties(index).shared_memory_per_block_optin)
     except Exception:
@@ -542,6 +699,55 @@ def _itemsize(dtype: Optional[torch.dtype], default: int = 2) -> int:
     return default if dtype is None else dtype.itemsize
 
 
+# ("rocm", pad): pad = async-copy row padding divisor (gfx950 [512:+32] 1/16, gfx1250 [128:+16] 1/8), 0 = no async copy.
+_ROCM_LDS = ("rocm", 0)
+_ROCM_ASYNC_COPY_PAD = {"gfx950": 16, "gfx1250": 8}
+_ROCM_DW_SCRATCH = 1024
+
+
+def _rocm_lds_model(device = None, lds: Optional[int] = None) -> Tuple[str, int]:
+    try:
+        index = torch.cuda.current_device() if device is None else _cuda_index(device)
+        props = triton.runtime.driver.active.utils.get_device_properties(index)
+        arch = str(props.get("arch") or "").split(":")[0]
+    except Exception:
+        arch = ""
+    pad = _ROCM_ASYNC_COPY_PAD.get(arch, 8)
+    env = os.environ.get("TRITON_HIP_USE_ASYNC_COPY", "").strip().lower()
+    if env:
+        return ("rocm", pad if env in ("1", "true", "on", "yes", "y") else 0)
+    if arch:
+        return ("rocm", _ROCM_ASYNC_COPY_PAD.get(arch, 0))
+    # Unknown arch: only the 64 KiB cards are measured on the register-staged model.
+    return ("rocm", pad if lds is not None and lds > 65536 else 0)
+
+
+def _estimate_lds_rocm(
+    kind: str,
+    config: Any,
+    act_bytes: int,
+    weight_bytes: int,
+    async_pad: int = 0,
+) -> int:
+    M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
+    stages = max(int(config.num_stages), 1)
+    if kind == "fwd":
+        a, b, out, scratch = M * K * act_bytes, N * K * weight_bytes, M * N * act_bytes, 0
+    elif kind == "dX":
+        a, b, out, scratch = M * N * act_bytes, N * K * weight_bytes, M * K * act_bytes, 0
+    else:
+        a, b, out = M * N * act_bytes, M * K * act_bytes, N * K * act_bytes
+        scratch = _ROCM_DW_SCRATCH
+        if act_bytes >= 4:
+            stages = 1  # launcher runs float32 X single-stage
+    if async_pad:
+        # Async copy holds every num_stages buffer; the register-staged (stages - 1) model undercounts gfx950.
+        buffers = max(stages - 1, min(stages, 2)) if kind == "dW" else stages
+        need = buffers * (a + b)
+        return max(need + need // async_pad + scratch, out)
+    return max(max(stages - 1, 1) * (a + b) + scratch, out)
+
+
 def _estimate_smem(
     kind: str,
     config: Any,
@@ -553,6 +759,8 @@ def _estimate_smem(
     """Shared memory in bytes per launch, matching compiled metadata.shared (Triton 3.6-3.8,
     sm_75..120) or exceeding it by <= 1 KiB; for pipelined_dW (per-expert dW, unpermuted
     operands) 16-bit SMEM grows with num_stages."""
+    if capability[0] == "rocm":
+        return _estimate_lds_rocm(kind, config, act_bytes, weight_bytes, capability[1])
     M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
     stages = max(int(config.num_stages), 1)
     if kind == "fwd":
@@ -612,10 +820,15 @@ def _fit_config_to_smem(
 
     before = (config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K, config.num_stages)
     loop_dim = _LOOP_DIM[kind]
+    rocm = capability[0] == "rocm"
+    tiles = ("BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K")
     while not fits():
         if config.num_stages > 3:
             config.num_stages -= 1
-        elif getattr(config, loop_dim) > 32:
+        elif rocm and max(getattr(config, n) for n in tiles) > 64:
+            name = max(tiles, key = lambda n: getattr(config, n))
+            setattr(config, name, getattr(config, name) // 2)
+        elif not rocm and getattr(config, loop_dim) > 32:
             setattr(config, loop_dim, getattr(config, loop_dim) // 2)
         elif config.num_stages > 2:
             config.num_stages -= 1
@@ -642,16 +855,24 @@ def _fit_configs_to_smem(
     dtype: Optional[torch.dtype] = None,
     weight_dtype: Optional[torch.dtype] = None,
     device = None,
+    fit_rocm: bool = True,
 ) -> Tuple[Any, Any, Any]:
     try:
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available():
             return configs
-        capability = tuple(torch.cuda.get_device_capability(device))
+        if is_rocm_torch(torch):
+            if not fit_rocm:
+                return configs
+            capability = _ROCM_LDS
+        else:
+            capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:
         return configs
     smem = _device_smem_per_block(**_device_kwargs(device))
     if smem is None:
         return configs
+    if capability == _ROCM_LDS:
+        capability = _rocm_lds_model(device, smem)
     act_bytes = _itemsize(dtype)
     weight_bytes = _itemsize(weight_dtype, act_bytes)
     for kind, config in zip(("fwd", "dX", "dW"), configs):
@@ -666,7 +887,7 @@ _WIDE_DW_MIN_OUTPUT = 768 * 1024
 def _wide_dw_device_ok(device = None) -> bool:
     """NVIDIA sm80+ only: on T4 (sm75) the 128-wide dW tile was 7-9x slower, and ROCm is unmeasured."""
     try:
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
             return False
         return torch.cuda.get_device_capability(device)[0] >= 8
     except Exception:
@@ -682,6 +903,21 @@ def _fp32_narrow_dw_device(device = None) -> bool:
         return torch.cuda.get_device_capability(device)[0] in _FP32_NARROW_DW_MAJORS
     except Exception:
         return False
+
+
+# gfx1151 tunes the 16-bit fallback dW to 4 warps; at 8 the 64x128x64 tile returned wrong dW, then faulted.
+_ROCM_FALLBACK_DW_WARPS = 4
+
+
+def _rocm_fallback_dw_warps(
+    configs: Tuple[Any, Any, Any], dtype: Optional[torch.dtype] = None
+) -> Tuple[Any, Any, Any]:
+    try:
+        if _itemsize(dtype) <= 2 and torch.cuda.is_available() and is_rocm_torch(torch):
+            configs[2].num_warps = _ROCM_FALLBACK_DW_WARPS
+    except Exception:
+        pass
+    return configs
 
 
 def _get_heuristic_configs(
@@ -759,7 +995,8 @@ def _get_heuristic_configs(
     ):
         config_bwd_dw.BLOCK_SIZE_N = 128
         config_bwd_dw.num_stages = 3
-    return _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    configs = _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    return _rocm_fallback_dw_warps(configs, dtype)
 
 
 def _get_default_configs(
@@ -812,7 +1049,8 @@ def _get_default_configs(
     )
 
     configs = _fit_configs_to_dims((config_fwd, config_bwd_dx, config_bwd_dw), n_dim, k_dim)
-    return _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    configs = _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    return _rocm_fallback_dw_warps(configs, dtype)
 
 
 def clear_cache() -> None:
@@ -820,6 +1058,7 @@ def clear_cache() -> None:
     global _kernel_config_cache, _autotune_completed
     _kernel_config_cache.clear()
     _DEVICE_MODELS.clear()
+    _DRIVER_VERSION.clear()
     _autotune_completed.clear()
     logger.info("Cleared MoE kernel cache")
 

@@ -4,12 +4,70 @@
 """4-bit matmul for Unsloth's bitsandbytes stand-in. The weight stays packed: forward and backward
 each dequantize it (Triton on GPUs), so only the packed bytes are kept for the backward pass."""
 
+import threading
 from typing import Optional
 
 import torch
 import torch.nn.functional as F_nn
 
 from .. import functional as F
+
+_TOP_HOOKS = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
+# torch 2.6 has no hook getter: track checkpoint-hook nesting depth per thread.
+_CHECKPOINT_DEPTH = threading.local()
+
+
+def _install_checkpoint_depth_counter():
+    try:
+        import torch.utils.checkpoint as cp
+    except Exception:
+        return False
+    installed = False
+    for name in ("_checkpoint_hook", "_recomputation_hook"):
+        cls = getattr(cp, name, None)
+        if cls is None or getattr(cls, "_unsloth_depth_counted", False):
+            continue
+        enter, exit_ = cls.__enter__, cls.__exit__
+
+        def __enter__(self, _enter = enter):
+            out = _enter(self)
+            _CHECKPOINT_DEPTH.n = getattr(_CHECKPOINT_DEPTH, "n", 0) + 1
+            return out
+
+        def __exit__(
+            self,
+            *args,
+            _exit = exit_,
+        ):
+            _CHECKPOINT_DEPTH.n = getattr(_CHECKPOINT_DEPTH, "n", 1) - 1
+            return _exit(self, *args)
+
+        cls.__enter__, cls.__exit__ = __enter__, __exit__
+        cls._unsloth_depth_counted = True
+        installed = True
+    return installed
+
+
+if _TOP_HOOKS is None:
+    _install_checkpoint_depth_counter()
+
+
+def _in_checkpoint_saved_tensors_hooks():
+    top = _TOP_HOOKS
+    if top is not None:
+        try:
+            hooks = top(False)
+        except Exception:
+            return False
+        if not hooks:
+            return False
+        pack = hooks[0]
+        if getattr(pack, "_checkpoint_internal", False):
+            return True
+        return getattr(pack, "__qualname__", "").startswith(
+            ("_checkpoint_hook.", "_recomputation_hook.")
+        )
+    return getattr(_CHECKPOINT_DEPTH, "n", 0) > 0
 
 
 class MatMul4Bit(torch.autograd.Function):
@@ -23,7 +81,12 @@ class MatMul4Bit(torch.autograd.Function):
         quant_state = None,
     ):
         ctx.state = quant_state
-        ctx.B = B
+        # Save B so checkpoint recomputes it; ctx.B would pin a view that block swap refills.
+        if not torch.compiler.is_compiling() and _in_checkpoint_saved_tensors_hooks():
+            ctx.save_for_backward(B)
+            ctx.B = None
+        else:
+            ctx.B = B
         ctx.has_bias = bias is not None
         ctx.dtype_bias = None if bias is None else bias.dtype
         W = F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(A.dtype)
@@ -45,7 +108,8 @@ class MatMul4Bit(torch.autograd.Function):
                 grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
             grad_bias = grad_bias.to(ctx.dtype_bias)
         if req_A:
-            W = F._dequantize_4bit_impl(ctx.B.reshape(-1, 1), ctx.state).to(grad_output.dtype)
+            B = ctx.saved_tensors[0] if ctx.B is None else ctx.B
+            W = F._dequantize_4bit_impl(B.reshape(-1, 1), ctx.state).to(grad_output.dtype)
             grad_A = torch.matmul(grad_output, W)
         return grad_A, None, None, grad_bias, None
 
@@ -97,14 +161,15 @@ def _decode_rows(A, B, quant_state, bias):
         ):
             return None
         result = U.fast_gemv(A.reshape(1, 1, K), B, quant_state)
+        if bias is not None:
+            result = result + bias.to(result.dtype)
     else:
-        result = U._shim_rows_linear(A.reshape(rows, K), B, quant_state)
+        result = U._shim_rows_linear(
+            A.reshape(rows, K), B, quant_state, None if bias is None else bias.to(A.dtype)
+        )
         if result is None:
             return None
-    result = result.reshape(*A.shape[:-1], N)
-    if bias is not None:
-        result = result + bias.to(result.dtype)
-    return result
+    return result.reshape(*A.shape[:-1], N)
 
 
 def matmul_4bit(

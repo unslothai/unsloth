@@ -380,6 +380,30 @@ def weight_dequant(
         )
 
 
+# Triton lowers fp32 -> e4m3 .to() on sm89 as rz -> f16 then rn -> e4m3 (double rounding, off torch's RNE near ties).
+_FP8_RN_CAST = not _is_rocm_torch(torch) and os.environ.get("UNSLOTH_FP8_RN_CAST", "1") != "0"
+
+
+def _fp8_rn_cast(tensor):
+    return _FP8_RN_CAST and tensor.device.type == "cuda"
+
+
+@triton.jit
+def _to_e4m3(x, RN_CAST: tl.constexpr):  # RN_CAST: one cvt.rn PTX, fixed per process
+    if RN_CAST:
+        packed = tl.inline_asm_elementwise(
+            "cvt.rn.satfinite.e4m3x2.f32 $0, $1, $1;",
+            constraints = "=h,f",
+            args = [x],
+            dtype = tl.uint16,
+            is_pure = True,
+            pack = 1,
+        )
+        return packed.to(tl.uint8).to(tl.float8e4nv, bitcast = True)
+    else:
+        return x.to(tl.float8e4nv)
+
+
 # Copied from huggingface.co/deepseek-ai/DeepSeek-V3 inference/kernel.py
 @triton.jit
 def act_quant_kernel(
@@ -388,6 +412,7 @@ def act_quant_kernel(
     s_ptr,
     BLOCK_SIZE: tl.constexpr,  # fp8 quant block size
     LONG_INDEXING: tl.constexpr = False,  # int64 offsets past 2**31
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
 ):
     pid = tl.program_id(axis = 0)
     if LONG_INDEXING:
@@ -399,8 +424,7 @@ def act_quant_kernel(
     # All-zero row: keep scale at 1 so LoRA's zero dY does not become NaN (a deviation from the original
     # implementation).
     s = 1.0 if s == 0 else s
-    y = x / s
-    y = y.to(y_ptr.dtype.element_ty)
+    y = _to_e4m3(x / s, RN_CAST)
     tl.store(y_ptr + offs, y)
     tl.store(s_ptr + pid, s)
 
@@ -424,7 +448,13 @@ def act_quant(x: torch.Tensor, block_size: int = 128) -> tuple[torch.Tensor, tor
 
     with _fp8_triton_device_context(x):
         act_quant_kernel[grid](
-            x, y, s, BLOCK_SIZE = block_size, LONG_INDEXING = long_indexing(x), enable_fp_fusion = True
+            x,
+            y,
+            s,
+            BLOCK_SIZE = block_size,
+            LONG_INDEXING = long_indexing(x),
+            RN_CAST = _fp8_rn_cast(x),
+            enable_fp_fusion = True,
         )
     return y, s
 
@@ -862,6 +892,7 @@ def _w8a8_block_fp8_small_m(
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
     SPLIT_K: tl.constexpr,  # split-K factor
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
 ):
     pid_n = tl.program_id(axis = 0)
     pid_k = tl.program_id(axis = 1)
@@ -883,7 +914,7 @@ def _w8a8_block_fp8_small_m(
         x = tl.load(x_ptrs + k0, mask = m_mask[:, None], other = 0.0).to(tl.float32)
         a_s = tl.max(tl.abs(x), axis = 1) / 448.0
         a_s = tl.where(a_s == 0, 1.0, a_s)
-        a = (x / a_s[:, None]).to(B.dtype.element_ty)
+        a = _to_e4m3(x / a_s[:, None], RN_CAST)
         b = tl.load(b_ptrs + k0, mask = n_mask[None, :], other = 0.0)
         b_s = tl.load(bs_ptrs + kb * stride_Bs_k, mask = n_mask, other = 0.0)
         accumulator += tl.dot(a, b) * a_s[:, None] * b_s[None, :]
@@ -999,6 +1030,7 @@ def fp8_block_small_m_linear(X, weight, weight_scale):
             BLOCK_SIZE_N = block_n,
             BLOCK_SIZE_K = 128,
             SPLIT_K = split_k,
+            RN_CAST = _fp8_rn_cast(X),
             num_warps = warps,
             num_stages = stages,
             enable_fp_fusion = True,

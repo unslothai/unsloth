@@ -3,10 +3,12 @@
 
 import { downloadBlobStreaming } from "@/lib/native-files";
 
+import { backupAttachmentOriginals } from "../attachment-originals";
 import {
   type ChatExportData,
   filterArchivedChatExport,
 } from "./archived-chat-export";
+import { readBranchHead } from "./branch-head";
 import { buildStoredChatExport } from "./chat-history-storage";
 
 export const buildChatExport = buildStoredChatExport;
@@ -16,6 +18,8 @@ function dateStamp(): string {
 }
 
 const STRING_SLICE = 1 << 24;
+// The importer reads the backup as one string, limited to this many characters in desktop V8.
+const BACKUP_IMPORT_MAX_BYTES = 2 ** 29 - 24;
 
 // Firefox's JSON.stringify throws past ~2^28 chars, so one video can overflow it; long strings go in slices.
 function pushJson(parts: string[], value: unknown): void {
@@ -41,9 +45,18 @@ function pushJson(parts: string[], value: unknown): void {
 }
 
 // Per message: a backup with videos can outgrow the browser's longest string.
-export function chatExportBlob({ messages, ...rest }: ChatExportData): Blob {
+export function chatExportBlob({
+  messages,
+  threads,
+  ...rest
+}: ChatExportData): Blob {
+  const selectedThreads = (threads as Array<{ id?: unknown }>).map((thread) => {
+    const branchHeadId =
+      typeof thread?.id === "string" ? readBranchHead(thread.id) : null;
+    return branchHeadId ? { ...thread, branchHeadId } : thread;
+  });
   const parts = [
-    JSON.stringify(rest, null, 2).slice(0, -2),
+    JSON.stringify({ ...rest, threads: selectedThreads }, null, 2).slice(0, -2),
     ',\n  "messages": [',
   ];
   messages.forEach((message, i) => {
@@ -54,10 +67,26 @@ export function chatExportBlob({ messages, ...rest }: ChatExportData): Blob {
   return new Blob(parts, { type: "application/json" });
 }
 
+async function chatBackupBlob(data: ChatExportData): Promise<Blob> {
+  const backup = chatExportBlob(data);
+  const prefix = ',\n  "attachmentOriginals":{';
+  const close = "\n}";
+  const suffix = `}${close}`;
+  const budget = BACKUP_IMPORT_MAX_BYTES - backup.size - prefix.length - suffix.length + close.length;
+  const entries = Object.entries(await backupAttachmentOriginals(data.messages, budget));
+  if (entries.length === 0) return backup;
+  const parts: BlobPart[] = [backup.slice(0, -close.length), prefix];
+  entries.forEach(([sha256, base64], index) => {
+    parts.push(index ? ',"' : '"', sha256, '":"', base64, '"');
+  });
+  parts.push(suffix);
+  return new Blob(parts, { type: backup.type });
+}
+
 export async function downloadChatExport(): Promise<void> {
   const data = await buildChatExport();
   await downloadBlobStreaming(
-    chatExportBlob(data),
+    await chatBackupBlob(data),
     `unsloth-chats-${dateStamp()}.json`,
   );
 }
@@ -72,7 +101,7 @@ export async function downloadArchivedChatExport(): Promise<number> {
     return 0;
   }
   await downloadBlobStreaming(
-    chatExportBlob(data),
+    await chatBackupBlob(data),
     `unsloth-archived-chats-${dateStamp()}.json`,
   );
   return archivedCount;

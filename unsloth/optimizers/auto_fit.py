@@ -1298,13 +1298,15 @@ def _cpu_step_owned(model, params):
     """The weights UNSLOTH_CPU_OPTIMIZER_STEP steps on the host (its _select_owned rule, before the optimizer exists:
     the group's Adam kind is checked once it does)."""
     shared = set()
+    keep = lambda owned: owned
     try:
-        from .cpu_offload_step import MIN_NUMEL, _shared_params
+        from .cpu_offload_step import MIN_NUMEL, _keep_fraction, _shared_params, cpu_step_fraction
         shared = _shared_params(model)
+        keep = lambda owned: _keep_fraction(owned, cpu_step_fraction())
     except Exception:
         MIN_NUMEL = 4096
-    return [
-        p
+    owned = [
+        (p, None)
         for p in params
         if p.dtype == torch.bfloat16
         and p.numel() >= MIN_NUMEL
@@ -1312,13 +1314,20 @@ def _cpu_step_owned(model, params):
         and type(p) in (torch.Tensor, torch.nn.Parameter)
         and id(p) not in shared
     ]
+    return [p for p, _ in keep(owned)]
 
 
 def _cpu_step_host_bytes(model, owned = None):
-    """Host RAM the CPU step pins: bfloat16 master, moments and gradient accumulator per owned weight (the float32
-    accumulator falls back to bfloat16 when RAM is short)."""
+    """Host RAM the CPU step pins per owned weight: bfloat16 master and gradient, and moments that are float32 only
+    when they fit (cpu_offload_step._moment_dtype), so they never push the step out of RAM."""
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
-    return sum(p.numel() for p in owned) * 8
+    numel = sum(p.numel() for p in owned)
+    try:
+        from .cpu_offload_step import _moment_dtype, _zoo_sr
+        moments = 8 if _moment_dtype(_zoo_sr(), numel) == torch.float32 else 4
+    except Exception:
+        moments = 4
+    return numel * (4 + moments)
 
 
 def _cpu_step_tier(
@@ -1360,9 +1369,11 @@ def _cpu_step_tier(
     need = plan["cpu_step"] if offload else plan["cpu_step_kept"]
     if need > plan["usable"]:
         return None
+    from .cpu_offload_step import _host_available
+
+    available = _host_available()
     try:
-        import psutil
-        if _cpu_step_host_bytes(model, owned) + (4 << 30) > psutil.virtual_memory().available:
+        if available is not None and _cpu_step_host_bytes(model, owned) + (4 << 30) > available:
             return None
     except Exception:
         pass
@@ -2306,10 +2317,17 @@ def install_auto_fit_optimizer(trainer):
         optimizer = getattr(trainer, "optimizer", None) or result
         fix_adalomo_state(optimizer)
         if tier == "cpu_step":
-            from .cpu_offload_step import _blocker as cpu_step_blocker, _innermost, _select_owned
+            from .cpu_offload_step import (
+                _blocker as cpu_step_blocker,
+                _innermost,
+                _keep_fraction,
+                _select_owned,
+                cpu_step_fraction,
+            )
 
+            selected = _select_owned(_innermost(optimizer), model)
             owned = (
-                [p for p, _ in _select_owned(_innermost(optimizer), model)]
+                [p for p, _ in _keep_fraction(selected, cpu_step_fraction())]
                 if optimizer is not None and cpu_step_blocker(trainer, optimizer) is None
                 else []
             )

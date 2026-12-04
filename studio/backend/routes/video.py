@@ -912,6 +912,7 @@ async def _queue_page_video(
         prompt = request.prompt,
         clip_key = display.clip_key,
         steps = display.steps,
+        batch_guidance = display.batch_guidance,
         arrival = arrival,
         pinned_model = display.pinned_model,
         payload_bytes = _payload_bytes(request.model_dump()),
@@ -2839,6 +2840,7 @@ class _QueuedVideo:
     # (family, width, height, frames) and steps, for the ETA.
     clip_key: tuple = (None, None, None, None)
     steps: Optional[int] = None
+    batch_guidance: Optional[float] = None
     # (position, eta, monotonic time) last reported, so a shown ETA only counts down.
     shown: Optional[tuple] = _dc_field(default = None, compare = False, repr = False)
     # When its request arrived: the queue keeps arrival order even when a later request was
@@ -3114,6 +3116,7 @@ class _PageQueueDisplay:
     clip_key: tuple
     steps: Optional[int]
     pinned_model: Optional[tuple] = None
+    batch_guidance: Optional[float] = None
 
 
 def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
@@ -3167,7 +3170,7 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
     fps = request.fps or defaults.get("fps")
     frames = request.num_frames or defaults.get("num_frames")
     seconds = _format_seconds(int(frames) / float(fps)) if frames and fps else "auto"
-    steps = request.steps or getattr(fam, "default_steps", None)
+    steps = request.steps or defaults.get("steps") or getattr(fam, "default_steps", None)
     return _PageQueueDisplay(
         model = model,
         size = f"{width}x{height}" if width and height else "auto",
@@ -3175,7 +3178,20 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
         clip_key = (getattr(fam, "name", None), width, height, frames),
         steps = steps,
         pinned_model = pinned,
+        batch_guidance = _queued_guidance(fam, defaults, request.guidance),
     )
+
+
+def _queued_guidance(fam: Any, defaults: dict, guidance: Optional[float]) -> Optional[float]:
+    """Resolves guidance as the engine's _resolved_steps_guidance does, so batch keys match."""
+    if fam is None:
+        return None
+    if not getattr(fam, "supports_cfg", True):
+        return float(fam.default_guidance)
+    if guidance is not None:
+        return float(guidance)
+    default = defaults.get("guidance")
+    return None if default is None else float(default)
 
 
 _page_outcomes: dict[str, list[dict]] = {}
@@ -3377,7 +3393,8 @@ def _queued_job_display(
     width, height = (int(shape.group(1)), int(shape.group(2))) if shape else (None, None)
     clip = (
         (getattr(fam, "name", None), width, height, frames),
-        body.steps or getattr(fam, "default_steps", None),
+        body.steps or defaults.get("steps") or getattr(fam, "default_steps", None),
+        _queued_guidance(fam, defaults, body.guidance),
     )
     return model, size, seconds, clip
 
@@ -3448,6 +3465,7 @@ async def _queue_openai_video(
         kind = kind,
         clip_key = clip[0],
         steps = clip[1],
+        batch_guidance = clip[2],
         arrival = arrival,
         payload_bytes = _payload_bytes(
             [body.model_dump(), reference, list(inputs.reference_audios or [])]
@@ -3645,6 +3663,7 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
     if family not in video_batch.BATCH_FAMILIES:
         return None
     first_frame_ok = family in video_batch.FIRST_FRAME_FAMILIES
+    resolved = getattr(entry, "batch_guidance", None)
     if entry.kind == "page":
         request = entry.page
         if request is None or (request.first_frame and not first_frame_ok):
@@ -3662,7 +3681,7 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
         ):
             return None
         controls = (
-            request.guidance,
+            request.guidance if resolved is None else resolved,
             request.guidance_2,
             request.flow_shift,
             request.fps,
@@ -3683,7 +3702,14 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
             or (getattr(inputs, "decoded_images", None) is not None and not first_frame)
         ):
             return None
-        controls = (body.guidance, None, None, body.fps, body.model, None)
+        controls = (
+            body.guidance if resolved is None else resolved,
+            None,
+            None,
+            body.fps,
+            body.model,
+            None,
+        )
     return (tuple(entry.clip_key), entry.steps, controls, first_frame)
 
 
@@ -3708,7 +3734,7 @@ def _batch_mates(head: _QueuedVideo, ordered: list) -> list:
         if _batch_shape(entry) != shape:
             break
         mates.append(entry)
-    return mates
+    return mates[: video_batch.admitted_rows(shape[0][0], 1 + len(mates)) - 1]
 
 
 async def _fill_video_batch(mates: list) -> None:

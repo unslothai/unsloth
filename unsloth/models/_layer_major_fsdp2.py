@@ -6,12 +6,15 @@ backward and reduce-scattered once per step. Ranks issue the same collectives in
 the others' gathers). With UNSLOTH_FSDP2_GA_SYNC=skip gradients are bitwise those of standard accumulation; with "each"
 they differ only by floating-point summation order."""
 
+import contextlib
+
 import torch
 
 __all__ = [
     "FSDP2LayerMajorProvider",
     "fsdp2_layer_major_blocker",
     "fsdp2_decoder_units",
+    "fsdp2_input_units",
     "fsdp2_replicated_grad_hook",
     "FSDP2_STATS",
 ]
@@ -103,6 +106,20 @@ def fsdp2_decoder_units(root):
     return best
 
 
+INPUT_UNIT_MARK = "_unsloth_fsdp2_input_embedding_unit"
+
+
+def fsdp2_input_units(root):
+    FSDPModule = _fsdp_module_class()
+    if FSDPModule is None:
+        return []
+    return [
+        m
+        for m in root.modules()
+        if m is not root and isinstance(m, FSDPModule) and m.__dict__.get(INPUT_UNIT_MARK, False)
+    ]
+
+
 def fsdp2_layer_major_blocker(root, layers):
     FSDPModule = _fsdp_module_class()
     TrainingState = _training_state_cls()
@@ -130,15 +147,21 @@ def fsdp2_layer_major_blocker(root, layers):
     if not callable(getattr(root_state, "_root_post_backward_final_callback", None)):
         return "this torch's FSDP2 has no root post-backward callback"
     units = {id(layer) for layer in layers} | {id(root)}
+    extras = fsdp2_input_units(root)
     for module in root.modules():
         if isinstance(module, FSDPModule) and id(module) not in units:
-            # an extra unit (e.g. a split embedding) would gather between decoder units, out of the window's order
-            return "FSDP2 units other than the root and the decoder layers"
+            if any(module is e for e in extras):
+                continue
+            return "FSDP2 units other than the root, the input embedding and the decoder layers"
+    try:
+        extra_states = [e._get_fsdp_state() for e in extras]
+    except Exception:
+        return "FSDP2 state is not readable on this torch"
     try:
         world = torch.distributed.get_world_size()
     except Exception:
         return "torch.distributed is not initialised"
-    for layer, state in zip(layers, states):
+    for layer, state in zip([*layers, *extras], [*states, *extra_states]):
         modules = tuple(getattr(state, "_modules", ()) or ())
         if len(modules) != 1 or modules[0] is not layer:
             return "a decoder unit groups several modules (fully_shard([a, b]))"
@@ -154,9 +177,7 @@ def fsdp2_layer_major_blocker(root, layers):
                 return "a decoder unit reshards to a smaller mesh after forward (reshard_after_forward = int)"
             if getattr(group, "_is_hsdp", False):
                 return "hybrid sharding (HSDP)"
-            if type(getattr(group, "offload_policy", None)).__name__ == "CPUOffloadPolicy":
-                return "FSDP2 CPU offload"
-            if not getattr(group, "unshard_in_backward", True):
+            if not getattr(group, "unshard_in_backward", True) and layer not in extras:
                 return "a decoder unit with unshard_in_backward = False"
             try:
                 if group._all_gather_process_group.size() != world:
@@ -168,13 +189,26 @@ def fsdp2_layer_major_blocker(root, layers):
             return "the FSDP2 root is inside a forward or backward"
         if getattr(group, "_is_hsdp", False):
             return "hybrid sharding (HSDP)"
-        if type(getattr(group, "offload_policy", None)).__name__ == "CPUOffloadPolicy":
-            return "FSDP2 CPU offload"
     return None
 
 
 def _no_reshard():
     return None
+
+
+def _half_gather_stats():
+    try:
+        from . import fsdp2_half_gather
+    except Exception:
+        return None
+    return getattr(fsdp2_half_gather, "_STATS", None)
+
+
+def _is_half_gather_check(hook):
+    return (
+        getattr(hook, "__module__", None) == "unsloth.models.fsdp2_half_gather"
+        and getattr(hook, "__qualname__", None) == "_check_precision"
+    )
 
 
 class FSDP2LayerMajorProvider:
@@ -186,7 +220,9 @@ class FSDP2LayerMajorProvider:
         self.units = list(layers)
         self.root_state = root._get_fsdp_state()
         self.unit_states = [unit._get_fsdp_state() for unit in self.units]
-        self.states = [self.root_state] + self.unit_states
+        self.inputs = fsdp2_input_units(root)
+        self.input_states = [m._get_fsdp_state() for m in self.inputs]
+        self.states = [self.root_state] + self.unit_states + self.input_states
         self._state_ids = {id(s) for s in self.states}
         self.saved = None
         self.manual = False
@@ -198,6 +234,8 @@ class FSDP2LayerMajorProvider:
     def owns_hook(self, hook):
         """Whether a hook is FSDP2's own (bound to our states) or fsdp2_perf's skip-forward-prefetch pre-hook."""
         if id(getattr(hook, "__self__", None)) in self._state_ids:
+            return True
+        if _is_half_gather_check(hook):
             return True
         return (
             getattr(hook, "__module__", None) == "unsloth.models.fsdp2_perf"
@@ -229,6 +267,17 @@ class FSDP2LayerMajorProvider:
         }
         self.issued, self.resharded, self.reduced = set(), set(), 0
         self.root_was_sharded = all(g.is_sharded for g in _groups(self.root_state))
+        stats = _half_gather_stats()
+        self.saved["half"] = (
+            None if stats is None else stats.get("precision_fallbacks", 0),
+            [
+                (fp, fp._unsloth_half_candidate)
+                for state in self.states
+                for g in _groups(state)
+                for fp in getattr(g, "fsdp_params", ())
+                if hasattr(fp, "_unsloth_half_candidate")
+            ],
+        )
         # replicated trainables' grads deferred by earlier backwards (none at a step's start)
         _, rstate = _replicated_state(self.root)
         pending = (rstate or {}).get("pending")
@@ -263,7 +312,11 @@ class FSDP2LayerMajorProvider:
             self.forward_ahead.append(ahead or ([self.unit_states[i + 1]] if i + 1 < L else []))
             behind = list(state._states_to_backward_prefetch)
             self.backward_behind.append(behind or ([self.unit_states[i - 1]] if i > 0 else []))
-        self.root_state._states_to_forward_prefetch = [self.unit_states[0]]
+        chain = [self.root_state, *self.input_states, self.unit_states[0]]
+        for state, nxt in zip(chain, chain[1:]):
+            state._states_to_forward_prefetch = [nxt]
+        for state in self.input_states:
+            state._states_to_backward_prefetch = [state]
         for i, state in enumerate(self.unit_states):
             state._states_to_forward_prefetch = list(self.forward_ahead[i])
             state._states_to_backward_prefetch = [state]
@@ -272,6 +325,19 @@ class FSDP2LayerMajorProvider:
 
     def forward_end(self, l):
         self._mark_issued(l + 1)
+        before = self.saved["half"][0]
+        if before is not None and _half_gather_stats().get("precision_fallbacks", 0) != before:
+            # later micro-batches would otherwise gather in float32: abort to the standard step
+            from unsloth_zoo.block_swap_layer_major import LayerMajorAbort
+            raise LayerMajorAbort(
+                "a decoder Linear ran outside float16 autocast with a float16 all-gathered weight"
+            )
+        if l == 0:
+            first = len(self.units) + 1
+            for i, module in enumerate(self.inputs, start = first):
+                self._mark_issued(i)
+                module.reshard()
+                self.resharded.add(i)
         if l + 1 < len(self.units):
             self.units[l].reshard()
             self.resharded.add(l + 1)
@@ -283,6 +349,8 @@ class FSDP2LayerMajorProvider:
         for i, state in enumerate(self.unit_states):
             # unit 0 names itself: an empty list falls back to FSDP2's default prefetch
             state._states_to_backward_prefetch = list(self.backward_behind[i]) or [state]
+        for state in self.input_states:
+            state._states_to_backward_prefetch = [state]
 
     def backward_end(self, l):
         unit = self.units[l]
@@ -303,8 +371,8 @@ class FSDP2LayerMajorProvider:
         FSDP2_STATS["unit_reduces"] += 1
 
     def input_backward_end(self, m):
-        """Fold the root's input-side grads (no FSDP2 hook sees them) into its reduce-dtype accumulator."""
-        for g in _groups(self.root_state):
+        """Fold root and input-unit input-side grads (no FSDP2 hook sees them) into reduce-dtype accumulators."""
+        for g in [g for state in (self.root_state, *self.input_states) for g in _groups(state)]:
             for fsdp_param in getattr(g, "fsdp_params", ()):
                 accumulate = getattr(fsdp_param, "accumulate_unsharded_grad_if_needed", None)
                 upcast = getattr(fsdp_param, "to_accumulated_grad_if_needed", None)
@@ -395,6 +463,11 @@ class FSDP2LayerMajorProvider:
                     self.root.set_manual_backward_finalization(saved["manual"])
                 except RuntimeError:
                     pass
+            fallbacks, candidates = saved.get("half", (None, ()))
+            for fp, candidate in candidates:
+                fp._unsloth_half_candidate = candidate
+            if fallbacks is not None:
+                _half_gather_stats()["precision_fallbacks"] = fallbacks
             _, rstate = _replicated_state(self.root)
             if rstate is not None:
                 rstate["queued"] = False
@@ -406,11 +479,17 @@ class FSDP2LayerMajorProvider:
     def drain(self):
         """Issue the forward gathers this rank's window did not: root (if it starts sharded), then units in order."""
         FSDP2_STATS["drains"] += 1
-        order = [(0, self.root)] + [(i + 1, unit) for i, unit in enumerate(self.units)]
+        first = len(self.units) + 1
+        order = (
+            [(0, self.root)]
+            + [(i, m) for i, m in enumerate(self.inputs, start = first)]
+            + [(i + 1, unit) for i, unit in enumerate(self.units)]
+        )
         for i, module in order:
             if i in self.issued or (i == 0 and not self.root_was_sharded):
                 continue
-            module.unshard()
+            with self._gather_precision(module):
+                module.unshard()
             module.reshard()
             FSDP2_STATS["drained_gathers"] += 1
         self.issued = set()
@@ -430,6 +509,16 @@ class FSDP2LayerMajorProvider:
             rstate.setdefault("buffers", {}),
             rstate.pop("pending", None),
         )
+
+    def _gather_precision(self, module):
+        """Drain under float16 autocast if the unit's last forward gather was float16, to match the windowed ranks."""
+        params = [
+            fp for g in _groups(self._state_of(module)) for fp in getattr(g, "fsdp_params", ())
+        ]
+        half = [fp for fp in params if getattr(fp, "_unsloth_half_candidate", False)]
+        if half and any(getattr(fp, "_unsloth_half_fwd", False) for fp in half):
+            return torch.autocast(half[0].device.type, dtype = torch.float16)
+        return contextlib.nullcontext()
 
     def _state_of(self, module):
         try:

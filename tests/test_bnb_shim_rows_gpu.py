@@ -128,6 +128,38 @@ def test_matmul_4bit_inference_skips_full_dequantize():
         assert dequantized == (1 if M > 16 or (M > 8 and not mma) else 0), (M, dequantized)
 
 
+def test_fp16_bias_cancelling_a_large_sum_stays_finite():
+    out = run(
+        """
+        res = {"mma": bool(U._SHIM_MMA and U._nf4_gemm_rows_supported(torch.device("cuda"))), "cases": []}
+        N, K = 64, 256
+        Wq, qs = F.quantize_4bit(
+            torch.ones(N, K, dtype = torch.float16, device = "cuda"), blocksize = 64, quant_type = "nf4"
+        )
+        W16 = U.fast_dequantize(Wq, qs, dtype = torch.float16)
+        bias = torch.full((N,), -40000.0, dtype = torch.float16, device = "cuda")
+        for M in (2, 4, 8, 16):
+            X = torch.full((M, K), 384.0, dtype = torch.float16, device = "cuda")
+            ref = (X.double() @ W16.double().t() + bias.double()).half()
+            before = dict(U.SHIM_ROWS_STATS)
+            with torch.no_grad():
+                y = bnb.matmul_4bit(X, Wq.t(), quant_state = qs, bias = bias)
+            took = [k for k in before if U.SHIM_ROWS_STATS[k] != before[k]]
+            res["cases"].append([M, took, bool(torch.isfinite(ref).all()), bool(torch.equal(y, ref)), float(y[0, 0])])
+        print("OUT " + json.dumps(res))
+        """
+    )
+    for M, took, ref_finite, equal, sample in out["cases"]:
+        assert ref_finite, M
+        if out["mma"] and M <= 4:
+            assert took == ["gemv"], (M, took, sample)
+        elif out["mma"]:
+            assert took == ["mma"] and equal, (M, took, sample)
+        elif not took:
+            # No tl.dot kernel (sm75): the rows GEMV still rounds before the bias; dequantized rows match.
+            assert equal, (M, took, sample)
+
+
 def test_kill_switch_dequantizes():
     out = run(
         """

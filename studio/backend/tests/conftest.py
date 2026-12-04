@@ -16,6 +16,7 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)
         break
 
+import collections
 import contextlib
 import errno
 import functools
@@ -23,6 +24,7 @@ import itertools
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -116,6 +118,24 @@ def tmp_cache_home_allowed(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(scan_folders, "is_denied_system_path", is_denied_system_path)
 
 
+@pytest.fixture
+def tmp_grants_allowed(monkeypatch, tmp_path_factory):
+    """Lets an approved sandbox grant name a path under pytest's base temp (macOS denies /private/var)."""
+    from storage import studio_db
+
+    base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
+    real = studio_db.is_denied_system_path
+
+    def is_denied_system_path(path):
+        try:
+            inside = os.path.commonpath([base, path]) == base
+        except ValueError:
+            inside = False
+        return False if inside else real(path)
+
+    monkeypatch.setattr(studio_db, "is_denied_system_path", is_denied_system_path)
+
+
 @pytest.fixture(scope = "session", autouse = True)
 def _plain_structlog_tracebacks():
     """Without setup_logging, structlog's default rich formatter lexes each frame's file from line 1:
@@ -160,6 +180,23 @@ def _no_real_windows_commit_reading(monkeypatch):
     module = sys.modules.get("core.inference.llama_cpp")
     if module is not None and hasattr(module, "_windows_host_commit_headroom_mib"):
         monkeypatch.setattr(module, "_windows_host_commit_headroom_mib", lambda: None)
+
+
+@pytest.fixture(autouse = True)
+def _dspark_auto_build_gate_open(request):
+    """Open the gate for fake binaries; own MonkeyPatch, as helpers call monkeypatch.undo()."""
+    module = sys.modules.get("core.inference.llama_cpp")
+    backend = getattr(module, "LlamaCppBackend", None)
+    if "dspark_auto_build_gate" in request.node.nodeid or not hasattr(
+        backend, "_dspark_auto_build_allowed"
+    ):
+        yield
+        return
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            backend, "_dspark_auto_build_allowed", classmethod(lambda cls, binary = None: True)
+        )
+        yield
 
 
 @pytest.fixture(autouse = True)
@@ -334,6 +371,19 @@ def _sd_cpp_windows_rocm_ignores_the_host_dlls(monkeypatch):
 def _cpu_test_host_is_not_a_cpu_only_studio(monkeypatch):
     # The CPU-only GGUF rule would refuse mocked GPU-path loads here; tests of the rule delete this env.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+
+
+@pytest.fixture(autouse = True)
+def _linux_idle_card_limits(monkeypatch):
+    # Multi-GPU decision tables assume Linux idle limits; Windows/WSL-rule tests delete these.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "1024")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", "5")
+
+
+@pytest.fixture(autouse = True)
+def _no_real_codex_release_lookup(monkeypatch):
+    # The Codex catalog would ask npm for the latest CLI release; tests of that lookup delete this env.
+    monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "0.172.0")
 
 
 @pytest.fixture(autouse = True)
@@ -1419,19 +1469,22 @@ def api_key(studio_server):
 
 
 @pytest.fixture(scope = "session")
-def linkable_temp_base(tmp_path_factory):
+def linkable_temp_base():
     """Scratch under the home dir: macOS temp paths under /private/var are denied as system dirs."""
-    basetemp = tmp_path_factory.getbasetemp()
     root = Path.home() / ".unsloth-test-tmp"
-    base = root / basetemp.name
-    base.mkdir(parents = True, exist_ok = True)
-    for stale in root.iterdir():
-        if stale.name != basetemp.name and not (basetemp.parent / stale.name).exists():
-            shutil.rmtree(stale, ignore_errors = True)
+    root.mkdir(parents = True, exist_ok = True)
+    # Concurrent pytest sessions (and interrupted runs) must never share cleanup ownership.
+    base = Path(tempfile.mkdtemp(prefix = "session-", dir = root))
     try:
         yield base
     finally:
         shutil.rmtree(base, ignore_errors = True)
+
+
+@pytest.fixture
+def linkable_tmp_path(linkable_temp_base):
+    """An isolated directory accepted by the real local-folder validators on every OS."""
+    return Path(tempfile.mkdtemp(prefix = "workspace-", dir = linkable_temp_base))
 
 
 @pytest.fixture
@@ -1768,3 +1821,12 @@ def _kernel_lock_dir(tmp_path_factory):
 def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
     # Tests never take (or create) the environment's real kernel install locks.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", _kernel_lock_dir)
+
+
+@pytest.fixture(autouse = True)
+def _fresh_remote_image_cache(monkeypatch):
+    # Each test owns its fetch stub, so a URL another test fetched must not answer from cache.
+    route = sys.modules.get("routes.inference")
+    if route is not None and hasattr(route, "_REMOTE_IMAGE_CACHE"):
+        monkeypatch.setattr(route, "_REMOTE_IMAGE_CACHE", collections.OrderedDict())
+        monkeypatch.setattr(route, "_remote_image_cache_chars", 0)

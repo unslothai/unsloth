@@ -31,6 +31,7 @@ import { type TranslationKey, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
+  Brain03Icon,
   Cursor02Icon,
   Download01Icon,
   LayoutTwoColumnIcon,
@@ -148,6 +149,17 @@ const PLUS_MENU_SETTINGS: {
     icon: (
       <HugeiconsIcon
         icon={Scroll01Icon}
+        strokeWidth={2}
+        className={PLUS_MENU_ICON_CLASS}
+      />
+    ),
+  },
+  {
+    id: "memory",
+    labelKey: "settings.chat.menu.memory",
+    icon: (
+      <HugeiconsIcon
+        icon={Brain03Icon}
         strokeWidth={2}
         className={PLUS_MENU_ICON_CLASS}
       />

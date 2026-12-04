@@ -27,7 +27,10 @@ def _load():
     return module
 
 
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+_ROCM = bool(getattr(torch.version, "hip", None)) or "rocm" in str(torch.__version__).lower()
+cuda = pytest.mark.skipif(
+    not torch.cuda.is_available() or _ROCM, reason = "needs CUDA (the CPU step refuses ROCm)"
+)
 
 
 def _zoo():
@@ -105,6 +108,9 @@ def _gate(
 ):
     """_blocker with CUDA present and every other gate open, so only the condition under test can refuse."""
     monkeypatch.setattr(m.torch.cuda, "is_available", lambda: True)
+    # Fake a CUDA build on ROCm hosts too; the "rocm" case restores the tag.
+    monkeypatch.setattr(m.torch.version, "hip", None)
+    monkeypatch.setattr(m.torch, "__version__", "2.11.0+cu128")
     monkeypatch.setattr(m, "_zoo_sr", lambda: object())
     monkeypatch.setattr(m, "_select_owned", lambda *a, **k: [])
     for key in (
@@ -201,6 +207,83 @@ def test_device_hyperparameters_are_not_owned():
     assert m.adam_kind(opt, dict(opt.param_groups[0], lr = meta_lr)) is None
 
 
+def _host_engine(m, zoo):
+    """The engine's host step without its CUDA streams and worker (slot() and _step_grad() only)."""
+    import threading
+
+    e = object.__new__(m.CpuStepEngine)
+    e._zoo, e.slots, e.acc_dtype, e.seed = zoo, {}, None, 3407
+    e._zoo_shim, e._cond, e._error = m._ZooOptimizer(), threading.Condition(), None
+    e.moment_dtype = m._moment_dtype(zoo)
+    e.sr_native_updates = e.sr_eager_updates = e.updates = 0
+    return e
+
+
+@native_and_eager
+def test_variance_decays_on_the_host(monkeypatch, native):
+    """bfloat16 moments round to nearest: at beta2 = 0.999, 0.999 v is within half a spacing of v, so v never decays
+    and the update stays shrunk after a large gradient. float32 moments decay as AdamW's do."""
+    zoo = _zoo()
+    if not getattr(zoo, "FLOAT32_MOMENTS", False):
+        pytest.skip(reason = "needs unsloth_zoo with FLOAT32_MOMENTS (unsloth-zoo PR 3114)")
+    monkeypatch.setenv("UNSLOTH_CPU_SR_NATIVE", native)
+    _native_or_skip(native)
+    m = _load()
+    hp = dict(lr = 1e-6, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
+    for keep, expected in (("", 0.999**1000), ("bfloat16", 1.0)):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", keep)
+        e = _host_engine(m, zoo)
+        s = e.slot(torch.randn(1 << 16, dtype = torch.bfloat16))
+        assert s.exp_avg.dtype == s.exp_avg_sq.dtype == (torch.bfloat16 if keep else torch.float32)
+        s.exp_avg_sq.fill_(1.0)
+        nat, grad = m._native(), torch.zeros(1 << 16, dtype = torch.bfloat16)
+        for _ in range(1000):
+            e._step_grad(s, grad, hp, None, nat)
+        assert (e.sr_native_updates if native == "1" else e.sr_eager_updates) == 1000
+        assert abs(s.exp_avg_sq.float().mean().item() - expected) < 1e-3, (
+            keep,
+            s.exp_avg_sq.float().mean().item(),
+        )
+    # a bfloat16 checkpoint (older Unsloth) resumes into float32 moments
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "")
+    e = _host_engine(m, zoo)
+    saved = dict(
+        step = torch.tensor(7.0),
+        exp_avg = torch.full((4096,), 0.5, dtype = torch.bfloat16),
+        exp_avg_sq = torch.full((4096,), 0.25, dtype = torch.bfloat16),
+    )
+    s = e.slot(torch.randn(4096, dtype = torch.bfloat16), saved)
+    assert (
+        s.exp_avg_sq.dtype == torch.float32
+        and bool((s.exp_avg_sq == 0.25).all())
+        and float(s.step) == 7.0
+    )
+    # a slot holding bfloat16 moments is upcast by the next load
+    e.moment_dtype = torch.bfloat16
+    s = e.slot(torch.randn(4096, dtype = torch.bfloat16))
+    e.moment_dtype = torch.float32
+    e.load_state(s, saved)
+    assert s.exp_avg.dtype == s.exp_avg_sq.dtype == torch.float32 and bool((s.exp_avg == 0.5).all())
+
+
+def test_float32_moments_only_when_they_fit(monkeypatch):
+    m = _load()
+
+    class Zoo:
+        FLOAT32_MOMENTS = True
+
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", raising = False)
+    monkeypatch.setattr(m, "_host_available", lambda: 8 << 30)
+    assert m._moment_dtype(Zoo(), 1 << 20) == torch.float32
+    assert m._moment_dtype(Zoo(), 1 << 30) == torch.bfloat16
+    assert m._moment_dtype(object(), 1 << 20) == torch.bfloat16
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "bf16")
+    assert m._moment_dtype(Zoo(), 1 << 20) == torch.bfloat16
+    monkeypatch.setattr(m, "_host_available", lambda: None)
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS")
+    assert m._moment_dtype(Zoo(), 1 << 30) == torch.float32
+
+
 def test_auto_fit_installer_always_runs():
     src = (ROOT / "unsloth" / "models" / "_utils.py").read_text(encoding = "utf-8")
     assert "if not cpu_step or auto_fit_forced" not in src
@@ -282,6 +365,15 @@ def _run_cpu_step(
     return model, opt, wrapper, norms
 
 
+def _reference_moments(zoo, cpu_opt, masters):
+    """The CPU step's moments are float32 with a zoo that takes them: start the reference's so too."""
+    if _load()._moment_dtype(zoo) == torch.float32:
+        for q in masters:
+            cpu_opt.state[q] = dict(
+                step = torch.zeros(()), exp_avg = torch.zeros(q.shape), exp_avg_sq = torch.zeros(q.shape)
+            )
+
+
 def _run_reference(
     m,
     steps,
@@ -301,6 +393,7 @@ def _run_reference(
         eps = 1e-8,
         fused = True,
     )
+    _reference_moments(zoo, cpu_opt, masters)
     assert zoo.enable_cpu_bf16_stochastic_rounding(cpu_opt, seed = SEED)
     data = _batches(steps * ga)
     norms = []
@@ -408,9 +501,8 @@ def test_state_dict_round_trip_matches_uninterrupted():
         for i, p in enumerate(p for g in opt.param_groups for p in g["params"])
         if p.numel() >= 4096
     ]
-    assert all(
-        i in saved["state"] and saved["state"][i]["exp_avg"].dtype == torch.bfloat16 for i in big
-    )
+    moments = m._moment_dtype(m._zoo_sr())
+    assert all(i in saved["state"] and saved["state"][i]["exp_avg"].dtype == moments for i in big)
     plain = torch.optim.AdamW(_groups(_model()), lr = LR)
     plain.load_state_dict(saved)
     weights = [p.detach().clone() for p in model.parameters()]
@@ -430,6 +522,55 @@ def test_state_dict_round_trip_matches_uninterrupted():
     for a, b in zip(resumed.parameters(), full.parameters()):
         assert _same(a, b)
     assert w2.hook_steps == 6
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("route", ["wrapped", "stock_first"])
+def test_resume_keeps_float32_moments_decaying(route):
+    """A resume keeps float32 host moments, so v still decays; stock_first: torch's own load casts the moments to
+    bfloat16 before the CPU step is installed, and adopting them upcasts them again."""
+    m = _load()
+    if m._moment_dtype(m._zoo_sr()) != torch.float32:
+        pytest.skip(
+            reason = "needs unsloth_zoo FLOAT32_MOMENTS and no UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS=bfloat16"
+        )
+    model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 0.0)
+    saved = opt.state_dict()
+    weights = [p.detach().clone() for p in model.parameters()]
+    wrapper.close()
+    resumed = _model()
+    with torch.no_grad():
+        for p, w in zip(resumed.parameters(), weights):
+            p.copy_(w)
+    opt2 = _optimizer(resumed)
+    if route == "stock_first":
+        opt2.load_state_dict(saved)
+        assert any(s["exp_avg_sq"].dtype == torch.bfloat16 for s in opt2.state.values())
+    w2 = m.CpuOptimizerStep(opt2, model = resumed, threads = 2, seed = SEED)
+    if route == "wrapped":
+        opt2.load_state_dict(saved)
+    for g in opt2.param_groups:
+        g["betas"] = (0.9, 0.999)  # bfloat16 v would not move at all
+    x, y = _batches(1)[0]
+
+    def zero_step():
+        (_loss(resumed, x, y) * 0).backward()
+        opt2.step()
+        opt2.zero_grad(set_to_none = True)
+        torch.cuda.synchronize()
+        w2.engine.wait_all()
+
+    zero_step()  # adopts a stock-loaded state
+    slots = list(w2.engine.slots.values())
+    assert slots and all(s.exp_avg_sq.dtype == s.exp_avg.dtype == torch.float32 for s in slots)
+    v0 = sum(s.exp_avg_sq.double().sum().item() for s in slots)
+    assert v0 > 0
+    for _ in range(50):
+        zero_step()
+    v1 = sum(s.exp_avg_sq.double().sum().item() for s in slots)
+    assert abs(v1 / v0 - 0.999**50) < 1e-3, v1 / v0
+    w2.close()
 
 
 @cuda
@@ -475,6 +616,7 @@ def test_engine_step_async_contract():
     ref = torch.optim.AdamW(
         [q], lr = 1e-2, betas = (0.9, 0.999), eps = 1e-8, weight_decay = 0.0, fused = True
     )
+    _reference_moments(zoo, ref, [q])
     assert zoo.enable_cpu_bf16_stochastic_rounding(ref, seed = engine.seed)
     handle = engine.step_async([p], [g], hp)
     handle.wait_into_gpu()
@@ -1100,7 +1242,10 @@ def test_portable_resume_loads_cpu_moments_on_the_host():
     assert all(not optimizer.state.get(p) for p in model.parameters())
     name, p = next(iter(model.named_parameters()))
     s = w.engine.slots[id(p)]
-    assert torch.equal(s.exp_avg, saved["state"][name]["exp_avg"]) and float(s.step) == 1
+    assert (
+        torch.equal(s.exp_avg, saved["state"][name]["exp_avg"].to(s.exp_avg.dtype))
+        and float(s.step) == 1
+    )
     w.close()
 
 
@@ -1162,6 +1307,7 @@ def _run_reference_fp32_acc(steps, clip, ga):
         eps = 1e-8,
         fused = True,
     )
+    _reference_moments(zoo, cpu_opt, masters)
     assert zoo.enable_cpu_bf16_stochastic_rounding(cpu_opt, seed = SEED)
     data = _batches(steps * ga)
     norms = []
@@ -1829,3 +1975,136 @@ def test_auto_fit_create_optimizer_falls_back_when_the_cpu_step_declines(monkeyp
         assert calls == want and type(optimizer) is torch.optim.AdamW
         assert getattr(trainer, "_unsloth_auto_fit_tier", None) == "standard"
     assert seen == [3, 3]  # planned again on exactly the selected weights
+
+
+def _shares(a, b):
+    return a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr()
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("copy", ["0", "1"])
+def test_state_dict_returns_live_moments(monkeypatch, copy):
+    """state_dict() aliases the live moments (copies under _STATE_COPY=1); loading it back keeps them."""
+    _zoo()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_STATE_COPY", copy)
+    m = _load()
+    model, opt, wrapper, _ = _run_cpu_step(m, 2, clip = 0.0)
+    ids = wrapper._saved_ids(opt.state_dict()["param_groups"])
+    saved = opt.state_dict()
+    slots = {ids[key]: wrapper.engine.slots[key] for key in wrapper.owned}
+    assert slots
+    before = {i: (s.exp_avg.clone(), s.exp_avg_sq.clone(), float(s.step)) for i, s in slots.items()}
+    for i, s in slots.items():
+        for key in ("exp_avg", "exp_avg_sq"):
+            assert _shares(saved["state"][i][key], getattr(s, key)) == (copy == "0")
+        assert not _shares(saved["state"][i]["step"], s.step)
+    opt.load_state_dict(saved)
+    for i, s in slots.items():
+        exp_avg, exp_avg_sq, step = before[i]
+        assert float(exp_avg_sq.abs().sum()) > 0
+        assert torch.equal(s.exp_avg, exp_avg) and torch.equal(s.exp_avg_sq, exp_avg_sq)
+        assert float(s.step) == step
+    wrapper.close()
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("pin_state", ["0", "1"])
+def test_host_only_state_is_pageable(monkeypatch, pin_state):
+    _zoo()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_PIN_STATE", pin_state)
+    m = _load()
+    engine = m.CpuStepEngine(threads = 2)
+    p = torch.nn.Parameter(torch.randn(3 * 4096, device = "cuda", dtype = torch.bfloat16))
+    s = engine.slot(p)
+    engine.enable_accumulation(torch.float32)
+    pinned = pin_state == "1"
+    assert s.master.is_pinned() and s.coef.is_pinned() and engine._ring.buffer.is_pinned()
+    assert s.exp_avg.is_pinned() == s.exp_avg_sq.is_pinned() == s.acc.is_pinned() == pinned
+    engine.reset_state(s)
+    assert float(s.exp_avg.abs().sum()) == 0.0 and float(s.exp_avg_sq.abs().sum()) == 0.0
+    engine.close()
+
+
+def test_pinned_buffers_ask_for_exact_pinned_blocks(monkeypatch):
+    m = _load()
+    calls = []
+    fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    fake._maybe_enable_exact_pinned = lambda: calls.append("exact") or True
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", fake)
+    monkeypatch.setattr(m.torch.cuda, "is_available", lambda: True)
+    real_empty = torch.empty
+
+    def empty(
+        *args,
+        pin_memory = False,
+        **kwargs,
+    ):
+        if pin_memory:
+            calls.append("pin")
+        return real_empty(*args, **kwargs)
+
+    monkeypatch.setattr(m.torch, "empty", empty)
+    m._pinned((8,), torch.bfloat16)
+    m._pinned((3,), torch.float32)
+    assert calls == ["exact", "pin", "pin"]
+
+
+def test_fraction_keeps_the_first_weights_on_the_gpu(monkeypatch):
+    m = _load()
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", raising = False)
+    assert m.cpu_step_fraction() == 1.0
+    for bad in ("0", "1.5", "-0.2", "half", "nan"):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", bad)
+        with pytest.raises(ValueError):
+            m.cpu_step_fraction()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", "0.5")
+    assert m.cpu_step_fraction() == 0.5
+    group = {}
+    owned = [(torch.empty(n), group) for n in (4096, 8192, 4096, 8192, 8192)]  # 32768 elements
+    index = {id(p): i for i, (p, _) in enumerate(owned)}
+    names = lambda kept: [index[id(p)] for p, _ in kept]
+    assert names(m._keep_fraction(owned, 1.0)) == [0, 1, 2, 3, 4]
+    assert names(m._keep_fraction(owned, 0.5)) == [3, 4]  # 0-2 hold 16384 = half
+    assert names(m._keep_fraction(owned, 0.75)) == [1, 2, 3, 4]  # 8192 budget: a strict prefix
+    assert m._keep_fraction([], 0.5) == []
+    five = [(torch.empty(4096), group) for _ in range(5)]
+    assert [id(p) for p, _ in m._keep_fraction(five, 0.8)] == [id(p) for p, _ in five[1:]]
+
+
+def test_fraction_planner_counts_the_gpu_kept_weights(monkeypatch):
+    m, af = _load_auto_fit()
+    model = _plan_model()
+    params = list(model.parameters())
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", raising = False)
+    full = af.plan_auto_fit(_PlanTrainer(), model)
+    assert len(af._cpu_step_owned(model, params)) == 24
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", "0.5")
+    assert af._cpu_step_owned(model, params) == params[12:]
+    half = af.plan_auto_fit(_PlanTrainer(), model)
+    assert half["cpu_step"] > full["cpu_step"]  # the 12 kept weights hold state on the GPU
+
+
+@cuda
+@pytest.mark.gpu
+def test_fraction_steps_the_rest_on_the_gpu_optimizer(monkeypatch):
+    _zoo()
+    m = _load()
+    _, _, full, _ = _run_cpu_step(m, 1, clip = 0.0)
+    everything = len(full.owned)
+    full.close()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", "0.5")
+    model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 1.0)
+    assert 0 < len(wrapper.owned) < everything
+    kept = [
+        p
+        for g in opt.param_groups
+        for p in g["params"]
+        if p.numel() >= 4096 and id(p) not in wrapper.owned
+    ]
+    assert kept and all(
+        id(p) in {id(q) for q in opt.state} and "exp_avg" in opt.state[p] for p in kept
+    )
+    assert all(torch.isfinite(p).all() for p in model.parameters())
+    wrapper.close()

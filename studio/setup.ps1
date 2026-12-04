@@ -10511,6 +10511,12 @@ if ($LocalLlamaCppLinked) {
         $CmakeArgs += '-DLLAMA_BUILD_TESTS=OFF'
         $CmakeArgs += '-DLLAMA_BUILD_EXAMPLES=OFF'
         $CmakeArgs += '-DLLAMA_BUILD_SERVER=ON'
+        # Studio has its own UI: skip llama-server's embedded one, whose configure-time HF download can fail
+        # the build. The WEBUI spelling covers trees from ggml-org/llama.cpp#22937 until the rename in #23064.
+        $CmakeArgs += '-DLLAMA_USE_PREBUILT_UI=OFF'
+        $CmakeArgs += '-DLLAMA_BUILD_UI=OFF'
+        $CmakeArgs += '-DLLAMA_USE_PREBUILT_WEBUI=OFF'
+        $CmakeArgs += '-DLLAMA_BUILD_WEBUI=OFF'
         $CmakeArgs += '-DGGML_NATIVE=ON'
         if ($LlamaBuildNumber) {
             $CmakeArgs += "-DLLAMA_BUILD_NUMBER=$LlamaBuildNumber"

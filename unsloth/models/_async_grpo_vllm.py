@@ -16,13 +16,15 @@ import json
 import logging
 import os
 import secrets
+import select
 import shutil
+import socket
 import tempfile
 import threading
 import time
 import uuid
 import weakref
-from concurrent.futures import Future
+from concurrent.futures import Future, wait as _wait_futures
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -35,6 +37,7 @@ _LORA_IDS = itertools.count(_LORA_ID_BASE)
 # Every request is served by the newest adapter (see `_lora_for`), so any number of named versions is servable.
 _SERVABLE_LORAS = 1 << 20
 _BATCH_WAIT_S = 0.0005
+_DISCONNECT_POLL_S = 0.25
 
 
 def _inplace_lora():
@@ -100,9 +103,37 @@ def _pause_on_sync():
     return os.environ.get("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "0") == "1"
 
 
+def _abort_disconnected():
+    # Kill switch: 0 keeps decoding a completion whose client hung up (timed out or exited) until it finishes.
+    return os.environ.get("UNSLOTH_ASYNC_GRPO_ABORT_DISCONNECTED", "1") != "0"
+
+
+def _client_gone(connection):
+    """True once the peer closed its end: readable with nothing to read (EOF) or a socket error."""
+    try:
+        # poll, not select: select raises ValueError for descriptors >= FD_SETSIZE (1024), common in a vLLM process.
+        if hasattr(select, "poll"):
+            poller = select.poll()
+            poller.register(connection, select.POLLIN)
+            if not poller.poll(0):
+                return False
+        elif not select.select([connection], [], [], 0)[0]:
+            return False
+        return connection.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
+
+
+_NONFINITE_LOGPROBS = [0]
+
+
 def _logprob(value):
-    # Clamp -inf like vLLM's OpenAI server (plain JSON).
-    return max(float(getattr(value, "logprob", value)), -9999.0)
+    # Clamp -inf to vLLM's OpenAI-server floor; refuse NaN/+inf, which would poison TRL's importance ratios.
+    value = float(getattr(value, "logprob", value))
+    if value != value or value == float("inf"):
+        _NONFINITE_LOGPROBS[0] += 1
+        raise ValueError(f"Unsloth: vLLM returned a non-finite logprob ({value}).")
+    return max(value, -9999.0)
 
 
 def _sampled_logprob(logprobs, position, token_id):
@@ -235,6 +266,22 @@ class _Engine:
             self.cv.notify()
         return future.result()
 
+    def cancel(self, future):
+        """Drops the request behind `future` (its client hung up); never blocks the HTTP thread."""
+        error = RuntimeError("Unsloth: generation aborted because the client disconnected.")
+        with self.cv:
+            for index, item in enumerate(self.pending):
+                if item[-1] is future:
+                    del self.pending[index]
+                    break
+            else:
+                if not self.stopping:
+                    self.commands.append((lambda: self._abort(future, error), Future()))
+                    self.cv.notify()
+                return
+        if not future.done():
+            future.set_exception(error)
+
     def stop(self):
         with self.cv:
             self.stopping = True
@@ -330,8 +377,8 @@ class _Engine:
         self.active[request_id] = (future, lora_id)
 
     def _default_kwargs(self):
-        # The generation config's sampling defaults, as `vllm serve` applies them to fields a request leaves unset.
-        names = ("temperature", "top_p", "top_k", "min_p", "repetition_penalty")
+        # As `vllm serve` fills unset fields, minus min_p: TRL omits it unless set, and its log-probs are full-vocab.
+        names = ("temperature", "top_p", "top_k", "repetition_penalty")
         return {
             name: getattr(self.defaults, name) for name in names if hasattr(self.defaults, name)
         }
@@ -362,6 +409,23 @@ class _Engine:
             self.engine.remove_lora(lora_id)
         except Exception as error:
             logger.info(f"Unsloth: could not remove LoRA {lora_id} from vLLM: {error}")
+
+    def _abort(self, future, error):
+        # Engine thread: a request that finished meanwhile is no longer active, so this is a no-op for it.
+        for request_id, (active_future, lora_id) in list(self.active.items()):
+            if active_future is future:
+                del self.active[request_id]
+                try:
+                    self.engine.abort_request([request_id])
+                except Exception as abort_error:
+                    logger.info(
+                        f"Unsloth: could not abort vLLM request {request_id}: {abort_error}"
+                    )
+                self._release(lora_id)
+                if not future.done():
+                    future.set_exception(error)
+                return True
+        return False
 
     def _fail_active(self, error):
         active, self.active = self.active, {}
@@ -589,7 +653,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": f"bad JSON: {error}"})
         if path == "/v1/completions":
             try:
-                output = owner.start(body).result()
+                future = owner.start(body)
+                if _abort_disconnected():
+                    while not _wait_futures([future], timeout = _DISCONNECT_POLL_S).done:
+                        if _client_gone(self.connection):
+                            owner.engine.cancel(future)
+                            self.close_connection = True
+                            return
+                output = future.result()
                 return self._send(200, owner.finish(output, body.get("logprobs")))
             except Exception as error:
                 return self._send(400, {"error": f"{type(error).__name__}: {error}"})
@@ -633,6 +704,7 @@ class UnslothAsyncVLLMServer:
         self._tensor_dir = None
         self._tensor_lock = threading.Lock()
         self.engine = _Engine(llm, load_lora, sampling_params)
+        self.stop_token_ids = []
         self.stopped = False
         self._token = secrets.token_urlsafe(32)
         self.url = f"http://127.0.0.1:{self._serve()}/{self._token}"
@@ -727,6 +799,9 @@ class UnslothAsyncVLLMServer:
             ("tensor_syncs_total", "tensor_syncs"),
         ):
             lines.append(f"unsloth:async_grpo_{name}{{{labels}}} {float(stats[key])}")
+        lines.append(
+            f"unsloth:async_grpo_nonfinite_logprobs_total{{{labels}}} {float(_NONFINITE_LOGPROBS[0])}"
+        )
         return 200, "\n".join(lines) + "\n"
 
     def post(self, path, body):
@@ -755,6 +830,10 @@ class UnslothAsyncVLLMServer:
         for name in ("temperature", "top_p", "top_k", "min_p", "repetition_penalty", "seed"):
             if body.get(name) is not None:
                 params[name] = body[name]
+        # TRL >= 1.20 sends its EOS ids, end-of-turn included (#8566).
+        stop_token_ids = [*(body.get("stop_token_ids") or ()), *self.stop_token_ids]
+        if stop_token_ids:
+            params["stop_token_ids"] = list(dict.fromkeys(int(x) for x in stop_token_ids))
         if body.get("logprobs") is not None:
             params["logprobs"] = int(body["logprobs"])
             self._allow_logprobs(params["logprobs"])
@@ -834,7 +913,9 @@ class UnslothAsyncVLLMServer:
                 lora.lora_tensors, dtype if isinstance(dtype, torch.dtype) else None
             )
         except Exception as error:
-            logger.info(f"Unsloth: syncing the adapter through files instead of tensors: {error}")
+            logger.warning(
+                f"Unsloth: syncing the adapter through files instead of tensors for the rest of this run: {error}"
+            )
             engine.tensor_sync = False
             return False
         return engine.stage(dest_dir, lora)

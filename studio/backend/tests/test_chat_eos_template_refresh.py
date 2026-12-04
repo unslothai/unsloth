@@ -169,3 +169,26 @@ def test_resolve_chat_eos_reads_vision_processor_template():
 
     assert model_info["chat_turn_end_eos_ids"] == [1, 107]
     assert model.generation_config.eos_token_id == [1, 107]
+
+
+@pytest.mark.parametrize(
+    ("eos_id", "template", "token_ids", "checkpoint", "expected"),
+    [
+        # Gemma 4: <|tool_response> (50) is a stop no turn-end marker covers.
+        (106, "<turn|>", {"<turn|>": 106}, [1, 106, 50], [1, 50, 106]),
+        # GLM ends a turn with the next role's token, <|user|> or <|observation|>.
+        (151329, "<|user|><|observation|>", {}, [151329, 151336, 151338], [151329, 151336, 151338]),
+    ],
+)
+def test_resolve_chat_eos_keeps_checkpoint_stops(eos_id, template, token_ids, checkpoint, expected):
+    from types import SimpleNamespace
+
+    model = SimpleNamespace(generation_config = SimpleNamespace(eos_token_id = list(checkpoint)))
+    backend = InferenceBackend.__new__(InferenceBackend)
+    model_info = {"model": model, "tokenizer": _FakeTokenizer(eos_id, template, token_ids)}
+    backend.models = {"m": model_info}
+
+    backend._resolve_chat_eos("m")
+
+    assert model_info["chat_turn_end_eos_ids"] == expected
+    assert model.generation_config.eos_token_id == checkpoint

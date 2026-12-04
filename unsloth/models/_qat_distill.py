@@ -16,7 +16,9 @@ accumulation exact), else by the local token count. Student and teacher run thei
 head input (UNSLOTH_RETURN_HIDDEN_STATES=1); the head projection, CE and KD then go through the zoo's chunked fused
 linear losses, so no full logits tensor is built.
 
-`qat_distill` accepts a coefficient in [0, 1], True (coef 1, pure KD), or a dict with `coef`, `beta`, `temperature`.
+`qat_distill` accepts a coefficient in [0, 1], True (coef 1, pure KD), or a dict with `coef`, `beta`, `temperature`
+and the opt-in `candidate_k` (KD over the teacher's top-k ids, renormalized over them; a different objective, CE
+stays full).
 Rounding frozen base weights onto the QAT grid in place (`_qat_round`) would turn the teacher into the quantized
 base, so a model that distills keeps its 16-bit base weights and is never rounded."""
 
@@ -41,6 +43,8 @@ _TEACHER_FLAG = "_unsloth_qat_teacher"
 _ROUNDED_FLAG = "_unsloth_qat_rounded"  # _qat_round._FLAG
 _STATS = {"steps": 0, "fused": 0, "dense": 0, "last_ce": None, "last_kd": None}
 _DEFAULTS = {"coef": 1.0, "beta": 0.0, "temperature": 1.0}
+_OPTIONAL = ("candidate_k",)
+_KEYS = "coef, beta, temperature, candidate_k"
 
 
 def qat_distill_stats():
@@ -57,7 +61,15 @@ def _check(config):
         raise ValueError(
             f"Unsloth: qat_distill temperature must be finite and > 0, got {temperature}."
         )
-    return {"coef": coef, "beta": beta, "temperature": temperature}
+    out = {"coef": coef, "beta": beta, "temperature": temperature}
+    k = config.get("candidate_k")
+    if k is not None:
+        if isinstance(k, bool) or float(k) != int(float(k)) or int(float(k)) < 1:
+            raise ValueError(
+                f"Unsloth: qat_distill candidate_k must be a positive integer, got {k!r}."
+            )
+        out["candidate_k"] = int(float(k))
+    return out
 
 
 def parse_qat_distill(value):
@@ -73,10 +85,8 @@ def parse_qat_distill(value):
             for part in value.split(","):
                 key, _, number = part.partition("=")
                 key = key.strip()
-                if key not in config:
-                    raise ValueError(
-                        f"Unsloth: {_ENV} has an unknown key {key!r}; use coef, beta, temperature."
-                    )
+                if key not in config and key not in _OPTIONAL:
+                    raise ValueError(f"Unsloth: {_ENV} has an unknown key {key!r}; use {_KEYS}.")
                 config[key] = float(number)
             return _check(config)
         return _check({**_DEFAULTS, "coef": float(value)})
@@ -85,10 +95,10 @@ def parse_qat_distill(value):
     if value is True:
         return dict(_DEFAULTS)
     if isinstance(value, dict):
-        unknown = set(value) - set(_DEFAULTS)
+        unknown = set(value) - set(_DEFAULTS) - set(_OPTIONAL)
         if unknown:
             raise ValueError(
-                f"Unsloth: qat_distill has unknown keys {sorted(unknown)}; use coef, beta, temperature."
+                f"Unsloth: qat_distill has unknown keys {sorted(unknown)}; use {_KEYS}."
             )
         return _check({**_DEFAULTS, **value})
     if isinstance(value, (int, float)):
@@ -170,7 +180,13 @@ def set_qat_distill(model, value):
         inner = inner.model
     print(
         f"Unsloth: QAT distillation on: loss = {1 - config['coef']:g} * CE + {config['coef']:g} * KD from the "
-        f"16-bit base (beta {config['beta']:g}, temperature {config['temperature']:g})."
+        f"16-bit base (beta {config['beta']:g}, temperature {config['temperature']:g}"
+        + (
+            f", KD over the teacher's top {config['candidate_k']} tokens"
+            if config.get("candidate_k")
+            else ""
+        )
+        + ")."
     )
     return config
 
@@ -288,24 +304,18 @@ def _transform(logits, scale, softcap, temperature):
     return logits / temperature
 
 
-def dense_qat_distill_losses(
-    student_logits,
-    teacher_logits,
-    shift_labels,
-    divisor,
-    beta,
-    temperature,
-    scale = 1.0,
-    softcap = 0.0,
-):
-    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes."""
-    keep = shift_labels.reshape(-1) != -100
-    vocab = student_logits.shape[-1]
-    s = _transform(student_logits.reshape(-1, vocab)[keep], scale, softcap, 1.0)
-    t = _transform(teacher_logits.detach().reshape(-1, vocab)[keep], scale, softcap, 1.0)
-    ce = torch.nn.functional.cross_entropy(s, shift_labels.reshape(-1)[keep], reduction = "sum")
-    s_lp = torch.log_softmax(s / temperature, dim = -1)
-    t_lp = torch.log_softmax(t / temperature, dim = -1)
+def _dense_row_losses(s, t, labels, beta, temperature, scale, softcap, candidate_k):
+    """(CE sum, KD sum) over rows of student logits `s` and teacher logits `t` (both [rows, V])."""
+    vocab = s.shape[-1]
+    s = _transform(s, scale, softcap, 1.0)
+    t = _transform(t, scale, softcap, 1.0)
+    ce = torch.nn.functional.cross_entropy(s, labels, reduction = "sum")
+    s_kd, t_kd = s / temperature, t / temperature
+    if candidate_k is not None:
+        ids = t_kd.topk(min(int(candidate_k), vocab), dim = -1).indices
+        s_kd, t_kd = s_kd.gather(-1, ids), t_kd.gather(-1, ids)
+    s_lp = torch.log_softmax(s_kd, dim = -1)
+    t_lp = torch.log_softmax(t_kd, dim = -1)
     if beta == 0.0:
         kd = (t_lp.exp() * (t_lp - s_lp)).sum()
     elif beta == 1.0:
@@ -318,6 +328,109 @@ def dense_qat_distill_losses(
             beta * (t_lp.exp() * (t_lp - m_lp)).sum()
             + (1 - beta) * (s_lp.exp() * (s_lp - m_lp)).sum()
         )
+    return ce, kd
+
+
+# float32 elements (rows * V) per dense-fallback chunk: bounds the float32 transients.
+_DENSE_CHUNK_ELEMENTS = 1 << 24
+
+
+def _dense_chunks(rows, vocab):
+    step = max(1, _DENSE_CHUNK_ELEMENTS // max(int(vocab), 1))
+    return [(i, min(i + step, rows)) for i in range(0, rows, step)]
+
+
+class _ChunkedDenseQAD(torch.autograd.Function):
+    """Dense CE / KD sums over row chunks. The forward stores each chunk's CE and KD gradients (the unchunked graph
+    kept several float32 [tokens, V] copies); the backward only scales and adds them. ce_grad=False (pure KD) skips
+    the CE gradient and returns a non-differentiable CE."""
+
+    @staticmethod
+    def forward(
+        ctx, student, teacher, rows, labels, beta, temperature, scale, softcap, candidate_k, ce_grad
+    ):
+        vocab = student.shape[-1]
+        s_flat, t_flat = student.reshape(-1, vocab), teacher.reshape(-1, vocab)
+        need_grad = ctx.needs_input_grad[0]
+        ce_grad = need_grad and ce_grad
+        # float16 gradients stored before the loss scale is applied would underflow: keep those in float32.
+        g_dtype = torch.bfloat16 if student.dtype == torch.bfloat16 else torch.float32
+        g_ce = g_kd = None
+        if need_grad:
+            g_kd = s_flat.new_empty((rows.numel(), vocab), dtype = g_dtype)
+        if ce_grad:
+            g_ce = s_flat.new_empty((rows.numel(), vocab), dtype = g_dtype)
+        ce = kd = None
+        for i, j in _dense_chunks(rows.numel(), vocab):
+            idx = rows[i:j]
+            with torch.enable_grad():
+                s = s_flat.index_select(0, idx).detach().to(g_dtype).requires_grad_(need_grad)
+                c, k = _dense_row_losses(
+                    s, t_flat.index_select(0, idx), labels[i:j],
+                    beta, temperature, scale, softcap, candidate_k,
+                )  # fmt: skip
+                if ce_grad:
+                    g_ce[i:j] = torch.autograd.grad(c, s, retain_graph = True)[0]
+                if need_grad:
+                    g_kd[i:j] = torch.autograd.grad(k, s)[0]
+            c_sum, k_sum = c.detach(), k.detach()
+            del s, c, k
+            ce = c_sum if ce is None else ce + c_sum
+            kd = k_sum if kd is None else kd + k_sum
+        if ce is None:  # no labelled token: zero losses, zero gradients
+            ce = kd = student.new_zeros((), dtype = torch.float32)
+        if not ce_grad:
+            ce = ce.clone()  # kd may be the same zero tensor
+            ctx.mark_non_differentiable(ce)
+        ctx.save_for_backward(rows, g_ce, g_kd)
+        ctx.student_shape, ctx.student_dtype = student.shape, student.dtype
+        return ce, kd
+
+    @staticmethod
+    def backward(ctx, grad_ce, grad_kd):
+        rows, g_ce, g_kd = ctx.saved_tensors
+        if g_kd is None:
+            return (None,) * 10
+        vocab = g_kd.shape[-1]
+        grad = g_kd.new_zeros((math.prod(ctx.student_shape[:-1]), vocab), dtype = ctx.student_dtype)
+        for i, j in _dense_chunks(rows.numel(), vocab):
+            g = 0.0
+            if grad_ce is not None and g_ce is not None:
+                g = g + grad_ce * g_ce[i:j].float()
+            if grad_kd is not None:
+                g = g + grad_kd * g_kd[i:j].float()
+            if torch.is_tensor(g):
+                grad.index_copy_(0, rows[i:j], g.to(grad.dtype))
+        return (grad.view(ctx.student_shape),) + (None,) * 9
+
+
+def dense_qat_distill_losses(
+    student_logits,
+    teacher_logits,
+    shift_labels,
+    divisor,
+    beta,
+    temperature,
+    scale = 1.0,
+    softcap = 0.0,
+    candidate_k = None,
+    ce_grad = True,
+):
+    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes."""
+    flat_labels = shift_labels.reshape(-1)
+    rows = torch.nonzero(flat_labels != -100).reshape(-1)
+    ce, kd = _ChunkedDenseQAD.apply(
+        student_logits,
+        teacher_logits.detach(),
+        rows,
+        flat_labels.index_select(0, rows),
+        beta,
+        temperature,
+        scale,
+        softcap,
+        candidate_k,
+        ce_grad,
+    )
     return ce / divisor, kd / divisor
 
 
@@ -339,6 +452,7 @@ def qat_distill_compute_loss(
     """The QAD training loss for one micro batch (see the module docstring), as Trainer.compute_loss returns it."""
     config = config or qat_distill_config(model)
     coef, beta, temperature = config["coef"], config["beta"], config["temperature"]
+    candidate_k = config.get("candidate_k")
     unwrapped = _unwrap(model)
     try:
         unwrapped = trainer.accelerator.unwrap_model(model)
@@ -423,6 +537,15 @@ def qat_distill_compute_loss(
         # The student head runs fake-quantized, as the model's own fused CE does; the teacher reads the 16-bit base.
         s_hidden, s_weight = fake_quantize_lm_head_inputs(head, student_states, head.weight)
         scaling = _scaler(trainer)
+        kd_extra = {}
+        if candidate_k is not None:
+            import inspect
+            if "candidate_k" not in inspect.signature(fused_jsd).parameters:
+                raise RuntimeError(
+                    "Unsloth: qat_distill candidate_k needs a newer unsloth_zoo (fused_linear_jsd has no "
+                    "candidate_k). Update unsloth_zoo, or drop candidate_k for the full-vocabulary KD."
+                )
+            kd_extra["candidate_k"] = min(candidate_k, head.weight.shape[0])
         ce = fused_ce(
             s_hidden,
             s_weight,
@@ -449,6 +572,7 @@ def qat_distill_compute_loss(
             teacher_logit_softcapping = softcap,
             num_items_in_batch = divisor,
             scaling = scaling,
+            **kd_extra,
         )
         _STATS["fused"] += 1
     else:
@@ -469,6 +593,8 @@ def qat_distill_compute_loss(
             divisor,
             beta,
             temperature,
+            candidate_k = candidate_k,
+            ce_grad = coef < 1.0,
         )
         _STATS["dense"] += 1
 

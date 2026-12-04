@@ -191,10 +191,12 @@ export function validateTrainingConfig(
       errorKey: "studio.modelPicker.reasonInvalidHubId",
     };
   }
-  if (isUntrainableModelFormat(config.modelFormat)) {
-    if (config.modelFormat === "gguf") {
-      return { ok: false, errorKey: "studio.modelPicker.reasonGguf" };
+  if (config.modelFormat === "gguf") {
+    // A GGUF trains a LoRA on its frozen packed weights; full finetuning and CPT have no packed path.
+    if (config.trainingMethod !== "lora" && config.trainingMethod !== "qlora") {
+      return { ok: false, errorKey: "studio.modelPicker.reasonGgufNeedsLora" };
     }
+  } else if (isUntrainableModelFormat(config.modelFormat)) {
     // Adapter format is valid when continuing LoRA / CPT from a saved adapter (#13140).
     // Decision and embedding runs build a fresh adapter, so they need a base.
     // Only a saved local adapter folder is continued; a Hub adapter repo is not yet.

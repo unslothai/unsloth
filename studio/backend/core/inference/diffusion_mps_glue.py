@@ -12,9 +12,10 @@ import threading
 from typing import Any, Callable, Optional
 
 from .diffusion_autoopt.patches import source_digest
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 MPS_GLUE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE"
-# Qwen-Image-2.1 is opt-in until its LPIPS gate against fp32 passes (FLUX.2 has).
+# On by default: passed the fp32-reference LPIPS gate at n=48 on Apple M5.
 MPS_GLUE_Q21_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_QWEN21"
 
 _FLUX2_MODULE = "diffusers.models.transformers.transformer_flux2"
@@ -54,7 +55,12 @@ def disabled() -> bool:
 
 
 def q21_enabled() -> bool:
-    return (os.environ.get(MPS_GLUE_Q21_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
+    return (os.environ.get(MPS_GLUE_Q21_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def _log() -> logging.Logger:
@@ -333,6 +339,9 @@ def _library() -> Any:
             _LIB[0] = torch.mps.compile_shader(METAL_SRC)
             why = _self_check()
         except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                _LIB[0] = None
+                return None  # OOM: retry on the next load; don't mark unavailable
             why = f"{type(exc).__name__}: {exc}"
         if why is not None:
             _LIB[0] = None
@@ -344,7 +353,18 @@ def _library() -> Any:
     return _LIB[0]
 
 
+def _is_oom(exc: BaseException) -> bool:
+    import torch
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
+
+
 def _launch_failed(what: str, exc: BaseException) -> None:
+    if _is_oom(exc):
+        _log().info(
+            "diffusion.mps_glue: %s launch ran out of memory; stock ops for this call", what
+        )
+        return
     _FAILED[0] = True
     _log().warning(
         "diffusion.mps_glue: %s launch failed (%s: %s); stock ops for the rest of this process",
@@ -363,18 +383,37 @@ def _active(x: Any) -> bool:
 
     if not _INSTALLED or _FAILED[0] or not torch.is_tensor(x) or not _is_mps(x):
         return False
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return False
     # No autograd graph is recorded: trainable inputs would silently get no gradient.
     if torch.is_grad_enabled():
         return False
+    try:
+        if torch.is_autocast_enabled("mps"):
+            return False
+    except (TypeError, RuntimeError):
+        pass
     return _suffix(x.dtype) is not None and _library() is not None
+
+
+def _hooked(module: Any) -> bool:
+    from torch.nn.modules import module as nn_module
+    d = module.__dict__
+    return bool(
+        d.get("_forward_hooks")
+        or d.get("_forward_pre_hooks")
+        or "forward" in d
+        or "_hf_hook" in d
+        or "_diffusers_hook" in d
+        or nn_module._global_forward_hooks
+        or nn_module._global_forward_pre_hooks
+    )
 
 
 def _plain_layer_norm(norm: Any) -> Optional[float]:
     import torch
 
-    if type(norm) is not torch.nn.LayerNorm:
+    if type(norm) is not torch.nn.LayerNorm or _hooked(norm):
         return None
     if getattr(norm, "weight", None) is not None or getattr(norm, "bias", None) is not None:
         return None
@@ -470,7 +509,7 @@ def _complex_table(x: Any, freqs: Any) -> Optional[Any]:
         or freqs.stride(1) != 1
     ):
         return None
-    table = torch.view_as_real(freqs)
+    table = torch.view_as_real(freqs.resolve_conj())
     if table.stride(1) != 2 or table.stride(2) != 1:
         return None
     return table
@@ -671,7 +710,7 @@ def _audited(key: str, fn: Any) -> bool:
 
 
 def _stock_rmsnorm(norm: Any, mod: Any) -> bool:
-    if type(norm) is not getattr(mod, "RMSNorm", None):
+    if type(norm) is not getattr(mod, "RMSNorm", None) or _hooked(norm):
         return False
     return _rmsnorm_class_ok(mod)
 
@@ -704,8 +743,9 @@ def _rmsnorm_weight(norm: Any, x: Any) -> tuple:
     # Cached per module: a [D] cast per call would be one more launch per q / k.
     try:
         version = weight._version
-    except RuntimeError:  # inference tensors have no version counter (and cannot change in place)
-        version = None
+    except RuntimeError:
+        # Inference tensors have no version counter but can change in place: recast each call, don't cache
+        return 2, weight.detach().to(torch.float32).contiguous()
     key = (weight.data_ptr(), version, weight.dtype)
     cached = norm.__dict__.get("_unsloth_mps_glue_w32")
     if cached is None or cached[0] != key:
@@ -762,6 +802,8 @@ def _make_q21_prepare(mod: Any, stock: Callable) -> Callable:
             and query.dtype == value.dtype
             and key.dtype == value.dtype
             and _stock_q21_rope(rope)
+            and _stock_rmsnorm(attn.norm_q, mod)
+            and _stock_rmsnorm(attn.norm_k, mod)
         ):
             fused_q = _fused_norm_rope(query, attn.norm_q, table, mod)
             if fused_q is not None:

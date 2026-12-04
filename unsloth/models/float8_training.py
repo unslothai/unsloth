@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in torchao float8 training; True = tensorwise, auto only on CC 12.x (else explicit
+"""Opt-in torchao float8 training; True = tensorwise, by name only on CC 8.9 and 12.x (else explicit
 torchao.float8.Float8LinearConfig); with native FSDP2 convert before sharding."""
 
 from __future__ import annotations
 
+import functools
+import os
 from functools import lru_cache
 
 import torch
@@ -52,6 +54,29 @@ def _load_precision():
 
 
 _precision = _load_precision()
+
+
+def _load_weight_cache():
+    """models/_float8_weight_cache.py, also when this file is loaded on its own (see _load_precision)."""
+    try:
+        from . import _float8_weight_cache
+        return _float8_weight_cache
+    except ImportError:
+        import importlib.util
+        import os
+        import sys
+
+        name = "_unsloth_float8_weight_cache_standalone"
+        if name in sys.modules:
+            return sys.modules[name]
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_float8_weight_cache.py")
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+
 _PRECISION_NAMES = _precision.FLOAT8_TRAINING_NAMES
 _check_precision_recipe = _precision.check_recipe
 _find_routers = _precision.find_routers
@@ -75,9 +100,7 @@ __all__ = [
 FLOAT8_TRAINING_RECIPES = _precision_named_recipes("float8_training")
 
 # Named recipes run only where they were timed faster than bfloat16 at equal loss (Qwen3-1.7B / 4B full
-# finetuning). tensorwise: RTX PRO 6000 (12.0) 15% faster; L4 (8.9) NaN gradients with gradient
-# checkpointing. rowwise: 3% slower on the RTX PRO 6000 and 2% slower on the L4, so it is not offered by
-# name. Any other GPU needs an explicit torchao Float8LinearConfig.
+# finetuning). Evidence per GPU lives in unsloth/precision/recipes.py.
 _MEASURED_FASTER = _precision_measured_faster("float8_training")
 
 # Never fp8: output heads (Unsloth's fused CE reads lm_head.weight directly), MoE routers (tiny, precision sensitive).
@@ -284,6 +307,71 @@ def _selected_devices(model, module_filter_fn):
     return devices
 
 
+_SQUARE_TRANSPOSE = os.environ.get("UNSLOTH_FLOAT8_SQUARE_TRANSPOSE", "1").strip() != "0"
+
+
+def _square_transpose_available():
+    if not _SQUARE_TRANSPOSE:
+        return False
+    try:
+        from ..kernels.fp8_lora import triton
+        from torchao.float8 import float8_ops
+    except Exception:
+        return False
+    return (
+        triton is not None
+        and callable(getattr(float8_ops, "preprocess_addmm", None))
+        and _square_transpose_op() is not None
+    )
+
+
+def _square_transpose_op():
+    """Raw Triton launches fail on AOTAutograd fake tensors; the registered op does not."""
+    try:
+        from ..kernels import fp8_lora  # noqa: F401
+    except Exception:
+        return None
+    return getattr(getattr(torch.ops, "unsloth", None), "fp8_transpose_square", None)
+
+
+def _square_transpose_routable(t):
+    return t.is_cuda and t.dim() == 2 and t.shape[0] > 1 and t.shape[1] > 1
+
+
+def _install_square_transpose():
+    if not _square_transpose_available():
+        return False
+    from torchao.float8 import float8_ops
+
+    original = float8_ops.preprocess_addmm
+    if getattr(original, "_unsloth_square_transpose", False):
+        return True
+    from torchao.float8.float8_utils import is_row_major
+
+    fp8_transpose_opaque = _square_transpose_op()
+
+    @functools.wraps(original)
+    def preprocess_addmm(a, b):
+        a_data, b_data = a._data, b._data
+        try:
+            if (
+                _square_transpose_routable(a_data)
+                and not is_row_major(a_data.stride())
+                and is_row_major(a_data.t().stride())
+            ):
+                a._data = fp8_transpose_opaque(a_data.t())
+            if _square_transpose_routable(b_data) and is_row_major(b_data.stride()):
+                b._data = fp8_transpose_opaque(b_data).t()
+            return original(a, b)
+        finally:
+            a._data, b._data = a_data, b_data
+
+    preprocess_addmm._unsloth_square_transpose = True
+    preprocess_addmm._unsloth_original = original
+    float8_ops.preprocess_addmm = preprocess_addmm
+    return True
+
+
 def _check_hardware(
     device,
     recipe,
@@ -305,20 +393,22 @@ def _check_hardware(
         not _is_rocm_torch(torch)
         and _recipe_scaling(recipe) == "tensorwise"
         and (major, minor) < (9, 0)
+        and not _square_transpose_available()
     ):
-        # Measured on an L4: every gradient is NaN from the first step once gradient checkpointing runs.
-        # The scaling is what fails, so explicit Float8LinearConfigs are refused too.
         raise RuntimeError(
-            "Unsloth: float8_training with tensorwise scaling gives NaN gradients on compute capability "
-            f"8.9 ({name}). Train in bfloat16 instead."
+            "Unsloth: float8_training with tensorwise scaling can give NaN weight gradients on compute capability "
+            f"8.9 ({name}) once torch.compile autotunes the fused fp8 cast + transpose kernel in torchao's weight "
+            "gradient (mode='max-autotune', TORCHINDUCTOR_MAX_AUTOTUNE=1 or triton.autotune_pointwise). Unsloth's "
+            "fp8 transpose that avoids it is off (UNSLOTH_FLOAT8_SQUARE_TRANSPOSE=0) or Triton is missing. "
+            "Train in bfloat16 instead."
         )
     if isinstance(recipe, str):
         if _is_rocm_torch(torch) or (major, minor) not in _MEASURED_FASTER.get(recipe, ()):
             where = "ROCm" if _is_rocm_torch(torch) else f"compute capability {major}.{minor}"
             raise RuntimeError(
                 f"Unsloth: float8_training = {recipe!r} has not been measured faster than bfloat16 on "
-                f"{name} ({where}); it is enabled by name only on RTX PRO 6000 / RTX 50 class GPUs "
-                "(compute capability 12.x). To try it here, pass "
+                f"{name} ({where}); it is enabled by name only on L4 / RTX 40 (compute capability 8.9) and "
+                "RTX PRO 6000 / RTX 50 class GPUs (12.x). To try it here, pass "
                 f"torchao.float8.Float8LinearConfig.from_recipe_name({recipe!r}) as float8_training."
             )
     probe_recipe = f"{_recipe_scaling(recipe)} scaling"
@@ -335,7 +425,7 @@ def _check_hardware(
             _is_rocm_torch(torch) or (major, minor) >= (9, 0)
         ):
             # Some torch builds (e.g. the Windows wheels) ship only the tensorwise _scaled_mm kernel.
-            # Below 9.0 tensorwise is refused above, so the hint is not offered there. The named recipe
+            # Below 9.0 tensorwise needs the fp8 transpose, so no hint here. The named recipe
             # (True) passes the gate only where it was measured faster; elsewhere point at the config.
             if not _is_rocm_torch(torch) and (major, minor) in _MEASURED_FASTER.get(
                 "tensorwise", ()
@@ -407,6 +497,15 @@ def convert_model_to_float8_training(
         dtype = _float8_compute_dtype(model, module_filter_fn)
         for device in devices or [next((p.device for p in model.parameters()), None)]:
             _check_hardware(device, recipe, dtype)
+    if (
+        _recipe_scaling(recipe) == "tensorwise"
+        and not _is_rocm_torch(torch)
+        and any(
+            d is not None and d.type == "cuda" and torch.cuda.get_device_capability(d) == (8, 9)
+            for d in _selected_devices(model, module_filter_fn)
+        )
+    ):
+        _install_square_transpose()
     # torchao's new Float8Linear drops Accelerate dispatch hooks (device_map / offload); re-attach them.
     dispatch_hooks = {
         name: m._hf_hook
@@ -415,6 +514,10 @@ def convert_model_to_float8_training(
     }
     convert_to_float8_training(model, module_filter_fn = module_filter_fn, config = config)
     converted = [name for name, m in model.named_modules() if isinstance(m, Float8Linear)]
+    # Accelerate dispatch-hooked layers (offloaded weights move every forward) keep torchao's per call cast.
+    _load_weight_cache().install_float8_weight_cache(
+        model, [n for n in converted if n not in dispatch_hooks]
+    )
     if dispatch_hooks:
         _reattach_dispatch_hooks(model, converted, dispatch_hooks)
     name = (
@@ -459,6 +562,129 @@ def int8_lora_requested() -> bool:
     )
 
 
+def int8_lora_disabled() -> bool:
+    import os
+    return os.environ.get("UNSLOTH_LORA_BASE_INT8", "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+# Measured on RTX 5090 only; other GeForce cards are untimed.
+INT8_LORA_AUTO_CLASSES = ("sm120",)
+_INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
+
+
+def _is_geforce(index) -> bool:
+    try:
+        name = torch.cuda.get_device_name(index).upper()
+    except Exception:
+        return False
+    return "GEFORCE" in name
+
+
+def _single_cuda_device(model):
+    device = None
+    for module in model.modules():
+        if not isinstance(module, torch.nn.Linear):
+            continue
+        weight = getattr(module, "weight", None)
+        if weight is None:
+            continue
+        if weight.device.type != "cuda":
+            return None
+        if device is None:
+            device = weight.device
+        elif weight.device != device:
+            return None
+    return device
+
+
+def _linear_master_bytes(model):
+    head = None
+    try:
+        head = model.get_output_embeddings()
+    except Exception:
+        pass
+    total = 0
+    for module in model.modules():
+        if module is head or not isinstance(module, torch.nn.Linear):
+            continue
+        weight = getattr(module, "weight", None)
+        if weight is not None and weight.dtype in (torch.bfloat16, torch.float16):
+            total += weight.numel() * weight.element_size()
+    return total
+
+
+def int8_lora_auto_reason(
+    model,
+    full_finetuning = False,
+    qat_scheme = None,
+    fast_inference = False,
+):
+    import os
+
+    if model is None:
+        return "no model"
+    if int8_lora_disabled():
+        return "UNSLOTH_LORA_BASE_INT8=0"
+    if not torch.cuda.is_available() or _is_rocm_torch(torch):
+        return "not an NVIDIA GPU"
+    if full_finetuning:
+        return "full finetuning trains the base weight"
+    if qat_scheme is not None:
+        return "QAT fake-quantizes the base weight"
+    if fast_inference:
+        return "fast_inference shares the weights with vLLM"
+    if getattr(model, "peft_config", None):
+        return "an adapter was loaded (inference or resumed training keeps the loaded precision)"
+    try:
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1 or _parallel_layout_requested():
+            return "multi-GPU run"
+    except ValueError:
+        return "multi-GPU run"
+    # Before any `weight` read: on packed GGUF/MXFP4 Linears that decodes the matrix.
+    if _loaded_base_kind(model) is not None:
+        return "the base is not a 16-bit model"
+    device = _single_cuda_device(model)
+    if device is None:
+        return "the model is not on one CUDA device"
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    capability = tuple(torch.cuda.get_device_capability(index))
+    gpu = _precision.gpu_class(capability)
+    if gpu not in INT8_LORA_AUTO_CLASSES:
+        return f"{gpu} is not measured for the automatic int8 base"
+    # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
+    if capability != (12, 0):
+        return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
+    if not _is_geforce(index):
+        return "not a GeForce card (no half-rate fp32 accumulation)"
+    if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
+        return f"the int8 LoRA base is not measured on {gpu}"
+    why = int8_lora_unavailable(gpu)
+    if why is not None:
+        return why
+    from ..kernels import int8_lora
+
+    hidden = _model_hidden_size(model)
+    if hidden is None or hidden < int8_lora.MIN_HIDDEN:
+        return f"hidden size {hidden} is below {int8_lora.MIN_HIDDEN}"
+    fp8_kernels = _load_fp8_lora_kernels()
+    if fp8_kernels is None or not fp8_kernels.offload_supported():
+        return "the 16-bit masters cannot move to host RAM (the int8 codes would add GPU memory)"
+    try:
+        import psutil
+        available = int(psutil.virtual_memory().available)
+    except Exception:
+        return "free host RAM is unknown"
+    need = _linear_master_bytes(model) + _INT8_LORA_AUTO_HOST_MARGIN
+    if available < need:
+        return f"{available / 2**30:.1f} GiB free host RAM, the 16-bit masters need {need / 2**30:.1f} GiB"
+    return None
+
+
 def int8_lora_unavailable(gpu = "current"):
     """Why the int8 LoRA base cannot run on this GPU class (registry gate, Triton, device), else None."""
     if gpu == "current":
@@ -492,6 +718,9 @@ def _loaded_base_kind(model):
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear):
             continue
+        # Packed GGUF / MXFP4 bases: `weight` would decode the whole matrix only to be read for its dtype.
+        if getattr(type(module), "_unsloth_mxfp4_packed_linear", False):
+            return "quantized"
         weight = getattr(module, "weight", None)
         if weight is None:
             continue
@@ -515,13 +744,39 @@ def int8_lora_from_env(
     model,
     full_finetuning = False,
     qat_scheme = None,
+    fast_inference = False,
 ):
     """UNSLOTH_LORA_BASE_INT8=1 with float8_training unset: INT8_LORA_RECIPE when the LOADED model is a 16-bit
     base the int8 base can run on, else None. Decided after loading, so precision normalization (a '-bf16'
     checkpoint loading 16 bit despite the load_in_4bit default) is already applied. Never fails a load: where it
-    cannot run it says why and training stays as loaded (float8_training = 'int8_lora' refuses instead)."""
-    if not int8_lora_requested() or model is None:
+    cannot run it says why and training stays as loaded."""
+    if model is None:
         return None
+    if not int8_lora_requested():
+        try:
+            why = int8_lora_auto_reason(
+                model,
+                full_finetuning = full_finetuning,
+                qat_scheme = qat_scheme,
+                fast_inference = fast_inference,
+            )
+        except Exception:
+            why = "probe failed"
+        if why is not None:
+            return None
+        try:
+            name = torch.cuda.get_device_name(_single_cuda_device(model))
+        except Exception:
+            name = "this GeForce card"
+        print(
+            f"Unsloth: {name}: LoRA's frozen 16-bit base runs in int8 (rotated, int32 accumulation), measured "
+            "1.4-1.7x faster training than bfloat16 on RTX 5090. UNSLOTH_LORA_BASE_INT8=0 keeps bfloat16."
+        )
+        try:
+            model._unsloth_int8_lora_auto = True
+        except Exception:
+            pass
+        return INT8_LORA_RECIPE
     why = None
     if full_finetuning:
         why = "full finetuning trains the base weight"
@@ -532,7 +787,7 @@ def int8_lora_from_env(
     else:
         kind = _loaded_base_kind(model)
         if kind == "quantized":
-            why = "the base is loaded quantized (load_in_4bit / 8bit / fp8)"
+            why = "the base is loaded quantized (load_in_4bit / 8bit / fp8, or a packed GGUF / MXFP4 base)"
         elif kind == "float32":
             why = "the int8 base needs bf16 / fp16 activations, the model loaded in float32"
     why = why or int8_lora_unavailable()
@@ -663,18 +918,22 @@ def mark_fp8_lora(model, recipe):
     return model
 
 
-def _fp8_lora_request(model):
+def _model_attr(model, name, kind):
     stack, seen = [model], set()
     while stack and len(seen) < 8:
         m = stack.pop()
         if m is None or id(m) in seen:
             continue
         seen.add(id(m))
-        recipe = getattr(m, "_unsloth_fp8_lora_recipe", None)
-        if isinstance(recipe, str):
-            return recipe
+        value = getattr(m, name, None)
+        if isinstance(value, kind):
+            return value
         stack.extend(getattr(m, attr, None) for attr in ("base_model", "model"))
     return None
+
+
+def _fp8_lora_request(model):
+    return _model_attr(model, "_unsloth_fp8_lora_recipe", str)
 
 
 def _load_fp8_lora_kernels():
@@ -1184,6 +1443,7 @@ def enable_fp8_lora(
         uses[id(p)] = uses.get(id(p), 0) + 1
     swapped = _block_swapped_modules(model)
     offload = fp8_kernels.offload_supported()
+    auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
     offloaded = 0
     for name, module in model.named_modules():
         base = getattr(module, "base_layer", None)
@@ -1201,8 +1461,10 @@ def enable_fp8_lora(
             device = state.device if state is not None and state.offloaded else base.weight.device
             if device.type != "cuda" or _is_rocm_torch(torch):
                 why = f"weight on {device}"
-            elif torch.cuda.get_device_capability(device) < ((8, 0) if int8 else (8, 9)):
-                why = "compute capability below " + ("8.0" if int8 else "8.9")
+            elif int8:
+                why = kernels._device_refusal(device)
+            elif torch.cuda.get_device_capability(device) < (8, 9):
+                why = "compute capability below 8.9"
         if why is None and id(base) in swapped:
             why = "block-swapped layer"
         if why is None and uses.get(id(base.weight), 0) > 1:
@@ -1211,6 +1473,10 @@ def enable_fp8_lora(
             skipped[name] = why
             continue
         reads_raw = _has_variant(module) or _mamba_raw_weight_leaf(model, name)
+        if auto and (reads_raw or not offload):
+            # The automatic pick was sized for a host master; int8 codes beside a GPU master only add memory.
+            skipped[name] = "its 16-bit master cannot move to host RAM (automatic int8 base)"
+            continue
         attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
         state = attach(base, offload = offload and not reads_raw)
         fused = _frozen_base_lora_forward()

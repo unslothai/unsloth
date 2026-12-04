@@ -1045,9 +1045,19 @@ def epub(path: str, html_text) -> list[Section]:
                     encrypted.add(posixpath.normpath(unquote(node.get("URI")).lstrip("/")))
         manifest = {item.get("id"): item for item in opf.iter(_q("opf", "item")) if item.get("id")}
         sections: list[Section] = []
+        # Manifest id -> first HTML item on its fallback chain; shared so each id is walked once.
+        resolved = {}
         for ref in opf.iter(_q("opf", "itemref")):
-            item = manifest.get(ref.get("idref"))
-            if item is None or "html" not in (item.get("media-type") or ""):
+            item_id, chain = ref.get("idref"), set()
+            while item_id in manifest and item_id not in resolved and item_id not in chain:
+                chain.add(item_id)
+                if "html" in (manifest[item_id].get("media-type") or ""):
+                    resolved[item_id] = manifest[item_id]
+                    break
+                item_id = manifest[item_id].get("fallback")
+            item = resolved.get(item_id)
+            resolved.update(dict.fromkeys(chain, item))
+            if item is None:
                 continue
             # The navigation document only repeats the chapter titles.
             if "nav" in (item.get("properties") or "").split():

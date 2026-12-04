@@ -8,9 +8,13 @@ import {
   SETTINGS_SEARCH_KEYWORDS,
   createSettingsSearchIndex,
   renderedSearchEntries,
+  searchRowMatches,
+  searchTabMatches,
+  settingsSearchRows,
 } from "../src/features/settings/settings-search.ts";
 import { OWNER_ONLY_SETTINGS_TABS } from "../src/features/settings/settings-tab-visibility.ts";
 import { en } from "../src/i18n/locales/en.ts";
+import { foldSearchText as normalizeSearchText, searchTerms as searchTokens } from "../src/lib/search-match.ts";
 
 const UPDATE_ENTRY = "settings.about.updates";
 const INTERFACE_SCALE_ENTRY = "settings.appearance.custom.interfaceScale.label";
@@ -273,4 +277,81 @@ test("ML startup warmup is searchable in General for the owner on web and deskto
       assert.ok(!renderedSearchEntries(index, "general", "huggingface", false).includes(entry));
     }
   }
+});
+
+const translate = (key: string): string =>
+  key
+    .split(".")
+    .reduce<unknown>(
+      (node, part) => (node as Record<string, unknown>)?.[part],
+      en,
+    ) as string;
+
+function searchTab(tab: "personalization" | "resources", query: string): string[] {
+  const index = createSettingsSearchIndex({
+    desktop: false,
+    closeToTray: false,
+    menuBarIcon: false,
+  });
+  const rows = settingsSearchRows(
+    renderedSearchEntries(index, tab, "huggingface"),
+    tab,
+    translate,
+  );
+  const tabHaystack = normalizeSearchText(
+    tab === "personalization" ? "Personalization" : "System",
+  );
+  const tokens = searchTokens(query);
+  return rows
+    .filter((row) => searchRowMatches(row, tabHaystack, tokens))
+    .map((row) => row.label);
+}
+
+test("searching memory finds the learned memory rows, in render order", () => {
+  const hits = searchTab("personalization", "Memory");
+  for (const label of [
+    "Memory",
+    "Use memory",
+    "Memories for",
+    "Custom instructions",
+  ]) {
+    assert.ok(hits.includes(label), `"Memory" finds ${label}`);
+  }
+  assert.ok(hits.indexOf("Memory") < hits.indexOf("Custom instructions"));
+  assert.ok(searchTab("personalization", "remember facts").includes("Use memory"));
+  assert.ok(searchTab("personalization", "memories").includes("Use memory"));
+});
+
+test("every learned memory label is a rendered scroll target", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(
+    new URL(
+      "../src/features/settings/components/learned-memory-section.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  for (const label of ["Memory", "Use memory", "Memories for"]) {
+    assert.match(source, new RegExp(`(title|label)="${label}"`));
+  }
+});
+
+test("words match in any order and may name the tab", () => {
+  assert.ok(
+    searchTab("resources", "memory gpu").includes(
+      en.settings.resources.modelMemory.keepResident,
+    ),
+  );
+  assert.ok(searchTab("personalization", "personalization memory").includes("Use memory"));
+  assert.equal(searchTab("personalization", "personalization").length < 15, true);
+  assert.deepEqual(searchTab("personalization", "memory zzzz"), []);
+});
+
+test("search ignores case and accents", () => {
+  assert.equal(normalizeSearchText("Mémoire ÉLÈVE"), "memoire eleve");
+  assert.deepEqual(searchTokens("  Use   MEMORY "), ["use", "memory"]);
+  assert.ok(
+    searchTabMatches(normalizeSearchText("API keys"), searchTokens("keys api")),
+  );
+  assert.equal(searchTabMatches(normalizeSearchText("API keys"), []), false);
 });

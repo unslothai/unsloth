@@ -3,6 +3,11 @@
 
 import { modelErrorToast } from "@/lib/model-error-toast";
 import {
+  engineDisplayName,
+  engineForModel,
+  templateOverrideForEngine,
+} from "@/lib/managed-engine";
+import {
   CACHE_MISS_DOWNLOAD_DESCRIPTION,
   EMPTY_CACHE_MISS_WATCH,
   watchCacheMissDownload,
@@ -113,6 +118,7 @@ import {
   validateModel,
 } from "../api/chat-api";
 import { formatEta, formatRate } from "../utils/format-transfer";
+import { showLoadWarning } from "../utils/load-warning-toast";
 import {
   ownsModelLoadRun,
   releaseOwnedModelLoadRun,
@@ -150,7 +156,7 @@ import {
   type LoadingModelPick,
   type ReasoningEffort,
 } from "../stores/chat-runtime-store";
-import { clampReasoningEffortToLevels } from "../provider-capabilities";
+import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   applyActiveModelStatusToStore,
   clampLocalReasoningEffort,
@@ -221,6 +227,7 @@ import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   engineLaunchFieldsFrom,
   engineLaunchFieldsFromParams,
+  nonStackEngineFields,
 } from "../lib/engine-launch-fields";
 import type {
   ChatLoraSummary,
@@ -567,6 +574,7 @@ function toLoraSummary(lora: {
   export_type?: "lora" | "merged" | "gguf" | null;
   size_bytes?: number | null;
   audio_type?: string | null;
+  gguf_base?: string | null;
 }): ChatLoraSummary {
   const idTail = lora.adapter_path.split("/").filter(Boolean).at(-1) ?? "";
   const updatedAt =
@@ -581,6 +589,7 @@ function toLoraSummary(lora: {
     exportType: lora.export_type ?? undefined,
     sizeBytes: lora.size_bytes ?? null,
     audioType: lora.audio_type ?? null,
+    ggufBase: lora.gguf_base ?? null,
   };
 }
 
@@ -2275,6 +2284,7 @@ export function useChatModelRuntime() {
             engine_precision: stateBeforeUnload.params.enginePrecision ?? "auto",
             engine_parallelism: stateBeforeUnload.params.engineParallelism ?? "tensor",
             ...engineLaunchFieldsFromParams(stateBeforeUnload.params),
+            ...nonStackEngineFields(stateBeforeUnload.params.engine),
           };
           try {
             // Pre-flight validation avoids unloading a working model for a clearly invalid id.
@@ -2393,7 +2403,7 @@ export function useChatModelRuntime() {
             const loadRequest = (): LoadModelRequest => ({
               model_path: loadPath,
               ...loadEngineFields,
-              engine: isGguf ? "auto" : loadEngineFields.engine,
+              engine: engineForModel(loadEngineFields.engine, isGguf),
               hf_token: hfToken,
               max_seq_length: loadMaxSeqLength,
               load_in_4bit: loadEngineFields.engine === "auto" && loadIn4bitChoice,
@@ -2401,7 +2411,10 @@ export function useChatModelRuntime() {
               gguf_variant: ggufVariant ?? null,
               trust_remote_code: trustRemoteCode,
               approved_remote_code_fingerprint: approvedRemoteCodeFingerprint,
-              chat_template_override: effectiveChatTemplateOverride,
+              chat_template_override: templateOverrideForEngine(
+                engineForModel(loadEngineFields.engine, isGguf),
+                effectiveChatTemplateOverride,
+              ),
               cache_type_kv: loadKvCacheDtype,
               mlx_kv_quant: loadMlxKvQuant ?? null,
               mlx_int8_prefill: loadMlxInt8Prefill,
@@ -2473,7 +2486,7 @@ export function useChatModelRuntime() {
               }
               if (!engine) {
                 throw new Error(
-                  `${displayName} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineOffer.engines[0] === "sglang" ? "SGLang" : "vLLM"} in its run settings to load it.`,
+                  `${displayName} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineDisplayName(engineOffer.engines[0] ?? "vllm")} in its run settings to load it.`,
                 );
               }
               loadEngineFields = {
@@ -2786,9 +2799,11 @@ export function useChatModelRuntime() {
             const clampedReasoningEffort =
               reasoningStyle === "enable_thinking_effort" ||
               reasoningStyle === "reasoning_effort"
-                ? clampReasoningEffortToLevels(
+                ? reasoningEffortOnLoad(
                     existingReasoningEffort,
                     reasoningEffortLevels,
+                    loadResponse.reasoning_effort_default,
+                    !reloadingSameModel,
                   )
                 : clampLocalReasoningEffort(existingReasoningEffort);
             const nextReasoningEnabled = resolveReasoningEnabledOnLoad({
@@ -3385,6 +3400,7 @@ export function useChatModelRuntime() {
           }
         };
 
+        let shownPrelaunchWarning: string | null = null;
         const pollLoad = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
             if (progressInterval) clearInterval(progressInterval);
@@ -3393,6 +3409,11 @@ export function useChatModelRuntime() {
           try {
             const prog = await getLoadProgress();
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return;
+            if (prog?.warning && prog.warning !== shownPrelaunchWarning) {
+              // Shown during the load; the load response replaces or dismisses it (same toast id).
+              shownPrelaunchWarning = prog.warning;
+              showLoadWarning(prog.warning, "Loading with a warning");
+            }
             if (!prog || prog.phase == null) return;
             if (prog.phase === "ready") {
               if (progressInterval) clearInterval(progressInterval);

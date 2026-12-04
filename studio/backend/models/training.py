@@ -206,6 +206,11 @@ class TrainingStartRequest(BaseModel):
         None,
         description = "Server-verified model snapshot directory pinned for this run",
     )
+    gguf_variant: Optional[str] = Field(
+        None,
+        max_length = 512,
+        description = "GGUF quant (or file name) to train on when the selected model is a GGUF folder or repo",
+    )
 
     hf_dataset: Optional[str] = Field(None, description = "HuggingFace dataset identifier")
     dataset_known_cached: bool = Field(
@@ -558,6 +563,9 @@ class TrainingStartRequest(BaseModel):
     warmup_ratio: Optional[float] = Field(None, description = "Warmup ratio")
     max_steps: Optional[int] = Field(None, description = "Maximum training steps")
     save_steps: int = Field(100, description = "Steps between checkpoints")
+    save_total_limit: int = Field(
+        2, ge = 0, le = 100, description = "How many checkpoints to keep; 0 keeps every one"
+    )
     # NaN clears _check_weight_decay's 0..10 range check (every comparison with it is False), so it is refused here.
     weight_decay: float = Field(0.001, allow_inf_nan = False, description = "Weight decay")
     # Reject inf too: JSON 1e309 parses to inf, which passes ge=0 but never binds the clip.
@@ -1279,7 +1287,13 @@ class DiffusionTrainingStartRequest(BaseModel):
         ),
     )
     save_total_limit: int = Field(
-        2, ge = 0, le = 100, description = "How many checkpoints to keep; 0 keeps every one"
+        2,
+        ge = 0,
+        le = 100,
+        description = (
+            "How many checkpoints to keep during training. 0 keeps every checkpoint and "
+            "moves them into a completed-checkpoints folder when the run finishes."
+        ),
     )
     sample_every: int = Field(
         0,

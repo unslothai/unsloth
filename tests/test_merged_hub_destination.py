@@ -208,6 +208,7 @@ def saving(monkeypatch, tmp_path):
         "_honours_safe_serialization",
         "_assert_export_target_is_not_base_with_lora_layers",
         "_refuse_unsaveable_text_core",
+        "_assert_merge_has_adapter_layers",
         "_cast_state_dict_16bit",
         "_requests_float32",
         "_collect_garbage",
@@ -225,6 +226,7 @@ def saving(monkeypatch, tmp_path):
         "_write_trained_gemma_rope",
         "_is_main_rank",
         "_merge_base_resolver",
+        "_inkling2_writer_saves",
     }
     nodes = []
     for node in tree.body:

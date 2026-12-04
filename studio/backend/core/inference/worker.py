@@ -273,6 +273,11 @@ def _exit_after_shutdown(resp_queue: Any) -> None:
         stop_worker_stderr_mirror()
     except Exception:
         pass
+    try:
+        from utils.gpu_exit_drain import drain_gpu_before_exit
+        drain_gpu_before_exit(0)
+    except Exception:
+        pass
     os._exit(0)
 
 

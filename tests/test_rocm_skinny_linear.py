@@ -33,7 +33,7 @@ def _load(hip = "7.0", env = None):
         "UNSLOTH_CUDA_SKINNY_LINEAR": "1",
         **(env or {}),
     }
-    old_hip, old_cuda = torch.version.hip, torch.version.cuda
+    old_hip, old_cuda, old_tag = torch.version.hip, torch.version.cuda, torch.version.__version__
     old_env = {k: os.environ.get(k) for k in env}
     # None: the variable is unset, so the module's own default applies.
     for k, v in env.items():
@@ -43,13 +43,19 @@ def _load(hip = "7.0", env = None):
             os.environ[k] = v
     torch.version.hip = hip
     torch.version.cuda = (old_cuda or "12.8") if hip is None else None
+    if hip is None:  # is_rocm_torch also reads the +rocm tag, so strip it too
+        torch.version.__version__ = old_tag.split("+")[0]
     try:
         spec = importlib.util.spec_from_file_location("_rsl_under_test", KERNEL)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
     finally:
-        torch.version.hip, torch.version.cuda = old_hip, old_cuda
+        torch.version.hip, torch.version.cuda, torch.version.__version__ = (
+            old_hip,
+            old_cuda,
+            old_tag,
+        )
         for k, v in old_env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -90,6 +96,8 @@ def test_cuda_build_loads_triton_kernel_unless_disabled():
 )
 def test_cuda_arch_gate(monkeypatch, env, cc, want):
     mod = _load(hip = None, env = {"UNSLOTH_CUDA_SKINNY_LINEAR": env})
+    if want and cc[0] >= 10:
+        want = mod._triton_version() >= mod._blackwell_triton_floor(cc)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: cc)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     assert mod.skinny_linear_supported(torch.device("cuda", 0)) is want
@@ -386,6 +394,7 @@ _INTERP_SPLIT_K = textwrap.dedent(
     os.environ["TRITON_INTERPRET"] = "1"
     import torch
     torch.version.hip, torch.version.cuda = None, torch.version.cuda or "12.8"
+    torch.version.__version__ = torch.version.__version__.split("+")[0]
     spec = importlib.util.spec_from_file_location("rsl", sys.argv[1])
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     # N = 100: two projection column tiles (the second does not store X @ A^T) and a partial last reduce tile.
@@ -926,6 +935,40 @@ def test_sum_only_reduce_gets_fixed_lora_arguments(hip):
         assert a[1] is a[0], "B is not the partials buffer"
         keys.add((a[5], a[6], a[7], a[10], k["BLOCK_R"]))
     assert keys == {(0, 0, 0, 0.0, 16)}, keys
+
+
+@pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
+@pytest.mark.parametrize("hip", ["7.0", None])
+def test_split_k_lora_after_reduce_by_rank(hip):
+    mod = _load(hip = hip)
+    calls = []
+
+    class Rec:
+        def __init__(self, name):
+            self.name = name
+
+        def __getitem__(self, grid):
+            return lambda *a, **k: calls.append((self.name, k))
+
+    mod._skinny_linear_kernel = Rec("main")
+    mod._splitk_reduce_kernel = Rec("reduce")
+    X, W = torch.randn(4, 512).half(), torch.randn(64, 512).half()
+    got = {}
+    for R in (16, 32, 48, 64, 128):
+        calls.clear()
+        mod._launch(
+            X,
+            W,
+            torch.randn(R, 512).half(),
+            torch.randn(64, R).half(),
+            2.0,
+            None,
+            (64, 64, 2, 2, 2),
+        )
+        ((_, k),) = [c for c in calls if c[0] == "reduce"]
+        got[R] = k["LORA_IN_REDUCE"]
+    want = {R: (hip is None or R > 32) for R in got}
+    assert got == want, got
 
 
 def test_launch_oom_and_device_errors_raise_and_do_not_latch(monkeypatch):

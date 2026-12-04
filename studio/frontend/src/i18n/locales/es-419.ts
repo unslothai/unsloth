@@ -696,6 +696,12 @@ export const es419 = {
         "No se pudieron borrar los datos de sitios. Inténtalo de nuevo.",
     },
   },
+  toolApproval: {
+    sandboxed: "Se queda en el sandbox del sistema. Solo puede ver: {paths}.",
+    sandboxedNoPaths: "Se queda en el sandbox del sistema. Las rutas que nombra quedan ocultas.",
+    readOnly: "{path} (solo lectura)",
+    writable: "{path} (con escritura)",
+  },
   computerUse: {
     label: "Uso de la computadora",
     pill: "Computadora",
@@ -1184,6 +1190,39 @@ export const es419 = {
       actions: "Acciones",
       chat: "Chat",
       searchChats: "Buscar chats...",
+      loadedModels: "Modelos cargados",
+      unloadModel: "Descargar",
+      unloadingModel: "Descargando...",
+      unloadAllModels: "Descargar todos los modelos cargados ({count})",
+      unloadAllSuccess: "Se descargaron {count} modelos",
+      unloadAllPartial: "Se descargaron {succeeded} de {attempted} modelos",
+      unloadAllFailed: "No se pudieron descargar los modelos cargados",
+      quickControls: "Controles rápidos",
+      switchChatModel: "Cambiar modelo de chat",
+      toggleMcp: "MCP",
+      manageMcpServers: "Administrar servidores MCP",
+      toggleSkills: "Habilidades",
+      permissionModePrefix: "Permisos:",
+      permissionAsk: "Pedir aprobación",
+      permissionAuto: "Aprobar por mí",
+      permissionOff: "Ejecutar automáticamente",
+      permissionSwitched: "Modo de permisos configurado en {mode}",
+      mcpEnabledToast: "MCP activado para el chat",
+      mcpDisabledToast: "MCP desactivado para el chat",
+      skillsEnabledToast: "Habilidades activadas",
+      skillsDisabledToast: "Habilidades desactivadas",
+      statusOn: "Activado",
+      statusOff: "Desactivado",
+      statusActive: "Activo",
+      scheduledTasks: "Tareas programadas",
+      runTaskNow: "Ejecutar ahora",
+      taskRunning: "Ejecutando...",
+      taskPaused: "En pausa",
+      taskTriggered: "Se inició \"{name}\"",
+      newTemporaryChat: "Nuevo chat temporal",
+      toggleSidebar: "Alternar barra lateral",
+      findInPage: "Buscar en la página",
+      keyboardShortcuts: "Atajos de teclado",
     },
     search: {
       placeholder: "Buscar",
@@ -1906,6 +1945,9 @@ export const es419 = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "No se pudieron cargar las carpetas de confianza.",
       trustedFoldersSaveError: "No se pudieron guardar las carpetas de confianza.",
+      trustedFoldersAdd: "Agregar carpeta",
+      trustedFoldersChooseTitle: "Elegir una carpeta de confianza",
+      trustedFoldersInvalidPathError: "No se pueden agregar carpetas cuyas rutas contengan saltos de línea o espacios al principio o al final.",
     },
     debugging: {
       description: "Lee los registros de Unsloth sin salir de la aplicación.",
@@ -3255,6 +3297,16 @@ export const es419 = {
           "Dónde se guardan los modelos descargados. Cámbiala para mantener los modelos fuera de la unidad del sistema. Solo se aplica a las descargas nuevas. Los modelos que ya tienes se quedan donde están.",
         modelsFolderKeywords:
           "modelos models carpeta folder directorio directory ruta path ubicación location descarga descargas download downloads caché cache almacenamiento storage disco disk unidad drive mover move reubicar relocate hugging face",
+        projectsFolder: {
+          label: "Ubicación predeterminada para proyectos nuevos",
+          description: "Donde se crean los espacios de trabajo de los proyectos nuevos. Los proyectos existentes permanecen en su ubicación.",
+          chooseTitle: "Elegir carpeta de proyectos",
+          chooseAction: "Usar para proyectos nuevos",
+          saved: "Carpeta de proyectos actualizada",
+          loadError: "No se pudo cargar la carpeta de proyectos",
+          saveError: "No se pudo actualizar la carpeta de proyectos",
+          keywords: "Carpeta de proyectos projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Solo las descargas nuevas",
         environmentManaged:
           "Administrado por la variable de entorno {variable}.",
@@ -3539,6 +3591,7 @@ export const es419 = {
         chatWithFiles: "Chatear con archivos (RAG)",
         mcp: "MCP",
         skills: "Skills",
+        memory: "Memoria",
         savedPrompts: "Prompts guardados",
         compareChat: "Comparar chats",
         exportChat: "Exportar chat",
@@ -3681,6 +3734,15 @@ export const es419 = {
           "Incluye la fecha de hoy para que la búsqueda y la investigación encuentren fuentes recientes.",
         loadError: "No se pudo cargar la configuración de la fecha actual",
         saveError: "No se pudo actualizar la configuración de la fecha actual",
+      },
+      globalSystemPrompt: {
+        label: "Prompt del sistema global",
+        description: "Se envía a cada modelo antes del prompt del sistema de la configuración de ejecución.",
+        edit: "Abrir editor",
+        placeholder: "Por ejemplo: Responde en inglés británico y sé breve.",
+        dialogTitle: "Prompt del sistema global",
+        dialogDescription: "Se aplica a todos los chats y modelos, antes del prompt del sistema propio de cada modelo.",
+        helperText: "Al guardar, se aplica desde el próximo mensaje en cada chat.",
       },
       tools: {
         visibility: "Llamadas a herramientas",
@@ -4614,7 +4676,10 @@ export const es419 = {
       reasonTypeMismatch:
         "Este modelo no coincide con el tipo de entrenamiento seleccionado en el paso anterior.",
       reasonEmptyId: "Ingresa un ID de modelo o una ruta de modelo local.",
-      reasonGguf: "Los modelos GGUF no se pueden usar para entrenar.",
+      reasonGguf:
+        "Solo se puede entrenar un GGUF que ya esté descargado en este dispositivo. Descárgalo primero en Chat.",
+      reasonGgufNeedsLora:
+        "Entrenar con un GGUF entrena una LoRA sobre los pesos del propio GGUF. Elige LoRA como método de entrenamiento.",
       reasonAdapter:
         "Las salidas de adaptadores no se pueden usar como modelos base de entrenamiento.",
       reasonNotTrainable: "Este modelo del dispositivo no se puede entrenar.",
@@ -4990,6 +5055,10 @@ export const es419 = {
         "Número de pasadas completas sobre el conjunto de datos. Usa 0 para ejecutar por pasos máximos.",
       saveSteps: "Pasos entre guardados",
       saveStepsTooltip: "Guarda un checkpoint cada N pasos. 0 para desactivar.",
+      keepLatestCheckpoints: "Limitar checkpoints",
+      keepLatestCheckpointsTooltip:
+        "Conserva la cantidad indicada de checkpoints recientes y elimina los más antiguos. Desactiva esta opción para conservarlos todos.",
+      checkpointLimit: "Checkpoints que se conservarán",
       evalSteps: "Pasos entre evaluaciones",
       evalStepsTooltip:
         "Fracción del total de pasos de entrenamiento entre evaluaciones (0-1). Usa 0 para desactivar la evaluación. P. ej. 0.01 = evaluar cada 1 % de los pasos.",
@@ -5497,7 +5566,7 @@ export const es419 = {
       autoDescription:
         "Comienza cuando el modelo está cargado. Escribir nunca inicia una descarga.",
       saveHistory: "Guardar historial",
-      saveHistoryDescription: "Se guarda solo en este navegador.",
+      saveHistoryDescription: "Se guarda en Unsloth y se comparte en todos tus dispositivos.",
       showPrompt: "Mostrar prompt",
       showPromptDescription:
         "Consulta las instrucciones exactas enviadas al modelo.",
@@ -5506,7 +5575,7 @@ export const es419 = {
         "Muestra la ortografía original de cada nombre después de él, como डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "No se guardó en el historial: el almacenamiento del navegador está lleno.",
+      notSaved: "No se guardó en el historial.",
       title: "Historial",
       search: "Buscar en el historial",
       empty: "Tus traducciones aparecen aquí.",
@@ -5514,7 +5583,7 @@ export const es419 = {
       clearAll: "Borrar todo",
       clearTitle: "¿Borrar el historial de traducciones?",
       clearDescription:
-        "Esto elimina todas las traducciones guardadas de este navegador.",
+        "Esto elimina todas las traducciones guardadas en todos tus dispositivos.",
       delete: "Eliminar traducción",
       export: "Exportar",
       chatRecent: "Chatear con las traducciones recientes",
@@ -5619,15 +5688,13 @@ export const es419 = {
       projectNone: "Ninguno",
       model: "Modelo",
       modelLoaded: "El modelo que esté cargado",
-      modelOnDevice: "En este dispositivo",
       modelNote:
         "Si este modelo no está cargado cuando se ejecuta la tarea, Unsloth pregunta primero.",
       modelNoteAllowed:
         "Cambia a este modelo solo mientras no usas Unsloth y luego vuelve al que tenías.",
-      modelEmpty:
-        "Descarga un modelo en Model Hub o agrega una conexión para elegir otro.",
       modelMissing: "{model} (no está en este dispositivo)",
       modelIncompatible: "{model} (no admite salida de texto)",
+      modelAdapter: "{model} es un adaptador. Elige el modelo en el que lo fusionaste o al que lo exportaste.",
       allowLoad: "Cambiar automáticamente cuando no esté",
       allowLoadHint:
         "Cuando toca esta tarea y no has usado Unsloth en 5 minutos, carga este modelo sin preguntar, ejecuta la tarea y luego vuelve al modelo que tenías. Si estás usando Unsloth o entrenando en ese momento, la ejecución se omite y tu modelo no se toca. Si está desactivado, Unsloth pregunta antes de cargarlo.",

@@ -22,6 +22,7 @@ import os
 import threading
 from functools import lru_cache
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 CUTLASS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS"
 CUTLASS_LIB_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_LIB"
@@ -736,7 +737,15 @@ def paired_cost_us(fns: dict, base_name: str) -> dict:
     video: the CUTLASS tiles won every H3 shape alone, sustained, yet the step ran 13% slower on them (SM clock 1240 ->
     1035 MHz at the same 291 W)."""
     base = fns[base_name]
-    pairs = {name: (lambda fn = fn: (fn(), base())) for name, fn in fns.items()}
+
+    def pair(fn: Callable) -> Callable:
+        def run() -> None:
+            fn()
+            base()
+
+        return run
+
+    pairs = {name: pair(fn) for name, fn in fns.items()}
     t = time_sustained_us(pairs)
     half = t[base_name] / 2.0
     return {name: (half if name == base_name else us - half) for name, us in t.items()}
@@ -747,6 +756,10 @@ STEP_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK"
 _STEP_SETTLE_S = 1.0
 _STEP_MEASURE_S = 1.0
 _STEP_PAIRS = 3
+# Device work per unit; a request waits ~2 units (two in flight).
+_STEP_UNIT_S = 0.025
+# After this many interrupted tries, a pair ignores waiting renders; short idle gaps still get a verdict.
+_STEP_YIELDS = 3
 # CUTLASS keeps its tiles unless its median round is this much slower than Triton
 _STEP_VETO = 0.01
 
@@ -771,43 +784,83 @@ def _clock_power(index: Any) -> tuple:
     return mhz, w
 
 
+class StepYield(Exception):
+    """Raised when ``stop()`` asks to yield; the partial timing is dropped."""
+
+
 def time_round_us(
     fn: Callable,
     index: Any = None,
     settle_s: float = _STEP_SETTLE_S,
     measure_s: float = _STEP_MEASURE_S,
+    stop: Optional[Callable[[], bool]] = None,
 ) -> dict:
     """``{"us", "mhz", "w"}`` per round of ``fn`` (one step's int8 GEMMs), ``settle_s`` untimed then ~``measure_s`` timed.
 
     Per-shape races (0.25 s) miss power-cap droop: RTX 6000 Ada, MiniMax-H3-Image 2048^2, tiles won every race yet the
     render ran 8% slower (SM 1480 -> 1340 MHz)."""
+    import collections
     import time
 
     import torch
 
+    parts = list(getattr(fn, "parts", None) or (fn,))
+    marks: collections.deque = collections.deque()
+    unit = [1]
+    since = [0]
+    mhz, w = [], []
+    sample = [None, 0.0]
+
+    def submit(part: Callable) -> None:
+        part()
+        since[0] += 1
+        if since[0] < unit[0]:
+            return
+        since[0] = 0
+        ev = torch.cuda.Event()
+        ev.record()
+        marks.append(ev)
+        if len(marks) < 2:
+            return
+        marks.popleft().synchronize()
+        if sample[0] is not None and time.perf_counter() - sample[1] >= 0.02:
+            sample[1] = time.perf_counter()
+            c, p = _clock_power(index)
+            if c is not None:
+                mhz.append(c)
+            if p is not None:
+                w.append(p)
+        if stop is not None and stop():
+            marks.clear()
+            torch.cuda.synchronize()
+            raise StepYield()
+
     start, end = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
     rounds, t0 = 0, time.perf_counter()
     while True:
-        fn()
-        torch.cuda.synchronize()
+        for part in parts:
+            submit(part)
         rounds += 1
+        if rounds == 1:
+            torch.cuda.synchronize()
+            per_part = (time.perf_counter() - t0) / len(parts)
+            unit[0] = max(1, int(_STEP_UNIT_S / max(per_part, 1e-6)))
         if time.perf_counter() - t0 >= settle_s and rounds >= 2:
             break
+    torch.cuda.synchronize()
+    marks.clear()
     per_round = (time.perf_counter() - t0) / rounds
     n = max(2, int(measure_s / max(per_round, 1e-6)))
+    sample[0] = True
     start.record()
     for _ in range(n):
-        fn()
+        for part in parts:
+            submit(part)
     end.record()
-    mhz, w = [], []
-    while not end.query():
-        c, p = _clock_power(index)
-        if c is not None:
-            mhz.append(c)
-        if p is not None:
-            w.append(p)
-        time.sleep(0.02)
     end.synchronize()
+    if not mhz:
+        c, p = _clock_power(index)
+        mhz, w = ([c] if c is not None else []), ([p] if p is not None else [])
     return {
         "us": start.elapsed_time(end) * 1000.0 / n,
         "mhz": round(sum(mhz) / len(mhz)) if mhz else None,
@@ -956,7 +1009,7 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
         key = (index, int(weight_q.shape[0]), int(weight_q.shape[1]))
         if key in _NATIVE_PLAN:
             return
-        if torch.cuda.is_current_stream_capturing() or torch.compiler.is_compiling():
+        if torch.cuda.is_current_stream_capturing() or _thread_compiling():
             return
         _NATIVE_PLAN[key] = {}
         if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
@@ -1033,7 +1086,7 @@ def _native_cache_put(index: int, key: tuple, entry: dict) -> None:
 def native_tile(xq: Any, weight_q: Any, x_scale: Any, w_scale: Any) -> Optional[int]:
     import torch
 
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return None
     entry = _NATIVE_PLAN.get(
         (weight_q.device.index, int(weight_q.shape[0]), int(weight_q.shape[1]))

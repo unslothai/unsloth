@@ -465,11 +465,17 @@ def test_active_model_config_round_trips_gpu_fields():
         assert field in src, field
     flat = " ".join(src.split())
     assert "if (!isGguf) {" in flat and ": base; }" in flat
-    managed = flat.split('engine === "vllm" || engine === "sglang" ? { ...base,', 1)
+    managed = flat.split("isManagedEngineId(engine) ? { ...base,", 1)
     assert len(managed) == 2
     assert "selectedGpuIds, selectedGpuIndexKind" in managed[1].split("}", 1)[0]
     assert "loadedLlamaExtraArgs != null" in src
     assert "llamaExtraArgs: [...loadedLlamaExtraArgs]" in src
+    assert (
+        '"auto"'
+        in _read("lib/managed-engine.ts")
+        .split("export function isManagedEngineId", 1)[1]
+        .split("}", 1)[0]
+    )
     assert "useActiveModelConfig(" in _read("features/chat/chat-page.tsx")
     shared = _read("features/model-picker/model-config/config-signature.ts")
     assert "export function gpuFieldsSignature" in shared
@@ -2578,8 +2584,11 @@ def test_a_native_leased_gguf_is_not_mirrored_to_the_server():
     assert (
         "return display_model_id, (None if native_grant_backed else model_id)" in inference
     ), "why the checkpoint is only a display name"
-    models = _read_backend("routes/models.py")
-    assert "display_name = gguf_file.stem," in models, "why the name is never an index key"
+    common = _read_backend("hub/services/models/common.py")
+    assert (
+        "display_name = display_name or (scan_path.stem if scan_path.is_file() else scan_path.name),"
+        in common
+    ), "why the name is never an index key"
 
 
 def test_evicted_local_configs_drop_their_server_overrides():

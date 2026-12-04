@@ -16,6 +16,7 @@ import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 import multiprocessing as mp
 import queue
@@ -2905,6 +2906,9 @@ class InferenceOrchestrator:
                     or not managed.alive()
                 ):
                     raise RuntimeError("Model load cancelled")
+                if getattr(managed, "server", None) is not None:
+                    from core.inference.managed_engine import served_template_options
+                    options = served_template_options(options, managed.served_template, model)
                 self.models[model] = {
                     "engine": engine,
                     "engine_parallelism": (options or {}).get("parallelism", "tensor"),
@@ -2931,6 +2935,7 @@ class InferenceOrchestrator:
                     "tensor_parallel": len(gpu_ids or [0]) > 1
                     and (options or {}).get("parallelism", "tensor") == "tensor",
                     "supports_tools": bool((options or {}).get("tool_parser")),
+                    "engine_tool_parser": (options or {}).get("tool_parser"),
                     "reasoning_flags": (options or {}).get("reasoning_flags"),
                 }
                 self.active_model_name = model
@@ -3267,7 +3272,7 @@ class InferenceOrchestrator:
         context_length = int(model_info.get("context_length") or 0)
         if (
             context_overflow != "truncate_oldest"
-            or not (model_info.get("is_mlx") or model_info.get("engine") in ("vllm", "sglang"))
+            or not (model_info.get("is_mlx") or is_managed_engine(model_info.get("engine")))
             or context_length <= 1
         ):
             return unchanged
@@ -3295,8 +3300,7 @@ class InferenceOrchestrator:
                 _keeps_compaction_boundary,
                 _memory_tool_withheld,
                 _records_boundary,
-                _sticky_compaction_manual,
-                _sticky_compaction_state,
+                _sticky_compaction_details,
             )
 
             if messages_without_unpriced_media(conversation) is not conversation:
@@ -3364,8 +3368,8 @@ class InferenceOrchestrator:
                 # A plain turn carries no catalogue to read; the route answered for it.
                 tools_withheld = tool_loop and _memory_tool_withheld(thread_id, tools),
             )
-            sticky, sticky_is_checkpoint = (
-                _sticky_compaction_state(
+            sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
+                _sticky_compaction_details(
                     thread_id,
                     request_branch,
                     context_policy = context_policy,
@@ -3373,18 +3377,7 @@ class InferenceOrchestrator:
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 if replay_boundary
-                else (0, False)
-            )
-            sticky_manual = (
-                sticky > 0
-                and sticky_is_checkpoint
-                and _sticky_compaction_manual(
-                    thread_id,
-                    request_branch,
-                    context_policy = context_policy,
-                    can_reset = can_reset,
-                    compaction_headroom_ratio = compaction_headroom_ratio,
-                )
+                else (0, False, False, False)
             )
             fit_kwargs = dict(
                 max_tokens = fit_max_tokens,
@@ -3397,6 +3390,8 @@ class InferenceOrchestrator:
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = sticky_is_checkpoint,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = request_branch,
                 force_reset = force_reset,
                 **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
             )

@@ -19,13 +19,15 @@ type StoredMessage = {
   parentId: string | null;
   createdAt: number;
   role: string;
-  content: string;
+  content: unknown;
+  attachments?: unknown;
 };
 
 type FineTuneExport = {
   lines: string[];
   conversations: number;
   skipped: number;
+  mediaOnlyExchanges: number;
 };
 
 const SOURCE = readSrc(
@@ -184,4 +186,250 @@ test("chat fine-tune data uses the reply a closed chat was left on", async () =>
       ],
     ],
   );
+});
+
+const PIXEL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXxoAAAAASUVORK5CYII=";
+
+const mediaOnlyPrompts: Record<string, Partial<StoredMessage>> = {
+  "an image": { content: [{ type: "image", image: PIXEL }] },
+  "an attached image": {
+    content: [],
+    attachments: [
+      {
+        id: "pixel",
+        type: "image",
+        name: "pixel.png",
+        contentType: "image/png",
+        content: [{ type: "image", image: PIXEL }],
+      },
+    ],
+  },
+  audio: {
+    content: [{ type: "audio", audio: { data: "AAAA", format: "wav" } }],
+  },
+};
+
+function chatWithMediaOnlyPrompt(prompt: Partial<StoredMessage>) {
+  const messages = storedMessages([
+    ["u1", null, "user", "Name one animal."],
+    ["a1", "u1", "assistant", "Penguins."],
+    ["u2", "a1", "user", ""],
+    ["a2", "u2", "assistant", "The picture shows a white pixel."],
+    ["u3", "a2", "user", "Name another."],
+    ["a3", "u3", "assistant", "Tigers."],
+  ]);
+  Object.assign(messages[2], prompt);
+  return messages;
+}
+
+for (const [name, prompt] of Object.entries(mediaOnlyPrompts)) {
+  test(`chat fine-tune data leaves out a prompt with only ${name}, and its reply, in every format`, async () => {
+    const build = loadBuilder({ chat: chatWithMediaOnlyPrompt(prompt) });
+    const results = await Promise.all(
+      ["openai", "sharegpt", "alpaca"].map(async (format) => [
+        format,
+        await build(format),
+      ] as const),
+    );
+    const exported = Object.fromEntries(
+      results.map(([format, result]) => [
+        format,
+        [...result.lines].map((line) => JSON.parse(line)),
+      ]),
+    );
+    assert.deepEqual(exported, {
+      openai: [
+        {
+          messages: [
+            { role: "user", content: "Name one animal." },
+            { role: "assistant", content: "Penguins." },
+            { role: "user", content: "Name another." },
+            { role: "assistant", content: "Tigers." },
+          ],
+        },
+      ],
+      sharegpt: [
+        {
+          conversations: [
+            { from: "human", value: "Name one animal." },
+            { from: "gpt", value: "Penguins." },
+            { from: "human", value: "Name another." },
+            { from: "gpt", value: "Tigers." },
+          ],
+        },
+      ],
+      alpaca: [
+        { instruction: "Name one animal.", input: "", output: "Penguins." },
+        {
+          instruction: "Name another.",
+          input: "User: Name one animal.\nAssistant: Penguins.",
+          output: "Tigers.",
+        },
+      ],
+    });
+    for (const [, result] of results) {
+      assert.equal(result.conversations, 1);
+      assert.equal(result.skipped, 0);
+      assert.equal(result.mediaOnlyExchanges, 1);
+    }
+  });
+}
+
+test("chat fine-tune data leaves out a text prompt sent together with a media-only one", async () => {
+  const messages = storedMessages([
+    ["u1", null, "user", "Name one animal."],
+    ["a1", "u1", "assistant", "Penguins."],
+    ["u2", "a1", "user", "What is in this picture?"],
+    ["u2b", "u2", "user", ""],
+    ["a2", "u2b", "assistant", "A white pixel."],
+    ["u3", "a2", "user", "Name another."],
+    ["a3", "u3", "assistant", "Tigers."],
+  ]);
+  Object.assign(messages[3], mediaOnlyPrompts["an image"]);
+  const result = await loadBuilder({ chat: messages })("openai");
+  assert.deepEqual(
+    [...result.lines].map((line) => JSON.parse(line).messages),
+    [
+      [
+        { role: "user", content: "Name one animal." },
+        { role: "assistant", content: "Penguins." },
+        { role: "user", content: "Name another." },
+        { role: "assistant", content: "Tigers." },
+      ],
+    ],
+  );
+  assert.equal(result.mediaOnlyExchanges, 1);
+});
+
+test("chat fine-tune data leaves out a text prompt left pending across a system instruction before a media-only one", async () => {
+  const messages = storedMessages([
+    ["u1", null, "user", "Describe this picture"],
+    ["s1", "u1", "system", "Answer in Spanish."],
+    ["u2", "s1", "user", ""],
+    ["a2", "u2", "assistant", "Un píxel blanco."],
+    ["u3", "a2", "user", "2+2?"],
+    ["a3", "u3", "assistant", "4"],
+  ]);
+  Object.assign(messages[2], mediaOnlyPrompts["an image"]);
+  const result = await loadBuilder({ chat: messages })("openai");
+  assert.deepEqual(JSON.parse(result.lines[0]).messages, [
+    { role: "system", content: "Answer in Spanish." },
+    { role: "user", content: "2+2?" },
+    { role: "assistant", content: "4" },
+  ]);
+});
+
+for (const role of ["system", "assistant"]) {
+  test(`chat fine-tune data does not merge the next prompt into a media-only exchange split by a blank ${role} turn`, async () => {
+    const messages = storedMessages([
+      ["u1", null, "user", "Describe this picture"],
+      ["b1", "u1", role, ""],
+      ["u2", "b1", "user", ""],
+      ["a2", "u2", "assistant", "A white pixel."],
+      ["u3", "a2", "user", "2+2?"],
+      ["a3", "u3", "assistant", "4"],
+    ]);
+    Object.assign(messages[2], mediaOnlyPrompts["an image"]);
+    const result = await loadBuilder({ chat: messages })("openai");
+    assert.deepEqual(
+      [...result.lines].map((line) => JSON.parse(line).messages),
+      [
+        [
+          { role: "user", content: "2+2?" },
+          { role: "assistant", content: "4" },
+        ],
+      ],
+    );
+    assert.equal(result.mediaOnlyExchanges, 1);
+  });
+}
+
+test("chat fine-tune data keeps the next exchange after a media-only prompt with a blank reply", async () => {
+  const messages = storedMessages([
+    ["u1", null, "user", ""],
+    ["a1", "u1", "assistant", ""],
+    ["u2", "a1", "user", "2+2?"],
+    ["a2", "u2", "assistant", "4"],
+  ]);
+  Object.assign(messages[0], mediaOnlyPrompts["an image"]);
+  const result = await loadBuilder({ chat: messages })("openai");
+  assert.deepEqual(JSON.parse(result.lines[0]).messages, [
+    { role: "user", content: "2+2?" },
+    { role: "assistant", content: "4" },
+  ]);
+  assert.equal(result.mediaOnlyExchanges, 1);
+});
+
+test("chat fine-tune data keeps a system instruction sent after a media-only exchange", async () => {
+  const messages = storedMessages([
+    ["u1", null, "user", "Name one animal."],
+    ["a1", "u1", "assistant", "Penguins."],
+    ["u2", "a1", "user", ""],
+    ["a2", "u2", "assistant", "A white pixel."],
+    ["s1", "a2", "system", "Answer in Spanish."],
+    ["u3", "s1", "user", "Hello"],
+    ["a3", "u3", "assistant", "Hola"],
+  ]);
+  Object.assign(messages[2], mediaOnlyPrompts["an image"]);
+  const build = loadBuilder({ chat: messages });
+  const parse = async (format: string) =>
+    [...(await build(format)).lines].map((line) => JSON.parse(line));
+  assert.deepEqual(await parse("openai"), [
+    {
+      messages: [
+        { role: "user", content: "Name one animal." },
+        { role: "assistant", content: "Penguins." },
+        { role: "system", content: "Answer in Spanish." },
+        { role: "user", content: "Hello" },
+        { role: "assistant", content: "Hola" },
+      ],
+    },
+  ]);
+  assert.deepEqual((await parse("sharegpt"))[0].conversations[2], {
+    from: "system",
+    value: "Answer in Spanish.",
+  });
+  assert.deepEqual((await parse("alpaca"))[1], {
+    instruction: "Hello",
+    input: "Answer in Spanish.\n\nUser: Name one animal.\nAssistant: Penguins.",
+    output: "Hola",
+  });
+});
+
+test("chat fine-tune data counts media-only exchanges in chats it skips", async () => {
+  const imageOnly = storedMessages([
+    ["u1", null, "user", ""],
+    ["a1", "u1", "assistant", "A white pixel."],
+    ["u2", "a1", "user", ""],
+    ["u2b", "u2", "user", ""],
+    ["a2", "u2b", "assistant", "Two white pixels."],
+  ]);
+  for (const i of [0, 2, 3]) {
+    Object.assign(imageOnly[i], mediaOnlyPrompts["an image"]);
+  }
+  const result = await loadBuilder({
+    image: imageOnly,
+    text: storedMessages([
+      ["u1", null, "user", "Name one animal."],
+      ["a1", "u1", "assistant", "Penguins."],
+    ]),
+  })("openai");
+  assert.equal(result.conversations, 1);
+  assert.equal(result.skipped, 1);
+  assert.equal(result.mediaOnlyExchanges, 2);
+});
+
+test("chat fine-tune data keeps a prompt with text and an attached image", async () => {
+  const messages = storedMessages([
+    ["u1", null, "user", "Describe this picture."],
+    ["a1", "u1", "assistant", "A white pixel."],
+  ]);
+  messages[0].attachments = mediaOnlyPrompts["an attached image"].attachments;
+  const result = await loadBuilder({ chat: messages })("openai");
+  assert.deepEqual(JSON.parse(result.lines[0]).messages, [
+    { role: "user", content: "Describe this picture." },
+    { role: "assistant", content: "A white pixel." },
+  ]);
+  assert.equal(result.mediaOnlyExchanges, 0);
 });

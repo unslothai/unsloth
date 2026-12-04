@@ -2364,6 +2364,8 @@ def _mask_coordinates(builder):
     tensor in the `q_length` slot. Unknown signature: no coordinates, and the
     helper falls back to the tail.
     """
+    import torch
+
     try:
         names = list(inspect.signature(builder).parameters)
     except Exception:
@@ -2381,11 +2383,8 @@ def _mask_coordinates(builder):
         cache_position = arg("cache_position")
         q_offset = arg("q_offset")
         q_length = arg("q_length")
-        if (
-            cache_position is None
-            and getattr(q_length, "dim", None) is not None
-            and q_length.dim() == 1
-        ):
+        # Not getattr(q_length, "dim"): Dynamo graph-breaks on hasattr of a SymInt q_length.
+        if cache_position is None and isinstance(q_length, torch.Tensor) and q_length.dim() == 1:
             cache_position = q_length
         if cache_position is None and q_offset is None and has_q_offset:
             q_offset = 0
@@ -10988,6 +10987,8 @@ _PEFT_MOE_NAMED_NOT_FUSED = frozenset(
         "granitemoehybrid",
         "granitemoeshared",
         "qwen3_5_moe_text",
+        # transformers (main, December 2026) maps it to qwen4_exp_text, built from qwen3_5_moe_text.
+        "qwen4_moe_text",
         # Keyed by class name: Qwen3-Omni MoE thinkers alias a dense thinker that peft skips.
         "Qwen3OmniMoeThinkerForConditionalGeneration",
         "Qwen3OmniMoeThinkerModel",

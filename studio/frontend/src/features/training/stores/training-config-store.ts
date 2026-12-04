@@ -1175,6 +1175,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         }
         if (selectionChanged) Object.assign(patch, resolveTrainingToggleDefaults({ ...currentState, ...patch }));
         setUserEdit(patch);
+        if (
+          selectionChanged &&
+          patch.modelFormat === "gguf" &&
+          get().trainingMethod !== "lora"
+        ) {
+          get().setTrainingMethod("lora");
+        }
 
         if (!selectedModel) {
           _modelConfigController?.abort();
@@ -1659,6 +1666,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           notifyStreamingCompat(streamingPatch);
         },
         setSaveSteps: (saveSteps) => setUserEdit({ saveSteps }),
+        setSaveTotalLimit: (saveTotalLimit) => setUserEdit({ saveTotalLimit }),
         setEvalSteps: (evalSteps) => {
           const state = get();
           const streamingPatch = streamingCompatiblePatch({
@@ -1778,13 +1786,19 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit(initialTrainingConfigState);
         },
         resetToModelDefaults: () => {
-          const { selectedModel } = get();
+          const state = get();
+          const { selectedModel } = state;
           if (!selectedModel) return;
+          const evalSteps =
+            state.datasetEvalSplit || state.uploadedEvalFile ? 0.1 : 0;
           setUserEdit({
             modelDefaultsAppliedFor: null,
             advancedSettingsBaseline: null,
             trainingToggleChoices: {},
             visionImageSize: DEFAULT_HYPERPARAMS.visionImageSize,
+            earlyStoppingPatience: DEFAULT_HYPERPARAMS.earlyStoppingPatience,
+            evalSteps,
+            ...streamingCompatiblePatch({ ...state, evalSteps }),
           });
           loadAndApplyModelDefaults(selectedModel, {
             keepModelSubfolder: true,

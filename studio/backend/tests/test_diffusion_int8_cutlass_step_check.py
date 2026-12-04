@@ -118,6 +118,7 @@ class _Card:
         index = None,
         settle_s = 1.0,
         measure_s = 1.0,
+        stop = None,
     ):
         self.rounds += 1
         self.recording = []
@@ -195,6 +196,7 @@ class _Studio:
     ):
         self.mp, self.sim, self.disk, self.image = monkeypatch, _Card(POWER[card]), disk, image
         self.jobs: list = []
+        self.drains: list = []
         self.rendering = False
         self.races = {"in_render": 0, "outside": 0}
         for d in _all_state():
@@ -246,8 +248,10 @@ class _Studio:
             before,
             after,
             owner = None,
+            drain = True,
         ):
             self.jobs.append([before, *units, after])
+            self.drains.append(drain)
 
         tiles = tuple(sorted(_TILE_SPEED))
         to = torch.Tensor.to
@@ -419,6 +423,18 @@ def test_droop_card_keeps_triton_on_h3_image_rows(monkeypatch):
     # the race itself still picked the tiles: only the step check moved them
     races = g8._CUT_RACES[0]
     assert all(r[4160]["tile"] is not None for k_, r in races.items() if 4160 in r), races
+
+
+def test_the_step_check_is_idle_work_a_back_to_back_render_never_drains(monkeypatch):
+    s = _Studio(monkeypatch, "ada_droop", {})
+    s.load()
+    s.render()
+    assert s.drains == [True]
+    s.idle()
+    assert len(s.drains) == 2 and g8._CUT_STEP[0]["how"] == "measured"
+    assert (
+        s.drains[1] is False
+    ), "the sustained whole-step check is drained into a back-to-back render"
 
 
 def test_droop_card_without_the_check_keeps_cutlass(monkeypatch):
@@ -910,3 +926,119 @@ def test_a_step_veto_published_after_inheritance_drops_the_inherited_buckets(mon
     cached = disk["modelled card|race key"][repr(key)]
     assert all(str(b) not in cached for b in moved), cached
     assert str(point) in cached  # the point's own verdict stays; the step veto covers it
+
+
+def _inherited_disk(monkeypatch) -> tuple:
+    disk: dict = {}
+    s = _Studio(monkeypatch, "capped_wins", disk)
+    s.load()
+    _prefix_render(s, _QWEN_TE_IDS[0])
+    s.idle()
+    _prefix_render(s, 222)
+    s.idle()
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    moved = cut.row_bucket(_IMAGE_ROWS + 222)
+    point = cut.slot_point(_IMAGE_ROWS + 222, g8._CUT_PLAN[0][key])
+    assert point != moved and str(moved) in disk["modelled card|race key"][repr(key)]
+    return disk, key, moved, point
+
+
+def test_decided_rows_zero_races_the_buckets_an_earlier_load_inherited(monkeypatch):
+    disk, key, moved, _point = _inherited_disk(monkeypatch)
+    monkeypatch.setenv(cut.DECIDED_ROWS_ENV, "0")
+    s2 = _Studio(monkeypatch, "capped_wins", disk)
+    s2.load()
+    _prefix_render(s2, 222)
+    s2.idle()
+    assert s2.races["in_render"] == 0
+    assert s2.races["outside"] > 0, "the inherited buckets were read back as measured winners"
+    marked = disk.get("modelled card|race key|inherited", {}).get(repr(key), {})
+    assert str(moved) not in marked
+    s3 = _Studio(monkeypatch, "capped_wins", disk)
+    s3.load()
+    _prefix_render(s3, 222)
+    s3.idle()
+    assert s3.races == {"in_render": 0, "outside": 0}
+
+
+def test_a_step_veto_in_a_later_load_drops_the_buckets_inherited_from_its_point(monkeypatch):
+    disk, key, moved, point = _inherited_disk(monkeypatch)
+    s2 = _Studio(monkeypatch, "capped_wins", disk)
+    s2.load()
+    assert s2.races == {"in_render": 0, "outside": 0}
+    assert moved in g8._CUT_PLAN[0][key]
+    read_back = [moved]
+    g8._step_back(0, [(key, point)])
+    cached = disk["modelled card|race key"][repr(key)]
+    assert all(str(b) not in cached for b in read_back), cached
+    assert str(point) in cached
+    plan = g8._CUT_PLAN.get(0) or {}
+    assert all(cut.slot(b, plan.get(key) or {}) is None for b in read_back)
+
+
+def test_a_pair_a_request_interrupts_is_dropped_and_measured_again(monkeypatch):
+    ref, _first, _after = _session(monkeypatch, "ada_droop", {})
+    want = dict(g8._CUT_STEP[0])
+    s = _Studio(monkeypatch, "ada_droop", {})
+    timed = s.sim.time_round_us
+    calls, stops = [], []
+
+    def interrupted(
+        fn,
+        index = None,
+        settle_s = 1.0,
+        measure_s = 1.0,
+        stop = None,
+    ):
+        calls.append(1)
+        stops.append(stop)
+        if len(calls) in (2, 5):
+            raise cut.StepYield()
+        return timed(fn, index, settle_s, measure_s)
+
+    monkeypatch.setattr(cut, "time_round_us", interrupted)
+    s.load()
+    s.render()
+    s.idle()
+    step = g8._CUT_STEP[0]
+    assert step["how"] == "measured", step
+    assert len(step["us"]) == cut._STEP_PAIRS, step
+    assert (step["keep"], step["ratio"], step["us"]) == (want["keep"], want["ratio"], want["us"])
+    assert len(calls) == 2 * cut._STEP_PAIRS + 3
+    assert all(stop is defer.should_yield for stop in stops)
+
+
+def test_a_pair_interrupted_every_time_runs_to_the_end_after_the_bound(monkeypatch):
+    ref, _first, _after = _session(monkeypatch, "ada_droop", {})
+    want = dict(g8._CUT_STEP[0])
+    s = _Studio(monkeypatch, "ada_droop", {})
+    timed = s.sim.time_round_us
+    stops = []
+
+    def interrupted(
+        fn,
+        index = None,
+        settle_s = 1.0,
+        measure_s = 1.0,
+        stop = None,
+    ):
+        stops.append(stop)
+        if stop is defer.should_yield:
+            raise cut.StepYield()
+        return timed(fn, index, settle_s, measure_s)
+
+    monkeypatch.setattr(cut, "time_round_us", interrupted)
+    s.load()
+    s.render()
+    s.idle()
+    step = g8._CUT_STEP[0]
+    assert step["how"] == "measured", step
+    assert (step["keep"], step["ratio"], step["us"]) == (want["keep"], want["ratio"], want["us"])
+    assert len(stops) == cut._STEP_PAIRS * (cut._STEP_YIELDS + 2)
+    blocking = [stop for stop in stops if stop is not defer.should_yield]
+    assert len(blocking) == 2 * cut._STEP_PAIRS
+    defer._STATE["active"] = 1
+    try:
+        assert all(stop() is False for stop in blocking)
+    finally:
+        defer._STATE["active"] = 0

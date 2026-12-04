@@ -195,6 +195,7 @@ def _run(
         save_on_stop = True,
         load_in_4bit = False,
         is_cpt = False,
+        gguf_file = None,
         **(trainer_attrs or {}),
     )
     data = {
@@ -217,7 +218,9 @@ def _run(
 
     monkeypatch.setattr(mlt, "_new_trainer", lambda: trainer)
     monkeypatch.setattr(mlt, "_detect_model", lambda trainer, config, hf_token: None)
-    monkeypatch.setattr(mlt, "_format_dataset", lambda t, cfg, tok: data[cfg["local_datasets"][0]])
+    monkeypatch.setattr(
+        mlt, "_format_dataset", lambda t, cfg, tok, *a: data[cfg["local_datasets"][0]]
+    )
     monkeypatch.setattr(mlt, "_load_base", load_base)
     monkeypatch.setattr(mlt, "_start_stop_reader", stop_reader)
     configs = [_member_config(m) for m in members]
@@ -372,7 +375,7 @@ def test_completion_masking_masks_the_prompt():
         info, tokenizer, {"train_on_completions": True}, "tiny/qwen3", 64
     )
     assert tok is tokenizer
-    ids, labels = rows[0]
+    ids, labels = (x.tolist() for x in rows[0])
     response = ids.index(tokenizer.convert_tokens_to_ids("[B]")) + 1
     assert all(t == -100 for t in labels[:response])
     assert labels[response:] == ids[response:]
@@ -406,7 +409,14 @@ def test_completion_drops_without_a_template_keep_the_template_advice():
     assert "context length" not in str(exc.value)
 
 
-def test_batch_trains_through_sft_trainer_and_saves_checkpoints(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "limit, kept",
+    [
+        ({}, ["checkpoint-4", "checkpoint-6"]),
+        ({"save_total_limit": 0}, ["checkpoint-2", "checkpoint-4", "checkpoint-6"]),
+    ],
+)
+def test_batch_trains_through_sft_trainer_and_saves_checkpoints(monkeypatch, tmp_path, limit, kept):
     from trl import SFTTrainer
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
@@ -418,7 +428,7 @@ def test_batch_trains_through_sft_trainer_and_saves_checkpoints(monkeypatch, tmp
         return built[-1]
 
     monkeypatch.setattr(mlt, "_build_sft_trainer", spy)
-    events, model, pristine = _run(monkeypatch, MEMBERS[:2], save_steps = 2)
+    events, model, pristine = _run(monkeypatch, MEMBERS[:2], save_steps = 2, **limit)
     assert isinstance(built[0], SFTTrainer) and built[0].state.global_step == 6
     found = {}
     for m in MEMBERS[:2]:
@@ -428,10 +438,7 @@ def test_batch_trains_through_sft_trainer_and_saves_checkpoints(monkeypatch, tmp
         final = load_file(os.path.join(out, "adapter_model.safetensors"))
         for key, value in load_file(last).items():
             torch.testing.assert_close(value, final[key], atol = 0, rtol = 0)
-    assert found == {
-        "job_a": ["checkpoint-2"],
-        "job_b": ["checkpoint-2", "checkpoint-4", "checkpoint-6"],
-    }
+    assert found == {"job_a": ["checkpoint-2"], "job_b": kept}
 
 
 def test_gradients_are_clipped_per_member_every_step(monkeypatch, tmp_path):
@@ -539,7 +546,30 @@ def test_pretokenized_assistant_masks_become_labels():
         "final_format": "pretokenized",
     }
     _tok, rows = mlt._tokenize_member(info, _tokenizer(), {}, "tiny/qwen3", 64)
-    assert [labels for _, labels in rows] == [[-100, -100, 7, 8], [-100, 10, 11]]
+    assert [labels.tolist() for _, labels in rows] == [[-100, -100, 7, 8], [-100, 10, 11]]
+
+
+def test_member_rows_are_int32_arrays_not_python_ints():
+    import numpy as np
+
+    ids = [[5, 6, 7, 8], [9, 10, 11]]
+    pretokenized = {
+        "dataset": Dataset.from_dict({"input_ids": ids}),
+        "final_format": "pretokenized",
+    }
+    text = {
+        "dataset": Dataset.from_dict({"text": ["w1 w2 w3", "w4 w5"]}),
+        "final_format": "raw_text",
+    }
+    for info in (pretokenized, text):
+        _tok, rows = mlt._tokenize_member(info, _tokenizer(), {}, "tiny/qwen3", 64)
+        for row_ids, labels in rows:
+            assert isinstance(row_ids, np.ndarray) and row_ids.dtype == np.int32
+            assert labels is row_ids
+    _tok, rows = mlt._tokenize_member(pretokenized, _tokenizer(), {}, "tiny/qwen3", 3)
+    assert [r.tolist() for r, _ in rows] == [[5, 6, 7], [9, 10, 11]]
+    packed, _lengths = mlt._pack_rows(rows, 8)
+    assert all(x.dtype == np.int32 and lab.dtype == np.int32 for x, lab in packed)
 
 
 def test_a_pretokenized_mask_of_the_wrong_length_is_refused():
@@ -590,7 +620,7 @@ def test_pretokenized_labels_and_assistant_masks(monkeypatch, collator_masks_lab
     }
     _tok, rows = mlt._tokenize_member(info, _tokenizer(), {}, "tiny/qwen3", 64)
     # The single-job collator masks user labels only before TRL 1.7.
-    assert rows[0][1] == ([-100, -100, 7, 8] if collator_masks_labels else [5, 6, 7, 8])
+    assert rows[0][1].tolist() == ([-100, -100, 7, 8] if collator_masks_labels else [5, 6, 7, 8])
 
 
 def test_batched_member_trains_as_it_would_alone(batched_run, monkeypatch):
@@ -814,8 +844,8 @@ def test_a_packed_raw_text_member_wraps_long_documents_into_the_next_row(monkeyp
     (raw_docs, raw_rows), (other_docs, _) = packed
     full = [t for text in texts for t in _tokenizer()(text)["input_ids"]]
     assert max(len(ids) for ids, _ in raw_docs) > 8
-    assert [t for ids, _ in raw_rows for t in ids] == full
-    assert [t for _, labels in raw_rows for t in labels] == full
+    assert [t for ids, _ in raw_rows for t in ids.tolist()] == full
+    assert [t for _, labels in raw_rows for t in labels.tolist()] == full
     assert max(len(ids) for ids, _ in raw_rows) == 8
     assert max(len(ids) for ids, _ in other_docs) == 8
 
@@ -856,7 +886,7 @@ def test_pack_rows_keeps_each_documents_labels_with_its_tokens():
     packed, lengths = mlt._pack_rows(rows, 12)
     assert all(len(ids) <= 12 and sum(n) == len(ids) for (ids, _), n in zip(packed, lengths))
     docs = sorted(
-        (ids[s : s + n], lab[s : s + n])
+        (ids.tolist()[s : s + n], lab.tolist()[s : s + n])
         for (ids, lab), ns in zip(packed, lengths)
         for s, n in zip([sum(ns[:k]) for k in range(len(ns))], ns)
     )
@@ -915,6 +945,75 @@ def test_an_fp16_overflow_skips_only_that_members_step(monkeypatch, tmp_path):
     assert any(not torch.equal(hit_a[k], clean_a[k]) for k in clean_a)
 
 
+def _hidden_state_base():
+    base = _base()
+    real = base.forward
+
+    def forward(*args, **kwargs):
+        if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES") != "1":
+            return real(*args, **kwargs)
+        kwargs.pop("use_cache", None)
+        return types.SimpleNamespace(logits = base.model(*args, **kwargs).last_hidden_state)
+
+    base.forward = forward
+    return base
+
+
+def _count_hidden_losses(monkeypatch):
+    calls = []
+    real = ml._hidden_token_cross_entropy
+
+    def spy(hidden, head, shift_labels, ignore_index):
+        calls.append(hidden.shape)
+        return real(hidden, head, shift_labels, ignore_index)
+
+    monkeypatch.setattr(ml, "_hidden_token_cross_entropy", spy)
+    return calls
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("loss_scale", [False, True])
+def test_the_loss_from_hidden_states_trains_as_the_logits_loss(
+    batched_run, monkeypatch, tmp_path, packed, loss_scale
+):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    if loss_scale:
+        _force_member_loss_scale(monkeypatch)
+    members, extra = (PACKED, dict(max_seq_length = 24)) if packed else (MEMBERS, {})
+    if packed or loss_scale:
+        reference, _, _ = _run(monkeypatch, members, **extra)
+    else:
+        reference = batched_run[0]
+    assert "UNSLOTH_RETURN_HIDDEN_STATES" not in os.environ
+    calls = _count_hidden_losses(monkeypatch)
+    hidden, _, _ = _run(monkeypatch, members, base = _hidden_state_base(), **extra)
+    assert calls and all(shape[-1] == 32 for shape in calls)
+    assert "UNSLOTH_RETURN_HIDDEN_STATES" not in os.environ
+    for m in members:
+        losses, state = _final(reference, m["run_id"])
+        hidden_losses, hidden_state = _final(hidden, m["run_id"])
+        assert hidden_losses == pytest.approx(losses, rel = 1e-5)
+        # fp32 rounding of the two loss routes, carried through Adam's normalized steps.
+        for key in state:
+            torch.testing.assert_close(hidden_state[key], state[key], atol = 1e-4, rtol = 1e-3)
+
+
+def test_a_forward_that_ignores_the_hidden_state_flag_keeps_the_logits_loss(
+    batched_run, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    calls = _count_hidden_losses(monkeypatch)
+    seen = []
+    real = mlt._hidden_state_head
+    monkeypatch.setattr(
+        mlt, "_hidden_state_head", lambda model: seen.append(real(model)) or seen[-1]
+    )
+    events, _, _ = _run(monkeypatch, MEMBERS[:1])
+    assert seen and seen[0] is not None and calls == []
+    losses = _final(events, "job_a")[0]
+    assert len(losses) == EXPECTED_STEPS["job_a"] and all(math.isfinite(x) for x in losses)
+
+
 def test_member_loss_scale_follows_grad_scaler_rules():
     scale = mlt._MemberLossScale(2, init_scale = 8.0, growth_interval = 2)
     p = torch.nn.Parameter(torch.zeros(3))
@@ -943,10 +1042,10 @@ def test_pack_rows_on_trl_without_packing_strategies(monkeypatch):
     rows = [([i] * n, [-100] + [i] * (n - 1)) for i, n in enumerate([5, 9, 3, 7, 4], start = 1)]
     packed, lengths = mlt._pack_rows(rows, 12)
     # Documents wrap across rows; each row is one sequence, as TRL's wrapped packing trains it.
-    assert [ids for ids, _ in packed] == [
+    assert [ids.tolist() for ids, _ in packed] == [
         [t for ids, _ in rows for t in ids][i : i + 12] for i in range(0, 28, 12)
     ]
-    assert [labels for _, labels in packed] == [
+    assert [labels.tolist() for _, labels in packed] == [
         [t for _, lab in rows for t in lab][i : i + 12] for i in range(0, 28, 12)
     ]
     assert lengths == [[12], [12], [4]]
@@ -1001,7 +1100,7 @@ def test_pack_rows_packs_each_worker_shard_as_the_single_job_does():
     )
     packed, lengths = mlt._pack_rows(rows, 2048, num_proc = 4)
     assert len(packed) == len(single) == 4
-    assert [ids for ids, _ in packed] == [list(x) for x in single["input_ids"]]
+    assert [ids.tolist() for ids, _ in packed] == [list(x) for x in single["input_ids"]]
     assert lengths == [list(x) for x in single["seq_lengths"]]
 
 
@@ -1061,3 +1160,39 @@ def test_routing_check_runs_on_a_kernel_without_expert_support(monkeypatch):
     monkeypatch.setattr(unsloth.kernels, "multi_lora", old)
     monkeypatch.setitem(sys.modules, "unsloth.kernels.multi_lora", old)
     assert [name for name, _ in multi_lora_trainer._routed_modules(model)] == ["0"]
+
+
+@pytest.mark.parametrize("kind", ["dense", "moe"])
+def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
+    from unsloth.optimizers import muon
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    steps = []
+    original = muon.UnslothMuon._muon_group
+
+    def counted(self, group):
+        steps.append(len(self.param_groups))
+        return original(self, group)
+
+    monkeypatch.setattr(muon.UnslothMuon, "_muon_group", counted)
+    targets = _kind_targets(kind)
+    batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), optim = "muon", **targets)
+    # One Muon group per member, so each member's schedule still writes only its own rate.
+    assert steps and set(steps) == {2}
+    alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), optim = "muon", **targets)
+    adamw, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **targets)
+    out = {}
+    for name, events in (("batched", batched), ("alone", alone), ("adamw", adamw)):
+        mine = _member_events(events, "job_b")
+        assert mine[-1]["type"] == "complete"
+        out[name] = (
+            [e["loss"] for e in mine if e["type"] == "progress"],
+            load_file(os.path.join(mine[0]["output_dir"], "adapter_model.safetensors")),
+        )
+    assert out["batched"][0][1:] == pytest.approx(out["alone"][0][1:], rel = 1e-4)
+    for key, value in out["alone"][1].items():
+        torch.testing.assert_close(out["batched"][1][key], value, atol = 1e-5, rtol = 1e-4)
+    # Muon really stepped: the adapter differs from the AdamW run of the same member.
+    assert any(
+        not torch.allclose(out["adamw"][1][k], v, atol = 1e-4) for k, v in out["alone"][1].items()
+    )

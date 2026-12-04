@@ -4831,6 +4831,57 @@ def test_the_branch_seed_scores_an_in_order_run_not_a_set(conn):
     assert conversation_archive._occurrences(positions, branch[2:4]) == [1, 2]
 
 
+@pytest.mark.parametrize("retry_sibling", [False, True])
+def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(
+    conn, retry_sibling
+):
+    from core.inference.llama_cpp import _archive_and_recall
+    from storage import studio_db
+
+    question, answer = _turn(
+        "Inspect the rollout and propose a plan.",
+        "Use rollout identifier ZQX-9915 and drain the queue first.",
+    )
+    call = _assistant_call("terminal", '{"command":"cat rollout.txt"}', id = "rollout-log")
+    result = {"role": "tool", "tool_call_id": "rollout-log", "content": "Deployment log."}
+    first = [_assistant_call("terminal", "{}", id = "queue"), {"role": "tool", "content": "Queue."}]
+    followup = {"role": "user", "content": "Implement that plan."}
+    branch = [question, *first, call, result, answer, followup]
+    fitted = [question, answer, followup]
+    _save_rows(THREAD, [(m["role"], m["content"], None) for m in fitted])
+    if retry_sibling:
+        studio_db.upsert_chat_message(
+            {
+                "id": "retry",
+                "parentId": f"{THREAD}-0",
+                "threadId": THREAD,
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Another plan."}],
+                "createdAt": 9,
+            }
+        )
+    shared = dict(branch_messages = branch, thread_id = THREAD, style = "inline", recall_done = True)
+    _archive_and_recall(fitted, branch, **shared)
+    _archive_and_recall([followup], fitted, **shared)
+    recalled = conversation_archive.recall(THREAD, "ZQX-9915", branch_messages = branch)
+    chunk = next(c for c in recalled[0].split("<chunk ") if "ZQX-9915" in c)
+    assert "Deployment log." in chunk and "Queue." not in chunk
+    scope = store.conversation_archive_scope(THREAD)
+    texts = [
+        row["text"]
+        for row in conn.execute(
+            "SELECT c.text FROM chunks c JOIN documents d ON c.document_id = d.id "
+            "WHERE d.scope = ?",
+            (scope,),
+        )
+    ]
+    assert sum("Deployment log." in text for text in texts) == 1 + retry_sibling
+    assert (
+        "propose a plan"
+        in conversation_archive.recall(THREAD, "Inspect", branch_messages = branch)[0]
+    )
+
+
 def test_a_batch_mixing_a_search_with_an_ordinary_tool_keeps_its_transcript_span(conn):
     """archive_messages must bound the branch check by the transcript span, not the stripped group."""
     group = [

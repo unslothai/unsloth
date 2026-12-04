@@ -608,6 +608,25 @@ class TestTheEstimateMatchesTheConfiguredLoad:
         )
         assert off["projector_bytes"] is None, "vision off must free the projector"
 
+    def test_an_imported_split_model_charges_its_root_projector(self, monkeypatch, tmp_path):
+        from storage import studio_db
+
+        monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(studio_db, "_schema_ready", set())
+        monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
+        model_dir = tmp_path / "Vision-GGUF"
+        quant_dir = model_dir / "Vision-Q4_K_M"
+        gguf = _write_gguf(quant_dir / "Vision-Q4_K_M-00001-of-00002.gguf", _MLA_NO_HEAD)
+        (model_dir / "mmproj-Vision-F16.gguf").write_bytes(b"\x00" * 800_000)
+        try:
+            studio_db.add_scan_folder(str(model_dir))
+            out = _call_std_route(monkeypatch, path = gguf, repo_id = str(quant_dir), is_local = True)
+        finally:
+            studio_db.close_wal_keeper()
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        assert out["projector_bytes"] == int(800_000 * LlamaCppBackend._MMPROJ_VRAM_SAFETY)
+
     def test_a_host_pinned_projector_is_not_charged_to_the_card(self, monkeypatch, tmp_path):
         """``--no-mmproj-offload`` keeps vision ON with the projector in HOST memory, and
         the frontend adds ``projectorBytes`` onto its GPU weights segment regardless."""

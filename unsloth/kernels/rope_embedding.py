@@ -17,6 +17,7 @@ import triton
 import triton.language as tl
 import torch
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE_TORCH
+from ..rocm_build import is_rocm_torch
 from typing import Tuple
 from torch.fx.experimental.symbolic_shapes import is_concrete_int as _is_concrete_int
 from .utils import long_indexing, next_power_of_2, torch_gpu_device, torch_device_stream
@@ -416,7 +417,7 @@ ROPE_NUM_WARPS = None
 
 @functools.lru_cache(maxsize = None)
 def _rope_num_warps_at(device_type, index):
-    if device_type == "cuda" and torch.version.hip is None:
+    if device_type == "cuda" and not is_rocm_torch(torch):
         if torch.cuda.get_device_capability(index)[0] < 8:
             return 8
     return 4
@@ -606,7 +607,7 @@ class Fast_RoPE_Embedding(torch.autograd.Function):
 @functools.lru_cache(maxsize = None)
 def _eviction_hints_ok_at(device_type, index):
     # ptxas rejects ld eviction hints below sm_70 (Maxwell, Pascal).
-    if device_type != "cuda" or torch.version.hip is not None:
+    if device_type != "cuda" or is_rocm_torch(torch):
         return True
     return torch.cuda.get_device_capability(index)[0] >= 7
 

@@ -3,6 +3,7 @@
 
 import { useT } from "@/i18n";
 import { ChatMemorySection } from "../components/chat-memory-section";
+import { GlobalSystemPromptSection } from "../components/global-system-prompt-section";
 
 export function PersonalizationTab() {
   const t = useT();
@@ -14,6 +15,7 @@ export function PersonalizationTab() {
         </h1>
       </header>
       <ChatMemorySection />
+      <GlobalSystemPromptSection />
     </div>
   );
 }

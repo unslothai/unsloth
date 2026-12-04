@@ -13,6 +13,7 @@ export type PlusMenuItemId =
   | "computerUse"
   | "mcp"
   | "skills"
+  | "memory"
   | "savedPrompts"
   | "compareChat"
   | "exportChat"
@@ -26,14 +27,13 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "computerUse",
   "mcp",
   "skills",
+  "memory",
   "savedPrompts",
   "compareChat",
   "exportChat",
   "projects",
 ];
 
-// Chat with files and Skills sit at the top level; everything else, MCP included, lives under
-// "More". Projects is a workspace the user opts into, not a per-message attachment.
 const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   deepResearch: true,
   chatWithFiles: true,
@@ -41,6 +41,7 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   computerUse: true,
   mcp: false,
   skills: true,
+  memory: false,
   projects: false,
   savedPrompts: false,
   compareChat: false,

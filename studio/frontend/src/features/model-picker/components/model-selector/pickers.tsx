@@ -3,6 +3,12 @@
 
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import {
+  compactSearchHaystack,
+  compactSearchTerms,
+  createHaystackCache,
+  compactHaystackHasTerms,
+} from "@/lib/search-match";
+import {
   isChatGgufTask,
   reconcileGgufPinsAfterDelete,
 } from "./reconcile-gguf-pins";
@@ -347,9 +353,14 @@ function isUnslothPublisherRepoId(repoId: string): boolean {
   return isFeaturedOnDeviceRepoId(repoId);
 }
 
-function normalizeForSearch(s: string): string {
-  return s.toLowerCase().replace(/[\s_.-]/g, "");
-}
+const localModelHaystack = createHaystackCache(
+  (m: LocalModelInfo) => [m.model_id, m.display_name, m.id],
+  compactSearchHaystack,
+);
+const repoIdHaystack = createHaystackCache(
+  (c: { repo_id: string }) => [c.repo_id],
+  compactSearchHaystack,
+);
 
 function makeModelOptionKey(section: string, id: string): string {
   return `${section}::${id}`;
@@ -3943,8 +3954,10 @@ export function HubModelPicker({
   };
   const loadedRows = useMemo(() => {
     if (!isChatPicker || section !== "recommended") return [];
-    const q = debouncedQuery.trim().toLowerCase();
-    return loadedModels.filter((m) => m.id.toLowerCase().includes(q));
+    const terms = compactSearchTerms(debouncedQuery);
+    return loadedModels.filter((m) =>
+      compactHaystackHasTerms(compactSearchHaystack(m.id), terms),
+    );
   }, [isChatPicker, section, debouncedQuery, loadedModels]);
   const loadedRowIds = useMemo(
     () => new Set(loadedRows.map((m) => m.id.toLowerCase())),
@@ -5320,12 +5333,12 @@ export function HubModelPicker({
   const expanderGpuCount = expanderScopedGpu.deviceCount;
   const expanderRamGb = expanderScopedGpu.systemRamAvailableGb;
 
-  const localQuery = normalizeForSearch(debouncedQuery.trim());
+  const localTerms = useMemo(
+    () => compactSearchTerms(debouncedQuery),
+    [debouncedQuery],
+  );
   const matchesLocalQuery = (m: LocalModelInfo) =>
-    !localQuery ||
-    normalizeForSearch(
-      `${m.model_id ?? ""} ${m.display_name} ${m.id}`,
-    ).includes(localQuery);
+    compactHaystackHasTerms(localModelHaystack(m), localTerms);
   const sortedLmStudio = useMemo(
     () =>
       sortLocalModels(
@@ -5371,7 +5384,7 @@ export function HubModelPicker({
       downloadedSort,
       formatFilter,
       loadTimes,
-      localQuery,
+      localTerms,
       task,
       catalog,
       activeCatalogArtifactIds,
@@ -5427,7 +5440,7 @@ export function HubModelPicker({
       formatFilter,
       isMac,
       loadTimes,
-      localQuery,
+      localTerms,
       chatOnly,
       servesMlx,
       task,
@@ -5478,7 +5491,7 @@ export function HubModelPicker({
       customSort,
       formatFilter,
       loadTimes,
-      localQuery,
+      localTerms,
       task,
       catalog,
       activeCatalogArtifactIds,
@@ -5579,7 +5592,7 @@ export function HubModelPicker({
   );
 
   const fineTunedRows = useMemo(() => {
-    const needle = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return loraModels
       .filter(
         (m) =>
@@ -5593,12 +5606,9 @@ export function HubModelPicker({
       .filter((m) =>
         nativeAudioCheckpointIsLoadable(m.audioType, m.exportType),
       )
-      .filter((m) => {
-        const text = normalizeForSearch(
-          `${m.name} ${m.baseModel ?? ""} ${m.id}`,
-        );
-        return !needle || text.includes(needle);
-      })
+      .filter((m) =>
+        compactHaystackHasTerms(compactSearchHaystack(m.name, m.baseModel, m.id), terms),
+      )
       .slice()
       .sort((a, b) => {
         const aTime = a.updatedAt ?? -1;
@@ -5613,11 +5623,11 @@ export function HubModelPicker({
       return sortedCachedGguf.filter((c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter),
       );
-    const q = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return sortedCachedGguf.filter(
       (c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter) &&
-        normalizeForSearch(c.repo_id).includes(q),
+        compactHaystackHasTerms(repoIdHaystack(c), terms),
     );
   }, [sortedCachedGguf, showHfSection, debouncedQuery, formatFilter]);
   const visibleCachedModels = useMemo(() => {
@@ -5629,11 +5639,9 @@ export function HubModelPicker({
         cachedRepoHasMlxTag(c),
       );
     if (!showHfSection) return sortedCachedModels.filter(matches);
-    const q = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return sortedCachedModels.filter(
-      (c) =>
-        matches(c) &&
-        normalizeForSearch(c.repo_id).includes(q),
+      (c) => matches(c) && compactHaystackHasTerms(repoIdHaystack(c), terms),
     );
   }, [sortedCachedModels, showHfSection, debouncedQuery, formatFilter]);
 
@@ -5652,20 +5660,18 @@ export function HubModelPicker({
       ),
     );
     const seen = new Set<string>();
-    const needle = normalizeForSearch(debouncedQuery.trim());
     const filtered = additionalOnDeviceModels.filter((model) => {
       const id = model.id.trim().toLowerCase();
       if (!id || alreadyListed.has(id) || seen.has(id)) return false;
       seen.add(id);
       return (
         matchesFormatFilter(model.id, model.isGguf === true, formatFilter) &&
-        (!needle ||
-          pickerSearchMatches(
-            model.id,
-            [model.id],
-            `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
-            needle,
-          ))
+        pickerSearchMatches(
+          model.id,
+          [model.id],
+          `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
+          debouncedQuery,
+        )
       );
     });
     return sortCachedRepos(
@@ -5962,12 +5968,11 @@ export function HubModelPicker({
   );
 
   const pinnedQuants = useMemo(() => {
-    const q = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return pinnedQuantCandidates.filter(
       (entry) =>
         downloadedPinnedQuantPaths.has(pinKey(entry.repoId, entry.quant)) &&
-        (!q ||
-          normalizeForSearch(`${entry.repoId} ${entry.quant}`).includes(q)),
+        compactHaystackHasTerms(compactSearchHaystack(entry.repoId, entry.quant), terms),
     );
   }, [debouncedQuery, downloadedPinnedQuantPaths, pinnedQuantCandidates]);
 
@@ -6136,7 +6141,6 @@ export function HubModelPicker({
 
   const filteredRecommendedIds = useMemo(() => {
     if (!showHfSection) return [];
-    const q = normalizeForSearch(debouncedQuery.trim());
     return (
       // Seeds included: recommendedIds hides downloaded models, which the unfiltered Recommended
       // list still paints, so without them a curated pick vanishes from search once on disk.
@@ -6151,7 +6155,7 @@ export function HubModelPicker({
             aliasesOf(id),
             moreById.get(id.toLowerCase())?.name ??
               (catalog ? curatedRow(id).name : null),
-            q,
+            debouncedQuery,
           ),
         )
         .filter((id) =>
@@ -6306,13 +6310,13 @@ export function HubModelPicker({
 
   // A pin moves a row into the Pinned group rather than copying it.
   const connectedMatches = useMemo(() => {
-    const needle = normalizeForSearch(debouncedQuery.trim());
+    const terms = compactSearchTerms(debouncedQuery);
     return externalModels.filter((model) => {
       if (
-        needle &&
-        !normalizeForSearch(
-          `${model.name} ${model.providerName} ${model.id}`,
-        ).includes(needle)
+        !compactHaystackHasTerms(
+          compactSearchHaystack(model.name, model.providerName, model.id),
+          terms,
+        )
       ) {
         return false;
       }
@@ -9168,9 +9172,10 @@ function FineTunedRows({
         const isTraining = adapter.source === "training";
         const isExported = adapter.source === "exported";
         const isMerged = adapter.exportType === "merged";
-        const isGguf = adapter.exportType === "gguf";
+        const isGgufLora = Boolean(adapter.ggufBase);
+        const isGguf = adapter.exportType === "gguf" || isGgufLora;
         const isLora = !isLocal && !isMerged && !isGguf;
-        const isExportedGguf = isExported && isGguf;
+        const isExportedGguf = isExported && isGguf && !isGgufLora;
         const canDelete = canDeleteLoraModel(adapter);
         const isTrainingFull = isTraining && isMerged;
         const localGgufKind = localGgufKindFor(
@@ -9184,7 +9189,7 @@ function FineTunedRows({
           source: isLocal ? "local" : isExported ? "exported" : "lora",
           isLora,
           isDownloaded: true,
-          isGguf: isLocalDirectGguf,
+          isGguf: isLocalDirectGguf || isGgufLora,
           pipelineTag: audioPipelineTagFor(adapter.audioType, true, isLora),
           audioType: adapter.audioType ?? null,
         };
@@ -9236,7 +9241,7 @@ function FineTunedRows({
                     loadedModelId,
                     activeGgufVariant,
                     adapter.id,
-                    isLocalDirectGguf
+                    isLocalDirectGguf || isGgufLora
                       ? "ignore"
                       : isLocalGgufDir || isExportedGguf
                         ? "required"

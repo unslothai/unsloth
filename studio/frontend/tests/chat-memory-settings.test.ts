@@ -40,6 +40,22 @@ test("Personalization shows the memory section, Chat no longer does, and search 
   assert.ok(!index.chat.includes("settings.chat.memory.title"));
 });
 
+test("Personalization shows the global system prompt, Chat does not, and search finds it there", async () => {
+  const personalization = await readSrcAsync(
+    "features/settings/tabs/personalization-tab.tsx",
+  );
+  assert.match(personalization, /<GlobalSystemPromptSection \/>/);
+  assert.doesNotMatch(chatTab, /GlobalSystemPrompt/);
+  const index = createSettingsSearchIndex({
+    desktop: false,
+    closeToTray: false,
+    menuBarIcon: false,
+  });
+  const key = "settings.chat.globalSystemPrompt.label";
+  assert.ok(index.personalization.includes(key));
+  assert.ok(!index.chat.includes(key));
+});
+
 test("a saved edit is not hidden by the AGENTS.md read cache", () => {
   const before = agentsMdEditCount();
   forgetAgentsMd();

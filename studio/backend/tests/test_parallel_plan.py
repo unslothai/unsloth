@@ -28,6 +28,10 @@ def _core_from_this_checkout(monkeypatch):
 
     monkeypatch.setattr(pp, "_core_file", _core_file)
     monkeypatch.setattr(pp, "_CORE_MODULES", {})
+    # An unsloth_zoo before one-expert shards (2 experts per rank), whatever zoo is installed.
+    monkeypatch.setattr(pp, "_zoo_one_expert_shards", lambda: False, raising = False)
+    monkeypatch.delenv("UNSLOTH_EP_ONE_EXPERT_SHARD", raising = False)
+    monkeypatch.delenv("UNSLOTH_PARALLEL_AUTO_EP", raising = False)
     yield
 
 
@@ -116,10 +120,10 @@ def test_does_not_fit_sharded_is_legacy_layer_split():
     assert plan["gpu_ids"] is None
 
 
-def test_auto_never_picks_expert_parallel():
+def test_auto_prefers_ddp_and_needs_an_expert_size_for_expert_parallel():
     without = pp.plan({"parallel_mode": "auto"}, _host(2, ep = False), _model(need = 6.0, moe = True))
     assert without["mode"] == "ddp"
-    # Automatic never picks expert parallel; it stays an explicit choice that Core checks at load.
+    # A model that fits takes DDP; without an expert weight figure Automatic never picks expert parallel.
     with_ep = pp.plan({"parallel_mode": "auto"}, _host(2, ep = True), _model(need = 6.0, moe = True))
     assert with_ep["mode"] == "ddp" and with_ep["spec"] == "dp=2", with_ep
     big = pp.plan(
@@ -498,7 +502,7 @@ def test_hunyuan_v1_moe_takes_ep_when_picked_and_auto_keeps_ddp():
     assert explicit["mode"] == "ep" and explicit["spec"] == "ep=2", explicit
     rows = {r["mode"]: r for r in explicit["modes"]}
     assert rows["ep"]["available"], rows["ep"]
-    # Automatic never picks expert parallel.
+    # Automatic takes DDP when the model fits.
     auto = pp.plan({"parallel_mode": "auto"}, host, model)
     assert auto["mode"] == "ddp" and auto["spec"] == "dp=2", auto
 

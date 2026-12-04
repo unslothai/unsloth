@@ -10,7 +10,8 @@ while the same instruction in plain view was obeyed every time.
 
 So compaction is an EVENT, not a slope. When the next turn will not fit, context resets to
 ``[system prompt + X] + [newest user turn]``, with everything earlier reachable through
-`search_conversation`. X is a bounded verbatim record of the user's standing instructions
+`search_conversation`, except a preceding tool turn if it fits. X is a bounded verbatim record
+of standing instructions
 from the dropped turns, built deterministically so there is no summariser to fail.
 
 X lives in the SYSTEM message: unevictable by construction, needs no chat-template support,
@@ -34,13 +35,16 @@ from typing import Any, Optional
 
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
+    _IMAGE_PART_TYPES,
+    _OMITTED_TOOL_EXCHANGE,
     clamp_compaction_headroom_ratio,
     estimate_message_tokens,
     group_turns,
+    has_unpriced_media,
     prompt_budget,
     truncate_oldest_messages,
 )
-from core.inference.instruction_pin import is_substantive
+from core.inference.instruction_pin import _has_non_text_part, is_substantive
 from utils.current_date_prompt_settings import strip_current_date_update_note
 
 # "rolling" is the old window, kept as A/B arm and escape hatch.
@@ -348,6 +352,40 @@ def _append_to_system(messages: list[dict], block: str) -> list[dict]:
     return [{"role": "system", "content": block}, *out]
 
 
+def _with_evicted_image_turn(messages: list[dict], kept: list[dict]) -> Optional[list[dict]]:
+    """Copies, so the turn still counts as evicted and the saved boundary keeps its full depth."""
+    if has_unpriced_media(kept):
+        return None
+    alive = {id(message) for message in kept}
+    order = {id(message): index for index, message in enumerate(messages)}
+    for group in reversed(group_turns(messages)):
+        user = group[0]
+        content = user.get("content")
+        if (
+            user.get("role") != "user"
+            or id(user) in alive
+            or not isinstance(content, list)
+            or has_unpriced_media(group)
+            or not any(
+                isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES for part in content
+            )
+        ):
+            continue
+        at = next(
+            (
+                index
+                for index, message in enumerate(kept)
+                if order.get(id(message), -1) > order[id(user)]
+            ),
+            len(kept),
+        )
+        turn = [dict(message) for message in group]
+        if turn[-1].get("role") == "user" and at < len(kept) and kept[at].get("role") == "user":
+            turn.append({"role": "assistant", "content": _OMITTED_TOOL_EXCHANGE})
+        return [*kept[:at], *turn, *kept[at:]]
+    return None
+
+
 def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     """The tool exchanges of the turn in progress, oldest first: the groups after the newest user
     message, minus the last group, which `truncate_oldest_messages` always keeps."""
@@ -363,6 +401,97 @@ def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     return [] if newest is None else groups[newest + 1 : -1]
 
 
+def _tool_answer_before(
+    messages: list[dict],
+    followup: int,
+    source: Optional[list[dict]] = None,
+) -> Optional[int]:
+    if followup < 2:
+        return None
+    answer = messages[followup - 1]
+    if (
+        answer.get("role") != "assistant"
+        or answer.get("tool_calls")
+        or _has_non_text_part(answer)
+        or not _text_of(answer).strip()
+    ):
+        return None
+    used_tools = False
+    for index in range(followup - 2, -1, -1):
+        message = messages[index]
+        role = message.get("role")
+        if role == "user":
+            if _has_non_text_part(message):
+                return None
+            if used_tools:
+                return index
+            # A refit lacks the tool exchanges; `source` is the original branch.
+            for original in range(len(source or ()) - 1, 0, -1):
+                if source[original] == answer:
+                    previous = _tool_answer_before(source, original + 1)
+                    return index if previous is not None and source[previous] == message else None
+            return None
+        if role not in ("assistant", "tool"):
+            return None
+        used_tools = used_tools or role == "tool"
+    return None
+
+
+def _with_completed_tool_answer(
+    messages: list[dict],
+    kept: list[dict],
+    *,
+    source: Optional[list[dict]] = None,
+) -> Optional[list[dict]]:
+    positions = {id(message): index for index, message in enumerate(kept)}
+    # By value, not identity: the external tool loop passes copies.
+    original_turns = source or []
+    source_users = [message for message in original_turns if message.get("role") == "user"]
+    source_answers = [
+        answer
+        for answer, followup in zip(original_turns, original_turns[1:])
+        if answer.get("role") == "assistant" and followup.get("role") == "user"
+    ]
+    for index in range(len(messages) - 1, 0, -1):
+        followup = messages[index]
+        if followup.get("role") != "user" or id(followup) not in positions:
+            continue
+        answer = messages[index - 1]
+        # Tool-loop notices are role=user too; an inline-recalled follow-up keeps its answer.
+        if source and followup not in source_users and answer not in source_answers:
+            continue
+        if id(answer) in positions:
+            continue
+        question = _tool_answer_before(messages, index, source)
+        if question is not None and all(
+            id(message) not in positions for message in messages[question : index - 1]
+        ):
+            at = positions[id(followup)]
+            return [*kept[:at], messages[question], answer, *kept[at:]]
+        return None
+    return None
+
+
+def _try_completed_tool_answer(
+    messages: list[dict],
+    fitted: list[dict],
+    project: Callable[[list[dict]], tuple[list[dict], str]],
+    count_tokens: Callable[[list[dict]], int],
+    limit: int,
+    *,
+    source: Optional[list[dict]] = None,
+) -> Optional[tuple[list[dict], str, int]]:
+    kept = _with_completed_tool_answer(messages, fitted, source = source)
+    if kept is None or has_unpriced_media(kept):
+        return None
+    candidate, block = project(kept)
+    try:
+        tokens = count_tokens(candidate)
+    except (RuntimeError, ValueError):
+        return None
+    return (candidate, block, tokens, kept) if 0 < tokens <= limit else None
+
+
 def fit_checkpoint_context(
     messages: list[dict],
     *,
@@ -370,7 +499,6 @@ def fit_checkpoint_context(
     max_tokens: Optional[int],
     count_tokens: Callable[[list[dict]], int],
     protected_message_ids: Optional[set[int]] = None,
-    # Unused: after a reset nothing is left to trim but X, and trading instructions for recall loses.
     reserve_tokens: int = 0,
     sticky_dropped: int = 0,
     keeps_boundary: bool = False,
@@ -381,7 +509,10 @@ def fit_checkpoint_context(
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
     sticky_manual: bool = False,
+    sticky_tool_answer: bool = False,
+    checkpoint_source: Optional[list[dict]] = None,
     replay_only: bool = False,
+    keep_previous_image: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
     """can_reset=False blocks new epochs (unsearchable reset loses data) but still replays one in force.
@@ -393,8 +524,14 @@ def fit_checkpoint_context(
     initial_tokens = count_tokens(list(messages))
     if initial_tokens <= prompt_target and sticky_dropped <= 0 and not force_reset:
         return messages, None
+    keep_image = keep_previous_image and not (force_reset or sticky_manual)
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
+    ratio = clamp_compaction_headroom_ratio(headroom_ratio)
+    hold_target = prompt_target - int(
+        prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
+    )
+    pair_target = hold_target - max(0, int(reserve_tokens or 0))
 
     def _project(kept: list[dict]) -> tuple[list[dict], str]:
         alive = {id(message) for message in kept}
@@ -423,10 +560,14 @@ def fit_checkpoint_context(
         text = render_checkpoint(items, searchable = _resolved(searchable))
         return _append_to_system(kept, text), text
 
+    def _reproject(kept: list[dict]) -> tuple[list[dict], str]:
+        return _project(kept) if block else (_without_block(kept), "")
+
     # Replay the epoch in force, only when the prompt does not already fit; else each resend resets.
     fitted = list(messages)
     dropped = 0
     is_new_epoch = False
+    retained_tool_answer = False
     if sticky_dropped > 0 and (initial_tokens > prompt_target or sticky_manual) and not force_reset:
         candidate, replayed = truncate_oldest_messages(
             fitted,
@@ -438,10 +579,41 @@ def fit_checkpoint_context(
         if replayed:
             fitted = candidate
             dropped = replayed
+    if replay_only and not dropped:
+        projected, block, current_tokens = messages, "", initial_tokens
+    else:
+        projected, block = _project(fitted)
+        current_tokens = count_tokens(projected)
+
+    restored = (
+        _try_completed_tool_answer(messages, fitted, _reproject, count_tokens, pair_target)
+        if dropped and sticky_tool_answer
+        else None
+    )
+    if (
+        restored is None
+        and dropped
+        and sticky_tool_answer
+        and block
+        and current_tokens > prompt_target
+    ):
+        restored = _try_completed_tool_answer(
+            messages, fitted, lambda kept: (_without_block(kept), ""), count_tokens, pair_target
+        )
+    if restored is not None:
+        projected, block, current_tokens, fitted = restored
+        retained_tool_answer = True
+        dropped -= 2
+    if keep_image and dropped:
+        retained = _with_evicted_image_turn(messages, fitted)
+        if retained is not None:
+            retained_prompt, retained_block = _reproject(retained)
+            retained_tokens = count_tokens(retained_prompt)
+            if retained_tokens <= prompt_target:
+                fitted, projected, block = retained, retained_prompt, retained_block
+                current_tokens = retained_tokens
 
     if replay_only:
-        projected, block = _project(fitted) if dropped else (messages, "")
-        current_tokens = count_tokens(projected) if dropped else initial_tokens
         return projected, {
             "dropped_messages": dropped,
             "prompt_tokens_before": initial_tokens,
@@ -450,11 +622,10 @@ def fit_checkpoint_context(
             "fits": current_tokens <= prompt_target,
             "checkpoint": True,
             "checkpoint_started": False,
+            "boundary_tool_answer": retained_tool_answer,
             "carried_forward_chars": len(block),
         }
 
-    projected, block = _project(fitted)
-    current_tokens = count_tokens(projected)
     # current_tokens is tracked apart: projected is rebound unrecounted; refusal reports both.
     measured = projected
 
@@ -464,10 +635,6 @@ def fit_checkpoint_context(
         if on_evict is not None:
             on_evict()
         live = _live_turn_groups(messages)
-        ratio = clamp_compaction_headroom_ratio(headroom_ratio)
-        hold_target = prompt_target - int(
-            prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
-        )
         for released in range(len(live) + 1):
             held = {id(message) for group in live[released:] for message in group}
             candidate, reset_dropped = truncate_oldest_messages(
@@ -489,6 +656,7 @@ def fit_checkpoint_context(
 
     if dropped == 0 and current_tokens <= prompt_target:
         return messages, None
+
     if dropped == 0:
         # Must reach the refusal below: consumers read None as "no truncation".
         projected = list(messages)
@@ -517,6 +685,24 @@ def fit_checkpoint_context(
             "prompt_target": prompt_target,
         }
 
+    if is_new_epoch and not force_reset:
+        restored = _try_completed_tool_answer(
+            messages, fitted, _reproject, count_tokens, pair_target, source = checkpoint_source
+        )
+        if restored is not None:
+            projected, block, current_tokens, fitted = restored
+            retained_tool_answer = True
+            dropped -= 2
+
+    if keep_image and is_new_epoch:
+        retained = _with_evicted_image_turn(messages, fitted)
+        if retained is not None:
+            retained_prompt, retained_block = _project(retained)
+            retained_tokens = count_tokens(retained_prompt)
+            if retained_tokens <= hold_target:
+                fitted, projected, block = retained, retained_prompt, retained_block
+                current_tokens = retained_tokens
+
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,
@@ -526,6 +712,7 @@ def fit_checkpoint_context(
         # Measured turns only, so not hedged (Gemma tool results count by difference); no default role, since an unnameable one gets generic advice
         "checkpoint": True,
         "checkpoint_started": is_new_epoch,
+        "boundary_tool_answer": retained_tool_answer,
         "carried_forward_chars": len(block),
         # Explicit on a new epoch: the client merges a reply's fits, and a stale True would outlive it.
         **({"manual": force_reset} if is_new_epoch else {"manual": True} if sticky_manual else {}),

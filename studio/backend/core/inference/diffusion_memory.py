@@ -1504,9 +1504,10 @@ def settled_snapshot_device_memory(
         return snapshot_device_memory(target)
     try:
         import torch
-        from .diffusion_cuda_graph import synchronize_outside_capture
+        from .diffusion_cuda_graph import sync_other_cards, synchronize_outside_capture
 
         synchronize_outside_capture()
+        sync_other_cards(torch, synchronize_outside_capture)
         torch.cuda.empty_cache()
     except Exception:  # noqa: BLE001 - settle is best-effort; the snapshot below still runs
         pass
@@ -3048,6 +3049,12 @@ def _sum_required(*values: Optional[int]) -> Optional[int]:
     return total
 
 
+_UNPRICED_REFERENCE_RESIDENT_REASON = (
+    "measured activations fit resident with headroom, and the flat estimate a reference request is sized from "
+    "still fits the budget; streaming the text encoders would cost a host transfer on every new prompt"
+)
+
+
 def plan_diffusion_memory(
     *,
     target: Any,
@@ -3060,8 +3067,10 @@ def plan_diffusion_memory(
     requested_mode: Optional[str] = None,
     explicit_offload: bool = False,
     calibrated_activation: Optional[CalibratedImageActivation] = None,
+    unpriced_reference_activation: Optional[CalibratedImageActivation] = None,
 ) -> MemoryPlan:
-    """Encoders run once before step 0, so streaming them adds one transfer pass per call, not per step."""
+    """Encoders run once before step 0, so streaming them adds one transfer pass per call, not per step.
+    ``unpriced_reference_activation`` only lifts an auto pick to all-resident while the flat estimate still fits."""
     mode = normalize_memory_mode(requested_mode) or MEMORY_MODE_AUTO
     can_offload = bool(getattr(target, "supports_model_cpu_offload", False))
     budget = _safe_device_budget_mib(device_memory)
@@ -3088,6 +3097,13 @@ def plan_diffusion_memory(
         if model_dense_mib is not None
         and text_encoder_dense_mib is not None
         and int(text_encoder_dense_mib) > 0
+        else None
+    )
+    unpriced_reference_measured = (
+        _sum_required(
+            model_dense_mib, unpriced_reference_activation.headroom(False), base_overhead_mib
+        )
+        if unpriced_reference_activation is not None
         else None
     )
     reasons: list[str] = []
@@ -3191,6 +3207,17 @@ def plan_diffusion_memory(
     elif required <= int(budget * 0.85):
         policy = OFFLOAD_NONE
         reasons.append("weights fit resident with headroom")
+    elif (
+        unpriced_reference_measured is not None
+        # the legacy cpu_offload flag turns a resident pick into whole-module offload, slower than the streamed tier
+        and not (explicit_offload and normalize_memory_mode(requested_mode) is None)
+        and required <= budget
+        and unpriced_reference_measured <= int(budget * 0.85)
+    ):
+        # reference requests are sized flat, so the flat need must still fit the whole budget
+        policy = OFFLOAD_NONE
+        estimates["unpriced_reference_measured_mib"] = unpriced_reference_measured
+        reasons.append(_UNPRICED_REFERENCE_RESIDENT_REASON)
     elif _resident_transformer_fits():
         policy = OFFLOAD_GROUP
         stream_text_encoders = True
@@ -6857,6 +6884,29 @@ def _default_reference_pixels(family: str) -> int:
         return 0
 
 
+def _reference_output_within(
+    family: Optional[str],
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int = 1,
+) -> bool:
+    pixels = (
+        max(64, int(width or DEFAULT_IMAGE_WIDTH))
+        * max(64, int(height or DEFAULT_IMAGE_HEIGHT))
+        * max(1, int(batch_size or 1))
+    )
+    side = 0
+    try:
+        from .diffusion_families import _FAMILIES
+
+        name = (str(family or "").split() or [""])[0].lower()
+        fam = next((f for f in _FAMILIES if str(f.name).lower() == name), None)
+        side = int(getattr(fam, "edit_output_resolution", None) or 0) if fam is not None else 0
+    except Exception:  # noqa: BLE001
+        side = 0
+    return pixels <= max(DEFAULT_IMAGE_WIDTH * DEFAULT_IMAGE_HEIGHT, side * side)
+
+
 def _load_reference_need(
     pipe: Any,
     *,
@@ -7164,17 +7214,25 @@ def _measured_request_extra_mib(
         keyed = with_workflow(identity[1], workflow)
         if keyed != identity[1]:
             sized_for = False  # another workflow: its denoise phase was never measured against the placement
-            own = None
-            if (
-                cfg is False
+            off = (
+                with_workflow(f"{without_cfg_off(identity[1])}|{CFG_OFF_PART}", workflow)
+                if cfg is False
                 and getattr(pipe, "_unsloth_peak_expects_cfg", False)
                 and cfg_off_peaks_enabled()
-            ):
-                off = with_workflow(f"{without_cfg_off(identity[1])}|{CFG_OFF_PART}", workflow)
-                own = measured_image_runtime_mib(family, speed_mode, quant = off, **sized)
-            if own is None:
-                own = measured_image_runtime_mib(family, speed_mode, quant = keyed, **sized)
-            own_learned = own
+                else None
+            )
+
+            def _own(**kw: Any) -> Optional[int]:
+                found = None
+                if off is not None:
+                    found = measured_image_runtime_mib(family, speed_mode, quant = off, **kw)
+                if found is None:
+                    found = measured_image_runtime_mib(family, speed_mode, quant = keyed, **kw)
+                return found
+
+            own = _own(**sized)
+            # Learned peak only: the pixel-scaled static seed must not raise the token price.
+            own_learned = _own(**{**sized, "static_seed": False}) if own is not None else None
             if own is not None:
                 # Learned workflow peak: condition images resident, so no allowance is charged.
                 need = own if need is None else max(need, own)
@@ -7192,7 +7250,10 @@ def _measured_request_extra_mib(
         and int(reference_pixels or 0) > 0
         and tier_peak is None
         and base_need is not None
-        and int(base_need) <= int(headroom)
+        and (
+            int(base_need) <= int(headroom)
+            or _reference_output_within(family, width, height, batch_size)
+        )
     ):
         # only the steps grow with the reference (encode and decode run under their own hooks)
         derived = load_covered_reference_need_mib(
@@ -7860,6 +7921,10 @@ def _apply_group_offloading_packed(
     pages, so overlap is unchanged. Lazy (``low_cpu_mem_usage``) and unstreamed applies run as before."""
     from .diffusion_pinned_arena import packable_bytes, pinned_arena_for_group_offload
 
+    if type(module).__name__ == "Flux3Transformer2DModel":
+        # merged groups live outside the module tree: drop them before the hooks take the weights
+        from .diffusion_flux_convrot_fused import retire_merged_linears
+        retire_merged_linears(module, logger)
     kwargs = _with_dict_block_modules(apply, module, kwargs)
     pack = (
         bool(kwargs.get("use_stream"))
@@ -7912,6 +7977,12 @@ def _pin_budget_mib() -> Optional[int]:
     if total is None or available is None:
         return None
     available = _pin_available_mib(int(available))
+    if sys.platform == "win32":
+        # page-locked pages are charged to the commit limit; physical availability alone does not see it (#13432)
+        headroom = _windows_commit_headroom_mib()
+        if headroom is None:
+            return None
+        available = min(available, int(headroom))
     reserve = max(_PIN_RESERVE_MIN_MIB, int(int(total) * _PIN_RESERVE_FRACTION))
     return max(0, available - reserve)
 
@@ -7960,10 +8031,16 @@ def _remove_group_offload_hooks(module: Any) -> None:
         pass
 
 
+# "0" treats native Windows as capped again (streamed weights stay pageable, as WSL2).
+WINDOWS_PIN_STREAMED_ENV = "UNSLOTH_WINDOWS_PIN_STREAMED"
+
+
 def _pinned_memory_capped() -> bool:
-    """Windows (WDDM) and WSL2 cap pinned host memory near 1 GiB (NVIDIA CUDA on WSL known limitation)."""
+    """WSL2 caps pinned host memory near 1 GiB (NVIDIA CUDA on WSL known limitation). Native Windows CUDA does not
+    (31.5 GiB pinned on an RTX 5090): it pins within ``_pin_budget_mib``. Windows ROCm stays capped (unmeasured)."""
     if sys.platform == "win32":
-        return True
+        torch = sys.modules.get("torch")
+        return _env_off(WINDOWS_PIN_STREAMED_ENV) or (torch is not None and is_rocm_torch(torch))
     try:
         with open("/proc/version", "r", encoding = "utf-8") as f:
             return "microsoft" in f.read().lower()

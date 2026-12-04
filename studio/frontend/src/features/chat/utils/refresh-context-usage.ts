@@ -172,10 +172,12 @@ export function currentContextUsageReasoningKey(
 export function currentContextUsageSettingsKey(
   state: ReturnType<typeof useChatRuntimeStore.getState>,
   browserTools: string,
+  globalSystemPromptKey: string,
 ): string {
   return JSON.stringify([
     state.params.systemPrompt,
     state.params.systemVariables,
+    globalSystemPromptKey,
     state.params.maxTokens,
     state.loadedChatTemplateOverride,
     state.autoCompactEnabled,

@@ -310,7 +310,15 @@ def _launch(
 
     m, k = a.shape
     n = b.shape[1]
-    c = torch.empty((m, n), device = a.device, dtype = output_dtype)
+    try:
+        c = torch.empty((m, n), device = a.device, dtype = output_dtype)
+    except Exception as exc:
+        # Output OOM, not autotuning's: fallbacks need that memory too, so eager_gemm must not back off.
+        try:
+            exc._fp8_gemm_output_oom = True
+        except Exception:  # noqa: BLE001
+            pass
+        raise
 
     def grid(meta: dict) -> tuple:
         # -(-x // y): SymInt-safe ceil division
@@ -345,8 +353,6 @@ def _launch(
 def _key(
     a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
 ) -> tuple:
-    """What Triton's autotuner (sizes in its key + every tensor argument's dtype) and JIT specialization (strides
-    equal to 1 / divisible by 16) tell apart: a launch matching a recorded key neither tunes nor compiles."""
     return (
         a.device.index,
         _bucket(int(a.shape[0])),
@@ -359,10 +365,20 @@ def _key(
         b_scale.dtype,
         None if bias is None else bias.dtype,
         tuple(
-            int(x) == 1 or int(x) % 16 == 0
+            (int(x) == 1, int(x) % 16 == 0)
             for x in (a.stride(0), b.stride(1), a_scale.stride(0), b_scale.stride(1))
         ),
+        tuple(_ptr_aligned(t) for t in (a, b, a_scale, b_scale, bias)),
     )
+
+
+def _ptr_aligned(t: Any) -> Optional[bool]:
+    if t is None:
+        return None
+    try:
+        return int(t.data_ptr()) % 16 == 0
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _capturing(device: Any) -> bool:
@@ -413,7 +429,11 @@ def eager_gemm(
             with torch.cuda.device(a.device) if other_card else contextlib.nullcontext():
                 out = _launch(_fp8_rowwise_gemm, a, a_scale, b, b_scale, bias, output_dtype)
     except Exception as exc:  # noqa: BLE001
-        if key not in _STATE["tuned"] and _is_oom(exc):
+        if (
+            key not in _STATE["tuned"]
+            and _is_oom(exc)
+            and not getattr(exc, "_fp8_gemm_output_oom", False)
+        ):
             # Autotuning's benchmark buffers did not fit: this shape keeps the fallback for a while, then tunes again
             # (memory frees between renders), backing off 30 s, 60 s, ... up to 16 min.
             delay = _SKIP_RETRY_S if skip is None else min(2 * skip[1], _SKIP_RETRY_MAX_S)

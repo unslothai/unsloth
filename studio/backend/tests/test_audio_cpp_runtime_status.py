@@ -386,14 +386,14 @@ def test_stt_status_probes_transformers_off_the_event_loop(monkeypatch):
 
     seen = []
 
-    def available():
-        seen.append(threading.current_thread() is threading.main_thread())
+    def available(model = None):
+        seen.append((model, threading.current_thread() is threading.main_thread()))
         return True
 
     monkeypatch.setattr(stt_sidecar, "is_available", available)
     monkeypatch.setattr(inference, "_audio_cpp_runtime_status", lambda: {"available": False})
     monkeypatch.setattr(inference.account_access, "managed_account", lambda: False)
-    response = asyncio.run(inference.stt_status(model = None, current_subject = "owner"))
+    response = asyncio.run(inference.stt_status(model = "org/asr", current_subject = "owner"))
     body = json.loads(response.body)
     assert body["available"] is True and body["transformers"]["available"] is True
-    assert seen == [False]
+    assert seen == [("org/asr", False)]
