@@ -14,6 +14,8 @@ from collections import OrderedDict
 from typing import Any, Optional, Sequence
 from urllib.parse import urlsplit
 
+import idna
+
 from utils.account_context import OWNER, is_owner_context, run_as
 
 CORS_ORIGINS_KEY = "cors_allowed_origins"
@@ -65,10 +67,11 @@ def normalize_origin(value: Any) -> Optional[str]:
             return None
         if host is None:
             return None
-    else:
+    elif not host.isascii():
         try:
-            host = host.encode("idna").decode("ascii")
-        except UnicodeError:
+            # UTS #46 without the transitional mapping, which is what browsers serialize ("ß" stays "xn--fa-hia").
+            host = idna.encode(host, uts46 = True, transitional = False).decode("ascii")
+        except (idna.IDNAError, UnicodeError):
             return None
     origin = f"{scheme}://{host.lower()}"
     if port is not None and port != _DEFAULT_PORTS[scheme]:

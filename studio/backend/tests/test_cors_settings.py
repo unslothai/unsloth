@@ -71,6 +71,7 @@ def _preflight(middleware, origin):
         ("http://[::1]:5000", "http://[::1]:5000"),
         ("http://[0:0:0:0:0:0:0:1]:3000", "http://[::1]:3000"),
         ("https://bücher.example", "https://xn--bcher-kva.example"),
+        ("https://faß.example", "https://xn--fa-hia.example"),
         ("*", None),
         ("null", None),
         ("localhost:3000", None),
