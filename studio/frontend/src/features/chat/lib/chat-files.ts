@@ -23,12 +23,17 @@ export type ChatFileKind = "code" | "html" | "image" | "file";
 
 type FilePrompt = { id: string; text: string };
 
+type FileLocation =
+  | { partIndex: number; blockIndex: number; blockCount: number }
+  | { partIndex: number; toolCallId?: string };
+
 export type ChatFile = {
   id: string;
   name: string;
   kind: ChatFileKind;
   /** null: in the chat folder, but no message names it (uploaded, or written by a tool that did not list it). */
   messageId: string | null;
+  location?: FileLocation;
   prompt: FilePrompt | null;
   text?: string;
   dataUrl?: string;
@@ -44,6 +49,7 @@ type PartLike = {
   text?: unknown;
   image?: unknown;
   toolName?: string;
+  toolCallId?: string;
   args?: unknown;
   result?: unknown;
 };
@@ -185,12 +191,14 @@ function sandboxFound(
   messageId: string | null,
   sessionId: string,
   name: string,
+  location?: FileLocation,
 ): Found {
   return {
     id,
     name: baseName(name),
     kind: IMAGE_EXT.test(name) ? "image" : "file",
     messageId,
+    location,
     sandbox: { sessionId, name },
   };
 }
@@ -203,13 +211,15 @@ function collectMessageFiles(message: MessageLike): Found[] {
     const part = raw as PartLike;
     const base = `${message.id}:${partIndex}`;
     if (part.type === "text" && typeof part.text === "string") {
-      extractCodeFences(part.text).forEach((block, blockIndex) => {
+      const blocks = extractCodeFences(part.text);
+      blocks.forEach((block, blockIndex) => {
         const isHtml = block.language?.toLowerCase() === "html";
         found.push({
           id: `${base}:${blockIndex}`,
           name: isHtml ? "snippet.html" : getCodeFilename(block.language),
           kind: isHtml ? "html" : "code",
           messageId: message.id,
+          location: { partIndex, blockIndex, blockCount: blocks.length },
           text: block.source,
         });
       });
@@ -227,12 +237,14 @@ function collectMessageFiles(message: MessageLike): Found[] {
         name: `generated-image.${extFromMime(mime)}`,
         kind: "image",
         messageId: message.id,
+        location: { partIndex },
         dataUrl: part.image,
       });
       return;
     }
     if (part.type !== "tool-call") return;
     const toolName = part.toolName ?? "";
+    const location = { partIndex, toolCallId: part.toolCallId };
     if (isRenderableRenderHtmlToolPart(part)) {
       const args = (part.args ?? {}) as { code?: unknown; title?: unknown };
       if (typeof args.code !== "string" || !args.code.trim()) return;
@@ -245,6 +257,7 @@ function collectMessageFiles(message: MessageLike): Found[] {
         name: getArtifactFilename({ title }),
         kind: "html",
         messageId: message.id,
+        location,
         text: args.code,
       });
       return;
@@ -268,7 +281,7 @@ function collectMessageFiles(message: MessageLike): Found[] {
       ];
       names.forEach((name, index) => {
         found.push(
-          sandboxFound(`${base}:${index}`, message.id, sessionId, name),
+          sandboxFound(`${base}:${index}`, message.id, sessionId, name, location),
         );
       });
       return;
@@ -289,6 +302,7 @@ function collectMessageFiles(message: MessageLike): Found[] {
         name: `generated-image.${extFromMime(mime)}`,
         kind: "image",
         messageId: message.id,
+        location,
         dataUrl: `data:${mime};base64,${image_b64}`,
       });
     }

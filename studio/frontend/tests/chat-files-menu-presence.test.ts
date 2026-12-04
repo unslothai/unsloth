@@ -69,6 +69,8 @@ test("new inventories only build file groups and rows while the popover content 
       "@/components/assistant-ui/sandbox-files": {},
       "@/components/assistant-ui/sandbox-upload": {},
       "@/components/assistant-ui/message-jump": {},
+      "@/components/assistant-ui/chat-snippet-target": {},
+      "@/components/assistant-ui/chat-output-target": {},
       "@/components/ui/touch-click": {},
       "@/features/settings": {},
       "@/lib/native-files": {},

@@ -35,7 +35,12 @@ import {
   threadTurns,
   turnOpenerIdAt,
 } from "@/components/assistant-ui/thread-turns";
-import { jumpListeners } from "@/components/assistant-ui/message-jump";
+import {
+  type FindMessageTarget,
+  type JumpToMessage,
+  jumpListeners,
+} from "@/components/assistant-ui/message-jump";
+import { restoreWindowedMessage } from "@/components/assistant-ui/message-window-controller";
 import { THREAD_GUTTER_SHIFT_PROPERTY } from "@/components/assistant-ui/thread-gutter";
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import {
@@ -132,6 +137,7 @@ async function jumpToMessageIn(
   viewport: HTMLElement,
   messageId: string,
   detachFromBottom: () => void,
+  findTarget?: FindMessageTarget,
 ): Promise<void> {
   const selector = `[data-message-id="${CSS.escape(messageId)}"]`;
   let target = viewport.querySelector<HTMLElement>(selector);
@@ -147,8 +153,11 @@ async function jumpToMessageIn(
     return;
   }
   detachFromBottom();
-  alignTurnTop(viewport, target, JUMP_ALIGN_FRAMES);
-  shineTurn(target);
+  if (findTarget) {
+    restoreWindowedMessage(viewport, target);
+  }
+  alignTurnTop(viewport, target, JUMP_ALIGN_FRAMES, findTarget);
+  if (!findTarget) shineTurn(target);
 }
 
 export const TurnNavigator: FC<{
@@ -157,11 +166,11 @@ export const TurnNavigator: FC<{
   const enabled = useChatPreferencesStore((state) => state.showTurnNavigation);
   const detachFromBottom = useDetachThreadFromBottom();
   useEffect(() => {
-    const listener = (messageId: string) => {
+    const listener: JumpToMessage = (messageId, findTarget) => {
       const viewport = viewportRef.current;
       // Backgrounded threads stay mounted, hidden or inert.
       if (viewport?.offsetParent && !viewport.closest("[inert]")) {
-        void jumpToMessageIn(viewport, messageId, detachFromBottom);
+        void jumpToMessageIn(viewport, messageId, detachFromBottom, findTarget);
       }
     };
     jumpListeners.add(listener);
@@ -202,18 +211,23 @@ function alignTurnTop(
   viewport: HTMLElement,
   target: HTMLElement,
   frames: number,
+  findTarget?: FindMessageTarget,
 ): void {
+  if (!target.isConnected) return;
+  const destination = findTarget?.(target) ?? target;
   const inset = Number.parseFloat(getComputedStyle(viewport).paddingTop) || 0;
   const offset =
-    target.getBoundingClientRect().top -
+    destination.getBoundingClientRect().top -
     viewport.getBoundingClientRect().top -
     inset;
-  if (Math.abs(offset) < 1) {
+  if (Math.abs(offset) >= 1) {
+    viewport.scrollBy({ top: offset, behavior: "instant" });
+  } else if (!findTarget) {
     return;
   }
-  viewport.scrollBy({ top: offset, behavior: "instant" });
   if (frames > 1) {
-    requestAnimationFrame(() => alignTurnTop(viewport, target, frames - 1));
+    // Deferred blocks can replace their placeholder as the viewport reaches them.
+    requestAnimationFrame(() => alignTurnTop(viewport, target, frames - 1, findTarget));
   }
 }
 

@@ -5,9 +5,17 @@ import {
   listSandboxFiles,
   saveSandboxFile,
 } from "@/components/assistant-ui/sandbox-download";
-import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
+import {
+  sandboxFilePath,
+  sandboxSessionIdFor,
+} from "@/components/assistant-ui/sandbox-files";
 import { sandboxUploadListeners } from "@/components/assistant-ui/sandbox-upload";
-import { requestJumpToMessage } from "@/components/assistant-ui/message-jump";
+import {
+  type JumpToMessage,
+  requestJumpToMessage,
+} from "@/components/assistant-ui/message-jump";
+import { findChatOutputTarget } from "@/components/assistant-ui/chat-output-target";
+import { findChatSnippetTarget } from "@/components/assistant-ui/chat-snippet-target";
 import {
   Popover,
   PopoverContent,
@@ -175,6 +183,30 @@ async function saveChatFile(file: ChatFile): Promise<void> {
   }
 }
 
+function findFileTarget(
+  message: HTMLElement,
+  file: ChatFile,
+): HTMLElement | null {
+  const location = file.location;
+  if (!location) return null;
+  if ("blockIndex" in location) {
+    return findChatSnippetTarget(
+      message,
+      location.partIndex,
+      location.blockIndex,
+      location.blockCount,
+    );
+  }
+  const path =
+    file.sandbox && sandboxFilePath(file.sandbox.sessionId, file.sandbox.name);
+  return findChatOutputTarget(
+    message,
+    location.partIndex,
+    location.toolCallId,
+    path,
+  );
+}
+
 function ChatFileRow({
   file,
   active,
@@ -185,7 +217,7 @@ function ChatFileRow({
 }: {
   file: ChatFile;
   active: boolean;
-  onJump: (messageId: string) => void;
+  onJump: JumpToMessage;
   onPreview: (id: string | null) => void;
   onHover: (id: string | null) => void;
   cancelHover: () => void;
@@ -223,7 +255,13 @@ function ChatFileRow({
       <button
         type="button"
         data-chat-file={file.id}
-        onClick={() => (file.messageId ? onJump(file.messageId) : save())}
+        onClick={() => {
+          if (file.messageId) {
+            onJump(file.messageId, (message) => findFileTarget(message, file));
+          } else {
+            void save();
+          }
+        }}
         className="flex min-w-0 flex-1 items-center gap-2 rounded-full min-h-8 px-3 py-1.5 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
         aria-description={file.messageId ? t("chatFiles.showInChat") : undefined}
       >
@@ -280,7 +318,7 @@ function ChatFilesContents({
   open,
 }: {
   files: ChatFile[];
-  onJump: (messageId: string) => void;
+  onJump: JumpToMessage;
   newestFirst: boolean;
   toggleOrder: () => void;
   search: RefObject<HTMLInputElement | null>;
@@ -576,9 +614,9 @@ export function ChatFilesMenu() {
     }
     return null;
   }
-  const jump = (messageId: string) => {
+  const jump: JumpToMessage = (messageId, findTarget) => {
     setOpen(false);
-    requestJumpToMessage(messageId);
+    requestJumpToMessage(messageId, findTarget);
   };
   const title = t("chatFiles.title");
   return (

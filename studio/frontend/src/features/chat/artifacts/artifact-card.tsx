@@ -244,7 +244,11 @@ export function ArtifactCard({
     void openInDefaultBrowser(isReact ? reactPage(artifact.code, lang, pageTitle) : artifact.code);
 
   return (
-    <div className={cn("my-2 w-full max-w-xl", className)}>
+    <div
+      data-chat-tool-call={sourceToolCallId ?? undefined}
+      data-chat-snippet={source === "fence" ? "" : undefined}
+      className={cn("my-2 w-full max-w-xl", className)}
+    >
       <div
         className={cn(
           "group/artifact-card relative flex min-h-[calc(72px*var(--ui-space-scale,1))] items-center gap-3.5 overflow-hidden rounded-2xl border border-border/70 bg-muted/15 py-3 pl-3 pr-3.5 transition-colors dark:border-transparent dark:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]",

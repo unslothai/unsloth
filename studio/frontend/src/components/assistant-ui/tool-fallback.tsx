@@ -552,6 +552,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
 
   return (
     <ToolFallbackRoot
+      data-chat-tool-call={created ? toolCallId : undefined}
       className={cn(isCancelled && "bg-muted/30")}
       defaultOpen={isToolCallRunning(status)}
       awaitingApproval={awaitingApproval}

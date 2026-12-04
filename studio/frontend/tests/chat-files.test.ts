@@ -216,11 +216,24 @@ test("a file a later prompt rewrites keeps its id, so an open preview stays on i
   const after = collectChatFiles([
     ...first,
     user("u2", "make the title bigger"),
-    python("a2", sandboxResult("t", ["chart.png"])),
+    {
+      id: "a2",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Updated title" },
+        {
+          type: "tool-call",
+          toolName: "python",
+          toolCallId: "rewrite",
+          result: sandboxResult("t", ["chart.png"]),
+        },
+      ],
+    },
   ]);
   assert.equal(after.length, 1);
   assert.equal(after[0].id, before[0].id);
   assert.equal(after[0].prompt?.id, "u2");
+  assert.deepEqual(after[0].location, { partIndex: 1, toolCallId: "rewrite" });
 });
 
 test("two fences in the same language in one reply are both listed", () => {
@@ -228,13 +241,20 @@ test("two fences in the same language in one reply are both listed", () => {
     {
       id: "a1",
       role: "assistant",
-      content: [{ type: "text", text: "```py\na()\n```\n\n```py\nb()\n```" }],
+      content: [
+        { type: "reasoning", text: "Thinking" },
+        { type: "text", text: "```py\na()\n```\n\n```py\na()\n```" },
+      ],
     },
   ]);
   assert.deepEqual(
     files.map((file) => file.name),
     ["snippet.py", "snippet-2.py"],
   );
+  assert.deepEqual(files.map((file) => file.location), [
+    { partIndex: 1, blockIndex: 0, blockCount: 2 },
+    { partIndex: 1, blockIndex: 1, blockCount: 2 },
+  ]);
 });
 
 test("lists tool files, render_html pages, generated images and fenced code", () => {
