@@ -899,8 +899,7 @@ def test_compiles_fullgraph_without_recompiling_per_batch(triton_kernels):
 
 
 def test_backward_traces_fullgraph_cpu(monkeypatch):
-    # torch 2.6 Dynamo bans is_contiguous / stride / ... on tensors born in an autograd.Function backward.
-    # The kernel launches are stood in by no-op custom ops: only the Dynamo trace of fwd + bwd is checked.
+    # torch 2.6 strict-mode backward trace; kernel launches replaced by no-op custom ops.
     lib = "unsloth_test_bwd_trace"
     if not hasattr(getattr(torch.ops, lib), "seg_mm"):
 
