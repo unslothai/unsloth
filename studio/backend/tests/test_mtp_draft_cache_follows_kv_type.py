@@ -81,6 +81,27 @@ def test_an_env_draft_type_stops_the_mirror(tmp_path, monkeypatch):
     assert "--spec-draft-type-k" not in cmd and "--spec-draft-type-v" not in cmd, cmd
 
 
+@pytest.mark.parametrize(
+    "env, extra_args, expected",
+    [
+        ({"LLAMA_ARG_CACHE_TYPE_K": "q4_0", "LLAMA_ARG_CACHE_TYPE_V": "q4_0"}, [], "q4_0"),
+        ({}, ["-ctk", "q8_0", "-ctv", "q8_0"], "q8_0"),
+        ({"LLAMA_ARG_CACHE_TYPE_K": "q4_0"}, [], None),
+    ],
+    ids = ["env_pair", "extras_pair", "env_k_only"],
+)
+def test_a_main_type_set_outside_the_field_is_mirrored_when_k_and_v_match(
+    tmp_path, monkeypatch, env, extra_args, expected
+):
+    for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"):
+        monkeypatch.delenv(name, raising = False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd = _launch(tmp_path, monkeypatch, extra_args = extra_args)
+    assert _value(cmd, "--spec-draft-type-k") == expected, cmd
+    assert _value(cmd, "--spec-draft-type-v") == expected, cmd
+
+
 def test_a_build_without_the_draft_flags_is_left_alone(tmp_path, monkeypatch):
     caps = {k: v for k, v in _DRAFT_CAPS.items() if not k.startswith("spec_draft_cache")}
     cmd = _launch(tmp_path, monkeypatch, caps = caps, cache_type_kv = "q4_0")
@@ -99,6 +120,13 @@ def test_the_helper():
     assert emit("q8_0", "q4_0", ["-ctkd", "f16"], {}) == "q8_0"
     assert emit(None, "q4_0", ["--spec-draft-type-v", "f16"], {}) is None
     assert emit(None, "q4_0", [], {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "f16"}) is None
+    assert (
+        emit(None, None, [], {"LLAMA_ARG_CACHE_TYPE_K": "q4_0", "LLAMA_ARG_CACHE_TYPE_V": "q4_0"})
+        == "q4_0"
+    )
+    assert emit(None, "q4_0", ["-ctv", "f16"], {}) is None
+    assert emit(None, "q4_0", [], {}, mirror = False) is None
+    assert emit("q8_0", "q4_0", [], {}, mirror = False) == "q8_0"
 
 
 @pytest.mark.parametrize(

@@ -3796,9 +3796,21 @@ async def get_kv_cache_estimate(
                                 _effective_draft_n_max = 0
                         from core.inference.llama_cpp import _draft_cache_type_to_emit
 
-                        _draft_cache = spec_draft_cache_type or _draft_cache_type_to_emit(
-                            None, cache_type_kv, [], os.environ
-                        )
+                        _draft_cache = spec_draft_cache_type
+                        if not _draft_cache:
+                            # The launch mirrors only on a build with both flags; unconfirmed stays f16.
+                            try:
+                                _dc_caps = be.probe_server_capabilities() or {}
+                            except Exception:
+                                _dc_caps = {}
+                            if (
+                                _dc_caps.get("found")
+                                and _dc_caps.get("spec_draft_cache_k_flag")
+                                and _dc_caps.get("spec_draft_cache_v_flag")
+                            ):
+                                _draft_cache = _draft_cache_type_to_emit(
+                                    None, cache_type_kv, [], os.environ
+                                )
                         spec = be._estimate_mtp_overhead_bytes(
                             n_ctx,
                             # The launch mirrors the main KV type onto the draft cache when none is named

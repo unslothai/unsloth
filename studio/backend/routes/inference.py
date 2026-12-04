@@ -16423,8 +16423,14 @@ def _gguf_memory_breakdown(
         env_draft_k, env_draft_v = _extra_args_draft_cache_types([], env = os.environ)
         # The field reaches argv only on builds with the flag; drop it only if the probe ran.
         _managed_draft_cache = True
+        _draft_flags_confirmed = False
         try:
             _dc_caps = LlamaCppBackend.probe_server_capabilities()
+            _draft_flags_confirmed = bool(
+                _dc_caps.get("found")
+                and _dc_caps.get("spec_draft_cache_k_flag")
+                and _dc_caps.get("spec_draft_cache_v_flag")
+            )
             # BOTH: the launcher emits the pair or neither.
             if _dc_caps.get("found") and not (
                 _dc_caps.get("spec_draft_cache_k_flag") and _dc_caps.get("spec_draft_cache_v_flag")
@@ -16432,9 +16438,16 @@ def _gguf_memory_breakdown(
                 _managed_draft_cache = False
         except Exception as _dc_exc:
             logger.debug("draft cache-type capability probe failed: %s", _dc_exc)
-        # The launch mirrors the main KV type onto the draft cache when nothing names one.
+        # The launch mirrors the main KV type onto the draft cache when nothing names one;
+        # priced only on a build confirmed to have both flags, else the f16 default stands.
         _field_draft_cache = (
-            _draft_cache_type_to_emit(spec_draft_cache_type, cache_type_kv, extras, os.environ)
+            _draft_cache_type_to_emit(
+                spec_draft_cache_type,
+                cache_type_kv,
+                extras,
+                os.environ,
+                mirror = _draft_flags_confirmed,
+            )
             if _managed_draft_cache
             else None
         )

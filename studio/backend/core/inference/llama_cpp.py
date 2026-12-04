@@ -7154,18 +7154,21 @@ def _draft_cache_type_to_emit(
     cache_type_kv: Optional[str],
     extra_args: Optional[Iterable[str]],
     env: Optional[Mapping[str, str]] = None,
+    *,
+    mirror: bool = True,
 ) -> Optional[str]:
     """The requested draft KV type, else the main one: llama.cpp keeps a draft or MTP cache at f16 without -ctkd/-ctvd.
 
-    The mirror stands down when extras or env set either side, since an MLA draft context refuses K != V."""
+    The mirror needs the main K and V to match (an MLA draft context refuses K != V) and stands
+    down when extras or env set either draft side."""
     explicit = spec_draft_cache_type.strip().lower() if spec_draft_cache_type else None
     if explicit:
         return explicit if explicit in _VALID_KV_CACHE_TYPES else None
-    if any(_extra_args_draft_cache_types(extra_args, env)):
+    if not mirror or any(_extra_args_draft_cache_types(extra_args, env)):
         return None
-    mirrored = cache_type_kv.strip().lower() if cache_type_kv else None
-    if mirrored in _VALID_KV_CACHE_TYPES and mirrored != "f16":
-        return mirrored
+    main_k, main_v = _planned_main_cache_types(cache_type_kv, extra_args, env)
+    if main_k == main_v and main_k in _VALID_KV_CACHE_TYPES and main_k != "f16":
+        return main_k
     return None
 
 
