@@ -19,8 +19,6 @@ SEED_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
 
 
 class _Group:
-    """The ModuleGroup surface stream_module_list and GroupPrefetcher touch."""
-
     def __init__(self, modules, **_k):
         self.modules = list(modules)
         self.offload_leader = self.modules[0]
@@ -125,11 +123,9 @@ def test_the_first_forward_prefetches_in_list_order(stub):
     pf = streamer.prefetcher
     assert torch.equal(_run(stack, stub), want)
     stats = dict(pf.stats)
-    # every streamed member was queued before its block ran, none copied on demand
     assert stats["prefetched"] == 6 and stats["missed"] == 0 and stats["copies"] == 6
     assert pf.order == [id(g) for g in streamer.groups]
     assert pf.peak_inflight_bytes <= pf.window and pf.inflight_bytes == 0 and not pf.ready
-    # the second forward is unchanged: the same order, the same prefetches
     assert torch.equal(_run(stack, stub), want)
     assert pf.stats["prefetched"] == 12 and pf.stats["missed"] == 0
     streamer.remove()
@@ -181,7 +177,7 @@ def test_an_out_of_order_first_forward_falls_back_and_learns_its_order(stub, run
     stack.run = run
     assert torch.equal(_run(stack, stub), want)
     copies = [n for k, n in stub if k == "copy"]
-    # every member that ran was on the device; wrong-order copies are at most depth (+ the first, queued at begin)
+    # wrong-order copies: at most depth, plus the first queued at begin
     assert set(run) <= set(copies)
     assert len(copies) - len(set(run)) <= pf.depth + 1
     assert pf.inflight_bytes == 0 and not pf.ready
@@ -189,7 +185,6 @@ def test_an_out_of_order_first_forward_falls_back_and_learns_its_order(stub, run
     first_off = next((i for i, (a, b) in enumerate(zip(run, range(6))) if a != b), len(run))
     ahead = [n for n in copies[first_off + 2 :] if n not in run]
     assert not ahead
-    # the next forward learns the order that ran
     assert pf.order == [id(groups[i]) for i in run]
     before = dict(pf.stats)
     assert torch.equal(_run(stack, stub), want)

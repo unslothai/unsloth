@@ -19,7 +19,7 @@ PREFETCH_DEPTH_ENV = "UNSLOTH_DIFFUSION_PREFETCH_DEPTH"
 CROSS_FORWARD_ENV = "UNSLOTH_DIFFUSION_PREFETCH_CROSS_FORWARD"
 # "0": pins always count on top of the host copies they replace
 PIN_REPLACES_HOST_ENV = "UNSLOTH_DIFFUSION_PIN_REPLACES_HOST"
-# "0": a streamed module list's first forward runs without prefetch (records its order) instead of using list order
+# "0": a streamed list's first forward records its order instead of prefetching in list order
 SEED_LIST_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
 # Groups carried while the last streamed block still runs (see GroupPrefetcher._carry).
 TAIL_CARRY_GROUPS = 1
@@ -1838,8 +1838,7 @@ def stream_module_list(
         pf = GroupPrefetcher(owner, streamer.groups, onload, depth)
         pf.fence_first = True
         if seed_list_order_enabled():
-            # the list runs in order, so the first forward prefetches too; a forward that leaves this order stops
-            # prefetching at once (``onload``) and ``end`` records the order it ran
+            # a forward leaving list order stops prefetching (``onload``); ``end`` records the order that ran
             pf.order = [id(g) for g in streamer.groups]
         disable = getattr(getattr(torch, "compiler", None), "disable", None)
 
