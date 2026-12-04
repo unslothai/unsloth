@@ -8049,7 +8049,10 @@ _MOE_SPILL_N_UBATCH = 2048
 # Smaller raises tried, largest first, when the full one would evict too many resident experts.
 _MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
 # The expert cache serves what a raise evicts only while it keeps this share of its resident room.
-_MOE_SPILL_CACHE_MIN_KEPT = 0.5
+# RTX 5090 held to 16 GB, Qwen4 at 256K with the cache: ub 512 / 1024 / 2048 decode 130 / 125 / 117
+# tok/s as the cache shrinks 5256 / 4216 / 2054 MiB, so a raise the cache "serves" at half its room
+# still costs decode; it keeps as much room as the residency rule (_MOE_SPILL_UB_MAX_RESIDENT_LOSS).
+_MOE_SPILL_CACHE_MIN_KEPT = 0.9
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
 # most this share of the smallest card's free memory.
 _MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
@@ -8233,7 +8236,8 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
-_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.5
+# RTX 5090 held to 16 GB, Qwen4 at 256K, priced share 32%: MTP 1 decodes 135 vs 130 tok/s without.
+_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
 
 
 def _moe_cache_share_admits(
@@ -32039,12 +32043,9 @@ class LlamaCppBackend:
                             _compute_buffer_tensor,
                         )
 
-                        def _partial_raise(
-                            cache_ok: bool = False,
-                        ) -> Optional[tuple[int, Optional[float], bool]]:
+                        def _partial_raise() -> Optional[tuple[int, Optional[float]]]:
                             # A smaller raise grows the compute buffer less: keep the context and
                             # most of the prompt speed-up before trading context for the full one.
-                            # With ``cache_ok`` the expert cache may serve its evictions too.
                             nonlocal n_ubatch, _effective_ubatch
                             nonlocal _compute_buffer_pipeline, _compute_buffer_tensor
                             _default_ub = (
@@ -32068,28 +32069,23 @@ class LlamaCppBackend:
                                     per_device_tensor = True,
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
-                                if not _raise_fits_now():
-                                    continue
-                                if _moe_spill_raise_keeps_experts(
-                                    _share_before, _partial_after, switch = _moe_ub_switch
+                                if (
+                                    _moe_spill_raise_keeps_experts(
+                                        _share_before, _partial_after, switch = _moe_ub_switch
+                                    )
+                                    and _raise_fits_now()
                                 ):
-                                    return _ub, _partial_after, False
-                                if cache_ok and _cache_serves(_partial_after):
-                                    return _ub, _partial_after, True
+                                    return _ub, _partial_after
                             return None
 
                         _raise_ok = _full_fits and _moe_spill_raise_keeps_experts(
                             _share_before, _share_after, switch = _moe_ub_switch
                         )
                         if _moe_ub_switch == "auto" and not _raise_ok:
-                            _partial = _partial_raise(cache_ok = True)
+                            _partial = _partial_raise()
                             _raise_ok = _partial is not None
                             if _partial is not None:
-                                _raised_ubatch, _share_after, _partial_rides = _partial
-                                if _partial_rides:
-                                    # Like the full raise: kept only while the cache is added.
-                                    _raise_rides_cache = True
-                                    _share_after = _share_before
+                                _raised_ubatch, _share_after = _partial
                             else:
                                 (
                                     n_batch,

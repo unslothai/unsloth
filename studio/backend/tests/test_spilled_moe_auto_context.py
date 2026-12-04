@@ -533,6 +533,8 @@ def test_the_spilled_context_never_costs_the_ubatch_raise(
 def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
 ):
+    # The cache-served raise mechanism (#21311 band; Studio keeps lc._MOE_SPILL_CACHE_MIN_KEPT).
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # The cache serves the experts the larger compute buffer evicts, so neither gives way.
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
     for sub in ("off", "auto"):
@@ -568,6 +570,8 @@ def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_ho
 def test_the_raise_is_priced_at_the_loads_own_context(
     tmp_path, _moe_cache_host, monkeypatch, n_ctx, ubatch
 ):
+    # The cache-served raise mechanism (#21311 band; Studio keeps lc._MOE_SPILL_CACHE_MIN_KEPT).
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # Qwen4's context scratch grows with micro-batch x context (about 6 bytes per pair): at a 1M
     # context the 2048 buffer leaves no room for the dense weights, at the Auto context it fits.
     monkeypatch.setattr(
@@ -597,8 +601,11 @@ def test_the_raise_is_priced_at_the_loads_own_context(
     ],
 )
 def test_the_cache_serves_a_raise_only_while_the_drafter_stays(
-    before, after, floor_applies, serves
+    monkeypatch, before, after, floor_applies, serves
 ):
+    # The rule at a half-room band and a 50% floor; Studio's own values are pinned below.
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
     assert (
         lc._moe_cache_serves_raise_share(before, after, mtp_floor_applies = floor_applies) is serves
     )
@@ -668,6 +675,9 @@ def _spilled_mtp_moe(
 def test_a_cache_served_raise_never_drops_a_spilled_mtp_head(
     tmp_path, _moe_cache_host, monkeypatch, load_kwargs, ubatch
 ):
+    # The cache-served raise mechanism (#21311 band; Studio keeps lc._MOE_SPILL_CACHE_MIN_KEPT).
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
     placement._ubatch_sized_compute_buffer(monkeypatch, 4.0)
     _backend, cmd = _spilled_mtp_moe(tmp_path, **load_kwargs)
     assert placement._has_moe_cache(cmd), cmd
@@ -729,6 +739,9 @@ def test_a_qwen4_drafter_gives_way_to_a_full_fit(
 def test_a_spilled_qwen4_head_is_decided_before_the_raise(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, spec, n_max, ubatch
 ):
+    # Floor and band as in the shares below (Studio's own values are pinned elsewhere).
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
     placement._ubatch_sized_compute_buffer(monkeypatch, 1.0)
     real = placement._moe_backend
     monkeypatch.setattr(
@@ -743,3 +756,12 @@ def test_a_spilled_qwen4_head_is_decided_before_the_raise(
     assert _flag(cmd, "--spec-draft-n-max") == n_max, cmd
     assert placement._ubatch_values(cmd) == [ubatch], cmd
     assert placement._has_moe_cache(cmd), cmd
+
+
+def test_studios_spill_rule_values():
+    # RTX 5090 held to 16 GB, Qwen4 at 256K: a raise the cache serves at half its room still cost
+    # decode (ub 1024 / 2048: -4% / -10%), and MTP 1 at a 32% priced share decoded 4% faster.
+    assert lc._MOE_SPILL_CACHE_MIN_KEPT == 1 - lc._MOE_SPILL_UB_MAX_RESIDENT_LOSS
+    assert lc._SPILLED_MOE_MTP_MIN_RESIDENT_SHARE <= 0.32
+    assert lc._moe_cache_serves_raise_share(0.82, 0.42) is False
+    assert lc._moe_cache_serves_raise_share(0.82, 0.75) is True
