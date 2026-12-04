@@ -117,3 +117,37 @@ def test_per_tensor_refused():
     q = FakeQuantizerBase.from_config(Float8FakeQuantizeConfig(granularity = PerTensor()))
     with pytest.raises(ValueError):
         qes.fake_quantize_expert_stack(torch.randn(2, 4, 32), q)
+
+
+def test_int4_expert_stack_trains_on_the_export_values():
+    # The int4 export stores the group scale and zero point in bf16; torchao's fake quantizer keeps them fp32, about a
+    # third of the bf16 weights one rounding step off. The stack quantizer must match the export, like the dense path.
+    if "int4" not in CONFIGS:
+        pytest.skip("no Int4WeightOnlyConfig")
+    from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
+    from torchao.quantization.qat.fake_quantize_config import _infer_fake_quantize_configs
+
+    torch.manual_seed(0)
+    stack = (torch.randn(4, 64, 256) * 0.05).to(torch.bfloat16).requires_grad_()
+    q = _quantizer("int4")
+    got = qes.fake_quantize_expert_stack(stack, q)
+    ref = FakeQuantizerBase.from_config(_infer_fake_quantize_configs(CONFIGS["int4"])[1])
+    w = stack.detach().reshape(-1, 256).float().view(256, -1, 128)
+    lo, hi = w.amin(-1, keepdim = True), w.amax(-1, keepdim = True)
+    scale = torch.clamp(hi - lo, min = 1e-6) / 15
+    codes = torch.round((w - lo) / scale).clamp(0, 15) - 8
+    export = (
+        (codes * scale.bfloat16().float() + (lo + scale * 8).bfloat16().float())
+        .view(4, 64, 256)
+        .bfloat16()
+    )
+    assert torch.equal(got, export)
+    assert (
+        ref(stack.detach().reshape(-1, 256)).view(4, 64, 256) != export
+    ).any()  # torchao's own values differ
+    # Gradient: torchao's fake quantizer gradient, unchanged.
+    g = torch.randn(4, 64, 256).bfloat16()
+    (dw,) = torch.autograd.grad(got, stack, g)
+    w2 = stack.detach().requires_grad_()
+    (want,) = torch.autograd.grad(ref(w2.reshape(-1, 256)).view(4, 64, 256), w2, g)
+    assert torch.equal(dw, want)

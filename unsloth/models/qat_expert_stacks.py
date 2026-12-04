@@ -153,7 +153,61 @@ def expert_stack_weight_fake_quantizer(base_config):
         return None
     if type(weight_config).__name__ in ("NVFP4FakeQuantizeConfig", "MXFakeQuantizeConfig"):
         return weight_config
-    return FakeQuantizerBase.from_config(weight_config)
+    quantizer = FakeQuantizerBase.from_config(weight_config)
+    _int4_export_value(quantizer)
+    return quantizer
+
+
+class _Int4ExportValue(torch.autograd.Function):
+    """Forward: the int4 export's values (scale and zero point rounded to the weight dtype, as the dense merged path
+    does); backward: torchao's own fake quantizer gradient, recomputed."""
+
+    @staticmethod
+    def forward(ctx, weight, quantizer):
+        ctx.save_for_backward(weight)
+        ctx.quantizer = quantizer
+        # _qat_lora_merged._int4_export_numerics: the same integer codes, scale and zero point in the weight dtype.
+        group_size = quantizer.config.group_size
+        grouped = weight.to(torch.float32).view(weight.shape[0], -1, group_size)
+        max_val = torch.amax(grouped, dim = -1, keepdim = True)
+        min_val = torch.amin(grouped, dim = -1, keepdim = True)
+        scale = torch.clamp(max_val - min_val, min = 1e-6) / 15
+        zero_point = min_val + scale * 8
+        codes = torch.round((grouped - min_val) / scale).clamp(0, 15) - 8
+        out = codes * scale.to(weight.dtype).to(torch.float32) + zero_point.to(weight.dtype).to(
+            torch.float32
+        )
+        return out.view(weight.shape).to(weight.dtype)
+
+    @staticmethod
+    def backward(ctx, grad):
+        (weight,) = ctx.saved_tensors
+        with torch.enable_grad():
+            w = weight.detach().requires_grad_()
+            out = ctx.quantizer._bf16_activations_forward(w)
+        return torch.autograd.grad(out, w, grad)[0], None
+
+
+def _int4_export_value(quantizer):
+    """torchao's int4 (bf16 activation) fake quantizer dequantizes with fp32 scales; the exported checkpoint rounds
+    them to bf16, so about a third of the weights trained one rounding step from what exports. Match the export."""
+    import types
+
+    config = getattr(quantizer, "config", None)
+    if not (
+        type(quantizer).__name__ == "Int4WeightFakeQuantizer"
+        and getattr(config, "activation_dtype", None) == torch.bfloat16
+        and isinstance(getattr(config, "group_size", None), int)
+        and hasattr(quantizer, "_bf16_activations_forward")
+    ):
+        return
+
+    def forward(self, w):
+        if not getattr(self, "enabled", True):
+            return w
+        return _Int4ExportValue.apply(w, self)
+
+    quantizer.forward = types.MethodType(forward, quantizer)
 
 
 class ExpertStackFakeQuantize(torch.nn.Module):
