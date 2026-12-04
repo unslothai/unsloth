@@ -5515,6 +5515,20 @@ def test_no_raise_when_neither_a_smaller_one_nor_the_cache_keeps_the_experts(
     assert not _has_moe_cache(cmd), cmd
 
 
+@pytest.mark.parametrize("partials, ubatch", [((1536, 1024), ["1536"]), ((), [])])
+def test_a_raise_the_cache_would_serve_falls_back_when_ram_cannot_pin_it(
+    tmp_path, _moe_cache_host, monkeypatch, partials, ubatch
+):
+    # The tight_cache plan, on a host whose RAM cannot pin the experts: no cache serves the raise.
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], ram_gib = 24)
+
+    assert not _has_moe_cache(cmd), cmd
+    assert _ubatch_values(cmd) == ubatch, cmd
+    assert (backend._moe_spill_batch_restore is not None) is bool(ubatch)
+
+
 @pytest.mark.parametrize(
     "cache_switch, cached",
     # Raise costs ~5% of experts (under the 10% rule), so it stays with or without the cache.
