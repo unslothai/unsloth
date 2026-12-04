@@ -1191,18 +1191,25 @@ def _is_quantizable(key, shape):
     )
 
 
-# Frozen n-gram/engram keys, not GPU weights unless UNSLOTH_FROZEN_TABLE=gpu; released and converted names both match.
-_FROZEN_TABLE_KEY = re.compile(
-    r"(?:(?:^|\.)ple_embedding\.ngram_embedding\.(?:shard_\d+\.)?(?:weight|weight_scale)"
-    r"|(?:^|\.)engram_tables\.\d+\.(?:weight|weight_scale_inv|scale)"
-    r"|(?:^|\.)layers\.\d+\.engram\.embed\.(?:weight|scale))$"
+# Frozen table keys as unsloth_zoo places them (released and converted engram names): off the GPU unless
+# UNSLOTH_FROZEN_TABLE=gpu, a full finetune trains the Qwen4 table unless disk / ram, DSV41_FROZEN_ENGRAM=0 loads engrams.
+_NGRAM_TABLE_KEY = re.compile(
+    r"(?:^|\.)ple_embedding\.ngram_embedding\.(?:shard_\d+\.)?(?:weight|weight_scale)$"
+)
+_ENGRAM_TABLE_KEY = re.compile(
+    r"(?:(?:^|\.)engram_tables\.\d+\.(?:weight|weight_scale_inv|scale)|(?:^|\.)layers\.\d+\.engram\.embed\.(?:weight|scale))$"
 )
 
 
-def _frozen_table_key(key):
-    if os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower() == "gpu":
+def _frozen_table_key(key, full_finetuning = False):
+    mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+    if mode == "gpu":
         return False
-    return _FROZEN_TABLE_KEY.search(key) is not None
+    if _NGRAM_TABLE_KEY.search(key):
+        return not (full_finetuning and mode not in ("disk", "ram"))
+    if _ENGRAM_TABLE_KEY.search(key):
+        return os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
+    return False
 
 
 def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, full_finetuning = False,
@@ -1229,7 +1236,7 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
     per_quant = 0.53 if load_in_4bit else 1.03  # packed codes + absmax / scales
     weights, numel_total, lora = 0, 0, 0
     for key, dt, shape in tensors:
-        if _frozen_table_key(key):
+        if _frozen_table_key(key, full_finetuning):
             continue
         numel = math.prod(shape) if shape else 1
         stored = _DTYPE_BYTES.get(dt, 2)

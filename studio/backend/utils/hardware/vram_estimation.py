@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
@@ -884,9 +885,14 @@ def _cfg_get(
     return getattr(config, key, default)
 
 
-def frozen_table_params(hf_config) -> int:
-    """Params of the frozen n-gram / engram tables Unsloth keeps off the GPU; 0 for models without them."""
+def frozen_table_params(hf_config, full_finetuning = False) -> int:
+    """Params of the frozen n-gram / engram tables Unsloth keeps off the GPU; 0 for models without them.
+    Mirrors unsloth_zoo's placement: UNSLOTH_FROZEN_TABLE=gpu loads both on the device, a full finetune trains the
+    Qwen4 table unless the mode is disk / ram, UNSLOTH_DSV41_FROZEN_ENGRAM=0 loads the engram tables as weights."""
     if hf_config is None:
+        return 0
+    mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+    if mode == "gpu":
         return 0
     text = _cfg_get(hf_config, "text_config", None) or hf_config
     total = 0
@@ -897,6 +903,7 @@ def frozen_table_params(hf_config) -> int:
     if (
         all(isinstance(v, int) and v > 0 for v in (base, ngram_size, heads_per_ngram))
         and ngram_size > 1
+        and not (full_finetuning and mode not in ("disk", "ram"))
     ):
         heads = (ngram_size - 1) * heads_per_ngram
         dim = _cfg_get(text, "ple_embed_dim") or _cfg_get(text, "hidden_size") or 0
@@ -906,7 +913,11 @@ def frozen_table_params(hf_config) -> int:
         total += rows * (int(dim) // heads) * len(layers)
     rows = _cfg_get(text, "engram_num_embeddings")
     head_dim = _cfg_get(text, "engram_head_dim")
-    if isinstance(rows, (list, tuple)) and isinstance(head_dim, int):
+    if (
+        isinstance(rows, (list, tuple))
+        and isinstance(head_dim, int)
+        and os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
+    ):
         total += sum(int(r) for r in rows if isinstance(r, int)) * head_dim
     return int(total)
 

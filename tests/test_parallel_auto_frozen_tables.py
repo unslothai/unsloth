@@ -83,3 +83,26 @@ def test_ordinary_weights_still_count(monkeypatch, key):
         checkpoint_estimate(_DENSE + [(key, "BF16", (64, 64))], dtype_bytes = 2)[0]
         == base + 64 * 64 * 2
     )
+
+
+def test_full_finetune_trains_the_ngram_table(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_FROZEN_TABLE", raising = False)
+    table = _qwen4("BF16", shards = 2)
+    dense, _ = checkpoint_estimate(_DENSE, full_finetuning = True)
+    assert (
+        checkpoint_estimate(_DENSE + table, full_finetuning = True)[0] == dense + 2 * _ROWS * _DIM * 2
+    )
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    assert checkpoint_estimate(_DENSE + table, full_finetuning = True)[0] == dense
+
+
+def test_dsv41_frozen_engram_opt_out_counts_the_table(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_FROZEN_TABLE", raising = False)
+    monkeypatch.setenv("UNSLOTH_DSV41_FROZEN_ENGRAM", "0")
+    dense, _ = checkpoint_estimate(_DENSE, dtype_bytes = 2)
+    got = checkpoint_estimate(
+        _DENSE + [("model.engram_tables.0.weight", "BF16", (64, 64))], dtype_bytes = 2
+    )[0]
+    assert got == dense + 64 * 64 * 2
+    # The Qwen4 table is still off the GPU.
+    assert checkpoint_estimate(_DENSE + _qwen4("BF16", shards = 2), dtype_bytes = 2)[0] == dense

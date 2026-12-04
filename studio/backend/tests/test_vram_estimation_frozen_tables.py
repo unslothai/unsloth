@@ -113,3 +113,21 @@ def test_training_estimate_does_not_price_the_table_on_the_gpu(monkeypatch, load
     )
     assert required == pytest.approx(no_table, rel = 1e-6)
     assert required < 40 if load_in_4bit else required < 90
+
+
+def test_tables_on_the_gpu_count_again(monkeypatch):
+    qwen4 = _ns({"model_type": "qwen4_moe", "text_config": QWEN4_TEXT})
+    dsv41 = _ns(dict(engram_num_embeddings = [1000], engram_head_dim = 64))
+    monkeypatch.delenv("UNSLOTH_FROZEN_TABLE", raising = False)
+    monkeypatch.delenv("UNSLOTH_DSV41_FROZEN_ENGRAM", raising = False)
+    assert frozen_table_params(qwen4, full_finetuning = True) == 0
+    assert frozen_table_params(dsv41, full_finetuning = True) == 64000
+    monkeypatch.setenv("UNSLOTH_DSV41_FROZEN_ENGRAM", "0")
+    assert frozen_table_params(dsv41) == 0
+    assert frozen_table_params(qwen4) > 0
+    monkeypatch.delenv("UNSLOTH_DSV41_FROZEN_ENGRAM")
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    assert frozen_table_params(qwen4, full_finetuning = True) > 0
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "gpu")
+    assert frozen_table_params(qwen4) == 0
+    assert frozen_table_params(dsv41) == 0

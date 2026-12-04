@@ -6896,7 +6896,7 @@ def estimate_required_model_memory_gb(
         # extract_arch_config only sees text_config; add the vision/audio tower bytes the text-arch fp16 total misses.
         arch_fp16_bytes = compute_total_params(arch) * 2
         # Host/disk-resident, not GPU weights: subtract them from the repo total.
-        table_bytes = frozen_table_params(config) * 2
+        table_bytes = frozen_table_params(config, full_finetuning = training_method == "full") * 2
         if table_bytes:
             metadata["frozen_table_gb"] = round(table_bytes / (1024**3), 2)
         extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes - table_bytes)
