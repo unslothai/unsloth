@@ -1295,10 +1295,15 @@ def _remote_code_min_version(cfg: dict | None) -> tuple[int, int, int] | None:
 
 
 def config_maps_custom_config(cfg: dict | None) -> bool:
-    """Whether config.json maps AutoConfig to repo code; a tokenizer- or processor-only auto_map
-    (Qwen4-35B-A3B) cannot build an architecture the installed transformers lacks."""
-    auto_map = cfg.get("auto_map") if isinstance(cfg, dict) else None
-    return isinstance(auto_map, dict) and "AutoConfig" in auto_map
+    """Whether config.json (or a sub-config) maps AutoConfig to repo code; a tokenizer- or
+    processor-only auto_map (Qwen4-35B-A3B) cannot build an architecture the installed transformers lacks."""
+    if not isinstance(cfg, dict):
+        return False
+    for level in (cfg, *(sub for sub in cfg.values() if isinstance(sub, dict))):
+        auto_map = level.get("auto_map")
+        if isinstance(auto_map, dict) and "AutoConfig" in auto_map:
+            return True
+    return False
 
 
 def _remote_code_tier(cfg: dict | None) -> str | None:

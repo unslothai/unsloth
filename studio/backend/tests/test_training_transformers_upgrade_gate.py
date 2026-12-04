@@ -155,6 +155,40 @@ def test_tokenizer_only_custom_code_is_no_fallback(monkeypatch):
     assert response.forces_16bit is True
 
 
+def test_custom_config_on_a_sub_config_keeps_the_fallback(monkeypatch):
+    # Composite models map AutoConfig on text_config / llm_config, not the root.
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    import utils.transformers_version as tv
+
+    config = {
+        "model_type": "muse_glimmer",
+        "text_config": {"auto_map": {"AutoConfig": "configuration_muse.MuseTextConfig"}},
+    }
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
+    assert _call(inf_mod).requires_trust_remote_code is True
+
+
+def test_adapter_without_config_is_judged_by_its_base(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    import utils.transformers_version as tv
+
+    base_config = {"model_type": "muse_glimmer"}
+    monkeypatch.setattr(
+        "utils.models.model_config.get_base_model_from_lora_identifier",
+        lambda *a, **k: "unsloth/Muse-Glimmer-30B",
+    )
+    monkeypatch.setattr(
+        tv,
+        "_load_config_json",
+        lambda target, *a, **kw: base_config if target == "unsloth/Muse-Glimmer-30B" else None,
+    )
+    assert _call(inf_mod, model = "someone/muse-glimmer-lora").requires_trust_remote_code is False
+
+
 def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
     import utils.transformers_version as tv

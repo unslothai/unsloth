@@ -23449,15 +23449,16 @@ async def check_transformers_upgrade_route(
     if requires_trust_remote_code and transformers_upgrade is not None:
         try:
             from utils.transformers_version import _load_config_json, config_maps_custom_config
+
             configs = await asyncio.to_thread(
                 _offline_guarded,
                 targets,
                 lambda: [_load_config_json(target, request.hf_token) for target in targets],
             )
-            # Only repo code that builds the config can load a model_type the installed transformers lacks.
-            if all(isinstance(cfg, dict) for cfg in configs) and not any(
-                config_maps_custom_config(cfg) for cfg in configs
-            ):
+            # Only repo code that builds the config can load a model_type the installed transformers
+            # lacks; a LoRA adapter has no config.json, so its base answers.
+            readable = [cfg for cfg in configs if isinstance(cfg, dict)]
+            if readable and not any(config_maps_custom_config(cfg) for cfg in readable):
                 requires_trust_remote_code = False
         except Exception as exc:
             logger.debug("Custom-config check failed for '%s': %s", model_name, exc)
