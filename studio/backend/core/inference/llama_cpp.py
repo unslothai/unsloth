@@ -8053,6 +8053,8 @@ _MOE_SPILL_CACHE_MIN_KEPT = 0.5
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
 # most this share of the smallest card's free memory.
 _MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
+# Free VRAM a Qwen4 raised after its drafter gave way to a full fit must still leave.
+_DRAFTER_DROP_UB_MIN_FREE_MIB = 256
 
 
 def _moe_spill_batch_ubatch(
@@ -31770,6 +31772,115 @@ class LlamaCppBackend:
                         discrete_gpu = _moe_spill_discrete_gpu,
                         user_named_batch = _user_named_batch,
                     )
+                    # Qwen4 whose Auto drafter was dropped so every routed expert stays on the card:
+                    # the largest spill micro-batch (2048, 1536, 1024) that keeps that full fit, for
+                    # prompt speed at the same decode; priced like the Inkling 2 raise above.
+                    if (
+                        _drafter_dropped_for_fit
+                        and gpus
+                        and not use_fit
+                        and not tensor_parallel
+                        and self._moe_spill_batch_restore is None
+                        and not (gpu_memory_mode == "manual" and gpu_layers >= 0)
+                        and not intent.cpu_fallback
+                        and not _device_selection_is_cpu(extra_args, os.environ)
+                        and not _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
+                        and not _extra_args_set_any_flag(extra_args, _GPU_LAYER_FLAGS)
+                        and not _env_fixes_gpu_layers()
+                        and not is_vulkan_backend
+                        and self._discrete_gpu_for_expert_spill(
+                            gpu_indices, _detected_gpus, _shared_gpu_ids
+                        )
+                        and _moe_switch(_MOE_SPILL_UBATCH_ENV) != "off"
+                        and not _user_named_batch
+                        and self._moe_cache_on_any_spill(model_path)
+                        and effective_ctx > 0
+                        and self._can_estimate_kv()
+                    ):
+                        _dd_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
+                        _dd_n = max(1, len(_dd_on))
+                        _pre_raise = (
+                            n_batch,
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        )
+                        _dd_from = int(
+                            _pre_raise[1] if _pre_raise[1] is not None else _DEFAULT_LLAMA_N_UBATCH
+                        )
+
+                        def _dd_footprint_mib() -> float:
+                            # Chosen-card footprint; KV/compute terms read _effective_ubatch.
+                            return (
+                                model_size_fit
+                                - _pre_raise[3]
+                                + _compute_buffer_pipeline
+                                + (_dd_n - 1) * _pipeline_overhead_bytes
+                                - _discrete_host_only(_dd_on)
+                                + _kv_bytes(effective_ctx)
+                                + _cc_bytes(effective_ctx, _dd_n)
+                            ) / (1024 * 1024)
+
+                        _dd_budget_mib = _pool_budget_mib(_dd_on, _pin_fraction)
+                        _dd_free_mib = sum(max(0.0, float(f)) for _i, f in _dd_on)
+                        _dd_kept = None
+                        for _ub in (_MOE_SPILL_N_UBATCH, *_MOE_SPILL_PARTIAL_N_UBATCHES):
+                            if _ub <= _dd_from:
+                                continue
+                            n_ubatch = _ub
+                            _batch = (
+                                _DEFAULT_LLAMA_N_BATCH
+                                if _pre_raise[0] is None
+                                else int(_pre_raise[0])
+                            )
+                            n_batch = _ub if _batch < _ub else _pre_raise[0]
+                            _effective_ubatch = _ubatch_for_slots(n_parallel)
+                            _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
+                                n_ubatch = _effective_ubatch,
+                                n_parallel = n_parallel,
+                                per_device_tensor = False,
+                            ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                            _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                                n_ubatch = _effective_ubatch,
+                                n_parallel = n_parallel,
+                                per_device_tensor = True,
+                            ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                            _need = _dd_footprint_mib()
+                            if (
+                                _dd_on
+                                and int(_effective_ubatch or 0) > int(_pre_raise[2] or _dd_from)
+                                and _need <= _dd_budget_mib
+                                and _dd_free_mib - _need >= _DRAFTER_DROP_UB_MIN_FREE_MIB
+                                and (
+                                    _dd_n == 1
+                                    or self._every_gpu_holds_reserve(
+                                        [_gpu_usable(g, _pin_fraction) for g in _dd_on],
+                                        _pipeline_overhead_bytes
+                                        + _cc_bytes(effective_ctx, _dd_n) // _dd_n,
+                                    )
+                                )
+                            ):
+                                _dd_kept = _ub
+                                break
+                        if _dd_kept is not None:
+                            logger.info(
+                                "MoE experts all on the GPU without the drafter; raising "
+                                "--ubatch-size %s -> %s for faster prompt processing.",
+                                _dd_from,
+                                _dd_kept,
+                            )
+                            # A CPU replay or a compute-buffer retry hands back the pair as it was.
+                            self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                        else:
+                            (
+                                n_batch,
+                                n_ubatch,
+                                _effective_ubatch,
+                                _compute_buffer_pipeline,
+                                _compute_buffer_tensor,
+                            ) = _pre_raise
+
                     _moe_ub_switch = _moe_switch(_MOE_SPILL_UBATCH_ENV)
                     # The floor (_spill_mtp_below_floor) steers only an Auto head with no named depth.
                     _spill_mtp_floor_applies = bool(
@@ -32219,102 +32330,6 @@ class LlamaCppBackend:
                                     _ink_budget_mib,
                                     _INKLING_UBATCH_MIN_FREE_MIB,
                                 )
-
-                    # Qwen4 whose Auto drafter was dropped so every routed expert stays on the card:
-                    # the largest spill micro-batch (2048, 1536, 1024) that keeps that full fit, for
-                    # prompt speed at the same decode; priced like the Inkling 2 raise above.
-                    if (
-                        _drafter_dropped_for_fit
-                        and _inkling_resident
-                        and _moe_ub_switch != "off"
-                        and not _user_named_batch
-                        and self._moe_cache_on_any_spill(model_path)
-                        and effective_ctx > 0
-                        and self._can_estimate_kv()
-                    ):
-                        _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
-                        _res_n = max(1, len(_res_on))
-                        _pre_raise = (
-                            n_batch,
-                            n_ubatch,
-                            _effective_ubatch,
-                            _compute_buffer_pipeline,
-                            _compute_buffer_tensor,
-                        )
-                        _res_from = int(
-                            _pre_raise[1] if _pre_raise[1] is not None else _DEFAULT_LLAMA_N_UBATCH
-                        )
-
-                        def _res_footprint_mib() -> float:
-                            # Chosen-card footprint; KV/compute terms read _effective_ubatch.
-                            return (
-                                model_size_fit
-                                - _pre_raise[3]
-                                + _compute_buffer_pipeline
-                                + (_res_n - 1) * _pipeline_overhead_bytes
-                                - _discrete_host_only(_res_on)
-                                + _kv_bytes(effective_ctx)
-                                + _cc_bytes(effective_ctx, _res_n)
-                            ) / (1024 * 1024)
-
-                        _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
-                        _res_free_mib = sum(max(0.0, float(f)) for _i, f in _res_on)
-                        _res_kept = None
-                        for _ub in (_MOE_SPILL_N_UBATCH, *_MOE_SPILL_PARTIAL_N_UBATCHES):
-                            if _ub <= _res_from:
-                                continue
-                            n_ubatch = _ub
-                            _batch = (
-                                _DEFAULT_LLAMA_N_BATCH
-                                if _pre_raise[0] is None
-                                else int(_pre_raise[0])
-                            )
-                            n_batch = _ub if _batch < _ub else _pre_raise[0]
-                            _effective_ubatch = _ubatch_for_slots(n_parallel)
-                            _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
-                                n_ubatch = _effective_ubatch,
-                                n_parallel = n_parallel,
-                                per_device_tensor = False,
-                            ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
-                            _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
-                                n_ubatch = _effective_ubatch,
-                                n_parallel = n_parallel,
-                                per_device_tensor = True,
-                            ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
-                            _need = _res_footprint_mib()
-                            if (
-                                _res_on
-                                and int(_effective_ubatch or 0) > int(_pre_raise[2] or _res_from)
-                                and _need <= _res_budget_mib
-                                and _res_free_mib - _need >= _INKLING_UBATCH_MIN_FREE_MIB
-                                and (
-                                    _res_n == 1
-                                    or self._every_gpu_holds_reserve(
-                                        [_gpu_usable(g, _pin_fraction) for g in _res_on],
-                                        _pipeline_overhead_bytes
-                                        + _cc_bytes(effective_ctx, _res_n) // _res_n,
-                                    )
-                                )
-                            ):
-                                _res_kept = _ub
-                                break
-                        if _res_kept is not None:
-                            logger.info(
-                                "MoE experts all on the GPU without the drafter; raising "
-                                "--ubatch-size %s -> %s for faster prompt processing.",
-                                _res_from,
-                                _res_kept,
-                            )
-                            # A CPU replay or a compute-buffer retry hands back the pair as it was.
-                            self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
-                        else:
-                            (
-                                n_batch,
-                                n_ubatch,
-                                _effective_ubatch,
-                                _compute_buffer_pipeline,
-                                _compute_buffer_tensor,
-                            ) = _pre_raise
 
                     _moe_cache_candidate = self._moe_cache_auto_eligible(
                         caps = server_caps,
