@@ -2509,7 +2509,9 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
         r["tile"] = int(best) if best is not None else None
     skey = repr(key)
     _CUT_RACES.setdefault(index, {}).setdefault(skey, {})[m] = r
-    entry = dict(entry)
+    # the live plan, not the snapshot: later bucket verdicts and step vetoes (a dropped key) must stand
+    cur = (_CUT_PLAN.get(index) or {}).get(key)
+    entry = dict(cur) if cur is not None else {p: None for p in entry}
     entry[m] = r["tile"]
     if any(t is not None for t in entry.values()):
         _CUT_PLAN.setdefault(index, {})[key] = entry

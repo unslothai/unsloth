@@ -246,6 +246,30 @@ def test_a_later_8192_row_call_races_the_16384_row_point_after_its_render(monkey
     defer.render_end()
 
 
+def test_the_16384_row_race_keeps_a_step_veto_made_while_it_waited(monkeypatch):
+    """The 16384-row point updates the live plan entry, never the snapshot taken when it was deferred."""
+    monkeypatch.setenv(defer.IDLE_ENV, "600")
+    table: dict = {}
+    raced = _env(monkeypatch, table)
+    _image_load(0, [_rec()])
+    defer.render_begin()
+    g8._defer_note_rows(0, *_call(4176))
+    defer.render_end()
+    defer.render_begin()
+    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: None}
+    g8._step_back(0, [(_key(), 4224)])  # the whole step ran slower on the 4224-row winner
+    assert _key() not in g8._CUT_PLAN[0]
+    a, w, xs, ws, bias = _call(16400)
+    g8._huge_later(0, w, xs, ws, bias)
+    defer.render_end()
+    defer.render_begin()
+    assert raced[-1] == (64, 16384, False)
+    assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: None, 16384: 2}
+    assert g8._cutlass_tile(0, *_call(4176)) is None
+    assert g8._cutlass_tile(0, a, w, xs, ws, bias) == 2
+    defer.render_end()
+
+
 def test_an_unseen_16384_row_point_defers_nothing_on_the_next_load(monkeypatch):
     skey = repr(_key())
     table = {"ck": {skey: {"512": None, "4224": 8, "16384": "unseen"}}, "ck|rows": {skey: [4224]}}
@@ -807,6 +831,30 @@ def test_the_next_request_waits_for_one_shape_never_the_rest(monkeypatch):
     defer.render_end()
     assert defer.render_begin() is False and _raced_shapes(raced) == [64, 96]
     defer.render_end()
+
+
+def test_a_quota_unit_held_off_past_the_deadline_gives_up_for_the_load(monkeypatch):
+    """A quota shape a capture keeps refusing ends the wait at the deadline once; later renders never wait again."""
+    _back_to_back(monkeypatch, bound = None, per_render = None)
+    _env(monkeypatch, {})
+    monkeypatch.setattr(g8, "_defer_unit", lambda *a_, **k_: False)
+    monkeypatch.setattr(defer, "_RETRY_S", 0.05)
+    monkeypatch.setattr(defer, "_WAIT_MAX_S", 0.3)
+    _image_load(0, _shapes(64, 96))
+    defer.render_begin()
+    defer.render_end()
+    t0 = time.perf_counter()
+    defer.render_begin()
+    assert 0.25 < time.perf_counter() - t0 < 2.0
+    assert defer.status()["gave_up"] == 1
+    defer.render_end()
+    monkeypatch.setattr(defer, "_WAIT_MAX_S", 5.0)
+    for _ in range(2):
+        t0 = time.perf_counter()
+        defer.render_begin()
+        assert time.perf_counter() - t0 < 0.5
+        defer.render_end()
+    assert defer.status()["gave_up"] == 1
 
 
 def test_an_idle_spell_runs_the_rest_and_re_records_at_once(monkeypatch):

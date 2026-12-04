@@ -308,6 +308,7 @@ def render_begin(cancel: Any = None) -> bool:
             return time.perf_counter() >= deadline
 
         draining = False
+        quota_timed_out = False
         if _STATE["active"] == 1 and (_STATE["drain"] or _starved()):
             # nested passes (hires, Detailer) never drain
             drained = _arm_drain()
@@ -328,6 +329,15 @@ def render_begin(cancel: Any = None) -> bool:
             ):
                 waited = True
                 _COND.wait(_WAIT_POLL_S)
+            # a quota unit held off past the deadline (no unit in flight) gives up like a drain
+            quota_timed_out = (
+                _STATE["quota"] > 0
+                and _quota_units()
+                and not _STATE["gave_up"]
+                and not _busy()
+                and not (cancel is not None and cancel.is_set())
+                and stop()
+            )
             _STATE["quota_wait"] = False
         if _STATE["active"] == 1:
             _STATE["quota"] = 0
@@ -338,7 +348,7 @@ def render_begin(cancel: Any = None) -> bool:
             _STATE["drain"] = False
         if (
             not _STATE["gave_up"]
-            and (_STATE["running"] or (draining and _drain_jobs()))
+            and (_STATE["running"] or (draining and _drain_jobs()) or quota_timed_out)
             and not (cancel is not None and cancel.is_set())
         ):
             _STATE["gave_up"] = True
