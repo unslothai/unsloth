@@ -958,7 +958,7 @@ def _sandbox_items() -> list[dict]:
     from core.inference.tools import resolve_sandbox_workdir
     from routes.inference import _sandbox_listing_names
 
-    # Tools run with TMPDIR and HOME in the sandbox: Node, Python and pip caches land here, not user output.
+    # Tool TMPDIR and HOME caches (Node, Python, pip), not user output.
     scratch = (f"{TOOL_TEMP_DIRNAME}/", "Library/Caches/")
     sessions = _sandbox_sessions()
     transcripts = {compaction_transcript.file_name(s.thread_id) for s in sessions if s.thread_id}
