@@ -417,7 +417,10 @@ def _has_marker(args):
 def is_adamw_4bit_marked(args):
     """The optim_args token counts while optim is still the placeholder, so a later optim change wins."""
     optim = getattr(args, "optim", None)
-    return str(getattr(optim, "value", optim)).strip().lower() == _PLACEHOLDER and _has_marker(args)
+    optim = str(getattr(optim, "value", optim)).strip().lower()
+    # CPU backend: unsloth_zoo re-normalizes the placeholder to adamw_torch_fused (SFTTrainer legacy kwargs).
+    cpu_fused = optim == "adamw_torch_fused" and getattr(args, "use_cpu", False) is True
+    return (optim == _PLACEHOLDER or cpu_fused) and _has_marker(args)
 
 
 def _strip_marker(optim_args):
@@ -522,6 +525,10 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
 def mark_adamw_4bit(training_args):
     training_args._unsloth_adamw_4bit = True
+    optim = getattr(training_args, "optim", None)
+    if str(getattr(optim, "value", optim)).strip().lower() == "adamw_torch_fused":
+        # CPU backend normalization swapped the placeholder; restore it so saved configs keep it.
+        training_args.optim = type(optim)(_PLACEHOLDER) if hasattr(optim, "value") else _PLACEHOLDER
     if not is_adamw_4bit_marked(training_args):
         optim_args = getattr(training_args, "optim_args", None)
         marker = f"{_MARKER}=1"  # key=value: transformers' optim_args parser splits on "="
@@ -549,7 +556,8 @@ def _patch_hf_argument_parser():
 
     def _add_dataclass_arguments(self, dtype, *args, **kwargs):
         result = original(self, dtype, *args, **kwargs)
-        if not getattr(dtype, "_unsloth_accepts_adamw_flash", False):
+        accepts = getattr(dtype, "_unsloth_accepts_adamw_flash", False)
+        if not (accepts or getattr(dtype, "_unsloth_accepts_adamw_4bit", False)):
             return result
         for action in self._actions:
             if action.dest != "optim" or not action.choices or ADAMW_4BIT_NAME in action.choices:
