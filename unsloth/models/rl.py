@@ -6561,9 +6561,7 @@ def _async_grpo_gguf_merged_sync(
         deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3
     )
     if not packed:
-        # transformers 5 renames / fuses some checkpoints' weights at load (Mixtral's per-expert w1 / w3 / w2 become
-        # gate_up_proj / down_proj stacks). TRL's walk streams those runtime names and shapes, which vLLM's loader
-        # does not know; send the checkpoint names and layout, as the sync trainers do. Sharded runs keep TRL's walk.
+        # vLLM rejects transformers 5 runtime names (Mixtral's fused mlp.experts.*): send the checkpoint's.
         if sharded or _unsloth_vllm_checkpoint_reverter(model) is None:
             return
     elif sharded:
