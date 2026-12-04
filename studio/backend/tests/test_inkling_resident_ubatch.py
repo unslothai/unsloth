@@ -202,22 +202,22 @@ def test_the_raise_is_priced_at_the_served_slots(tmp_path, _inkling_host):
 
 
 def test_the_helper_only_raises():
-    from core.inference.llama_cpp import _resident_moe_batch_ubatch as raise_
+    from core.inference.llama_cpp import _resident_moe_batch_ubatch as resident_raise
 
     on = dict(architecture = "inkling2", experts_resident = True, user_named_batch = False)
-    assert raise_(None, None, **on) == (None, 1024)
-    assert raise_(None, 1120, **on) == (None, 1120)
-    assert raise_(None, 2048, **on) == (None, 2048)
+    assert resident_raise(None, None, **on) == (None, 1024)
+    assert resident_raise(None, 1120, **on) == (None, 1120)
+    assert resident_raise(None, 2048, **on) == (None, 2048)
     # An unnamed batch below the target grows with it (llama.cpp caps ubatch at batch).
-    assert raise_(512, None, **on) == (1024, 1024)
-    assert raise_(None, None, **{**on, "architecture": "inkling2_loop"}) == (None, 1024)
+    assert resident_raise(512, None, **on) == (1024, 1024)
+    assert resident_raise(None, None, **{**on, "architecture": "inkling2_loop"}) == (None, 1024)
     for off in (
         {"architecture": "qwen3moe"},
         {"architecture": None},
         {"experts_resident": False},
         {"user_named_batch": True},
     ):
-        assert raise_(None, None, **{**on, **off}) == (None, None)
+        assert resident_raise(None, None, **{**on, **off}) == (None, None)
 
 
 def test_the_switch_reads_like_the_moe_switches():
@@ -285,9 +285,9 @@ def test_the_qwen4_switch_is_its_own(tmp_path, _inkling_host, monkeypatch):
 
 
 def test_the_helper_raises_qwen4_to_2048():
-    from core.inference.llama_cpp import _resident_moe_batch_ubatch as raise_
+    from core.inference.llama_cpp import _resident_moe_batch_ubatch as resident_raise
 
     on = dict(architecture = "qwen4exp", experts_resident = True, user_named_batch = False)
-    assert raise_(None, None, **on) == (None, 2048)
-    assert raise_(1024, None, **on) == (2048, 2048)
-    assert raise_(None, 4096, **on) == (None, 4096)
+    assert resident_raise(None, None, **on) == (None, 2048)
+    assert resident_raise(1024, None, **on) == (2048, 2048)
+    assert resident_raise(None, 4096, **on) == (None, 4096)
