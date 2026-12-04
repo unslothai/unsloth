@@ -576,8 +576,7 @@ def _refuse_network_share_raw_adapter_base(
     local_dir = None,
     **kwargs,
 ):
-    """transformers loads the base a Hub repo's raw adapter_config.json names, even when PEFT cannot parse it.
-    *local_dir* is a ModelScope download of the repo *model_name*: its config is read from there."""
+    """Check the base a Hub repo's raw adapter_config.json names; transformers loads it even when PEFT cannot parse it."""
     if os.path.isdir(model_name):
         return
     try:
@@ -2895,7 +2894,7 @@ class FastModel(FastBaseModel):
 
         # Text-diffusion slow-path dispatch, factored so the normal route and the legacy-config fallback share one call site.
         def _dispatch_diffusion():
-            # FastDiffusionModel sees the ModelScope download as a local folder and skips its own check.
+            # FastDiffusionModel skips its check for a ModelScope download (a local folder).
             if modelscope_repo_id is not None:
                 _refuse_network_share_raw_adapter_base(modelscope_repo_id, modelscope_dir)
             if fp8_lora is not None:

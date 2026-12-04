@@ -195,7 +195,6 @@ def test_text_diffusion_loader_refuses_a_hub_adapter_with_unc_base(monkeypatch):
 
 
 def test_modelscope_download_is_checked_under_its_repo_id(windows, monkeypatch, tmp_path):
-    # ModelScope hands back a local folder, which the plain check skips as the user's own.
     import json
 
     utils = pytest.importorskip("transformers.utils")
@@ -207,7 +206,6 @@ def test_modelscope_download_is_checked_under_its_repo_id(windows, monkeypatch, 
         guard("someone/adapter", local_dir = str(tmp_path))
     config.write_text(json.dumps({"base_model_name_or_path": "owner/base"}))
     guard("someone/adapter", local_dir = str(tmp_path))
-    # Not an adapter repo: nothing to check.
     guard("someone/model", local_dir = str(tmp_path / "missing"))
 
 

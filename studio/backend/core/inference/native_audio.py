@@ -464,7 +464,7 @@ def native_audio_security_targets(
         targets.extend(NATIVE_AUDIO_COMPANION_REPOS.get(resolved_type, ()))
     from utils.datasets.remote_images import is_network_share
 
-    # A Hub repo names these; touching a share makes Windows sign in to its host (NTLM). A local folder is the user's own.
+    # Hub repo ids only: touching a share makes Windows sign in to its host (NTLM); a local folder is the user's own.
     hub_named = not Path(str(model_name).strip()).expanduser().exists()
 
     def _refuse_share(target: str) -> str:

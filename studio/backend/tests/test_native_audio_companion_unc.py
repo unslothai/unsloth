@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hub audio metadata must not point the pre-consent review at a Windows network share."""
-
 import sys
 import types
 from pathlib import Path
@@ -82,7 +80,6 @@ def test_hub_codec_and_local_folder_are_unchanged(windows, monkeypatch, tmp_path
         "someone/tts",
         "someone/codec",
     ]
-    # The user's own folder may name a codec on their own NAS.
     _metadata(monkeypatch, {(str(tmp_path), "config.json"): {"audio_tokenizer_id": SHARE}})
     monkeypatch.setattr(na, "_companion_adapter_base", lambda companion, hf_token = None: None)
     assert na.native_audio_security_targets(str(tmp_path), "higgs_tts3") == [str(tmp_path), SHARE]

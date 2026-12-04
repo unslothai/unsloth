@@ -1579,7 +1579,7 @@ def _manifest_denoiser_components(snapshot: Path) -> Optional[tuple[str, ...]]:
         return None
     found = []
     for key, value in manifest.items():
-        # The repo names these keys; joined onto the snapshot, a share key makes Windows sign in to its host.
+        # A share key joined onto the snapshot would make Windows sign in to its host.
         if not isinstance(key, str) or key.startswith("_") or is_network_or_device_path(key):
             continue
         name = key.lower()
