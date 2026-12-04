@@ -1890,9 +1890,7 @@ def _region_recompile_limit(kinds):
 
 # gpt-oss flex masks in attn recompile per length; DeepSeek-V4.1 Inductor fails on torch 2.14.
 _SKIP = {"GptOssDecoderLayer", "DeepseekV41DecoderLayer"}
-# Qwen4-35B-A3B (qwen4_moe): under Unsloth's gradient checkpointing the compiled block's recompute saves its tensors
-# in another order than its forward ("Recomputed values ... have different metadata", micro-batch 2 of the real
-# model). Eager until that is fixed; an explicit UNSLOTH_BLOCK_COMPILE=1 compiles it.
+# Qwen4-35B-A3B: compiled block recompute under Unsloth GC saves tensors out of forward order (CheckpointError).
 _SKIP_UNLESS_FORCED = {"Qwen4MoeTextDecoderLayer"}
 
 
@@ -4329,6 +4327,8 @@ def patch_block_compile(model):
             if cause not in gated:
                 gated.append(cause)
                 print(f"Unsloth: {cause}.")
+            # The class may already be wrapped by an earlier forced load in this process.
+            layer.__dict__["_unsloth_block_mode"] = _OFF
             _count_layer(layer, "skipped", cause)
             continue
         # Per layer, not class: NemotronHBlock holds both kinds. Legacy lists compile as before.

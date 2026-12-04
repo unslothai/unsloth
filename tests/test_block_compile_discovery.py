@@ -268,7 +268,6 @@ def test_skip_list_still_applies(monkeypatch):
 
 @pytest.mark.parametrize("forced", [False, True])
 def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
-    # Qwen4-35B-A3B: the compiled block fails Unsloth checkpoint recompute; eager unless UNSLOTH_BLOCK_COMPILE=1.
     M = _load()
     monkeypatch.setattr(torch, "compile", _fake_compile([]))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -289,10 +288,29 @@ def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
         assert not getattr(Qwen4.forward, M._MARK, False)
         assert out.count("Qwen4MoeTextDecoderLayer is not block compiled") == 1
         assert M._class_stats("Qwen4MoeTextDecoderLayer")["skipped"] == 2
+        assert all(l.__dict__["_unsloth_block_mode"] == M._OFF for l in text.layers[:2])
+
+
+def test_qwen4_moe_gate_after_forced_load(monkeypatch):
+    # A forced load wraps the class; a later default load must still run its layers eager.
+    M = _load()
+    monkeypatch.setattr(torch, "compile", _fake_compile([]))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    Qwen4 = _layer_class("Qwen4MoeTextDecoderLayer")
+    first = _Embed()
+    first.layers = torch.nn.ModuleList([Qwen4()])
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE", "1")
+    assert M.patch_block_compile(first) == ["Qwen4MoeTextDecoderLayer"]
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE")
+    second = _Embed()
+    second.layers = torch.nn.ModuleList([Qwen4()])
+    assert M.patch_block_compile(second) == []
+    assert getattr(Qwen4.forward, M._MARK, False)
+    assert second.layers[0].__dict__["_unsloth_block_mode"] == M._OFF
 
 
 def test_qwen4_moe_gate_names_the_transformers_class():
-    # Guards a rename upstream: the gate keys on the class name only.
     modeling = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
     M = _load()
     assert M._SKIP_UNLESS_FORCED == {"Qwen4MoeTextDecoderLayer"}
