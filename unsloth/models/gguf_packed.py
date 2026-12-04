@@ -1936,11 +1936,48 @@ def gguf_split_paths(path):
     paths = [f"{stem}-{i:05d}-of-{count:05d}.gguf" for i in range(1, count + 1)]
     missing = [p for p in paths if not os.path.exists(p)]
     if missing:
+        missing = _fetch_hub_snapshot_shards(missing)
+    if missing:
         raise FileNotFoundError(
             f"Unsloth: the split GGUF {os.path.basename(os.fspath(path))} needs all {count} shards next to it; "
             f"missing {', '.join(os.path.basename(p) for p in missing[:3])}."
         )
     return paths
+
+
+def _fetch_hub_snapshot_shards(missing):
+    """Shards still missing after fetching them into the Hub snapshot the first shard came from. A repo id load
+    downloads only `gguf_file` (the first shard): the rest are absent from a fresh cache, or from a new revision's
+    snapshot when the repo changed after an earlier download."""
+    import re
+
+    first = os.path.abspath(os.fspath(missing[0])).replace("\\", "/")
+    found = re.match(r"^(.*)/models--([^/]+)--([^/]+)/snapshots/([^/]+)/(.+)$", first)
+    if found is None:
+        return missing
+    cache_dir, owner, name, revision, _ = found.groups()
+    try:
+        from huggingface_hub import hf_hub_download
+        from huggingface_hub.constants import HF_HUB_OFFLINE
+    except Exception:
+        return missing
+    if HF_HUB_OFFLINE or os.environ.get("HF_HUB_OFFLINE", "0").lower() in ("1", "true", "yes"):
+        return missing
+    snapshot = f"{cache_dir}/models--{owner}--{name}/snapshots/{revision}/"
+    print(
+        f"Unsloth: fetching the other {len(missing)} shard(s) of the split GGUF "
+        f"{os.path.basename(first)} from {owner}/{name}."
+    )
+    still = []
+    for path in missing:
+        filename = os.path.abspath(os.fspath(path)).replace("\\", "/")[len(snapshot) :]
+        try:
+            hf_hub_download(f"{owner}/{name}", filename, revision = revision, cache_dir = cache_dir)
+        except Exception as error:
+            print(f"Unsloth: could not fetch {filename} ({type(error).__name__}: {error}).")
+        if not os.path.exists(path):
+            still.append(path)
+    return still
 
 
 def _shard_header(path, architecture):
