@@ -384,9 +384,8 @@ class AdamW4bit(torch.optim.Optimizer):
         )
 
     def load_state_dict(self, state_dict):
-        # torch casts floating state to the weight's dtype (float32 scales and moments would become bfloat16 copies,
-        # made only to be dropped): hand it only the step counts, then place each saved tensor in its own dtype
-        # through torch's state policy, which state offload swaps during a load to keep state on the host.
+        # torch would cast float32 scales / moments to the weight dtype: load only the steps, then place each
+        # tensor via torch's state policy (state offload swaps it to keep state on the host).
         saved = {}
         ids = [i for g in state_dict["param_groups"] for i in g["params"]]
         light = dict(state_dict)
@@ -402,15 +401,12 @@ class AdamW4bit(torch.optim.Optimizer):
         params = [p for g in self.param_groups for p in g["params"]]
         for i, p in zip(ids, params):
             for k, v in saved.get(i, {}).items():
-                # A 0-element stand-in of the saved dtype: the policy then only picks the device.
                 stand_in = torch.empty(0, dtype = v.dtype, device = p.device)
                 out = policy(stand_in, v, i, state_dict["param_groups"], k)
                 if out.dtype != v.dtype:
                     out = v.to(device = out.device, dtype = v.dtype)
                 if out.data_ptr() == v.data_ptr() and v.numel():
-                    out = (
-                        out.clone()
-                    )  # never alias the caller's state dict: the step writes in place
+                    out = out.clone()  # the step writes in place: never alias the caller's dict
                 self.state[p][k] = out
         self._plans.clear()
 

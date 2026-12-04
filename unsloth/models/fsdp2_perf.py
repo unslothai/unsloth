@@ -365,9 +365,12 @@ def optimizer_state_bytes(model, optim):
         return None
     name = str(getattr(optim, "value", optim)).strip().lower()
     if name not in _BNB_8BIT_OPTIMS:
-        # torchao low-bit AdamW (adamw_torch_8bit about 2.03 B, adamw_torch_4bit about 1.06 B per element) and
-        # Unsloth's own optimizers (optimizers/state_size.py); None keeps the float32 AdamW charge.
-        return _state_size_module().state_bytes_fn(name, model)
+        # torchao low-bit / Unsloth optimizers; None keeps the float32 AdamW charge. _static_bytes multiplies by
+        # numel, so turn state_size's per-weight total into bytes per element.
+        total = _state_size_module().state_bytes_fn(name, model)
+        if total is None:
+            return None
+        return lambda p: total(p) / max(1, p.numel())
     fp32 = {
         id(p)
         for m in model.modules()

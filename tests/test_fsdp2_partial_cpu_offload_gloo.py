@@ -307,7 +307,13 @@ def test_auto_cpu_offload_torchao_low_bit_state_bytes():
     weight, bias = model[0].weight, model[0].bias
     eight = perf.optimizer_state_bytes(model, "adamw_torch_8bit")
     four = perf.optimizer_state_bytes(model, "adamw_torch_4bit")
-    assert eight(weight) == 2 * (8192 + 8192 // 256 * 4 + 256 * 4)
-    assert four(weight) == 2 * (8192 // 2 + 8192 // 128 * 4 + 16 * 4)
-    assert eight(bias) == four(bias) == 2 * 64 * 4
+    eight_weight = 2 * (8192 + 8192 // 256 * 4 + 256 * 4)
+    four_weight = 2 * (8192 // 2 + 8192 // 128 * 4 + 16 * 4)
+    assert eight(weight) * weight.numel() == eight_weight
+    assert four(weight) * weight.numel() == four_weight
+    assert eight(bias) == four(bias) == 2 * 4
+    # _static_bytes multiplies the per-element figure by numel: weight + bias, each with 2 x fp32 grads + state.
+    grads = 2 * 4 * (8192 + 64)
+    assert perf._static_bytes([weight, bias], 1, eight) == grads + eight_weight + 2 * 64 * 4
+    assert perf._static_bytes([weight, bias], 1, four) == grads + four_weight + 2 * 64 * 4
     assert perf.optimizer_state_bytes(model, "adamw_torch_fused") is None
