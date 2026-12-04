@@ -229,3 +229,33 @@ def test_generate_hands_yielded_groups_to_the_background_and_takes_them_back_at_
     # on a streaming load, instead of releasing the step graph's memory)
     early = src.index('reason = "an edit (the encoder yields to it)"')
     assert guard < early < src.index("if extra_mib > 0 and guard_reference_pixels > 0:", guard)
+
+
+def test_a_lend_pauses_the_re_pin_and_the_next_request_takes_what_is_left(te):
+    restore = dm.release_resident_groups(te.pipe, 512, encoders_only = True)
+    busy = threading.Event()
+    busy.set()
+    lock = threading.Lock()
+    assert dm.restore_in_background(te.pipe, restore, lock = lock, busy = busy.is_set)
+    job = getattr(te.pipe, dm._BG_RESTORE_ATTR)
+    with lock:
+        dm.pause_background_restore(te.pipe)
+    busy.clear()
+    _wait(job)
+    # another load counts on that room: nothing came back
+    assert te.repinned == [] and not any(g._unsloth_resident for g in te.groups)
+    with lock:
+        left = dm.take_background_restore(te.pipe)
+    assert left is not None and sum(len(ids) for _m, ids in left.parts) == 4
+
+
+def test_teardown_stops_the_re_pin_and_drops_its_encoders(te):
+    restore = dm.release_resident_groups(te.pipe, 512, encoders_only = True)
+    lock = threading.Lock()
+    assert dm.restore_in_background(te.pipe, restore, lock = lock, busy = lambda: True)
+    job = getattr(te.pipe, dm._BG_RESTORE_ATTR)
+    with lock:
+        dm.stop_background_pins(te.pipe, timeout = 5.0)
+    assert not job.thread.is_alive() and job.pending == []
+    assert getattr(te.pipe, dm._BG_RESTORE_ATTR) is None
+    assert te.repinned == []

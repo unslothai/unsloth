@@ -310,6 +310,7 @@ from .diffusion_memory import (
     chained_restore,
     defer_resident_restore,
     restore_in_background,
+    pause_background_restore,
     take_background_restore,
     te_yields_to_edit,
     take_deferred_restore,
@@ -19878,6 +19879,7 @@ class DiffusionBackend:
         try:
             state = self._state
             pipe = getattr(state, "pipe", None) if state is not None else None
+            pause_background_restore(pipe)
             return te_residency.lend(
                 pipe, reason, logger = logger, at_least_mib = at_least_mib, need_mib = need_mib
             )

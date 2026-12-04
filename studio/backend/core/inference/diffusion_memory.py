@@ -6370,6 +6370,29 @@ def take_background_restore(pipe: Any) -> Optional[Callable[[], None]]:
     return job.leftover()
 
 
+def pause_background_restore(pipe: Any) -> None:
+    """Stop ``pipe``'s background re-pin (generation lock held) for a lend: another load counts on the room the
+    streamed groups left. The next request's ``take_background_restore`` takes what is left."""
+    job = getattr(pipe, _BG_RESTORE_ATTR, None)
+    if job is not None:
+        job.stop.set()
+
+
+def _drop_background_restore(pipe: Any, timeout: Optional[float]) -> None:
+    job = getattr(pipe, _BG_RESTORE_ATTR, None)
+    if job is None:
+        return
+    job.stop.set()
+    # its encoder modules would otherwise outlive the teardown's cache clear
+    job.pending = []
+    try:
+        setattr(pipe, _BG_RESTORE_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    if job.thread.is_alive():
+        job.thread.join(timeout)
+
+
 def defer_resident_restore(pipe: Any, restore: Optional[Callable[[], None]]) -> bool:
     """Hold ``restore`` (an oversized request's ``release_resident_groups``) on ``pipe`` instead of running it, for a
     placement sized from the denoise phase. True when held; False: the caller restores now."""
@@ -9372,6 +9395,7 @@ def defer_late_expert_pins(
 
 
 def stop_background_pins(pipe: Any, timeout: Optional[float] = 30.0) -> None:
+    _drop_background_restore(pipe, timeout)
     for pinner in list(getattr(pipe, _PENDING_PINS_ATTR, None) or ()):
         try:
             pinner.stop(timeout)
