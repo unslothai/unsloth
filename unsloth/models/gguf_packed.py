@@ -1214,6 +1214,9 @@ def gguf_packed_quantization_config():
     return config
 
 
+_LOCAL_FILES_ONLY = contextvars.ContextVar("_unsloth_gguf_local_files_only", default = False)
+
+
 def check_gguf_packed_request(
     kwargs,
     full_finetuning = False,
@@ -1223,6 +1226,8 @@ def check_gguf_packed_request(
 ):
     """Validate a `gguf_packed` request at the loader's entry point; returns whether it is on. The flag stays in
     kwargs until `gguf_dequantize_kwargs` turns it into the quantization config."""
+    # Every load passes here first; a cache-only load must not fetch missing split shards.
+    _LOCAL_FILES_ONLY.set(bool(kwargs.get("local_files_only")))
     if not kwargs.get(GGUF_PACKED_KWARG):
         kwargs.pop(GGUF_PACKED_KWARG, None)
         return False
@@ -1962,12 +1967,8 @@ def _fetch_hub_snapshot_shards(missing):
         from huggingface_hub.constants import HF_HUB_OFFLINE
     except Exception:
         return missing
-    if HF_HUB_OFFLINE or os.environ.get("HF_HUB_OFFLINE", "0").lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    ):
+    offline = os.environ.get("HF_HUB_OFFLINE", "0").lower() in ("1", "true", "yes", "on")
+    if _LOCAL_FILES_ONLY.get() or HF_HUB_OFFLINE or offline:
         return missing
     snapshot = f"{cache_dir}/models--{owner}--{name}/snapshots/{revision}/"
     print(

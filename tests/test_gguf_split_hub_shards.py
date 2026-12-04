@@ -97,3 +97,20 @@ def test_offline_or_outside_the_hub_cache_never_downloads(tmp_path, monkeypatch)
     with pytest.raises(FileNotFoundError, match = "needs all 2 shards"):
         gguf_packed.gguf_split_paths(str(local))
     assert calls == []
+
+
+def test_local_files_only_load_never_downloads(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    calls = []
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _fake_download(calls))
+    hub, revision, first = _snapshot(tmp_path)
+    gguf_packed.check_gguf_packed_request({"gguf_file": str(first), "local_files_only": True})
+    try:
+        with pytest.raises(FileNotFoundError, match = "needs all 3 shards"):
+            gguf_packed.gguf_split_paths(str(first))
+    finally:
+        gguf_packed.check_gguf_packed_request({})
+    assert calls == []
