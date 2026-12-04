@@ -4751,6 +4751,8 @@ export const ar = {
         learningRatePositive: "أدخل معدل تعلم أكبر من صفر.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        cptLoraTargetRequired:
+          "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:
           "تحتاج نماذج القرارات إلى الأعمدة state وquestions وgold (أو answers). الأعمدة الناقصة: {columns}.",
         decisionOwnerOnly: "يمكن لمالك Unsloth فقط ضبط نماذج القرارات.",

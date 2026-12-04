@@ -4775,6 +4775,8 @@ export const ptBR = {
         learningRatePositive: "Insira uma taxa de aprendizado maior que zero.",
         embeddingLearningRateRange:
           "Insira uma taxa de aprendizado do embedding maior que 0 e menor que 1.",
+        cptLoraTargetRequired:
+          "Selecione pelo menos um módulo de projeção, como q_proj. embed_tokens e lm_head treinam junto com o LoRA, não sozinhos.",
         decisionColumnsMissing:
           "Modelos de decisão precisam das colunas state, questions e gold (ou answers). Faltando: {columns}.",
         decisionOwnerOnly:

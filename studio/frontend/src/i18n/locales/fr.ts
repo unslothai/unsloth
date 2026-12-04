@@ -4823,6 +4823,8 @@ export const fr = {
         learningRatePositive: "Saisissez un taux d'apprentissage supérieur à zéro.",
         embeddingLearningRateRange:
           "Saisissez un taux d'apprentissage des embeddings supérieur à 0 et inférieur à 1.",
+        cptLoraTargetRequired:
+          "Sélectionnez au moins un module de projection, comme q_proj. embed_tokens et lm_head s'entraînent avec LoRA, pas seuls.",
         decisionColumnsMissing:
           "Les modèles de décision ont besoin des colonnes state, questions et gold (ou answers). Colonnes manquantes : {columns}.",
         decisionOwnerOnly:

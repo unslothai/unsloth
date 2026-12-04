@@ -4805,6 +4805,8 @@ export const zhTW = {
         modelRequired: "請先選取基礎模型。",
         learningRatePositive: "請輸入大於零的學習率。",
         embeddingLearningRateRange: "請輸入大於 0 且小於 1 的嵌入學習率。",
+        cptLoraTargetRequired:
+          "請至少選擇一個投影模組，例如 q_proj。embed_tokens 和 lm_head 需要與 LoRA 一起訓練，無法單獨訓練。",
         decisionColumnsMissing:
           "決策模型需要 state、questions 和 gold（或 answers）欄。缺少：{columns}。",
         decisionOwnerOnly: "只有 Unsloth 擁有者可以微調決策模型。",

@@ -5070,6 +5070,8 @@ export const cs = {
         learningRatePositive: "Zadejte rychlost učení větší než nula.",
         embeddingLearningRateRange:
           "Zadejte rychlost učení embeddingů větší než 0 a menší než 1.",
+        cptLoraTargetRequired:
+          "Vyberte alespoň jeden projekční modul, například q_proj. embed_tokens a lm_head se trénují spolu s LoRA, ne samostatně.",
         decisionColumnsMissing:
           "Rozhodovací modely potřebují sloupce state, questions a gold (nebo answers). Chybí: {columns}.",
         decisionOwnerOnly:

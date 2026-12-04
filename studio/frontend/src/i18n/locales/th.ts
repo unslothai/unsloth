@@ -4845,6 +4845,8 @@ export const th = {
         learningRatePositive: "ป้อนอัตราการเรียนรู้ที่มากกว่าศูนย์",
         embeddingLearningRateRange:
           "ป้อนอัตราการเรียนรู้ของ Embedding ที่มากกว่า 0 และน้อยกว่า 1",
+        cptLoraTargetRequired:
+          "เลือกโมดูล projection อย่างน้อยหนึ่งรายการ เช่น q_proj โดย embed_tokens และ lm_head จะฝึกร่วมกับ LoRA ไม่สามารถฝึกเพียงลำพังได้",
         decisionColumnsMissing:
           "โมเดลการตัดสินใจต้องมีคอลัมน์ state, questions และ gold (หรือ answers) ที่ขาดไป: {columns}",
         decisionOwnerOnly: "เฉพาะเจ้าของ Unsloth เท่านั้นที่ปรับแต่งโมเดลการตัดสินใจได้",

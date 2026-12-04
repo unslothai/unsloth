@@ -5128,6 +5128,8 @@ export const es419 = {
         learningRatePositive: "Ingresa una tasa de aprendizaje mayor que cero.",
         embeddingLearningRateRange:
           "Ingresa una tasa de aprendizaje de embeddings mayor que 0 y menor que 1.",
+        cptLoraTargetRequired:
+          "Selecciona al menos un módulo de proyección, como q_proj. embed_tokens y lm_head se entrenan junto con LoRA, no por sí solos.",
         decisionColumnsMissing:
           "Los modelos de decisión necesitan las columnas state, questions y gold (o answers). Faltan: {columns}.",
         decisionOwnerOnly:

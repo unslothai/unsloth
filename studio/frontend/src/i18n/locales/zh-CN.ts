@@ -4666,6 +4666,8 @@ export const zhCN = {
         learningRatePositive: "请输入大于零的学习率。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
+        cptLoraTargetRequired:
+          "请至少选择一个投影模块，例如 q_proj。embed_tokens 和 lm_head 需要与 LoRA 一起训练，不能单独训练。",
         decisionColumnsMissing:
           "决策模型需要 state、questions 和 gold（或 answers）列。缺少：{columns}。",
         decisionOwnerOnly: "只有 Unsloth 所有者可以微调决策模型。",
