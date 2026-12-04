@@ -509,7 +509,7 @@ def _stateful_mixer_kind(module) -> Optional[str]:
     chunked scan) / "short_conv" / "ple" take boundary metadata, "unsupported" leaks with no kernel
     fix (Mamba1 selective scan, lightning attention, RWKV), None is stateless."""
     name = type(module).__name__
-    if name == "Qwen4ExpTextPLELayer":
+    if name in ("Qwen4ExpTextPLELayer", "Qwen4MoeTextPLELayer"):
         return "ple"
     if name.endswith("GatedDeltaNet"):
         if hasattr(module, "conv1d"):
