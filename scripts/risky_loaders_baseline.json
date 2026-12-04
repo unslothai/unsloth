@@ -747,6 +747,14 @@
       "reason": "Imports the laya copy vendored in this repository at a fixed path (studio/backend/vendor/laya/__init__.py); never a downloaded or user-supplied file."
     },
     {
+      "file": "unsloth/models/_layer_major_ga.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "be603db04b5469ca",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the sibling _residual_width.py beside this shipped file, path built from __file__."
+    },
+    {
       "file": "unsloth/models/_utils.py",
       "rule": "dynamic-import",
       "sink": "get_class_from_dynamic_module",
