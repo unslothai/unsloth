@@ -35,7 +35,7 @@ def stale_backward_raises(make_opt, dtype, n = 4096, prepare = None):
     if prepare is not None:
         prepare(opt)
     for _ in range(2):  # the second step runs on initialized state (multi-tensor plans build on step 1)
-        loss = sum((p.float() * p.float()).sum() for p in ps)  # saves the weights for backward
+        loss = sum((p * p).float().sum() for p in ps)  # mul saves the weights themselves for backward
         for p in ps:
             p.grad = torch.randn_like(p) * 1e-2
         before = [p._version for p in ps]
