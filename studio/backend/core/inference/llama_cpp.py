@@ -14417,9 +14417,11 @@ class LlamaCppBackend:
     def _cap_windows_discrete_commit_rows(
         gpus: list[tuple[int, int, int]],
     ) -> list[tuple[int, int, int]]:
-        """Windows backs every discrete GPU allocation with system commit (#16015): cap the free rows
-        so the load leaves _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB of commit, counting page file growth.
-        The gap goes to --fit-target via _note_commit_fit_headroom, so llama.cpp's fitter keeps it free."""
+        """Windows backs every discrete GPU allocation with system commit (#16015): cap each free row
+        at what a load can take and still leave _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB of commit,
+        counting page file growth. Per card, not split: the probe runs before the load picks its
+        cards, and a split would starve a card the load uses alone. The gap goes to --fit-target via
+        _note_commit_fit_headroom, so llama.cpp's fitter keeps it free."""
         if sys.platform != "win32" or not gpus:
             return gpus
         if os.environ.get("UNSLOTH_WINDOWS_GPU_COMMIT_CAP", "1").strip().lower() in (
@@ -14440,31 +14442,30 @@ class LlamaCppBackend:
             pagefile = _windows_pagefile_state()
             growth = pagefile.growth_mib if pagefile is not None else 0
             budget = max(0, int(headroom) + int(growth) - _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB)
-            free_total = sum(max(0, int(f)) for _i, f, _t in discrete)
-            if free_total <= budget:
-                for idx, _f, _t in discrete:
-                    LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB.pop(idx, None)
-                    LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.pop(idx, None)
-                return gpus
-            logger.info(
-                "Windows commit: capping free GPU memory at %d MiB (of %d MiB) so the load leaves "
-                "%d MiB of system commit (headroom %d MiB, page file growth %d MiB).",
-                budget,
-                free_total,
-                _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB,
-                int(headroom),
-                int(growth),
-            )
             out = []
             for idx, free_mib, total_mib in gpus:
                 if idx in integrated:
                     out.append((idx, free_mib, total_mib))
                     continue
-                capped = max(0, int(free_mib)) * budget // free_total
-                LlamaCppBackend._note_commit_fit_headroom(
-                    idx, int(free_mib), (capped, total_mib), 1
+                if int(free_mib) <= budget:
+                    LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB.pop(idx, None)
+                    LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.pop(idx, None)
+                    out.append((idx, free_mib, total_mib))
+                    continue
+                logger.info(
+                    "Windows commit: capping GPU %s free memory at %d MiB (of %d MiB) so the load "
+                    "leaves %d MiB of system commit (headroom %d MiB, page file growth %d MiB).",
+                    idx,
+                    budget,
+                    int(free_mib),
+                    _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB,
+                    int(headroom),
+                    int(growth),
                 )
-                out.append((idx, capped, total_mib))
+                LlamaCppBackend._note_commit_fit_headroom(
+                    idx, int(free_mib), (budget, total_mib), 1
+                )
+                out.append((idx, budget, total_mib))
             return out
         except Exception as e:  # noqa: BLE001 - an unread commit keeps the driver's rows
             logger.debug(f"Windows discrete GPU commit cap failed: {e}")

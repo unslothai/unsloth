@@ -495,10 +495,12 @@ class TestDiscreteCommitCap:
         rows = self._cap(monkeypatch, [(0, 15_872, 16_303)], int(15.2 * _MIB), growth = 20_000)
         assert rows == [(0, 15_872, 16_303)]
 
-    def test_split_across_cards_in_proportion(self, monkeypatch):
-        rows = self._cap(monkeypatch, [(0, 10_000, 12_000), (1, 6_000, 8_000)], 12_096)
+    def test_each_card_is_capped_on_its_own(self, monkeypatch):
+        # The probe runs before the load picks its cards: a card chosen alone keeps the full budget.
         budget = 12_096 - llama_cpp_module._WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB
-        assert [r[1] for r in rows] == [10_000 * budget // 16_000, 6_000 * budget // 16_000]
+        rows = self._cap(monkeypatch, [(0, 16_000, 16_303), (1, 6_000, 8_000)], 12_096)
+        assert rows == [(0, budget, 16_303), (1, 6_000, 8_000)]
+        assert LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB == {0: 16_000 - budget}
 
     def test_integrated_rows_linux_and_opt_out_are_untouched(self, monkeypatch):
         rows = [(0, 15_872, 16_303)]
