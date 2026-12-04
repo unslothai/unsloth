@@ -366,6 +366,26 @@ def reset_decay_order():
     _DECAY_FIRST.clear()
 
 
+_OWN_8BIT = []
+_ORDER_SYNCED = []
+
+
+def _own_8bit():
+    # unsloth/optimizers/own_8bit.py; by path when this file was loaded outside the package (tests do that)
+    if not _OWN_8BIT:
+        try:
+            from . import own_8bit
+        except ImportError:
+            import importlib.util
+
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "own_8bit.py")
+            spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_for_sr", path)
+            own_8bit = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(own_8bit)
+        _OWN_8BIT.append(own_8bit)
+    return _OWN_8BIT[0]
+
+
 def _decay_order_known(device):
     """The one-pass kernel reproduces the installed bitsandbytes' decay order; until it is known (own_8bit.py probes
     it once) the float32-copy route steps with bitsandbytes' own kernel. Unsloth's stand-in: its own order."""
@@ -374,9 +394,11 @@ def _decay_order_known(device):
     bnb = sys.modules.get("bitsandbytes")
     if bnb is None or getattr(bnb, "__unsloth_shim__", False):
         return True
-    from .own_8bit import match_installed_decay_order
-
-    return match_installed_decay_order(device)
+    known = _own_8bit().match_installed_decay_order(device)
+    if known and not _ORDER_SYNCED:
+        _ORDER_SYNCED.append(True)
+        reset_decay_order()  # a launch before the probe (the one-time self-test) may have cached the default
+    return known
 
 
 def _bnb_launch(p, g, state, step, config, seed):
@@ -526,7 +548,7 @@ def _bnb_fused_step(
         or float(config.get("percentile_clipping", 100) or 100) < 100
     ):
         return False
-    if not (_triton_ok(p.device) and _bnb_triton_ok(p.device) and _decay_order_known(p.device)):
+    if not (_triton_ok(p.device) and _decay_order_known(p.device) and _bnb_triton_ok(p.device)):
         return False
     if not g.is_contiguous():  # as bitsandbytes' update_step does
         p.grad = g = g.contiguous()
