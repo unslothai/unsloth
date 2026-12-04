@@ -230,6 +230,46 @@ def test_native_alpaca_keeps_a_system_turn_the_template_normalizes():
     )
 
 
+class _NoSystemRoleTokenizer(_JinjaTokenizer):
+    # Gemma 2 raises on a system turn; count how often one is attempted.
+    def __init__(self):
+        super().__init__(_LLAMA3_TEMPLATE)
+        self.system_renders = 0
+
+    def apply_chat_template(self, conversation, *args, **kwargs):
+        if any(message["role"] == "system" for message in conversation):
+            self.system_renders += 1
+            raise ValueError("System role not supported")
+        return super().apply_chat_template(conversation, *args, **kwargs)
+
+
+def test_native_alpaca_probes_a_template_without_a_system_role_once():
+    system_renders = []
+    for n_rows in (1, 3):
+        tokenizer = _NoSystemRoleTokenizer()
+        dataset = Dataset.from_list(
+            [{"system": "Be brief.", "instruction": "Say hi", "output": "Salut"}] * n_rows
+        )
+        result = format_and_template_dataset(
+            dataset,
+            model_name = "unsloth/gemma-2-2b-it",
+            tokenizer = tokenizer,
+            prefer_native_alpaca = True,
+            num_proc = 1,
+        )
+
+        assert result["success"] is True
+        assert result["dataset"][0]["text"] == (
+            "<|start_header_id|>user<|end_header_id|>\n\nBe brief.\n\nSay hi<|eot_id|>"
+            "<|start_header_id|>assistant<|end_header_id|>\n\nSalut<|eot_id|>"
+        )
+        system_renders.append(tokenizer.system_renders)
+
+    # Only the one-time probe tries a system turn; the rows go straight to the user turn.
+    assert system_renders[0] > 0
+    assert system_renders[1] == system_renders[0]
+
+
 @pytest.mark.parametrize("template_adds_eos", [True, False])
 def test_native_alpaca_renders_an_existing_assistant_eos_once(template_adds_eos):
     tokenizer = _JinjaTokenizer(

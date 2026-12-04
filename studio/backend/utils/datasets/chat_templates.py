@@ -742,9 +742,12 @@ def apply_chat_template_to_dataset(
                 except Exception:
                     pass
 
+        def _alpaca_message(role, text, parts):
+            return {"role": role, "content": [{"type": "text", "text": text}] if parts else text}
+
         def _render_alpaca(prompt, answer, system, parts, system_turn = True):
             def message(role, text):
-                return {"role": role, "content": [{"type": "text", "text": text}] if parts else text}
+                return _alpaca_message(role, text, parts)
 
             turns = [message("user", prompt), message("assistant", answer)]
             if not (isinstance(system, str) and system.strip()):
@@ -777,8 +780,13 @@ def apply_chat_template_to_dataset(
             # Mistral v0.3 and Nemo render the system turn only before a final user turn.
             probe = "unsloth-studio-alpaca-probe"
             system_probe = "unsloth-studio-alpaca-system-sentinel"
+            # Render the system turn directly: the user-turn fallback would also contain the sentinel.
+            messages = [
+                _alpaca_message(role, text, alpaca_parts)
+                for role, text in (("system", system_probe), ("user", probe), ("assistant", probe))
+            ]
             try:
-                text = _render_alpaca(probe, probe, system_probe, alpaca_parts)
+                text = _render_messages(tokenizer, messages)
             except Exception:
                 return False
             return isinstance(text, str) and system_probe in text
