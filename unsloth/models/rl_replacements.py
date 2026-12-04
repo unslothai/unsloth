@@ -6817,8 +6817,7 @@ def _unsloth_grpo_returns_hidden_states(model, tensor, lm_head):
 
 
 def _unsloth_head_vocab_padded(model, weight):
-    """The forward keeps only the first ``unpadded_vocab_size`` logits of a head padded past them (Inkling, and
-    Inkling 2 on transformers 5.23): a scorer reading ``weight`` directly would also normalize over the padding rows."""
+    """Head padded past ``unpadded_vocab_size``: a scorer reading ``weight`` would normalize over the padding rows."""
     if not isinstance(weight, torch.Tensor) or weight.dim() != 2:
         return False
     for config in _unsloth_text_configs(_unsloth_get_model_config(model)):

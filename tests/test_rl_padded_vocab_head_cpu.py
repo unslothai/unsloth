@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""RL / preference scorers that read ``lm_head.weight`` directly must not engage on a head padded past
-``unpadded_vocab_size``.
-
-Inkling (and Inkling 2 on transformers 5.23) keeps ``vocab_size`` head rows but slices its logits to
-``unpadded_vocab_size`` in forward. A hidden-states scorer over the whole head normalizes over the padding rows
-too, so its log-probs are not the model's (the released checkpoints hold zero or unit-norm padding rows).
-"""
-
 from __future__ import annotations
 
 import types
@@ -31,8 +23,6 @@ class _Config(types.SimpleNamespace):
 
 
 class _PaddedLM(torch.nn.Module):
-    """A causal LM head as Inkling's: ``vocab_size`` head rows, logits sliced to ``unpadded_vocab_size``."""
-
     def __init__(
         self,
         unpadded = UNPADDED,
@@ -46,7 +36,7 @@ class _PaddedLM(torch.nn.Module):
         self.lm_head = torch.nn.Linear(HIDDEN, V, bias = False)
         with torch.no_grad():
             self.lm_head.weight.copy_(torch.randn(V, HIDDEN, generator = g))
-            self.lm_head.weight[UNPADDED:] = 0  # Inkling-Small's padding rows are zero
+            self.lm_head.weight[UNPADDED:] = 0
 
     def get_output_embeddings(self):
         return self.lm_head
@@ -61,7 +51,6 @@ class _PaddedLM(torch.nn.Module):
 
 
 def test_padded_head_changes_the_log_probs():
-    """The mismatch the guards avoid: zero padding rows still add exp(0) per row to the softmax normalizer."""
     model = _PaddedLM().double()
     ids = torch.arange(8).unsqueeze(0)
     out = model(ids)
@@ -86,7 +75,6 @@ def test_grpo_scores_real_logits_for_a_padded_head():
 
 
 def test_dense_head_scorers_decline_a_padded_head():
-    # GKD, RLOO / on-policy / server distillation (fused_head) and the DPO chunked pass read this gate.
     assert _unsloth_gkd_dense_head(_PaddedLM()) is None
     plain = _PaddedLM(unpadded = None)
     assert _unsloth_gkd_dense_head(plain) is plain.lm_head
@@ -101,8 +89,7 @@ def test_dpo_head_declines_a_padded_head():
 
 
 def test_hidden_states_wrapper_rejects_a_padded_head():
-    """GRPO's hidden-states fallback wrapper verifies the head once per model: a padded head cannot reproduce the
-    forward's logits, so the model is marked unsafe and scored from its real logits (None let it through)."""
+    """Must be False, not None: only a False verdict marks the model unsafe."""
     model = _PaddedLM()
     out = model(torch.arange(8).unsqueeze(0))
     assert (
@@ -136,7 +123,7 @@ def test_transformers_inkling_head_is_detected():
     )
     try:
         model = InklingForCausalLM(config)
-    except Exception as error:  # a tiny config this version cannot build
+    except Exception as error:
         pytest.skip(f"tiny Inkling not constructible: {error}")
     assert model.get_output_embeddings().weight.shape[0] == V
     assert _unsloth_grpo_head_hooked(model)
@@ -144,7 +131,6 @@ def test_transformers_inkling_head_is_detected():
 
 
 def test_transformers_inkling2_head_matches_its_logits():
-    """Inkling 2 keeps the padded head on transformers 5.23 and unpads it from 5.24: the guard follows the head."""
     transformers = pytest.importorskip("transformers")
     Inkling2ForCausalLM = getattr(transformers, "Inkling2ForCausalLM", None)
     if Inkling2ForCausalLM is None:
@@ -167,7 +153,7 @@ def test_transformers_inkling2_head_matches_its_logits():
     )
     try:
         model = Inkling2ForCausalLM(config)
-    except Exception as error:  # a tiny config this version cannot build
+    except Exception as error:
         pytest.skip(f"tiny Inkling 2 not constructible: {error}")
     padded = model.get_output_embeddings().weight.shape[0] > UNPADDED
     assert _unsloth_grpo_head_hooked(model) is padded
@@ -175,7 +161,7 @@ def test_transformers_inkling2_head_matches_its_logits():
 
 
 def test_generated_trainers_carry_the_padded_head_helper():
-    """Generated trainers see only the sources in RL_PRE_ITEMS: each one that calls the helper must define it."""
+    """Generated trainers only see RL_PRE_ITEMS sources, so any that call the helper must define it."""
     for trainer, items in rl_replacements.RL_PRE_ITEMS.items():
         source = "\n".join(item for item in items if isinstance(item, str))
         if "_unsloth_head_vocab_padded(" in source:
