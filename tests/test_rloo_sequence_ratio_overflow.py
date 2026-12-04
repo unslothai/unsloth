@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""RLOOTrainer's sequence-level ratio exp(sum of token log-ratios) must not overflow into NaN loss or gradients.
-
-The installed TRL's own ``_compute_loss`` source goes through every Unsloth RLOO rewrite, then its PPO lines run on
-CPU against a float64 reference of the same clipped objective."""
+"""RLOO's sequence ratio exp(sum of token log-ratios) must not overflow into NaN loss or gradients."""
 
 from __future__ import annotations
 
@@ -59,7 +56,6 @@ def _run(code, log_ratio, advantages, dtype):
 
 
 def _reference(log_ratio, advantages):
-    # float64 clipped objective; exp(log_ratio) stays finite here for every log_ratio tested.
     lr = torch.tensor(log_ratio, dtype = torch.float64, requires_grad = True)
     a = torch.tensor(advantages, dtype = torch.float64)
     r = torch.exp(lr)
@@ -83,7 +79,7 @@ def test_ordinary_ratios_match_trl_and_float64(dtype):
         ref_loss, ref_grad = _reference(lr, a)
         torch.testing.assert_close(got_loss, trl_loss, rtol = 0, atol = 0)
         torch.testing.assert_close(got_grad, trl_grad, rtol = 0, atol = 0)
-        # logps enter as logps - old_logps, so d loss / d logps = d loss / d log_ratio.
+        # d loss / d logps == d loss / d log_ratio.
         torch.testing.assert_close(got_loss.double(), ref_loss, rtol = 1e-6, atol = 0)
         torch.testing.assert_close(got_grad.double(), ref_grad, rtol = 1e-6, atol = 1e-12)
 

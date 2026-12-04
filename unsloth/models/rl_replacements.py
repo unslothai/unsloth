@@ -594,14 +594,11 @@ def rloo_trainer_fused_logprobs(function_name, function):
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_fused_logprobs)
 
 
-# log(float32 max) / 2 = 44.36: exp of it, squared in a gradient norm, still fits in float32.
+# exp(cap) squared (gradient norm) still fits in float32.
 _RLOO_LOG_RATIO_CAP = float(torch.tensor(torch.finfo(torch.float32).max).log()) / 2
 _RLOO_PPO_LOSS = "per_sequence_loss = -torch.min(per_sequence_loss1, per_sequence_loss2)"
-# RLOO's ratio is exp(sum of per-token log-ratios over the whole completion). Past ~88.7 nats exp overflows fp32:
-# inf * 0 makes the loss NaN for a zero-advantage row and exp's backward makes every gradient NaN, even when the
-# clipped branch is selected. Recompute the same objective from a capped log-ratio: positive advantages cap at
-# log(1 + epsilon_high), where TRL's min already picks the constant clipped term (same value, zero gradient);
-# other rows cap at _RLOO_LOG_RATIO_CAP. Values below the caps are unchanged; TRL's coef_1 is kept for its clip metrics.
+# exp(sequence log-ratio) overflows fp32 past ~88.7 nats (NaN loss and grads). Cap it: positive advantages at
+# log1p(epsilon_high), where TRL's min already picks the constant term; others at _RLOO_LOG_RATIO_CAP.
 _RLOO_SAFE_PPO_LOSS = (
     "_unsloth_log_ratio_cap = torch.where(advantages > 0, "
     "torch.full_like(log_ratio, float(self.epsilon_high)).log1p(), "
