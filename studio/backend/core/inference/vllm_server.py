@@ -8,10 +8,13 @@ import importlib
 import runpy
 import sys
 
-# vLLM 0.26 keeps the prefix in serve/utils/server_utils, 0.30 in serve/middleware/authenticate.
+# vLLM 0.26 keeps the prefix in serve/utils/server_utils, 0.30 in serve/middleware/authenticate;
+# 0.22 (the last release before the serve/ split) and forks built on it, e.g. 1Cat-vLLM for sm_70, keep it
+# in openai/server_utils. Every layout reads the module global per request, so rebinding it here works.
 for _name in (
     "vllm.entrypoints.serve.middleware.authenticate",
     "vllm.entrypoints.serve.utils.server_utils",
+    "vllm.entrypoints.openai.server_utils",
 ):
     try:
         guard = importlib.import_module(_name)

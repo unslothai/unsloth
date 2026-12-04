@@ -74,6 +74,16 @@ def test_the_launcher_guards_every_path_on_vllm_030(monkeypatch):
     assert authenticate.GUARDED_PREFIX == ("/",)
 
 
+def test_the_launcher_guards_every_path_on_the_openai_layout(monkeypatch):
+    # vLLM 0.22 (before the serve/ split) and forks built on it keep it in openai/server_utils
+    _fake_vllm(monkeypatch)
+    server_utils = types.SimpleNamespace(GUARDED_PREFIX = ("/v1", "/v2", "/inference"))
+    monkeypatch.setitem(sys.modules, "vllm.entrypoints.openai", types.ModuleType("o"))
+    monkeypatch.setitem(sys.modules, "vllm.entrypoints.openai.server_utils", server_utils)
+    _load("vllm_server")
+    assert server_utils.GUARDED_PREFIX == ("/",)
+
+
 def test_the_launcher_refuses_a_vllm_whose_guard_moved(monkeypatch):
     _fake_vllm(monkeypatch)
     with pytest.raises(SystemExit):
