@@ -1295,9 +1295,7 @@ def install_ltx2_full_mask_drop(pipe: Any, logger: Any = None) -> int:
 LTX2_LEAN_CONNECTOR_ENV = "UNSLOTH_LTX2_LEAN_CONNECTOR_FEATURES"
 _LTX2_CONNECTORS_CLS = "LTX2TextConnectors"
 _LTX2_LEAN_CONNECTOR_ATTR = "_unsloth_lean_connector_features"
-# sha256 of ``inspect.getsource(LTX2TextConnectors.forward)`` this copy matches (diffusers 0.42.1, and 0.43.0 where
-# the class moved to models/condition_embedders and only its docstring grew a Returns section); any other source
-# keeps the diffusers forward.
+# Accepted sha256 of ``inspect.getsource(LTX2TextConnectors.forward)``: 0.42.1, and 0.43.0 (docstring-only change).
 _LTX2_CONNECTORS_FORWARD_SHA256 = frozenset(
     {
         "9764cf89cec9603d1190a95d5e3daa95cde08eb567ce19e2eee31644ed15f6dd",
@@ -1306,12 +1304,12 @@ _LTX2_CONNECTORS_FORWARD_SHA256 = frozenset(
 )
 
 
-# diffusers' per_token_rms_norm, resolved at install (an import fallback inside the compiled forward breaks its graph).
+# diffusers' per_token_rms_norm, resolved at install: an import inside the compiled forward breaks its graph.
 _LTX2_PER_TOKEN_RMS_NORM: list = [None]
 
 
 def _ltx2_per_token_rms_norm() -> Any:
-    try:  # 0.43.0 moved the connectors to models/condition_embedders; pipelines.ltx2.connectors keeps a class alias
+    try:  # 0.43.0 moved the connectors; pipelines.ltx2.connectors keeps a class alias
         from diffusers.models.condition_embedders.condition_embedder_ltx2 import per_token_rms_norm
     except ImportError:
         from diffusers.pipelines.ltx2.connectors import per_token_rms_norm

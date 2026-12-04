@@ -316,8 +316,7 @@ def install_stage(
 
 
 def _audit_digest_gates(logger: Any, audit: Any) -> None:
-    """Before any spec patches a slot: a digest-gated fast path whose diffusers source drifted warns once and is
-    recorded as declined (``digest:<path>``), so a dependency bump cannot turn it off silently."""
+    """Must run before specs patch their slots, or a drifted fast path can read as ``patched`` and go unreported."""
     try:
         from .. import diffusion_digest_gates as gates
         gates.audit_loaded(logger)
@@ -327,7 +326,7 @@ def _audit_digest_gates(logger: Any, audit: Any) -> None:
                 "declined",
                 f"{row['object']} source changed ({row['got']})",
             )
-    except Exception:  # noqa: BLE001 - visibility only
+    except Exception:  # noqa: BLE001
         pass
 
 

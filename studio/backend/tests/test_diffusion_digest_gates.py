@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Digest-gated fast paths (core/inference/diffusion_digest_gates.py): the table covers every gate, a drift against
-the installed diffusers fails here naming the fast paths (instead of the path quietly keeping the stock code), and at
-runtime a drifted gate warns once and shows in the status."""
-
 import ast
 import json
 import logging
@@ -45,7 +41,6 @@ def _hex_frozenset(node):
 
 
 def _digest_constants():
-    """``(module, accepted)`` for every module-level frozenset of hex digests (or dict of them) in core/inference."""
     found = set()
     for path in sorted(_INFERENCE.rglob("*.py")):
         for node in ast.parse(path.read_text(encoding = "utf-8")).body:
@@ -121,8 +116,7 @@ def _version_tuple(text):
 
 @pytest.mark.timeout(900)
 def test_installed_diffusers_matches_every_digest_gate():
-    """Fails (never skips) when a gated stock function changed: each named fast path would fall back to the stock code
-    on this diffusers. Re-audit the new source, then add its digest next to the old one (or port the fast path)."""
+    """Fails (never skips) on drift: re-audit the new source; add its digest beside the old one, or port the path."""
     result = _installed_audit()
     installed = _version_tuple(result["version"])
     bad = []
@@ -141,13 +135,11 @@ def test_installed_diffusers_matches_every_digest_gate():
     )
 
 
-# ------------------------------------------------------------------------------------------------ runtime visibility
 _FAKE_OWNER = "diffusers._unsloth_test_digest_owner"
 
 
 @pytest.fixture
 def fake_owner(monkeypatch):
-    """A diffusers-like module whose ``Model.forward`` source is not the audited one."""
     mod = types.ModuleType(_FAKE_OWNER)
     mod.__file__ = __file__
     namespace = {"__name__": _FAKE_OWNER}

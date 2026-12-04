@@ -80,8 +80,6 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_vae_tiling_general.py tests/test_diffusion_vae_full_map.py -q -rxXs --tb=short --timeout=600
 
-      # Backend CI has no diffusers: every digest-gated fast path is checked against the installed build here, and a
-      # drift fails naming the paths (the env turns a missing diffusers into a failure, not a skip).
       - name: Digest-gated fast paths match the pinned diffusers
         working-directory: studio/backend
         env:

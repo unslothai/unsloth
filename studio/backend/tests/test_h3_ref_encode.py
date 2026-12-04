@@ -52,7 +52,7 @@ def _stock_encode():
 
 
 def _drifted(original):
-    # A drift turns the chunked encode off for every H3 reference: fail (see test_diffusion_digest_gates), never skip.
+    # Fail, never skip: a drift turns the chunked encode off for every H3 reference.
     pytest.fail(
         f"diffusers H3 encode_vae_condition differs from the one this shim mirrors ({ref_encode._sha(original)})"
     )

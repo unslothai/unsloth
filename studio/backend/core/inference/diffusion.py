@@ -1167,16 +1167,14 @@ def _render_engagement(pipe: Any) -> Optional[dict]:
 
 
 def _audit_digest_gates() -> None:
-    """Families whose diffusers module this load imported: warn once per digest-gated fast path that drifted."""
     try:
         from core.inference import diffusion_digest_gates
         diffusion_digest_gates.audit_loaded(logger)
-    except Exception:  # noqa: BLE001 - visibility only
+    except Exception:  # noqa: BLE001
         pass
 
 
 def _digest_gate_status() -> Optional[dict]:
-    """Digest-gated fast paths whose diffusers source drifted (each then runs the stock code); None before a check."""
     mod = sys.modules.get(f"{__package__}.diffusion_digest_gates")
     if mod is None:
         return None

@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every fast path gated on the source digest of a diffusers function, in one table.
-
-Each gate names the stock object, the digest the gating module computes and the accepted set it keeps (read from
-that module, so there is one source of truth). ``audit_loaded`` checks the gates whose diffusers module this process
-already imported: a gate whose stock source no longer matches logs one warning (fast path, object, expected and got
-digests) and shows in ``status()``, instead of the fast path silently keeping the stock code.
-``tests/test_diffusion_digest_gates.py`` fails, naming the paths, when the installed diffusers drifts from the table.
-"""
+"""Each fast path runs only while the diffusers source it was written against still hashes to an accepted digest."""
 
 from __future__ import annotations
 
@@ -26,15 +19,13 @@ _PKG = __package__ or "core.inference"
 
 @dataclass(frozen = True)
 class Gate:
-    path: str  # the fast path that declines when this drifts
-    studio: str  # gating module, relative to this package
-    accepted: str  # attribute (optionally ``[key]``) of that module holding the accepted digests
-    owner: str  # diffusers module holding the stock object
-    target: str  # dotted object path inside ``owner``
-    kind: str  # digest: "source" (patches.source_digest), "sha16" / "sha64" (sha256 of the raw source), "body"
-    since: str = (
-        "0.41.0"  # first diffusers release with ``owner.target``; absent below that is not drift
-    )
+    path: str
+    studio: str
+    accepted: str
+    owner: str
+    target: str
+    kind: str
+    since: str = "0.41.0"  # absent below this release is not drift
 
 
 _TQ21 = "diffusers.models.transformers.transformer_qwenimage21"
@@ -50,7 +41,6 @@ _VWAN = "diffusers.models.autoencoders.autoencoder_kl_wan"
 _VQ21 = "diffusers.models.autoencoders.autoencoder_kl_qwenimage21"
 
 GATES: tuple = (
-    # Qwen-Image-2.1 fast step (token layout once per step, KV compaction, per-row batching, CUDA graph replay)
     Gate(
         "qwenimage21.fast_step",
         "diffusion_qwenimage21",
@@ -83,7 +73,6 @@ GATES: tuple = (
         "_qwenimage21_prefix_segments",
         "source",
     ),
-    # Qwen-Image-2.1 eager fused step
     Gate(
         "qwenimage21.eager_step",
         "diffusion_qwenimage21_eager",
@@ -132,7 +121,6 @@ GATES: tuple = (
         "QwenImage21AttnProcessor.__call__",
         "source",
     ),
-    # Qwen-Image-2.1 real-arithmetic RoPE (and the QK-norm + RoPE fusion built on it)
     Gate(
         "qwenimage21.real_rope",
         "diffusion_qwenimage21_rope",
@@ -149,7 +137,6 @@ GATES: tuple = (
         "_qwenimage21_prepare_qkv",
         "source",
     ),
-    # Qwen-Image (1 / Edit) real-arithmetic RoPE
     Gate(
         "qwenimage.real_rope",
         "diffusion_qwenimage_rope",
@@ -168,7 +155,6 @@ GATES: tuple = (
         "source",
         since = "0.36.0",
     ),
-    # Metal glue (Apple Silicon): FLUX.2 / Qwen-Image-2.1 RoPE, AdaLN and QK-norm copies
     Gate(
         "mps_glue.flux2",
         "diffusion_mps_glue",
@@ -233,7 +219,6 @@ GATES: tuple = (
         "RMSNorm.forward",
         "source",
     ),
-    # FLUX.3
     Gate(
         "flux3.cond_blocks",
         "diffusion_cond_blocks",
@@ -261,7 +246,6 @@ GATES: tuple = (
         "source",
         since = "0.42.0",
     ),
-    # Z-Image
     Gate(
         "zimage.fused_attn",
         "diffusion_zimage_fused",
@@ -289,7 +273,6 @@ GATES: tuple = (
         "source",
         since = "0.36.0",
     ),
-    # Wan
     Gate(
         "wan.fused_block",
         "video_wan_fused",
@@ -351,7 +334,6 @@ GATES: tuple = (
         "QwenImage21ResidualUpBlock.forward",
         "sha16",
     ),
-    # LTX-2 / LTX-2.5
     Gate(
         "ltx2.lean_connectors",
         "video_ltx2",
@@ -384,7 +366,6 @@ GATES: tuple = (
         "LTX2PerturbedAttnProcessor.__call__",
         "sha16",
     ),
-    # MiniMax-H3
     Gate(
         "h3.forward",
         "video_minimax_h3_forward",
@@ -463,7 +444,7 @@ GATES: tuple = (
 def _raw_sha(fn: Any, n: Optional[int]) -> Optional[str]:
     try:
         digest = hashlib.sha256(inspect.getsource(fn).encode()).hexdigest()
-    except Exception:  # noqa: BLE001 - unreadable source
+    except Exception:  # noqa: BLE001
         return None
     return digest[:n] if n else digest
 
@@ -483,7 +464,6 @@ def _digest_fn(kind: str) -> Callable[[Any], Optional[str]]:
 
 
 def accepted(gate: Gate) -> frozenset:
-    """The accepted digests, read from the gating module."""
     mod = importlib.import_module(f"{_PKG}.{gate.studio}")
     name, _, key = gate.accepted.partition("[")
     value = getattr(mod, name)
@@ -517,7 +497,6 @@ def _patched(obj: Any) -> bool:
 
 
 def check(gate: Gate, owner: Any = None) -> dict:
-    """One gate against the imported diffusers: status ``ok`` / ``drift`` / ``absent`` / ``patched`` / ``unavailable``."""
     want = accepted(gate)
     row = {
         "path": gate.path,
@@ -532,7 +511,7 @@ def check(gate: Gate, owner: Any = None) -> dict:
             if not (exc.name or "").startswith("diffusers"):
                 return {**row, "status": "unavailable", "got": f"needs {exc.name}"}
             return {**row, "status": "absent", "got": None}
-        except Exception:  # noqa: BLE001 - a diffusers without this family
+        except Exception:  # noqa: BLE001
             return {**row, "status": "absent", "got": None}
     obj = _resolve(owner, gate.target)
     if obj is None:
@@ -551,24 +530,21 @@ def audit(gates: Optional[tuple] = None) -> list:
     return [check(g) for g in (GATES if gates is None else gates)]
 
 
-# ------------------------------------------------------------------------------------------------ runtime visibility
 _LOCK = threading.Lock()
-_SEEN: dict = {}  # (path, object, id(owner module)) -> row, checked once per imported module
-_DRIFT: dict = {}  # (path, object) -> row
+_SEEN: dict = {}
+_DRIFT: dict = {}
 
 
 def _log() -> Any:
     try:
         from loggers import get_logger
         return get_logger(__name__)
-    except Exception:  # noqa: BLE001 - logging only
+    except Exception:  # noqa: BLE001
         return logging.getLogger(__name__)
 
 
 def audit_loaded(logger: Any = None) -> list:
-    """Check the gates whose diffusers module is already imported (no new imports, each checked once per module
-    object); a drifted gate logs one warning naming the fast path, the object and both digests. Returns the drifted
-    rows found by this call. Never raises."""
+    """Check gates whose diffusers module is already imported (never imports one); never raises."""
     found = []
     try:
         for gate in GATES:
@@ -581,7 +557,7 @@ def audit_loaded(logger: Any = None) -> list:
                     continue
             try:
                 row = check(gate, owner)
-            except Exception as exc:  # noqa: BLE001 - visibility only
+            except Exception as exc:  # noqa: BLE001
                 row = {
                     "path": gate.path,
                     "object": gate.target,
@@ -604,13 +580,12 @@ def audit_loaded(logger: Any = None) -> list:
                 "/".join(row["expected"]),
                 row["got"],
             )
-    except Exception:  # noqa: BLE001 - visibility only, never fails a load
+    except Exception:  # noqa: BLE001
         pass
     return found
 
 
 def status() -> Optional[dict]:
-    """``{"drifted": [...], "fast_paths_off": [...], "checked": n}``; None before any gate was checked."""
     with _LOCK:
         if not _SEEN:
             return None
