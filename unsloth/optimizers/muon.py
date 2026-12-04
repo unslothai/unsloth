@@ -634,6 +634,8 @@ class UnslothMuon(torch.optim.Optimizer):
         torch._foreach_add_(targets, outs, alpha = alpha)
 
     def _ns_group(self, params, chunks):
+        """The process group to split Newton-Schulz over, or None to run every stack here (DDP-replicated only).
+        Stack, device and content checks follow the layout all_gather, so any disagreement steps every rank locally."""
         if not self.distributed_ns or not self.batched:
             return None
         if _compiling():
