@@ -1193,23 +1193,41 @@ def _is_quantizable(key, shape):
 
 # Frozen table keys as unsloth_zoo places them (released and converted engram names): off the GPU unless
 # UNSLOTH_FROZEN_TABLE=gpu, a full finetune trains the Qwen4 table unless disk / ram, DSV41_FROZEN_ENGRAM=0 loads engrams.
+# auto also keeps a table of at most 256 MiB on the GPU (frozen_table_store._SMALL_TABLE_BYTES); its other GPU branch,
+# under 5% of the free VRAM at load, needs the device and 20x the table free.
 _NGRAM_TABLE_KEY = re.compile(
-    r"(?:^|\.)ple_embedding\.ngram_embedding\.(?:shard_\d+\.)?(?:weight|weight_scale)$"
+    r"^(?P<table>(?:.*\.)?ple_embedding\.ngram_embedding)\.(?:shard_\d+\.)?(?:weight|weight_scale)$"
 )
 _ENGRAM_TABLE_KEY = re.compile(
-    r"(?:(?:^|\.)engram_tables\.\d+\.(?:weight|weight_scale_inv|scale)|(?:^|\.)layers\.\d+\.engram\.embed\.(?:weight|scale))$"
+    r"^(?P<table>(?:.*\.)?(?:engram_tables\.\d+|layers\.\d+\.engram\.embed))\.(?:weight|weight_scale_inv|scale)$"
 )
+_SMALL_TABLE_BYTES = 256 << 20
 
 
-def _frozen_table_key(key, full_finetuning = False):
+def _off_gpu_table_keys(tensors, full_finetuning = False):
     mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
     if mode == "gpu":
-        return False
-    if _NGRAM_TABLE_KEY.search(key):
-        return not (full_finetuning and mode not in ("disk", "ram"))
-    if _ENGRAM_TABLE_KEY.search(key):
-        return os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
-    return False
+        return set()
+    engram_off = os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
+    ngram_off = not (full_finetuning and mode not in ("disk", "ram"))
+    tables = {}
+    for key, dt, shape in tensors:
+        m = (_NGRAM_TABLE_KEY.match(key) if ngram_off else None) or (
+            _ENGRAM_TABLE_KEY.match(key) if engram_off else None
+        )
+        if m:
+            keys, nbytes = tables.get(m["table"], ([], 0))
+            keys.append(key)
+            tables[m["table"]] = (
+                keys,
+                nbytes + (math.prod(shape) if shape else 1) * _DTYPE_BYTES.get(dt, 2),
+            )
+    return {
+        k
+        for keys, nbytes in tables.values()
+        if mode != "auto" or nbytes > _SMALL_TABLE_BYTES
+        for k in keys
+    }
 
 
 def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, full_finetuning = False,
@@ -1235,8 +1253,9 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
         raise ValueError("quantizing on load is not sized without the loader's skip modules")
     per_quant = 0.53 if load_in_4bit else 1.03  # packed codes + absmax / scales
     weights, numel_total, lora = 0, 0, 0
+    off_gpu = _off_gpu_table_keys(tensors, full_finetuning)
     for key, dt, shape in tensors:
-        if _frozen_table_key(key, full_finetuning):
+        if key in off_gpu:
             continue
         numel = math.prod(shape) if shape else 1
         stored = _DTYPE_BYTES.get(dt, 2)

@@ -896,6 +896,11 @@ def frozen_table_params(hf_config, full_finetuning = False) -> int:
         return 0
     text = _cfg_get(hf_config, "text_config", None) or hf_config
     total = 0
+
+    def small(params):
+        # auto keeps a table of at most 256 MiB on the GPU; 1 byte / param counts fp8 tables there too.
+        return 0 if mode == "auto" and params <= (256 << 20) else params
+
     # Per-head vocabs are primes just above the base in the checkpoint; the base stands in for them.
     base = _cfg_get(text, "ngram_vocab_size_base")
     ngram_size = _cfg_get(text, "ngram_size")
@@ -911,7 +916,7 @@ def frozen_table_params(hf_config, full_finetuning = False) -> int:
         layers = _cfg_get(text, "ple_layer_ids")
         layers = layers if isinstance(layers, (list, tuple)) else ()
         rows = -(-(heads * base) // divisor) * divisor
-        total += rows * (int(dim) // heads) * len(layers)
+        total += sum(small(rows * (int(dim) // heads)) for _ in layers)
     # One engram table per engram_layer_ids entry (none when the list is empty or absent).
     rows = _cfg_get(text, "engram_num_embeddings")
     layer_ids = _cfg_get(text, "engram_layer_ids")
@@ -922,7 +927,7 @@ def frozen_table_params(hf_config, full_finetuning = False) -> int:
         and isinstance(head_dim, int)
         and os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
     ):
-        total += sum(int(r) for r in rows[: len(layer_ids)] if isinstance(r, int)) * head_dim
+        total += sum(small(int(r) * head_dim) for r in rows[: len(layer_ids)] if isinstance(r, int))
     return int(total)
 
 

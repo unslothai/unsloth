@@ -118,11 +118,11 @@ def test_training_estimate_does_not_price_the_table_on_the_gpu(monkeypatch, load
 
 def test_tables_on_the_gpu_count_again(monkeypatch):
     qwen4 = _ns({"model_type": "qwen4_moe", "text_config": QWEN4_TEXT})
-    dsv41 = _ns(dict(engram_layer_ids = [1], engram_num_embeddings = [1000], engram_head_dim = 64))
+    dsv41 = _ns(dict(engram_layer_ids = [1], engram_num_embeddings = [10_000_000], engram_head_dim = 64))
     monkeypatch.delenv("UNSLOTH_FROZEN_TABLE", raising = False)
     monkeypatch.delenv("UNSLOTH_DSV41_FROZEN_ENGRAM", raising = False)
     assert frozen_table_params(qwen4, full_finetuning = True) == 0
-    assert frozen_table_params(dsv41, full_finetuning = True) == 64000
+    assert frozen_table_params(dsv41, full_finetuning = True) == 640_000_000
     monkeypatch.setenv("UNSLOTH_DSV41_FROZEN_ENGRAM", "0")
     assert frozen_table_params(dsv41) == 0
     assert frozen_table_params(qwen4) > 0
@@ -139,3 +139,11 @@ def test_empty_layer_lists_have_no_table():
     dsv41 = _ns(dict(engram_layer_ids = [], engram_num_embeddings = [1000], engram_head_dim = 64))
     assert frozen_table_params(qwen4) == 0
     assert frozen_table_params(dsv41) == 0
+
+
+def test_small_tables_stay_on_the_gpu_in_auto(monkeypatch):
+    small = _ns(dict(engram_layer_ids = [1], engram_num_embeddings = [1000], engram_head_dim = 64))
+    monkeypatch.delenv("UNSLOTH_FROZEN_TABLE", raising = False)
+    assert frozen_table_params(small) == 0
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    assert frozen_table_params(small) == 64000

@@ -106,3 +106,17 @@ def test_dsv41_frozen_engram_opt_out_counts_the_table(monkeypatch):
     assert got == dense + 64 * 64 * 2
     # The Qwen4 table is still off the GPU.
     assert checkpoint_estimate(_DENSE + _qwen4("BF16", shards = 2), dtype_bytes = 2)[0] == dense
+
+
+def test_small_auto_table_stays_on_the_gpu(monkeypatch):
+    small = [
+        ("model.engram_tables.0.weight", "BF16", (1024, 64)),
+        ("model.engram_tables.0.scale", "BF16", (1024, 2)),
+    ]
+    monkeypatch.delenv("UNSLOTH_FROZEN_TABLE", raising = False)
+    dense, _ = checkpoint_estimate(_DENSE, dtype_bytes = 2)
+    assert (
+        checkpoint_estimate(_DENSE + small, dtype_bytes = 2)[0] == dense + (1024 * 64 + 1024 * 2) * 2
+    )
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    assert checkpoint_estimate(_DENSE + small, dtype_bytes = 2)[0] == dense
