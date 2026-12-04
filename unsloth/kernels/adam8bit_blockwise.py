@@ -736,7 +736,8 @@ def _plan(owner, tensors, g, mode):
     if plan is None or plan.mode != mode or plan.owner() is not owner:
         return None
     for ref, t, ptr in zip(plan.refs, tensors, plan.ptrs):
-        if ref() is not t or t.data_ptr() != ptr:
+        # the kernels index every operand flat: an in-place layout change (transpose_) keeps the address
+        if ref() is not t or t.data_ptr() != ptr or not t.is_contiguous():
             return None
     if (
         tensors[0].numel() != plan.n
