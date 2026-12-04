@@ -199,12 +199,7 @@ function findFileTarget(
   }
   const path =
     file.sandbox && sandboxFilePath(file.sandbox.sessionId, file.sandbox.name);
-  return findChatOutputTarget(
-    message,
-    location.partIndex,
-    location.toolCallId,
-    path,
-  );
+  return findChatOutputTarget(message, location, path);
 }
 
 function ChatFileRow({

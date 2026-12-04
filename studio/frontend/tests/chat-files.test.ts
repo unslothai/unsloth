@@ -260,6 +260,80 @@ test("a file rewritten in the same reply keeps its menu entry and jumps to the l
   assert.deepEqual(after[1].location, { partIndex: 0, toolCallId: "create" });
 });
 
+test("an edit_file receipt moves the existing file to its latest successful edit", () => {
+  const first = python("a1", sandboxResult("s", ["site/index.html", "other/index.html"]));
+  const edit = {
+    type: "tool-call",
+    toolName: "edit_file",
+    toolCallId: "update",
+    args: { path: "./site/index.html" },
+    result: "Edited index.html (2 replacements)\n@@ -1 +1 @@\n-old\n+new",
+  };
+  const files = collectChatFiles([
+    user("u1", "create both pages"),
+    first,
+    user("u2", "update the first"),
+    {
+      id: "a2", role: "assistant",
+      content: [edit, { ...edit, toolCallId: "failed", result: "Error: no match" }],
+    },
+  ], [folder("s", "site/index.html", "other/index.html")]);
+  assert.deepEqual(files.map((f) => [f.name, f.prompt?.id, f.location]), [
+    ["index-2.html", "u1", { partIndex: 0, toolCallId: undefined }],
+    ["index.html", "u2", { partIndex: 0, toolCallId: "update", edited: true }],
+  ]);
+  assert.equal(files[1].id, collectChatFiles([first])[0].id);
+});
+
+test("a recorded edit session distinguishes matching folder paths; an ambiguous old receipt cannot", () => {
+  const text = "Edited notes.md (1 replacement)";
+  const edit = { type: "tool-call", toolName: "edit_file", toolCallId: "change", args: { path: "notes.md" } };
+  const folders = [folder("chat", "notes.md"), folder("project", "notes.md")];
+  const filesAfter = (result: unknown, path = "notes.md") => collectChatFiles([
+    user("u", "update my notes"),
+    { id: "a", role: "assistant", content: [{ ...edit, args: { path }, result }] },
+  ], folders).map((file) => [file.sandbox?.sessionId, file.prompt?.id]);
+  const unlinked = [["chat", undefined], ["project", undefined]];
+  assert.deepEqual(filesAfter(text), unlinked);
+  const scoped = { ...sandboxResult("project", []), text };
+  assert.deepEqual(filesAfter(scoped), [["project", "u"], ["chat", undefined]]);
+  assert.deepEqual(filesAfter(scoped, "../notes.md"), unlinked);
+  assert.deepEqual(filesAfter(scoped, "/elsewhere/notes.md"), unlinked);
+  assert.deepEqual(filesAfter(scoped, "other/notes.md"), unlinked);
+  assert.deepEqual(filesAfter({ ...scoped, text: "Error: no match\n" + text }), unlinked);
+});
+
+test("a canonical edit receipt can locate its file before the folder listing and keeps the folder's names", () => {
+  const folders = [folder("s", "a/readme.md", "b/readme.md")];
+  const before = collectChatFiles([], folders);
+  const edit = {
+    type: "tool-call", toolName: "edit_file", toolCallId: "change",
+    args: { path: "/mnt/data/link.md" },
+    result: { ...sandboxResult("s", []), text: "Edited ./b/readme.md (1 replacement)" },
+  };
+  const messages = [user("u", "update the second note"), { id: "a", role: "assistant", content: [edit] }];
+  const [early] = collectChatFiles(messages);
+  assert.deepEqual(early.sandbox, { name: "b/readme.md", sessionId: "s" });
+  const files = collectChatFiles(messages, folders);
+  const identities = (items: typeof files) => items.map(({ id, name }) => [id, name]).sort();
+  assert.deepEqual(identities(files), identities(before));
+  assert.deepEqual(files.find((file) => file.name === "readme-2.md")?.location, {
+    partIndex: 0, toolCallId: "change", edited: true,
+  });
+});
+
+test("an old edit receipt uses the sandbox recorded by a sibling call in a moved chat", () => {
+  const edit = { type: "tool-call", toolName: "edit_file", toolCallId: "edit", args: { path: "index.html" }, result: "Edited index.html (1 replacement)" };
+  const files = (folders: ReturnType<typeof folder>[]) => collectChatFiles([
+    user("u1", "old chat"), python("a1", sandboxResult("chat", ["index.html"])),
+    user("u2", "edit in my project"), { id: "a2", role: "assistant", content: [
+      ...python("a2", sandboxResult("project", [])).content, edit,
+    ] },
+  ], folders).map((file) => [file.sandbox?.sessionId, file.prompt?.id]);
+  assert.deepEqual(files([]), [["chat", "u1"]]);
+  assert.deepEqual(files([folder("project", "index.html")]), [["chat", "u1"], ["project", "u2"]]);
+});
+
 test("two fences in the same language in one reply are both listed", () => {
   const files = collectChatFiles([
     {

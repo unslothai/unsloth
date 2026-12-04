@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { Nodes } from "mdast";
+import type { Code, FootnoteReference, Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { mathFromMarkdown } from "mdast-util-math";
+import { gfm } from "micromark-extension-gfm";
+import { math } from "micromark-extension-math";
 import { getCodeFilename } from "../../../components/assistant-ui/code-filename.ts";
+import type { ChatOutputLocation } from "../../../components/assistant-ui/chat-output-target.ts";
 import {
   IMAGE_SENTINEL_TOOLS,
   SANDBOX_FILE_TOOLS,
   type SandboxFile,
+  editedSandboxReceiptPath,
   isSandboxToolResult,
 } from "../../../components/assistant-ui/sandbox-files.ts";
+import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
+import { preprocessLaTeX } from "../../../lib/latex.ts";
 import {
   foldSearchText,
   matchesSearch,
@@ -25,7 +33,7 @@ type FilePrompt = { id: string; text: string };
 
 type FileLocation =
   | { partIndex: number; blockIndex: number; blockCount: number }
-  | { partIndex: number; toolCallId?: string };
+  | ChatOutputLocation;
 
 export type ChatFile = {
   id: string;
@@ -64,6 +72,10 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
 const EXTENSION_QUERY = /^\.[\w-]+(?:\.[\w-]+)*$/;
 // Cheap gate before parsing: a fence opener or an indented code line.
 const MAY_HOLD_CODE_RE = /```|~~~|^(?: {4}|\t)/m;
+const SNIPPET_MARKDOWN_OPTIONS = {
+  extensions: [gfm(), math({ singleDollarTextMath: true })],
+  mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
+};
 
 type CodeBlock = { language: string | null; source: string };
 
@@ -116,7 +128,7 @@ function cachedCodeFences(markdown: string): readonly CodeBlock[] {
   return blocks;
 }
 
-/** Code blocks as the renderer sees them (CommonMark: lists, indentation, CRLF). */
+/** Nonempty snippets in the order their code blocks appear in the chat. */
 export function extractCodeFences(markdown: string): CodeBlock[] {
   if (!MAY_HOLD_CODE_RE.test(markdown)) {
     return [];
@@ -125,19 +137,41 @@ export function extractCodeFences(markdown: string): CodeBlock[] {
 }
 
 function parseCodeFences(markdown: string): CodeBlock[] {
-  const blocks: CodeBlock[] = [];
-  const visit = (node: Nodes) => {
-    if (node.type === "code") {
-      if (node.value.trim()) {
-        blocks.push({ language: node.lang ?? null, source: node.value });
+  const tree = fromMarkdown(
+    preprocessLaTeX(normalizeEscapedInlineMath(markdown)),
+    SNIPPET_MARKDOWN_OPTIONS,
+  );
+  type Section = (Code | FootnoteReference)[];
+  const body: Section = [];
+  const footnotes = new Map<string, Section>();
+  const visit = (node: Nodes, section: Section) => {
+    if (node.type === "code" || node.type === "footnoteReference") {
+      section.push(node);
+    } else if ("children" in node) {
+      if (node.type === "footnoteDefinition") {
+        section = [];
+        if (!footnotes.has(node.identifier)) {
+          footnotes.set(node.identifier, section);
+        }
       }
-      return;
-    }
-    if ("children" in node) {
-      node.children.forEach(visit);
+      for (const child of node.children) visit(child, section);
     }
   };
-  visit(fromMarkdown(markdown));
+  visit(tree, body);
+
+  // GFM renders each referenced footnote once at the end, in first-reference order.
+  const blocks: CodeBlock[] = [];
+  const sections = new Set([body]);
+  for (const section of sections) {
+    for (const node of section) {
+      if (node.type === "footnoteReference") {
+        const note = footnotes.get(node.identifier);
+        if (note) sections.add(note);
+      } else if (node.value.trim()) {
+        blocks.push({ language: node.lang ?? null, source: node.value });
+      }
+    }
+  }
   return blocks;
 }
 
@@ -175,7 +209,14 @@ function uniqueName(
 
 type Found = Omit<ChatFile, "prompt">;
 
-const messageCache = new WeakMap<object, Found[]>();
+type EditReceipt = {
+  editPath: string;
+  sessionId?: string;
+  messageId: string;
+  location: ChatOutputLocation;
+};
+
+const messageCache = new WeakMap<object, (Found | EditReceipt)[]>();
 const promptCache = new WeakMap<MessageLike, FilePrompt>();
 
 function filePrompt(message: MessageLike): FilePrompt {
@@ -203,10 +244,49 @@ function sandboxFound(
   };
 }
 
-function collectMessageFiles(message: MessageLike): Found[] {
+function folderFile(
+  sessionId: string,
+  name: string,
+  messageId: string | null = null,
+  location?: ChatOutputLocation,
+): Found {
+  return sandboxFound(`folder:${sessionId}:${name}`, messageId, sessionId, name, location);
+}
+
+function editedFilePath(receipt: string, args: unknown): string | null {
+  const canonical = receipt.startsWith("./");
+  const path = canonical
+    ? receipt.slice(2)
+    : (args as { path?: unknown } | null)?.path;
+  if (typeof path !== "string") return null;
+  const raw = canonical ? path : path.trim();
+  if (raw.startsWith("/") || /[\\\r\n]/.test(raw) || (!canonical && /^[A-Za-z]:/.test(raw))) {
+    return null;
+  }
+  const parts = raw.split("/").filter((part) => part !== "" && part !== ".");
+  if (!parts.length || parts.includes("..") || (!canonical && parts.at(-1) !== receipt)) {
+    return null;
+  }
+  return parts.join("/");
+}
+
+/** All tools in an assistant turn run in the same workspace. An imported mixed turn is ambiguous. */
+function sessionFromTurn(message: MessageLike): string | null | undefined {
+  let session: string | undefined;
+  for (const raw of message.content) {
+    const part = raw as PartLike;
+    if (part.type !== "tool-call" || !SANDBOX_FILE_TOOLS.has(part.toolName ?? "") ||
+        !isSandboxToolResult(part.result)) continue;
+    if (session !== undefined && session !== part.result.sessionId) return null;
+    session = part.result.sessionId;
+  }
+  return session;
+}
+
+function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
   const cached = messageCache.get(message);
   if (cached) return cached;
-  const found: Found[] = [];
+  const found: (Found | EditReceipt)[] = [];
   message.content.forEach((raw, partIndex) => {
     const part = raw as PartLike;
     const base = `${message.id}:${partIndex}`;
@@ -263,6 +343,21 @@ function collectMessageFiles(message: MessageLike): Found[] {
       return;
     }
     const result = part.result;
+    if (toolName === "edit_file") {
+      const wrapped = isSandboxToolResult(result) ? result : null;
+      const receipt = editedSandboxReceiptPath(toolName, wrapped?.text ?? result);
+      if (receipt) {
+        const path = editedFilePath(receipt, part.args);
+        if (!path) return;
+        const edit = { ...location, edited: true };
+        if (receipt.startsWith("./") && wrapped?.sessionId) {
+          found.push(folderFile(wrapped.sessionId, path, message.id, edit));
+        } else {
+          found.push({ editPath: path, sessionId: wrapped?.sessionId, messageId: message.id, location: edit });
+        }
+        return;
+      }
+    }
     if (
       (SANDBOX_FILE_TOOLS.has(toolName) ||
         IMAGE_SENTINEL_TOOLS.has(toolName)) &&
@@ -311,6 +406,25 @@ function collectMessageFiles(message: MessageLike): Found[] {
   return found;
 }
 
+function sessionsByFilePath(messages: readonly MessageLike[], folders: readonly ChatFolder[]) {
+  const paths = new Map<string, Set<string>>();
+  function remember(path: string, session: string) {
+    const sessions = paths.get(path);
+    if (sessions) sessions.add(session);
+    else paths.set(path, new Set([session]));
+  }
+  for (const folder of folders) {
+    for (const file of folder.files) remember(file.name, folder.sessionId);
+  }
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const file of collectMessageFiles(message)) {
+      if ("sandbox" in file && file.sandbox) remember(file.sandbox.name, file.sandbox.sessionId);
+    }
+  }
+  return paths;
+}
+
 /**
  * Name files at first sight, but show a repeated sandbox path under the latest
  * prompt that referenced it. Folder scans cannot establish which prompt wrote a file.
@@ -328,6 +442,7 @@ export function collectChatFiles(
       : `message:${file.id}`;
     const previous = files.get(key);
     if (previous && file.messageId === null) {
+      if (!previous.name) previous.name = uniqueName(file.name, used, next);
       return previous;
     }
     // Keep the first position within a prompt, but point to the latest tool call.
@@ -337,12 +452,16 @@ export function collectChatFiles(
     const collected: ChatFile = {
       ...file,
       id: previous?.id ?? file.id,
-      name: previous?.name ?? uniqueName(file.name, used, next),
+      // If the file came from the folder, assign its display name in folder order as usual.
+      name: previous?.name || (
+        file.location && "edited" in file.location ? "" : uniqueName(file.name, used, next)
+      ),
       prompt,
     };
     files.set(key, collected);
     return collected;
   };
+  let editPaths: Map<string, Set<string>> | undefined;
   let user: MessageLike | null = null;
   for (const message of messages) {
     if (message.role === "user") {
@@ -351,29 +470,42 @@ export function collectChatFiles(
       const found = collectMessageFiles(message);
       if (found.length) {
         const prompt = user ? filePrompt(user) : null;
+        const turnSession = found.some((file) => "editPath" in file && !file.sessionId)
+          ? sessionFromTurn(message)
+          : undefined;
         for (const file of found) {
-          add(file, prompt);
+          if ("editPath" in file) {
+            editPaths ??= sessionsByFilePath(messages, folders);
+            const sessions = editPaths.get(file.editPath);
+            // Older receipts did not record a session. Never guess between two folders.
+            const recorded = file.sessionId ?? turnSession;
+            const session = recorded === undefined && sessions?.size === 1
+              ? sessions.values().next().value
+              : recorded;
+            if (session && sessions?.has(session)) {
+              add(folderFile(session, file.editPath, file.messageId, file.location), prompt);
+            }
+          } else {
+            add(file, prompt);
+          }
         }
       }
     }
   }
   for (const folder of folders) {
     for (const { name, size } of folder.files) {
-      const file = add(
-        sandboxFound(
-          `folder:${folder.sessionId}:${name}`,
-          null,
-          folder.sessionId,
-          name,
-        ),
-        null,
-      );
+      const file = add(folderFile(folder.sessionId, name), null);
       if (size !== null) {
         file.sizeBytes = size;
       }
     }
   }
-  return [...files.values()];
+  return Array.from(files.values(), (file) => {
+    if (!file.name && file.sandbox) {
+      file.name = uniqueName(baseName(file.sandbox.name), used, next);
+    }
+    return file;
+  });
 }
 
 export type ChatFileGroup = {

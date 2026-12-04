@@ -854,6 +854,7 @@ const ReasoningGroupBlock = ({
     (message) => (foldLead ? foldEnd(message.parts, endIndex) - 1 : endIndex),
     [foldLead, endIndex],
   );
+  const hidesToolCalls = !isOpen && foldedToolCount > 0;
   // The answer follows this block directly, with nothing folded in between.
   const closesTrace = useMessageMemo(
     (message) =>
@@ -888,6 +889,8 @@ const ReasoningGroupBlock = ({
       >
         <ReasoningTrigger
           className="min-w-0"
+          data-chat-part-start={hidesToolCalls ? endIndex + 1 : undefined}
+          data-chat-part-end={hidesToolCalls ? copyEndIndex : undefined}
           active={isReasoningStreaming}
           duration={persistedDuration ?? duration}
           foldedToolCount={isOpen ? 0 : foldedToolCount}

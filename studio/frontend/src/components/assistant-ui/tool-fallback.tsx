@@ -523,7 +523,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   const isCancelled = isToolCallCancelled(status);
   // A widget result's pane shows the text (and images) the model saw, never its UI seed.
   const widget = isMcpUiToolResult(result, toolName) ? result : null;
-  // edit_file comes wrapped when it created a file: the pane shows its text, the file row sits below.
+  // Show the receipt in the pane and any created files below it.
   const created =
     SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
       ? (result as { text: string; sessionId: string; files?: SandboxFile[] })
@@ -552,7 +552,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
 
   return (
     <ToolFallbackRoot
-      data-chat-tool-call={created ? toolCallId : undefined}
+      data-chat-tool-call={created || toolName === "edit_file" ? toolCallId : undefined}
       className={cn(isCancelled && "bg-muted/30")}
       defaultOpen={isToolCallRunning(status)}
       awaitingApproval={awaitingApproval}

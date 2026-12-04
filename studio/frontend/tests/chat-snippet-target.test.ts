@@ -11,7 +11,11 @@ import {
   findChatSnippetTarget,
   rehypeChatSnippets,
 } from "../src/components/assistant-ui/chat-snippet-target.ts";
-import { extractCodeFences } from "../src/features/chat/lib/chat-files.ts";
+import { parseMarkdownIntoRenderableBlocks } from "../src/components/assistant-ui/streaming-render-schedule.ts";
+import {
+  collectChatFiles,
+  extractCodeFences,
+} from "../src/features/chat/lib/chat-files.ts";
 import { withDataImageSupport } from "../src/lib/markdown-data-images.ts";
 
 test("nested and identical snippets keep the Files menu's order through Markdown rendering", () => {
@@ -63,6 +67,79 @@ test("nested and identical snippets keep the Files menu's order through Markdown
   assert.match(blocks[3], /data-language="python"/);
 });
 
+test("footnote files jump to their rendered blocks in reference order; hidden notes and math produce no file", () => {
+  const markdown = [
+    "Notes [^two], [^one], and [^two] again.",
+    "",
+    "[^one]: First definition",
+    "",
+    "    ```js",
+    "    first_note()",
+    "    ```",
+    "",
+    "[^two]: Second definition",
+    "",
+    "    ```js",
+    "    second_note()",
+    "    ```",
+    "",
+    "[^hidden]: Unused definition",
+    "",
+    "    ```js",
+    "    hidden_note()",
+    "    ```",
+    "",
+    "$$",
+    "x",
+    "",
+    "    a+b",
+    "",
+    "$$",
+    "",
+    "```py",
+    "body_code()",
+    "```",
+  ].join("\n");
+  const files = collectChatFiles([
+    {
+      id: "reply",
+      role: "assistant",
+      content: [{ type: "text", text: markdown }],
+    },
+  ]);
+  assert.deepEqual(
+    files.map((file) => [file.name, file.text]),
+    [
+      ["snippet.py", "body_code()"],
+      ["snippet.js", "second_note()"],
+      ["snippet-2.js", "first_note()"],
+    ],
+  );
+  const html = renderToStaticMarkup(
+    createElement(Streamdown, {
+      mode: "streaming",
+      children: markdown,
+      parseMarkdownIntoBlocksFn: parseMarkdownIntoRenderableBlocks,
+      plugins: { math: createMathPlugin({ singleDollarTextMath: true }) },
+      rehypePlugins: withDataImageSupport({}, [rehypeChatSnippets]),
+    }),
+  );
+  const blocks = html.split('<div data-chat-snippet="">').slice(1);
+  const part = { querySelectorAll: () => blocks };
+  const message = { querySelector: () => part } as unknown as HTMLElement;
+  for (const file of files) {
+    const location = file.location;
+    assert.ok(file.text && location && "blockIndex" in location);
+    const target = findChatSnippetTarget(
+      message,
+      location.partIndex,
+      location.blockIndex,
+      location.blockCount,
+    );
+    assert.ok(String(target).includes(file.text));
+  }
+});
+
 test("a partial render falls back to the relevant text part rather than another snippet", () => {
   const blocks = [{}, {}];
   const part = { querySelectorAll: () => blocks };
@@ -73,4 +150,24 @@ test("a partial render falls back to the relevant text part rather than another 
   assert.equal(findChatSnippetTarget(message, 3, 1, 2), blocks[1]);
   assert.equal(findChatSnippetTarget(message, 3, 1, 3), part);
   assert.equal(findChatSnippetTarget(message, 2, 1, 2), null);
+});
+
+test("code in an unused Unicode footnote stays hidden in both the reply and Files menu", () => {
+  const markdown = [
+    "Only the Python code should appear.",
+    "",
+    "[^来源.一]: note",
+    "",
+    "    ~~~js",
+    "    hidden_note()",
+    "    ~~~",
+    "",
+    "~~~py",
+    "body_code()",
+    "~~~",
+  ].join("\n");
+  assert.deepEqual(parseMarkdownIntoRenderableBlocks(markdown), [markdown]);
+  assert.deepEqual(extractCodeFences(markdown), [
+    { language: "py", source: "body_code()" },
+  ]);
 });

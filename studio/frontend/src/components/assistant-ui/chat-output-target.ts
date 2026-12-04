@@ -11,11 +11,16 @@ function visible(element: HTMLElement): boolean {
   );
 }
 
+export type ChatOutputLocation = {
+  partIndex: number;
+  toolCallId?: string;
+  edited?: boolean;
+};
+
 /** Resolve an output only inside its own rendered assistant message. */
 export function findChatOutputTarget(
   message: HTMLElement,
-  partIndex: number,
-  toolCallId?: string,
+  { partIndex, toolCallId, edited }: ChatOutputLocation,
   sandboxPath?: string,
 ): HTMLElement | null {
   const tool = toolCallId
@@ -23,7 +28,8 @@ export function findChatOutputTarget(
         `[data-chat-tool-call="${CSS.escape(toolCallId)}"]`,
       )
     : null;
-  if (sandboxPath) {
+  // An edit receipt owns its jump even when the reply also links to the updated file.
+  if (sandboxPath && !edited) {
     const selector = `[data-chat-sandbox-path="${CSS.escape(sandboxPath)}"]`;
     const toolFile =
       tool &&
