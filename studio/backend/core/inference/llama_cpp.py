@@ -8279,11 +8279,12 @@ def _moe_cache_serves_raise_share(
         return False
     if share_after < _MOE_SPILL_CACHE_MIN_KEPT * share_before:
         return False
-    return not (
-        mtp_floor_applies
-        and _spill_mtp_below_floor(share_after)
-        and not _spill_mtp_below_floor(share_before)
-    )
+    return not (mtp_floor_applies and _raise_crosses_mtp_floor(share_before, share_after))
+
+
+def _raise_crosses_mtp_floor(share_before: Optional[float], share_after: Optional[float]) -> bool:
+    """Whether a micro-batch raise takes a spilled Auto MTP head's resident share below its floor."""
+    return _spill_mtp_below_floor(share_after) and not _spill_mtp_below_floor(share_before)
 
 
 def _moe_spill_raise_keeps_experts(
@@ -32043,6 +32044,16 @@ class LlamaCppBackend:
                             _compute_buffer_tensor,
                         )
 
+                        def _raise_keeps(before: Optional[float], after: Optional[float]) -> bool:
+                            # Decode first: nor may a raise stand down a spilled Auto MTP head.
+                            return _moe_spill_raise_keeps_experts(
+                                before, after, switch = _moe_ub_switch
+                            ) and not (
+                                _moe_ub_switch == "auto"
+                                and _spill_mtp_floor_applies
+                                and _raise_crosses_mtp_floor(before, after)
+                            )
+
                         def _partial_raise() -> Optional[tuple[int, Optional[float]]]:
                             # A smaller raise grows the compute buffer less: keep the context and
                             # most of the prompt speed-up before trading context for the full one.
@@ -32070,17 +32081,13 @@ class LlamaCppBackend:
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
                                 if (
-                                    _moe_spill_raise_keeps_experts(
-                                        _share_before, _partial_after, switch = _moe_ub_switch
-                                    )
+                                    _raise_keeps(_share_before, _partial_after)
                                     and _raise_fits_now()
                                 ):
                                     return _ub, _partial_after
                             return None
 
-                        _raise_ok = _full_fits and _moe_spill_raise_keeps_experts(
-                            _share_before, _share_after, switch = _moe_ub_switch
-                        )
+                        _raise_ok = _full_fits and _raise_keeps(_share_before, _share_after)
                         if _moe_ub_switch == "auto" and not _raise_ok:
                             _partial = _partial_raise()
                             _raise_ok = _partial is not None
@@ -32141,9 +32148,7 @@ class LlamaCppBackend:
                                     _compute_buffer_pipeline,
                                     _compute_buffer_tensor,
                                 ) = _raised
-                                return _moe_spill_raise_keeps_experts(
-                                    _before, _moe_resident_share_now(), switch = _moe_ub_switch
-                                )
+                                return _raise_keeps(_before, _moe_resident_share_now())
 
                             _kept_ctx = None
                             if _raise_passes(_spilled_ctx_floor):

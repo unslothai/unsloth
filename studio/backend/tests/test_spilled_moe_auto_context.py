@@ -765,3 +765,27 @@ def test_studios_spill_rule_values():
     assert lc._SPILLED_MOE_MTP_MIN_RESIDENT_SHARE <= 0.32
     assert lc._moe_cache_serves_raise_share(0.82, 0.42) is False
     assert lc._moe_cache_serves_raise_share(0.82, 0.75) is True
+
+
+@pytest.mark.parametrize("spill_ub, ubatch", [("auto", "1536"), ("on", "2048")])
+def test_a_raise_the_residency_rule_allows_still_keeps_a_spilled_mtp_head(
+    tmp_path, _moe_cache_host, monkeypatch, spill_ub, ubatch
+):
+    # ~52% resident with the head; the full raise loses ~6% (inside the residency rule) but lands at
+    # ~49%, under a 50% floor: Auto keeps the head and the smaller raise; a forced raise stays as asked.
+    monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", spill_ub)
+    placement._ubatch_sized_compute_buffer(monkeypatch, 0.3)
+    real = placement._moe_backend
+    monkeypatch.setattr(
+        placement,
+        "_moe_backend",
+        lambda tmp_path, *, size_gib, memory, moe = True: real(
+            tmp_path, size_gib = size_gib, memory = [(0, 15_500, 32_000)], moe = moe
+        ),
+    )
+    _backend, cmd = _spilled_mtp_moe(tmp_path)
+    assert placement._ubatch_values(cmd) == [ubatch], cmd
+    if spill_ub == "auto":
+        assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+        assert _flag(cmd, "--spec-draft-n-max") == "1", cmd
