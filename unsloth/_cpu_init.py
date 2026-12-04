@@ -381,10 +381,12 @@ except ImportError:
 
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
+import unsloth.optimizers.adamw_4bit  # noqa: E402,F401  (side effect: --optim adamw_4bit_unsloth)
 
 
 class UnslothTrainingArguments(_SFTConfig):
     _unsloth_accepts_muon = True
+    _unsloth_accepts_adamw_4bit = True
 
     def __init__(
         self,
@@ -417,7 +419,14 @@ class UnslothTrainingArguments(_SFTConfig):
 
         # optim = "adamw_4bit_unsloth" (not a transformers name): build with the adamw_torch placeholder and mark it,
         # as the GPU class does; the 4-bit AdamW steps with torch ops on CPU.
-        adamw_4bit = is_adamw_4bit(kwargs.get("optim", None))
+        from types import SimpleNamespace
+
+        # Also the placeholder plus its optim_args marker (arguments rebuilt from to_dict()): read them before
+        # super().__init__, where the CPU normalization turns adamw_torch into adamw_torch_fused.
+        incoming = SimpleNamespace(
+            optim = kwargs.get("optim", None), optim_args = kwargs.get("optim_args", None)
+        )
+        adamw_4bit = is_adamw_4bit(incoming.optim) or is_adamw_4bit_marked(incoming)
         if adamw_4bit:
             kwargs["optim"] = "adamw_torch"
         muon = is_muon(kwargs.get("optim", None))

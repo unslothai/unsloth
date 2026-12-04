@@ -554,7 +554,12 @@ def _patch_hf_argument_parser():
 
     def _add_dataclass_arguments(self, dtype, *args, **kwargs):
         result = original(self, dtype, *args, **kwargs)
-        if not getattr(dtype, "_unsloth_accepts_adamw_flash", False):
+        if not (
+            getattr(dtype, "_unsloth_accepts_adamw_flash", False)
+            or getattr(
+                dtype, "_unsloth_accepts_adamw_4bit", False
+            )  # the CPU backend's arguments class
+        ):
             return result
         for action in self._actions:
             if action.dest != "optim" or not action.choices or ADAMW_4BIT_NAME in action.choices:
