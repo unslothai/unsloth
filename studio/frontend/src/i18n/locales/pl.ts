@@ -5101,6 +5101,8 @@ export const pl = {
         learningRatePositive: "Wpisz współczynnik uczenia większy od zera.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
+        cptLoraTargetRequired:
+          "Wybierz co najmniej jeden moduł projekcji, na przykład q_proj. embed_tokens i lm_head trenują razem z LoRA, a nie samodzielnie.",
         decisionColumnsMissing:
           "Modele decyzyjne wymagają kolumn state, questions i gold (lub answers). Brakuje: {columns}.",
         decisionOwnerOnly:

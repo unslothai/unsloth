@@ -12,6 +12,7 @@ import functools
 import os
 import threading
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ZIMAGE_FUSED_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_FUSED"
 _MODULE = "diffusers.models.transformers.transformer_z_image"
@@ -126,7 +127,7 @@ def _make_call(stock: Any) -> Any:
         attention_mask = None,
         freqs_cis = None,
     ):
-        if not torch.compiler.is_compiling():
+        if not _thread_compiling():
             return stock(
                 self, attn, hidden_states, encoder_hidden_states, attention_mask, freqs_cis
             )
@@ -197,7 +198,6 @@ def _make_ff_forward(stock: Any) -> Any:
     The shared quant is the call each of w1 / w3 makes alone (same tensor, same ``exact`` flag, set per swap), so it
     is bit-identical eager or traced. The fused SwiGLU runs only while tracing: it keeps ``silu(x1) * x3`` in fp32 like
     Inductor does, while an eager denoiser (a failed ``compile_repeated_blocks``) rounds the product to bf16 first."""
-    import torch
 
     from . import diffusion_int8_gemm as gemm
 
@@ -209,11 +209,7 @@ def _make_ff_forward(stock: Any) -> Any:
             pair = gemm.shared_rotq_linears(x, (self.w1, self.w3))
         if pair is None:
             return stock(self, x)
-        if (
-            _SWIGLU_OK["on"]
-            and torch.compiler.is_compiling()
-            and "_forward_silu_gating" not in self.__dict__
-        ):
+        if _SWIGLU_OK["on"] and _thread_compiling() and "_forward_silu_gating" not in self.__dict__:
             # w2 reads silu(x1) * x3 straight from x1 / x3 in its rotation + act quant (Inductor's rounding)
             y = gemm._swiglu_down(self.w2, pair[0], pair[1])
             if y is not None:

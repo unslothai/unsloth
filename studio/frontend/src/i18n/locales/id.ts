@@ -5055,6 +5055,8 @@ export const id = {
           "Masukkan laju pembelajaran yang lebih besar dari nol.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        cptLoraTargetRequired:
+          "Pilih setidaknya satu modul proyeksi, seperti q_proj. embed_tokens dan lm_head dilatih bersama LoRA, bukan sendiri.",
         decisionColumnsMissing:
           "Model keputusan memerlukan kolom state, questions, dan gold (atau answers). Tidak ada: {columns}.",
         decisionOwnerOnly:

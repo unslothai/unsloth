@@ -3977,6 +3977,16 @@ def gguf_dequantize_kwargs(kwargs):
     return kwargs
 
 
+_GGUF_DENSE_NOTES = contextvars.ContextVar("_unsloth_gguf_dense_notes", default = None)
+
+
+def flush_gguf_dense_notes():
+    """Print the held dense-load notes (once)."""
+    pending = _GGUF_DENSE_NOTES.get()
+    while pending:
+        print(pending.pop(0))
+
+
 def gguf_drop_bitsandbytes(
     gguf_file,
     load_in_4bit,
@@ -3991,10 +4001,16 @@ def gguf_drop_bitsandbytes(
     if gguf_packed:
         # The GGUF's own blocks are the quantization: nothing for bitsandbytes to add.
         return False, False
-    print(
+    note = (
         "Unsloth: `gguf_file` weights are dequantized at load, so load_in_4bit / load_in_8bit is ignored "
         "and the model loads in 16bit."
     )
+    pending = _GGUF_DENSE_NOTES.get()
+    if pending is None:
+        print(note)
+    else:
+        # gguf_packed_config_scope prints it once the GGUF's config loads; a load retried packed never does.
+        pending.append(note)
     return False, False
 
 
@@ -7503,12 +7519,13 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     tp_env_set = os.environ.get("UNSLOTH_TP_SIZE", "").strip() not in ("", "1")
     if native_fsdp2 or tp_env_set:
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
-        from ..parallel_capabilities import refuse_shard_unaware_optimizer
+        from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
-            optim = getattr(_trainer_init_args(trainer, init, args, kwargs), "optim", None)
-            optimizer = str(getattr(optim, "value", optim) or "")  # its name only
+            optimizer = _optimizer_name(
+                _trainer_init_args(trainer, init, args, kwargs)
+            )  # its name only
         for what, on in (("fsdp2", native_fsdp2), ("tp", tp_env_set)):
             if on:
                 refuse_shard_unaware_optimizer(optimizer, what)

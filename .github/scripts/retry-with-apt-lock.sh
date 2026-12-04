@@ -122,8 +122,9 @@ prefer_fast_apt_mirror() {
   arch="$(dpkg --print-architecture 2> /dev/null || echo amd64)"
   [ -n "$codename" ] || return 0
   # Global archive has all amd64 pockets, a fallback; ports.ubuntu.com (arm64) has no twin.
-  if printf '%s\n' "$urls" | grep -q 'archive\.ubuntu\.com/ubuntu' \
-    && ! printf '%s\n' "$urls" | grep -qE '^https?://archive\.ubuntu\.com/ubuntu/?$'; then
+  # Here-strings: under pipefail, `printf | grep -q` can SIGPIPE printf and read a match as a miss.
+  if grep -q 'archive\.ubuntu\.com/ubuntu' <<< "$urls" \
+    && ! grep -qE '^https?://archive\.ubuntu\.com/ubuntu/?$' <<< "$urls"; then
     urls="$(printf '%s\nhttp://archive.ubuntu.com/ubuntu/' "$urls")"
   fi
   ranked=""
@@ -154,7 +155,6 @@ stop_orphaned_apt() {
   sudo pkill -TERM -x apt-get > /dev/null 2>&1 || true
   sudo pkill -TERM -x apt > /dev/null 2>&1 || true
   sleep 2
-  sudo dpkg --configure -a > /dev/null 2>&1 || true
 }
 
 # Image sets amd64v3 apt variant; mirrors publish v3 builds after baseline, so installs 404 (runner-images #15409).
@@ -185,6 +185,12 @@ REFRESH_THEN_RUN='if [ ! -e "$0" ]; then
 fi
 exec "$@"'
 
+# A killed attempt can leave dpkg interrupted; repair only after release_apt_locks (the orphan holds the lock until then).
+REPAIR_THEN_RUN='if ! sudo dpkg --configure -a; then
+  echo "::warning::dpkg --configure -a failed; this attempt may stop at an interrupted dpkg"
+fi
+exec "$@"'
+
 prefer_fast_apt_mirror
 configure_apt_fail_fast
 use_baseline_apt_arch
@@ -192,12 +198,14 @@ use_baseline_apt_arch
 for attempt in $(seq 1 "$ATTEMPTS"); do
   rc=0
   # `|| rc=$?` stays exempt from any caller -e.
+  run=("$@")
   if [ -n "${BASELINE_REFRESHED:-}" ]; then
-    timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" \
-      bash -c "$REFRESH_THEN_RUN" "$BASELINE_REFRESHED" "$@" || rc=$?
-  else
-    timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" "$@" || rc=$?
+    run=(bash -c "$REFRESH_THEN_RUN" "$BASELINE_REFRESHED" "${run[@]}")
   fi
+  if [ "$attempt" -gt 1 ]; then
+    run=(bash -c "$REPAIR_THEN_RUN" repair-dpkg "${run[@]}")
+  fi
+  timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" "${run[@]}" || rc=$?
   if [ "$rc" -eq 0 ]; then
     [ "$attempt" -gt 1 ] && echo "::notice::succeeded on attempt ${attempt}"
     exit 0

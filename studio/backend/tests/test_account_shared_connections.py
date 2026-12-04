@@ -9,6 +9,7 @@ import sqlite3
 import threading
 from contextlib import nullcontext
 
+import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -20,6 +21,7 @@ from auth.authentication import (
     get_current_subject,
 )
 from core.inference import providers as providers_core
+from core.inference import external_provider
 from hub.services.models import account_access as access
 from routes import provider_credentials, providers
 from storage import credential_secrets, providers_db, studio_db
@@ -112,12 +114,13 @@ def owner_connection(
     shared = True,
     models = None,
     available_models = None,
+    provider_type = "custom",
 ):
     with client_for(OWNER) as client:
         created = client.post(
             "/providers/",
             json = {
-                "provider_type": "custom",
+                "provider_type": provider_type,
                 "display_name": "Household Gufo",
                 "base_url": base_url,
                 "models": models if models is not None else UPSTREAM_MODELS[:2],
@@ -374,6 +377,27 @@ def test_listing_a_shared_connection_shows_only_the_models_the_owner_enabled(ups
             "/providers/models", json = {"provider_type": "custom", "provider_id": provider_id}
         )
     assert [model["id"] for model in response.json()] == UPSTREAM_MODELS
+
+
+def test_shared_openai_speech_catalog_uses_owner_key_and_applies_account_grants(monkeypatch):
+    model = "gpt-realtime-2.1-mini"
+    provider_id = owner_connection(
+        "https://api.openai.com/v1", models = [model, "tts-1"], provider_type = "openai"
+    )
+    allow_only(monkeypatch, model)
+    sent = []
+
+    def upstream(request):
+        sent.append((str(request.url), request.headers["Authorization"]))
+        return httpx.Response(200, json = {"data": [{"id": model}, {"id": "tts-1"}]})
+
+    upstream_client = httpx.AsyncClient(transport = httpx.MockTransport(upstream))
+    monkeypatch.setattr(external_provider, "_client", lambda: upstream_client)
+    with client_for(ALICE) as client:
+        response = client.get(f"/providers/{provider_id}/speech-models")
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [model]
+    assert sent == [("https://api.openai.com/v1/models", "Bearer owner-secret")]
 
 
 def test_a_shared_reader_queues_on_the_owner_lock_without_reading_the_store(monkeypatch):

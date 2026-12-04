@@ -529,3 +529,72 @@ def test_every_worker_load_passes_the_plan_shape():
         encoding = "utf-8"
     )
     assert src.count("offload_plan_shape = _offload_plan_shape(config),") == 2
+
+
+def _child_payload(monkeypatch, config) -> dict:
+    import io
+    import json
+    from core.training import diffusion_ddp, parallel_launch
+
+    sent = {}
+
+    class _Stdin:
+        def write(self, data):
+            sent.update(json.loads(data))
+
+        def close(self):
+            pass
+
+    class _Proc:
+        def __init__(self):
+            self.stdin, self.stdout = _Stdin(), io.BytesIO()
+
+        def poll(self):
+            return None
+
+    real_popen = parallel_launch.subprocess.Popen
+
+    def _popen(args, *rest, **kwargs):
+        if "rank_main" in " ".join(map(str, args)):
+            return _Proc()
+        return real_popen(args, *rest, **kwargs)
+
+    monkeypatch.setattr(parallel_launch.subprocess, "Popen", _popen)
+    monkeypatch.setattr(diffusion_ddp, "_loopback_store", lambda world: (None, 29500))
+    monkeypatch.setattr(parallel_launch, "_init_group", lambda *a, **k: None)
+    monkeypatch.setattr(
+        parallel_launch.threading, "Thread", lambda *a, **k: SimpleNamespace(start = lambda: None)
+    )
+    monkeypatch.setattr(parallel_launch, "_PROCS", [])
+    import utils.cache_cleanup
+
+    monkeypatch.setattr(utils.cache_cleanup, "clear_unsloth_compiled_cache", lambda *a, **k: None)
+    monkeypatch.setattr(
+        parallel_launch.os, "environ", {k: v for k, v in parallel_launch.os.environ.items()}
+    )
+    parallel_launch.os.environ.pop(parallel_launch.CHILD_ENV, None)
+    assert parallel_launch.launch_ranks(config, None) == 2
+    return sent["config"]
+
+
+def test_ddp_ranks_on_gpus_2_and_3_keep_their_own_budgets(monkeypatch, tmp_path):
+    # Ranks 1..N-1 inherit rank 0's mask without gpu_ids: they must not read GPUs 0,1's budgets.
+    per = [4.0, 5.0, 8.0, 12.0]
+    config = {
+        "parallel": {"launcher": "multi_process", "world_size": 2, "spec": "dp=2", "mode": "ddp"},
+        "resolved_gpu_ids": [2, 3],
+        "offload_layers": "auto",
+        "offload_vram_gb_per_device": per,
+        "output_dir": str(tmp_path),
+        "model_name": "unsloth/Qwen3-0.6B",
+    }
+    child = _child_payload(monkeypatch, dict(config))
+    assert child["resolved_gpu_ids"] is None
+    rank0 = _fake_torch([16 * GIB, 16 * GIB])
+    rank1 = _fake_torch([16 * GIB, 16 * GIB])
+    _apply_training_vram_budget(rank0, None, per, config["resolved_gpu_ids"])
+    _apply_training_vram_budget(
+        rank1, None, child["offload_vram_gb_per_device"], child["resolved_gpu_ids"]
+    )
+    assert rank0.cuda.set == pytest.approx({0: 0.5, 1: 0.75})
+    assert rank1.cuda.set == rank0.cuda.set

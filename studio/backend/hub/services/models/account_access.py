@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from contextlib import closing, contextmanager
 from functools import wraps
 from pathlib import Path
+from typing import Optional
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
@@ -687,6 +688,10 @@ def _hub_probe_targets(references, repo_type: str, grants: set[str]) -> set[str]
         repo_id = "/".join(parts[:2])
         if _grant_key(repo_id, repo_type) not in grants:
             candidates.setdefault(repo_id, reference)
+            # _model_visible falls back to the mirror of a refused upstream.
+            mirror = _served_mirror(repo_id) if repo_type == "model" else None
+            if mirror and _grant_key(mirror, repo_type) not in grants:
+                candidates.setdefault(mirror, mirror)
     if not candidates:
         return set()
     now = time.monotonic()
@@ -1016,7 +1021,19 @@ def _model_visible(reference: str, grants, repo_type: str, offline: bool) -> boo
     if not all(parts[:2]):
         return False
     repo_id = "/".join(parts[:2])
-    return repo_visible(repo_id, repo_type, grants = grants, **access_options)
+    if repo_visible(repo_id, repo_type, grants = grants, **access_options):
+        return True
+    # A mirrored upstream loads from its byte-identical public mirror, so it is as visible as that mirror.
+    mirror = _served_mirror(repo_id) if repo_type == "model" else None
+    return bool(mirror) and repo_visible(mirror, repo_type, grants = grants, **access_options)
+
+
+def _served_mirror(repo_id: str) -> Optional[str]:
+    try:
+        from core.inference.diffusion_families import mirror_repo
+    except Exception:  # noqa: BLE001 - no diffusion stack, no mirrors
+        return None
+    return mirror_repo(repo_id)
 
 
 def listed_adapters(identifier) -> list[str]:

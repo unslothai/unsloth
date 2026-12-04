@@ -796,7 +796,19 @@ def _wrap_bitsandbytes(optimizer, tracked, seed):
             )
         return _bnb_rounded_step(self, seed, p, original, group, p, gindex, pindex)
 
+    update_step._unsloth_sr_bnb = True
     optimizer.update_step = types.MethodType(update_step, optimizer)
+
+    def seed_for(p, step):
+        # The seed _bnb_fused_step would draw this weight's rounding with, for the stand-in's multi-tensor launch
+        # (bnb_shim optimizer.py, also real bitsandbytes via optimizers/own_8bit.py); None: round to nearest.
+        if id(p) not in tracked or p.dtype != torch.bfloat16 or _is_dtensor(p):
+            return None
+        return _seed_for(optimizer, p, seed, step)
+
+    # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route.
+    seed_for.active = _bnb_fused_enabled
+    optimizer.__dict__["_unsloth_sr_seed_for"] = seed_for
 
 
 def _step_hooks(optimizer):

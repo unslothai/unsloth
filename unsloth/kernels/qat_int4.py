@@ -14,11 +14,27 @@ import triton.language as tl
 
 from ..rocm_build import is_rocm_torch
 
-__all__ = ["int4_residual", "int4_symmetric_quantized", "fp8_int4_quantized", "supported"]
+__all__ = [
+    "int4_residual",
+    "int4_symmetric_quantized",
+    "intx_symmetric",
+    "fp8_int4_quantized",
+    "supported",
+]
 
 _RCP15 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(15.0, dtype = torch.float32))
-# float32(1 / 7.5): torchao's symmetric scale is amax / ((qmax - qmin) / 2)
-_RCP7_5 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(7.5, dtype = torch.float32))
+_SYMMETRIC_BOUNDS = {4: (-8, 7), 8: (-128, 127)}
+
+
+@functools.lru_cache(maxsize = None)
+def _symmetric_rcp(bits):
+    qmin, qmax = _SYMMETRIC_BOUNDS[bits]
+    return float(
+        torch.tensor(1.0, dtype = torch.float32)
+        / torch.tensor((qmax - qmin) / 2, dtype = torch.float32)
+    )
+
+
 _RCP448 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(448.0, dtype = torch.float32))
 _BLOCK_ROWS = 32
 _TILE = 4096  # elements per program: BLOCK_ROWS x GROUP above this spills registers (ptxas, sm75 / sm89, 4 warps)
@@ -92,44 +108,134 @@ def _int4_residual_kernel(
 
 
 @triton.jit
-def _int4_symmetric_kernel(
-    M,
-    OUT,
-    rows,
-    stride_m,
-    stride_o,
-    RCP: tl.constexpr,  # float32(1 / 7.5)
-    EPS: tl.constexpr,  # torchao's default eps in the weight dtype (finfo.eps to 0.17, smallest_normal from 0.18)
-    BLOCK_ROWS: tl.constexpr,  # rows per program
-    GROUP: tl.constexpr,  # quantization group size (columns per program)
-    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and every step after it stay in the weight dtype
+def _symmetric_qparams(
+    amax,
+    RCP,
+    EPS,
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: scale and later steps stay in the weight dtype
+    DT: tl.constexpr,  # weight dtype
 ):
-    row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
-    col = tl.program_id(1).to(tl.int64) * GROUP + tl.arange(0, GROUP).to(tl.int64)
-    mask = (row < rows)[:, None]
-    m = tl.load(M + row[:, None] * stride_m + col[None, :], mask = mask, other = 0.0)
-    x = m.to(OUT.dtype.element_ty).to(tl.float32)
-    hi = _max(tl.reduce(x, 1, _max), 0.0)
-    lo = _min(tl.reduce(x, 1, _min), 0.0)
-    amax = _max(-lo, hi)
     scale = _bin(amax, tl.full(amax.shape, RCP, tl.float32), "mul.rn.f32 $0, $1, $2;")
-    scale = scale.to(OUT.dtype.element_ty).to(tl.float32)
+    scale = scale.to(DT).to(tl.float32)
     scale = _max(scale, EPS)
     rcp = _bin(tl.full(scale.shape, 1.0, tl.float32), scale, "div.rn.f32 $0, $1, $2;")
     if LOWP_SCALE:
-        rcp = rcp.to(OUT.dtype.element_ty).to(tl.float32)
-    q = _bin(x, tl.broadcast_to(rcp[:, None], x.shape), "mul.rn.f32 $0, $1, $2;")
+        rcp = rcp.to(DT).to(tl.float32)
+    return scale, rcp
+
+
+@triton.jit
+def _symmetric_codes(
+    x,
+    scale,
+    rcp,
+    QMIN: tl.constexpr,  # smallest integer code, as a float
+    QMAX: tl.constexpr,  # largest integer code, as a float
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: scale and later steps stay in the weight dtype
+    DT: tl.constexpr,  # weight dtype
+):
+    q = _bin(x, tl.broadcast_to(rcp, x.shape), "mul.rn.f32 $0, $1, $2;")
     if LOWP_SCALE:
-        q = q.to(OUT.dtype.element_ty).to(tl.float32)
+        q = q.to(DT).to(tl.float32)
     q = tl.inline_asm_elementwise(
         "cvt.rni.f32.f32 $0, $1;", "=r,r", [q], dtype = tl.float32, is_pure = True, pack = 1
     )
     q = _bin(
         q, tl.zeros(q.shape, tl.float32), "add.rn.f32 $0, $1, $2;"
     )  # + zero point: -0 becomes +0
-    q = _min(_max(q, -8.0), 7.0)
-    q = _bin(q, tl.broadcast_to(scale[:, None], x.shape), "mul.rn.f32 $0, $1, $2;")
-    tl.store(OUT + row[:, None] * stride_o + col[None, :], q.to(OUT.dtype.element_ty), mask = mask)
+    q = _min(_max(q, QMIN), QMAX)
+    return _bin(q, tl.broadcast_to(scale, x.shape), "mul.rn.f32 $0, $1, $2;")
+
+
+@triton.jit
+def _int4_symmetric_kernel(
+    M,
+    W,
+    OUT,
+    rows,
+    stride_m,
+    stride_w,
+    stride_o,
+    RCP: tl.constexpr,  # float32(1 / ((QMAX - QMIN) / 2)): PyTorch divides by a scalar via its reciprocal
+    EPS: tl.constexpr,  # torchao's default eps in the weight dtype (finfo.eps to 0.17, smallest_normal from 0.18)
+    QMIN: tl.constexpr,  # smallest integer code, as a float
+    QMAX: tl.constexpr,  # largest integer code, as a float
+    BLOCK_ROWS: tl.constexpr,  # rows per program
+    GROUP: tl.constexpr,  # quantization group size (columns per program)
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: scale and later steps stay in the weight dtype
+    RESIDUAL: tl.constexpr,  # True: write Q(M) - (M - W), False: Q(M)
+):
+    DT: tl.constexpr = OUT.dtype.element_ty
+    row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
+    col = tl.program_id(1).to(tl.int64) * GROUP + tl.arange(0, GROUP).to(tl.int64)
+    mask = (row < rows)[:, None]
+    m = tl.load(M + row[:, None] * stride_m + col[None, :], mask = mask, other = 0.0)
+    x = m.to(DT).to(tl.float32)
+    hi = _max(tl.reduce(x, 1, _max), 0.0)
+    lo = _min(tl.reduce(x, 1, _min), 0.0)
+    scale, rcp = _symmetric_qparams(_max(-lo, hi), RCP, EPS, LOWP_SCALE, DT)
+    q = _symmetric_codes(x, scale[:, None], rcp[:, None], QMIN, QMAX, LOWP_SCALE, DT)
+    if RESIDUAL:
+        w = tl.load(W + row[:, None] * stride_w + col[None, :], mask = mask, other = 0.0).to(tl.float32)
+        q = _bin(
+            q.to(DT).to(tl.float32), _bin(m, w, "sub.rn.f32 $0, $1, $2;"), "sub.rn.f32 $0, $1, $2;"
+        )
+    tl.store(OUT + row[:, None] * stride_o + col[None, :], q.to(DT), mask = mask)
+
+
+@triton.jit
+def _intx_symmetric_row_kernel(
+    M,
+    W,
+    OUT,
+    rows,
+    cols,
+    stride_m,
+    stride_w,
+    stride_o,
+    RCP: tl.constexpr,  # float32(1 / ((QMAX - QMIN) / 2)): PyTorch divides by a scalar via its reciprocal
+    EPS: tl.constexpr,  # torchao's default eps in the weight dtype (finfo.eps to 0.17, smallest_normal from 0.18)
+    QMIN: tl.constexpr,  # smallest integer code, as a float
+    QMAX: tl.constexpr,  # largest integer code, as a float
+    BLOCK_ROWS: tl.constexpr,  # rows per program
+    CHUNK: tl.constexpr,  # columns per inner loop step
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: scale and later steps stay in the weight dtype
+    RESIDUAL: tl.constexpr,  # True: write Q(M) - (M - W), False: Q(M)
+):
+    DT: tl.constexpr = OUT.dtype.element_ty
+    row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
+    row_mask = row < rows
+    offs = tl.arange(0, CHUNK)
+    hi = tl.zeros((BLOCK_ROWS,), tl.float32)
+    lo = tl.zeros((BLOCK_ROWS,), tl.float32)
+    for start in range(0, cols, CHUNK):
+        col = start + offs
+        mask = row_mask[:, None] & (col < cols)[None, :]
+        x = (
+            tl.load(M + row[:, None] * stride_m + col[None, :], mask = mask, other = 0.0)
+            .to(DT)
+            .to(tl.float32)
+        )
+        hi = _max(hi, tl.reduce(x, 1, _max))
+        lo = _min(lo, tl.reduce(x, 1, _min))
+    scale, rcp = _symmetric_qparams(_max(-lo, hi), RCP, EPS, LOWP_SCALE, DT)
+    scale = scale[:, None]
+    rcp = rcp[:, None]
+    for start in range(0, cols, CHUNK):
+        col = start + offs
+        mask = row_mask[:, None] & (col < cols)[None, :]
+        m = tl.load(M + row[:, None] * stride_m + col[None, :], mask = mask, other = 0.0)
+        q = _symmetric_codes(m.to(DT).to(tl.float32), scale, rcp, QMIN, QMAX, LOWP_SCALE, DT)
+        if RESIDUAL:
+            w = tl.load(W + row[:, None] * stride_w + col[None, :], mask = mask, other = 0.0).to(
+                tl.float32
+            )
+            q = _bin(
+                q.to(DT).to(tl.float32),
+                _bin(m, w, "sub.rn.f32 $0, $1, $2;"),
+                "sub.rn.f32 $0, $1, $2;",
+            )
+        tl.store(OUT + row[:, None] * stride_o + col[None, :], q.to(DT), mask = mask)
 
 
 @triton.jit
@@ -223,7 +329,7 @@ def _bf16_ok(device):
 
 
 def supported(merged, W, group_size):
-    """Whether int4_residual takes these tensors: CUDA (not ROCm), fp32 merge, 16-bit 2D weight, whole groups."""
+    """group_size 0 (per row) is intx_symmetric only: int4_residual divides by group_size."""
     return (
         not is_rocm_torch(torch)
         and W.is_cuda
@@ -233,10 +339,15 @@ def supported(merged, W, group_size):
         and merged.dtype == torch.float32
         and W.dtype in _OUT_DTYPES
         and isinstance(group_size, int)
-        and 16 <= group_size <= 1024
-        and group_size & (group_size - 1) == 0
-        and W.shape[1] % group_size == 0
-        and W.shape[1] // group_size <= 65535
+        and (
+            group_size == 0
+            or (
+                16 <= group_size <= 1024
+                and group_size & (group_size - 1) == 0
+                and W.shape[1] % group_size == 0
+                and W.shape[1] // group_size <= 65535
+            )
+        )
         and merged.stride(-1) == 1
         and W.stride(-1) == 1
         and W.numel() > 0
@@ -283,27 +394,68 @@ def int4_symmetric_quantized(
     eps = None,
 ):
     """Bitwise torchao 0.15-0.18 symmetric int4 IntxFakeQuantizer of merged; requires supported()."""
+    return intx_symmetric(merged, W, group_size, lowp_scale, eps)
+
+
+def intx_symmetric(
+    merged,
+    W,
+    group_size,
+    lowp_scale = True,
+    eps = None,
+    bits = 4,
+    quantized = True,
+):
+    """Bitwise torchao 0.15-0.18 symmetric int4 / int8 IntxFakeQuantizer of merged; requires supported()."""
     if eps is None:
         eps = torch.finfo(W.dtype).smallest_normal
+    qmin, qmax = _SYMMETRIC_BOUNDS[bits]
     out = torch.empty(W.shape, dtype = W.dtype, device = W.device)
     rows, cols = W.shape
-    block_rows = min(_BLOCK_ROWS, max(1, _TILE // group_size))
-    grid = (-(-rows // block_rows), cols // group_size)
+    common = dict(
+        RCP = _symmetric_rcp(bits),
+        EPS = float(eps),
+        QMIN = float(qmin),
+        QMAX = float(qmax),
+        LOWP_SCALE = bool(lowp_scale),
+        RESIDUAL = not quantized,
+        num_warps = 4,
+    )
     with torch.cuda.device(W.device):
-        _int4_symmetric_kernel[grid](
-            merged,
-            out,
-            rows,
-            merged.stride(0),
-            out.stride(0),
-            RCP = _RCP7_5,
-            EPS = float(eps),
-            BLOCK_ROWS = block_rows,
-            GROUP = group_size,
-            LOWP_SCALE = bool(lowp_scale),
-            num_warps = 4,
-            enable_fp_fusion = False,
-        )
+        if group_size == 0:
+            chunk = min(_FP8_CHUNK, triton.next_power_of_2(cols))
+            # At most 32 rows: more spills the per-row reductions of short rows to the stack.
+            block_rows = min(_BLOCK_ROWS, max(1, _FP8_TILE // chunk))
+            _intx_symmetric_row_kernel[(-(-rows // block_rows),)](
+                merged,
+                W,
+                out,
+                rows,
+                cols,
+                merged.stride(0),
+                W.stride(0),
+                out.stride(0),
+                BLOCK_ROWS = block_rows,
+                CHUNK = chunk,
+                enable_fp_fusion = False,
+                **common,
+            )
+        else:
+            block_rows = min(_BLOCK_ROWS, max(1, _TILE // group_size))
+            grid = (-(-rows // block_rows), cols // group_size)
+            _int4_symmetric_kernel[grid](
+                merged,
+                W,
+                out,
+                rows,
+                merged.stride(0),
+                W.stride(0),
+                out.stride(0),
+                BLOCK_ROWS = block_rows,
+                GROUP = group_size,
+                enable_fp_fusion = False,
+                **common,
+            )
     return out
 
 

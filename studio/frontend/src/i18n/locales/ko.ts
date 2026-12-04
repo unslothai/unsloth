@@ -4748,6 +4748,8 @@ export const ko = {
         learningRatePositive: "0보다 큰 학습률을 입력하세요.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        cptLoraTargetRequired:
+          "q_proj 같은 프로젝션 모듈을 하나 이상 선택하세요. embed_tokens와 lm_head는 LoRA와 함께 학습되며 단독으로는 학습되지 않습니다.",
         decisionColumnsMissing:
           "판단 모델에는 state, questions, gold(또는 answers) 열이 필요합니다. 누락된 열: {columns}",
         decisionOwnerOnly:

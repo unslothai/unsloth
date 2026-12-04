@@ -3114,9 +3114,8 @@ export function ModelConfigPage({
     target.isGguf,
     configState.engine,
   );
-  const showAdvanced =
-    !onManagedEngine &&
-    (revealForFocus ||
+  const advancedExpanded =
+    revealForFocus ||
     (advancedPreference ??
       (autoOpenAdvanced ||
         autoOpenForMlxKvQuant ||
@@ -3124,7 +3123,8 @@ export function ModelConfigPage({
         autoOpenForMlxAnePrefill ||
         autoOpenForMlxFastVerify ||
         autoOpenForMlxOffload ||
-        autoOpenForNpuFlm)));
+        autoOpenForNpuFlm));
+  const showAdvanced = advancedExpanded && !onManagedEngine;
   const toggleAdvanced = (open: boolean) => {
     setRevealForFocus(false);
     saveAdvancedSettingsOpen(open);
@@ -4550,9 +4550,6 @@ export function ModelConfigPage({
         hasSavedSettings={savedRemember}
       />
       <div data-pinned-footer-above={variant === "page" || undefined} className="space-y-5">
-        {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
-        )}
         {/* LoRA adapters keep the precision they were trained in, so they get no switch. */}
         {!target.isGguf &&
           (!targetIsMlx || localMlxCheckpoint) &&
@@ -4679,12 +4676,10 @@ export function ModelConfigPage({
               }
             />
 
-            {!onManagedEngine && (
-              <AdvancedSettingsToggle
-                checked={showAdvanced}
-                onCheckedChange={toggleAdvanced}
-              />
-            )}
+            <AdvancedSettingsToggle
+              checked={advancedExpanded}
+              onCheckedChange={toggleAdvanced}
+            />
 
             {showAdvanced && (
               <GgufAdvancedSettings
@@ -4716,7 +4711,7 @@ export function ModelConfigPage({
                 }
                 engramSource={
                   target.ggufVariant
-                    ? { repoId: target.id, ggufVariant: target.ggufVariant, hfToken: hfToken || null }
+                    ? { repoId: configId, ggufVariant: target.ggufVariant, hfToken: hfToken || null }
                     : null
                 }
               />
@@ -4805,6 +4800,9 @@ export function ModelConfigPage({
                 />
               ))}
           </>
+        )}
+        {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
         )}
       </div>
 

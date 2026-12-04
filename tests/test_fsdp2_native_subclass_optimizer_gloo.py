@@ -18,8 +18,10 @@ if multiprocessing.parent_process() is not None or getattr(
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
 import ast  # noqa: E402
+import builtins  # noqa: E402
 import datetime  # noqa: E402
 import functools  # noqa: E402
+import importlib.util  # noqa: E402
 import inspect  # noqa: E402
 import logging  # noqa: E402
 import sys  # noqa: E402
@@ -49,19 +51,85 @@ _CONSTANTS = (
     "_LEGACY_ROLE_ORDER",
     "_EMBEDDING_SPLIT_MARKER",
     "_SUPER_CREATE_OPTIMIZER_TAKES_MODEL",
+    "_LORAPLUS_WITH_Q_GALORE",
 )
+
+
+_OPTIMIZERS = "unsloth.optimizers"
+
+
+def _load_optimizer_module(name):
+    """Load unsloth/optimizers/<x>.py (torch-only) under its full name: the stubbed unsloth package has
+    no import spec, and an import statement returns a sys.modules entry without consulting the parent."""
+    if name not in sys.modules:
+        path = os.path.join(REPO, *name.split(".")) + ".py"
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules[name]
+            raise
+    return sys.modules[name]
+
+
+def _is_optimizer_import(node):
+    return (
+        isinstance(node, ast.ImportFrom)
+        and node.level == 0
+        and (node.module or "").startswith(_OPTIMIZERS + ".")
+    ) or (
+        isinstance(node, ast.Import)
+        and any(a.name.startswith(_OPTIMIZERS + ".") for a in node.names)
+    )
+
+
+def _unbound_names(body, defined):
+    """Names the lifted code reads that it neither binds itself nor finds in `defined` or builtins."""
+    loaded, bound = set(), set()
+    for node in ast.walk(ast.Module(body = body, type_ignores = [])):
+        if isinstance(node, ast.Name):
+            (loaded if isinstance(node.ctx, ast.Load) else bound).add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+    return sorted(loaded - bound - set(defined) - set(dir(builtins)))
 
 
 def _unsloth_trainer_class():
     """UnslothTrainer with its real create_optimizer and the optimizer builder it calls, from
-    unsloth/trainer.py (importing unsloth needs a GPU); SFTTrainer stands as transformers' Trainer."""
+    unsloth/trainer.py (importing unsloth needs a GPU); SFTTrainer stands as transformers' Trainer.
+    Names trainer.py imports from unsloth.optimizers are bound from the real modules, and the
+    lifted code must not read a name the namespace lacks."""
     from transformers import Trainer
 
     path = os.path.join(REPO, "unsloth", "trainer.py")
     tree = ast.parse(open(path, encoding = "utf-8").read())
+    ns = {
+        "torch": torch,
+        "inspect": inspect,
+        "wraps": functools.wraps,
+        "functools": functools,
+        "logger": logging.getLogger("unsloth_test"),
+        "SFTTrainer": Trainer,
+        "__name__": "unsloth_trainer_source",
+    }
     body = []
     for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name in _HELPERS:
+        if _is_optimizer_import(node):
+            module = _load_optimizer_module(
+                node.module if isinstance(node, ast.ImportFrom) else node.names[0].name
+            )
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    ns[alias.asname or alias.name] = getattr(module, alias.name)
+        elif isinstance(node, ast.FunctionDef) and node.name in _HELPERS:
             body.append(node)
         elif isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id in _CONSTANTS for t in node.targets
@@ -76,15 +144,17 @@ def _unsloth_trainer_class():
             node.body = [method]
             node.decorator_list = []
             body.append(node)
-    ns = {
-        "torch": torch,
-        "inspect": inspect,
-        "wraps": functools.wraps,
-        "functools": functools,
-        "logger": logging.getLogger("unsloth_test"),
-        "SFTTrainer": Trainer,
-        "__name__": "unsloth_trainer_source",
-    }
+    for node in ast.walk(ast.Module(body = body, type_ignores = [])):
+        if _is_optimizer_import(node):
+            _load_optimizer_module(
+                node.module if isinstance(node, ast.ImportFrom) else node.names[0].name
+            )
+    unbound = _unbound_names(body, ns)
+    assert not unbound, (
+        f"unsloth/trainer.py code lifted here reads {unbound}, which this namespace does not define: "
+        "import them in trainer.py from unsloth.optimizers (bound automatically) or list the helper "
+        "or constant in _HELPERS / _CONSTANTS"
+    )
     exec(compile(ast.Module(body = body, type_ignores = []), path, "exec"), ns)
     return ns["UnslothTrainer"]
 
@@ -215,3 +285,23 @@ def test_subclass_optimizer_every_group_follows_the_schedule(tmp_path):
     for rank, r in _run("train", tmp_path).items():
         assert r["mixed_left"] == 0, (rank, r)
         assert all(lr == 0.0 for lr in r["lrs"]), (rank, r)
+
+
+@pytest.fixture
+def restore_optimizer_modules():
+    saved = {k: v for k, v in sys.modules.items() if k.startswith(_OPTIMIZERS)}
+    yield
+    for k in [k for k in sys.modules if k.startswith(_OPTIMIZERS)]:
+        del sys.modules[k]
+    sys.modules.update(saved)
+
+
+def test_lifted_trainer_code_reads_only_defined_names(restore_optimizer_modules):
+    pytest.importorskip("peft")
+    assert _unsloth_trainer_class().create_optimizer
+
+
+def test_unbound_name_check_names_the_missing_helper():
+    body = ast.parse("def f(a):\n    b = a\n    return helper(b) + len(a)\n").body
+    assert _unbound_names(body, {}) == ["helper"]
+    assert _unbound_names(body, {"helper": None}) == []

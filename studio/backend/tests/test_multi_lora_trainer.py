@@ -1160,3 +1160,39 @@ def test_routing_check_runs_on_a_kernel_without_expert_support(monkeypatch):
     monkeypatch.setattr(unsloth.kernels, "multi_lora", old)
     monkeypatch.setitem(sys.modules, "unsloth.kernels.multi_lora", old)
     assert [name for name, _ in multi_lora_trainer._routed_modules(model)] == ["0"]
+
+
+@pytest.mark.parametrize("kind", ["dense", "moe"])
+def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
+    from unsloth.optimizers import muon
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    steps = []
+    original = muon.UnslothMuon._muon_group
+
+    def counted(self, group):
+        steps.append(len(self.param_groups))
+        return original(self, group)
+
+    monkeypatch.setattr(muon.UnslothMuon, "_muon_group", counted)
+    targets = _kind_targets(kind)
+    batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), optim = "muon", **targets)
+    # One Muon group per member, so each member's schedule still writes only its own rate.
+    assert steps and set(steps) == {2}
+    alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), optim = "muon", **targets)
+    adamw, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **targets)
+    out = {}
+    for name, events in (("batched", batched), ("alone", alone), ("adamw", adamw)):
+        mine = _member_events(events, "job_b")
+        assert mine[-1]["type"] == "complete"
+        out[name] = (
+            [e["loss"] for e in mine if e["type"] == "progress"],
+            load_file(os.path.join(mine[0]["output_dir"], "adapter_model.safetensors")),
+        )
+    assert out["batched"][0][1:] == pytest.approx(out["alone"][0][1:], rel = 1e-4)
+    for key, value in out["alone"][1].items():
+        torch.testing.assert_close(out["batched"][1][key], value, atol = 1e-5, rtol = 1e-4)
+    # Muon really stepped: the adapter differs from the AdamW run of the same member.
+    assert any(
+        not torch.allclose(out["adamw"][1][k], v, atol = 1e-4) for k, v in out["alone"][1].items()
+    )

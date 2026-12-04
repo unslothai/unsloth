@@ -1609,6 +1609,9 @@ def _assert_video_precision_for_target(
         )
     elif te_effective is not None and not te_quant_supported(target, te_effective):
         te_reason = te_quant_unsupported_reason(te_effective)
+        if normalize_te_quant(te_mode) == "int8" and te_effective != "int8":
+            from .diffusion_te_prequant import explicit_int8_fp8_fallback_reason
+            te_reason = explicit_int8_fp8_fallback_reason(fam, target, te_reason)
     elif te_quant_needs_resident_weights(te_effective) and forces_offload:
         # Encoder: offload rejects these after the resident model is gone; layerwise fp8 is a dtype cast.
         te_reason = (
@@ -7587,6 +7590,16 @@ class VideoBackend:
         # Refuse before the load evicts anything; inside it an unknown name silently runs unoptimised.
         normalize_attention_backend(attention_backend)
         hf_token = (hf_token.strip() if isinstance(hf_token, str) else hf_token) or None
+        if not gguf_filename:
+            from .video_gguf_default import fill_default_video_gguf
+            gguf_filename, model_kind = fill_default_video_gguf(
+                repo_id,
+                gguf_filename,
+                model_kind,
+                hf_token = hf_token,
+                local_files_only = local_files_only,
+                h3_task = h3_task,
+            )
         from .diffusion_nvfp4_route import ROUTE_UNCHANGED, plan_nvfp4_route
 
         if nvfp4_route is ROUTE_UNCHANGED:

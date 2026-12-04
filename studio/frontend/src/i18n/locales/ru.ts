@@ -4787,6 +4787,8 @@ export const ru = {
         learningRatePositive: "Введите скорость обучения больше нуля.",
         embeddingLearningRateRange:
           "Введите скорость обучения эмбеддингов больше 0 и меньше 1.",
+        cptLoraTargetRequired:
+          "Выберите хотя бы один проекционный модуль, например q_proj. embed_tokens и lm_head обучаются вместе с LoRA, а не сами по себе.",
         decisionColumnsMissing:
           "Моделям решений нужны столбцы state, questions и gold (или answers). Не хватает: {columns}.",
         decisionOwnerOnly:

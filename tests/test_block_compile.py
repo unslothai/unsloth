@@ -2833,6 +2833,37 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
         gc.enable()
 
 
+def test_keep_base_sizes_hyper_connection_layers_by_their_experts():
+    # Qwen4-35B-A3B shapes; experts see one stream: 2048 tokens x top 8 x (2I 1024 + D 2048) bf16.
+    M = _load()
+
+    class Experts(torch.nn.Module):
+        def __init__(self, shape):
+            super().__init__()
+            self.gate_up_proj = torch.nn.Parameter(torch.zeros(1), requires_grad = False)
+            self.gate_up_proj._original_shape = torch.Size(shape)
+
+    layer = torch.nn.Module()
+    layer.mlp = torch.nn.Module()
+    layer.mlp.top_k = 8
+    want = 2048 * 8 * (1024 + 2048) * 2
+    experts = Experts((256, 1024, 2048))
+    for hidden in (
+        torch.zeros(1, 2048, 2048, dtype = torch.bfloat16, device = "meta"),
+        torch.zeros(1, 2048, 4 * 2048, dtype = torch.bfloat16, device = "meta"),
+        torch.zeros(1, 2048, 4, 2048, dtype = torch.bfloat16, device = "meta"),
+        torch.zeros(2048, 2048, dtype = torch.bfloat16, device = "meta"),
+    ):
+        assert M._kept_bytes_per_layer(layer, experts, hidden) == want
+    transposed = Experts((256, 2048, 1024))
+    assert (
+        M._kept_bytes_per_layer(
+            layer, transposed, torch.zeros(1, 2048, 2048, dtype = torch.bfloat16, device = "meta")
+        )
+        == want
+    )
+
+
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
     # MXFP4 experts expose gate_up_proj as a property that dequantizes the whole stack.
     M = _load()

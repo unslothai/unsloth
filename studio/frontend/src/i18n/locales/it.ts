@@ -4785,6 +4785,8 @@ export const it = {
           "Inserisci un tasso di apprendimento maggiore di zero.",
         embeddingLearningRateRange:
           "Inserisci un tasso di apprendimento degli embedding maggiore di 0 e minore di 1.",
+        cptLoraTargetRequired:
+          "Seleziona almeno un modulo di proiezione, come q_proj. embed_tokens e lm_head si addestrano insieme a LoRA, non da soli.",
         decisionColumnsMissing:
           "I modelli decisionali richiedono le colonne state, questions e gold (o answers). Mancano: {columns}.",
         decisionOwnerOnly:

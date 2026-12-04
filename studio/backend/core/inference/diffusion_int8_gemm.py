@@ -20,6 +20,7 @@ from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_GEMM"
 INT8_GEMM_CONVROT_ENV = "UNSLOTH_DIFFUSION_INT8_GEMM_CONVROT"
@@ -638,6 +639,20 @@ def _sm100_route(
     return ok
 
 
+_IDLE_RACING: list = []
+
+
+def _idle_batch_racing() -> bool:
+    """Idle-race renders queue no CUTLASS row race: a request arriving would wait on it, then re-record CUDA graphs."""
+    if not _IDLE_RACING:
+        try:
+            from .diffusion_batch_idle_race import racing
+        except Exception:  # noqa: BLE001
+            racing = lambda: False  # noqa: E731
+        _IDLE_RACING.append(racing)
+    return bool(_IDLE_RACING[0]())
+
+
 def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     """Op body: race-won CUTLASS tile, else probed Triton tile, else the stock epilogue."""
     _CALLS[0] += 1
@@ -647,9 +662,10 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
         out = _sm100_gemm(a, w, xs, ws, bias)
         if out is not None:
             return out
-    if _CUT_DEFER_KEYS.get(index):
+    notes = (_CUT_DEFER_KEYS.get(index) or _CUT_PLAN.get(index)) and not _idle_batch_racing()
+    if notes and _CUT_DEFER_KEYS.get(index):
         _defer_note_rows(index, a, w, xs, ws, bias)
-    if _CUT_PLAN.get(index):
+    if notes and _CUT_PLAN.get(index):
         if index in _CUT_LIVE_LATER:
             _live_race_later(
                 index, a, w, xs, ws, bias
@@ -835,7 +851,7 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
     import torch
 
     try:
-        busy = torch.cuda.is_current_stream_capturing() or torch.compiler.is_compiling()
+        busy = torch.cuda.is_current_stream_capturing() or _thread_compiling()
     except Exception:  # noqa: BLE001 - no CUDA runtime: nothing records a graph
         busy = False
     if busy:
@@ -892,7 +908,7 @@ def _live_row_race(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> N
     import torch
 
     try:
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
         import contextlib
         with torch.cuda.device(a.device) if a.is_cuda else contextlib.nullcontext():
@@ -1337,7 +1353,7 @@ def _cutlass_plan(
         cap = torch.cuda.get_device_capability(index)
         if not cutlass_wanted(cap) or torch.cuda.is_current_stream_capturing():
             return {}
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return {}
     except Exception:  # noqa: BLE001
         return {}
@@ -1597,7 +1613,7 @@ def _plan_or_defer(
             and cut.mode() == "auto"
             and cut.family(torch.cuda.get_device_capability(index)) == 80
             and cutlass_wanted(torch.cuda.get_device_capability(index))
-            and not torch.compiler.is_compiling()
+            and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
         ):
             ready, missed = _cut_misses(index, recs)
@@ -3316,7 +3332,7 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
     if rec is None or _MARK not in d or "_diffusers_hook" in d or "_hf_hook" in d:
         return None
     fwd = d.get("forward")
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         if fwd is None or fwd is not d.get(_FWD):
             return None
     elif getattr(fwd, "__func__", None) is not _linear_forward:
@@ -3358,13 +3374,12 @@ def lora_split(module: Any) -> Optional[tuple]:
     ``lora_B(lora_A(dropout(x))) * scaling`` it adds to ``base_layer(x)`` (empty while its adapters are off).
     ``(module, ())`` for a layer that is not a LoRA wrapper; None for one this cannot reproduce op for op (merged, a
     variant such as DoRA, a hook or an override on the wrapper)."""
-    import torch
 
     d = module.__dict__
     base = d.get("_modules", {}).get("base_layer")
     if base is None or not isinstance(d.get("scaling"), dict):
         return module, ()
-    fwd = _PEFT_FWD[0] if _PEFT_FWD[1] or torch.compiler.is_compiling() else resolve_peft_forward()
+    fwd = _PEFT_FWD[0] if _PEFT_FWD[1] or _thread_compiling() else resolve_peft_forward()
     if fwd is None or _peft_original(type(module).forward) is not fwd or _hooked(module):
         return None
     if d.get("merged_adapters"):
@@ -4242,7 +4257,7 @@ def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     try:
         import torch
 
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
         try:
             capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()

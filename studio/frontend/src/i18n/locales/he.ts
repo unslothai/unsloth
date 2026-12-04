@@ -4806,6 +4806,8 @@ export const he = {
         learningRatePositive: "הזן קצב למידה הגדול מאפס.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        cptLoraTargetRequired:
+          "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:
           "מודלי החלטה צריכים את העמודות state, questions ו-gold (או answers). חסרות: {columns}.",
         decisionOwnerOnly:

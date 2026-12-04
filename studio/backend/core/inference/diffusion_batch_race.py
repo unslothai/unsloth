@@ -571,6 +571,15 @@ class RaceRefused(RuntimeError):
     """The engine is not idle (or nothing is loaded): no race runs on a user's request."""
 
 
+class WouldRecord(RuntimeError):
+    """Raised before an idle-race step runs if it would record or warm a CUDA graph; that size is skipped."""
+
+
+def would_compile(exc: BaseException) -> bool:
+    text = f"{type(exc).__name__}: {exc}"
+    return "fail_on_recompile" in text or "RecompileError" in text
+
+
 class MemoryRefused(ValueError):
     """The idle race's batch call would stream resident weights, release CUDA graphs or tile the VAE
     (diffusion_batch_idle_race): this size is not raced, and nothing is stored for it."""
@@ -910,6 +919,16 @@ def run_race(
             }
             report["aborted"] = True
             break
+        except WouldRecord as exc:
+            report["sizes"][str(size)] = {
+                "promoted": False,
+                "skipped": str(exc),
+                "would_record": True,
+                "size": size,
+                "persisted": False,
+                "batched_graphs_dropped": _drop_batched(handles, size, kept_before),
+            }
+            continue
         except _Split as exc:
             report["sizes"][str(size)] = {
                 "promoted": False,
@@ -934,6 +953,16 @@ def run_race(
             verdict["persisted"] = False
             continue
         except Exception as exc:  # noqa: BLE001 - only a capacity failure is a verdict; anything else raises
+            if idle_safe and would_compile(exc):
+                report["sizes"][str(size)] = {
+                    "promoted": False,
+                    "skipped": "its step would compile (torch.compile stance fail_on_recompile)",
+                    "would_record": True,
+                    "size": size,
+                    "persisted": False,
+                    "batched_graphs_dropped": _drop_batched(handles, size, kept_before),
+                }
+                continue
             if not _capacity_failure(exc):
                 raise
             # A loss with its reason; the traceback would pin the failed call's tensors through the smaller sizes.
@@ -1090,9 +1119,19 @@ def stance_supported() -> bool:
 
 
 @contextmanager
-def dynamo_stance(force: bool) -> Iterator[None]:
+def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
     """``force``: compiled modules run eager (``torch.compiler.set_stance("force_eager")``) for the render holding
-    the generation slot, so a batch size dynamo never saw does not compile on that render's first step."""
+    the generation slot; ``no_compile`` (idle race): a recompile raises instead, so the race skips that size."""
+    if not force and no_compile and stance_supported():
+        import torch
+        try:
+            stance = torch.compiler.set_stance("fail_on_recompile")
+        except Exception:  # noqa: BLE001 - a torch without that stance: today's call
+            stance = None
+        if stance is not None:
+            with stance:
+                yield
+            return
     if not force or not stance_supported():
         yield
         return

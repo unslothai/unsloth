@@ -4761,6 +4761,8 @@ export const hi = {
         learningRatePositive: "शून्य से अधिक लर्निंग रेट दर्ज करें।",
         embeddingLearningRateRange:
           "0 से अधिक और 1 से कम एम्बेडिंग लर्निंग रेट दर्ज करें।",
+        cptLoraTargetRequired:
+          "कम से कम एक प्रोजेक्शन मॉड्यूल चुनें, जैसे q_proj। embed_tokens और lm_head LoRA के साथ ट्रेन होते हैं, अकेले नहीं।",
         decisionColumnsMissing:
           "निर्णय मॉडल को state, questions और gold (या answers) कॉलम चाहिए। गायब कॉलम: {columns}।",
         decisionOwnerOnly:

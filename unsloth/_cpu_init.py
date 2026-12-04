@@ -158,6 +158,7 @@ def _cpu_gguf_packed_load(kwargs):
         full_finetuning = kwargs.get("full_finetuning", False),
         load_in_fp8 = kwargs.get("load_in_fp8", False),
         qat_scheme = kwargs.get("qat_scheme"),
+        token = kwargs.get("token"),
     )
     kwargs.pop("gguf_packed", None)
     # The GGUF's own blocks are the quantization: bitsandbytes 4-bit has nothing to add.
@@ -228,39 +229,28 @@ class FastLanguageModel(FastCPUModel):
         unsloth_tiled_mlp = False,
         **kwargs,
     ):
-        # Tiling is plain torch, so honour it like the GPU loaders instead of dropping it.
-        from .tiling import check_tiling_available, loader_tile_mlp
-
-        check_tiling_available(unsloth_tiled_mlp)
-        from ._gguf_load import require_gguf_package
-
-        require_gguf_package(kwargs.get("gguf_file"))
-        packed_load = _cpu_gguf_packed_load(kwargs)
-        where = {
-            k: kwargs.get(k)
-            for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
-        }
-        lora_init = _cpu_lora_init()
-        fast_pissa = _adapter_used_fast_pissa(lora_init, args, kwargs)
-        pissa_init = (
-            lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext()
-        )
-        # A dense GGUF load builds its tokenizer from the same metadata: same pre-tokenizer splits as a packed one.
-        tokenizer_overrides = (
-            _gguf_packed_module()._extra_gguf_tokenizer_overrides()
-            if packed_load is None and kwargs.get("gguf_file")
-            else contextlib.nullcontext()
-        )
-        with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
-            model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
-        if packed_load is not None:
-            _check_cpu_gguf_packed(model)
-        _restore_cpu_gguf_rope(model, args, kwargs, where)
-        if fast_pissa:
-            lora_init.record_fast_pissa(model)
-        loader_tile_mlp(model, unsloth_tiled_mlp)
-        _report_cpu_memory("load", model)
-        return _attach_cpu_lora_gguf(model), tokenizer
+        if not kwargs.get("gguf_file"):
+            try:
+                return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+            except Exception:
+                from ._gguf_load import recorded_gguf_retry_kwargs
+                recorded = recorded_gguf_retry_kwargs(
+                    kwargs.get("model_name", args[0] if args else None), kwargs
+                )
+                if recorded is None:
+                    raise
+            return FastLanguageModel.from_pretrained(
+                *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **recorded
+            )
+        if kwargs.get("gguf_packed"):
+            return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+        try:
+            return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+        except Exception as error:
+            packed = _gguf_packed_module().gguf_packed_retry_kwargs(error, kwargs)
+            if packed is None:
+                raise
+        return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **packed)
 
     @staticmethod
     @functools.wraps(FastCPUModel.get_peft_model)
@@ -271,6 +261,47 @@ class FastLanguageModel(FastCPUModel):
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
         return _attach_cpu_lora_gguf(model)
+
+
+def _cpu_from_pretrained(
+    *args,
+    unsloth_tiled_mlp = False,
+    **kwargs,
+):
+    from .tiling import check_tiling_available, loader_tile_mlp
+
+    check_tiling_available(unsloth_tiled_mlp)
+    from ._gguf_load import require_gguf_package
+
+    require_gguf_package(kwargs.get("gguf_file"))
+    packed_load = _cpu_gguf_packed_load(kwargs)
+    where = {
+        k: kwargs.get(k)
+        for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
+    }
+    lora_init = _cpu_lora_init()
+    fast_pissa = _adapter_used_fast_pissa(lora_init, args, kwargs)
+    pissa_init = lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext()
+    # A dense GGUF load builds its tokenizer from the same metadata: same pre-tokenizer splits as a packed one.
+    tokenizer_overrides = (
+        _gguf_packed_module()._extra_gguf_tokenizer_overrides()
+        if packed_load is None and kwargs.get("gguf_file")
+        else contextlib.nullcontext()
+    )
+    with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
+        model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+    if packed_load is not None:
+        _check_cpu_gguf_packed(model)
+    _restore_cpu_gguf_rope(model, args, kwargs, where)
+    if kwargs.get("gguf_file"):
+        _gguf_packed_module()._remember_gguf_load(
+            model, kwargs["gguf_file"], kwargs.get("subfolder")
+        )
+    if fast_pissa:
+        lora_init.record_fast_pissa(model)
+    loader_tile_mlp(model, unsloth_tiled_mlp)
+    _report_cpu_memory("load", model)
+    return _attach_cpu_lora_gguf(model), tokenizer
 
 
 FastModel = FastLanguageModel
@@ -343,7 +374,12 @@ except ImportError:
     _SFTTrainer = _SFTConfig
 
 
+import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
+
+
 class UnslothTrainingArguments(_SFTConfig):
+    _unsloth_accepts_muon = True
+
     def __init__(
         self,
         embedding_learning_rate = None,
@@ -358,7 +394,22 @@ class UnslothTrainingArguments(_SFTConfig):
                 "Unsloth: q_galore_config / loraplus_lr_ratio are not supported on the CPU backend."
             )
         self.embedding_learning_rate = embedding_learning_rate
+        from unsloth.optimizers.muon import (
+            _MUON_PLACEHOLDER,
+            is_muon,
+            is_muon_marked,
+            mark_muon,
+            unmark_muon,
+        )
+
+        muon = is_muon(kwargs.get("optim", None))
+        if muon:
+            kwargs["optim"] = _MUON_PLACEHOLDER
         super().__init__(*args, **kwargs)
+        if muon or is_muon_marked(self):
+            mark_muon(self)
+        else:
+            unmark_muon(self)
 
 
 class UnslothTrainer(_SFTTrainer):

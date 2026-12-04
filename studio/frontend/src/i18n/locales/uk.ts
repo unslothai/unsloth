@@ -5096,6 +5096,8 @@ export const uk = {
         learningRatePositive: "Введіть швидкість навчання, більшу за нуль.",
         embeddingLearningRateRange:
           "Введіть швидкість навчання ембедингів, більшу за 0 і меншу за 1.",
+        cptLoraTargetRequired:
+          "Виберіть принаймні один проєкційний модуль, наприклад q_proj. embed_tokens і lm_head навчаються разом із LoRA, а не самостійно.",
         decisionColumnsMissing:
           "Моделям рішень потрібні стовпці state, questions і gold (або answers). Відсутні: {columns}.",
         decisionOwnerOnly: "Лише власник Unsloth може донавчати моделі рішень.",

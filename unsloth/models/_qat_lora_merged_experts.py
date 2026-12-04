@@ -18,7 +18,8 @@ those paths reads the parameter. The recomputed R is a new tensor swapped into _
 a backward still pending (a reference forward under disable_adapter between the policy forward and its backward)
 keeps the R its forward used.
 
-UNSLOTH_QAT_LORA_MASTER: auto keeps a master beside a GPU stack unless offload_layers is planned; host/device force it.
+UNSLOTH_QAT_LORA_MASTER: auto keeps a master beside a GPU stack unless offload_layers is planned or the card lacks
+room for every master plus a training margin (then host memory, one copy per stack per step); host/device force it.
 
 state_dict() emits W, not R, and load_state_dict() refreshes the master and R, so checkpoints hold the downloaded
 weights. The export (unsloth_zoo merge_and_overwrite_lora) merges the adapter onto the checkpoint W as usual, then
@@ -90,6 +91,97 @@ def master_mode():
 
 
 _OFFLOAD_PLANNED = [False]
+_AUTO_MARGIN_MIN = 2 << 30
+_AUTO_MARGIN_FRACTION = 0.10
+
+
+def _gib(nbytes):
+    return f"{nbytes / 2**30:.2f} GB"
+
+
+def _card_room(device):
+    try:
+        from ._utils import usable_cuda_bytes
+
+        total = torch.cuda.mem_get_info(device)[1]
+        get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+        fraction = get_fraction(device) if get_fraction is not None else 1.0
+        return int(usable_cuda_bytes(device)), int(total * min(1.0, fraction))
+    except Exception:
+        return None
+
+
+def _host_room():
+    """Free host RAM after unsloth_zoo's system reserve, this local rank's share; None when unknown."""
+    try:
+        from unsloth_zoo.block_swap import _host_free, _host_share
+        return int(_host_share(_host_free()[1]))
+    except Exception:
+        return None
+
+
+def masters_fit_on_card(nbytes, largest, free, total):
+    """Whether `nbytes` of masters fit with `largest`, one refresh's transient residual, and the margin to spare."""
+    margin = max(_AUTO_MARGIN_MIN, int(total * _AUTO_MARGIN_FRACTION))
+    return nbytes + largest + margin <= free
+
+
+def check_host_room(nbytes, count, why):
+    """Refuse host-bound masters that free host RAM cannot hold: running the host out freezes or kills the run."""
+    room = _host_room()
+    if not nbytes or room is None or nbytes <= room:
+        return
+    raise ValueError(
+        f"Unsloth: merged QAT-LoRA would keep the masters of {count} MoE expert stack(s) ({_gib(nbytes)}) in host "
+        f"memory {why}, but only {_gib(max(room, 0))} of host RAM is free after the system reserve. Free host RAM, "
+        f"lower offload_layers, set {_MASTER_ENV}=device to keep them on the GPU, or pass qat_lora_mode = 'base'."
+    )
+
+
+def auto_masters_on_host(tensors):
+    """Under auto: True if offload is planned, or the card cannot hold the masters and host RAM can."""
+    tensors = [t for t in tensors if t is not None]
+    nbytes = sum(t.numel() * t.element_size() for t in tensors)
+    if master_mode() == "device" or not tensors:
+        return False
+    on_host = [t for t in tensors if t.device.type != "cuda"]
+    if master_mode() == "host" or _OFFLOAD_PLANNED[0]:
+        check_host_room(
+            nbytes,
+            len(tensors),
+            "beside the offloaded layers" if _OFFLOAD_PLANNED[0] else f"({_MASTER_ENV}=host)",
+        )
+        return True
+    on_host_bytes = sum(t.numel() * t.element_size() for t in on_host)
+    check_host_room(on_host_bytes, len(on_host), "beside their stacks")
+    by_device = {}
+    for t in tensors:
+        if t.device.type == "cuda":
+            by_device.setdefault(t.device, []).append(t.numel() * t.element_size())
+    short = []
+    for device, sizes in by_device.items():
+        room = _card_room(device)
+        if room is not None and not masters_fit_on_card(sum(sizes), max(sizes), *room):
+            short.append((device, sum(sizes), room[0]))
+    if not short:
+        return False
+    gpu_bytes = sum(sum(s) for s in by_device.values())
+    host = _host_room()
+    if host is not None and gpu_bytes + on_host_bytes > host:
+        warnings.warn(
+            f"Unsloth: merged QAT-LoRA keeps the masters of the MoE expert stacks ({_gib(gpu_bytes)}) on the GPU, "
+            f"which has {_gib(short[0][2])} free, because host RAM ({_gib(max(host, 0))} free) cannot hold them "
+            "either; training may run out of GPU memory. Pass qat_lora_mode = 'base' or offload_layers.",
+            stacklevel = 3,
+        )
+        return False
+    device, need, free = short[0]
+    print(
+        f"Unsloth: merged QAT-LoRA keeps the master copies of the MoE expert stacks ({_gib(gpu_bytes)}) in host "
+        f"memory: {device} has {_gib(free)} free, too little for {_gib(need)} of masters plus room to train. Each "
+        f"stack is copied to the GPU once per optimizer step; {_MASTER_ENV}=device keeps them on the GPU."
+    )
+    return True
 
 
 @contextlib.contextmanager
@@ -369,6 +461,21 @@ class _MergedStack:
         _STATS["host_master_bytes"] += nbytes
         return nbytes if buffer.device.type != "cpu" else 0
 
+    def pending_host_bytes(self):
+        param = self.owner._parameters.get(self.attr)
+        buffer = self.owner._buffers.get(_MASTER + self.attr)
+        if (
+            param is None
+            or buffer is None
+            or buffer.device.type == "cpu"
+            or master_mode() == "device"
+        ):
+            return 0
+        swaps = _swaps_of(param)
+        if not swaps or not all(_swap_adopts_rebinds(sw) for sw in swaps):
+            return 0
+        return buffer.numel() * buffer.element_size()
+
     def follow_swap(self):
         param = self.owner._parameters.get(self.attr)
         if param is None:
@@ -631,15 +738,24 @@ class _UnloadKeepsBase:
         )
 
 
-def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, transposed):
-    """Train `owner.<attr>` as Q(W + delta) (see the module docstring). Returns the master's size in bytes."""
+def install_merged_expert_stack(
+    owner,
+    attr,
+    wrapper,
+    outermost,
+    quantizer,
+    transposed,
+    auto_host = False,
+):
     plan = owner.__dict__.setdefault(_PLAN, {})
     if attr in plan:
         return 0
     _hook_optimizer_steps()
     p = owner._parameters[attr]
     mode = master_mode()
-    if mode == "host" or (mode == "auto" and (p.device.type == "cpu" or _OFFLOAD_PLANNED[0])):
+    if mode == "host" or (
+        mode == "auto" and (p.device.type == "cpu" or _OFFLOAD_PLANNED[0] or auto_host)
+    ):
         # Not a buffer: module.to() and offload_layers would move it to the GPU.
         owner.__dict__[_MASTER + attr] = _host_copy(p)
         _STATS["host_master_bytes"] += p.numel() * p.element_size()
@@ -704,10 +820,17 @@ def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, tran
 
 
 def place_masters_for_offload(model):
+    states = [
+        state
+        for module in model.modules()
+        for state in list((module.__dict__.get(_PLAN) or {}).values())
+    ]
+    # Checked before any layer moves, so a refusal moves nothing.
+    pending = [state.pending_host_bytes() for state in states]
+    check_host_room(sum(pending), sum(1 for b in pending if b), "beside the offloaded layers")
     moved = 0
-    for module in model.modules():
-        for state in list((module.__dict__.get(_PLAN) or {}).values()):
-            moved += state.follow_swap()
+    for state in states:
+        moved += state.follow_swap()
     return moved
 
 
