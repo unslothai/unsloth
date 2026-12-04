@@ -312,6 +312,9 @@ class AdamW4bit(torch.optim.Optimizer):
             )
         plan.launch(self._table_on(items[0][0].device), b1, b2, first["eps"], inv_sqrt_bc2, step_sizes,
                     wd_factors, self._seed(t, 0))  # fmt: skip
+        from ..kernels.adam8bit_blockwise import bump_versions
+
+        bump_versions([it[0] for it in items])
         self.kernel_calls += 1
 
     @torch.no_grad()
