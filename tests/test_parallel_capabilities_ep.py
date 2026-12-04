@@ -461,3 +461,53 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
         plain = AutoModelForCausalLM.from_config(config)
     assert caps._ep_blocker(plain, 2) == ""
     ep_native.ep_refuse_per_expert_lists(plain)
+
+
+@pytest.mark.parametrize(
+    "optim",
+    ["muon", "torch.optim.muon", "unslothmuon", "adafactor"],
+)
+@pytest.mark.parametrize(
+    "trained",
+    [dict(expert_lora = True, mode = "lora"), dict(mode = "full")],
+    ids = ["expert_lora", "full"],
+)
+def test_ep_refuses_whole_parameter_optimizers_on_expert_slices(optim, trained):
+    """Muon / Adafactor see only this rank's slice of each expert parameter under ep and step it as a whole
+    parameter: a CPU gloo ep 2 step differed from one process by 4e-3 (AdamW 1e-6). Refused, not trained wrong."""
+    message = _refusal(_ep_query(optim = optim, **trained))
+    assert message.startswith(
+        "Unsloth: ep x optimizer: Muon or Adafactor under expert parallel"
+    ), message
+    assert "adamw_torch" in message and "ep 2" in message, message
+
+
+def test_ep_keeps_adamw_and_muon_without_trainable_experts():
+    for optim in ("adamw_torch", "adamw_torch_fused", "adamw_8bit", "adamw_4bit_unsloth"):
+        caps.check(_ep_query(optim = optim, expert_lora = True, mode = "lora"), cells = False)
+    # Expert stacks frozen (LoRA on attention / shared layers only): every trained parameter is whole on each rank.
+    caps.check(_ep_query(optim = "muon", expert_lora = False, mode = "lora"), cells = False)
+    caps.check(_ep_query(optim = "adafactor", expert_lora = False, mode = "lora"), cells = False)
+    # One process / DDP holds whole parameters.
+    caps.check(_ep_query(optim = "muon", ep = 1, expert_lora = True, mode = "lora"), cells = False)
+
+
+def test_ep_refuses_a_prebuilt_muon_on_expert_slices(monkeypatch):
+    """Trainer(optimizers = (opt, ...)): check_layout reads only args.optim, so the instance is checked too."""
+    model = _meta("qwen3_moe")
+    monkeypatch.setattr(caps, "_expert_lora", lambda m: True)
+    monkeypatch.setattr(caps, "_mode", lambda m: "lora")
+    Muon = type("UnslothMuon", (torch.optim.SGD,), {})
+    params = [torch.nn.Parameter(torch.randn(4, 4))]
+    args = types.SimpleNamespace(optim = "adamw_torch", optim_args = None)
+    with pytest.raises(NotImplementedError, match = r"^Unsloth: ep x optimizer: "):
+        caps.refuse_ep_shard_unaware_optimizer(
+            _ep_layout(), None, model, args, Muon(params, lr = 0.1)
+        )
+    caps.refuse_ep_shard_unaware_optimizer(
+        _ep_layout(), None, model, args, torch.optim.AdamW(params)
+    )
+    caps.refuse_ep_shard_unaware_optimizer(_ep_layout(), None, model, args, None)
+    caps.refuse_ep_shard_unaware_optimizer(
+        _ep_layout(ep = 1), None, model, args, Muon(params, lr = 0.1)
+    )
