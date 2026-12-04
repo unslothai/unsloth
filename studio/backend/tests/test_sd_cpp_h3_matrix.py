@@ -248,6 +248,19 @@ def test_h3_on_two_cards_keeps_its_text_encoder_on_the_second(h3_host, monkeypat
     )
     # the --max-vram budget names the denoiser's card only
     assert runtime.vram_free_probe.func.__name__ == "_h3_split_card_free_bytes"
+    # an offloaded Auto render re-fits from the load's inputs at launch: the two-card pin must survive it
+    from core.inference import video as video_mod
+    from core.inference import video_minimax_h3 as h3
+
+    monkeypatch.setattr(
+        h3,
+        "h3_native_live_fit",
+        lambda inputs, mode, compute = None: h3.H3NativeFit(flags = tuple(inputs.base_flags)),
+    )
+    monkeypatch.setattr(video_mod, "_h3_record_admitted_launch", lambda *a, **k: None)
+    launched = video_mod._h3_launch_flags(runtime, list(runtime.offload_flags), "auto")
+    assert launched[launched.index("--backend") + 1] == "diffusion=CUDA0,te=CUDA1,vae=CUDA0"
+    assert launched[launched.index("--params-backend") + 1] == "te=CUDA1"
 
 
 @pytest.mark.parametrize(

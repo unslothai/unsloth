@@ -2763,7 +2763,13 @@ def _h3_launch_flags(
         out = h3_native_with_max_vram(render_flags, fit.max_vram)
     else:
         flags = tuple(fit.flags)
-        out = list(flags + tuple(device_backend_flags(inputs.device_name, list(flags))))
+        split = getattr(inputs, "split", None)
+        pin = (
+            split.flags(list(flags))
+            if split is not None and "--clip-on-cpu" not in flags
+            else device_backend_flags(inputs.device_name, list(flags))
+        )
+        out = list(flags + tuple(pin))
     _h3_record_admitted_launch(runtime, out, compute_bytes)
     return out
 
@@ -9037,6 +9043,11 @@ class VideoBackend:
         if h3_split is not None:
             native_ordinal = h3_split.primary
             native_device_name = h3_split.primary_device
+            if native_fit_inputs is not None:
+                # an offloaded render re-fits from these at launch: it must pin the two cards, not the one-card pin
+                native_fit_inputs = dataclasses.replace(
+                    native_fit_inputs, device_name = h3_split.primary_device, split = h3_split
+                )
             native_offload += tuple(h3_split.flags(native_offload))
             if native_fit_flags is not None:
                 native_fit_flags += tuple(h3_split.flags(native_fit_flags))

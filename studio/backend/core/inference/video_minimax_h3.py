@@ -2051,6 +2051,8 @@ class H3NativeFitInputs:
     uma: bool = False
     # The build keeps Vulkan-offloaded weights in pageable RAM (sd_cpp_args.vulkan_pageable_offload).
     pageable_offload: bool = False
+    # A two-card load (sd_cpp_multigpu.H3EncoderCard): a re-fit pins with its flags instead of the one-card pin
+    split: Any = field(default = None, compare = False, hash = False)
 
 
 def h3_native_host_budgets() -> "tuple[Optional[int], int]":
