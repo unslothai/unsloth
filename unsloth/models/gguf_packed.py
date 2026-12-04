@@ -2186,8 +2186,7 @@ def _write_lora_tensors(writer, tensors):
     writer.close()
 
 
-# Pairs llama.cpp's converter writes as one tensor in a 16-bit model's GGUF, per GGUF architecture:
-# (fused leaf, (first module, second module) under each decoder layer, linear-attention layers only).
+# GGUF arch -> (fused leaf, (first, second) module under each decoder layer, linear-attention layers only).
 _HF_FUSED_HALVES = {
     "qwen4exp": (
         ("attn_qkv_gate.weight", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"), True),
@@ -2223,7 +2222,6 @@ def _hf_fused_rows(model, arch):
     layers = {}
     for name in modules:
         match = re.fullmatch(r"(.*(?:^|\.)layers\.(\d+))", name)
-        # The text decoder layers only: no vision tower blocks, no MTP head (written after the last layer).
         if match and "visual" not in name and "mtp" not in name:
             layers[int(match.group(2))] = match.group(1)
 
@@ -2244,23 +2242,25 @@ def _hf_fused_rows(model, arch):
     return fused
 
 
+def _gguf_arch_and_tensor_names(gguf, path):
+    # Own frame: a field view keeps the file mapped, and Windows refuses os.replace on a mapped file.
+    reader = gguf.GGUFReader(path)
+    field = reader.fields.get("general.architecture")
+    arch = str(_gguf_field_value(field, gguf)) if field is not None else None
+    return arch, {str(t.name) for t in reader.tensors}
+
+
 def fuse_hf_lora_gguf_halves(path, model):
-    """A LoRA GGUF converted from a Hugging Face model names one LoRA per half of the tensors the base GGUF stores
-    fused (current llama.cpp converters, unsloth/Qwen4-35B-A3B-GGUF), so llama.cpp refuses it: rewrite those halves
-    as one LoRA on the fused name. UNSLOTH_LORA_GGUF_FUSE=0 keeps the halves (a base GGUF written unfused).
-    Returns the number of fused LoRA tensors written."""
+    """convert_lora_to_gguf.py writes one LoRA per half of a tensor the base GGUF stores fused, which llama.cpp refuses:
+    rewrite them onto the fused name. UNSLOTH_LORA_GGUF_FUSE=0 keeps the halves. Returns the fused LoRA count."""
     if os.environ.get("UNSLOTH_LORA_GGUF_FUSE", "1") == "0":
         return 0
     import gguf
 
-    reader = gguf.GGUFReader(path)
-    field = reader.fields.get("general.architecture")
-    arch = _gguf_field_value(field, gguf) if field is not None else None
+    arch, names = _gguf_arch_and_tensor_names(gguf, path)
     fused = _hf_fused_rows(model, arch)
     if not fused:
         return 0
-    names = {t.name for t in reader.tensors}
-    del reader
 
     def adapted(name):
         index, leaf = _block_leaf(name)
@@ -2282,7 +2282,6 @@ def fuse_hf_lora_gguf_halves(path, model):
     )
     os.close(fd)
     try:
-        # In its own frame: every memory map of `path` is closed on return, before the replace (Windows needs that).
         _write_stamped_gguf(gguf, path, tmp, None, None, None, fused = fused)
         shutil.copymode(path, tmp)
         os.replace(tmp, path)

@@ -5,6 +5,8 @@
 # tensors the base GGUF stores fused (attn_qkv_gate, ssm_beta_alpha, hc_*_down_inject); llama.cpp refuses those
 # names on that base. The export merges them onto the fused names, with each half's rows read from the model.
 
+import os
+
 import numpy as np
 import pytest
 import torch
@@ -210,3 +212,23 @@ def test_save_merges_halves_only_without_a_recorded_base_gguf():
 
     source = inspect.getsource(save._unsloth_save_lora_gguf)
     assert "fuse_hf_lora_gguf_halves(partial_gguf, model)" in source
+    # Core installs have no gguf package: the converter's gguf-py must be on the path.
+    assert 'use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py"))' in source
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/maps"), reason = "needs /proc/self/maps")
+def test_the_file_is_unmapped_before_the_replace(tmp_path, monkeypatch):
+    # Windows refuses os.replace onto a file still memory mapped by this process.
+    path = tmp_path / "Qwen4-35B-A3B-lora-f16.gguf"
+    _write(path, _converter_lora())
+    real_replace = os.replace
+    mapped = []
+
+    def replace(src, dst):
+        with open("/proc/self/maps") as maps:
+            mapped.append(str(dst) in maps.read())
+        real_replace(src, dst)
+
+    monkeypatch.setattr(gguf_packed.os, "replace", replace)
+    assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), _model()) == 3
+    assert mapped == [False]
