@@ -653,16 +653,12 @@ def sustained_for(m: int) -> bool:
 _CLOCK_DRIFT = 0.05
 
 
-# The clock check runs once per card: a race below _HUGE_M rows on a weight of at least this many elements whose today's
-# path drifted at most half of _CLOCK_DRIFT marks the card clock-stable (A100: short timings decide there anyway), and
-# later races below _HUGE_M on it skip the sustained timings (2 s a point). A drifting card (L4, 72 W) keeps them.
 _CLOCK_PROBE_NK = 3072 * 3072
-# race cache key + "|clock" -> True (stable) / False / None (not probed yet); persisted under that key
+# clock key -> True (stable) / False / None (not probed)
 _CLOCK_STABLE: dict = {}
 
 
 def _clock_key(index: Any) -> Optional[str]:
-    """Per (card, power limit, driver, toolchain, race sources): the race cache key's fields."""
     try:
         from . import diffusion_int8_gemm as g8
         ckey = g8._cut_cache_key(index)
@@ -688,7 +684,6 @@ def clock_stable(index: Any) -> bool:
 
 
 def _clock_note(index: Any, m: int, nk: int, drift: Optional[float]) -> None:
-    """The card's first clock verdict from a large-row race on a large weight; stored once."""
     if drift is None or not (_LARGE_M <= m < _HUGE_M) or nk < _CLOCK_PROBE_NK:
         return
     key = _clock_key(index)
@@ -1014,7 +1009,6 @@ def race(
         timing = time_us(fns, rounds = 3, reps = 3, warm = 1)
         info: dict = {}
         if sustained_for(m) and m < _HUGE_M and clock_stable(index):
-            # a clock-stable card: the sustained timings would not decide (drift within _CLOCK_DRIFT)
             info = {"sustained": False, "clock": "stable"}
         elif sustained_for(m):
             sustained = time_sustained_us(fns)

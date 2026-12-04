@@ -856,13 +856,12 @@ def _clock_card(
 
 
 def _large_weight():
-    n = k = 3072  # FLUX.2 klein's hidden size: at the clock check's weight floor
+    n = k = 3072
     return torch.zeros(n, k, dtype = torch.int8), torch.ones(n, dtype = torch.bfloat16)
 
 
 def test_a_clock_stable_card_times_sustained_once(monkeypatch):
-    """r32-neon8#1: the sustained timings (2 s a point) decide nothing on a card whose clock holds (A100: short
-    timings decide); the first large race checks the clock, later races below _HUGE_M on that card skip them."""
+    """r32-neon8#1."""
     _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 101.0)
     table: dict = {}
     _clock_card(monkeypatch, table)
@@ -872,10 +871,8 @@ def test_a_clock_stable_card_times_sustained_once(monkeypatch):
     assert table["ck|clock"] == {"stable": True, "drift": 0.01, "m": 4096, "nk": 3072 * 3072}
     second = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, 4224)
     assert second["tile"] == 0 and second["clock"] == "stable" and len(sustained) == 1
-    # the 16384-row race keeps its sustained timings on every card
     huge = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, cut._RACE_M_HUGE)
     assert huge["sustained"] is True and len(sustained) == 2
-    # a new process reads the stored verdict: no sustained timing below _HUGE_M at all
     monkeypatch.setattr(cut, "_CLOCK_STABLE", {})
     third = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
     assert third["clock"] == "stable" and len(sustained) == 2
@@ -883,8 +880,7 @@ def test_a_clock_stable_card_times_sustained_once(monkeypatch):
 
 @pytest.mark.parametrize("today_sustained", [88.0, 96.5])
 def test_a_moving_clock_keeps_sustained_timings_on_every_race(monkeypatch, today_sustained):
-    """L4 at 72 W (12% drift) and a card in between (3.5%, inside _CLOCK_DRIFT but over half of it): every race
-    still times sustained and decides as before."""
+    """L4 at 72 W (12% drift) and a card at 3.5% (over half of _CLOCK_DRIFT): every race still times sustained."""
     _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = today_sustained)
     table: dict = {}
     _clock_card(monkeypatch, table)
@@ -906,7 +902,6 @@ def test_a_small_weight_never_decides_the_clock(monkeypatch):
 
 
 def test_the_clock_verdict_is_per_card_and_power_limit(monkeypatch):
-    """Keyed by the race cache key (card name, capability, power limit, driver, toolchain, race sources)."""
     _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 88.0)
     table = {"ck|clock": {"stable": True}}
     _clock_card(monkeypatch, table, key = "other-card-or-power-limit")

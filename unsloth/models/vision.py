@@ -3632,6 +3632,9 @@ def _architecture_skip_modules(model_types):
         for name in ("altup_projections", "altup_unembed_projections"):
             skip.append(name)
             skip.extend(f"{name}.{i}" for i in range(8))
+    # Qwen4 hyper-connections mix every layer's residual streams, so NF4 rounding on them compounds (PR #21399).
+    if any(mt.startswith("qwen4") for mt in model_types):
+        skip.extend(("input_mix_weight_down", "input_mix_weight_up", "block_inject_weight"))
     return skip
 
 

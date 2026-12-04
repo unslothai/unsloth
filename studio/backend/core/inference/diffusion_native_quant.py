@@ -39,6 +39,9 @@ _INT_MM_MIN_ROWS = 17
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Compiled linear holds int32 acc + output chunk (6 B/elem); eager's row budget keeps its peak <= eager's (#15183 used 4x).
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
+# Codes step: 3 B per input feature per row (rotated fp16 + int8), no int32 [M, N]; the fused path's byte budget.
+_CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
+_CUT16_ROW_BYTES_PER_IN = 3
 # ``0`` keeps eager CUDA W8A8 kernels instead of one compiled function per linear.
 NATIVE_INT8_FUSED_ENV = "UNSLOTH_NATIVE_INT8_FUSED"
 # fp8 codes a native fp8 layer may hold; e5m2 only from a checkpoint (the quantise path writes e4m3fn).
@@ -874,8 +877,7 @@ def native_linear_class():
             )
             if not entry:
                 return None
-            # Same row budget as the fused path: never codes for every row at once.
-            chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            chunk = _CUT16_CHUNK_BYTES // (_CUT16_ROW_BYTES_PER_IN * max(1, self.in_features))
             parts = (
                 (x2,)
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS
@@ -927,8 +929,16 @@ def native_linear_class():
                     raise  # as for the codes: _int_mm needs more, and every plan stays valid
                 except Exception:  # noqa: BLE001 - the same maths in eager below
                     _cut._NATIVE_PLAN.clear()
-            acc = torch._int_mm(xq, self.weight_q.t())
-            return torch.mul(acc, xs).mul_(ws).to(x2.dtype)
+            # This fallback makes an int32 [M, N] product: its rows keep the fused path's int32 budget.
+            acc_rows = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            n = -(-xq.shape[0] // max(acc_rows, 2 * _INT_MM_MIN_ROWS))
+            if n == 1:
+                acc = torch._int_mm(xq, self.weight_q.t())
+                return torch.mul(acc, xs).mul_(ws).to(x2.dtype)
+            out = x2.new_empty(xq.shape[0], self.out_features)
+            for q, s, o in zip(xq.tensor_split(n), xs.tensor_split(n), out.tensor_split(n)):
+                o.copy_(torch.mul(torch._int_mm(q, self.weight_q.t()), s).mul_(ws))
+            return out
 
         def _forward_fused(self, x: Any) -> Any:
             """Chunked compiled forward; None = use eager kernels (also during CUDA graph capture)."""

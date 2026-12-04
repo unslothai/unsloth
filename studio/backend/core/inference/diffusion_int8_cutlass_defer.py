@@ -12,11 +12,7 @@ next idle spell. Verdicts persist exactly as a load-time race's, so later proces
 wins is published before a waiting render is let in, and that render drops its CUDA graphs so it re-records them on
 the winning kernels.
 
-A client that never leaves Studio idle still converges: each render's end lets the worker race up to
-``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER`` (default 1, 0 = idle spells only) weight shape(s) at once, so the
-next request waits for at most that one shape (2-6 s), never the whole race (58.8 s on A100 for Krea-2). Winners of
-such a shape serve eager calls at once; CUDA graph renders re-record once, after the last shape (or at an idle spell),
-not once per shape.
+A never-idle client still converges: each render's end races ``PER_RENDER_ENV`` (default 1; 0 = idle spells only).
 
 Only image loads arm it (``allow``); each arm is an owner, and its queued shapes and finalizer belong to it
 (``cancel(owner = ...)`` on a failed load, ``cancel()`` on unload). ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` races at
@@ -39,14 +35,11 @@ PER_RENDER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER"
 # Covers the route saving the image and a back-to-back client's next request.
 _IDLE_S = 2.0
 _IDLE_MAX_S = 600.0
-# 0 = never drain the race into a back-to-back render: that render took 72.8 s on A100-40GB (13.5 s warm).
+# 0 = never drain into a back-to-back render: one took 72.8 s on A100-40GB (13.5 s warm).
 _MAX_RENDERS = 0
-# Weight shapes raced at each back-to-back render's end: a never-idle client (Triton 3-6% slower on L4) reaches the
-# CUTLASS winners after about one render per shape, and the next request waits for at most this many shapes.
 _PER_RENDER = 1
 _WAIT_MAX_S = 600.0
 _WAIT_POLL_S = 0.1
-# A unit refused because a CUDA graph was recording elsewhere retries after this long.
 _RETRY_S = 0.5
 _CANCEL_WAIT_S = 60.0
 
@@ -99,7 +92,6 @@ def max_renders() -> int:
 
 
 def per_render() -> int:
-    """Weight shapes the worker may race at each outermost render's end without an idle spell; 0 = idle spells only."""
     raw = (os.environ.get(PER_RENDER_ENV) or "").strip()
     try:
         value = int(raw) if raw else _PER_RENDER
@@ -171,10 +163,10 @@ _STATE: dict = {
     "drain": False,  # run the race now, idle or not
     "retry_at": 0.0,
     "gave_up": False,  # hit _WAIT_MAX_S: no more waits for this load
-    "quota": 0,  # weight shapes the worker races at a render's end, idle or not (per_render); the next render waits
-    "quota_wait": False,  # the next render waits at its start for that quota: the worker runs it meanwhile
-    "trickle": False,  # the unit running now runs on that quota, not in an idle spell
-    "staged": False,  # a quota unit's winner needs the graphs re-recorded: deferred to the last shape / an idle spell
+    "quota": 0,  # shapes the last render's end owes: the next render waits for them
+    "quota_wait": False,
+    "trickle": False,  # the running unit is a quota unit, not an idle-spell one
+    "staged": False,
 }
 _STATUS: dict = {
     "state": "none",
@@ -256,8 +248,8 @@ def _drain_jobs() -> bool:
 
 
 def _quota_units() -> bool:
-    """Caller holds ``_COND``: a weight shape (or live row bucket) the render-end quota could still race."""
-    return any(job.units for job in _JOBS.values() if job.drain)
+    """Caller holds ``_COND``: a drain job is left, finalizer included (it applies the stored step vetoes)."""
+    return any(job.drain for job in _JOBS.values())
 
 
 def _starved() -> bool:
@@ -311,6 +303,7 @@ def render_begin(cancel: Any = None) -> bool:
             return time.perf_counter() >= deadline
 
         draining = False
+        quota_timed_out = False
         if _STATE["active"] == 1 and (_STATE["drain"] or _starved()):
             # nested passes (hires, Detailer) never drain
             drained = _arm_drain()
@@ -319,7 +312,6 @@ def render_begin(cancel: Any = None) -> bool:
                 waited = True
                 _COND.wait(_WAIT_POLL_S)
         elif _STATE["active"] == 1 and _STATE["quota"] > 0:
-            # the shape(s) the last render's end owes: at most per_render, never the whole race
             _STATE["quota_wait"] = True
             _COND.notify_all()
             while (
@@ -331,6 +323,15 @@ def render_begin(cancel: Any = None) -> bool:
             ):
                 waited = True
                 _COND.wait(_WAIT_POLL_S)
+            # a quota unit held off past the deadline (no unit in flight) gives up like a drain
+            quota_timed_out = (
+                _STATE["quota"] > 0
+                and _quota_units()
+                and not _STATE["gave_up"]
+                and not _busy()
+                and not (cancel is not None and cancel.is_set())
+                and stop()
+            )
             _STATE["quota_wait"] = False
         if _STATE["active"] == 1:
             _STATE["quota"] = 0
@@ -341,7 +342,7 @@ def render_begin(cancel: Any = None) -> bool:
             _STATE["drain"] = False
         if (
             not _STATE["gave_up"]
-            and (_STATE["running"] or (draining and _drain_jobs()))
+            and (_STATE["running"] or (draining and _drain_jobs()) or quota_timed_out)
             and not (cancel is not None and cancel.is_set())
         ):
             _STATE["gave_up"] = True
@@ -374,8 +375,7 @@ def after_render(fn: Callable[[], Any], owner: Any = None) -> None:
 
 
 def request_refresh() -> None:
-    """The next render re-records its CUDA graphs (a route changed outside a race unit); from a quota unit, once the
-    last shape is done or at an idle spell."""
+    """The next render re-records its CUDA graphs; a quota unit defers that to the last shape or an idle spell."""
     with _COND:
         if _STATE["trickle"] and _STATE["job"] is not None:
             _STATE["staged"] = True
@@ -454,7 +454,6 @@ def _idle_left() -> Optional[float]:
 
 
 def _on_quota() -> bool:
-    """Caller holds ``_COND`` and ``_idle_left()`` is 0: the next unit runs on the render-end quota, not idle."""
     if _STATE["drain"] or _STATE["quota"] <= 0 or not _drain_jobs():
         return False
     if _STATE["quota_wait"]:
@@ -482,29 +481,32 @@ def _worker() -> None:
                 if not job.units:
                     _JOBS.pop(key)
                     unit = None
+                    if trickle and job.drain and _STATE["quota"] > 0:
+                        _STATE["quota"] -= 1  # the finalizer closes the quota its last unit opened
                 else:
                     unit = job.units.pop(0)
-                    owed = job.drain and unit is not job.before and _STATE["quota"] > 0
+                    # the last unit's quota passes to the finalizer, so a waiting render sees the vetoes
+                    owed = (
+                        job.drain
+                        and unit is not job.before
+                        and _STATE["quota"] > 0
+                        and bool(job.units)
+                    )
                     if owed:
-                        _STATE["quota"] -= (
-                            1  # one weight shape (or live row bucket) of this render's quota
-                        )
+                        _STATE["quota"] -= 1
                     if trickle and unit is not job.before:
                         _STATUS["trickled"] += 1
                     if not (_STATE["drain"] or trickle):
-                        _STATE["ended"] = 0  # idle spell: reset back-to-back count
+                        _STATE["ended"] = 0
                     if _STATUS["started_at"] is None:
                         _STATUS["started_at"] = time.time()
                     _STATUS["state"] = "running"
-                # The finalizer counts as running too: cancel() waits for it, so it never runs past its load.
+                # the finalizer counts as running: cancel() waits for it
                 _STATE["running"] = True
                 _STATE["job"] = job
                 _STATE["trickle"] = trickle
                 if not trickle and _STATE["staged"]:
-                    _STATE["staged"], _STATE["refresh"] = (
-                        False,
-                        True,
-                    )  # an idle spell: re-record now
+                    _STATE["staged"], _STATE["refresh"] = False, True
             if unit is None:
                 _finish(job)
                 continue
@@ -539,8 +541,7 @@ def _worker() -> None:
                                 _STATE["staged"] = True
                             else:
                                 _STATE["refresh"] = True
-                    if _STATE["staged"] and not any(j.units for j in _JOBS.values() if j.drain):
-                        # the last quota shape is done: one re-record for all of them
+                    if _STATE["staged"] and not _quota_units():
                         _STATE["staged"], _STATE["refresh"] = False, True
                 _COND.notify_all()
     finally:
@@ -571,7 +572,7 @@ def _finish(job: _Job) -> None:
             _STATE["job"] = None
             _STATE["trickle"] = False
             cancelled = job.cancelled
-            if _STATE["staged"] and not any(j.units for j in _JOBS.values() if j.drain):
+            if _STATE["staged"] and not _quota_units():
                 _STATE["staged"], _STATE["refresh"] = False, True
             if not cancelled and not _JOBS:
                 _STATE["drain"] = False
@@ -621,6 +622,8 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             _STATE["ended"] = 0
             _STATE["drain"] = False
             _STATE["gave_up"] = False
+        elif _STATE["staged"] and not _quota_units():
+            _STATE["staged"], _STATE["refresh"] = False, True
         if had and not _JOBS and _STATUS["state"] in ("pending", "running"):
             _STATUS["state"] = "cancelled"
         _COND.notify_all()

@@ -4709,7 +4709,7 @@ export const zhTW = {
       memory: "記憶體",
       optimizer: "最佳化器",
       optimizerTooltip:
-        "最佳化演算法。8-bit 版本可減少記憶體用量。視覺模型建議使用 Fused。",
+        "最佳化演算法。8-bit 版本可減少記憶體用量。視覺模型建議使用 Fused。Lion 與 AdEMAMix 通常需要比 AdamW 更低的學習率。",
       optimizerTooltipMlx:
         "最佳化演算法。AdamW 為預設值。Lion 使用的記憶體較少，但通常需要較低的學習率。",
       lrScheduler: "學習率排程器",
@@ -4718,10 +4718,17 @@ export const zhTW = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit（adamw_bnb_8bit）",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW（PyTorch）",
         adamwTorchFused: "AdamW（PyTorch Fused）",
+        adamwTorch8bit: "AdamW 8-bit（torchao）",
+        adamw4bitUnsloth: "AdamW 4-bit（Unsloth）",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "線性",
@@ -4805,6 +4812,8 @@ export const zhTW = {
         modelRequired: "請先選取基礎模型。",
         learningRatePositive: "請輸入大於零的學習率。",
         embeddingLearningRateRange: "請輸入大於 0 且小於 1 的嵌入學習率。",
+        cptLoraTargetRequired:
+          "請至少選擇一個投影模組，例如 q_proj。embed_tokens 和 lm_head 需要與 LoRA 一起訓練，無法單獨訓練。",
         decisionColumnsMissing:
           "決策模型需要 state、questions 和 gold（或 answers）欄。缺少：{columns}。",
         decisionOwnerOnly: "只有 Unsloth 擁有者可以微調決策模型。",

@@ -37,6 +37,12 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+# FP8 checkpoints dequantize on CPU: cast their tensors to the requested dtype, as the GPU route does.
+from .import_fixes import fix_transformers_fp8_modulelist_experts
+
+fix_transformers_fp8_modulelist_experts()
+del fix_transformers_fp8_modulelist_experts
+
 # Tokenizer files naming host paths (vocab_file, vocab, merges, ...); the GPU route installs it in _gpu_init.
 from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 

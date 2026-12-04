@@ -48,6 +48,12 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, int] = {
     "paged_adamw_32bit": 8,
     "adamw_torch": 6,
     "adamw_torch_fused": 6,
+    "adamw_torch_8bit": 4,
+    "adamw_4bit_unsloth": 4,
+    "lion_8bit": 4,
+    "paged_lion_8bit": 4,
+    "ademamix_8bit": 5,
+    "paged_ademamix_8bit": 5,
     "sgd": 4,
     "muon": 4,
 }

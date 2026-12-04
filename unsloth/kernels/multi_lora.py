@@ -530,9 +530,8 @@ class MultiLoRA_W(torch.autograd.Function):
         W, W_quant = ctx.custom_saved_tensors
         X, H, A, B, scales, sorted_idx, seg_start = ctx.saved_tensors
         batch = MultiLoraBatch(sorted_idx, seg_start, A.shape[0])
-        dY = dY.reshape(-1, dY.shape[-1])
-        if not dY.is_contiguous():
-            dY = dY.contiguous()
+        # Not dY.is_contiguous(): torch 2.6 Dynamo bans is_* on backward inputs (graph break / fullgraph error).
+        dY = dY.reshape(-1, dY.shape[-1]).contiguous()
         dtype = X.dtype
         if dY.dtype != dtype:
             dY = dY.to(dtype)
@@ -1015,6 +1014,15 @@ def _grouped_disabled() -> bool:
     return os.environ.get("UNSLOTH_MULTI_LORA_MOE_GROUPED", "1") == "0"
 
 
+def _expert_gate(base, gate_up: torch.Tensor) -> torch.Tensor:
+    # The class's own epilogue (DeepSeek V4 / Step 3.7 / Bailing clamp); the parity probe rarely hits a clamp.
+    apply_gate = getattr(base, "_apply_gate", None)
+    if callable(apply_gate):
+        return apply_gate(gate_up)
+    gate, up = gate_up.chunk(2, dim = -1)
+    return base.act_fn(gate) * up
+
+
 _WARNED: set = set()
 
 
@@ -1367,8 +1375,7 @@ class MultiLoraExperts(nn.Module):
                 dtype,
                 pair_slots,
             )
-            gate, up = h.chunk(2, dim = -1)
-            inter = base.act_fn(gate) * up
+            inter = _expert_gate(base, h)
             # From here on as Unsloth Zoo's MoE forward combines routes: its gate-gradient identity when enabled,
             # then its fused weighted unpermute (deterministic fallback without Triton).
             weights = torch.where(valid, top_k_weights, 0).reshape(-1)[order]
