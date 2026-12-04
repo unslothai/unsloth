@@ -594,6 +594,39 @@ def rloo_trainer_fused_logprobs(function_name, function):
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_fused_logprobs)
 
 
+# log(float32 max) / 2 = 44.36: exp of it, squared in a gradient norm, still fits in float32.
+_RLOO_LOG_RATIO_CAP = float(torch.tensor(torch.finfo(torch.float32).max).log()) / 2
+_RLOO_PPO_LOSS = "per_sequence_loss = -torch.min(per_sequence_loss1, per_sequence_loss2)"
+# RLOO's ratio is exp(sum of per-token log-ratios over the whole completion). Past ~88.7 nats exp overflows fp32:
+# inf * 0 makes the loss NaN for a zero-advantage row and exp's backward makes every gradient NaN, even when the
+# clipped branch is selected. Recompute the same objective from a capped log-ratio: positive advantages cap at
+# log(1 + epsilon_high), where TRL's min already picks the constant clipped term (same value, zero gradient);
+# other rows cap at _RLOO_LOG_RATIO_CAP. Values below the caps are unchanged; TRL's coef_1 is kept for its clip metrics.
+_RLOO_SAFE_PPO_LOSS = (
+    "_unsloth_log_ratio_cap = torch.where(advantages > 0, "
+    "torch.full_like(log_ratio, float(self.epsilon_high)).log1p(), "
+    "torch.full_like(log_ratio, " + repr(_RLOO_LOG_RATIO_CAP) + "))\n"
+    "{i}_unsloth_coef_1 = torch.exp(torch.minimum(log_ratio, _unsloth_log_ratio_cap))\n"
+    "{i}per_sequence_loss = -torch.min(_unsloth_coef_1 * advantages, "
+    "torch.clamp(_unsloth_coef_1, 1 - self.epsilon_low, 1 + self.epsilon_high) * advantages)"
+)
+
+
+def rloo_trainer_safe_sequence_ratio(function_name, function):
+    if function_name != "_compute_loss":
+        return function
+    if function.count(_RLOO_PPO_LOSS) != 1 or "log_ratio = logps - old_logps" not in function:
+        return function
+    match = re.search(r"^([ \t]*)" + re.escape(_RLOO_PPO_LOSS), function, flags = re.MULTILINE)
+    if match is None:
+        return function
+    indent = match.group(1)
+    return function.replace(_RLOO_PPO_LOSS, _RLOO_SAFE_PPO_LOSS.format(i = indent), 1)
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_safe_sequence_ratio)
+
+
 def dpo_trainer_fix_columns(call_args, extra_args):
     if "model" in call_args and "train_dataset" in call_args:
         fix_dpo = (
