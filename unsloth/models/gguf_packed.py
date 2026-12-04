@@ -61,6 +61,7 @@ __all__ = [
     "stamp_lora_gguf_base",
     "lora_gguf_base_note",
     "fuse_hf_lora_gguf_halves",
+    "fused_lora_gguf_sibling",
     "densify_gguf_packed_model",
 ]
 
@@ -2206,7 +2207,20 @@ _HF_FUSED_HALVES = {
             False,
         ),
     ),
+    # llama.cpp fuses these since its 2026-11-12 converter; published Qwen3.5 GGUFs before that keep them split.
+    "qwen35": (
+        ("attn_qkv_gate.weight", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"), True),
+        ("ssm_beta_alpha.weight", ("linear_attn.in_proj_b", "linear_attn.in_proj_a"), True),
+    ),
 }
+# Bases on the Hub keep the split names, newer conversions fuse: the split LoRA stays, the fused one goes beside it.
+_HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35",))
+
+
+def fused_lora_gguf_sibling(path):
+    """`x-lora-f16.gguf` -> `x-lora-f16-fused.gguf`: the LoRA for a base GGUF whose GDN projections are fused."""
+    stem, ext = os.path.splitext(os.fspath(path))
+    return f"{stem}-fused{ext or '.gguf'}"
 
 
 def _hf_fused_rows(model, arch):
@@ -2247,12 +2261,20 @@ def _gguf_arch_and_tensor_names(gguf, path):
     return arch, {str(t.name) for t in reader.tensors}
 
 
-def fuse_hf_lora_gguf_halves(path, model):
+def fuse_hf_lora_gguf_halves(
+    path,
+    model,
+    sibling = False,
+):
+    """Merge the LoRA halves of fused base tensors in place, or (sibling = True, archs whose Hub bases are split)
+    into `fused_lora_gguf_sibling(path)`, leaving `path` as written. Returns the number of fused tensors."""
     if os.environ.get("UNSLOTH_LORA_GGUF_FUSE", "1") == "0":
         return 0
     import gguf
 
     arch, names = _gguf_arch_and_tensor_names(gguf, path)
+    if (arch in _HF_FUSED_SIBLING_ARCHS) != bool(sibling):
+        return 0
     fused = _hf_fused_rows(model, arch)
     if not fused:
         return 0
@@ -2270,16 +2292,17 @@ def fuse_hf_lora_gguf_halves(path, model):
     import shutil
     import tempfile
 
+    dest = fused_lora_gguf_sibling(path) if sibling else path
     fd, tmp = tempfile.mkstemp(
-        prefix = "." + os.path.basename(os.fspath(path)) + ".",
+        prefix = "." + os.path.basename(os.fspath(dest)) + ".",
         suffix = ".fused",
-        dir = os.path.dirname(os.path.abspath(os.fspath(path))),
+        dir = os.path.dirname(os.path.abspath(os.fspath(dest))),
     )
     os.close(fd)
     try:
         _write_stamped_gguf(gguf, path, tmp, None, None, None, fused = fused)
         shutil.copymode(path, tmp)
-        os.replace(tmp, path)
+        os.replace(tmp, dest)
     except Exception:
         try:
             os.remove(tmp)

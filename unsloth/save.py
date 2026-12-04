@@ -7246,6 +7246,25 @@ def _unsloth_save_lora_gguf(
         _place_gguf_output(partial_gguf, out_gguf)
         if base_gguf:
             print(lora_gguf_base_note(base_gguf))
+        else:
+            # Qwen3.5: Hub GGUFs keep the GDN projections split, newer llama.cpp conversions fuse them. One file
+            # cannot load on both, so the fused-name LoRA is written beside the split one.
+            try:
+                from .models.gguf_packed import fuse_hf_lora_gguf_halves, fused_lora_gguf_sibling
+                with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
+                    sibling = fuse_hf_lora_gguf_halves(out_gguf, model, sibling = True)
+            except Exception as error:
+                sibling = 0
+                print(
+                    "Unsloth: could not write the fused-name LoRA GGUF "
+                    f"({type(error).__name__}: {error}); llama.cpp may refuse this LoRA on a fused base GGUF."
+                )
+            if sibling:
+                print(
+                    f"Unsloth: '{out_gguf}' targets base GGUFs with split GDN projections (attn_qkv / attn_gate, "
+                    f"ssm_beta / ssm_alpha). For a base converted by llama.cpp from 2026-11-12 on, which fuses them, "
+                    f"use '{fused_lora_gguf_sibling(out_gguf)}'."
+                )
 
         if not push_to_hub:
             print(f"Unsloth: Done. Saved LoRA GGUF to '{out_gguf}'")
