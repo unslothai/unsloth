@@ -6456,11 +6456,18 @@ def _extra_args_set_mmproj_offload(extra_args: Optional[Sequence[str]]) -> bool:
     return _extra_args_set_any_flag(extra_args, _MMPROJ_OFFLOAD_FLAGS)
 
 
+# llama.cpp's refusal of a tokenizer it predates: "unknown pre-tokenizer type: 'qwen4'" from
+# tokenizer.ggml.pre, "unknown tokenizer: 'mmbert'" from tokenizer.ggml.model.
+_UNKNOWN_TOKENIZER_RE = re.compile(
+    r"unknown (pre-)?tokenizer(?: type)?:\s*'([^']+)'", re.IGNORECASE
+)
+
+
 def _spec_start_failure(output: str) -> tuple[str, str]:
     """(log reason, spec_fallback_reason) for a llama-server that died with a drafter attached."""
     lo = output.lower()
-    # Only an unknown arch proves the binary is outdated; a context that could not be created is usually memory.
-    if "unknown model architecture" in lo:
+    # Only an unknown arch or tokenizer proves the binary is outdated; a context that could not be created is usually memory.
+    if "unknown model architecture" in lo or _UNKNOWN_TOKENIZER_RE.search(output):
         return (
             "the prebuilt may predate it; retrying without speculative decoding -- run "
             "`unsloth studio update` for this drafter",
