@@ -5,10 +5,10 @@ import { useIsAccountOwner } from "@/features/auth";
 import { toast } from "@/lib/toast";
 import { useEffect } from "react";
 import { changeCorsOrigins, loadCorsOrigins } from "../api/cors-origins";
+import { originToAnnounce } from "../lib/blocked-origin-announce";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 const POLL_MS = 5000;
-const FRESH_SECONDS = 15 * 60;
 const toastId = (origin: string) => `cors-blocked:${origin}`;
 
 async function allow(origin: string) {
@@ -54,13 +54,18 @@ export function BlockedOriginPrompt() {
             announced.delete(origin);
           }
         }
-        const now = Date.now() / 1000;
         // Newest only: a page that cycles through origins must not stack prompts.
-        const fresh = settings.blocked.find(
-          (item) =>
-            now - item.lastSeen < FRESH_SECONDS &&
-            (announced.get(item.origin) ?? 0) < item.lastSeen,
+        const fresh = originToAnnounce(
+          settings.blocked,
+          announced,
+          Date.now() / 1000,
         );
+        for (const item of settings.blocked) {
+          if (announced.has(item.origin)) {
+            announced.set(item.origin, item.lastSeen);
+          }
+        }
+
         if (fresh) {
           announced.set(fresh.origin, fresh.lastSeen);
           toast("A web page was blocked", {
