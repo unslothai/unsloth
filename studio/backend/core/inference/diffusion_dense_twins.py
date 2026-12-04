@@ -169,9 +169,26 @@ def tensor_digest(paths: Iterable[Any]) -> Optional[str]:
     return hashlib.sha256(json.dumps(rows, separators = (",", ":")).encode()).hexdigest()
 
 
+_HASHED: dict[tuple[str, int, int], str] = {}
+
+
+def _file_sha256(path: str) -> str:
+    """sha256 of a file, once per (path, size, mtime) in this process."""
+    st = os.stat(path)
+    key = (os.path.realpath(path), st.st_size, st.st_mtime_ns)
+    if key not in _HASHED:
+        digest = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(16 * 1024 * 1024), b""):
+                digest.update(chunk)
+        _HASHED[key] = digest.hexdigest()
+    return _HASHED[key]
+
+
 def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
-    """Sizes always; the blob name where the cache keeps blobs (LFS sha256 or Xet hash), else the tensor digest."""
-    unhashed = False
+    """Sizes always; the blob name where the cache keeps blobs (LFS sha256 or Xet hash). A cache without symlinks keeps
+    the file under its own name: the headers' tensor digest first, then the file's sha256 (headers miss payload edits)."""
+    unhashed = []
     for path, (_name, size, sha, xet) in zip(paths, copy.files):
         try:
             if os.path.getsize(path) != size:
@@ -183,9 +200,15 @@ def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
             if blob not in (sha, xet):
                 return False
         else:
-            # A cache without symlinks keeps the file under its own name.
-            unhashed = True
-    return not unhashed or tensor_digest(paths) == group.tensor_digest
+            unhashed.append((path, sha))
+    if not unhashed:
+        return True
+    if tensor_digest(paths) != group.tensor_digest:
+        return False
+    try:
+        return all(_file_sha256(path) == sha for path, sha in unhashed)
+    except OSError:
+        return False
 
 
 def _cached_copy_folder(group: TwinGroup, copy: TwinCopy) -> Optional[str]:

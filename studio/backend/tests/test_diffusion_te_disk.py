@@ -531,3 +531,16 @@ def test_a_partly_cached_own_copy_reads_the_twin_the_plan_left_it_to(tiny, _hub_
         )
         is None
     )
+
+
+def test_a_cache_without_symlinks_refuses_a_copy_whose_payload_differs(tiny, _hub_cache):
+    # Same header, same size, different tensor bytes (a fine-tuned re-upload): only the file hash can tell.
+    files = dict(tiny.base_files)
+    blob = bytearray(files["text_encoder/model-00002-of-00002.safetensors"])
+    blob[-1] ^= 0xFF
+    files["text_encoder/model-00002-of-00002.safetensors"] = bytes(blob)
+    _snapshot(_hub_cache, "o/Base", files, symlinks = False)
+    snap = _hub_cache / "models--o--Base" / "snapshots" / "r1"
+    shards = [str(snap / n) for n in files if n.endswith(".safetensors")]
+    assert twins.tensor_digest(shards) == tiny.group.tensor_digest
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") is None
