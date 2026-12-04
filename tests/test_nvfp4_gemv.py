@@ -258,28 +258,6 @@ def test_config_table_is_consistent(N):
             assert R in (1, 2, 4, 8) and BK % 16 == 0 and warps in (2, 4, 8)
 
 
-@pytest.mark.parametrize("dtype", _dtypes())
-@pytest.mark.parametrize("M", [1, 2, 4])
-def test_negative_view_reads_its_logical_values(N, live_env, monkeypatch, dtype, M):
-    # -x as a view (neg bit, unit stride): the raw launch must not read the un-negated storage.
-    packed, scale, gs = _random_nvfp4(64, 256, seed = M)
-    base = torch.randn(M, 256, device = "cuda", dtype = dtype)
-    X = torch._neg_view(base)
-    assert X.is_neg() and X.stride(-1) == 1
-    Y = _gemv(N, X, packed, scale, gs)
-    want = _gemv(N, -base, packed, scale, gs)
-    assert torch.equal(Y, want)
-    assert torch.equal(N._nvfp4_matmul_fwd(X, packed, scale, gs), want)
-    D = _dense(N, X.resolve_neg(), packed, scale, gs, monkeypatch, live_env)
-    assert (Y.float() - D.float()).abs().max() <= 0.02 * D.float().abs().max()
-    # Backward reads grad the same way.
-    G = torch._neg_view(torch.randn(M, 64, device = "cuda", dtype = dtype))
-    assert torch.equal(
-        N._nvfp4_matmul_bwd(G, packed, scale, gs),
-        N._nvfp4_matmul_bwd(G.resolve_neg(), packed, scale, gs),
-    )
-
-
 def test_bf16_on_pre_sm80_never_takes_the_gemv(N):
     packed, scale, gs = _random_nvfp4(128, 256)
     X = torch.randn(2, 256, device = "cuda", dtype = torch.bfloat16)

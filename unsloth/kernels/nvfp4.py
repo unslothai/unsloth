@@ -718,8 +718,7 @@ _GEMV_MAX_ROWS = 8
 # Rows up to which the GEMV beat main's route on Qwen3-1.7B / 8B layer shapes; unlisted GPUs keep their route.
 _GEMV_ROW_CAP = {(7, 5): 8, (8, 0): 2, (8, 9): 2, (12, 0): 2}
 _GEMV_ENV = None
-# (device index, dtype, tile config) whose launch failed: that combination keeps main's route; other dtypes, devices
-# and tiles keep the GEMV.
+# (device, dtype, tile config) whose launch failed keeps main's route; the rest keep the GEMV.
 _GEMV_BROKEN = set()
 
 
@@ -808,7 +807,7 @@ def _gemv_config(M, device):
 def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
     K = X.shape[-1]
     N = packed.shape[0]
-    X2 = X.reshape(-1, K).resolve_neg()
+    X2 = X.reshape(-1, K)
     if X2.stride(-1) != 1:
         X2 = X2.contiguous()
     M = X2.shape[0]
@@ -1022,8 +1021,6 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
 def _nvfp4_matmul_fwd(
     X: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
-    # The raw launches read storage through strides: a negative view (-x) must be materialized first.
-    X = X.resolve_neg()
     if _FLASHINFER is not False:
         Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
         if Y is not None:
@@ -1046,7 +1043,6 @@ def _nvfp4_matmul_fwd(
 def _nvfp4_matmul_bwd(
     grad: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
-    grad = grad.resolve_neg()
     # create_graph: the raw launch has no autograd history, so differentiate through the dense matmul.
     if not (grad.requires_grad and torch.is_grad_enabled()) and _fused_ok(
         grad, packed, scale, global_scale, packed.shape[0], dx = True
