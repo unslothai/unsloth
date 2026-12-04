@@ -468,9 +468,38 @@ def _gguf_dense_blocks(tensors: dict) -> set:
     return dense
 
 
+# Core's GGUF_ARCH_LOAD_HOOKS (unsloth/models/gguf_packed_archs.py): tables the packed load leaves in the GGUF and
+# binds to a FrozenTableStore, which keeps them in host RAM or on disk unless it places them on the GPU.
+_GGUF_FROZEN_TABLES = {
+    "deepseek41": ("per_layer_token_embd.weight",),
+    "qwen4exp": ("per_layer_token_embd.weight",),
+}
+# Auto's on-GPU size threshold; mirrors unsloth_zoo's frozen_table_store._SMALL_TABLE_BYTES.
+_SMALL_TABLE_BYTES = 256 << 20
+
+
+def _frozen_table_mode() -> str:
+    return os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+
+
+def _gguf_table_placement(architecture: Optional[str], tensors: dict) -> dict:
+    """{table tensor: True when the store puts its packed rows on the GPU} for this architecture's frozen tables.
+    Auto may also place a table on the GPU when it is under 5% of free VRAM, which a plan cannot know: such a
+    table counts as off the GPU, as in Studio's HF estimate."""
+    mode = _frozen_table_mode()
+    placement = {}
+    for name in _GGUF_FROZEN_TABLES.get(architecture or "", ()):
+        if name in tensors:
+            n_bytes = tensors[name][1]
+            placement[name] = mode == "gpu" or (mode == "auto" and n_bytes <= _SMALL_TABLE_BYTES)
+    return placement
+
+
 def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
     """Bytes a gguf_packed load holds, from the header of every shard, by Core's gguf_layer_bytes rule:
-    quantized block tensors stay packed, the rest (embeddings, lm_head, F32 / F16 / BF16) costs at least 16 bit."""
+    quantized block tensors stay packed, the rest (embeddings, lm_head, F32 / F16 / BF16) costs at least 16 bit.
+    A frozen n-gram / engram table costs its packed bytes on the GPU, nothing when the store keeps it off the GPU,
+    and is not counted as model parameters."""
     from pathlib import Path
 
     from utils.models.model_config import colocated_split_shards
@@ -479,7 +508,10 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
     if not complete or not shards:
         return None
     try:
-        key = tuple((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in shards)
+        key = (
+            tuple((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in shards),
+            _frozen_table_mode(),
+        )
     except OSError:
         return None
     if key in _GGUF_SIZES:
@@ -507,7 +539,13 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                     len(dims),
                 )
         dense = _gguf_dense_blocks(tensors)
+        from utils.models.gguf_metadata import read_gguf_architecture
+
+        tables = _gguf_table_placement(read_gguf_architecture(str(shards[0])), tensors)
         for name, (elements, n_bytes, ggml_type, _rank) in tensors.items():
+            if name in tables:
+                sizes["held_bytes"] += n_bytes if tables[name] else 0
+                continue
             packed = (
                 _GGUF_BLOCK.match(name)
                 and ggml_type not in _GGUF_UNPACKED_TYPES
@@ -735,6 +773,20 @@ def _parse_spec(raw: str, world: int) -> dict:
             f"The layout {raw!r} uses {dp * model_ranks} GPUs; this run has {world}.",
         )
     sizes["dp"] = dp
+    translate = getattr(env, "translate", None)
+    if translate is not None and sizes["ep"] > 1:
+        # Core's own launch-time check (ep must divide the dp x cp ranks), so the run is refused before any spawn.
+        try:
+            translate(spec, environ = {"WORLD_SIZE": str(world)})
+        except ValueError as exc:
+            if "must divide" not in str(exc):
+                raise ParallelPlanError("parallel_mode_unavailable", CUSTOM, str(exc)) from None
+            raise ParallelPlanError(
+                "parallel_world_mismatch",
+                CUSTOM,
+                f"The layout {raw!r} splits the experts over ep={sizes['ep']} GPUs, which must divide the "
+                f"{dp * sizes['cp']} data-parallel GPUs; this run has {world}.",
+            ) from None
     sizes["fsdp"] = bool(spec.get("fsdp")) or int(spec.get("dp_shard", 1) or 1) > 1
     sizes["cp_backend"] = spec.get("cp_backend")
     sizes["pp_schedule"] = spec.get("pp_schedule")
