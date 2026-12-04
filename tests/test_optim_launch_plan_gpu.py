@@ -97,13 +97,12 @@ for kind in ("adam8", "adam32", "lion8", "lion32", "ademamix8", "ademamix32"):
                 step(kind, pa, grad.clone(), sa, t, wd = 0.01 if t < 7 else 0.0)
             used = A.PLANNED_LAUNCHES[0] - before
             planned.append(used)
-            if used:
-                bumped.append(pa._version > version)
-                try:
-                    loss.backward()
-                    raised.append(False)
-                except RuntimeError as error:
-                    raised.append("modified by an inplace operation" in str(error))
+            bumped.append(pa._version > version)  # planned and checked launches alike
+            try:
+                loss.backward()
+                raised.append(False)
+            except RuntimeError as error:
+                raised.append("modified by an inplace operation" in str(error))
             if t == 5:
                 swap_unplanned = used == 0
             on, A._PLANS_ON = A._PLANS_ON, False  # copy b: the checked launch every step
@@ -120,6 +119,22 @@ for kind in ("adam8", "adam32", "lion8", "lion32", "ademamix8", "ademamix32"):
             "equal": equal, "planned": sum(planned), "bumped": all(bumped) and bool(bumped),
             "raised": all(raised) and bool(raised), "swap_unplanned": swap_unplanned,
         }
+# A weight whose layout changes in place (transpose_ keeps the address) must not reuse its plan: the checked
+# launch refuses the non-contiguous weight instead of the kernel indexing it flat.
+p2, s2 = operands("adam8", 65536, torch.float32, 1)
+w = torch.nn.Parameter(p2.detach().view(256, 256).clone())
+for t in (1, 2):
+    with torch.no_grad():
+        step("adam8", w, torch.full((256, 256), 1e-3, device = dev), s2, t)
+before = A.PLANNED_LAUNCHES[0]
+with torch.no_grad():
+    w.transpose_(0, 1)
+    try:
+        step("adam8", w, torch.full((256, 256), 1e-3, device = dev), s2, 3)
+        refused = False
+    except Exception as error:
+        refused = type(error).__name__
+out["transposed"] = {"planned": A.PLANNED_LAUNCHES[0] - before, "refused": refused}
 # Triton builds whose CompiledKernel has no packed_metadata (3.2) keep Triton's own launch: no plans there
 out["direct_launch"] = any(entry[2] for entry in A._LAUNCHERS.values())
 print("OUT " + json.dumps(out))
@@ -143,23 +158,26 @@ def test_launch_plans_bitwise_versioned_and_dropped_on_storage_swap():
     out = _run()
     print(json.dumps(out, indent = 1))
     assert out["plans_on"] is True
+    transposed = out.pop("transposed")
+    assert transposed["planned"] == 0 and transposed["refused"], transposed
     rows = {k: v for k, v in out.items() if isinstance(v, dict)}
     assert len(rows) == 18
     for name, row in rows.items():
         assert row["equal"], (name, row)
+        assert row["bumped"] and row["raised"], (name, row)  # every step, planned or not
         if not out["direct_launch"]:
             assert row["planned"] == 0, (name, row)
             continue
         # step 1 (first launch), 5 (state storage swapped) and 7 (weight decay turned off) build a plan; the other
         # five steps go through it
         assert row["planned"] == 5, (name, row)
-        assert row["bumped"] and row["raised"], (name, row)
         assert row["swap_unplanned"], (name, row)
 
 
 def test_launch_plans_kill_switch():
     out = _run({"UNSLOTH_OPTIM_LAUNCH_PLANS": "0"})
     assert out["plans_on"] is False
+    out.pop("transposed", None)
     rows = {k: v for k, v in out.items() if isinstance(v, dict)}
     for name, row in rows.items():
         assert row["equal"] and row["planned"] == 0, (name, row)
