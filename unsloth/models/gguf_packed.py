@@ -926,6 +926,60 @@ def _gguf_int8_refusal(module):
     return _i8.int8_lora_supported(packed.device)
 
 
+def _int8_kernels():
+    from ..kernels import int8_lora
+    return int8_lora
+
+
+# Free GPU memory kept beyond the int8 codes when preparing them.
+_GGUF_INT8_VRAM_MARGIN = 1 << 30
+
+
+def prepare_gguf_int8(model):
+    """UNSLOTH_GGUF_LORA_INT8=1: quantize every eligible packed LoRA base once, eagerly (compiled layers only read
+    the codes). Skipped, with a message, when the codes do not fit in free GPU memory. Returns the layer count."""
+    if not _GGUF_LORA_INT8 or model is None:
+        return 0
+    bases = []
+    for module in model.modules():
+        base = module._modules.get("base_layer")
+        if (
+            isinstance(base, UnslothGGUFLinear)
+            and base.__dict__.get("_unsloth_gguf_int8_codes") is None
+            and _gguf_int8_wanted(base)
+        ):
+            bases.append(base)
+    if not bases:
+        return 0
+    need = {}
+    for base in bases:
+        out_features, in_features = base.shape
+        device = base._parameters["weight_packed"].device
+        need[device] = need.get(device, 0) + out_features * (in_features + 4)
+    for device, nbytes in need.items():
+        try:
+            free = torch.cuda.mem_get_info(device)[0]
+        except Exception:
+            free = None
+        if free is None or free < nbytes + _GGUF_INT8_VRAM_MARGIN:
+            have = "unknown" if free is None else f"{free / 2**30:.1f} GiB"
+            print(
+                f"Unsloth: UNSLOTH_GGUF_LORA_INT8=1 needs {nbytes / 2**30:.1f} GiB more on {device} for the int8 "
+                f"codes ({have} free): the packed GGUF base stays as is."
+            )
+            for base in bases:
+                base.__dict__["_unsloth_gguf_int8_ok"] = False
+                base.__dict__.pop("_unsloth_packed_state", None)
+            return 0
+    for base in bases:
+        base.mxfp4_quant_state()._codes()
+    total = sum(need.values())
+    print(
+        f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB)."
+    )
+    return len(bases)
+
+
 class GgufInt8PackedState(GgufPackedState):
     """GgufPackedState whose frozen base GEMMs run as rotated int8 (UNSLOTH_GGUF_LORA_INT8=1). Same interface as
     kernels.int8_lora.Int8LoRABaseState (`_unsloth_fp8_dgrad`: the fused LoRA kernels call lora_first / dgrad /
@@ -933,26 +987,26 @@ class GgufInt8PackedState(GgufPackedState):
 
     _unsloth_fp8_dgrad = True
 
-    def __init__(self, module):
-        super().__init__(module)
-        self.wq = self.ws = None
-
     def _codes(self):
-        if self.wq is None:
-            from ..kernels import int8_lora as _i8
+        """(wq, ws) of the layer's weight, quantized once (prepare_gguf_int8 or the first eager call); None in
+        traced code before that."""
+        codes = self.module.__dict__.get("_unsloth_gguf_int8_codes")
+        if codes is None or codes[0] is not self.packed:
+            if _compiling():
+                return None
             with torch.inference_mode(False), torch.no_grad():
                 w = self.module.dequantize_weight(self.dtype)
-                self.wq, self.ws = _i8.quantize_weight(w)
+                wq, ws = _int8_kernels().quantize_weight(w)
                 del w
-        return self.wq, self.ws
+            codes = self.module.__dict__["_unsloth_gguf_int8_codes"] = (self.packed, wq, ws)
+        return codes[1], codes[2]
 
     def _int8(self, X):
-        from ..kernels import int8_lora as _i8
         return (
-            not _compiling()
-            and X.dtype in (torch.bfloat16, torch.float16)
+            X.dtype in (torch.bfloat16, torch.float16)
             and X.is_cuda
-            and X.numel() // max(X.shape[-1], 1) >= _i8._MIN_ROWS
+            and X.numel() // max(X.shape[-1], 1) >= _int8_kernels()._MIN_ROWS
+            and self._codes() is not None
         )
 
     def matmul(
@@ -963,15 +1017,14 @@ class GgufInt8PackedState(GgufPackedState):
     ):
         if not self._int8(X):
             return super().matmul(X, W, out = out)
-        from ..kernels import int8_lora as _i8
-
+        i8 = _int8_kernels()
         shape = X.shape
         X2 = X.reshape(-1, shape[-1])
         wq, ws = self._codes()
         if W is not None and _is_transposed(W):
-            y = _i8.int8_lora_dgrad(X2, wq, ws, None, None)
+            y = i8.int8_lora_dgrad(X2, wq, ws, None, None)
         else:
-            y = _i8.int8_lora_fwd(X2, wq, ws)
+            y = i8.int8_lora_fwd(X2, wq, ws)
         y = y.view(*shape[:-1], y.shape[-1])
         return y if out is None else out.copy_(y)
 
@@ -987,21 +1040,20 @@ class GgufInt8PackedState(GgufPackedState):
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         delta.addmm_(XA, Bt, alpha = alpha, beta = 0)
         if self._int8(X):
-            from ..kernels import int8_lora as _i8
+            i8 = _int8_kernels()
             wq, ws = self._codes()
             if W is not None and _is_transposed(W):
-                result = _i8.int8_lora_dgrad(X, wq, ws, None, delta)
+                result = i8.int8_lora_dgrad(X, wq, ws, None, delta)
             else:
-                result = _i8.int8_lora_fwd(X, wq, ws, delta)
+                result = i8.int8_lora_fwd(X, wq, ws, delta)
         else:
             result = delta.add_(super().matmul(X, W))
         return result if out is None else out.copy_(result)
 
     def dgrad_accum(self, dY, W, delta):
         if self._int8(dY):
-            from ..kernels import int8_lora as _i8
             wq, ws = self._codes()
-            return _i8.int8_lora_dgrad(dY, wq, ws, None, delta)
+            return _int8_kernels().int8_lora_dgrad(dY, wq, ws, None, delta)
         return delta.add_(super().matmul(dY, W.t()))
 
     def dgrad(
@@ -1014,9 +1066,8 @@ class GgufInt8PackedState(GgufPackedState):
         if W is None:
             W = self.packed
         if self._int8(dY2):
-            from ..kernels import int8_lora as _i8
             wq, ws = self._codes()
-            result = _i8.int8_lora_dgrad(dY2, wq, ws, None, None)
+            result = _int8_kernels().int8_lora_dgrad(dY2, wq, ws, None, None)
         else:
             result = super().matmul(dY2, W.t())
         return result.view(*shape[:-1], result.shape[-1])
