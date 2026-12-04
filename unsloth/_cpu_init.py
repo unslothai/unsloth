@@ -408,10 +408,26 @@ class UnslothTrainingArguments(_SFTConfig):
             unmark_muon,
         )
 
+        from unsloth.optimizers.adamw_4bit import (
+            is_adamw_4bit,
+            is_adamw_4bit_marked,
+            mark_adamw_4bit,
+            unmark_adamw_4bit,
+        )
+
+        # optim = "adamw_4bit_unsloth" (not a transformers name): build with the adamw_torch placeholder and mark it,
+        # as the GPU class does; the 4-bit AdamW steps with torch ops on CPU.
+        adamw_4bit = is_adamw_4bit(kwargs.get("optim", None))
+        if adamw_4bit:
+            kwargs["optim"] = "adamw_torch"
         muon = is_muon(kwargs.get("optim", None))
         if muon:
             kwargs["optim"] = _MUON_PLACEHOLDER
         super().__init__(*args, **kwargs)
+        if adamw_4bit or is_adamw_4bit_marked(self):
+            mark_adamw_4bit(self)
+        else:
+            unmark_adamw_4bit(self)
         if muon or is_muon_marked(self):
             mark_muon(self)
         else:

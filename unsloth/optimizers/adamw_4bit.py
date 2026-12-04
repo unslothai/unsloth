@@ -522,6 +522,11 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
 def mark_adamw_4bit(training_args):
     training_args._unsloth_adamw_4bit = True
+    optim = getattr(training_args, "optim", None)
+    if str(getattr(optim, "value", optim)).strip().lower() == "adamw_torch_fused":
+        # The CPU backend (unsloth_zoo normalize_cpu_training_arguments) swaps the adamw_torch placeholder for
+        # adamw_torch_fused while the arguments are built; put the placeholder back so the marker still counts.
+        training_args.optim = type(optim)(_PLACEHOLDER) if hasattr(optim, "value") else _PLACEHOLDER
     if not is_adamw_4bit_marked(training_args):
         optim_args = getattr(training_args, "optim_args", None)
         marker = f"{_MARKER}=1"  # key=value: transformers' optim_args parser splits on "="
