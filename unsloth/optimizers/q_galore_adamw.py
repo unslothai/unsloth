@@ -27,6 +27,17 @@ from .q_galore_projector import (
 
 __all__ = ["QGaLoreAdamW8bit", "install_weight_quant_hooks"]
 
+
+def _bf16_sr_enabled():
+    from .bf16_stochastic_rounding import bf16_stochastic_rounding_enabled
+    return bf16_stochastic_rounding_enabled()
+
+
+def _round_into(dst, src, generator):
+    from .bf16_stochastic_rounding import stochastic_round_to_bf16_
+    stochastic_round_to_bf16_(dst, src, generator)
+
+
 _WEIGHT_GRID = "weight_quant_grid"
 
 try:
@@ -256,6 +267,16 @@ class QGaLoreAdamW8bit(Optimizer2State):
                         )
 
                 stochastic = has_weight_quant and group.get("stochastic_round", True)
+                # Without weight quantization (the default) a bfloat16 weight takes the projected-back update in
+                # float32 and is rounded back stochastically, as Unsloth's bfloat16 stochastic rounding does for
+                # other optimizers; round to nearest dropped updates below the weight's spacing.
+                sr_weight = (
+                    not has_weight_quant
+                    and "rank" in group
+                    and p.dtype == torch.bfloat16
+                    and group.get("stochastic_round", True)
+                    and _bf16_sr_enabled()
+                )
                 fp32_sum = None
                 full_rank_grad = p.grad
                 try:
@@ -287,7 +308,10 @@ class QGaLoreAdamW8bit(Optimizer2State):
                         # Exact grid values, not the 16-bit image, so a zero update requantizes to the same codes.
                         if has_weight_quant and p._q_scales is not None:
                             fp32_sum = _grid_values(p._saved_data, p._q_scales, p._q_zeros)
-                        elif stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
+                        elif (stochastic or sr_weight) and p._saved_data.dtype in (
+                            torch.float16,
+                            torch.bfloat16,
+                        ):
                             fp32_sum = p._saved_data.float()
                 except BaseException:
                     # auto_find_batch_size catches an OOM here and retries the step.
@@ -307,6 +331,13 @@ class QGaLoreAdamW8bit(Optimizer2State):
 
                     target.add_(update)
                     p.data = p._saved_data
+                    if sr_weight and fp32_sum is not None:
+                        _round_into(
+                            p.data,
+                            fp32_sum,
+                            self._requant_generator(fp32_sum.device, gindex, pindex, state["step"]),
+                        )
+                        fp32_sum = None
                     # A loop-local name outlives the iteration (+64 MiB).
                     del update, target
                     p.grad = full_rank_grad

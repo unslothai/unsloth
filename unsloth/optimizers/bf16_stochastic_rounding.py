@@ -1732,8 +1732,8 @@ class _MuonRounding:
             )
             done = {id(p) for p in fused if id(p) not in left}
             params = [p for p in params if id(p) not in done]
-        if params and _cpu_group(optimizer, group):
-            params = _cpu_adamw_step(optimizer, group, params, seed)
+        # Not zoo's CPU step: it rounds bfloat16 moments to nearest, so exp_avg_sq would freeze (v * beta2
+        # rounds back to v). The float32 copy below stores the moments with stochastic rounding.
         for p in params:
             state = optimizer.state.get(p)
             if state:
