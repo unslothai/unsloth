@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Row-sharded trainable input embedding under native FSDP2 (opt in: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1).
-
-The split input embedding unit (a trainable table, its own FSDP2 unit) normally all-gathers the whole table for
-every forward (vocab x hidden in the gather dtype: 1.16 GiB for 151936 x 4096 bf16) and its backward builds a
-whole-table gradient that is then reduce-scattered. Here the unit is never gathered: every rank keeps its FSDP2
-shard (a contiguous block of rows), all ranks' token ids are all-gathered (a few KiB), each rank looks up the rows
-it owns, and a reduce-scatter of the [world, tokens, hidden] partial embeddings hands every rank its own tokens'
-embeddings (torchtitan's row-sharded embedding, Megatron's VocabParallelEmbedding over the data parallel group).
-Backward all-gathers the output gradients and scatter-adds the owned rows into the shard's gradient, divided by
-the world size like FSDP2's averaging reduce-scatter. The parameter stays FSDP2's sharded DTensor, so the
-optimizer, clipping, saves and checkpoints see exactly what they see without this."""
+"""Row-sharded input embedding (torchtitan/Megatron style): each rank looks up its rows; the table is never gathered."""
 
 import torch
 import torch.nn as nn
@@ -27,7 +17,6 @@ __all__ = [
 
 ROW_SHARDED_MARK = "_unsloth_fsdp2_row_sharded_embedding"
 ROW_SHARDED_ENV = "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING"
-# Engagement counters, read by tests.
 ROW_SHARDED_CALLS = {"forward": 0, "backward": 0, "plain": 0}
 _FSDP_FORWARD_HOOKS = ("_pre_forward_hook_handle", "_post_forward_hook_handle")
 
@@ -46,7 +35,6 @@ def row_sharded_embedding_problem(
     mesh,
     cpu_offload = False,
 ):
-    """None when `table` (an FSDP2 unit) can serve lookups from its shard; else why not."""
     if not isinstance(table, nn.Embedding):
         return "it is not an nn.Embedding"
     # The FSDP2 class wraps the original one: only a plain nn.Embedding (Gemma's scaled one multiplies in forward).
@@ -89,7 +77,6 @@ def _all_gather(t, group, world):
 
 
 def _reduce_scatter(t, group, world):
-    """Sum over ranks of t [world * n, ...], this rank's [n, ...] block."""
     import torch.distributed as dist
 
     n = t.shape[0] // world
@@ -111,12 +98,10 @@ class _RowShardedLookup(torch.autograd.Function):
         n = ids.numel()
         counts = torch.tensor([n], device = ids.device, dtype = torch.int64)
         counts = _all_gather(counts, group, world)
-        longest = int(
-            counts.max()
-        )  # one small host sync per forward: every rank pads to the longest
+        longest = int(counts.max())
         padded = ids.new_full((longest,), -1)
         padded[:n] = ids.reshape(-1)
-        every = _all_gather(padded, group, world)  # [world * longest]
+        every = _all_gather(padded, group, world)
         rows = weight.shape[0]
         local = every - lo
         owned = (every >= 0) & (local >= 0) & (local < rows)
@@ -136,7 +121,7 @@ class _RowShardedLookup(torch.autograd.Function):
         world, longest = ctx.world, ctx.longest
         padded = grad.new_zeros((longest, grad.shape[-1]))
         padded[: ctx.n] = grad.reshape(ctx.n, -1)
-        every = _all_gather(padded, ctx.group, world)  # [world * longest, hidden]
+        every = _all_gather(padded, ctx.group, world)
         keep = owned
         if ctx.padding_idx is not None:
             keep = keep & (index != ctx.padding_idx - ctx.lo)
@@ -175,7 +160,6 @@ def install_row_sharded_embedding(
     mesh,
     param_dtype = None,
 ):
-    """Serve `table`'s lookups from its FSDP2 shard; returns the row range this rank owns."""
     import torch.distributed as dist
 
     weight = table._parameters["weight"]

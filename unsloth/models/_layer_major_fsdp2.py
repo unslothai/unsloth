@@ -107,7 +107,6 @@ def fsdp2_decoder_units(root):
 
 
 INPUT_UNIT_MARK = "_unsloth_fsdp2_input_embedding_unit"
-# A row-sharded input embedding (fsdp2_row_embedding) is never gathered: windows leave it alone.
 ROW_SHARDED_MARK = "_unsloth_fsdp2_row_sharded_embedding"
 
 

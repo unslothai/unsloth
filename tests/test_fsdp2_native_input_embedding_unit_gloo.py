@@ -295,9 +295,6 @@ _ROW = {**_ON, "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING": "1"}
 
 @pytest.mark.parametrize("case", ["full", "lora", "ga_skip", "ga_each", "ga_defer", "layer_major"])
 def test_row_sharded_input_embedding_is_never_gathered_and_trains_alike(case):
-    """UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1: lookups from each rank's rows, no table all-gather in forward (the
-    weight is still the sharded DTensor when the first block runs) and no whole-table gradient; losses and
-    gradients match the gathered split unit up to summation order."""
     pytest.importorskip("transformers")
     if case == "lora":
         pytest.importorskip("peft")
@@ -315,8 +312,7 @@ def test_row_sharded_input_embedding_is_never_gathered_and_trains_alike(case):
             r["row_calls"],
         )
         assert r["row_calls"]["plain"] == 0, (rank, r["row_calls"])
-        assert r["table_unshards"] == 0, (rank, r["table_unshards"])  # never all-gathered
-        # User forward hooks on the table (NEFTune, require-grads) still run.
+        assert r["table_unshards"] == 0, (rank, r["table_unshards"])
         assert r["lookup_hook_calls"] == s["lookup_hook_calls"] == n, (rank, r, s)
         assert r["sharded_at_embedding_backward"] == [True] * n, rank
         assert s["table_unshards"] > 0, (rank, s["table_unshards"])

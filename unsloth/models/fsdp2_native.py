@@ -2033,8 +2033,7 @@ def _trainable_input_embedding(model, units, fraction):
 
 
 def _maybe_row_shard_input_embedding(table, mesh, mp_policy, config):
-    """UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1: the split input embedding unit serves lookups from its shard and is
-    never gathered (fsdp2_row_embedding). Every rank decides alike: the inputs are the agreed layout and the env."""
+    """Row-shard the split input embedding when requested; every rank must decide alike (collectives)."""
     from .fsdp2_row_embedding import (
         install_row_sharded_embedding,
         row_sharded_embedding_problem,
