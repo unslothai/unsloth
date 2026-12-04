@@ -229,6 +229,12 @@ def test_generate_hands_yielded_groups_to_the_background_and_takes_them_back_at_
     # on a streaming load, instead of releasing the step graph's memory)
     early = src.index('reason = "an edit (the encoder yields to it)"')
     assert guard < early < src.index("if extra_mib > 0 and guard_reference_pixels > 0:", guard)
+    # what it freed counts toward the request's own release (unless the live shortfall, read after it, set that)
+    credit = src.index("extra_mib = max(0, int(extra_mib) - te_yield_mib)", early)
+    assert src.index("te_yield_mib = 0  # read after the yield", early) < credit
+    assert credit < src.index(
+        "restore_resident = release_resident_groups(state.pipe, extra_mib, logger)", early
+    )
 
 
 def test_a_lend_pauses_the_re_pin_and_the_next_request_takes_what_is_left(te):
@@ -259,3 +265,41 @@ def test_teardown_stops_the_re_pin_and_drops_its_encoders(te):
     assert not job.thread.is_alive() and job.pending == []
     assert getattr(te.pipe, dm._BG_RESTORE_ATTR) is None
     assert te.repinned == []
+
+
+def test_the_re_pin_pauses_when_another_consumer_takes_the_room(te, monkeypatch):
+    monkeypatch.setattr(dm, "_BG_RESTORE_CHUNK_MIB", 128)
+    te.encoder._unsloth_resident_device = torch.device("cuda", 0)
+    free = [4096]
+
+    def keep(
+        module,
+        room,
+        device,
+        logger = None,
+        only = None,
+        last = None,
+    ):
+        for g in te.groups:
+            if id(g) in only:
+                g._unsloth_resident = True
+        te.repinned.append(len(only))
+        free[0] -= 128
+        if len(te.repinned) == 2:
+            free[0] -= 2048  # another model loads beside it
+        return 128
+
+    monkeypatch.setattr(dm, "_keep_groups_resident", keep)
+    monkeypatch.setattr(dm, "_bg_restore_free_mib", lambda device: free[0])
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None, raising = False)
+    import core.inference.diffusion_cuda_graph as cg
+
+    monkeypatch.setattr(cg, "synchronize_outside_capture", lambda device: None)
+    restore = dm.release_resident_groups(te.pipe, 512, encoders_only = True)
+    lock = threading.Lock()
+    assert dm.restore_in_background(te.pipe, restore, lock = lock, busy = lambda: False)
+    _wait(getattr(te.pipe, dm._BG_RESTORE_ATTR))
+    assert te.repinned == [1, 1]
+    with lock:
+        left = dm.take_background_restore(te.pipe)
+    assert left is not None and sum(len(ids) for _m, ids in left.parts) == 2

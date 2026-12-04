@@ -6197,6 +6197,14 @@ _BG_RESTORE_CHUNK_MIB = 256
 # Quiet time after a request before the first chunk: back-to-back requests keep streaming as without residency.
 _BG_RESTORE_QUIET_S = 0.25
 _BG_RESTORE_POLL_S = 0.02
+# Free memory lost since the first chunk beyond what the re-pin itself took: another consumer is on the card.
+_BG_RESTORE_DRIFT_MIB = 256
+
+
+def _bg_restore_free_mib(device: Any) -> Optional[int]:
+    from .diffusion_te_residency import live_free_mib
+    live = live_free_mib(device)
+    return None if live is None else int(live[0])
 
 
 class _BackgroundRestore:
@@ -6223,6 +6231,7 @@ class _BackgroundRestore:
         except Exception:  # noqa: BLE001 - no CUDA: nothing to select
             self.cuda_index = None
         self.restored_mib = 0
+        self.free_at_start: Optional[int] = None
         self.flushed = False
         self.thread = threading.Thread(target = self._run, name = "unsloth-te-restore", daemon = True)
 
@@ -6254,6 +6263,25 @@ class _BackgroundRestore:
             budget -= sum(sum(_storage_nbytes(t)) for t in _resident_tensors(group))
             if budget <= 0:
                 break
+        device = module._unsloth_resident_device
+        free = _bg_restore_free_mib(device) if torch.device(device).type == "cuda" else None
+        if free is not None:
+            if self.free_at_start is None:
+                self.free_at_start = free
+            chunk_mib = ((_BG_RESTORE_CHUNK_MIB << 20) - budget) >> 20
+            if (
+                free + self.restored_mib < self.free_at_start - _BG_RESTORE_DRIFT_MIB
+                or free - chunk_mib < _DECODE_SLACK_MIB
+            ):
+                # the next request takes what is left (take_background_restore) and hands it back at its end
+                self.stop.set()
+                if self.logger is not None:
+                    self.logger.info(
+                        "diffusion.memory: background re-pin paused, %d MiB free (%d MiB at its start)",
+                        free,
+                        self.free_at_start,
+                    )
+                return False
         self.restored_mib += _keep_groups_resident(
             module,
             module._unsloth_resident_room,

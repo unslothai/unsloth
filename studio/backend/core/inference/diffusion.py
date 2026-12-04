@@ -18306,6 +18306,7 @@ class DiffusionBackend:
                     # still streamed after an edit: this request streams them (as without residency), then they
                     # go back to the background re-pin with whatever it yields itself
                     te_bg_left = take_background_restore(state.pipe)
+                    te_yield_mib = 0
                     if (
                         extra_mib > 0
                         and (
@@ -18318,17 +18319,16 @@ class DiffusionBackend:
                         # An edit on a load whose encoder groups are resident only because they can yield: stream
                         # every one first, so the guard below decides on the card a streaming load holds (it parks
                         # the idle VAE there, rather than releasing the step graph's memory)
-                        te_bg_left = _chain_restores(
-                            te_bg_left,
-                            release_resident_groups(
-                                state.pipe,
-                                resident_group_mib(state.pipe),
-                                logger,
-                                reason = "an edit (the encoder yields to it)",
-                                device = guard_target.torch_device,
-                                encoders_only = True,
-                            ),
+                        te_yield = release_resident_groups(
+                            state.pipe,
+                            resident_group_mib(state.pipe),
+                            logger,
+                            reason = "an edit (the encoder yields to it)",
+                            device = guard_target.torch_device,
+                            encoders_only = True,
                         )
+                        te_yield_mib = int(getattr(te_yield, "released_mib", 0) or 0)
+                        te_bg_left = _chain_restores(te_bg_left, te_yield)
 
                     # The measured row the placement was sized from: the load's reserve, else the same row the plan read.
                     guard_flux3_denoise = _flux3_guard_denoise_mib(
@@ -18398,6 +18398,10 @@ class DiffusionBackend:
                             short = live_reference_shortfall_mib(
                                 state.pipe, reference_need, guard_target.torch_device
                             )
+                            if short is not None:
+                                te_yield_mib = (
+                                    0  # read after the yield: it already counts the encoder
+                                )
                             # never looser than the activation guard below
                             if short is not None and short < extra_mib:
                                 fits = image_activation_verdict(
@@ -18418,6 +18422,9 @@ class DiffusionBackend:
                                         guard_vae_park_mib = 0
                                     else:
                                         extra_mib = 0
+                    if te_yield_mib:
+                        # what the yielded encoder freed counts toward the request's release
+                        extra_mib = max(0, int(extra_mib) - te_yield_mib)
                     if (
                         extra_mib > 0
                         and guard_condition_pixels > 0
