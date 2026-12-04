@@ -1001,6 +1001,43 @@ def int8_convrot_te_runs_fp16(
     return use_int8
 
 
+def explicit_int8_fp8_fallback_reason(fam: Any, target: Any, fp8_reason: str) -> str:
+    """Refusal for an explicit int8 encoder whose fp8 fallback cannot run on ``target``: names int8, not fp8."""
+    import os
+
+    name = str(getattr(fam, "name", fam) or "").strip().lower()
+    hosts_file = bool(TE_INT8_CONVROT_FILES.get(name))
+    no_bf16_cuda = False
+    cap = ""
+    try:
+        import torch
+        no_bf16_cuda = (
+            getattr(target, "device", None) == "cuda"
+            and getattr(target, "dtype", None) is not torch.bfloat16
+        )
+        if no_bf16_cuda and torch.cuda.is_available():
+            major, minor = torch.cuda.get_device_capability(getattr(target, "index", None) or 0)
+            cap = f" (sm_{major}{minor})"
+    except Exception:  # noqa: BLE001
+        cap = ""
+    if hosts_file and no_bf16_cuda:
+        raw = (os.environ.get(TE_INT8_FP16_ENV) or "").strip().lower()
+        if name in _TE_INT8_FP16_FAMILIES and raw in ("0", "false", "no", "off"):
+            why = f"{TE_INT8_FP16_ENV}={raw} turns off the hosted int8 ConvRot text encoder on GPUs without bf16"
+        else:
+            why = (
+                f"the hosted int8 ConvRot text encoder for {name} is enabled only on GPUs that compute in bf16 "
+                "(NVIDIA Ampere sm_80 or newer) and on Apple Silicon, not in float16 compute, which this GPU"
+                f"{cap} uses (it has no bf16)"
+            )
+        return f"{why}; int8's fp8 fallback needs bf16 as well"
+    if hosts_file:
+        why = f"the hosted int8 ConvRot text encoder for {name} does not run on this device"
+    else:
+        why = f"int8 has no measured keep-bf16 schedule for {name}"
+    return f"{why}, so int8 would run as fp8, and {fp8_reason}"
+
+
 def hosted_int8_convrot_te_runs_on(fam: Any, target: Any) -> bool:
     """Whether an explicit int8 encoder request on ``fam`` loads the hosted int8 ConvRot file on ``target`` without the
     fp8 fallback: the family hosts the file (and the lm_head trim it needs is on) and the device runs it as plain

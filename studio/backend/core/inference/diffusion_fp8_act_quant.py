@@ -10,6 +10,7 @@ import contextlib
 import os
 import threading
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FAST_QUANT_ENV = "UNSLOTH_MODELOPT_FP8_FAST_QUANT"
 FP8_E4M3_MAX = 448.0
@@ -162,7 +163,7 @@ def quantize_static(x2: Any, scale: Any) -> Optional[Any]:
         or not x2.is_contiguous()
         or x2.dtype not in (torch.bfloat16, torch.float16, torch.float32)
         or scale.device != x2.device
-        or torch.compiler.is_compiling()
+        or _thread_compiling()
     ):
         return None
     if not ready(x2.device):

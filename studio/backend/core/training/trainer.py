@@ -539,12 +539,52 @@ def _loftq_peft_kwargs(use_loftq) -> dict:
     return {"init_lora_weights": "loftq", "loftq_config": {"loftq_bits": 4, "loftq_iter": 1}}
 
 
+def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
+    if getattr(tokenizer, "chat_template", None) or kwargs.get("trust_remote_code"):
+        return tokenizer
+    try:
+        from transformers.utils import cached_file
+        path = cached_file(
+            lookup_name,
+            "tokenizer-compat/chat_template.jinja",
+            token = hf_token,
+            revision = kwargs.get("revision"),
+            local_files_only = bool(kwargs.get("local_files_only")),
+            _raise_exceptions_for_missing_entries = False,
+            _raise_exceptions_for_connection_errors = False,
+        )
+        if path:
+            with open(path, "r", encoding = "utf-8") as f:
+                tokenizer.chat_template = f.read() or None
+    except Exception:
+        pass
+    return tokenizer
+
+
+def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
+    from transformers import AutoTokenizer
+    try:
+        return _with_compat_chat_template(
+            AutoTokenizer.from_pretrained(name, token = hf_token, **kwargs), name, hf_token, **kwargs
+        )
+    except Exception:
+        # Qwen4: a Hub id's root tokenizer is tiktoken remote code that only converts from a local folder.
+        if kwargs.get("trust_remote_code") or kwargs.get("subfolder"):
+            raise
+        try:
+            return AutoTokenizer.from_pretrained(
+                name, token = hf_token, subfolder = "tokenizer-compat", **kwargs
+            )
+        except Exception:
+            pass
+        raise
+
+
 def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
     """AutoTokenizer for *lookup_name*. A PEFT adapter saved without tokenizer files falls back
     to the base it names, as Unsloth's own adapter loader does (#13140)."""
-    from transformers import AutoTokenizer
     try:
-        return AutoTokenizer.from_pretrained(lookup_name, token = hf_token, **kwargs)
+        return _load_root_or_compat_tokenizer(lookup_name, hf_token, **kwargs)
     except Exception:
         from utils.models.model_config import get_base_model_from_lora_identifier
 
@@ -554,7 +594,7 @@ def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
         # The adapter's revision and subfolder do not apply to its base repo.
         kwargs.pop("revision", None)
         kwargs.pop("subfolder", None)
-        return AutoTokenizer.from_pretrained(base, token = hf_token, **kwargs)
+        return _load_root_or_compat_tokenizer(base, hf_token, **kwargs)
 
 
 class UnslothTrainer:

@@ -29,6 +29,7 @@ _LAYOUT = {
     "qwen3_5_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "lfm2_moe": ("feed_forward", ("w1", "w3", "w2")),
     "glm5_next_text": ("mlp", ("gate_proj", "up_proj", "down_proj")),
+    "qwen4_exp_text": ("mlp", ("gate_proj", "up_proj", "down_proj")),
 }
 
 
@@ -84,6 +85,8 @@ def _model(arch):
         return Lfm2MoeForCausalLM(config)
     if arch == "glm5_next_text":
         return _glm5_next_model()
+    if arch == "qwen4_exp_text":
+        return _qwen4_exp_model()
     pytest.importorskip("transformers.models.qwen3_5_moe")
     from transformers import Qwen3_5MoeForCausalLM
     from transformers.models.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeTextConfig
@@ -106,6 +109,49 @@ def _model(arch):
         shared_expert_intermediate_size = 32,
     )
     return Qwen3_5MoeForCausalLM(config)
+
+
+def _qwen4_exp_model():
+    pytest.importorskip("transformers.models.qwen4_exp")
+    from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
+    from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
+
+    config = Qwen4ExpTextConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        num_hidden_layers = LAYERS,
+        layer_types = ["linear_attention", "full_attention"],
+        full_attention_interval = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        linear_num_key_heads = 1,
+        linear_num_value_heads = 2,
+        linear_key_head_dim = 16,
+        linear_value_head_dim = 16,
+        num_experts = E,
+        num_experts_per_tok = 2,
+        moe_intermediate_size = I,
+        shared_expert_intermediate_size = 32,
+        ple_layer_ids = [],
+        hc_count = 2,
+        hc_lowrank = 8,
+        indexer_n_heads = 1,
+        indexer_kv_heads = 1,
+        indexer_head_dim = 32,
+        indexer_budget = 8,
+        indexer_compress_ratio = 4,
+        ngram_vocab_size_base = 97,
+        ple_embed_dim = H,
+        rope_parameters = {
+            "rope_type": "default",
+            "rope_theta": 10000.0,
+            "mrope_section": [3, 3, 2],
+            "mrope_interleaved": True,
+            "partial_rotary_factor": 0.25,
+        },
+    )
+    return Qwen4ExpForCausalLM(config)
 
 
 def _glm5_next_model():
@@ -238,7 +284,9 @@ def _rewrite(model, adapter, tmp_path):
     return load_file(os.path.join(out, "adapter_model.safetensors")), config
 
 
-@pytest.mark.parametrize("arch", ["qwen3_moe", "qwen3_5_moe", "lfm2_moe", "glm5_next_text"])
+@pytest.mark.parametrize(
+    "arch", ["qwen3_moe", "qwen3_5_moe", "lfm2_moe", "glm5_next_text", "qwen4_exp_text"]
+)
 def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
     model, adapter = _peft_model(arch, tmp_path)
     tensors, config = _rewrite(model, adapter, tmp_path)

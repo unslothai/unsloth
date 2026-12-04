@@ -1,0 +1,437 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""optim = "adamw_4bit_unsloth" (unsloth/optimizers/adamw_4bit.py, unsloth/kernels/adamw_4bit.py)."""
+
+import copy
+import math
+
+import pytest
+import torch
+from real_accelerator import has_real_cuda
+
+from unsloth.optimizers import adamw_4bit as A
+
+D = torch.float64
+
+
+# ---------------------------------------------------------------------------------------------------
+# float64 oracle, written independently of the module: bucketize on midpoints, log-space rounding for v
+# ---------------------------------------------------------------------------------------------------
+_LV = torch.tensor([2.0 ** (-A._V_RANGE_LOG2 * (15 - c) / 15) for c in range(16)], dtype = D)
+_NF4 = torch.tensor(A._NF4, dtype = D)
+
+
+def _oracle_step(
+    p,
+    g,
+    m_hat,
+    v_hat,
+    t,
+    lr,
+    seed,
+    b1 = 0.9,
+    b2 = 0.999,
+    eps = 1e-8,
+    wd = 0.0,
+):
+    """One AdamW step from dequantized state (2-D weight, column-aware sqrt(v) normalizer, stochastic
+    level choice from the module's hash bits); returns new p and the requantized m, v (dequantized)."""
+    m = b1 * m_hat + (1 - b1) * g
+    v = b2 * v_hat + (1 - b2) * g * g
+    p = p * (1 - lr * wd) - lr / (1 - b1**t) * m / ((v / (1 - b2**t)).sqrt() + eps)
+    s = v.sqrt()
+    rows, cols = s.shape
+    blockmax = (
+        s.view(rows, cols // 128, 128).amax(2, keepdim = True).expand(-1, -1, 128).reshape(rows, cols)
+    )
+    n = torch.minimum(blockmax, s.amax(0, keepdim = True))
+    z = torch.where(n > 0, s / torch.where(n > 0, n, 1), 0)
+    k = torch.searchsorted(_LV, z.contiguous(), right = True).sub(1).clamp(0, 15)
+    lo, hi = _LV[k], _LV[(k + 1).clamp(max = 15)]
+    prob = torch.where(hi > lo, (z - lo) / (hi - lo), 0)
+    u = (A._hash(torch.arange(s.numel()).view(s.shape), seed) >> 8).to(D) / 2**24
+    sq = _LV[k + (u < prob).long()] * n
+    r = (m / (sq + eps)).view(-1, 128)
+    rmax = r.abs().amax(1, keepdim = True)
+    y = torch.where(rmax > 0, r / torch.where(rmax > 0, rmax, 1), 0)
+    mq = _NF4[torch.bucketize(y, (_NF4[1:] + _NF4[:-1]) / 2)] * rmax
+    return p, (mq.view(m.shape) * (sq + eps)), sq * sq
+
+
+def _grads(
+    shape,
+    steps,
+    seed = 0,
+):
+    gen = torch.Generator().manual_seed(seed)
+    # heavy tailed per-column and per-row scales, as real weight gradients have
+    col = torch.exp(torch.randn(shape[-1], generator = gen, dtype = D) * 2)
+    row = torch.exp(torch.randn(shape[0], 1, generator = gen, dtype = D))
+    return [torch.randn(shape, generator = gen, dtype = D) * 1e-4 * col * row for _ in range(steps)]
+
+
+def test_torch_path_matches_float64_oracle():
+    shape, lr = (64, 256), 1e-3
+    gs = _grads(shape, 8)
+    p = torch.nn.Parameter(torch.zeros(shape))
+    opt = A.AdamW4bit([p], lr = lr, weight_decay = 0.0, min_4bit_numel = 1)
+    opt._use_triton = False
+    opt._seed = lambda step, index: 99 + int(step)
+    pr = torch.zeros(shape, dtype = D)
+    m_hat = torch.zeros(shape, dtype = D)
+    v_hat = torch.zeros(shape, dtype = D)
+    for t, g in enumerate(gs, 1):
+        p.grad = g.float()
+        opt.step()
+        pr, m_hat, v_hat = _oracle_step(pr, g, m_hat, v_hat, t, lr, seed = 99 + t)
+        rel = (p.detach().double() - pr).norm() / pr.norm()
+        assert rel < 1e-5, (t, float(rel))
+    st = opt.state[p]
+    assert st["m_codes"].dtype == torch.uint8 and st["v_codes"].numel() == p.numel() // 2
+    assert st["v_col"].shape == (256,)
+
+
+def _linear_v_map_step(
+    m,
+    v,
+    g,
+    t,
+    b1 = 0.9,
+    b2 = 0.999,
+    eps = 1e-8,
+):
+    # torchao AdamW4bit's second moment map: levels 1/16 .. 1 of the block max, no zero
+    m = b1 * m + (1 - b1) * g
+    v = b2 * v + (1 - b2) * g * g
+    u = (m / (1 - b1**t)) / ((v / (1 - b2**t)).sqrt() + eps)
+    vb = v.view(-1, 128)
+    vmax = vb.amax(1, keepdim = True).clamp_min(1e-300)
+    lin = torch.linspace(0, 1, 17, dtype = D)[1:]
+    v = (lin[torch.bucketize(vb / vmax, (lin[1:] + lin[:-1]) / 2)] * vmax).view(v.shape)
+    return m, v, u
+
+
+def test_update_size_kept_where_linear_v_map_shrinks_it():
+    """The 4-bit format keeps AdamW's step size; a linear v map (negative control) shrinks it."""
+    shape, lr, steps = (32, 512), 1.0, 30
+    gs = _grads(shape, steps, seed = 1)
+    p = torch.nn.Parameter(torch.zeros(shape))
+    opt = A.AdamW4bit([p], lr = lr, weight_decay = 0.0, min_4bit_numel = 1)
+    opt._use_triton = False
+    m = torch.zeros(shape, dtype = D)
+    v = torch.zeros(shape, dtype = D)
+    ml, vl = m.clone(), v.clone()  # negative control: a linear v map
+    ours, control = [], []
+    for t, g in enumerate(gs, 1):
+        m = 0.9 * m + 0.1 * g
+        v = 0.999 * v + 0.001 * g * g
+        exact = (m / (1 - 0.9**t)) / ((v / (1 - 0.999**t)).sqrt() + 1e-8)
+        with torch.no_grad():
+            p.zero_()
+        p.grad = g.float()
+        opt.step()
+        u = -p.detach().double()
+        ml, vl, ul = _linear_v_map_step(ml, vl, g, t)
+        if t > 10:
+            ours.append(float((u * exact).sum() / exact.norm() ** 2))
+            control.append(float((ul * exact).sum() / exact.norm() ** 2))
+    mean = sum(ours) / len(ours)
+    assert 0.93 < mean < 1.07, mean
+    assert sum(control) / len(control) < 0.9, control
+
+
+def test_outlier_columns_keep_update_size():
+    """Gradients with a few 100x columns (inputs with massive activations): the column maxima keep the other
+    columns' updates; with block maxima only they shrink to about half (negative control below)."""
+    shape, steps = (32, 512), 30
+    gen = torch.Generator().manual_seed(3)
+    col = torch.ones(shape[1], dtype = D)
+    col[torch.randperm(shape[1], generator = gen)[:4]] = 100.0
+    mean = torch.randn(shape, generator = gen, dtype = D) * 0.3
+    gs = [(mean + torch.randn(shape, generator = gen, dtype = D)) * 1e-4 * col for _ in range(steps)]
+
+    def run(block_only):
+        p = torch.nn.Parameter(torch.zeros(shape))
+        opt = A.AdamW4bit([p], lr = 1.0, weight_decay = 0.0, min_4bit_numel = 1)
+        opt._use_triton = False
+        opt._columns = not block_only  # UNSLOTH_ADAMW_4BIT_COLUMNS=0
+        m = torch.zeros(shape, dtype = D)
+        v = torch.zeros(shape, dtype = D)
+        projs = []
+        for t, g in enumerate(gs, 1):
+            m = 0.9 * m + 0.1 * g
+            v = 0.999 * v + 0.001 * g * g
+            exact = (m / (1 - 0.9**t)) / ((v / (1 - 0.999**t)).sqrt() + 1e-8)
+            with torch.no_grad():
+                p.zero_()
+            p.grad = g.float()
+            opt.step()
+            u = -p.detach().double()
+            if t > 10:
+                projs.append(float((u * exact).sum() / exact.norm() ** 2))
+        return sum(projs) / len(projs)
+
+    assert 0.93 < run(False) < 1.07
+    assert run(True) < 0.8
+
+
+def test_zero_tiny_and_huge_blocks_stay_finite():
+    shape = (6, 1024)
+    p = torch.nn.Parameter(torch.zeros(shape))
+    opt = A.AdamW4bit([p], lr = 1e-3, weight_decay = 0.0)
+    opt._use_triton = False
+    gen = torch.Generator().manual_seed(0)
+    for t in range(20):
+        g = torch.zeros(shape)
+        g[1] = 1e-30  # g * g underflows to 0
+        g[2] = torch.randn(1024, generator = gen) * 1e-20
+        g[3, :64], g[3, 64:] = 1e3, 1e-20
+        g[4] = torch.randn(1024, generator = gen) * (1e-3 if t % 2 else 1e-12)
+        p.grad = g
+        opt.step()
+    assert torch.isfinite(p).all()
+    assert all(torch.isfinite(v).all() for k, v in opt.state[p].items() if v.is_floating_point())
+    assert (p[0] == 0).all() and (p[5] == 0).all()
+    assert p.abs().max() <= 20 * 1e-3 * 4
+
+
+def test_small_and_32bit_group_keep_float32_state():
+    big = torch.nn.Parameter(torch.randn(64, 128))
+    small = torch.nn.Parameter(torch.randn(10))
+    emb = torch.nn.Parameter(torch.randn(64, 128))
+    opt = A.AdamW4bit(
+        [{"params": [big, small]}, {"params": [emb], "optim_bits": 32}], min_4bit_numel = 1
+    )
+    for q in (big, small, emb):
+        q.grad = torch.randn_like(q)
+    opt.step()
+    assert "m_codes" in opt.state[big]
+    assert opt.state[small]["exp_avg"].dtype == torch.float32
+    assert "exp_avg" in opt.state[emb]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_state_dict_round_trip_keeps_dtypes_and_resumes_exactly(dtype):
+    torch.manual_seed(0)
+    gs = [torch.randn(32, 256) * 1e-3 for _ in range(6)]
+    p = torch.nn.Parameter(torch.randn(32, 256).to(dtype))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    for g in gs[:3]:
+        p.grad = g.to(dtype)
+        opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    w = p.detach().clone()
+    q = torch.nn.Parameter(w.clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    opt2._use_triton = False
+    opt2.load_state_dict(sd)
+    for k, v in opt.state[p].items():
+        assert opt2.state[q][k].dtype == v.dtype, k
+    if dtype is torch.float32:  # bfloat16 draws its rounding noise from per-optimizer generators
+        for g in gs[3:]:
+            p.grad = g.to(dtype)
+            q.grad = g.to(dtype)
+            opt.step()
+            opt2.step()
+        assert torch.equal(p, q)
+
+
+def test_optim_name_selects_adamw_4bit():
+    from transformers import Trainer
+    from unsloth.trainer import UnslothTrainingArguments
+
+    args = UnslothTrainingArguments(
+        output_dir = "unused", optim = "adamw_4bit_unsloth", report_to = "none"
+    )
+    assert str(getattr(args.optim, "value", args.optim)) == "adamw_torch"
+    assert A.is_adamw_4bit_marked(args)
+    cls, kwargs = Trainer.get_optimizer_cls_and_kwargs(args)
+    assert issubclass(cls, A.AdamW4bit) and kwargs["lr"] == args.learning_rate
+    args.optim_args = "unsloth_adamw_4bit=1,embedding_32bit=true"
+    assert Trainer.get_optimizer_cls_and_kwargs(args)[1]["embedding_32bit"] is True
+    args.optim_args = "unsloth_adamw_4bit=1,bogus=1"
+    with pytest.raises(ValueError, match = "bogus"):
+        Trainer.get_optimizer_cls_and_kwargs(args)
+    plain = UnslothTrainingArguments(output_dir = "unused", optim = "adamw_torch", report_to = "none")
+    assert not A.is_adamw_4bit_marked(plain)
+    assert Trainer.get_optimizer_cls_and_kwargs(plain)[0] is torch.optim.AdamW
+
+
+def test_embedding_32bit_moves_embeddings_by_size():
+    emb = torch.nn.Parameter(torch.randn(100, 128))
+    lin = torch.nn.Parameter(torch.randn(64, 128))
+    A.AdamW4bitFromTrainer._embedding_numels = (emb.numel(),)
+    try:
+        opt = A.AdamW4bitFromTrainer(
+            [{"params": [emb, lin], "weight_decay": 0.1}], embedding_32bit = True
+        )
+    finally:
+        A.AdamW4bitFromTrainer._embedding_numels = ()
+    assert [len(g["params"]) for g in opt.param_groups] == [1, 1]
+    assert opt.param_groups[1]["optim_bits"] == 32 and opt.param_groups[1]["weight_decay"] == 0.1
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_triton_matches_torch_path_and_one_launch(dtype):
+    torch.manual_seed(0)
+    shapes = [(16, 1024), (2048, 16), (64, 300), (10,)]
+    base = [torch.randn(s, device = "cuda") * 0.02 for s in shapes]
+    pk = [torch.nn.Parameter(b.clone().to(dtype)) for b in base]
+    pt = [torch.nn.Parameter(b.clone().to(dtype)) for b in base]
+    ok = A.AdamW4bit(
+        [{"params": pk[:2]}, {"params": pk[2:], "lr": 5e-4}], lr = 1e-3, min_4bit_numel = 1024
+    )
+    ot = A.AdamW4bit(
+        [{"params": pt[:2]}, {"params": pt[2:], "lr": 5e-4}], lr = 1e-3, min_4bit_numel = 1024
+    )
+    ot._use_triton = False
+    for _ in range(3):
+        gs = [torch.randn(s, device = "cuda").to(dtype) * 1e-3 for s in shapes]
+        for p, g in zip(pk, gs):
+            p.grad = g.clone()
+        for p, g in zip(pt, gs):
+            p.grad = g.clone()
+        ok.step()
+        ot.step()
+    # bfloat16 below sm80 takes the torch path by design
+    assert ok.kernel_calls == (3 if A._triton_dtype_ok(pk[0]) else 0) and ot.kernel_calls == 0
+    for a, b in zip(pk, pt):
+        sa, sb = ok.state[a], ot.state[b]
+        if "m_codes" in sa:
+            assert (sa["m_codes"] != sb["m_codes"]).float().mean() < 1e-3
+        tol = 4 * 2**-8 * b.abs().max().item() if dtype is torch.bfloat16 else 1e-6
+        assert (a.float() - b.float()).abs().max().item() <= tol
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_failed_kernel_falls_back_to_torch_path(monkeypatch):
+    from unsloth.kernels import adamw_4bit as K
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("Internal Triton PTX codegen error")
+
+    monkeypatch.setattr(K.MultiTensorPlan4bit, "launch", broken)
+    p = torch.nn.Parameter(torch.randn(64, 256, device = "cuda"))
+    q = torch.nn.Parameter(p.detach().clone())
+    opt = A.AdamW4bit([p], min_4bit_numel = 1)
+    ref = A.AdamW4bit([q], min_4bit_numel = 1)
+    ref._use_triton = False
+    g = torch.randn_like(p)
+    p.grad, q.grad = g.clone(), g.clone()
+    opt.step()
+    ref.step()
+    assert not opt._use_triton and torch.equal(p, q)
+
+
+def test_torch_seed_matches_kernel_seed():
+    # The multi-tensor kernel draws with seed(step, 0) + 2 * index; step 651018 puts seed(step, 0) near 2**30.
+    seeds = A._Seeds()
+    for step in (1, 651018):
+        for index in (0, 1, 100):
+            assert seeds(step, index) == seeds(step, 0) + 2 * index
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_late_kernel_compile_failure_does_not_replay_a_written_step(monkeypatch):
+    from unsloth.kernels import adamw_4bit as K
+
+    class Broken:
+        def warmup(self, *args, **kwargs):
+            raise RuntimeError("Internal Triton PTX codegen error")
+
+    monkeypatch.setattr(K, "_colcopy_kernel", Broken())
+    p = torch.nn.Parameter(torch.randn(64, 256, device = "cuda"))
+    q = torch.nn.Parameter(p.detach().clone())
+    opt = A.AdamW4bit([p], min_4bit_numel = 1)
+    ref = A.AdamW4bit([q], min_4bit_numel = 1)
+    ref._use_triton = False
+    for _ in range(2):
+        g = torch.randn_like(p)
+        p.grad, q.grad = g.clone(), g.clone()
+        opt.step()
+        ref.step()
+    assert not opt._use_triton and torch.equal(p, q)
+    assert all(torch.equal(opt.state[p][k], ref.state[q][k]) for k in ref.state[q] if k != "step")
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA (CPU installs swap in another trainer)")
+def test_embedding_learning_rate_keeps_embedding_32bit(tmp_path):
+    import types
+    import unsloth  # noqa: F401
+    from unsloth.trainer import UnslothTrainer, UnslothTrainingArguments
+
+    class Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(64, 128)
+            self.proj = torch.nn.Linear(128, 128, bias = False)
+            self.lm_head = torch.nn.Linear(128, 96, bias = False)
+
+        def get_input_embeddings(self):
+            return self.embed_tokens
+
+        def get_output_embeddings(self):
+            return self.lm_head
+
+    model = Tiny()
+    args = UnslothTrainingArguments(
+        output_dir = str(tmp_path),
+        optim = "adamw_4bit_unsloth",
+        optim_args = "embedding_32bit=true,min_4bit_numel=1024",
+        embedding_learning_rate = 1e-5,
+        report_to = "none",
+    )
+    names = [n for n, _ in model.named_parameters()]
+    stub = types.SimpleNamespace(
+        args = args, model = model, optimizer = None, optimizer_cls_and_kwargs = None,
+        get_decay_parameter_names = lambda m: names,
+    )  # fmt: skip
+    opt = UnslothTrainer.create_optimizer(stub)
+    full = {id(p) for g in opt.param_groups if g.get("optim_bits") == 32 for p in g["params"]}
+    assert type(opt).__name__ == "AdamW4bitFromTrainer"
+    assert full == {id(model.embed_tokens.weight), id(model.lm_head.weight)}
+
+
+def test_native_fsdp2_and_tp_refuse_4bit_adamw():
+    from types import SimpleNamespace
+
+    from unsloth import parallel_capabilities as PC
+
+    opt = A.AdamW4bit([torch.nn.Parameter(torch.zeros(4096))])
+    for what in ("fsdp2", "tp"):
+        with pytest.raises(Exception, match = "adamw_4bit_unsloth"):
+            PC.refuse_shard_unaware_optimizer(opt, what)
+    PC.refuse_shard_unaware_optimizer(
+        torch.optim.AdamW([torch.nn.Parameter(torch.zeros(4))]), "fsdp2"
+    )
+    marked = SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=1")
+    assert PC._optimizer_name(marked) == "adamw_4bit_unsloth"
+    assert (
+        PC._optimizer_name(SimpleNamespace(optim = "adamw_torch", optim_args = None)) == "adamw_torch"
+    )
+
+
+def test_build_training_args_marks_plain_hf_arguments(tmp_path):
+    import transformers
+
+    from unsloth.optimizers.muon import build_training_args
+
+    args = build_training_args(
+        transformers.TrainingArguments, output_dir = str(tmp_path), optim = "adamw_4bit_unsloth",
+        optim_args = "embedding_32bit=true", report_to = "none", use_cpu = True,
+    )  # fmt: skip
+    assert A.is_adamw_4bit_marked(args)
+    model = torch.nn.Sequential(torch.nn.Linear(128, 128))
+    trainer = transformers.Trainer(model = model, args = args)
+    opt = trainer.create_optimizer()
+    assert type(getattr(opt, "optimizer", opt)).__name__ == "AdamW4bitFromTrainer"
+    plain = build_training_args(
+        transformers.TrainingArguments,
+        output_dir = str(tmp_path),
+        optim = "adamw_torch",
+        report_to = "none",
+    )
+    assert not A.is_adamw_4bit_marked(plain)

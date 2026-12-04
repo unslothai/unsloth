@@ -1186,6 +1186,13 @@ def test_shared_settings_must_match(batching, tmp_path, fields):
     assert openai_fine_tuning._batch_for(head) == [head]
 
 
+def test_muon_requests_batch_together(batching, tmp_path):
+    head = _entry(tmp_path, "a", optim = "muon")
+    other = _entry(tmp_path, "b", optim = "muon")
+    batching.extend([head, other])
+    assert openai_fine_tuning._batch_for(head) == [head, other]
+
+
 def test_another_subject_or_account_is_never_batched(batching, tmp_path):
     import dataclasses
 
