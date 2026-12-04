@@ -29562,12 +29562,15 @@ class LlamaCppBackend:
                                     <= _budget_w
                                 ):
                                     # A NextN-only head is the main decode speedup: pay context.
-                                    if (
-                                        _engaged_is_mtp
-                                        and _arch_has_fast_mla_mtp(
-                                            getattr(self, "_architecture", None)
+                                    # Qwen4 (by name, as for the expert cache) always pays it.
+                                    if _engaged_is_mtp and (
+                                        (
+                                            _arch_has_fast_mla_mtp(
+                                                getattr(self, "_architecture", None)
+                                            )
+                                            and _ctx_w >= min(_ctx_wo, _FAST_MTP_MIN_CTX)
                                         )
-                                        and _ctx_w >= min(_ctx_wo, _FAST_MTP_MIN_CTX)
+                                        or self._moe_cache_on_any_spill(model_path)
                                     ):
                                         _both_fit_somewhere = True
                                         logger.info(

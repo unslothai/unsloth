@@ -194,3 +194,41 @@ def test_every_launch_gpu_holds_its_compute_reserve():
     )
     assert 8192 < held < free
     assert held * 4096 <= small_card_mib * 1024 * 1024 < (held + 256) * 4096
+
+
+def _last_value(cmd, name):
+    return cmd[len(cmd) - 1 - cmd[::-1].index(name) + 1] if name in cmd else None
+
+
+@pytest.mark.parametrize(
+    "identifier, n_ctx, kept",
+    [
+        ("unsloth/Qwen4-GGUF", 0, True),
+        ("unsloth/Qwen3.8-Flash-Next-GGUF", 0, False),
+        # An explicit context wins over the head.
+        ("unsloth/Qwen4-GGUF", 8192, False),
+    ],
+)
+def test_auto_context_shrinks_to_keep_the_qwen4_mtp_head(
+    tmp_path, monkeypatch, identifier, n_ctx, kept
+):
+    # The head misses at the Auto context and fits at half of it, below the MLA heads' floor.
+    backend, gguf = placement._tight_embedded_mtp_backend(
+        tmp_path, monkeypatch, architecture = "qwen4exp", floor = 8192
+    )
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._kv_lora_rank = None  # not an MLA head
+
+    backend._read_gguf_metadata = read_qwen4exp
+    cmd = placement._launch_auto_8k(backend, gguf, n_ctx = n_ctx, model_identifier = identifier)["cmd"]
+    if kept:
+        assert _last_value(cmd, "--spec-type") == "draft-mtp", cmd
+        assert _last_value(cmd, "-c") == "4096", cmd
+        assert backend.spec_fallback_reason != "drafter_no_vram"
+    else:
+        assert "draft-mtp" not in cmd, cmd
+        assert _last_value(cmd, "-c") == "8192", cmd
+        assert backend.spec_fallback_reason == "drafter_no_vram"
