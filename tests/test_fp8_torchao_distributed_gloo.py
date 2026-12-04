@@ -149,6 +149,52 @@ def _fsdp_case(native, rank, shard_frozen):
     return res
 
 
+def _fsdp_sharded_case(native, rank):
+    """UNSLOTH_FSDP2_SHARD_PACKED=1 on the sharded layout: each rank keeps half of every FP8 weight's
+    codes and scales, the gathered weights are bitwise the loaded ones and train like one process."""
+    from torch.distributed.tensor import DTensor
+    import importlib
+
+    model = _fp8_llama()
+    want = _reference_grads(model)
+    names = {id(p): n for n, p in model.named_parameters()}
+    before = {
+        names[id(p)]: (p.qdata.view(torch.uint8).clone(), p.scale.clone(), p.qdata.numel())
+        for p in _fp8_weights(model)
+    }
+    cfg = native.FSDP2Config(param_dtype = torch.float32, shard_frozen = True)
+    model = native.shard_model(model, cfg)
+    weights = {
+        n: p
+        for n, p in model.named_parameters()
+        if isinstance(p, DTensor) and type(p.to_local()).__name__ == "ShardableFloat8Tensor"
+    }
+    local_codes = sum(p.to_local().qdata.numel() for p in weights.values())
+    ids = _rows(rank)
+    loss = model(input_ids = ids, labels = ids).loss
+    loss.backward()
+    save = importlib.import_module("unsloth.models.fsdp2_save")
+    bitwise = 0
+    for n, p in weights.items():
+        full = save._gather_full(p, DTensor)
+        codes, scale, _ = before[n]
+        bitwise += int(
+            type(full).__name__ == "Float8Tensor"
+            and torch.equal(full.qdata.view(torch.uint8), codes)
+            and torch.equal(full.scale, scale)
+        )
+    return {
+        "wrap": "ok",
+        "fp8_total": len(before),
+        "fp8_sharded": len(weights),
+        "codes_total": sum(v[2] for v in before.values()),
+        "codes_local": local_codes,
+        "bitwise": bitwise,
+        "loss": loss.item(),
+        "grad_diff": _grad_diff(model, want),
+    }
+
+
 def _other_torchao_llama(kind):
     """Llama; MLP weights are torchao subclasses with no float8: frozen NF4 or trainable int8."""
     import transformers
@@ -250,6 +296,8 @@ def _worker(rank, world, port, out, kind, arg):
     )
     if kind.startswith("fsdp"):
         os.environ["UNSLOTH_FSDP2"] = "1"
+    if kind == "fsdp_sharded":
+        os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "1"
     import torch.distributed as dist
 
     dist.init_process_group(
@@ -258,6 +306,8 @@ def _worker(rank, world, port, out, kind, arg):
     try:
         if kind == "fsdp":
             res = _fsdp_case(_load_native(), rank, arg)
+        elif kind == "fsdp_sharded":
+            res = _fsdp_sharded_case(_load_native(), rank)
         elif kind == "fsdp_other":
             res = _fsdp_other_case(_load_native(), rank, arg)
         else:
@@ -321,6 +371,19 @@ def test_fsdp2_keeps_float8tensor_replicated_and_matches_one_process(shard_froze
         assert r["wrap"] == "ok", (rank, r)
         assert r["fp8"] > 0 and r["fp8_dtensor"] == 0, (rank, r)
         assert r["other_dtensor"] > 0, (rank, r)  # the trainable norms are still sharded
+        assert r["grad_diff"] < 1e-5, (rank, r)
+
+
+def test_fsdp2_shards_float8tensor_when_asked_and_matches_one_process():
+    results = _run("fsdp_sharded", None)
+    for rank, r in results.items():
+        assert r["wrap"] == "ok", (rank, r)
+        assert r["fp8_sharded"] == r["fp8_total"] > 0, (rank, r)
+        assert 2 * r["codes_local"] == r["codes_total"], (rank, r)  # half of every weight per rank
+        assert r["bitwise"] == r["fp8_total"], (
+            rank,
+            r,
+        )  # gathered back code for code, scale for scale
         assert r["grad_diff"] < 1e-5, (rank, r)
 
 

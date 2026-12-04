@@ -31,6 +31,26 @@ def _env_tristate(name):
     return None
 
 
+def _float8_stored_bytes(p):
+    """Codes + scales of a torchao Float8Tensor (load_in_fp8), whose element_size() is the high-precision
+    dtype's (2x its real bytes); None for any other tensor."""
+    local = getattr(p, "_local_tensor", p)
+    qdata = getattr(local, "qdata", None)
+    if (
+        not isinstance(qdata, torch.Tensor)
+        or qdata.element_size() != 1
+        or local.element_size() == 1
+    ):
+        return None
+    if not any(c.__name__ == "Float8Tensor" for c in type(local).__mro__):
+        return None
+    scale = getattr(local, "scale", None)
+    total = qdata.numel()
+    if isinstance(scale, torch.Tensor):
+        total += scale.numel() * scale.element_size()
+    return total
+
+
 def _param_bytes(params, dtype = None):
     total = 0
     seen = set()
@@ -38,6 +58,10 @@ def _param_bytes(params, dtype = None):
         if id(p) in seen:
             continue
         seen.add(id(p))
+        stored = _float8_stored_bytes(p)
+        if stored is not None:
+            total += stored
+            continue
         # bitsandbytes Params4bit keeps its packed storage: count what is really resident.
         size = dtype.itemsize if dtype is not None and p.is_floating_point() else p.element_size()
         total += p.numel() * size
@@ -324,6 +348,10 @@ def _static_bytes(
 ):
     total = 0
     for p in params:
+        stored = None if p.requires_grad else _float8_stored_bytes(p)
+        if stored is not None:
+            total += stored
+            continue
         size = p.element_size()
         if p.requires_grad:
             total += p.numel() * (2 * size + (8 if state_bytes is None else state_bytes(p)))
