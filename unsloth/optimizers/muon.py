@@ -363,7 +363,22 @@ class UnslothMuon(torch.optim.Optimizer):
         """torch replaces each group with the saved one: a torch.optim.Muon checkpoint (no use_muon) would land on
         the AdamW branch. Keep each group's route, and fill its optimizer's keys the checkpoint lacks."""
         routes = [group.get("use_muon", False) for group in self.param_groups]
+        saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
         super().load_state_dict(state_dict)
+        # torch casts moments to the weight's dtype; the CPU rounding route keeps them float32 (bf16 ones freeze).
+        params = [p for group in self.param_groups for p in group["params"]]
+        for i, p in zip(saved_ids, params):
+            saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
+            for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                value = saved.get(key)
+                if (
+                    torch.is_tensor(value)
+                    and value.dtype == torch.float32
+                    and torch.is_tensor(state.get(key))
+                    and state[key].dtype != torch.float32
+                    and value.shape == state[key].shape
+                ):
+                    state[key] = value.to(state[key].device, copy = True)
         defaults = self.__dict__.get("_route_defaults") or _default_routes()
         for group, use_muon in zip(self.param_groups, routes):
             use_muon = bool(group.setdefault("use_muon", use_muon))
@@ -531,8 +546,8 @@ class UnslothMuon(torch.optim.Optimizer):
                     targets = [p for p, *_ in chunk]
                 if weight_decay != 0 and lr != 0:
                     # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
-                    decay = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
-                    torch._foreach_mul_(targets, decay)
+                    factor = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
+                    torch._foreach_mul_(targets, factor)
                 torch._foreach_add_(targets, outs, alpha = alpha)
 
     def _adamw_group(self, group):

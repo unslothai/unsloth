@@ -1082,7 +1082,12 @@ def _cpu_group(optimizer, group):
     return bool(decoupled) or values[2] == 0
 
 
-def _cpu_param(optimizer, group, p):
+def _cpu_param(
+    optimizer,
+    group,
+    p,
+    moment_dtype = torch.bfloat16,
+):
     if not _dtensor_steppable(p):
         return False
     w, g = _local(p), _local(p.grad)
@@ -1114,7 +1119,7 @@ def _cpu_param(optimizer, group, p):
         value = state.get(key)
         if (
             not torch.is_tensor(value)
-            or value.dtype != torch.bfloat16
+            or value.dtype != moment_dtype
             or _is_dtensor(value) != _is_dtensor(p)
             or _local(value).shape != w.shape
             or _local(value).device.type != "cpu"
@@ -1147,12 +1152,28 @@ class _ZooOptimizer:
         self.grad_scale = None
 
 
-def _cpu_adamw_step(optimizer, group, params, seed):
-    """Noise hashes (seed, step, weight index, chunk), so replicas round alike; torch's RNG is never touched."""
+def _cpu_adamw_step(
+    optimizer,
+    group,
+    params,
+    seed,
+    float32_moments = False,
+):
+    """Noise hashes (seed, step, weight index, chunk), so replicas round alike; torch's RNG is never touched.
+    float32_moments: keep moments float32 (zoo's own default), since its step rounds bfloat16 moments to nearest."""
     sr = _zoo_cpu_sr()
     if sr is None:
         return params
-    cpu = [p for p in params if _cpu_param(optimizer, group, p)]
+    moment_dtype = torch.bfloat16
+    if float32_moments:
+        if not getattr(sr, "FLOAT32_MOMENTS", False):
+            return params
+        moment_dtype = torch.float32
+        for p in params:
+            state = optimizer.state.get(p)
+            if state:
+                _upcast_state(state, p)
+    cpu = [p for p in params if _cpu_param(optimizer, group, p, moment_dtype)]
     if not cpu:
         return params
     amsgrad = bool(group.get("amsgrad", False))
@@ -1166,10 +1187,10 @@ def _cpu_adamw_step(optimizer, group, params, seed):
                 if on_device
                 else torch.tensor(0.0, dtype = _scalar_dtype())
             )
-            state["exp_avg"] = torch.zeros_like(p, memory_format = torch.preserve_format)
-            state["exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
-            if amsgrad:
-                state["max_exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
+            for key in ("exp_avg", "exp_avg_sq") + (("max_exp_avg_sq",) if amsgrad else ()):
+                state[key] = torch.zeros_like(
+                    p, dtype = moment_dtype, memory_format = torch.preserve_format
+                )
         states.append(state)
     weights = [_local(p).detach() for p in cpu]
     grads = [_local(p.grad) for p in cpu]
@@ -1733,7 +1754,7 @@ class _MuonRounding:
             done = {id(p) for p in fused if id(p) not in left}
             params = [p for p in params if id(p) not in done]
         if params and _cpu_group(optimizer, group):
-            params = _cpu_adamw_step(optimizer, group, params, seed)
+            params = _cpu_adamw_step(optimizer, group, params, seed, float32_moments = True)
         for p in params:
             state = optimizer.state.get(p)
             if state:
