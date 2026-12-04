@@ -7151,7 +7151,10 @@ def _share_pi_user_file(source: Optional[Path], target: Path, previous) -> Optio
     # No dangling link: Pi would create the user's file through it, or fail without the directory.
     if source is None or not source.is_file():
         return None
-    if own == {}:
+    user = _read_json_object(source)
+    # Pi prefers a stored login over models.json, so a user's own "unsloth" entry would replace this launch's key.
+    pinned = isinstance(user, dict) and _PI_PROVIDER in user
+    if own == {} and not pinned:
         # Missing, or the {} placeholder Pi leaves; anything more is a login made in this session.
         with contextlib.suppress(OSError):
             target.unlink()
@@ -7159,7 +7162,6 @@ def _share_pi_user_file(source: Optional[Path], target: Path, previous) -> Optio
         mode = _link_pi_user_file(source, target)
         if mode:
             return {"mode": mode}
-    user = _read_json_object(source)
     if own is None or user is None:
         typer.echo(
             f"Warning: couldn't parse {target if own is None else source}; "
@@ -7172,6 +7174,7 @@ def _share_pi_user_file(source: Optional[Path], target: Path, previous) -> Optio
         name
         for name, login in user.items()
         if target.name == "auth.json"
+        and name != _PI_PROVIDER
         and not (isinstance(login, dict) and login.get("type") == "api_key")
     )
     if rotating:
@@ -7181,7 +7184,9 @@ def _share_pi_user_file(source: Optional[Path], target: Path, previous) -> Optio
             err = True,
         )
     copied = _merge_pi_user_entries(
-        own, {name: user[name] for name in user if name not in rotating}, []
+        own,
+        {n: user[n] for n in user if n not in rotating and n != _PI_PROVIDER},
+        [],
     )
     _write_private_json(target, own)
     return {"mode": "copy", "copied": copied}

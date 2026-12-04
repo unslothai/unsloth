@@ -8223,6 +8223,23 @@ def test_write_pi_user_providers_keeps_entries_replaced_in_the_session(tmp_path,
     assert "sk-or-secret" in (user_agent_dir / "auth.json").read_text()
 
 
+def test_write_pi_user_providers_never_shares_a_user_unsloth_login(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    auth = json.loads((user_agent_dir / "auth.json").read_text())
+    auth["unsloth"] = {"type": "api_key", "key": "sk-user-unsloth"}
+    (user_agent_dir / "auth.json").write_text(json.dumps(auth))
+    agent_dir = _pi_session(tmp_path)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert not (agent_dir / "auth.json").is_symlink()
+    session_auth = json.loads((agent_dir / "auth.json").read_text())
+    assert "unsloth" not in session_auth and session_auth["openrouter"]["key"] == "sk-or-secret"
+    assert _pi_providers(agent_dir)["unsloth"]["apiKey"] == "sk-unsloth-abc"
+    assert "sk-user-unsloth" in (user_agent_dir / "auth.json").read_text()
+
+
 def test_write_pi_user_providers_keeps_logins_made_in_the_session(tmp_path, monkeypatch, capsys):
     user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
     _pi_user_logins(user_agent_dir)
