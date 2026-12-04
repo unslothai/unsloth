@@ -56,7 +56,8 @@ import bitsandbytes as bnb
 from unsloth.kernels import adam8bit_blockwise as K
 from unsloth.kernels import lion_ademamix_8bit as L
 assert getattr(bnb, "__unsloth_shim__", False)
-variants = lambda k: sum(len(c[0]) for c in k.device_caches.values())
+variants = lambda k: (sum(len(c[0]) for c in k.device_caches.values()) if hasattr(k, "device_caches")
+                      else sum(len(c) for c in k.cache.values()))  # Triton <= 3.2: JITFunction.cache
 out = {}
 for multi in ("0", "1"):
     os.environ["UNSLOTH_BNB_SHIM_MULTI_TENSOR"] = multi
