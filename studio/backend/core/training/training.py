@@ -85,6 +85,14 @@ XPU_DEVICE_BACKEND = "xpu"
 PAGED_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_8bit"
 ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER = "adamw_bnb_8bit"
 PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_32bit"
+TORCHAO_TRAINING_OPTIMIZER = "adamw_torch_8bit"
+# transformers builds these from bitsandbytes' Lion8bit / AdEMAMix8bit (Unsloth's stand-in without bitsandbytes).
+LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS = (
+    "lion_8bit",
+    "paged_lion_8bit",
+    "ademamix_8bit",
+    "paged_ademamix_8bit",
+)
 # XPU routes even 32-bit optimizer updates to Triton, which needs a SYCL toolchain.
 XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
     (
@@ -92,6 +100,7 @@ XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
         PAGED_BITSANDBYTES_TRAINING_OPTIMIZER,
         ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER,
         PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER,
+        *LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS,
     )
 )
 
@@ -245,6 +254,17 @@ def should_use_mlx_training_backend(*, device: Optional[Any] = None) -> bool:
     return is_apple_silicon_training_platform()
 
 
+def _torchao_usable() -> bool:
+    from core._torchao_stub import _is_windows_rocm, is_stubbed
+
+    # Windows ROCm swaps torchao for a stub whose AdamW8bit() returns None.
+    if is_stubbed("torchao") or _is_windows_rocm():
+        return False
+    import importlib.util
+
+    return importlib.util.find_spec("torchao") is not None
+
+
 def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: str) -> Any:
     if not isinstance(optimizer, str):
         return optimizer
@@ -254,6 +274,16 @@ def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: s
         and optimizer_key in XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS
     ):
         return XPU_SAFE_TRAINING_OPTIMIZER
+    if optimizer_key == TORCHAO_TRAINING_OPTIMIZER and not _torchao_usable():
+        fallback = (
+            XPU_SAFE_TRAINING_OPTIMIZER
+            if device_backend == XPU_DEVICE_BACKEND
+            else DEFAULT_TRAINING_OPTIMIZER
+        )
+        logger.warning(
+            "torchao is unavailable here; training with %s instead of %s", fallback, optimizer
+        )
+        return fallback
     return optimizer
 
 
@@ -556,7 +586,8 @@ def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
     elif model_claimed:
         pinned_repo_id = canonical_model_repo_id(model_name)
         pin = _resolve_model_snapshot(model_name, config.get("model_local_path"))
-        if pin is None:
+        # GGUF snapshots have no config.json, so a None pin is expected here.
+        if pin is None and not config.get("gguf_file"):
             warnings.append(
                 f"Cached copy of {model_name} not found on disk; downloading from Hugging Face."
             )

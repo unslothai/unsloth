@@ -4549,7 +4549,7 @@ export const zhCN = {
       memory: "内存",
       optimizer: "优化器",
       optimizerTooltip:
-        "优化算法。8 位变体可降低内存占用。对视觉模型推荐 Fused。",
+        "优化算法。8 位变体可降低内存占用。对视觉模型推荐 Fused。Lion 和 AdEMAMix 通常需要比 AdamW 更低的学习率。",
       optimizerTooltipMlx:
         "优化算法。AdamW 是默认选项。Lion 占用的内存更少，但通常需要更低的学习率。",
       lrScheduler: "LR 调度器",
@@ -4558,10 +4558,17 @@ export const zhCN = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit（adamw_bnb_8bit）",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW（PyTorch）",
         adamwTorchFused: "AdamW（PyTorch Fused）",
+        adamwTorch8bit: "AdamW 8-bit（torchao）",
+        adamw4bitUnsloth: "AdamW 4-bit（Unsloth）",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "线性",

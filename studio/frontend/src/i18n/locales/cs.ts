@@ -4966,7 +4966,7 @@ export const cs = {
       memory: "Paměť",
       optimizer: "Optimalizátor",
       optimizerTooltip:
-        "Optimalizační algoritmus. 8bitové varianty snižují využití paměti. Pro modely zpracovávající obraz se doporučuje varianta Fused.",
+        "Optimalizační algoritmus. 8bitové varianty snižují využití paměti. Pro modely zpracovávající obraz se doporučuje varianta Fused. Lion a AdEMAMix obvykle potřebují nižší rychlost učení než AdamW.",
       optimizerTooltipMlx:
         "Optimalizační algoritmus. Výchozí je AdamW. Lion využívá méně paměti, ale obvykle potřebuje nižší rychlost učení.",
       lrScheduler: "Plánovač LR",
@@ -4975,10 +4975,17 @@ export const cs = {
       optimizerOptions: {
         adamw8bit: "AdamW 8bit",
         pagedAdamw8bit: "Paged AdamW 8bit",
-        adamwBnb8bit: "AdamW BNB 8bit",
+        adamwBnb8bit: "AdamW 8bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4bit (Unsloth)",
+        lion8bit: "Lion 8bit",
+        pagedLion8bit: "Paged Lion 8bit",
+        ademamix8bit: "AdEMAMix 8bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "Lineární",

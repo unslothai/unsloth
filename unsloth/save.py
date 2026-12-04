@@ -1419,6 +1419,23 @@ _INTERNAL_MTP_SAVE = contextvars.ContextVar("unsloth_internal_mtp_save", default
 
 
 @contextmanager
+def _dtensor_state_dict_outside_inference_mode(model):
+    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather, so save with it off."""
+    sharded = False
+    if torch.is_inference_mode_enabled() and isinstance(model, torch.nn.Module):
+        try:
+            from torch.distributed.tensor import DTensor
+        except Exception:
+            DTensor = None
+        sharded = DTensor is not None and any(isinstance(p, DTensor) for p in model.parameters())
+    if not sharded:
+        yield
+        return
+    with torch.inference_mode(False), torch.no_grad():
+        yield
+
+
+@contextmanager
 def _internal_mtp_save():
     token = _INTERNAL_MTP_SAVE.set(True)
     try:
@@ -1980,7 +1997,7 @@ def unsloth_save_model(
         if save_method == "lora":
             save_pretrained_settings["selected_adapters"] = None
 
-        with _internal_mtp_save():
+        with _internal_mtp_save(), _dtensor_state_dict_outside_inference_mode(model):
             model.save_pretrained(**save_pretrained_settings)
         if save_method == "lora":
             _save_mtp_head_beside_adapter(model, save_pretrained_settings["save_directory"])

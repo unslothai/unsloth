@@ -2835,6 +2835,12 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "adamw_anyprecision",
         "adamw_apex_fused",
         "adamw_4bit_unsloth",
+        "adamw_torch_8bit",
+        # The UI shows every CUDA-only optimizer as AdamW on Mac, so these follow it.
+        "lion_8bit",
+        "paged_lion_8bit",
+        "ademamix_8bit",
+        "paged_ademamix_8bit",
     )
 )
 _MLX_STUDIO_NATIVE_OPTIMIZERS = ("adafactor", "adamw", "adam", "sgd", "muon", "lion")

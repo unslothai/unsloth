@@ -1166,6 +1166,24 @@ def _render_engagement(pipe: Any) -> Optional[dict]:
     return dict(record) if isinstance(record, dict) else None
 
 
+def _audit_digest_gates() -> None:
+    try:
+        from core.inference import diffusion_digest_gates
+        diffusion_digest_gates.audit_loaded(logger)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _digest_gate_status() -> Optional[dict]:
+    mod = sys.modules.get(f"{__package__}.diffusion_digest_gates")
+    if mod is None:
+        return None
+    try:
+        return mod.status()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _mps_glue_status() -> Optional[dict]:
     """Metal glue install state and call counts; None unless a load already imported the module."""
     mod = sys.modules.get(f"{__package__}.diffusion_mps_glue")
@@ -7879,6 +7897,7 @@ class DiffusionBackend:
     def _publish_state_locked(self, state: Any) -> None:
         """Publish a loaded pipeline (caller holds ``_load_cancel_lock``) and mark the in-flight load as in its tail."""
         self._state = state
+        _audit_digest_gates()
         if self._loading is not None:
             self._loading.committed = True
             callback = self._loading.on_load_ready
@@ -20144,6 +20163,7 @@ class DiffusionBackend:
             "transformer_cache_stats": static_skip_stats(state.pipe),
             "render_engagement": _render_engagement(state.pipe),
             "mps_glue": _mps_glue_status(),
+            "digest_gates": _digest_gate_status(),
             "baked_loras": _baked_lora_names(state.pipe),
             "baked_lora_specs": _baked_lora_specs(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),

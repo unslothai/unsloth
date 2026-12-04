@@ -39,6 +39,9 @@ _INT_MM_MIN_ROWS = 17
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Compiled linear holds int32 acc + output chunk (6 B/elem); eager's row budget keeps its peak <= eager's (#15183 used 4x).
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
+# Codes step: 3 B per input feature per row (rotated fp16 + int8), no int32 [M, N]; the fused path's byte budget.
+_CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
+_CUT16_ROW_BYTES_PER_IN = 3
 # ``0`` keeps eager CUDA W8A8 kernels instead of one compiled function per linear.
 NATIVE_INT8_FUSED_ENV = "UNSLOTH_NATIVE_INT8_FUSED"
 # fp8 codes a native fp8 layer may hold; e5m2 only from a checkpoint (the quantise path writes e4m3fn).
@@ -821,7 +824,6 @@ def native_linear_class():
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _cuda_eager_on(self, x: Any) -> bool:
-            """NVIDIA, uncompiled forward: the traced route's probed kernels, launched directly (no inductor needed)."""
             if not (
                 self.rot_group
                 and x.is_cuda
@@ -832,27 +834,36 @@ def native_linear_class():
                 and cuda_rotq.shape_ok(self.in_features, self.rot_group)
             ):
                 return False
-            if x.requires_grad and torch.is_grad_enabled():
+            # raw launches carry no autograd edge (input or trainable bias) and no autocast dtype, and tracers miss them
+            if torch.is_grad_enabled() and (
+                x.requires_grad or (self.bias is not None and self.bias.requires_grad)
+            ):
+                return False
+            if _autocast_on(x) or cuda_rotq.eager_traced():
                 return False
             rows = x.numel() // max(1, self.in_features)
             index = x.device.index
             if not (self._int_mm_ok(rows) and cuda_rotq.eager_ready(index)):
                 return False
-            # Without the fused-dequant GEMM the cuBLAS epilogue runs as separate passes, which the compiled
-            # ``_w8a8_rows`` fuses: where inductor serves that function it stays in charge, as before.
+            # No fused-dequant GEMM: ``_w8a8_rows`` fuses the epilogue, so defer to it where inductor serves it.
             if not self._eager_gemm_on(index) and _fused_w8a8(x.device) is not None:
                 return False
-            return cuda_rotq.eager_shape_warm((index, rows, self.in_features, self.out_features))
+            bias = (
+                None if self.bias is None else self.bias.dtype
+            )  # the GEMM specialises on HAS_BIAS and its dtype
+            return cuda_rotq.eager_shape_warm(
+                (index, rows, self.in_features, self.out_features, bias)
+            )
 
         def _eager_gemm_on(self, index: Any) -> bool:
             return (
                 getattr(self, "_cuda_gemm_load", True)
                 and bool(cuda_rotq._STATE["gemm"].get(index))
+                and index not in cuda_rotq._STATE.get("gemm_probing", ())
                 and cuda_rotq.gemm_shape_ok(self.in_features, self.out_features)
             )
 
         def _forward_cuda_eager(self, x: Any) -> Any:
-            """``_forward_cuda_rotq`` without the custom-op dispatch: the same kernels, codes and epilogue, bit for bit."""
             x2 = x.reshape(-1, self.in_features)
             index = x.device.index
             xq, xs = cuda_rotq._launch(x2, self.rot_group)
@@ -932,8 +943,7 @@ def native_linear_class():
             )
             if not entry:
                 return None
-            # Same row budget as the fused path: never codes for every row at once.
-            chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            chunk = _CUT16_CHUNK_BYTES // (_CUT16_ROW_BYTES_PER_IN * max(1, self.in_features))
             parts = (
                 (x2,)
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS
@@ -985,8 +995,16 @@ def native_linear_class():
                     raise  # as for the codes: _int_mm needs more, and every plan stays valid
                 except Exception:  # noqa: BLE001 - the same maths in eager below
                     _cut._NATIVE_PLAN.clear()
-            acc = torch._int_mm(xq, self.weight_q.t())
-            return torch.mul(acc, xs).mul_(ws).to(x2.dtype)
+            # This fallback makes an int32 [M, N] product: its rows keep the fused path's int32 budget.
+            acc_rows = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            n = -(-xq.shape[0] // max(acc_rows, 2 * _INT_MM_MIN_ROWS))
+            if n == 1:
+                acc = torch._int_mm(xq, self.weight_q.t())
+                return torch.mul(acc, xs).mul_(ws).to(x2.dtype)
+            out = x2.new_empty(xq.shape[0], self.out_features)
+            for q, s, o in zip(xq.tensor_split(n), xs.tensor_split(n), out.tensor_split(n)):
+                o.copy_(torch.mul(torch._int_mm(q, self.weight_q.t()), s).mul_(ws))
+            return out
 
         def _forward_fused(self, x: Any) -> Any:
             """Chunked compiled forward; None = use eager kernels (also during CUDA graph capture)."""
@@ -1128,8 +1146,7 @@ def native_linear_class():
                 return self._forward_rdna(x)
             if self.act_int8 and self._cuda_rotq_on(x):
                 return self._forward_cuda_rotq(x)
-            # Uncompiled: the same kernels launched directly, ahead of the compiled ``_w8a8_rows`` (one rotation +
-            # quant kernel and a bf16-out GEMM instead of a rotation GEMM, quant passes and an int32 round trip).
+            # Uncompiled: launch the probed kernels directly, ahead of the compiled ``_w8a8_rows`` below.
             if self.act_int8 and self._cuda_eager_on(x):
                 return self._forward_cuda_eager(x)
             if self.act_int8 and x.is_cuda and not _thread_compiling():
