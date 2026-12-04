@@ -842,3 +842,77 @@ def test_race_cache_key_tracks_the_paired_check(monkeypatch):
     monkeypatch.setenv(cut.PAIRED_ENV, "0")
     off = g8._cut_cache_key(0)
     assert default and off and default != off and "paired=True" in default
+
+
+def _clock_card(
+    monkeypatch,
+    table,
+    key = "ck",
+):
+    monkeypatch.setattr(cut, "_CLOCK_STABLE", {})
+    monkeypatch.setattr(g8, "_cut_cache_key", lambda index: key)
+    monkeypatch.setattr(g8, "_cut_cache_read", lambda: {k_: v for k_, v in table.items()})
+    monkeypatch.setattr(g8, "_cut_cache_write", lambda t: table.clear() or table.update(t))
+
+
+def _large_weight():
+    n = k = 3072  # FLUX.2 klein's hidden size: at the clock check's weight floor
+    return torch.zeros(n, k, dtype = torch.int8), torch.ones(n, dtype = torch.bfloat16)
+
+
+def test_a_clock_stable_card_times_sustained_once(monkeypatch):
+    """r32-neon8#1: the sustained timings (2 s a point) decide nothing on a card whose clock holds (A100: short
+    timings decide); the first large race checks the clock, later races below _HUGE_M on that card skip them."""
+    _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 101.0)
+    table: dict = {}
+    _clock_card(monkeypatch, table)
+    w, ws = _large_weight()
+    first = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert first["tile"] == 0 and first["sustained"] is False and len(sustained) == 1
+    assert table["ck|clock"] == {"stable": True, "drift": 0.01, "m": 4096, "nk": 3072 * 3072}
+    second = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, 4224)
+    assert second["tile"] == 0 and second["clock"] == "stable" and len(sustained) == 1
+    # the 16384-row race keeps its sustained timings on every card
+    huge = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, cut._RACE_M_HUGE)
+    assert huge["sustained"] is True and len(sustained) == 2
+    # a new process reads the stored verdict: no sustained timing below _HUGE_M at all
+    monkeypatch.setattr(cut, "_CLOCK_STABLE", {})
+    third = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert third["clock"] == "stable" and len(sustained) == 2
+
+
+@pytest.mark.parametrize("today_sustained", [88.0, 96.5])
+def test_a_moving_clock_keeps_sustained_timings_on_every_race(monkeypatch, today_sustained):
+    """L4 at 72 W (12% drift) and a card in between (3.5%, inside _CLOCK_DRIFT but over half of it): every race
+    still times sustained and decides as before."""
+    _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = today_sustained)
+    table: dict = {}
+    _clock_card(monkeypatch, table)
+    w, ws = _large_weight()
+    want = None if today_sustained == 88.0 else 0
+    for m in (4096, 4224, 4096):
+        r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, m)
+        assert r["tile"] == want and "clock" not in r
+    assert len(sustained) == 3 and table["ck|clock"]["stable"] is False
+
+
+def test_a_small_weight_never_decides_the_clock(monkeypatch):
+    w, ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 100.0)
+    table: dict = {}
+    _clock_card(monkeypatch, table)
+    for _ in range(2):
+        cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert len(sustained) == 2 and "ck|clock" not in table
+
+
+def test_the_clock_verdict_is_per_card_and_power_limit(monkeypatch):
+    """Keyed by the race cache key (card name, capability, power limit, driver, toolchain, race sources)."""
+    _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 88.0)
+    table = {"ck|clock": {"stable": True}}
+    _clock_card(monkeypatch, table, key = "other-card-or-power-limit")
+    w, ws = _large_weight()
+    r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert r["tile"] is None and r["sustained"] is True and len(sustained) == 1
+    _clock_card(monkeypatch, table, key = "ck")
+    r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert r["clock"] == "stable" and len(sustained) == 1

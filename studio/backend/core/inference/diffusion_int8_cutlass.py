@@ -653,6 +653,60 @@ def sustained_for(m: int) -> bool:
 _CLOCK_DRIFT = 0.05
 
 
+# The clock check runs once per card: a race below _HUGE_M rows on a weight of at least this many elements whose today's
+# path drifted at most half of _CLOCK_DRIFT marks the card clock-stable (A100: short timings decide there anyway), and
+# later races below _HUGE_M on it skip the sustained timings (2 s a point). A drifting card (L4, 72 W) keeps them.
+_CLOCK_PROBE_NK = 3072 * 3072
+# race cache key + "|clock" -> True (stable) / False / None (not probed yet); persisted under that key
+_CLOCK_STABLE: dict = {}
+
+
+def _clock_key(index: Any) -> Optional[str]:
+    """Per (card, power limit, driver, toolchain, race sources): the race cache key's fields."""
+    try:
+        from . import diffusion_int8_gemm as g8
+        ckey = g8._cut_cache_key(index)
+    except Exception:  # noqa: BLE001
+        return None
+    return f"{ckey}|clock" if ckey else None
+
+
+def clock_stable(index: Any) -> bool:
+    key = _clock_key(index)
+    if key is None:
+        return False
+    if key not in _CLOCK_STABLE:
+        try:
+            from . import diffusion_int8_gemm as g8
+            hit = g8._cut_cache_read().get(key)
+        except Exception:  # noqa: BLE001
+            hit = None
+        _CLOCK_STABLE[key] = (
+            hit["stable"] if isinstance(hit, dict) and isinstance(hit.get("stable"), bool) else None
+        )
+    return _CLOCK_STABLE[key] is True
+
+
+def _clock_note(index: Any, m: int, nk: int, drift: Optional[float]) -> None:
+    """The card's first clock verdict from a large-row race on a large weight; stored once."""
+    if drift is None or not (_LARGE_M <= m < _HUGE_M) or nk < _CLOCK_PROBE_NK:
+        return
+    key = _clock_key(index)
+    if key is None or _CLOCK_STABLE.get(key) is not None:
+        return
+    stable = abs(drift) <= _CLOCK_DRIFT / 2.0
+    _CLOCK_STABLE[key] = stable
+    try:
+        from . import diffusion_int8_gemm as g8
+
+        table = g8._cut_cache_read()
+        table.pop(key, None)
+        table[key] = {"stable": stable, "drift": round(float(drift), 4), "m": int(m), "nk": int(nk)}
+        g8._cut_cache_write(table)
+    except Exception:  # noqa: BLE001 - the verdict still holds for this process
+        pass
+
+
 def sustained_decides(m: int, short: dict, sustained: dict, base_name: str) -> tuple:
     try:
         drift = float(sustained[base_name]) / float(short[base_name]) - 1.0
@@ -959,7 +1013,10 @@ def race(
         fns.update({t: cut(t) for t in top})
         timing = time_us(fns, rounds = 3, reps = 3, warm = 1)
         info: dict = {}
-        if sustained_for(m):
+        if sustained_for(m) and m < _HUGE_M and clock_stable(index):
+            # a clock-stable card: the sustained timings would not decide (drift within _CLOCK_DRIFT)
+            info = {"sustained": False, "clock": "stable"}
+        elif sustained_for(m):
             sustained = time_sustained_us(fns)
             decides, drift = sustained_decides(m, timing, sustained, base_name)
             info = {
@@ -969,6 +1026,7 @@ def race(
             }
             if decides:
                 timing = sustained
+            _clock_note(index, m, int(w.shape[0]) * int(k), drift)
     dims = tiles(fam)
     rows = {t: int(dims[t][0]) for t in top if 0 <= t < len(dims)}
     best, fastest = pick(timing, top, base_name, m, rows)

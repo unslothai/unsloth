@@ -13,6 +13,7 @@ path there); UNSLOTH_DIFFUSION_INT8_GEMM=0 disables."""
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import threading
 import types
@@ -665,6 +666,8 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     notes = (_CUT_DEFER_KEYS.get(index) or _CUT_PLAN.get(index)) and not _idle_batch_racing()
     if notes and _CUT_DEFER_KEYS.get(index):
         _defer_note_rows(index, a, w, xs, ws, bias)
+    if _CUT_HUGE_UNSEEN.get(index) and a.shape[0] >= _CUT_HUGE_M and not _idle_batch_racing():
+        _huge_later(index, w, xs, ws, bias)
     if notes and _CUT_PLAN.get(index):
         if index in _CUT_LIVE_LATER:
             _live_race_later(
@@ -741,6 +744,8 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_STEP_LOWMEM,
         _CUT_LIVE_LATER,
         _CUT_INHERITED,
+        _CUT_HUGE_UNSEEN,
+        _CUT_HUGE_SEEN,
     ):
         d.pop(index, None)
 
@@ -835,12 +840,12 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
     """Record a large call's row bucket for the next load's race; writes the cache only outside capture."""
     from . import diffusion_int8_cutlass as cut
 
-    if cut._LARGE_M <= m < cut._HUGE_M:
+    if cut._LARGE_M <= m:
         seen = _CUT_ROWS.setdefault(index, {}).setdefault(key, [])
-        b = cut.row_bucket(m)
+        b = cut.row_bucket(m) if m < cut._HUGE_M else cut._RACE_M_HUGE
         if b not in seen:
             seen.append(b)
-            del seen[:-_CUT_ROWS_MAX]
+            _keep_rows(seen)
             _CUT_ROWS_PENDING[index] = True
     if not _CUT_ROWS_PENDING.get(index):
         return
@@ -864,7 +869,7 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
     for k_, buckets in (_CUT_ROWS.get(index) or {}).items():
         old = [int(b) for b in stored.get(repr(k_), []) if isinstance(b, int)]
         new = [b for b in old if b not in buckets] + list(buckets)
-        new = new[-_CUT_ROWS_MAX:]
+        _keep_rows(new)
         if new != old:
             stored[repr(k_)] = new
             changed = True
@@ -872,6 +877,16 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
         table.pop(rkey, None)
         table[rkey] = stored
         _cut_cache_write(table)
+
+
+def _keep_rows(rows: list) -> None:
+    """The last ``_CUT_ROWS_MAX`` row buckets, in place, plus the marker of a call of ``_HUGE_M`` rows or more (an image
+    load races the 16384-row point only once one was seen, ``_huge_waits``)."""
+    from . import diffusion_int8_cutlass as cut
+
+    huge = cut._RACE_M_HUGE in rows
+    rest = [b for b in rows if b != cut._RACE_M_HUGE][-_CUT_ROWS_MAX:]
+    rows[:] = rest + ([cut._RACE_M_HUGE] if huge else [])
 
 
 # index -> {(shape key, row bucket)} raced live this process (or found unsafe to race): each is tried once
@@ -1018,6 +1033,12 @@ _RACE_SOURCES = {
         "_cut_cache_path",
         "_cut_cache_read",
         "_cut_cache_write",
+        # an image load's 16384-row point waits for a call that needs it, then races into the same entry
+        "_CUT_UNSEEN",
+        "_CUT_HUGE_M",
+        "_huge_waits",
+        "_keep_rows",
+        "_huge_unit_run",
     ),
     "diffusion_int8_cutlass": (
         "ABI_VERSION",
@@ -1049,6 +1070,11 @@ _RACE_SOURCES = {
         "sustained_for",
         "_CLOCK_DRIFT",
         "sustained_decides",
+        # the clock check, once per card (and power limit): stable cards skip sustained timings below _HUGE_M
+        "_CLOCK_PROBE_NK",
+        "_clock_key",
+        "clock_stable",
+        "_clock_note",
         "time_sustained_us",
         "time_us",
         "race",
@@ -1358,6 +1384,7 @@ def _cutlass_plan(
     except Exception:  # noqa: BLE001
         return {}
     done = _CUT_DONE.setdefault(index, set())
+    gated = _HUGE_GATE.get() and cut.huge_race_enabled()
     plan: dict = dict(_CUT_PLAN.get(index) or {})
     races: dict = dict(_CUT_RACES.get(index) or {})
     try:
@@ -1391,9 +1418,11 @@ def _cutlass_plan(
                 xs_dt = _xs_dtype(kind, weight, k, dev, act)
                 seen[("xs", kind, k)] = xs_dt
             key = _cut_key(n, k, xs_dt, ws.dtype, bias is not None)
-            if key in plan or key in done:
-                continue
+            unseen = _CUT_HUGE_UNSEEN.get(index) or {}
+            if (key in plan or key in done) and (gated or key not in unseen):
+                continue  # a video load re-plans a shape an image load left without its 16384-row point
             done.add(key)
+            unseen.pop(key, None)
             skey = repr(key)
             hit = cached.get(skey)
             points = cut.race_points(recorded.get(skey))
@@ -1401,19 +1430,27 @@ def _cutlass_plan(
                 {int(m): v for m, v in hit.items()}
                 if isinstance(hit, dict)
                 and all(
-                    (v is None or v == _CUT_SKIPPED or v in cut.probed_tiles(index))
+                    (v is None or v in (_CUT_SKIPPED, _CUT_UNSEEN) or v in cut.probed_tiles(index))
                     for v in hit.values()
                 )
                 else {}
             )
             hit, inherited = _sift_inherited(hit, sources.get(skey))
+            # an image load with no call of 8192+ rows yet: that point serves today's path until one comes
+            wait_huge = gated and _huge_waits(index, key, hit, recorded.get(skey), points)
+            if wait_huge:
+                points = tuple(m for m in points if m != cut._RACE_M_HUGE)
             # a cache missing a fixed point (older format) races everything again
             fixed = {min(cut._RACE_M)} | (
                 {cut._RACE_M_HUGE} if cut._RACE_M_HUGE in points else set()
             )
-            # a point skipped for memory is raced again (only it), never read as a lost race
+            # a point skipped for memory (or not needed yet) is raced again (only it), never read as a lost race
             entry = (
-                {m: hit[m] for m in points if m in hit and hit[m] != _CUT_SKIPPED}
+                {
+                    m: hit[m]
+                    for m in points
+                    if m in hit and hit[m] not in (_CUT_SKIPPED, _CUT_UNSEEN)
+                }
                 if fixed <= set(hit)
                 else {}
             )
@@ -1421,6 +1458,9 @@ def _cutlass_plan(
                 if b in entry:
                     _CUT_INHERITED.setdefault(index, {}).setdefault((key, p), set()).add(b)
             if len(entry) == len(points):
+                if wait_huge:
+                    entry[cut._RACE_M_HUGE] = None
+                    _CUT_HUGE_UNSEEN.setdefault(index, {})[key] = dict(entry)
                 plan[key] = entry
                 continue
             # random operands: a streamed weight need not be resident
@@ -1461,8 +1501,14 @@ def _cutlass_plan(
                     # hand the race's ~1-2 GB of operands / outputs back before the next shape or the first forward
                     torch.cuda.synchronize(dev)
                     torch.cuda.empty_cache()
-            plan[key] = entry
             cached[skey] = {str(m): (_CUT_SKIPPED if m in skipped else v) for m, v in entry.items()}
+            if wait_huge:
+                entry[cut._RACE_M_HUGE] = (
+                    None  # today's path at 8192+ rows, never the 4096-row winner
+                )
+                cached[skey][str(cut._RACE_M_HUGE)] = _CUT_UNSEEN
+                _CUT_HUGE_UNSEEN.setdefault(index, {})[key] = dict(entry)
+            plan[key] = entry
             del w, wsr, br
         if ckey:
             table = _cut_cache_read()
@@ -1486,6 +1532,32 @@ def _cutlass_plan(
 
 # disk-cache value for a race point skipped for lack of free memory: a later load races that point again
 _CUT_SKIPPED = "skipped"
+# disk-cache value for the 16384-row point of an image load that saw no call of 8192+ rows (``_huge_waits``)
+_CUT_UNSEEN = "unseen"
+_CUT_HUGE_M = 8192
+# index -> {shape key: its plan entry} whose 16384-row point waits for a call of 8192+ rows (today's path meanwhile)
+_CUT_HUGE_UNSEEN: dict = {}
+# index -> shape keys with a call of 8192+ rows this process (the deferred race then times the 16384-row point)
+_CUT_HUGE_SEEN: dict = {}
+# Set around an image load's plan and its deferred units: only there does the 16384-row point wait for a call that
+# needs it (the race runs after the first image, so its calls are seen). Video and DEFER=0 race it at load, as before.
+_HUGE_GATE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "unsloth_int8_cutlass_huge_gate", default = False
+)
+
+
+def _huge_waits(index: int, key: tuple, hit: dict, rows: Any, points: tuple) -> bool:
+    """Whether this image load leaves ``key``'s 16384-row point unraced: no call of 8192+ rows seen (this process or
+    a stored marker), and no stored verdict for it. The point costs about 4 of the 6 s a shape's race takes on L4."""
+    from . import diffusion_int8_cutlass as cut
+
+    if cut._RACE_M_HUGE not in points:
+        return False
+    if key in (_CUT_HUGE_SEEN.get(index) or ()):
+        return False
+    if isinstance(rows, list) and cut._RACE_M_HUGE in rows:
+        return False
+    return hit.get(cut._RACE_M_HUGE, _CUT_UNSEEN) in (_CUT_UNSEEN, _CUT_SKIPPED)
 
 
 # huge-race free memory, in (operand + output) units: today's output, cached candidate outputs, streaming slack
@@ -1572,14 +1644,23 @@ def _cut_misses(index: int, recs: list) -> tuple:
             hit = (
                 {int(m): v for m, v in hit.items()}
                 if isinstance(hit, dict)
-                and all(v is None or v == _CUT_SKIPPED or known(v) for v in hit.values())
+                and all(
+                    v is None or v in (_CUT_SKIPPED, _CUT_UNSEEN) or known(v) for v in hit.values()
+                )
                 else {}
             )
         except (TypeError, ValueError):
             hit = {}
         hit = _sift_inherited(hit, sources.get(skey))[0]
         fixed = {min(cut._RACE_M)} | ({cut._RACE_M_HUGE} if cut._RACE_M_HUGE in points else set())
-        if fixed <= set(hit) and all(m in hit and hit[m] != _CUT_SKIPPED for m in points):
+        # an unseen 16384-row point is ready while no call of 8192+ rows needs it (the plan serves today's path there)
+        waits = cut.huge_race_enabled() and _huge_waits(index, key, hit, recorded.get(skey), points)
+        if fixed <= set(hit) and all(
+            m in hit
+            and hit[m] != _CUT_SKIPPED
+            and (hit[m] != _CUT_UNSEEN or (waits and m == cut._RACE_M_HUGE))
+            for m in points
+        ):
             ready.append((module, rec))
         else:
             missed.append((module, rec, key))
@@ -1628,18 +1709,22 @@ def _plan_or_defer(
         }
         if cut.step_check_enabled():
             _CUT_MIX.setdefault(index, {})
-    if not missed:
-        plan = _cutlass_plan(index, recs, triton_gemm, logger)
+    gate = _HUGE_GATE.set(bool(ready or missed))
+    try:
+        if not missed:
+            plan = _cutlass_plan(index, recs, triton_gemm, logger)
+            if ready:
+                _step_after_plan(index, logger)
+                plan = _CUT_PLAN.get(index) or {}
+            return plan
         if ready:
-            _step_after_plan(index, logger)
-            plan = _CUT_PLAN.get(index) or {}
-        return plan
-    if ready:
-        _cutlass_plan(index, ready, triton_gemm, logger)
-    else:
-        import torch
-        _CUT_PLAN.setdefault(index, {})
-        _CUT_FAMILY[index] = cut.family(torch.cuda.get_device_capability(index))
+            _cutlass_plan(index, ready, triton_gemm, logger)
+        else:
+            import torch
+            _CUT_PLAN.setdefault(index, {})
+            _CUT_FAMILY[index] = cut.family(torch.cuda.get_device_capability(index))
+    finally:
+        _HUGE_GATE.reset(gate)
     from functools import partial
 
     # the arming load / render owns these shapes: its failed-load rollback drops them, and only them
@@ -2317,12 +2402,22 @@ def _live_units(index: int) -> None:
 def _live_unit(index: int, key: tuple, b: int) -> Any:
     """One deferred live race: ``_live_row_race`` on random operands of ``key`` at ``b`` rows (as the load's race
     draws them), outside capture. False = a capture held it off (retried); 1 = a tile won (graphs re-record)."""
+    from . import diffusion_int8_cutlass as cut
     from .diffusion_cuda_graph import hold_device_off_capture
 
+    n, k = int(key[0]), int(key[1])
+    if b == cut._RACE_M_HUGE:
+        if key not in (_CUT_HUGE_UNSEEN.get(index) or {}):
+            return 0
+        import torch
+        with hold_device_off_capture(index) as safe:
+            if not safe:
+                return False
+            with torch.cuda.device(index), _empty_cache_outside_capture():
+                return _huge_unit_run(index, key, n, k)
     entry = (_CUT_PLAN.get(index) or {}).get(key)
     if not entry or b in entry or (key, b) in (_CUT_LIVE.get(index) or set()):
         return 0
-    n, k = int(key[0]), int(key[1])
 
     with hold_device_off_capture(index) as safe:
         if not safe:
@@ -2360,6 +2455,85 @@ def _live_unit_run(index: int, key: tuple, b: int, n: int, k: int) -> Any:
     return 0
 
 
+def _huge_later(index: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
+    """An image load's first call of 8192+ rows on a shape whose 16384-row point waited (``_huge_waits``): today's path
+    serves it, the marker is stored for the next load, and the point races after the render (``_huge_unit_run``)."""
+    from . import diffusion_int8_cutlass as cut
+
+    key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
+    seen = _CUT_HUGE_SEEN.setdefault(index, set())
+    if key in seen or key not in (_CUT_HUGE_UNSEEN.get(index) or {}):
+        return
+    seen.add(key)
+    _note_rows(index, key, cut._RACE_M_HUGE)
+    later = _CUT_LIVE_LATER.get(index)
+    if later is None or (key, cut._RACE_M_HUGE) in later["want"]:
+        return
+    later["want"].append((key, cut._RACE_M_HUGE))
+    _hook_live_units(index, later)
+
+
+def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
+    """The 16384-row race an image load left for later, on random operands as ``_cutlass_plan`` draws them; stored in
+    the same cache entry. 1 = a tile won (graphs re-record); 0 = today's path keeps 8192+ rows. Called on card
+    ``index`` outside capture (``_live_unit``)."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+
+    m = cut._RACE_M_HUGE
+    entry = (_CUT_HUGE_UNSEEN.get(index) or {}).pop(key, None)
+    if entry is None:
+        return 0
+    _CUT_LIVE.setdefault(index, set()).add((key, m))
+    dev = torch.device("cuda", index)
+    if not _huge_race_fits(dev, m, n, k):
+        return (
+            0  # no room: today's path at that size, the next load races it (the marker is stored)
+        )
+    fam = _CUT_FAMILY.get(index) or cut.family(torch.cuda.get_device_capability(index))
+    act = cut.out_dtype_for(fam)
+    g = torch.Generator(device = "cpu").manual_seed(11)
+    w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+    ws_dt = getattr(torch, str(key[3]).rsplit(".", 1)[-1])
+    wsr = (torch.rand(n, generator = g) * 1e-3 + 1e-5).to(ws_dt).to(dev)
+    br = (torch.randn(n, generator = g) * 0.1).to(act).to(dev) if key[4] else None
+    xs_dt = getattr(torch, str(key[2]).rsplit(".", 1)[-1])
+    if _CUT_TRITON_ON.get(index):
+        today = lambda a, w_, x_, s_, b_: _launch_or_ref(index, a, w_, x_, s_, b_)  # noqa: E731
+    else:
+        today = None  # cuBLAS lower bound, as the plan's large-M race
+    try:
+        r = cut.race(index, w, wsr, br, xs_dt, today, m)
+    finally:
+        del w, wsr, br
+        # hand the race's ~1-2 GB of operands back (outside capture: ``_live_unit``'s wrapper)
+        torch.cuda.synchronize(dev)
+        torch.cuda.empty_cache()
+    if not r.get("us"):
+        return 0  # nothing was timed: no verdict to keep
+    if cut.mode() == "force":
+        best = min((t for t in r["us"] if t.isdigit()), key = lambda t: r["us"][t], default = None)
+        r["tile"] = int(best) if best is not None else None
+    skey = repr(key)
+    _CUT_RACES.setdefault(index, {}).setdefault(skey, {})[m] = r
+    entry = dict(entry)
+    entry[m] = r["tile"]
+    if any(t is not None for t in entry.values()):
+        _CUT_PLAN.setdefault(index, {})[key] = entry
+    ckey = _CUT_CKEY.get(index)
+    if ckey:
+        table = _cut_cache_read()
+        cached = table.get(ckey) if isinstance(table.get(ckey), dict) else {}
+        hit = cached.get(skey) if isinstance(cached.get(skey), dict) else {}
+        hit[str(m)] = r["tile"]
+        cached[skey] = hit
+        table.pop(ckey, None)
+        table[ckey] = cached
+        _cut_cache_write(table)
+    return 1 if r["tile"] is not None else 0
+
+
 def _live_after(index: int, owner: Any, logger: Any) -> int:
     """After the deferred live races: the stored whole-step vetoes, then the step check of what they published."""
     try:
@@ -2387,10 +2561,12 @@ def _defer_note_rows(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) ->
     from . import diffusion_int8_cutlass as cut
 
     m = int(a.shape[0])
-    if not (cut._LARGE_M <= m < cut._HUGE_M) and not _CUT_ROWS_PENDING.get(index):
+    if m < cut._LARGE_M and not _CUT_ROWS_PENDING.get(index):
         return
     key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
     if key in (_CUT_DEFER_KEYS.get(index) or ()):
+        if m >= cut._HUGE_M:
+            _CUT_HUGE_SEEN.setdefault(index, set()).add(key)
         _note_rows(index, key, m)
 
 
@@ -2414,8 +2590,14 @@ def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> A
     with hold_device_off_capture(index) as safe:
         if not safe:
             return False
-        with torch.cuda.device(index), _empty_cache_outside_capture():
-            plan = _cutlass_plan(index, [(module, rec)], bool(_CUT_TRITON_ON.get(index)), logger)
+        gate = _HUGE_GATE.set(True)
+        try:
+            with torch.cuda.device(index), _empty_cache_outside_capture():
+                plan = _cutlass_plan(
+                    index, [(module, rec)], bool(_CUT_TRITON_ON.get(index)), logger
+                )
+        finally:
+            _HUGE_GATE.reset(gate)
     return 1 if key in plan else 0
 
 

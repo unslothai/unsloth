@@ -711,6 +711,7 @@ def _race_schedule_cell(p: GpuProfile, renders: int = 4) -> dict:
             cfg = {"where": where, "serves_from_render": served}
             if where == "deferred":
                 cfg["b2b_bound"] = defer.max_renders()
+                cfg["per_render"] = defer.per_render()
             return lever(served > 0, cfg = cfg, why = None if served else "race_never_ran")
     finally:
         defer._reset_for_tests()
@@ -3582,12 +3583,22 @@ def test_incident_r8_19547_deferred_race_serves_back_to_back_renders(monkeypatch
     p = PROFILES["rtx6000_ada"]
     with clean_policy_env(), mock_profile(p):
         cell = _race_schedule_cell(p)
-    assert cell["on"] is False and cell["why"] == "race_never_ran", cell
+    # #21047 option 2: each back-to-back render's end races one shape (this load has one), render 2 serves it
+    assert cell == lever(
+        True,
+        cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 0, "per_render": 1},
+    ), cell
+    monkeypatch.setenv(defer.PER_RENDER_ENV, "0")
+    with mock_profile(p):
+        idle_only = _race_schedule_cell(p)
+    assert idle_only["on"] is False and idle_only["why"] == "race_never_ran", idle_only
+    monkeypatch.delenv(defer.PER_RENDER_ENV)
     monkeypatch.setenv(defer.MAX_RENDERS_ENV, "1")
     with mock_profile(p):
         opt_in = _race_schedule_cell(p)
     assert opt_in == lever(
-        True, cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 1}
+        True,
+        cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 1, "per_render": 1},
     ), opt_in
 
 
