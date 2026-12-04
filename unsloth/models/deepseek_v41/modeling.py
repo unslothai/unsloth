@@ -247,33 +247,37 @@ def _fp32_linear_forward(x, weight):
 
 
 class _FP32Linear(torch.autograd.Function):
-    """Saves the caller's x / weight (bf16 router input and weight) and upcasts again in backward: autograd on
-    F.linear(x.float(), weight.float()) keeps the fp32 copies alive instead (an fp32 [T, hidden] x per router
-    when the weight trains, an fp32 weight copy when it is frozen). Same mm calls as aten's mm backward, so
-    outputs and grads are bitwise equal."""
+    """Saves the caller's own x (only when the weight trains) and weight (only when x needs a grad) and upcasts
+    again in backward: autograd on F.linear(x.float(), weight.float()) keeps fp32 copies instead (an fp32
+    [T, hidden] x per router when the weight trains, an fp32 weight copy when it is frozen). Same mm calls as
+    aten's mm backward, so outputs and grads are bitwise equal."""
 
     @staticmethod
     def forward(ctx, x, weight):
-        ctx.save_for_backward(x, weight)
+        # dX needs only the weight, dW only x: a frozen router keeps no copy of x.
+        ctx.x_shape, ctx.x_dtype, ctx.weight_dtype = x.shape, x.dtype, weight.dtype
+        ctx.device_type = x.device.type
+        ctx.save_for_backward(
+            x if ctx.needs_input_grad[1] else None,
+            weight if ctx.needs_input_grad[0] else None,
+        )
         return _fp32_linear_forward(x, weight)
 
     @staticmethod
     def backward(ctx, grad):
         x, weight = ctx.saved_tensors
         grad_x = grad_weight = None
-        if x.device.type in _AUTOCAST_DEVICES:
-            autocast = torch.autocast(device_type = x.device.type, enabled = False)
+        if ctx.device_type in _AUTOCAST_DEVICES:
+            autocast = torch.autocast(device_type = ctx.device_type, enabled = False)
         else:
             autocast = contextlib.nullcontext()
         with autocast:
             grad_2d = grad.reshape(-1, grad.shape[-1])
             if ctx.needs_input_grad[0]:
-                grad_x = (
-                    grad_2d.mm(weight.float()).view(*x.shape[:-1], weight.shape[-1]).to(x.dtype)
-                )
+                grad_x = grad_2d.mm(weight.float()).view(ctx.x_shape).to(ctx.x_dtype)
             if ctx.needs_input_grad[1]:
                 x_2d = x.reshape(-1, x.shape[-1]).float()
-                grad_weight = grad_2d.t().mm(x_2d).to(weight.dtype)
+                grad_weight = grad_2d.t().mm(x_2d).to(ctx.weight_dtype)
         return grad_x, grad_weight
 
 

@@ -12,8 +12,8 @@ import torch.nn.functional as F  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
 
 
-def _saved_new_fp32_bytes(fn, live):
-    """Bytes of fp32 storages autograd saves that are not one of the live inputs."""
+def _saved(fn, live):
+    """(fp32 bytes autograd saves that are not one of the live inputs, saved storages)."""
     seen, total = set(), 0
 
     def pack(t):
@@ -26,7 +26,7 @@ def _saved_new_fp32_bytes(fn, live):
 
     with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
         out = fn()
-    return out, total
+    return out, total, seen
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
@@ -38,10 +38,13 @@ def test_fp32_linear_saves_no_fp32_copies_and_matches(dtype, weight_trains, auto
     weight = torch.randn(16, 128, dtype = dtype, requires_grad = weight_trains)
     live = {x.untyped_storage().data_ptr(), weight.untyped_storage().data_ptr()}
     with torch.autocast("cpu", dtype = torch.bfloat16, enabled = autocast):
-        out, new_fp32 = _saved_new_fp32_bytes(lambda: dsv41.fp32_linear(x, weight), live)
+        out, new_fp32, saved = _saved(lambda: dsv41.fp32_linear(x, weight), live)
     assert out.dtype == torch.float32
     if dtype == torch.bfloat16:
         assert new_fp32 == 0, f"{new_fp32} bytes of fp32 copies saved for backward"
+    if not weight_trains:
+        # dX needs only the weight: a frozen router must not keep x alive.
+        assert x.untyped_storage().data_ptr() not in saved
     grad = torch.randn_like(out)
     out.backward(grad)
 
