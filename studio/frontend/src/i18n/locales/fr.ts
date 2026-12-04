@@ -4703,7 +4703,7 @@ export const fr = {
       memory: "Mémoire",
       optimizer: "Optimiseur",
       optimizerTooltip:
-        "Algorithme d'optimisation. Les variantes 8 bits réduisent l'usage mémoire. Fused est recommandé pour les modèles de vision.",
+        "Algorithme d'optimisation. Les variantes 8 bits réduisent l'usage mémoire. Fused est recommandé pour les modèles de vision. Lion et AdEMAMix nécessitent généralement un taux d'apprentissage plus faible qu'AdamW.",
       optimizerTooltipMlx:
         "Algorithme d'optimisation. AdamW est utilisé par défaut. Lion consomme moins de mémoire, mais nécessite généralement un taux d'apprentissage plus faible.",
       lrScheduler: "Planificateur de taux d'apprentissage",
@@ -4712,10 +4712,17 @@ export const fr = {
       optimizerOptions: {
         adamw8bit: "AdamW 8 bits",
         pagedAdamw8bit: "Paged AdamW 8 bits",
-        adamwBnb8bit: "AdamW BNB 8 bits",
+        adamwBnb8bit: "AdamW 8 bits (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32 bits",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8 bits (torchao)",
+        adamw4bitUnsloth: "AdamW 4 bits (Unsloth)",
+        lion8bit: "Lion 8 bits",
+        pagedLion8bit: "Paged Lion 8 bits",
+        ademamix8bit: "AdEMAMix 8 bits",
+        pagedAdemamix8bit: "Paged AdEMAMix 8 bits",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "Linéaire",
