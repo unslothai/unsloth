@@ -5865,3 +5865,30 @@ def test_a_python_call_runs_with_the_analysis_its_classification_made():
     first, second = (analyses for _name, _code, analyses in seen)
     assert isinstance(first, tools_mod.PythonCallAnalyses) and first is not second
     assert list(first._by_source) == ["print(1)"] and list(second._by_source) == ["print(2)"]
+
+
+def test_repeat_whose_result_the_fit_dropped_runs_again_once():
+    turns = iter([['call:web_search{query:"cats"}']] * 3 + [["Done."]])
+    sent = []
+
+    def gen(messages, **_kw):
+        sent.append(messages)
+        yield from (c for c in next(turns, []))
+
+    def drop_tool_results(conversation, _tools, _branch):
+        return {"messages": [m for m in conversation if m.get("role") != "tool"]}
+
+    exec_fn = FakeExecuteTool(["RESULT"] * 3)
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = gen,
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = exec_fn,
+            max_tool_iterations = 5,
+            context_fitter = drop_tool_results,
+        )
+    )
+    assert exec_fn.calls == [("web_search", {"query": "cats"})] * 2
+    notes = [str(m.get("content")) for m in sent[-1] if "was not executed" in str(m.get("content"))]
+    assert notes and all("dropped to save space" in n for n in notes)

@@ -31,10 +31,8 @@ from hub.services.datasets.local import (
     DATA_EXTS,
     _TABULAR_EXTS,
     _load_local_preview_slice,
-    _stream_file_preview_slice,
 )
 from hub.utils.dataset_cache import (
-    cached_dataset_candidates as _shared_cached_dataset_candidates,
     dataset_snapshot_from_cache_path as _shared_dataset_snapshot_from_cache_path,
     latest_cached_dataset_path as _shared_latest_cached_dataset_path,
     latest_cached_dataset_snapshot as _shared_latest_cached_dataset_snapshot,
@@ -246,18 +244,6 @@ def _latest_cached_dataset_snapshot(
     return _shared_latest_cached_dataset_snapshot(repo_id, local_path)
 
 
-def _cached_dataset_candidates(
-    snapshot: Path, *, subset: Optional[str], train_split: str
-) -> list[Path]:
-    return _shared_cached_dataset_candidates(
-        snapshot,
-        subset = subset,
-        train_split = train_split,
-        extensions = DATA_EXTS,
-        preferred_extensions = _TABULAR_EXTS,
-    )
-
-
 def _repo_file_label_tokens(path: str) -> set[str]:
     return {token for token in re.split(r"[^a-z0-9]+", path.lower()) if token}
 
@@ -320,20 +306,20 @@ def _load_cached_hf_preview_slice(request: CheckFormatRequest, preview_size: int
     )
     if snapshot is None:
         return None
-    train_split = request.train_split or "train"
-    for candidate in _cached_dataset_candidates(
-        snapshot,
-        subset = request.subset,
-        train_split = train_split,
-    ):
-        try:
-            preview = _stream_file_preview_slice(candidate, preview_size)
-        except Exception as exc:
-            logger.debug("Cached dataset preview failed for %s: %s", candidate, exc)
-            continue
-        if preview is not None:
-            return preview
-    return None
+    try:
+        preview = _shared_load_cached_hf_dataset(
+            request.dataset_name,
+            str(snapshot),
+            subset = request.subset,
+            split = request.train_split or "train",
+            row_limit = preview_size,
+        )
+    except Exception as exc:
+        logger.debug("Cached dataset preview failed for %s: %s", snapshot, exc)
+        return None
+    if not len(preview):
+        return None
+    return preview.select(range(min(preview_size, len(preview)))), None
 
 
 def _load_processed_hf_preview_slice(
@@ -625,6 +611,23 @@ def load_preview_slice(
     return preview_slice, total_rows
 
 
+def _start_hub_rows_lookup(request: CheckFormatRequest, hf_token):
+    """A getter for the Hub split's row count, or None when the request is not a Hub id read over the network."""
+    if request.prefer_local_cache or _is_local_dataset_ref(request.dataset_name):
+        return None
+    try:
+        if resolve_dataset_path(request.dataset_name).exists() or _datasets_reads_locally(
+            request.dataset_name
+        ):
+            return None
+        from hub.services.datasets.row_counts import start_hub_split_rows
+        return start_hub_split_rows(
+            request.dataset_name, request.subset, request.train_split, hf_token
+        )
+    except Exception:
+        return None
+
+
 def check_format_response(
     request: CheckFormatRequest,
     hf_token: Optional[str] = None,
@@ -640,12 +643,17 @@ def check_format_response(
 
         logger.info(f"Checking format for dataset: {request.dataset_name}")
 
+        # A Hub id's preview streams rows and has no total, so its split size is asked of the Hub
+        # alongside it; the answer is read only after the preview (and its access gate) succeeded.
+        hub_rows = _start_hub_rows_lookup(request, hf_token)
         preview_slice, total_rows = load_preview_slice(
             request,
             hf_token,
             PREVIEW_SIZE,
             allow_unlabeled_tier1_fallback = allow_unlabeled_tier1_fallback,
         )
+        if total_rows is None and hub_rows is not None:
+            total_rows = hub_rows()
         preview_slice = _decode_preview_rows_once(preview_slice)
 
         result = check_dataset_format(preview_slice, is_vlm = request.is_vlm)

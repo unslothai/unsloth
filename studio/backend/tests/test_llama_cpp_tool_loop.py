@@ -1803,6 +1803,68 @@ def test_rebuild_without_an_edit_runs_again_only_when_deduplication_is_off(
     assert calls == [("terminal", build)] * (1 if deduplicate else 2)
 
 
+def _duplicate_after_a_fit(monkeypatch, context_length):
+    from core.inference import checkpoint
+
+    monkeypatch.setattr(checkpoint, "CONTEXT_POLICY", "rolling")
+    search_a = {"query": "harbor ledger"}
+    streams = [
+        _structured_tool_call("web_search", search_a, "call_0"),
+        _structured_tool_call("web_search", {"query": "tram loop"}, "call_0"),
+        _structured_tool_call("web_search", search_a, "call_0"),
+        [_sse({"content": "Done."}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = context_length
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda candidate, *_a, **_k: sum(len(str(m.get("content") or "")) for m in candidate),
+    )
+    results = iter(["A" * 700, "B" * 700, "C" * 700])
+    ran = []
+
+    def execute(name, arguments, *_a, **_k):
+        ran.append(arguments["query"])
+        return next(results)
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "search a and b"}],
+        [{"type": "function", "function": {"name": "web_search"}}],
+        max_tool_iterations = 3,
+        max_tokens = 256,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest",
+    )
+    last = payloads[-1]["messages"]
+    note = "\n".join(
+        str(m.get("content")) for m in last if "was not executed" in str(m.get("content"))
+    )
+    return note, any("A" * 700 in str(m.get("content")) for m in last), ran
+
+
+def test_local_duplicate_note_does_not_point_above_once_the_fit_drops_that_result(monkeypatch):
+    note, result_sent, ran = _duplicate_after_a_fit(monkeypatch, 2000)
+    assert not result_sent
+    assert ran == ["harbor ledger", "tram loop"]
+    assert "result above" not in note
+    assert "dropped to save space" in note
+
+
+def test_local_duplicate_note_is_unchanged_while_its_result_is_still_sent(monkeypatch):
+    note, result_sent, ran = _duplicate_after_a_fit(monkeypatch, 8192)
+    assert result_sent
+    assert ran == ["harbor ledger", "tram loop"]
+    assert "so its result above still holds. Do not repeat" in note
+
+
+def test_local_repeat_runs_again_when_the_prompt_it_answered_lacked_that_result(monkeypatch):
+    _, _, ran = _duplicate_after_a_fit(monkeypatch, 1500)
+    assert ran == ["harbor ledger", "tram loop", "harbor ledger"]
+
+
 def test_repeated_duplicate_noop_transitions_to_final_pass(monkeypatch):
     first_search = [
         _tool_call_sse("web_search", {"query": "gpu prices 2026"}, "call_search_1"),
@@ -7652,18 +7714,24 @@ def _mcp_match_exchange(names = ()):
 
 
 @pytest.mark.parametrize(
-    "tool_choice, injected",
+    "tool_choice, injected, docs",
     [
-        (None, True),
-        ("none", False),
-        ({"type": "function", "function": {"name": "render_html"}}, False),
+        (None, True, False),
+        (None, True, True),
+        ("none", False, False),
+        ({"type": "function", "function": {"name": "render_html"}}, False, False),
     ],
 )
-def test_mcp_matches_arrive_as_a_search_after_the_message(monkeypatch, tool_choice, injected):
+def test_mcp_matches_arrive_as_a_search_after_the_message(monkeypatch, tool_choice, injected, docs):
+    from core.inference import tools
+
     stream = [_sse({"content": "done"}), _done()]
     backend, payloads = _backend_and_payloads(monkeypatch, [stream])
     exchange = _mcp_match_exchange()
     user = {"role": "user", "content": "move it"}
+    # Docs on with no attachment: the card waits for a fit that never compacts.
+    monkeypatch.setattr(tools, "build_rag_autoinject", lambda *_a, **_kw: None)
+    backend._effective_context_length = 100_000
 
     events = _run_tool_loop(
         backend,
@@ -7671,6 +7739,8 @@ def test_mcp_matches_arrive_as_a_search_after_the_message(monkeypatch, tool_choi
         _render_html_tools(),
         mcp_match_exchange = exchange,
         tool_choice = tool_choice,
+        context_overflow = "truncate_oldest",
+        rag_scope = {"thread_id": "t1", "context_length": 100_000} if docs else None,
     )
 
     sent = payloads[0]["messages"]
@@ -7711,3 +7781,399 @@ def test_a_python_call_runs_with_the_analysis_its_classification_made(monkeypatc
     assert len(seen) == 1
     assert isinstance(seen[0], tools_mod.PythonCallAnalyses)
     assert list(seen[0]._by_source) == ["print(1)"]
+
+
+@pytest.mark.parametrize(
+    "policy, tool_choice, whole_doc, sticky, reserve, audio, manual, complete, expected_passage",
+    [
+        ("checkpoint", None, True, 0, 0, False, False, "Complete document", "Complete document"),
+        (
+            "checkpoint",
+            "required",
+            True,
+            0,
+            0,
+            False,
+            False,
+            "Complete document",
+            "Complete document",
+        ),
+        (
+            "checkpoint",
+            {"type": "function", "function": {"name": "search_knowledge_base"}},
+            True,
+            0,
+            0,
+            False,
+            False,
+            "Complete document",
+            "Complete document",
+        ),
+        ("rolling", None, True, 0, 0, False, False, "Complete document", "Complete document"),
+        ("rolling", None, True, 0, 0, False, False, "Large document " * 50, "Partial passage"),
+        ("checkpoint", None, True, 2, 0, False, False, "Complete document", "Complete document"),
+        ("checkpoint", None, True, 2, 0, False, False, "Medium document " * 45, "Partial passage"),
+        ("rolling", None, True, 2, 0, False, False, "Medium document " * 45, "Partial passage"),
+        (
+            "rolling",
+            None,
+            True,
+            2,
+            0,
+            False,
+            False,
+            "Medium document " * 25,
+            "Medium document " * 25,
+        ),
+        ("rolling", None, True, 2, 300, False, False, "Medium document " * 25, "Partial passage"),
+        (
+            "rolling",
+            None,
+            True,
+            2,
+            100,
+            False,
+            False,
+            "Medium document " * 25,
+            "Medium document " * 25,
+        ),
+        (
+            "checkpoint",
+            None,
+            True,
+            0,
+            300,
+            False,
+            False,
+            "Medium document " * 25,
+            "Medium document " * 25,
+        ),
+        ("checkpoint", None, True, 0, 0, False, False, "Large document " * 50, "Partial passage"),
+        ("checkpoint", None, True, 0, 0, True, False, "Complete document", "Partial passage"),
+        ("checkpoint", None, True, 2, 0, False, True, "Medium document " * 25, "Partial passage"),
+        (
+            "checkpoint",
+            None,
+            True,
+            2,
+            0,
+            False,
+            True,
+            "Small whole document",
+            "Small whole document",
+        ),
+        (
+            "checkpoint",
+            None,
+            True,
+            2,
+            0,
+            False,
+            True,
+            "Small whole document " * 2,
+            "Partial passage",
+        ),
+        ("checkpoint", None, False, 0, 0, False, False, "", None),
+    ],
+)
+def test_first_context_fit_retries_whole_document_in_prompt_order(
+    monkeypatch,
+    policy,
+    tool_choice,
+    whole_doc,
+    sticky,
+    reserve,
+    audio,
+    manual,
+    complete,
+    expected_passage,
+):
+    from core.inference import tools
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 1000
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(len(str(m.get("content", ""))) for m in messages),
+    )
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        llama_cpp, "_keeps_compaction_boundary", lambda thread_id: thread_id == "t1"
+    )
+    recall_budgets = []
+    from core.inference import compaction_transcript
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(compaction_transcript, "path_for", lambda _thread_id: "/chat/transcript.md")
+    link = " Transcript at /chat/transcript.md."
+
+    def link_in_block(messages, _path):
+        system = messages[0]
+        if system["role"] != "system" or system["content"].endswith(link):
+            return messages
+        return [{**system, "content": system["content"] + link}, *messages[1:]]
+
+    monkeypatch.setattr(compaction_transcript, "link_in_block", link_in_block)
+
+    def archive_and_recall(conversation, *_a, recall_budget_tokens, **_kw):
+        recall_budgets.append(recall_budget_tokens)
+        if _kw["thread_id"]:
+            conversation = compaction_transcript.link_in_block(conversation, "/chat/transcript.md")
+        return dict(conversation = conversation, counts = {}, recalled = False)
+
+    monkeypatch.setattr(llama_cpp, "_archive_and_recall", archive_and_recall)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (sticky, True, manual, False)
+    )
+    monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: reserve)
+    if manual:
+        from core.inference import checkpoint
+
+        # No carried-forward block, so the replay leaves the prompt smaller than it was.
+        monkeypatch.setattr(checkpoint, "MAX_TOKENS", 0)
+
+    def exchange(name, prefix, text):
+        return tools.build_synthetic_search_exchange(
+            tool_name = name,
+            call_prefix = prefix,
+            status_label = name,
+            query = "Summarize the document",
+            text = text,
+            sources = None,
+        )
+
+    def inject(
+        messages,
+        scope,
+        *,
+        whole_document_only = False,
+    ):
+        if not scope["whole_doc"]:
+            return None
+        if whole_document_only:
+            assert not any(
+                "ancient" in str(message.get("content"))
+                for message in messages
+                if message["role"] != "system"
+            )
+            assert not any(message.get("content") == "Partial passage" for message in messages)
+            text = complete
+        elif tool_choice is not None:
+            return None
+        else:
+            text = "Partial passage"
+        return {
+            **exchange("search_knowledge_base", "rag_auto_", text),
+            "whole_document": whole_document_only,
+        }
+
+    monkeypatch.setattr(tools, "build_rag_autoinject", inject)
+    audio_part = [{"type": "input_audio", "input_audio": {"data": "", "format": "wav"}}] * audio
+    mcp = exchange(tools.MCP_TOOL_SEARCH_NAME, "mcp_auto_", "Matching MCP tools")
+    catalog = [
+        {"type": "function", "function": {"name": name}}
+        for name in ["search_knowledge_base", tools.MCP_TOOL_SEARCH_NAME]
+    ]
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "ancient " * (5 if manual else 250)},
+                {"role": "assistant", "content": "Prior answer"},
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "Summarize the document"}, *audio_part],
+                },
+            ],
+            tools = catalog,
+            mcp_match_exchange = {**mcp, "names": []},
+            context_overflow = "truncate_oldest",
+            context_policy = policy,
+            compaction_headroom_ratio = 0.25,
+            thread_id = "t1" if policy == "rolling" else "t2",
+            max_tokens = 80,
+            max_tool_iterations = 2,
+            tool_choice = tool_choice,
+            rag_scope = {"thread_id": "t1", "context_length": 1000, "whole_doc": whole_doc},
+        )
+    )
+
+    sent = [m.get("content") for m in payloads[0]["messages"] if m["role"] == "tool"]
+    expected = [expected_passage] if expected_passage else []
+    if not isinstance(tool_choice, dict):
+        expected.append("Matching MCP tools")
+    assert sent == expected
+    assert payloads[0]["tool_choice"] == ("required" if isinstance(tool_choice, dict) else "auto")
+    assert [e["result"] for e in events if e["type"] == "tool_end"] == sent
+    truncation = next(e for e in events if e["type"] == "context_truncated")
+    assert truncation["fits"] and truncation["dropped_messages"] == 2
+    sent_size = sum(len(str(m.get("content", ""))) for m in payloads[0]["messages"])
+    if not audio:
+        # The fit's count leaves the transcript link out, as before.
+        assert truncation["prompt_tokens_after"] == sent_size - len(link)
+    from core.inference.context_window import prompt_budget, retrieval_budget
+
+    prompt = truncation["prompt_tokens_after"]
+    recall = retrieval_budget(1000, 80, prompt, reply_returns = True)
+    if expected_passage == complete:
+        target = prompt_budget(1000, 80)
+        ceiling = min(target - int(target * 0.25), truncation["prompt_tokens_before"])
+        recall = min(recall, ceiling - sent_size)
+    assert recall_budgets[0] == recall
+    if isinstance(tool_choice, dict):
+        assert [t["function"]["name"] for t in payloads[0]["tools"]] == ["search_knowledge_base"]
+    assert bool(truncation.get("checkpoint_started")) is (policy == "checkpoint" and not sticky)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "saved",
+        "last_call",
+        "threadless",
+        "degraded",
+        "current_turn_only",
+        "cap",
+        "batch",
+        "image_batch",
+        "noop_batch",
+    ],
+)
+def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypatch, case):
+    from core.inference import tools
+
+    url = "https://example.com/roadmap"
+    fact = "The confirmed release date is June 18."
+    page = (
+        "".join(f"Milestone {i} lists its owner, reviewers and rollout. " for i in range(300))
+        if case in ("batch", "image_batch", "noop_batch")
+        else "The roadmap lists the work remaining, the reviewers, and the rollout. " * 20
+    ) + fact
+    reads = []
+
+    def download_page(url, **_kwargs):
+        reads.append(url)
+        return "text", url, page
+
+    backend, payloads = _backend_and_payloads(
+        monkeypatch,
+        [
+            [
+                *(
+                    [_tool_call_sse("mcp__d__screenshot", {"step": 1}, "shot")]
+                    if case == "image_batch"
+                    else [_tool_call_sse("python", {"code": "print(1)"}, "off")]
+                    if case == "noop_batch"
+                    else []
+                ),
+                _tool_call_sse(
+                    "web_search",
+                    {"url": url},
+                    "read",
+                    index = int(case in ("image_batch", "noop_batch")),
+                ),
+                *(
+                    [_tool_call_sse("web_search", {"url": url + "/notes"}, "read2", index = 1)]
+                    if case == "batch"
+                    else []
+                ),
+                _done(),
+            ],
+            [_sse({"content": "Done."}), _done()],
+        ],
+    )
+    backend._effective_context_length = 8192
+    tool_specs = [_web_search_tool()]
+    if case == "image_batch":
+        backend._is_vision = backend._mmproj_accepts_image = True
+        monkeypatch.setattr(llama_cpp, "_mcp_image_tokens", lambda _backend: 300)
+        real_execute = tools.execute_tool
+        monkeypatch.setattr(
+            tools,
+            "execute_tool",
+            lambda name, arguments, **kw: _mcp_image_result()
+            if name.startswith("mcp__")
+            else real_execute(name, arguments, **kw),
+        )
+        tool_specs.append({"type": "function", "function": {"name": "mcp__d__screenshot"}})
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(
+            (len(str(message.get("content", ""))) + 3) // 4 for message in messages
+        ),
+    )
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: 8192)
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda _: None)
+    monkeypatch.setattr(tools, "_download_page", download_page)
+    monkeypatch.setattr(
+        llama_cpp, "_can_reset_epoch", lambda thread_id, *_a, **_kw: bool(thread_id)
+    )
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: case == "degraded")
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False, False)
+    )
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: bool(thread_id))
+    monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_kw: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    if case == "cap":
+        monkeypatch.setattr(tools, "_MAX_OUTPUT_CHARS", 300)
+    request = "Read the roadmap and confirm the release date."
+    if case == "current_turn_only":
+        messages = [{"role": "user", "content": "Project notes " * 1700 + request}]
+    else:
+        messages = [
+            {
+                "role": "user",
+                "content": "Old project notes "
+                * {"batch": 1254, "image_batch": 1000, "noop_batch": 1000}.get(case, 1210),
+            },
+            {"role": "assistant", "content": "Earlier project summary " * 80},
+            {"role": "user", "content": request},
+        ]
+    events = _run_tool_loop(
+        backend,
+        messages,
+        tool_specs,
+        max_tool_iterations = 1 if case == "last_call" else 2,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+        thread_id = None if case == "threadless" else "roadmap",
+    )
+    assert payloads[0]["messages"][0]["content"] == messages[0]["content"]
+    delivered = [
+        message["content"] for message in payloads[1]["messages"] if message["role"] == "tool"
+    ]
+    if case == "batch":
+        assert reads == [url, url + "/notes"]
+        assert len(delivered) == 2
+        return
+    if case in ("image_batch", "noop_batch"):
+        assert reads == [url]
+        assert delivered and delivered[-1].startswith(page[:200])
+        return
+    assert reads == [url]
+    tool_results = [event["result"] for event in events if event["type"] == "tool_end"]
+    if case == "last_call":
+        assert tool_results[0] == page
+        assert page in delivered[0]
+        assert any(event.get("dropped_messages") for event in events)
+    else:
+        assert tool_results == delivered
+    if case == "saved":
+        assert delivered == [page]
+        assert any(event.get("checkpoint_started") for event in events)
+    elif case == "cap":
+        assert delivered[0].startswith(page[:200])
+        assert "truncated to 300 chars" in delivered[0]
+    elif case != "last_call":
+        assert len(delivered) == 1 and fact not in delivered[0]
+        assert not any(event.get("checkpoint_started") for event in events)

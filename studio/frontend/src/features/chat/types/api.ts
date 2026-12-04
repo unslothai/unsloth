@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
 
@@ -13,8 +14,7 @@ export type MmprojFallbackReason =
   | "projector_incompatible"
   | "projector_startup_failure";
 
-/** One MLX offload knob on the resident load: the fraction read from disk (null = none), as asked, and why a
- *  request is not applied. */
+/** MLX offload: applied fraction read from disk (null = none); reason says why not applied. */
 export interface MlxOffloadPart {
   applied: number | null;
   requested: "auto" | "off" | number | null;
@@ -53,6 +53,8 @@ export interface BackendLoraInfo {
   export_type?: "lora" | "merged" | "gguf" | null;
   size_bytes?: number | null;
   audio_type?: string | null;
+  is_decision?: boolean;
+  gguf_base?: string | null;
 }
 
 export interface ListLorasResponse {
@@ -66,7 +68,7 @@ export interface LoadModelRequest {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   model_path: string;
   load_request_id?: string | null;
 
@@ -89,6 +91,7 @@ export interface LoadModelRequest {
   mlx_int8_prefill?: boolean;
   mlx_ane_prefill?: boolean;
   mlx_fast_verify?: boolean;
+  mlx_preserve_dtype?: boolean;
   /** MLX only: share of the PLE tables / routed experts read from disk, "off", or null for Auto. */
   mlx_ple_offload?: "off" | number | null;
   mlx_expert_offload?: "off" | number | null;
@@ -102,8 +105,7 @@ export interface LoadModelRequest {
   spec_draft_n_max?: number | null;
   /** MLX only: a companion drafter, a local directory or an already-cached repo id. */
   spec_draft_model?: string | null;
-  /** Parallel decode slots for llama-server (--parallel), 1..64. Omit/null = the launch default. The
-   *  VRAM fitter may launch fewer to stay on GPU. */
+  /** llama-server --parallel slots, 1..64; null = launch default; VRAM fitter may launch fewer. */
   n_parallel?: number | null;
   /** -1 unrestricted, 0 end immediately, >0 token cap. */
   reasoning_budget?: number;
@@ -233,7 +235,7 @@ export interface LoadModelResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   evicted?: string[];
   is_npu?: boolean;
@@ -281,6 +283,7 @@ export interface LoadModelResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
@@ -297,6 +300,7 @@ export interface LoadModelResponse {
   mlx_ane_prefill_reason?: string | null;
   mlx_fast_verify?: boolean | null;
   mlx_fast_verify_requested?: boolean | null;
+  mlx_preserve_dtype?: boolean | null;
   mlx_fast_verify_reason?: string | null;
   mlx_offload?: MlxOffloadReport | null;
   chat_template?: string | null;
@@ -339,6 +343,8 @@ export interface LoadModelResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -361,7 +367,7 @@ export interface InferenceStatusResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   is_npu?: boolean;
   /** What the resident NPU load asked FastFlowLM for; null is its default. */
@@ -436,6 +442,7 @@ export interface InferenceStatusResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   chat_template?: string | null;
   context_length?: number | null;
@@ -459,6 +466,7 @@ export interface InferenceStatusResponse {
   mlx_ane_prefill_reason?: string | null;
   mlx_fast_verify?: boolean | null;
   mlx_fast_verify_requested?: boolean | null;
+  mlx_preserve_dtype?: boolean | null;
   mlx_fast_verify_reason?: string | null;
   mlx_offload?: MlxOffloadReport | null;
   chat_template_override?: string | null;
@@ -502,6 +510,8 @@ export interface InferenceStatusResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -631,6 +641,7 @@ export type ProviderCompactionContentPart = {
 export type OpenAIMessageContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } }
+  | { type: "input_audio"; input_audio: { data: string }; studio_replay: true }
   | OpenAIReasoningContentPart
   | OpenAIImageGenerationCallContentPart
   | ProviderCompactionContentPart;
@@ -696,8 +707,7 @@ export interface OpenAIChatCompletionsRequest {
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */
   permission_mode?: "ask" | "auto" | "off" | "full";
-  /** "high" (default) adds the OS sandbox when it works; "low" runs Python/Terminal on software
-   *  safeguards only. Full access overrides both. */
+  /** high (default): OS sandbox if it works; low: software safeguards; full access overrides. */
   sandbox_level?: "high" | "low";
   /** Local models + enable_tools only. Full-access escape hatch. */
   bypass_permissions?: boolean;
@@ -805,6 +815,7 @@ export interface OpenAIChatChunk {
     summary_failed?: boolean;
     // boundary text lets the count be re-derived after deleting an already evicted prompt
     boundary_anchor?: string;
+    boundary_tool_answer?: boolean;
     // discard a replayed boundary when its trim used more headroom than the current request
     boundary_headroom_ratio?: number;
     // the latest tool-loop message may be a tool result rather than a user message

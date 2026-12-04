@@ -867,6 +867,106 @@ def test_pptx_reads_chart_titles_and_cached_data(tmp_path, cat, val):
     assert _text(path) == "Sales zebramarker\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
 
 
+@pytest.mark.parametrize(
+    "date_system, field, num_format, serials, expected",
+    [
+        pytest.param(
+            '<c:date1904 val="0"/>',
+            "cat",
+            r"yyyy\-mm\-dd",
+            ("45292", "45444"),
+            ("2024-01-01", "2024-06-01"),
+            id = "1900",
+        ),
+        pytest.param(
+            "<c:date1904/>",
+            "cat",
+            r"yyyy\-mm\-dd",
+            ("43830", "43982"),
+            ("2024-01-01", "2024-06-01"),
+            id = "1904",
+        ),
+        pytest.param(
+            '<c:date1904 val="1"/>',
+            "cat",
+            "m/d/yyyy",
+            ("43830", "43982"),
+            ("2024-01-01", "2024-06-01"),
+            id = "1904-explicit",
+        ),
+        pytest.param(
+            "",
+            "xVal",
+            "m/d/yyyy h:mm",
+            ("45292.75", "45444"),
+            ("2024-01-01 18:00:00", "2024-06-01"),
+            id = "scatter-x",
+        ),
+        pytest.param("", "cat", "h:mm", ("0.5", "0.75"), ("12:00:00", "18:00:00"), id = "time"),
+        pytest.param("", "cat", "[h]:mm", ("1.5", "1e304"), ("36:00:00", "1e+304"), id = "duration"),
+        pytest.param(
+            "", "cat", "[H]:MM", ("1.5", "2.25"), ("36:00:00", "54:00:00"), id = "duration-upper"
+        ),
+        pytest.param(
+            "", "cat", "General", ("45292", "45444"), ("45292", "45444"), id = "numeric-category"
+        ),
+        pytest.param(
+            "",
+            "cat",
+            "[" * 2000 + "d",
+            ("45292", "45444"),
+            ("45292", "45444"),
+            id = "oversized-format",
+        ),
+        pytest.param("", "cat", '0.0" [h]"', ("1.5", "12"), ("1.5", "12"), id = "quoted-duration"),
+        pytest.param(
+            "", "cat", '0.0" (h; est)"', ("1.5", "12"), ("1.5", "12"), id = "quoted-semicolon"
+        ),
+        pytest.param("", "cat", r'0.0\" "ID"', ("1.5", "12"), ("1.5", "12"), id = "escaped-quote"),
+        pytest.param(
+            "",
+            "cat",
+            r"\"[h]:mm\"",
+            ("1.5", "2.25"),
+            ("36:00:00", "54:00:00"),
+            id = "escaped-duration",
+        ),
+        pytest.param(
+            "", "val", "m/d/yyyy", ("45292", "45444"), ("45292", "45444"), id = "values-stay-raw"
+        ),
+        pytest.param("", "yVal", "[h]:mm", ("1.5", "2"), ("1.5", "2"), id = "scatter-y-stays-raw"),
+    ],
+)
+def test_chart_formats_date_marked_numeric_categories(
+    date_system, field, num_format, serials, expected
+):
+    scatter = field in ("xVal", "yVal")
+    category, value = ("xVal", "yVal") if scatter else ("cat", "val")
+    chart = "scatterChart" if scatter else "lineChart"
+    # Scatter X uses a literal cache, the others a worksheet-backed one.
+    open_, close = (
+        ("<c:numLit>", "</c:numLit>")
+        if scatter
+        else ("<c:numRef><c:numCache>", "</c:numCache></c:numRef>")
+    )
+    codes, numbers, rows = [num_format, "General"], [serials, ("7", "8")], [expected, ("7", "8")]
+    if field in ("val", "yVal"):
+        codes, numbers, rows = codes[::-1], numbers[::-1], rows[::-1]
+
+    def cache(code, items):
+        points = "".join(f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>' for i, v in enumerate(items))
+        return f"{open_}<c:formatCode>{code}</c:formatCode>{points}{close}"
+
+    root = ET.fromstring(
+        '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+        f"{date_system}<c:chart><c:plotArea><c:{chart}><c:ser>"
+        f"<c:{category}>{cache(codes[0], numbers[0])}</c:{category}>"
+        f"<c:{value}>{cache(codes[1], numbers[1])}</c:{value}>"
+        f"</c:ser></c:{chart}></c:plotArea></c:chart></c:chartSpace>"
+    )
+    assert office_formats._chart_lines(root) == [f"{a} | {b}" for a, b in zip(*rows)]
+
+
 def test_scatter_series_keep_their_own_x_values():
     C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
     pt = lambda i, v: f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>'
@@ -881,6 +981,44 @@ def test_scatter_series_keep_their_own_x_values():
         "</c:scatterChart></c:plotArea></c:chart></c:chartSpace>"
     )
     assert office_formats._chart_lines(root) == ["A", "1 | 10", "2 | 20", "B", "5 | 50", "6 | 60"]
+
+
+@pytest.mark.parametrize(
+    "first, second, expected",
+    [
+        pytest.param(
+            ("[ss]", (0, 1.25 / 86400)),
+            ("[ss]", (0, 1.4 / 86400)),
+            ["0:00:00 | 10", "0:00:01 | 11", "0:00:00 | 20", "0:00:01 | 21"],
+            id = "distinct-x-same-label",
+        ),
+        pytest.param(
+            ("m/d/yyyy", (45292, 45444)),
+            ("General", (45292, 45444)),
+            ["2024-01-01 | 10 | 20", "2024-06-01 | 11 | 21"],
+            id = "same-x-other-format",
+        ),
+        pytest.param(
+            ("General", (45292, 45444)),
+            ("m/d/yyyy", (45292, 45444)),
+            ["2024-01-01 | 10 | 20", "2024-06-01 | 11 | 21"],
+            id = "same-x-formatted-second",
+        ),
+    ],
+)
+def test_scatter_series_group_on_stored_x_values_not_labels(first, second, expected):
+    C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
+    pts = lambda vs: "".join(f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>' for i, v in enumerate(vs))
+    series = lambda x, y: (
+        f"<c:ser><c:xVal><c:numLit><c:formatCode>{x[0]}</c:formatCode>{pts(x[1])}</c:numLit></c:xVal>"
+        f"<c:yVal><c:numLit>{pts((y, y + 1))}</c:numLit></c:yVal></c:ser>"
+    )
+    root = ET.fromstring(
+        f"<c:chartSpace {C}><c:chart><c:plotArea><c:scatterChart>"
+        f"{series(first, 10)}{series(second, 20)}"
+        "</c:scatterChart></c:plotArea></c:chart></c:chartSpace>"
+    )
+    assert office_formats._chart_lines(root) == expected
 
 
 def test_chart_keeps_every_level_of_multi_level_categories():
@@ -915,6 +1053,37 @@ def test_epub_follows_the_spine_and_skips_navigation(tmp_path):
     text = _text(build_epub(tmp_path / "book.epub"))
     assert "navmarker" not in text
     assert text.index("Revenue increased") < text.index("Zebramarker ends the book")
+
+
+def test_epub_uses_the_html_fallback_for_unsupported_spine_items(tmp_path):
+    with zipfile.ZipFile(build_epub(tmp_path / "plain.epub")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    opf = members["OEBPS/content.opf"]
+    chapter = b'<itemref idref="c1"/>'
+    # The chapter twice under two ids, so the reference shares no fallback resolution.
+    reference = opf.replace(chapter, chapter + b'<itemref idref="c1b"/>').replace(
+        b"</manifest>",
+        b'<item id="c1b" href="text/Chapter%201.xhtml" media-type="application/xhtml+xml"/></manifest>',
+    )
+    # scan and diagram (already resolved through scan) both reach c1; loop never does.
+    fallback = opf.replace(
+        b"</manifest>",
+        b'<item id="scan" href="scan.gif" media-type="image/gif" fallback="diagram"/>'
+        b'<item id="diagram" href="diagram.svg" media-type="image/svg+xml" fallback="c1"/>'
+        b'<item id="loop" href="loop.gif" media-type="image/gif" fallback="loop"/>'
+        b"</manifest>",
+    ).replace(chapter, b'<itemref idref="loop"/><itemref idref="scan"/><itemref idref="diagram"/>')
+    members["OEBPS/scan.gif"] = bytes.fromhex(
+        "47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b"
+    )
+    members["OEBPS/diagram.svg"] = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>'
+    )
+    book = _zip(tmp_path / "fallback.epub", {**members, "OEBPS/content.opf": fallback})
+
+    assert _text(book) == _text(
+        _zip(tmp_path / "reference.epub", {**members, "OEBPS/content.opf": reference})
+    )
 
 
 def test_epub_package_path_is_a_url(tmp_path):

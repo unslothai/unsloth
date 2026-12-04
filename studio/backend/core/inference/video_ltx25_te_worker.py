@@ -1371,6 +1371,9 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
     try:
         _activate_sidecar(config.get("venv_dir") or "")
         _bind_device(config)
+        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+
+        install_windows_rocm_wide_head_sdpa_guard()
         tokenizer, model = _load(config)
         import transformers
 

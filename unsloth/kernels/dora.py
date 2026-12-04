@@ -20,17 +20,40 @@ Anything this does not cover runs PEFT's original forward: float32 / float64 bas
 PEFT's eval-time DoRA cache, DTensor / sharded weights, weights on another device (ephemeral offload), non-2D or
 mismatched shapes. UNSLOTH_DORA_FACTORED_NORM=0 turns it off; UNSLOTH_DORA_TRITON=0 keeps the factored norm but
 computes the CUDA cross term with cuBLAS instead of the Triton kernel.
+
+The norm is cached per lora_A and recomputed only when the optimizer step count (fused optimizers skip _version),
+version / storage of lora_A, lora_B, base weight or fp8 scales, scaling or dtype changes; .data writes bump no version.
 """
 
 import functools
 import os
+import typing
+import weakref
 
 import torch
 import torch.nn.functional as F
 
-__all__ = ["STATS", "patch_peft_dora_factored_norm", "factored_dora_weight_norm"]
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
 
-STATS = {"factored": 0, "fallback": 0}
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+__all__ = [
+    "STATS",
+    "patch_peft_dora_factored_norm",
+    "factored_dora_weight_norm",
+    "invalidate_dora_norm_cache",
+]
+
+STATS = {"factored": 0, "fallback": 0, "norm": 0, "norm_cached": 0, "dequant_skipped": 0}
 
 
 def _count(key):
@@ -51,7 +74,7 @@ def _plain_2d(t):
 
 _HALF = (torch.float16, torch.bfloat16)
 # aten::mm.dtype (16-bit inputs, float32 output) exists on CUDA in recent torch only.
-_MM_OUT_DTYPE = hasattr(torch.ops.aten.mm, "dtype") and getattr(torch.version, "hip", None) is None
+_MM_OUT_DTYPE = hasattr(torch.ops.aten.mm, "dtype") and not is_rocm_torch(torch)
 _CHUNK_BYTES = 64 * 1024 * 1024
 
 
@@ -242,9 +265,327 @@ def factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dty
         return torch.maximum(norm_sq, floor).sqrt_().to(dtype)
 
 
+_OPTIMIZER_STEPS = 0
+
+
+def _count_optimizer_step(optimizer, args, kwargs):
+    global _OPTIMIZER_STEPS
+    _OPTIMIZER_STEPS += 1
+
+
+_NORM_CACHE = os.environ.get("UNSLOTH_DORA_NORM_CACHE", "1") != "0"
+if _NORM_CACHE:
+    try:
+        from torch.optim.optimizer import register_optimizer_step_post_hook
+        register_optimizer_step_post_hook(_count_optimizer_step)
+    except Exception:
+        _NORM_CACHE = False
+
+_PEEK_BEFORE_DEQUANT = os.environ.get("UNSLOTH_DORA_PEEK_NORM_CACHE", "1") != "0"
+
+_NORM_ENTRIES = {}
+_NORM_EPOCH = 0
+
+
+def invalidate_dora_norm_cache():
+    """Invalidate all cached DoRA weight norms after a write that skips the version counter (.data, other streams)."""
+    global _NORM_EPOCH
+    _NORM_EPOCH += 1
+
+
+# A scale-only reload leaves weight._version unchanged, so the scales must be part of the cache key.
+_SCALE_NAMES = ("weight_scale_inv", "weight_scale", "weight_global_scale")
+
+
+def _scale_tensors(base_layer):
+    return [
+        t
+        for t in (getattr(base_layer, name, None) for name in _SCALE_NAMES)
+        if isinstance(t, torch.Tensor)
+    ]
+
+
+def _version_key(t):
+    return (t.untyped_storage().data_ptr(), t.data_ptr(), t._version)
+
+
+# make_fx, export and FakeTensorMode use their own dispatch-mode slots; the stack length misses them.
+_MODE_KEYS = getattr(torch._C, "_TorchDispatchModeKey", None)
+_INFRA_MODES = tuple(_MODE_KEYS.__members__.values()) if _MODE_KEYS is not None else ()
+try:
+    from torch.utils._device import DeviceContext as _DeviceContext
+except Exception:
+    _DeviceContext = ()
+
+
+def _uncacheable(device):
+    if torch.jit.is_tracing() or device.type == "meta":
+        return True
+    if torch._C._len_torch_dispatch_stack() or any(
+        torch._C._get_dispatch_mode(k) is not None for k in _INFRA_MODES
+    ):
+        return True
+    if torch._C._is_torch_function_mode_enabled() and any(
+        not isinstance(m, _DeviceContext)
+        for m in torch.overrides._get_current_function_mode_stack()
+    ):
+        return True
+    if torch._C._functorch.maybe_current_level() is not None:
+        return True
+    return device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+
+
+def _norm_cache_key(
+    shape, wdtype, device, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
+):
+    if (
+        lora_A_weight.is_inference()
+        or lora_B_weight.is_inference()
+        or base_weight.is_inference()
+        or any(t.is_inference() for t in scales)
+        or _uncacheable(device)
+    ):
+        return None
+    return (
+        _OPTIMIZER_STEPS,
+        _NORM_EPOCH,
+        _version_key(lora_A_weight),
+        _version_key(lora_B_weight),
+        _version_key(base_weight),
+        tuple(_version_key(t) for t in scales),
+        tuple(shape),
+        wdtype,
+        device,
+        float(scaling),
+        dtype,
+        # Dequant output dtype is quant_state.dtype, which can change in place with no version bump.
+        getattr(getattr(base_weight, "quant_state", None), "dtype", None),
+    )
+
+
+_WDTYPE_SLOT = 7
+
+
+def _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales):
+    entry = _NORM_ENTRIES.get(id(lora_A_weight))
+    if entry is not None and key[_WDTYPE_SLOT] is None:
+        wdtype = entry[0][_WDTYPE_SLOT]
+        key = (
+            key[:_WDTYPE_SLOT]
+            + (wdtype if wdtype in _HALF else object(),)
+            + key[_WDTYPE_SLOT + 1 :]
+        )
+    if (
+        entry is not None
+        and entry[0] == key
+        and entry[1]() is lora_A_weight
+        and entry[2]() is lora_B_weight
+        and entry[3]() is base_weight
+        and len(entry[4]) == len(scales)
+        and all(ref() is t for ref, t in zip(entry[4], scales))
+        # A norm cached under inference_mode cannot be saved for backward outside it.
+        and (torch.is_inference_mode_enabled() or not entry[5].is_inference())
+    ):
+        return entry
+    return None
+
+
+def _peek_cached_norm(
+    shape, wdtype, device, lora_A_weight, lora_B_weight, base_layer, scaling, dtype
+):
+    """Cached norm without the weight; wdtype None matches any half dtype. None on a miss."""
+    if not _NORM_CACHE or not _PEEK_BEFORE_DEQUANT or torch.compiler.is_compiling():
+        return None
+    base_weight = getattr(base_layer, "weight", None)
+    if not isinstance(base_weight, torch.Tensor):
+        return None
+    scales = _scale_tensors(base_layer)
+    try:
+        key = _norm_cache_key(
+            shape, wdtype, device, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
+        )
+    except RuntimeError:  # storage-less wrappers (DTensor): dequantize instead
+        return None
+    if key is None:
+        return None
+    entry = _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales)
+    if entry is None:
+        return None
+    STATS["norm_cached"] += 1
+    STATS["dequant_skipped"] += 1
+    return entry[5]
+
+
+def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype):
+    # Entries are replaced, never written in place, so a saved graph stays valid.
+    key = _norm_cache_key(
+        weight.shape,
+        weight.dtype,
+        weight.device,
+        lora_A_weight,
+        lora_B_weight,
+        base_weight,
+        scales,
+        scaling,
+        dtype,
+    )
+    if key is None:
+        STATS["norm"] += 1
+        return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+    a_id = id(lora_A_weight)
+    entry = _NORM_ENTRIES.get(a_id)
+    hit = _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales)
+    if hit is not None:
+        STATS["norm_cached"] += 1
+        return hit[5]
+    STATS["norm"] += 1
+    norm = factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+    if entry is None or entry[1]() is not lora_A_weight:
+        weakref.finalize(lora_A_weight, _NORM_ENTRIES.pop, a_id, None)
+    _NORM_ENTRIES[a_id] = (
+        key,
+        weakref.ref(lora_A_weight),
+        weakref.ref(lora_B_weight),
+        weakref.ref(base_weight),
+        tuple(weakref.ref(t) for t in scales),
+        norm,
+    )
+    return norm
+
+
+# The custom op runs _cached_norm of the most recently loaded copy of this file (tests reload it).
+_OPS = torch.ops.unsloth.__dict__ if hasattr(torch, "ops") else {}
+_OPS["_dora_norm_impl"] = _cached_norm
+_HAS_NORM_OP = bool(_OPS.get("_dora_norm_ready", False))
+# A CUDA graph replay would skip the Python check and keep returning the norm of the captured step, so the op is
+# tagged cudagraph_unsafe (cudagraph trees partition around it or run that graph without one). Older torch has no
+# such tag: a traced forward then recomputes the norm in the graph as before, and only eager calls are cached.
+if (
+    not _HAS_NORM_OP
+    and hasattr(torch.library, "custom_op")
+    and hasattr(torch.Tag, "cudagraph_unsafe")
+):
+    try:
+
+        @torch.library.custom_op(
+            "unsloth::dora_cached_weight_norm",
+            mutates_args = (),
+            tags = (torch.Tag.cudagraph_unsafe,),
+        )
+        def _dora_norm_op(
+            weight: torch.Tensor,
+            lora_A_weight: torch.Tensor,
+            lora_B_weight: torch.Tensor,
+            base_weight: torch.Tensor,
+            scales: typing.List[torch.Tensor],
+            scaling: float,
+            dtype: torch.dtype,
+        ) -> torch.Tensor:
+            norm = torch.ops.unsloth.__dict__["_dora_norm_impl"](
+                weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
+            )
+            return norm.clone()  # op outputs must be fresh tensors
+
+        @_dora_norm_op.register_fake
+        def _(weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype):
+            return weight.new_empty((weight.shape[0],), dtype = dtype)
+
+        _OPS["_dora_norm_ready"] = True
+        _HAS_NORM_OP = True
+    except Exception:
+        _HAS_NORM_OP = False
+
+
+def _dora_weight_norm(weight, lora_A_weight, lora_B_weight, base_layer, scaling, dtype):
+    base_weight = getattr(base_layer, "weight", None)
+    if not isinstance(base_weight, torch.Tensor):
+        base_weight = weight  # keyed on the (possibly dequantized) weight itself
+    if not torch.compiler.is_compiling():
+        if not _NORM_CACHE:
+            _count("norm")
+            return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+        return _cached_norm(
+            weight,
+            lora_A_weight,
+            lora_B_weight,
+            base_weight,
+            _scale_tensors(base_layer),
+            scaling,
+            dtype,
+        )
+    if _NORM_CACHE and _HAS_NORM_OP:
+        with torch.no_grad():
+            return torch.ops.unsloth.dora_cached_weight_norm(
+                weight,
+                lora_A_weight,
+                lora_B_weight,
+                base_weight,
+                _scale_tensors(base_layer),
+                float(scaling),
+                dtype,
+            )
+    return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+
+
+def _dora_combine(
+    magnitude, weight_norm, x, lora_A, lora_B, scaling, base_layer, base_result, weight
+):
+    mag_norm_scale = (magnitude / weight_norm).view(1, -1)
+
+    lora_result = lora_B(lora_A(x))
+
+    bias = None
+    if base_result is not None:
+        bias = base_layer.bias
+        if bias is not None:
+            base_result = base_result - bias
+    else:
+        base_result = F.linear(x, weight.to(x.dtype))
+
+    return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
+
+
+# PEFT's dequantize_module_weight graph-breaks under Dynamo, so NF4 uses fast_dequantize.
+_TRACED_DEQUANT = os.environ.get("UNSLOTH_DORA_TRACED_DEQUANT", "1") != "0"
+_NF4 = None  # set by patch_peft_dora_factored_norm so tracing never imports
+
+
+def _nf4_helpers():
+    try:
+        from . import bnb_override, utils
+    except Exception:  # loaded as a standalone file (tests)
+        return None
+    return bnb_override, utils
+
+
+def _traced_base_weight(base_layer, x):
+    if not _TRACED_DEQUANT or not torch.compiler.is_compiling():
+        return None
+    weight = getattr(base_layer, "weight", None)
+    if type(weight) in (torch.Tensor, torch.nn.Parameter) and not hasattr(base_layer, "W_q"):
+        # Exact types only: HQQ keeps W_q, torchao and bitsandbytes subclass the weight.
+        return weight
+    quant_state = getattr(weight, "quant_state", None)
+    if quant_state is None or type(quant_state) is list:
+        return None
+    if _NF4 is None:
+        return None
+    O, U = _NF4
+    if not O._TRACE or (quant_state.dtype is torch.bfloat16 and not O._TRACE_BF16):
+        return None
+    if weight.dtype is not torch.uint8:
+        weight = O._float_packed_as_uint8(weight)
+    if not O._eligible(base_layer, x, weight, quant_state):
+        return None
+    return U.fast_dequantize(weight, quant_state)
+
+
 def patch_peft_dora_factored_norm():
     if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
         return False
+    global _NF4
+    if _NF4 is None and _TRACED_DEQUANT:
+        _NF4 = _nf4_helpers()
     try:
         from peft.tuners.lora import dora as peft_dora
     except Exception:
@@ -279,7 +620,34 @@ def patch_peft_dora_factored_norm():
             and lora_A_weight.device == x.device
             and lora_B_weight.device == x.device
         ):
-            weight = peft_dora.dequantize_module_weight(base_layer)
+            # Without base_result, _dora_combine reads the weight, which the peek skips.
+            if base_result is not None:
+                cached_norm = _peek_cached_norm(
+                    (lora_B_weight.shape[0], lora_A_weight.shape[1]),
+                    x.dtype if x.dtype in _HALF else None,
+                    x.device,
+                    lora_A_weight,
+                    lora_B_weight,
+                    base_layer,
+                    scaling,
+                    x.dtype,
+                )
+                if cached_norm is not None:
+                    _count("factored")
+                    return _dora_combine(
+                        self.weight,
+                        cached_norm,
+                        x,
+                        lora_A,
+                        lora_B,
+                        scaling,
+                        base_layer,
+                        base_result,
+                        None,
+                    )
+            weight = _traced_base_weight(base_layer, x)
+            if weight is None:
+                weight = peft_dora.dequantize_module_weight(base_layer)
             # 16-bit (or dequantized to 16-bit) base weights only: a float32 base keeps PEFT's float32 dense sum.
             if _plain_2d(weight) and weight.dtype in _HALF:
                 weight = peft_dora.transpose(weight, self.fan_in_fan_out)
@@ -306,22 +674,17 @@ def patch_peft_dora_factored_norm():
             )
         _count("factored")
         magnitude = self.weight
-        weight_norm = factored_dora_weight_norm(
-            weight, lora_A_weight, lora_B_weight, scaling, x.dtype
+        weight_norm = _dora_weight_norm(
+            weight,
+            lora_A_weight,
+            lora_B_weight,
+            base_layer,
+            scaling,
+            x.dtype,
         )
-        mag_norm_scale = (magnitude / weight_norm).view(1, -1)
-
-        lora_result = lora_B(lora_A(x))
-
-        bias = None
-        if base_result is not None:
-            bias = base_layer.bias
-            if bias is not None:
-                base_result = base_result - bias
-        else:
-            base_result = F.linear(x, weight.to(x.dtype))
-
-        return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
+        return _dora_combine(
+            magnitude, weight_norm, x, lora_A, lora_B, scaling, base_layer, base_result, weight
+        )
 
     dora_forward._unsloth_factored_norm = True
     dora_forward._unsloth_original = forward

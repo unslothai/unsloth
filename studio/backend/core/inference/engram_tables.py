@@ -50,7 +50,6 @@ def engram_tables(files: Iterable[tuple[str, int]]) -> list[EngramTable]:
         precision = engram_table_precision(filename)
         if precision is None or not size:
             continue
-        # One table per precision; a duplicate label keeps the first listed.
         tables.setdefault(precision.upper(), EngramTable(precision, filename, int(size)))
     return sorted(tables.values(), key = lambda t: (-t.size_bytes, t.precision))
 
@@ -81,8 +80,7 @@ def _read_listings() -> dict:
 def remember_listing(
     repo_id: str, tables: Sequence[EngramTable], own_by_quant: dict[str, Optional[str]]
 ) -> None:
-    """Keeps the Hub's answer so a listing without the Hub can still name the tables and each
-    quant's own one (a quant that swapped its table shard out cannot tell it from disk)."""
+    """Keeps the Hub answer for offline use; disk can't tell a quant's swapped table shard."""
     entry = {
         "tables": [
             {"precision": t.precision, "filename": t.filename, "size_bytes": t.size_bytes}
@@ -255,6 +253,21 @@ def bundled_table(
         return None
     by_size = {t.size_bytes: t for t in tables}
     matches = [(name, by_size[int(size)]) for name, size in shards if int(size or 0) in by_size]
+    return matches[0] if len(matches) == 1 else None
+
+
+# A standalone table file is the tensor plus a one-tensor GGUF header (192 bytes in practice).
+_STANDALONE_HEADER_MAX_BYTES = 1 << 20
+
+
+def single_file_bundled_table(
+    table_bytes: int, tables: Sequence[EngramTable]
+) -> Optional[EngramTable]:
+    """The published table a single-file quant carries, matched on the byte size of its
+    ``per_layer_token_embd`` tensor; one match is required."""
+    if table_bytes <= 0:
+        return None
+    matches = [t for t in tables if 0 <= t.size_bytes - table_bytes <= _STANDALONE_HEADER_MAX_BYTES]
     return matches[0] if len(matches) == 1 else None
 
 

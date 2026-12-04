@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import hashlib
 import inspect
 import json
@@ -29,6 +30,21 @@ _PER_TEXT_METHODS = {
 _TEXT_ENCODER_ATTRS = ("text_encoder", "text_encoder_2", "text_encoder_3", "text_encoder_4")
 # "0": H3 calls with vision inputs bypass the cache.
 _ENV_H3_VISION = "UNSLOTH_H3_VISION_PROMPT_CACHE"
+_ENV_ROWS = "UNSLOTH_DIFFUSION_PROMPT_CACHE_ROWS"
+# Row shape = how a solo render passes one prompt, so batch rows and solo renders share keys.
+_ROW_SPLIT = {
+    "Flux2KleinPipeline.encode_prompt": (
+        ("Flux2KleinPipeline._get_qwen3_prompt_embeds",),
+        "str",
+        "cat",
+    ),
+    "ZImagePipeline._encode_prompt": ((), "list", "cat"),
+    "QwenImagePipeline.encode_prompt": (
+        ("QwenImagePipeline._get_qwen_prompt_embeds",),
+        "str",
+        "pad",
+    ),
+}
 
 
 def enabled() -> bool:
@@ -150,6 +166,34 @@ def _nbytes(obj: Any) -> int:
     return total[0]
 
 
+_FRESH_LOCK = threading.Lock()
+_FRESH_DEPTH = [0]
+
+
+@contextlib.contextmanager
+def fresh_encodes():
+    """Encodes in scope skip the cache, process-wide: the batch race needs it, as batched encodes are not bit-exact."""
+    with _FRESH_LOCK:
+        _FRESH_DEPTH[0] += 1
+    try:
+        yield
+    finally:
+        with _FRESH_LOCK:
+            _FRESH_DEPTH[0] -= 1
+
+
+def fresh_only() -> bool:
+    return _FRESH_DEPTH[0] > 0
+
+
+def _idle_race_render() -> bool:
+    try:
+        from .diffusion_batch_idle_race import racing
+    except Exception:  # noqa: BLE001
+        return False
+    return racing()
+
+
 class PromptCache:
     def __init__(self, budget: Optional[int] = None) -> None:
         self.budget = budget_bytes() if budget is None else int(budget)
@@ -157,6 +201,10 @@ class PromptCache:
         self._lock = threading.Lock()
         self.bytes = 0
         self.stats = {"hits": 0, "misses": 0, "bypassed": 0, "evictions": 0, "stored": 0}
+
+    def contains(self, key: str) -> bool:
+        with self._lock:
+            return key in self._entries
 
     def get(self, key: str, device: Any) -> Any:
         with self._lock:
@@ -169,6 +217,10 @@ class PromptCache:
         return _map_tensors(stored, lambda t: _fresh(t, device))
 
     def put(self, key: str, result: Any) -> bool:
+        if _idle_race_render():
+            # Its synthetic prompts would evict users' entries from the shared budget (salting would not help).
+            self.stats["bypassed"] += 1
+            return False
         try:
             size = _nbytes(result)
         except TypeError:
@@ -585,28 +637,83 @@ def _wrap_encode_prompt(
     except Exception:  # noqa: BLE001 - unprovable: the full LoRA key
         skips_denoisers = False
 
-    def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:
-        key = None
+    rows = _row_plan(type(pipe), name)
+
+    def make_key(args: Any, kwargs: Any) -> tuple:
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        keyed = {k: _plain(v) for k, v in bound.arguments.items() if k not in _KEY_EXCLUDED_ARGS}
+        payload = {
+            "load": load_fp,
+            "encoders": _encoder_identity(pipe),
+            "loras": _lora_state(lora_owner, skips_denoisers),
+            "args": keyed,
+        }
+        if name != "encode_prompt":
+            payload["method"] = name
+        embeddings = _embedding_state(pipe)
+        if embeddings:
+            payload["embeddings"] = embeddings
+        return _hash(payload), bound.arguments.get("device")
+
+    def encode_rows(whole: str, args: tuple, kwargs: dict, prompts: list) -> Any:
         try:
-            bound = signature.bind(*args, **kwargs)
-            bound.apply_defaults()
-            keyed = {
-                k: _plain(v) for k, v in bound.arguments.items() if k not in _KEY_EXCLUDED_ARGS
-            }
-            payload = {
-                "load": load_fp,
-                "encoders": _encoder_identity(pipe),
-                "loras": _lora_state(lora_owner, skips_denoisers),
-                "args": keyed,
-            }
-            if name != "encode_prompt":
-                payload["method"] = name
-            # Textual-inversion embeddings change what the same text encodes to; absent = the unchanged key.
-            embeddings = _embedding_state(pipe)
-            if embeddings:
-                payload["embeddings"] = embeddings
-            key = _hash(payload)
-            hit = cache.get(key, bound.arguments.get("device"))
+            keyed = [make_key(*_with_prompt(rows, args, kwargs, rows[1](p))) for p in prompts]
+        except Exception:  # noqa: BLE001
+            return _NO_ROWS
+        keys = [key for key, _ in keyed]
+        warm = {key for key in keys if cache.contains(key)}
+        if not warm and len(set(keys)) == len(keys):
+            return _NO_ROWS
+        found: dict = {}
+        for key, device in keyed:
+            if key in warm and key not in found:
+                hit = cache.get(key, device)
+                if hit is not None:
+                    found[key] = hit
+        todo: dict = {}
+        for key, prompt in zip(keys, prompts):
+            if key not in found:
+                todo.setdefault(key, prompt)
+        if len(todo) == 1:
+            ((key, prompt),) = todo.items()
+            a, k = _with_prompt(rows, args, kwargs, rows[1](prompt))
+            found[key] = encode(*a, **k)
+            try:
+                cache.put(key, found[key])
+            except Exception as exc:  # noqa: BLE001
+                _warn(logger, "store", exc)
+        elif todo:
+            a, k = _with_prompt(rows, args, kwargs, list(todo.values()))
+            batch = encode(*a, **k)
+        cache.stats["misses"] += len(todo)
+        try:
+            if len(todo) > 1:
+                found.update(zip(todo, _split_rows(batch, len(todo))))
+            out, seen = [], set()
+            for key in keys:
+                out.append(_map_tensors(found[key], _clone) if key in seen else found[key])
+                seen.add(key)
+            merged = _merge_rows(out, rows[2])
+        except Exception as exc:  # noqa: BLE001
+            _warn(logger, "row merge", exc)
+            return _NO_ROWS
+        try:
+            cache.put(whole, merged)
+        except Exception as exc:  # noqa: BLE001
+            _warn(logger, "store", exc)
+        return merged
+
+    def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        if fresh_only():
+            cache.stats["bypassed"] += 1
+            return encode(*args, **kwargs)
+        key = prompts = None
+        try:
+            key, device = make_key(args, kwargs)
+            hit = cache.get(key, device)
+            if hit is None and rows is not None:
+                prompts = _row_prompts(rows, args, kwargs)
         except TypeError:
             cache.stats["bypassed"] += 1
             key = None
@@ -618,6 +725,10 @@ def _wrap_encode_prompt(
             return encode(*args, **kwargs)
         if hit is not None:
             return hit
+        if prompts is not None:
+            merged = encode_rows(key, args, kwargs, prompts)
+            if merged is not _NO_ROWS:
+                return merged
         result = encode(*args, **kwargs)
         cache.stats["misses"] += 1
         try:
@@ -630,6 +741,133 @@ def _wrap_encode_prompt(
     cached_encode_prompt.__wrapped__ = encode
     setattr(pipe, name, cached_encode_prompt)
     return True
+
+
+_NO_ROWS = object()
+_ROW_SHAPES = {"str": lambda p: p, "list": lambda p: [p]}
+
+
+def _rows_enabled() -> bool:
+    return (os.environ.get(_ENV_ROWS) or "").strip().lower() not in _FALSE_TOKENS
+
+
+def _qualname(cls: Any, attr: str) -> Optional[str]:
+    func = inspect.getattr_static(cls, attr, None)
+    if isinstance(func, (staticmethod, classmethod)):
+        func = func.__func__
+    if not inspect.isfunction(func) or not (func.__module__ or "").startswith("diffusers."):
+        return None
+    return func.__qualname__
+
+
+def _row_plan(cls: Any, name: str) -> Optional[tuple]:
+    if not _rows_enabled():
+        return None
+    try:
+        spec = _ROW_SPLIT.get(_qualname(cls, name) or "")
+        if spec is None:
+            return None
+        helpers, shape, merge = spec
+        if any(_qualname(cls, h.rsplit(".", 1)[1]) != h for h in helpers):
+            return None
+        params = list(inspect.signature(inspect.getattr_static(cls, name)).parameters)[1:]
+        embeds = {p: params.index(p) for p in params if p.endswith("prompt_embeds")}
+        return (params.index("prompt"), _ROW_SHAPES[shape], merge, embeds)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _arg(args: tuple, kwargs: dict, name: str, pos: int) -> Any:
+    return kwargs[name] if name in kwargs else (args[pos] if pos < len(args) else None)
+
+
+def _row_prompts(plan: tuple, args: tuple, kwargs: dict) -> Optional[list]:
+    prompts = _arg(args, kwargs, "prompt", plan[0])
+    if (
+        type(prompts) is not list
+        or len(prompts) < 2
+        or not all(isinstance(p, str) for p in prompts)
+    ):
+        return None
+    if any(_arg(args, kwargs, n, pos) is not None for n, pos in plan[3].items()):
+        return None
+    return prompts
+
+
+def _with_prompt(plan: tuple, args: tuple, kwargs: dict, value: Any) -> tuple:
+    if "prompt" in kwargs or plan[0] >= len(args):
+        return args, {**kwargs, "prompt": value}
+    a = list(args)
+    a[plan[0]] = value
+    return tuple(a), kwargs
+
+
+def _clone(t: Any) -> Any:
+    return t.clone()
+
+
+def _split_rows(batch: Any, n: int) -> list:
+    if _is_tensor(batch) or type(batch) is list:
+        size, rem = divmod(len(batch), n)
+        if rem or not size:
+            raise ValueError("rows do not divide the batch")
+        return [batch[i * size : (i + 1) * size] for i in range(n)]
+    if batch is None:
+        return [None] * n
+    if type(batch) is tuple:
+        parts = [_split_rows(item, n) for item in batch]
+        return [tuple(part[i] for part in parts) for i in range(n)]
+    raise TypeError(type(batch).__name__)
+
+
+def _merge_rows(rows: list, merge: str) -> Any:
+    if merge == "pad":
+        return _pad_rows(rows)
+    return _cat_rows(rows)
+
+
+def _cat_rows(rows: list) -> Any:
+    first = rows[0]
+    if _is_tensor(first):
+        torch = _torch()
+        if not all(_is_tensor(r) and r.shape[1:] == first.shape[1:] for r in rows):
+            raise ValueError("row shapes differ")
+        return torch.cat(rows, dim = 0)
+    if first is None:
+        if any(r is not None for r in rows):
+            raise ValueError("rows disagree on None")
+        return None
+    if type(first) is list:
+        if not all(type(r) is list for r in rows):
+            raise ValueError("rows disagree on type")
+        return [item for r in rows for item in r]
+    if type(first) is tuple:
+        if not all(type(r) is tuple and len(r) == len(first) for r in rows):
+            raise ValueError("rows disagree on type")
+        return tuple(_cat_rows([r[i] for r in rows]) for i in range(len(first)))
+    raise TypeError(type(first).__name__)
+
+
+def _pad_rows(rows: list) -> Any:
+    torch = _torch()
+    embeds = [r[0] for r in rows]
+    if not all(
+        type(r) is tuple and len(r) == 2 and _is_tensor(r[0]) and r[0].ndim == 3 for r in rows
+    ):
+        raise ValueError("unexpected row layout")
+    longest = max(e.shape[1] for e in embeds)
+    padded, masks = [], []
+    for embed, mask in rows:
+        k, length, _ = embed.shape
+        if mask is None:
+            mask = torch.ones(k, length, dtype = torch.long, device = embed.device)
+        elif not _is_tensor(mask) or tuple(mask.shape) != (k, length):
+            raise ValueError("unexpected row mask")
+        pad = longest - length
+        padded.append(torch.cat([embed, embed.new_zeros(k, pad, embed.shape[2])], dim = 1))
+        masks.append(torch.cat([mask, mask.new_zeros(k, pad)], dim = 1))
+    mask = torch.cat(masks, dim = 0)
+    return torch.cat(padded, dim = 0), (None if mask.all() else mask)
 
 
 # MiniMax-H3 steps call this module global, so it is shimmed process-wide and routed per text encoder.
@@ -711,6 +949,9 @@ def _make_h3_shim(original: Any, logger: Any) -> Any:
         if registered is None:
             return original(*args, **kwargs)
         cache, load_fp = registered
+        if fresh_only():
+            cache.stats["bypassed"] += 1
+            return original(*args, **kwargs)
         key = None
         try:
             payload = {

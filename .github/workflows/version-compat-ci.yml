@@ -60,16 +60,20 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install 'pytest>=8,<9.2' 'pytest-xdist>=3' packaging
-      - name: Resolve the transformers matrix once
-        # Resolve the matrix once so xdist workers collect identical parameters.
+      - name: Resolve the transformers and vLLM matrices once
+        # Resolve the matrices once so xdist workers collect identical parameters.
         env:
           PYTEST_TRANSFORMERS_MATRIX_FILE: ${{ runner.temp }}/transformers-matrix.json
+          PYTEST_VLLM_MATRIX_FILE: ${{ runner.temp }}/vllm-matrix.json
         run: |
           PYTHONPATH=. python -c "
           import tests.version_compat.test_transformers_pinned_symbols as matrix
-          print('tags:', len(matrix.TRANSFORMERS_TAGS))
+          print('transformers tags:', len(matrix.TRANSFORMERS_TAGS))
+          import tests.vllm_compat.test_vllm_pinned_symbols as vllm_matrix
+          print('vLLM tags:', len(vllm_matrix.VLLM_TAGS))
           "
           echo "PYTEST_TRANSFORMERS_MATRIX_FILE=${{ runner.temp }}/transformers-matrix.json" >> "$GITHUB_ENV"
+          echo "PYTEST_VLLM_MATRIX_FILE=${{ runner.temp }}/vllm-matrix.json" >> "$GITHUB_ENV"
       - name: Run every pinned-symbol suite
         env:
           # Authenticated raw fetches get 5000/h vs 60/h, which is also why workers stay at 4.
@@ -85,10 +89,11 @@ jobs:
             tests/version_compat/test_sentence_transformers_pinned_symbols.py \
             tests/version_compat/test_bitsandbytes_pinned_symbols.py \
             tests/version_compat/test_transformers_pinned_symbols.py \
+            tests/version_compat/test_pinned_matrices_resolve_once.py \
             tests/version_compat/test_no_dtype_kwarg_at_load.py \
             tests/version_compat/test_trl_vllm_colocate_weight_sync.py \
             tests/version_compat/test_router_aux_loss_non_reentrant_gc.py \
-            -n 4 --dist loadfile -v --tb=short
+            -n 4 --max-worker-restart=0 --dist loadfile -v --tb=short
 
   cap-site-consistency:
     name: version-window drift (${{ matrix.os }})
@@ -97,9 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Text parsing plus PyPI metadata lookups on Python 3.12. Windows stays for its native
-        # paths and shell. macOS has the same POSIX paths and LF checkout as Linux, so it
-        # repeated the Linux leg on the scarcest pool.
+        # 3.12 for text/PyPI; Windows for native paths and shell; macOS dropped, repeats Linux.
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -140,9 +143,8 @@ jobs:
               'datasets>=3.4,<4.4' 'bitsandbytes>=0.45.5' 'triton==3.2.0'
               hf_transfer
           - slug: ceiling
-            # datasets carries the declared window: the --no-deps installs below never apply pyproject's cap.
-            # 3.11, not 3.12: lanes sharing an interpreter share one pip cache key.
-            # Both pins must equal pyproject's ceilings (test_a_ceiling_lane_pins_the_declared_ceiling).
+            # --no-deps skips the cap, so datasets is pinned; 3.11 avoids a shared pip cache key;
+            # pins match pyproject's ceilings (test_a_ceiling_lane_pins_the_declared_ceiling).
             python: '3.11'
             # torch 2.15 reached the CPU index before torchvision 0.30, so the pair failed the import guard.
             torch_pins: >-
@@ -188,8 +190,7 @@ jobs:
 
       - name: Restore the pip cache
         id: pip-cache
-        # Prefixed: this job checks the repo out under `unsloth/`.
-        # One literal name (tests/studio/test_pip_cache_naming.py), so no two lanes may share an interpreter.
+        # Checkout in unsloth/; literal name per lane, so no two lanes share an interpreter.
         uses: ./unsloth/.github/actions/pip-cache-restore
         with:
           name: version-compat-spoof

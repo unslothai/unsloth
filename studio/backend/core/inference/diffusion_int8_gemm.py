@@ -16,10 +16,11 @@ import contextlib
 import os
 import threading
 import types
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_GEMM"
 INT8_GEMM_CONVROT_ENV = "UNSLOTH_DIFFUSION_INT8_GEMM_CONVROT"
@@ -485,7 +486,7 @@ def _launch(
             sgt if res else 0,
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             EVEN_K = kk % bk == 0,
             BLOCK_M = bm,
             BLOCK_N = bn,
@@ -553,7 +554,7 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
             out.stride(0),
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             BLOCK_M = bm,
             BLOCK_N = bn,
             BLOCK_K = bk,
@@ -594,22 +595,95 @@ def tma_tile_for(index: Any, m: int) -> Optional[tuple]:
     return None if m < _SHAPE_MIN_M else tile
 
 
+_SM100_CARDS: set = set()
+
+
+def _sm100_gemm(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
+    from . import diffusion_int8_sm100 as sm100
+    try:
+        return sm100.gemm(a, w, xs, ws, bias)
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            raise
+        _SM100_CARDS.discard(a.device.index)
+        return None
+
+
+def _sm100_route(
+    index: int,
+    transformer: Any,
+    logger: Any = None,
+) -> bool:
+    """Arm or disarm card ``index`` for sm_100; runs the probes, so call outside any trace."""
+    from . import diffusion_convrot_quant as cq
+    from . import diffusion_int8_sm100 as sm100
+
+    try:
+        import torch
+        wanted = sm100.wanted(torch.cuda.get_device_capability(index))
+        ok = wanted and sm100.family_ok(transformer) and sm100.gemm_ok(index)
+    except Exception:  # noqa: BLE001
+        wanted = ok = False
+    if ok:
+        _SM100_CARDS.add(index)
+    else:
+        _SM100_CARDS.discard(index)
+        cq.sm100_disarm(index)
+    if logger is not None and wanted:
+        logger.info(
+            "diffusion.int8_gemm: sm_100 int8 kernels %s on cuda:%d (%s)",
+            "armed" if ok else "not used",
+            index,
+            type(transformer).__name__,
+        )
+    return ok
+
+
+_IDLE_RACING: list = []
+
+
+def _idle_batch_racing() -> bool:
+    """Idle-race renders queue no CUTLASS row race: a request arriving would wait on it, then re-record CUDA graphs."""
+    if not _IDLE_RACING:
+        try:
+            from .diffusion_batch_idle_race import racing
+        except Exception:  # noqa: BLE001
+            racing = lambda: False  # noqa: E731
+        _IDLE_RACING.append(racing)
+    return bool(_IDLE_RACING[0]())
+
+
 def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     """Op body: race-won CUTLASS tile, else probed Triton tile, else the stock epilogue."""
     _CALLS[0] += 1
     a = a if a.stride(-1) == 1 else a.contiguous()
     index = a.device.index
-    if _CUT_DEFER_KEYS.get(index):
+    if index in _SM100_CARDS:
+        out = _sm100_gemm(a, w, xs, ws, bias)
+        if out is not None:
+            return out
+    notes = (_CUT_DEFER_KEYS.get(index) or _CUT_PLAN.get(index)) and not _idle_batch_racing()
+    if notes and _CUT_DEFER_KEYS.get(index):
         _defer_note_rows(index, a, w, xs, ws, bias)
-    if _CUT_PLAN.get(index):
-        _live_row_race(index, a, w, xs, ws, bias)
+    if notes and _CUT_PLAN.get(index):
+        if index in _CUT_LIVE_LATER:
+            _live_race_later(
+                index, a, w, xs, ws, bias
+            )  # an image load: never a race inside the render
+        else:
+            _live_row_race(index, a, w, xs, ws, bias)
+    mix = _CUT_MIX.get(index)
+    if mix is not None:
+        _count_step_call(mix, a, w, xs, ws, bias)
     tile = _cutlass_tile(index, a, w, xs, ws, bias)
     if tile is not None:
         import torch
         from . import diffusion_int8_cutlass as cut
         try:
             return cut.launch(a, w, xs, ws, bias, _CUT_FAMILY[index], tile, torch.bfloat16)
-        except Exception:  # noqa: BLE001 - drops the prebuilt kernel on this card
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise  # the fallbacks need as much memory or ~4x: keep the kernel
             _CUT_PLAN.pop(index, None)
     cfg = tile_for(index, a.shape[0], w.shape[0], a.shape[1])
     if cfg is not None and w.stride(-1) == 1 and w.device == a.device and _aligned(a, w):
@@ -619,11 +693,15 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
                 out = _launch_tma(a, w, xs, ws, bias, tma)
                 _TMA_CALLS[0] += 1
                 return out
-            except Exception:  # noqa: BLE001 - pointer loads, same math
+            except Exception as exc:  # noqa: BLE001
+                if _is_oom(exc):
+                    raise
                 _DEVICE_TMA[index] = None
         try:
             return _launch(a, w, xs, ws, bias, cfg)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the stock math
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
             if cfg != _DEVICE_CFG.get(index) and _DEVICE_TILES.get(index):
                 _DEVICE_TILES[index] = ()  # drop the shape tiles, keep the probed default
                 return _run(a, w, xs, ws, bias)
@@ -642,6 +720,29 @@ _CUT_DONE: dict = {}
 _CUT_LARGE_M = 1024
 _CUT_CACHE_NAME = "diffusion_int8_cutlass_race.json"
 _CUT_CACHE_MAX = 512
+
+
+def _cut_forget_card(index: Any) -> None:
+    """Drop card ``index``'s in-process plan, races and row records: the paired-rows switch changed, so verdicts
+    raced under the other setting must not be reused (the disk cache key splits the same way). Already swapped
+    Linears fall back to today's path until this load's plan publishes, as after a failed launch."""
+    for d in (
+        _CUT_PLAN,
+        _CUT_DONE,
+        _CUT_RACES,
+        _CUT_LIVE,
+        _CUT_ROWS,
+        _CUT_ROWS_PENDING,
+        _CUT_CKEY,
+        _CUT_MIX,
+        _CUT_STEP,
+        _CUT_STEP_QUEUED,
+        _CUT_STEP_HOOK,
+        _CUT_STEP_LOWMEM,
+        _CUT_LIVE_LATER,
+        _CUT_INHERITED,
+    ):
+        d.pop(index, None)
 
 
 def _cut_key(n: int, k: int, xs_dtype: Any, ws_dtype: Any, bias: bool) -> tuple:
@@ -689,6 +790,47 @@ def _rows_cache_key(ckey: str) -> str:
     return ckey + "|rows"
 
 
+def _inherit_cache_key(ckey: str) -> str:
+    return ckey + "|inherited"
+
+
+def _inherited_sources(table: dict, ckey: Optional[str]) -> dict:
+    found = table.get(_inherit_cache_key(ckey)) if ckey else None
+    return found if isinstance(found, dict) else {}
+
+
+def _sift_inherited(hit: dict, sources: Any) -> tuple:
+    from . import diffusion_int8_cutlass as cut
+
+    if not isinstance(sources, dict) or not sources:
+        return hit, {}
+    band = cut.decided_rows()
+    hit, kept = dict(hit), {}
+    for b_, p_ in sources.items():
+        try:
+            b, p = int(b_), int(p_)
+        except (TypeError, ValueError):
+            continue
+        if b not in hit:
+            continue
+        if band and abs(p - b) < band and p in hit and hit[p] == hit[b] and hit[b] != _CUT_SKIPPED:
+            kept[b] = p
+        else:
+            del hit[b]
+    return hit, kept
+
+
+def _forget_inherited(table: dict, ckey: str, skey: str, buckets: Any) -> None:
+    ikey = _inherit_cache_key(ckey)
+    sources = table.get(ikey)
+    if not isinstance(sources, dict) or not isinstance(sources.get(skey), dict):
+        return
+    for b in buckets:
+        sources[skey].pop(str(b), None)
+    if not sources[skey]:
+        sources.pop(skey)
+
+
 def _note_rows(index: int, key: tuple, m: int) -> None:
     """Record a large call's row bucket for the next load's race; writes the cache only outside capture."""
     from . import diffusion_int8_cutlass as cut
@@ -709,7 +851,7 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
     import torch
 
     try:
-        busy = torch.cuda.is_current_stream_capturing() or torch.compiler.is_compiling()
+        busy = torch.cuda.is_current_stream_capturing() or _thread_compiling()
     except Exception:  # noqa: BLE001 - no CUDA runtime: nothing records a graph
         busy = False
     if busy:
@@ -734,6 +876,8 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
 
 # index -> {(shape key, row bucket)} raced live this process (or found unsafe to race): each is tried once
 _CUT_LIVE: dict = {}
+# index -> {(shape key, serving point): buckets ``_persist_inherited`` wrote this load}; a step veto undoes them
+_CUT_INHERITED: dict = {}
 # index -> whether the load's plan raced today's Triton path (True) or cuBLAS / the stock epilogue
 _CUT_TRITON_ON: dict = {}
 
@@ -764,7 +908,7 @@ def _live_row_race(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> N
     import torch
 
     try:
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
         import contextlib
         with torch.cuda.device(a.device) if a.is_cuda else contextlib.nullcontext():
@@ -810,6 +954,7 @@ def _live_row_race(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> N
             hit = cached.get(skey) if isinstance(cached.get(skey), dict) else {}
             hit[str(b)] = r["tile"]
             cached[skey] = hit
+            _forget_inherited(table, ckey, skey, (b,))
             table.pop(ckey, None)
             table[ckey] = cached
             _cut_cache_write(table)
@@ -910,6 +1055,8 @@ _RACE_SOURCES = {
         # sustained winners re-timed in pairs with today's path (the clock a denoise step shares)
         "paired_enabled",
         "paired_for",
+        "PAIRED_ROW_FAMILIES",
+        "paired_rows",
         "paired_cost_us",
         # how a race picks among its near-tied winners
         "_FILL_TIE",
@@ -941,7 +1088,16 @@ _RACE_SOURCES = {
 # Called by keyed code but deliberately unkeyed (call-closure test fails on any other): key builders, the library
 # loader (file hashed by bytes) and tile-probe persistence (keyed by diffusion_probe_cache's file fingerprint).
 _RACE_UNKEYED = {
-    "diffusion_int8_gemm": ("_code", "_sources_digest", "_cut_cache_key", "_today_tiles"),
+    "diffusion_int8_gemm": (
+        "_code",
+        "_sources_digest",
+        "_cut_cache_key",
+        "_today_tiles",
+        "_inherit_cache_key",
+        "_inherited_sources",
+        "_sift_inherited",
+        "_forget_inherited",
+    ),
     "diffusion_int8_cutlass": (
         "library",
         "library_path",
@@ -1014,8 +1170,68 @@ def _today_tiles(index: int) -> str:
     return f"today={cfg}+{_DEVICE_TILES.get(index, ())}+fix={_prefetch_fix_key()}"
 
 
+_POWER_LIMIT_W: dict = {}
+_POWER_LIMIT_TTL_S = 5.0
+
+
+def _nvml_library() -> Any:
+    import ctypes
+
+    names = ("nvml.dll",) if os.name == "nt" else ("libnvidia-ml.so.1", "libnvidia-ml.so")
+    for name in names:
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    return None
+
+
+def _card_power_limit_w(index: int) -> str:
+    import time
+
+    now = time.monotonic()
+    hit = _POWER_LIMIT_W.get(index)
+    if hit is not None and now - hit[1] < _POWER_LIMIT_TTL_S:
+        return hit[0]
+    found = ""
+    try:
+        import ctypes
+
+        import torch
+
+        uuid = (
+            ""
+            if is_rocm_torch(torch)
+            else str(getattr(torch.cuda.get_device_properties(index), "uuid", "") or "")
+        )
+        lib = _nvml_library() if uuid else None
+        if lib is not None and lib.nvmlInit_v2() == 0:
+            try:
+                uuid = uuid if uuid.startswith(("GPU-", "MIG-")) else f"GPU-{uuid}"
+                handle, mw = ctypes.c_void_p(), ctypes.c_uint(0)
+                if (
+                    lib.nvmlDeviceGetHandleByUUID(uuid.encode(), ctypes.byref(handle)) == 0
+                    and lib.nvmlDeviceGetPowerManagementLimit(handle, ctypes.byref(mw)) == 0
+                    and mw.value > 0
+                ):
+                    found = str(int(round(mw.value / 1000.0)))
+            finally:
+                lib.nvmlShutdown()
+    except Exception:  # noqa: BLE001
+        found = ""
+    _POWER_LIMIT_W[index] = (found, now)
+    return found
+
+
+def _card_driver() -> str:
+    try:
+        from .diffusion_probe_cache import _driver_identity
+        return str(_driver_identity(False) or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _cut_cache_key(index: int) -> Optional[str]:
-    """Card, toolchain, library build, today's tiles and the race code: an unrelated Studio edit keeps the verdicts."""
     try:
         import torch
 
@@ -1032,6 +1248,8 @@ def _cut_cache_key(index: int) -> Optional[str]:
             (
                 torch.cuda.get_device_name(index),
                 f"{cap[0]}.{cap[1]}",
+                f"power_w={_card_power_limit_w(index)}",
+                f"driver={_card_driver()}",
                 torch.__version__,
                 str(torch.version.cuda),
                 tv,
@@ -1048,6 +1266,9 @@ def _cut_cache_key(index: int) -> Optional[str]:
                 _today_tiles(index),
                 digest,
             )
+        ) + (
+            # paired-family verdicts must not be shared with unpaired loads
+            "|paired_rows" if cut.paired_rows(index) else ""
         )
     except Exception:  # noqa: BLE001
         return None
@@ -1083,7 +1304,13 @@ def _cut_cache_write(table: dict) -> None:
     try:
         import json
 
-        table = dict(list(table.items())[-_CUT_CACHE_MAX:])
+        kept = dict(list(table.items())[-_CUT_CACHE_MAX:])
+        # without its inheritance record, inherited buckets would read back as raced winners
+        for ckey in list(kept):
+            ikey = _inherit_cache_key(ckey)
+            if ikey not in kept and ikey in table:
+                kept[ikey] = table[ikey]
+        table = kept
         path.parent.mkdir(parents = True, exist_ok = True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(table), encoding = "utf-8")
@@ -1126,7 +1353,7 @@ def _cutlass_plan(
         cap = torch.cuda.get_device_capability(index)
         if not cutlass_wanted(cap) or torch.cuda.is_current_stream_capturing():
             return {}
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return {}
     except Exception:  # noqa: BLE001
         return {}
@@ -1147,6 +1374,8 @@ def _cutlass_plan(
         cached = cached if isinstance(cached, dict) else {}
         recorded = table.get(_rows_cache_key(ckey)) if ckey else None
         recorded = recorded if isinstance(recorded, dict) else {}
+        sources = _inherited_sources(table, ckey)
+        raced: dict = {}
         dev = torch.device("cuda", index)
         g = torch.Generator(device = "cpu").manual_seed(11)
         seen: dict = {}
@@ -1177,6 +1406,7 @@ def _cutlass_plan(
                 )
                 else {}
             )
+            hit, inherited = _sift_inherited(hit, sources.get(skey))
             # a cache missing a fixed point (older format) races everything again
             fixed = {min(cut._RACE_M)} | (
                 {cut._RACE_M_HUGE} if cut._RACE_M_HUGE in points else set()
@@ -1187,6 +1417,9 @@ def _cutlass_plan(
                 if fixed <= set(hit)
                 else {}
             )
+            for b, p in inherited.items():
+                if b in entry:
+                    _CUT_INHERITED.setdefault(index, {}).setdefault((key, p), set()).add(b)
             if len(entry) == len(points):
                 plan[key] = entry
                 continue
@@ -1223,6 +1456,7 @@ def _cutlass_plan(
                     r["tile"] = int(r["tile"]) if r["tile"] is not None else None
                 entry[m] = r["tile"]
                 races.setdefault(skey, {})[m] = r
+                raced.setdefault(skey, set()).add(m)
                 if m == cut._RACE_M_HUGE:
                     # hand the race's ~1-2 GB of operands / outputs back before the next shape or the first forward
                     torch.cuda.synchronize(dev)
@@ -1232,6 +1466,8 @@ def _cutlass_plan(
             del w, wsr, br
         if ckey:
             table = _cut_cache_read()
+            for skey, ms in raced.items():
+                _forget_inherited(table, ckey, skey, ms)
             table.pop(ckey, None)
             table[ckey] = cached
             _cut_cache_write(table)
@@ -1303,6 +1539,7 @@ def _cut_misses(index: int, recs: list) -> tuple:
     cached = cached if isinstance(cached, dict) else {}
     recorded = table.get(_rows_cache_key(ckey)) if ckey else None
     recorded = recorded if isinstance(recorded, dict) else {}
+    sources = _inherited_sources(table, ckey)
     stored = cut._PROBED[index] if index in cut._PROBED else cut._stored_tiles(index, fam)
 
     def known(tile: Any) -> bool:
@@ -1340,6 +1577,7 @@ def _cut_misses(index: int, recs: list) -> tuple:
             )
         except (TypeError, ValueError):
             hit = {}
+        hit = _sift_inherited(hit, sources.get(skey))[0]
         fixed = {min(cut._RACE_M)} | ({cut._RACE_M_HUGE} if cut._RACE_M_HUGE in points else set())
         if fixed <= set(hit) and all(m in hit and hit[m] != _CUT_SKIPPED for m in points):
             ready.append((module, rec))
@@ -1375,14 +1613,27 @@ def _plan_or_defer(
             and cut.mode() == "auto"
             and cut.family(torch.cuda.get_device_capability(index)) == 80
             and cutlass_wanted(torch.cuda.get_device_capability(index))
-            and not torch.compiler.is_compiling()
+            and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
         ):
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
+    if ready or missed:
+        _CUT_LIVE_LATER[index] = {
+            "want": [],
+            "hooked": False,
+            "logger": logger,
+            "owner": defer.current_owner() or 0,
+        }
+        if cut.step_check_enabled():
+            _CUT_MIX.setdefault(index, {})
     if not missed:
-        return _cutlass_plan(index, recs, triton_gemm, logger)
+        plan = _cutlass_plan(index, recs, triton_gemm, logger)
+        if ready:
+            _step_after_plan(index, logger)
+            plan = _CUT_PLAN.get(index) or {}
+        return plan
     if ready:
         _cutlass_plan(index, ready, triton_gemm, logger)
     else:
@@ -1405,7 +1656,7 @@ def _plan_or_defer(
             units,
             logger,
             before = partial(_defer_before, index),
-            after = partial(_defer_after, index, owner),
+            after = partial(_defer_after_then_step, index, owner, logger),
             owner = owner,
         )
         if logger is not None:
@@ -1417,6 +1668,717 @@ def _plan_or_defer(
                 defer.DEFER_ENV,
             )
     return _CUT_PLAN.get(index) or {}
+
+
+# Sustained whole-step check of CUTLASS winners (image loads, deferred); why: ``cut.time_round_us``.
+# index -> {shape key: [large-row calls since load, last row bucket]}, model order
+_CUT_MIX: dict = {}
+_CUT_STEP: dict = {}
+_CUT_STEP_QUEUED: dict = {}
+# a merged Q/K/V plan comes back through ``_step_after_plan``
+_CUT_STEP_HOOK: dict = {}
+# index -> step checks skipped for low driver-free memory this load
+_CUT_STEP_LOWMEM: dict = {}
+_STEP_LOWMEM_TRIES = 3
+_STEP_ROUND_CALLS = 24
+# an edit to the step check re-checks (race verdicts key on ``_RACE_SOURCES`` alone)
+_STEP_SOURCES = {
+    "diffusion_int8_gemm": (
+        "_STEP_ROUND_CALLS",
+        "_step_mix",
+        "_step_reps",
+        "_step_sig",
+        "_step_operands",
+        "_step_pair",
+        "_step_apply",
+    ),
+    "diffusion_int8_cutlass": (
+        "_STEP_SETTLE_S",
+        "_STEP_MEASURE_S",
+        "_STEP_PAIRS",
+        "_STEP_UNIT_S",
+        "_STEP_YIELDS",
+        "_STEP_VETO",
+        "time_round_us",
+        "step_verdict",
+    ),
+}
+_STEP_KEEP = 32
+
+
+@lru_cache(maxsize = 1)
+def _step_digest() -> str:
+    import hashlib
+    import sys
+
+    from . import diffusion_int8_cutlass as cut
+
+    h = hashlib.sha256(b"step-format=2\n")
+    for module in (sys.modules[__name__], cut):
+        h.update(_code(module.__file__, _STEP_SOURCES[module.__name__.rsplit(".", 1)[-1]]).encode())
+    return h.hexdigest()[:12]
+
+
+def _step_reset(index: int) -> None:
+    """A new load on card ``index``: drop step check state."""
+    for d in (
+        _CUT_MIX,
+        _CUT_STEP,
+        _CUT_STEP_QUEUED,
+        _CUT_STEP_HOOK,
+        _CUT_STEP_LOWMEM,
+        _CUT_LIVE_LATER,
+        _CUT_INHERITED,
+    ):
+        d.pop(index, None)
+
+
+def _count_step_call(mix: dict, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
+    from . import diffusion_int8_cutlass as cut
+
+    m = int(a.shape[0])
+    if m < cut._LARGE_M or m >= cut._HUGE_M:
+        return
+    key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
+    # prompt-moved rows in a decided band are that point's workload: no new step signature
+    entry = (_CUT_PLAN.get(a.device.index) or {}).get(key)
+    point = cut.decided_point(m, entry) if entry else None
+    b = point if point is not None else cut.row_bucket(m)
+    rec = mix.get(key)
+    if rec is None:
+        mix[key] = [1, b]
+    else:
+        rec[0] += 1
+        rec[1] = b
+
+
+def _step_mix(index: int) -> list:
+    """[(shape key, row bucket, CUTLASS tile its calls take or None, calls)] of this load's large-row int8 calls, in
+    model order; [] when none of them runs a CUTLASS tile (nothing to check)."""
+    from . import diffusion_int8_cutlass as cut
+
+    calls = _CUT_MIX.get(index)
+    if not calls:
+        return []
+    plan = _CUT_PLAN.get(index) or {}
+    out = []
+    for key, (count, b) in list(calls.items()):
+        entry = plan.get(key)
+        out.append((key, int(b), cut.slot(int(b), entry) if entry else None, int(count)))
+    return out if any(tile is not None for _, _, tile, _ in out) else []
+
+
+def _step_reps(mix: list) -> list:
+    total = sum(count for _, _, _, count in mix) or 1
+    return [max(1, round(count * _STEP_ROUND_CALLS / total)) for _, _, _, count in mix]
+
+
+def _step_sig(mix: list) -> str:
+    """Workload key: shapes, rows, tiles and call shares (other proportions = another workload)."""
+    return ";".join(
+        f"{key!r}@{rows}:{tile}x{reps}" for (key, rows, tile, _), reps in zip(mix, _step_reps(mix))
+    )
+
+
+def _step_key(index: int) -> Optional[str]:
+    ckey = _CUT_CKEY.get(index)
+    return f"{ckey}|step={_step_digest()}" if ckey else None
+
+
+def _step_table(index: int) -> dict:
+    key = _step_key(index)
+    got = _cut_cache_read().get(key) if key else None
+    return got if isinstance(got, dict) else {}
+
+
+def _step_stored(index: int, sig: str) -> Optional[dict]:
+    sigs = _step_table(index).get("sigs")
+    hit = sigs.get(sig) if isinstance(sigs, dict) else None
+    return hit if isinstance(hit, dict) and isinstance(hit.get("keep"), bool) else None
+
+
+def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
+    key = _step_key(index)
+    if not key:
+        return
+    table = _cut_cache_read()
+    cur = table.get(key) if isinstance(table.get(key), dict) else {}
+    sigs = cur.get("sigs") if isinstance(cur.get("sigs"), dict) else {}
+    sigs.pop(sig, None)
+    sigs[sig] = dict(
+        verdict,
+        shapes = [repr(k_) for k_, _, _, _ in mix],
+        tiles = [[repr(k_), int(b), tile] for k_, b, tile, _ in mix if tile is not None],
+    )
+    table.pop(key, None)
+    table[key] = {"sigs": dict(list(sigs.items())[-_STEP_KEEP:])}
+    _cut_cache_write(table)
+
+
+def _step_back(index: int, losers: list) -> None:
+    """Send [(shape key, row bucket)] back to today's path on card ``index``."""
+    plan = _CUT_PLAN.get(index) or {}
+    inherited = _CUT_INHERITED.get(index) or {}
+    dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
+    for key, b in losers:
+        entry = plan.get(key)
+        if entry:
+            entry[int(b)] = None  # ``slot`` reads the bucket's own entry first
+    for key, b in dropped:
+        entry = plan.get(key)
+        if entry and int(b) in entry:
+            entry[int(b)] = None
+    _CUT_PLAN[index] = {k_: v for k_, v in plan.items() if any(t is not None for t in v.values())}
+    if dropped:
+        try:
+            _unpersist_inherited(index, dropped)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _step_publish(index: int, mix: list, sig: str, verdict: dict, logger: Any, how: str) -> int:
+    """Apply ``verdict`` to card ``index``'s plan; returns how many calls of the step went back to today's path."""
+    from . import diffusion_int8_cutlass as cut
+
+    _CUT_STEP[index] = dict(verdict, sig = sig, how = how)
+    shapes = sum(1 for _, _, tile, _ in mix if tile is not None)
+    rows = "/".join(str(r) for r in sorted({r for _, r, tile, _ in mix if tile is not None}))
+    mhz, w = verdict.get("mhz") or (), verdict.get("w") or ()
+
+    def med(pairs: Any, i: int) -> Any:
+        vals = sorted(p[i] for p in pairs if p and p[i] is not None)
+        return vals[len(vals) // 2] if vals else "?"
+
+    detail = (
+        f"CUTLASS / Triton {verdict.get('ratio')}, SM {med(mhz, 0)} vs {med(mhz, 1)} MHz, "
+        f"{med(w, 0)} vs {med(w, 1)} W, {how}"
+    )
+    if verdict["keep"]:
+        if logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: %d CUTLASS weight shape(s) on cuda:%d keep the prebuilt GEMM at %s rows "
+                "(sustained whole-step check: %s)",
+                shapes,
+                index,
+                rows,
+                detail,
+            )
+        return 0
+    _step_back(index, [(k_, b) for k_, b, tile, _ in mix if tile is not None])
+    if logger is not None:
+        logger.info(
+            "diffusion.int8_gemm: %d weight shape(s) on cuda:%d go back to the Triton kernel at %s rows: their "
+            "CUTLASS tiles won the per-shape race but ran the sustained whole step slower (%s; %s=0 keeps them)",
+            shapes,
+            index,
+            rows,
+            detail,
+            cut.STEP_CHECK_ENV,
+        )
+    return sum(count for _, _, tile, count in mix if tile is not None)
+
+
+def _step_apply(index: int, logger: Any) -> int:
+    """Re-apply a stored step veto only if this load's plan runs that exact workload; returns entries moved."""
+    from . import diffusion_int8_cutlass as cut
+
+    if not cut.step_check_enabled():
+        return 0
+    sigs = _step_table(index).get("sigs")
+    if not isinstance(sigs, dict) or not sigs:
+        return 0
+    plan = _CUT_PLAN.get(index) or {}
+    by_repr = {repr(k_): k_ for k_ in plan}
+    # includes Triton winners, which the plan omits
+    raced = {repr(k_) for k_ in (_CUT_DONE.get(index) or ())} | set(by_repr)
+    losers = []
+    for verdict in sigs.values():
+        if not isinstance(verdict, dict) or verdict.get("keep") is not False:
+            continue
+        shapes, tiles = verdict.get("shapes"), verdict.get("tiles")
+        if not isinstance(shapes, list) or not isinstance(tiles, list) or not tiles:
+            continue
+        if any(s_ not in raced for s_ in shapes):
+            continue
+        moved = []
+        try:
+            for s_, b, tile in tiles:
+                key, b = by_repr[s_], int(b)
+                if not (cut._LARGE_M <= b < cut._HUGE_M) or cut.slot(b, plan[key]) != tile:
+                    moved = None
+                    break
+                moved.append((key, b))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if moved:
+            losers.extend(kb for kb in moved if kb not in losers)
+    if losers:
+        _step_back(index, losers)
+        _CUT_STEP[index] = {
+            "keep": False,
+            "how": "stored",
+            "back": [[repr(k_), b] for k_, b in losers],
+        }
+        if logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: %d weight shape(s) on cuda:%d keep the Triton kernel at %s rows: a stored "
+                "sustained whole-step check found their CUTLASS tiles slower (%s=0 keeps them)",
+                len({k_ for k_, _ in losers}),
+                index,
+                "/".join(str(b) for b in sorted({b for _, b in losers})),
+                cut.STEP_CHECK_ENV,
+            )
+    return len(losers)
+
+
+def _step_operands(index: int, mix: list) -> Optional[list]:
+    """Random operands on card ``index`` for one round of ``mix`` (as the race draws them), or None without room."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+
+    dev = torch.device("cuda", index)
+    need = sum(
+        int(key[0]) * int(key[1]) + rows * int(key[1]) + 4 * rows * int(key[0])
+        for key, rows, _, _ in mix
+    )
+    try:
+        free, _total = torch.cuda.mem_get_info(dev)
+    except Exception:  # noqa: BLE001
+        return None
+    if free < 2.0 * need:
+        return None
+    act = torch.bfloat16
+    g = torch.Generator(device = dev).manual_seed(13)
+    ops = []
+    for (key, rows, tile, _count), reps in zip(mix, _step_reps(mix)):
+        n, k = int(key[0]), int(key[1])
+        xs_dt = getattr(torch, str(key[2]).rsplit(".", 1)[-1])
+        ws_dt = getattr(torch, str(key[3]).rsplit(".", 1)[-1])
+        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8, device = dev)
+        ws = (torch.rand(n, generator = g, device = dev) * 1e-3 + 1e-5).to(ws_dt)
+        a = torch.randint(-127, 128, (rows, k), generator = g, dtype = torch.int8, device = dev)
+        xs = (torch.rand(rows, generator = g, device = dev) * 0.02 + 1e-4).to(xs_dt)
+        b = (torch.randn(n, generator = g, device = dev) * 0.1).to(act) if key[4] else None
+        if tile is not None and not cut.eligible(a, w, xs, ws, b, act):
+            return None
+        ops.append((a, w, xs, ws, b, tile, reps))
+    return ops
+
+
+def _step_pair(
+    index: int,
+    mix: list,
+    cutlass_first: bool,
+    yields: bool = True,
+) -> Optional[dict]:
+    """One interleaved pair: {"cutlass": ..., "triton": ...} (``cut.time_round_us``) of one round of the step's int8
+    GEMMs in model order, every shape at its recorded rows, on its CUTLASS tile or all on today's path."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_cutlass_defer as defer
+
+    ops = _step_operands(index, mix)
+    if not ops:
+        return None
+    fam, act = _CUT_FAMILY.get(index), torch.bfloat16
+
+    def one(cutlass: bool, a, w, xs, ws, b, tile):
+        if cutlass and tile is not None:
+            return lambda: cut.launch(a, w, xs, ws, b, fam, tile, act)
+        return lambda: _launch_or_ref(index, a, w, xs, ws, b)
+
+    def arm(cutlass: bool):
+        parts = [
+            one(cutlass, a, w, xs, ws, b, tile)
+            for a, w, xs, ws, b, tile, reps in ops
+            for _ in range(reps)
+        ]
+
+        def run() -> None:
+            for part in parts:
+                part()
+
+        run.parts = parts
+        return run
+
+    stop = defer.should_yield if yields else partial(defer.should_yield, False)
+    out = {}
+    try:
+        for name in ("cutlass", "triton") if cutlass_first else ("triton", "cutlass"):
+            out[name] = cut.time_round_us(arm(name == "cutlass"), index, stop = stop)
+    except cut.StepYield:
+        return {}
+    finally:
+        del ops
+    return out
+
+
+def _step_unit(index: int, state: dict, logger: Any) -> Any:
+    """One interleaved pair; ``False`` (not 0) asks the worker to retry; 1 = tiles sent back."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+    from .diffusion_cuda_graph import hold_device_off_capture
+
+    if state["done"]:
+        return 0
+    mix = _step_mix(index)
+    if not mix:
+        state["done"] = True
+        return 0
+    sig = _step_sig(mix)
+    if sig != state["sig"]:
+        # plan / rows moved since (a live race): start over
+        state.update(sig = sig, pairs = [], mhz = [], w = [], yields = 0)
+        stored = _step_stored(index, sig)
+        if stored is not None:
+            state["done"] = True
+            return int(_step_publish(index, mix, sig, stored, logger, "stored") > 0)
+    state["left"] = state.get("left", cut._STEP_PAIRS) - 1
+    while True:
+        with hold_device_off_capture(index) as safe:
+            if not safe:
+                state["left"] += 1
+                return False
+            with torch.cuda.device(index), _empty_cache_outside_capture():
+                got = _step_pair(
+                    index,
+                    mix,
+                    cutlass_first = len(state["pairs"]) % 2 == 0,
+                    yields = state.get("yields", 0) < cut._STEP_YIELDS,
+                )
+        if got == {}:
+            state["yields"] = state.get("yields", 0) + 1
+            state["left"] += 1
+            return False
+        state["yields"] = 0
+        if got is None:
+            # Back off instead of re-queueing every render; the race verdicts stand.
+            state["done"] = True
+            skips = _CUT_STEP_LOWMEM[index] = _CUT_STEP_LOWMEM.get(index, 0) + 1
+            if skips == 1 and logger is not None:
+                logger.info(
+                    "diffusion.int8_gemm: sustained whole-step check on cuda:%d skipped: not enough free memory "
+                    "for its operands; the race winners stand (tried again at most %d times this load)",
+                    index,
+                    _STEP_LOWMEM_TRIES - 1,
+                )
+            return 0
+        c, t = got["cutlass"], got["triton"]
+        state["pairs"].append((c["us"], t["us"]))
+        state["mhz"].append((c.get("mhz"), t.get("mhz")))
+        state["w"].append((c.get("w"), t.get("w")))
+        # a reset dropped earlier pairs: queued units cannot finish, so this one takes the rest
+        if cut._STEP_PAIRS - len(state["pairs"]) <= max(state["left"], 0):
+            break
+    if len(state["pairs"]) < cut._STEP_PAIRS:
+        return 0
+    state["done"] = True
+    v = cut.step_verdict(state["pairs"])
+    verdict = {
+        "keep": v["keep"],
+        "ratio": v["ratio"],
+        "us": [[round(c_, 1), round(t_, 1)] for c_, t_ in state["pairs"]],
+        "mhz": [list(p) for p in state["mhz"]],
+        "w": [list(p) for p in state["w"]],
+    }
+    _step_store(index, mix, sig, verdict)
+    return int(_step_publish(index, mix, sig, verdict, logger, "measured") > 0)
+
+
+def _step_done(index: int, state: dict) -> int:
+    state["done"] = True
+    _CUT_STEP_QUEUED.pop(index, None)
+    return 0
+
+
+def _queue_step(
+    index: int,
+    logger: Any,
+    owner: Any = None,
+    retries: int = 0,
+) -> bool:
+    """After a render: apply a stored verdict, else queue ``_STEP_PAIRS`` idle-only units (``retries`` is unused)."""
+    from functools import partial
+
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_cutlass_defer as defer
+
+    if not cut.step_check_enabled() or index not in _CUT_MIX:
+        return False
+    _arm_step_watch(index, logger, owner if owner is not None else (defer.current_owner() or 0))
+    if _CUT_STEP_QUEUED.get(index):
+        return False
+    retry = _CUT_STEP_LOWMEM.get(index, 0)
+    if retry >= _STEP_LOWMEM_TRIES:
+        return False  # never had room this load: the race verdicts stand, checked again next load
+    mix = _step_mix(index)
+    if not mix:
+        return False
+    sig = _step_sig(mix)
+    stored = _step_stored(index, sig)
+    if stored is not None:
+        if _step_publish(index, mix, sig, stored, logger, "stored"):
+            defer.request_refresh()
+        return False
+    _CUT_STEP_QUEUED[index] = True
+    state = {"sig": None, "pairs": [], "mhz": [], "w": [], "done": False, "left": cut._STEP_PAIRS}
+    defer.schedule(
+        index,
+        [partial(_step_unit, index, state, logger) for _ in range(cut._STEP_PAIRS)],
+        None,  # its own log lines (``_step_publish``), not the race's shape tally
+        before = partial(_defer_before, index),
+        after = partial(_step_done, index, state),
+        owner = owner if owner is not None else (defer.current_owner() or 0),
+        # idle only: drained into a back-to-back render, its pairs held that render ~12 s (tester R11)
+        drain = False,
+    )
+    if logger is not None and not retry:
+        logger.info(
+            "diffusion.int8_gemm: sustained whole-step check of the CUTLASS winners on cuda:%d runs after this "
+            "image (%s=0 skips it)",
+            index,
+            cut.STEP_CHECK_ENV,
+        )
+    return True
+
+
+def _step_after_plan(index: int, logger: Any) -> None:
+    """A load whose plan came whole from the race cache: the stored whole-step vetoes now (before the first image),
+    and the check of what the first image ran once it ends (``_queue_step``)."""
+    from functools import partial
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    try:
+        _step_apply(index, logger)
+        _arm_step_watch(index, logger, defer.current_owner() or 0)
+    except Exception:  # noqa: BLE001 - the race verdicts stand
+        pass
+
+
+def _arm_step_watch(index: int, logger: Any, owner: Any) -> None:
+    """Once per load: after every render, a step that now runs a signature with no verdict this load (another
+    resolution's cached buckets, a live race's tiles) gets its own check (``_queue_step``)."""
+    from functools import partial
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    if _CUT_STEP_HOOK.get(index) is not None:
+        return
+    token = _CUT_STEP_HOOK[index] = object()
+
+    def watch() -> None:
+        if _CUT_STEP_HOOK.get(index) is not token:
+            return  # a later load owns this card
+        defer.after_render(watch, owner)
+        try:
+            mix = _step_mix(index)
+            if mix and _step_sig(mix) != (_CUT_STEP.get(index) or {}).get("sig"):
+                _queue_step(index, logger, owner)
+        except Exception:  # noqa: BLE001 - the race verdicts stand
+            pass
+
+    defer.after_render(watch, owner)
+
+
+_CUT_LIVE_LATER: dict = {}
+
+
+def _live_race_later(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
+    """Image load: a new row bucket races after the render, unless ``cut.decided_point`` decides it for the load."""
+    from . import diffusion_int8_cutlass as cut
+
+    m = int(a.shape[0])
+    if m < cut._LARGE_M or m >= cut._HUGE_M:
+        return
+    later = _CUT_LIVE_LATER.get(index)
+    key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
+    entry = (_CUT_PLAN.get(index) or {}).get(key)
+    b = cut.row_bucket(m)
+    if later is None or not entry or b in entry or (key, b) in later["want"]:
+        return
+    point = cut.decided_point(m, entry)
+    if point is not None:
+        _inherit_later(index, later, key, b, point)
+        return
+    tried = _CUT_LIVE.get(index) or set()
+    if (key, b) in tried or sum(1 for k_, _b in tried if k_ == key) >= cut._MAX_ROW_RACES:
+        return
+    if not cut.live_race_enabled():
+        return
+    later["want"].append((key, b))
+    _hook_live_units(index, later)
+
+
+def _hook_live_units(index: int, later: dict) -> None:
+    if not later["hooked"]:
+        from functools import partial
+
+        from . import diffusion_int8_cutlass_defer as defer
+
+        later["hooked"] = True
+        defer.after_render(partial(_live_units, index), later["owner"])
+
+
+def _inherit_later(index: int, later: dict, key: tuple, b: int, point: int) -> None:
+    seen = later.setdefault("inherited", set())
+    if (key, b) in seen:
+        return
+    seen.add((key, b))
+    later.setdefault("inherit", []).append((key, b, point))
+    _hook_live_units(index, later)
+
+
+def _persist_inherited(index: int, items: list) -> None:
+    """Cache each in-band bucket under its point's verdict, so the next load does not race it; never overwrites."""
+    from . import diffusion_int8_cutlass as cut
+
+    ckey = _CUT_CKEY.get(index)
+    if not ckey or not cut.row_race_enabled():
+        return
+    table = _cut_cache_read()
+    cached = table.get(ckey) if isinstance(table.get(ckey), dict) else {}
+    plan = _CUT_PLAN.get(index) or {}
+    changed = False
+    for key, b, point in items:
+        hit = cached.get(repr(key))
+        if not isinstance(hit, dict) or str(point) not in hit or str(b) in hit:
+            continue
+        if hit[str(point)] == _CUT_SKIPPED:
+            continue
+        # a step veto unsets the point in the plan only: inherit just the tile it serves now, not the vetoed one
+        entry = plan.get(key)
+        if not entry or cut.slot(point, entry) is None or cut.slot(point, entry) != hit[str(point)]:
+            continue
+        hit[str(b)] = hit[str(point)]
+        _CUT_INHERITED.setdefault(index, {}).setdefault((key, int(point)), set()).add(int(b))
+        ikey = _inherit_cache_key(ckey)
+        sources = table.pop(ikey, None)
+        sources = sources if isinstance(sources, dict) else {}
+        sources.setdefault(repr(key), {})[str(b)] = int(point)
+        table[ikey] = sources
+        changed = True
+    if changed:
+        table.pop(ckey, None)
+        table[ckey] = cached
+        _cut_cache_write(table)
+
+
+def _unpersist_inherited(index: int, items: list) -> None:
+    """Undo ``_persist_inherited`` for a step veto: the next load races those buckets rather than the vetoed tile."""
+    ckey = _CUT_CKEY.get(index)
+    if not ckey:
+        return
+    table = _cut_cache_read()
+    cached = table.get(ckey) if isinstance(table.get(ckey), dict) else {}
+    changed = False
+    for key, b in items:
+        hit = cached.get(repr(key))
+        if isinstance(hit, dict) and hit.pop(str(b), None) is not None:
+            changed = True
+        _forget_inherited(table, ckey, repr(key), (b,))
+    if changed:
+        table.pop(ckey, None)
+        table[ckey] = cached
+        _cut_cache_write(table)
+
+
+def _live_units(index: int) -> None:
+    """Render end: persist the inherited verdicts, then queue one deferred race per new (shape, bucket)."""
+    from functools import partial
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    later = _CUT_LIVE_LATER.get(index)
+    if not later:
+        return
+    want, later["want"], later["hooked"] = list(later["want"]), [], False
+    inherit, later["inherit"] = list(later.get("inherit") or []), []
+    if inherit:
+        try:
+            _persist_inherited(index, inherit)
+        except Exception:  # noqa: BLE001 - the next load races those buckets, as before
+            pass
+    if not want:
+        return
+    defer.schedule(
+        index,
+        [partial(_live_unit, index, key, b) for key, b in want],
+        later["logger"],
+        before = partial(_defer_before, index),
+        after = partial(_live_after, index, later["owner"], later["logger"]),
+        owner = later["owner"],
+    )
+
+
+def _live_unit(index: int, key: tuple, b: int) -> Any:
+    """One deferred live race: ``_live_row_race`` on random operands of ``key`` at ``b`` rows (as the load's race
+    draws them), outside capture. False = a capture held it off (retried); 1 = a tile won (graphs re-record)."""
+    from .diffusion_cuda_graph import hold_device_off_capture
+
+    entry = (_CUT_PLAN.get(index) or {}).get(key)
+    if not entry or b in entry or (key, b) in (_CUT_LIVE.get(index) or set()):
+        return 0
+    n, k = int(key[0]), int(key[1])
+
+    with hold_device_off_capture(index) as safe:
+        if not safe:
+            return False  # a capture is recording on this card: no allocation, retried
+        return _live_unit_run(index, key, b, n, k)
+
+
+def _live_unit_run(index: int, key: tuple, b: int, n: int, k: int) -> Any:
+    import torch
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    with torch.cuda.device(index), _empty_cache_outside_capture():
+        dev = torch.device("cuda", index)
+        g = torch.Generator(device = dev).manual_seed(11)
+        a = torch.randint(-127, 128, (b, k), generator = g, dtype = torch.int8, device = dev)
+        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8, device = dev)
+        xs = (torch.rand(b, generator = g, device = dev) * 0.02 + 1e-4).to(
+            getattr(torch, str(key[2]).rsplit(".", 1)[-1])
+        )
+        ws = (torch.rand(n, generator = g, device = dev) * 1e-3 + 1e-5).to(
+            getattr(torch, str(key[3]).rsplit(".", 1)[-1])
+        )
+        bias = (
+            (torch.randn(n, generator = g, device = dev) * 0.1).to(torch.bfloat16) if key[4] else None
+        )
+        _live_row_race(index, a, w, xs, ws, bias)
+        del a, w, xs, ws, bias
+    if (key, b) not in (_CUT_LIVE.get(index) or set()):
+        return False  # a capture was recording: the race did not start
+    if ((_CUT_PLAN.get(index) or {}).get(key) or {}).get(b) is not None:
+        return 1
+    # a loss still moves this bucket off the nearest slot the render captured: graphs re-record on Triton
+    defer.request_refresh()
+    return 0
+
+
+def _live_after(index: int, owner: Any, logger: Any) -> int:
+    """After the deferred live races: the stored whole-step vetoes, then the step check of what they published."""
+    try:
+        _step_apply(index, logger)
+        _queue_step(index, logger, owner)
+    except Exception:  # noqa: BLE001 - the race verdicts stand
+        pass
+    return 0
+
+
+def _defer_after_then_step(index: int, owner: Any, logger: Any) -> int:
+    """The deferred race's finalizer (``_defer_after``), then the whole-step check of what it published."""
+    won = _defer_after(index, owner)
+    try:
+        _step_apply(index, logger)
+        _queue_step(index, logger, owner)
+    except Exception:  # noqa: BLE001 - the race verdicts stand
+        pass
+    return won
 
 
 def _defer_note_rows(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
@@ -1534,7 +2496,9 @@ def _run16(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     if tile is not None:
         try:
             return cut.launch(a, w, xs, ws, bias, _CUT_FAMILY[index], tile, torch.float16)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise  # the reference needs more memory too: keep the plan, as _run does
             _CUT_PLAN.pop(index, None)
     return cut.reference(a, w, xs, ws, bias, torch.float16)
 
@@ -1946,6 +2910,7 @@ def _unlisted_tile(index: int) -> tuple:
                 best = cached
                 _UNLISTED_RACE[index] = {"tile": best}
             elif race_enabled():
+                ooms = _PROBE_OOMS[0]
                 cands = tuple(
                     t for t in _UNLISTED_RACE_TILES if t != _FALLBACK_CONFIG and _probe(index, t)
                 )
@@ -1958,7 +2923,9 @@ def _unlisted_tile(index: int) -> tuple:
                         "tile": best,
                         "race": {t: round(us, 1) for t, us in timing.items()},
                     }
-                    _race_cache_store(key, best)
+                    # a tile that ran out of memory never raced: no verdict to keep
+                    if _PROBE_OOMS[0] == ooms:
+                        _race_cache_store(key, best)
         except Exception:  # noqa: BLE001 - the fallback stays
             best = _FALLBACK_CONFIG
         _UNLISTED_TILE[index] = best
@@ -1998,6 +2965,14 @@ def _probe(
         xs = torch.ones(a.shape[0], device = dev, dtype = torch.bfloat16)
         ws = torch.ones(w.shape[0], device = dev, dtype = torch.bfloat16)
         if not torch.equal(launch(a, w, xs, ws, None, cfg), reference(a, w, xs, ws, None)):
+            return False
+        m, n, k = _PROBE_SHAPES[0][:3]
+        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
+        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+        xs = (torch.rand(m, generator = g) * 0.02 + 1e-4).to(torch.bfloat16).to(dev)
+        ws = (torch.rand(n, generator = g) * 0.002 + 1e-5).to(torch.float16).to(dev)
+        b = (torch.randn(n, generator = g) * 0.1).to(torch.bfloat16).to(dev)
+        if not torch.equal(launch(a, w, xs, ws, b, cfg), reference(a, w, xs, ws, b)):
             return False
         from .diffusion_cuda_graph import synchronize_outside_capture
 
@@ -2357,7 +3332,7 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
     if rec is None or _MARK not in d or "_diffusers_hook" in d or "_hf_hook" in d:
         return None
     fwd = d.get("forward")
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         if fwd is None or fwd is not d.get(_FWD):
             return None
     elif getattr(fwd, "__func__", None) is not _linear_forward:
@@ -2376,11 +3351,18 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
 _PEFT_FWD: list = [None, False]
 
 
+def _peft_original(forward: Any) -> Any:
+    """PEFT's own forward under Studio's addmm patch (``_unsloth_original``)."""
+    return getattr(forward, "_unsloth_original", None) or forward
+
+
 def resolve_peft_forward() -> Any:
+    """PEFT's unwrapped forward: the addmm patch installs with the first adapter, so a cache taken before it would
+    make every later LoRA layer read as unsupported."""
     if not _PEFT_FWD[1]:
         try:
             from peft.tuners.lora.layer import Linear
-            _PEFT_FWD[0] = Linear.forward
+            _PEFT_FWD[0] = _peft_original(Linear.forward)
         except Exception:  # noqa: BLE001
             _PEFT_FWD[0] = None
         _PEFT_FWD[1] = True
@@ -2392,14 +3374,13 @@ def lora_split(module: Any) -> Optional[tuple]:
     ``lora_B(lora_A(dropout(x))) * scaling`` it adds to ``base_layer(x)`` (empty while its adapters are off).
     ``(module, ())`` for a layer that is not a LoRA wrapper; None for one this cannot reproduce op for op (merged, a
     variant such as DoRA, a hook or an override on the wrapper)."""
-    import torch
 
     d = module.__dict__
     base = d.get("_modules", {}).get("base_layer")
     if base is None or not isinstance(d.get("scaling"), dict):
         return module, ()
-    fwd = _PEFT_FWD[0] if _PEFT_FWD[1] or torch.compiler.is_compiling() else resolve_peft_forward()
-    if fwd is None or type(module).forward is not fwd or _hooked(module):
+    fwd = _PEFT_FWD[0] if _PEFT_FWD[1] or _thread_compiling() else resolve_peft_forward()
+    if fwd is None or _peft_original(type(module).forward) is not fwd or _hooked(module):
         return None
     if d.get("merged_adapters"):
         return None
@@ -2587,10 +3568,11 @@ def shared_rotq_linears(
         return [lora_output(m, sp[1], x, y) for m, sp, y in zip(linears, splits, outs)]
     if linears and rdna_native_rotated(linears[0]):
         return _rdna_shared(x, linears)
-    if x.dtype != torch.bfloat16 or not x.is_cuda or x.numel() < _MIN_ROWS * x.shape[-1]:
-        return None
+    # records first: an unswapped Linear must bail before the row-count guard or the trace specializes on rows
     recs = [_swapped_rec(m) for m in linears]
     if any(r is None or not r[2] for r in recs):
+        return None
+    if x.dtype != torch.bfloat16 or not x.is_cuda or x.numel() < _MIN_ROWS * x.shape[-1]:
         return None
     kind, group = recs[0][0], recs[0][1]
     if any(r[0] != kind or r[1] != group for r in recs):
@@ -3042,7 +4024,10 @@ def install(
         if not torch.cuda.is_available() or is_rocm_torch(torch):
             return 0
         cap = torch.cuda.get_device_capability(torch.cuda.current_device())
-        prebuilt = cutlass_wanted(cap)
+        from . import diffusion_int8_sm100 as _sm100
+
+        sm100 = _sm100.wanted(cap) and _sm100.family_ok(transformer)
+        prebuilt = cutlass_wanted(cap) or sm100
         if not prebuilt and (not _triton_version_ok() or _kernels() is None):
             return 0
         gemm, rotq = _gates(cap)
@@ -3053,6 +4038,11 @@ def install(
         return 0
     n = candidates(transformer, rotated_only = not gemm)
     if n:
+        if sm100:
+            # probe at load: the first forward's swap only reads the verdicts
+            index = torch.cuda.current_device()
+            if _sm100.gemm_ok(index):
+                _sm100.rotq_ok(index)
         run_on_first_call(transformer, "int8_gemm", lambda t: _finalize(t, logger, exact = exact))
     return n
 
@@ -3267,7 +4257,7 @@ def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     try:
         import torch
 
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
         try:
             capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
@@ -3345,6 +4335,12 @@ def _swap_on(
     global _OP_HANDLE
     import torch
 
+    from . import diffusion_int8_cutlass as _cut
+
+    # before any plan (and any early return) of this swap
+    was = _cut.paired_rows(index)
+    if _cut.set_paired_rows(index, transformer) != was:
+        _cut_forget_card(index)
     multi = len(_split_cards(transformer)) > 1
     recs = [(m, _eligible(m)) for m in transformer.modules()]
     recs = [(m, r) for m, r in recs if r is not None and (not multi or _weight_card(m) == index)]
@@ -3366,11 +4362,20 @@ def _swap_on(
         if not recs:
             return 0
     rotated = any(r[1] is not None for _, r in recs)
-    _prewarm_probes(index, transformer, rotated, logger)
-    gemm = device_config(index) is not None
+    sm100 = not f16_card and _sm100_route(index, transformer, logger)
+    if sm100:
+        join_early_probe_prewarm(index)
+    else:
+        _prewarm_probes(index, transformer, rotated, logger)
+    gemm = device_config(index) is not None or sm100
     triton_gemm = gemm
     rotq = rotated and rotquant_device_config(index) is not None
-    if gemm and rotated and not rotq and index in _UNLISTED_CARDS:
+    if sm100 and rotated and not rotq:
+        # exact keeps bit-identical routes only: no sm_100 rotation
+        if not exact:
+            from .diffusion_convrot_quant import sm100_arm
+            rotq = sm100_arm(index)
+    elif gemm and rotated and not rotq and index in _UNLISTED_CARDS:
         # unlisted card: rotated Linears only with rotq_h16; else the stock fusions keep them, as on main
         rotq = _unlisted_rotated(index)
         if not rotq:
@@ -3393,6 +4398,7 @@ def _swap_on(
     # bf16 cards: the Triton path takes any bias dtype; only the prebuilt kernel needs bf16 bias
     cut_recs = [(m, r) for m, r in recs if f16_card or _card_dtypes_ok(m, r, False)]
     _CUT_TRITON_ON[index] = bool(triton_gemm)
+    _step_reset(index)
     plan = _plan_or_defer(index, cut_recs, triton_gemm, f16_card, logger) if cut_recs else {}
     cut_fused: dict = {}
     if plan:
@@ -3510,7 +4516,9 @@ def _swap_on(
             (
                 ", ConvRot rotation fused into the act quant ("
                 + (
-                    "H16 x H16 kernel"
+                    "prebuilt sm_100 butterfly kernel"
+                    if _H16_DEVICE.get(index) == "sm100" and not exact
+                    else "H16 x H16 kernel"
                     if _H16_DEVICE.get(index) and not exact
                     else "dense rotation kernel"
                 )

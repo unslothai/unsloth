@@ -370,6 +370,7 @@ def test_sandbox_listing_route_exists():
     sandbox_routes = sorted(r.path for r in router.routes if "sandbox" in r.path)
     print(f"\nsandbox routes = {sandbox_routes}")
     assert sandbox_routes == [
+        "/sandbox-download-link",
         "/sandbox/{session_id}",
         "/sandbox/{session_id}/open",
         "/sandbox/{session_id}/reveal",
@@ -2936,11 +2937,9 @@ def test_a_large_file_is_streamed_rather_than_buffered():
     """Streaming avoids a Blob and an IPC copy of a multi-gigabyte artifact in the renderer."""
     view, save = _sandbox_file_save_sources()
 
-    assert "downloadUrlStreaming(" in save
+    assert "downloadShortLivedUrl(saveAs," in save
     assert "response.blob()" not in save
     assert "response.blob()" not in view
-    # The streaming path sends no headers, so the bearer travels as a query parameter.
-    assert "token=" in save
 
 
 def test_a_same_size_overwrite_is_still_reported(tmp_path, monkeypatch):
@@ -3209,6 +3208,48 @@ def test_attachments_are_copied_only_for_the_python_tool(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("missing", ["workspace", "sandbox"])
+def test_offline_project_attachment_copy_reports_recovery_without_recreating_storage(
+    tmp_path, monkeypatch, missing
+):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from core import chat_originals
+    from routes import inference
+
+    studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    project = studio_db.upsert_chat_project(
+        {"id": "offline-attachment", "name": "Files", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(project["rootPath"])
+    absent = root if missing == "workspace" else root / "sandbox"
+    offline = tmp_path / "disconnected"
+    absent.rename(offline)
+    sha, _ = chat_originals.save([b"a,b\n1,2\n"])
+    payload = SimpleNamespace(
+        enable_tools = True,
+        enabled_tools = ["python"],
+        sandbox_attachments = [SimpleNamespace(sha256 = sha, name = "data.csv")],
+        session_id = "project-offline-attachment",
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(inference._materialize_sandbox_attachments(payload))
+
+    assert caught.value.status_code == 503
+    assert str(absent) in caught.value.detail
+    assert "Reconnect" in caught.value.detail and "restore" in caught.value.detail
+    assert not absent.exists()
+    assert not (Path(tools.sandbox_root()) / payload.session_id).exists()
+    assert (chat_originals.originals_dir() / sha).read_bytes() == b"a,b\n1,2\n"
+
+    offline.rename(absent)
+    asyncio.run(inference._materialize_sandbox_attachments(payload))
+    copied = root / "sandbox" / tools.sandbox_attachment_path(sha, "data.csv")
+    assert copied.read_bytes() == b"a,b\n1,2\n"
+
+
 def test_a_delete_without_the_switch_says_what_it_kept(tmp_path, monkeypatch):
     """Other surfaces never offer the choice, so the route must report the folder it kept."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
@@ -3364,9 +3405,9 @@ def test_a_native_download_gets_an_absolute_url():
     """Native download rejects relative URLs, so a bare /api path failed before the request."""
     _, save = _sandbox_file_save_sources()
 
-    url = save[save.index("const url = ") + len("const url = ") :]
-    assert url.startswith("apiUrl(")
-    assert url.index("apiUrl(") < url.index("downloadUrlStreaming(url")
+    assert (
+        "return apiUrl(`${path}${separator}download_token=${encodeURIComponent(token)}`);" in save
+    )
 
 
 def _forget_sandbox_state(tools):
@@ -4579,6 +4620,9 @@ def test_only_a_pending_record_is_ever_collected(tmp_path, monkeypatch):
 
     assert keep.is_dir(), "deleted a workspace the user kept"
     assert not go.exists(), "left one the user asked to delete"
+    assert [record[0] for record in tools.list_orphaned_projects(include_missing = True)] == [
+        "projkeep1"
+    ], "successful deletion must remove the record, not merely hide it"
 
 
 def test_a_workspace_delete_finishes_once_the_tool_call_ends(tmp_path, monkeypatch):
@@ -5390,6 +5434,54 @@ def test_a_listing_follows_a_tree_moved_out_from_under_it(tmp_path, monkeypatch)
     assert [f["name"] for f in result["files"]] == ["report.csv"], result
 
 
+@pytest.mark.parametrize("missing", ["workspace", "sandbox"])
+@pytest.mark.parametrize("operation", ["list", "file", "reveal"])
+def test_offline_project_file_routes_report_unavailability(
+    tmp_path, monkeypatch, missing, operation
+):
+    from fastapi import HTTPException
+    from core.inference import tools
+    from routes import inference
+    from storage import studio_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    project = studio_db.upsert_chat_project(
+        {"id": "offline-files", "name": "Files", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(project["rootPath"])
+    (root / "sandbox" / "notes.txt").write_text("original content")
+    absent = root if missing == "workspace" else root / "sandbox"
+    offline = tmp_path / "disconnected"
+    absent.rename(offline)
+    authenticated = []
+
+    async def authenticate(request, token):
+        authenticated.append(True)
+
+    monkeypatch.setattr(inference, "_authenticate_header_or_query", authenticate)
+    session_id = "project-offline-files"
+    if operation == "list":
+        call = inference.list_sandbox_files(session_id, request = None)
+    elif operation == "file":
+        call = inference.serve_sandbox_file(session_id, "notes.txt", request = None)
+    else:
+        call = inference.reveal_sandbox_dir(session_id, request = None)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(call)
+    assert authenticated == [True]
+    assert caught.value.status_code == 503
+    assert str(absent) in caught.value.detail
+    assert "Reconnect" in caught.value.detail and "restore" in caught.value.detail
+    assert not absent.exists()
+    assert not (Path(tools.sandbox_root()) / session_id).exists()
+
+    offline.rename(absent)
+    listed = asyncio.run(inference.list_sandbox_files(session_id, request = None))
+    assert [entry["name"] for entry in listed["files"]] == ["notes.txt"]
+    assert (root / "sandbox" / "notes.txt").read_text() == "original content"
+
+
 def test_a_record_never_deletes_what_the_helper_refused(tmp_path, monkeypatch):
     """A stale or edited record must never make rmtree delete a directory the helper refused."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
@@ -5658,16 +5750,17 @@ def test_a_file_outside_the_hash_budget_is_not_reported_as_written(tmp_path, mon
     assert "z-report.csv" not in sentinels, sentinels
 
 
-def test_the_file_download_button_refreshes_the_session_first():
-    """The URL carries the bearer, so an expired token would save a 401 body as the file."""
+def test_the_file_download_button_requests_an_authenticated_scoped_link():
     _, save = _sandbox_file_save_sources()
-    assert 'authFetch(apiUrl(path), { method: "HEAD" })' in save
-    assert save.index("authFetch(apiUrl(path)") < save.index("const token = getAuthToken()")
-    # A refused probe stops the save, rather than streaming the error body to disk.
-    assert save.index("if (!probe.ok) throw") < save.index("downloadUrlStreaming(")
+    assert "new URLSearchParams({ session_id: sessionId, filename: name })" in save
+    request = "authFetch(apiUrl(`/api/inference/sandbox-download-link?${query}`),"
+    assert save.index("downloadShortLivedUrl(saveAs,") < save.index(request)
+    assert 'method: "POST"' in save
+    assert save.index("if (!response.ok) throw") < save.index("await response.json()")
+    assert "getAuthToken()" not in save
 
 
-def test_the_download_route_answers_the_probe_the_button_sends(tmp_path, monkeypatch):
+def test_the_download_route_still_answers_legacy_head_requests(tmp_path, monkeypatch):
     """The download route must answer HEAD: FastAPI does not add it to a GET route."""
     asyncio, inference = _shared_setup_15(monkeypatch, tmp_path)
 

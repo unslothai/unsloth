@@ -730,10 +730,9 @@ def _verify_completed_download(
 
 def _preflight_disk_space(repo_type: str, repo_id: str, expected_files: list) -> None:
     """Fail fast when the active HF cache filesystem cannot hold what is left to download. Fail-open: any inability to size the work or read free space skips the check, so a real download is never blocked by an estimation gap."""
-    import shutil
-
     from hub.utils.download_registry import existing_blob_bytes
     from hub.utils.hf_cache_state import hf_cache_root
+    from utils.download_capacity import download_free_bytes
 
     try:
         size_by_hash: dict[str, int] = {}
@@ -762,7 +761,7 @@ def _preflight_disk_space(repo_type: str, repo_id: str, expected_files: list) ->
         root = hf_cache_root(create = True)
         if root is None:
             return
-        free = shutil.disk_usage(root).free
+        free = download_free_bytes(root)
     except Exception:
         return
 
@@ -1213,6 +1212,7 @@ def _download_gguf_variant(
                 protected_revisions = frozenset(
                     [state.published_commit, *(sha for _, sha in state.attempts)]
                 ),
+                published_revision = state.published_commit,
             )
         except Exception as e:
             print(

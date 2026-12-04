@@ -7,8 +7,9 @@
 Exact: h3_int8_gemm, h3_fused_qkv, h3_strided_attn, h3_shared_qkv_quant, h3_row_mod (AdaLN rows read through the
 row index instead of gathered, eager roundings kept, checked per device; every tier unless the opt-in compile is on,
 UNSLOTH_H3_ROW_MOD=0 turns it off),
-h3_qk_rope (bit-identical to the eager norm + rope, checked per device; on for every tier, UNSLOTH_H3_IMAGE_QK_ROPE=0
-turns it off), the _native_flash pin on sm80 / sm89.
+h3_qk_rope (bit-identical to the unfused norm + rope of its rounding, checked per device; on for every tier,
+UNSLOTH_H3_IMAGE_QK_ROPE=0 turns it off; h3_qk_rope_once: the reference kernel's single-rounding rotation, as the video
+denoiser, UNSLOTH_H3_QK_ROPE_ROUNDING=eager keeps diffusers' chain), the _native_flash pin on sm80 / sm89, and on Blackwell cuDNN (UNSLOTH_H3_STRIDED_ATTN=0 leaves native).
 Tolerance-level: h3_int8_gemm_streamed (the streamed tier's int8 Linears take the int8 GEMM while their weight is on
 the card; not byte-identical to the stock streamed path, the same GEMM the resident tiers run;
 UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED=0 keeps the stock path), h3_fused_swiglu, h3_compiled (opt-in via UNSLOTH_H3_IMAGE_COMPILE=1: workspace
@@ -48,9 +49,8 @@ def compile_enabled() -> bool:
 
 
 def image_qk_rope_enabled(resident: bool = False) -> bool:
-    """The fused q/k norm + rope for H3-Image: on for every tier (``resident`` no longer matters: the op is bit-exact
-    and falls back to the stock math wherever its device check did not pass); UNSLOTH_H3_IMAGE_QK_ROPE=0 turns it
-    off."""
+    """Fused q/k norm + rope on every tier (resident is ignored: the op is bit-exact to its rounding's unfused math
+    and falls back to it where its device check fails); UNSLOTH_H3_IMAGE_QK_ROPE=0 disables it."""
     value = (os.environ.get(QK_ROPE_ENV) or "").strip().lower()
     return value not in ("0", "off", "false", "no")
 
@@ -216,16 +216,24 @@ def _install(
         if int8_gemm.install(transformer, logger, device = dev):
             _unwrap(_row_pads(transformer), keep = _fused_gemm_serves)
             levers.append("h3_int8_gemm_streamed")
+    if not compile_enabled():
+        # after the QKV merge (it reads only plain Linears)
+        from . import diffusion_fp8_row_quant as fp8_row_quant
+        if fp8_row_quant.install(transformer, device = dev, logger = logger):
+            levers.append("fp8_row_quant")
     from .diffusion_attention import (
         apply_attention_backend,
         explicit_pick_fallback,
         select_attention_backend,
     )
     from .video_minimax_h3_attn import (
+        STRIDED_ATTN_ENV,
+        _enabled,
         h3_attention_backend,
         install_strided_attention,
         shared_qkv_count,
     )
+    from .video_minimax_h3_qknorm import video_qk_rope_rounding
 
     from .diffusion_minimax_h3_image import _module_dtype
 
@@ -249,12 +257,14 @@ def _install(
             fallback = h3_attention_backend(fallback, requested = None, target = target)
         except Exception:  # noqa: BLE001 - keep the generic pick
             pass
+    strided = not fp16_contract and _enabled(STRIDED_ATTN_ENV)
     engaged = apply_attention_backend(
         pipe,
         backend,
         logger = logger,
         target = target,
         fallback = fallback,
+        strided_processors = strided,
         **({"requested": attention_backend} if pick is not None else {}),
         **({"int8_policy": int8_policy} if int8_policy is not None else {}),
     )
@@ -267,9 +277,12 @@ def _install(
     int8_forced = int8_attention.mode(int8_policy) == "force"
     if (
         (fused or int8_forced)
-        and not fp16_contract
+        and strided
         and install_strided_attention(
-            transformer, logger = logger, qk_rope = image_qk_rope_enabled(resident) if fused else False
+            transformer,
+            logger = logger,
+            qk_rope = image_qk_rope_enabled(resident) if fused else False,
+            qk_rope_rounding = video_qk_rope_rounding(),
         )
     ):
         levers.append("h3_strided_attn")
@@ -282,6 +295,8 @@ def _install(
             and any(getattr(p, "_unsloth_qk_rope", False) for p in procs)
         ):
             levers.append("h3_qk_rope")
+            if any(getattr(p, "_unsloth_qk_rope_once", False) for p in procs):
+                levers.append("h3_qk_rope_once")
         if shared_qkv_count(transformer):
             levers.append("h3_shared_qkv_quant")
         if int8_forced and int8_attention.install_int8_attention(
@@ -297,6 +312,8 @@ def _install(
         from .video_minimax_h3_rowmod import install as install_row_mod
         if install_row_mod(transformer, logger = logger):
             levers.append("h3_row_mod")
+            from .diffusion_minimax_h3_image_batch import install_batched_row_mod
+            install_batched_row_mod(transformer)
     # the streamed GEMM keeps the swapped Linears and their parameters (the pinned streamer copies into them), so the
     # fused SwiGLU serves there too; per call it runs stock while a weight is off the card (producer_linear)
     if "h3_int8_gemm" in levers or "h3_int8_gemm_streamed" in levers:

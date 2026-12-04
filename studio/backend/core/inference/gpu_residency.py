@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import sys
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Iterable, Optional
 
@@ -22,6 +24,9 @@ K3_RETRY_AFTER_S = 15
 
 MEDIA_OWNERS = (arb.DIFFUSION, arb.VIDEO)
 _MEDIA_KIND = {arb.DIFFUSION: "image", arb.VIDEO: "video"}
+image_swap_owns_chat_load_gate: ContextVar[bool] = ContextVar(
+    "image_swap_owns_chat_load_gate", default = False
+)
 
 
 class MediaNeed(dict):
@@ -112,19 +117,39 @@ def media_owner_held_mib(owner: str) -> Optional[int]:
 
 
 def media_unallocated_mib() -> dict[int, int]:
-    """{physical GPU id: MiB} of the media price live free VRAM still shows as free: an idle resident's generation
-    headroom, or all of a resident still loading. Never raises."""
+    """{GPU: MiB} of media not yet allocated: idle headroom or a loading model. Never raises."""
     try:
         held: dict[int, int] = {}
+        idle: dict[int, int] = {}
         for owner, need in _media_records().items():
             loading = _media_busy(owner)[0]
             for gpu, mib in need.items():
-                unallocated = int(mib) if loading else int(getattr(need, "headroom_mib", 0))
-                held[gpu] = held.get(gpu, 0) + unallocated
+                if loading:
+                    held[gpu] = held.get(gpu, 0) + int(mib)
+                else:
+                    idle[gpu] = idle.get(gpu, 0) + int(getattr(need, "headroom_mib", 0))
+        for gpu, mib in idle.items():
+            held[gpu] = held.get(gpu, 0) + mib - idle_cache_credit_mib(gpu, mib)
         return held
     except Exception as exc:  # noqa: BLE001
         logger.warning("gpu_residency: could not price the resident media models: %s", exc)
         return {}
+
+
+def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
+    """MiB of idle headroom on physical ``gpu`` already cached by this process's allocator (so NVML counts it used).
+    CUDA graph pools are not credited (only their graphs reuse them). 0 if unreadable; never raises."""
+    if idle_headroom_mib <= 0:
+        return 0
+    torch = sys.modules.get("torch")
+    try:
+        if torch is None or not torch.cuda.is_initialized():
+            return 0
+        from core.inference.diffusion_memory import cuda_reusable_cache_bytes
+        cached_mib = cuda_reusable_cache_bytes(_ordinal_for_physical(gpu)) // (1024 * 1024)
+    except Exception:  # noqa: BLE001
+        return 0
+    return max(0, min(int(idle_headroom_mib), int(cached_mib)))
 
 
 def _media_engine(owner: str) -> Any:
@@ -173,8 +198,7 @@ def summarize_resident_media() -> dict[str, Any]:
 
 
 def media_load_need_mib(kind: str, request: Any, gpu_ordinal: Optional[int]) -> Optional[MediaNeed]:
-    """MiB a new image or video load will hold, from files on disk; None if unknown, or automatic on
-    several GPUs."""
+    """MiB a media load holds, from disk files; None if unknown or automatic on several GPUs."""
     try:
         from utils.hardware.hardware import get_parent_visible_gpu_ids
 
@@ -608,12 +632,13 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         if row.get("unified"):
             return False, {"reason": "unified_memory", "gpu": gpu}
         free = row["free_mib"]
-        # An idle resident's generation headroom is not allocated yet; it will be when it generates.
-        free -= sum(
-            int(need[gpu]) if name in loading else getattr(need, "headroom_mib", 0)
-            for name, need in records.items()
-            if name != owner and gpu in need
+        others = [(name, need) for name, need in records.items() if name != owner and gpu in need]
+        free -= sum(int(need[gpu]) for name, need in others if name in loading)
+        # Idle headroom is unallocated, minus what the allocator already caches (counted used in free_mib).
+        idle = sum(
+            int(getattr(need, "headroom_mib", 0)) for name, need in others if name not in loading
         )
+        free -= idle - (0 if row.get("metal") else idle_cache_credit_mib(gpu, idle))
         if row.get("metal"):
             free -= _mlx_chat_unallocated_mib() or 0
         free += getattr(need_mib, "credit_mib", 0)
@@ -642,7 +667,7 @@ def chat_load_in_flight() -> bool:
         from core.inference import llama_keepwarm, model_slots
         from core.inference.llama_cpp import chat_load_active
         return bool(
-            llama_keepwarm._load_lock.locked()
+            (llama_keepwarm._load_lock.locked() and not image_swap_owns_chat_load_gate.get())
             or chat_load_active()
             or model_slots.loading is not None
         )
@@ -809,8 +834,9 @@ def foreign_on(owner: str, account_id: Optional[str]) -> int:
             import sys
 
             video = sys.modules.get("core.inference.video")
-            running = video.generation_account_in_flight() if video is not None else None
-            return int(running is not None and running != account_id)
+            from hub.services.models.account_access import _video_holders
+
+            return int(any(holder != account_id for holder in _video_holders(video)))
     except Exception as exc:  # noqa: BLE001 - unknown reads as busy, so nothing is torn down under a stream
         logger.warning("gpu_residency: could not count generations on %s: %s", owner, exc)
         return 1
@@ -863,9 +889,8 @@ def _free_steps(
     acting: Optional[str] = None,
     media_only: bool = False,
 ) -> list[str]:
-    """Caller holds the arbiter lock; frees cheapest residents on gpu_ids only (never other GPUs),
-    stopping once the load fits (or after one step when unpriced); active chat model last;
-    media_only spares chat models; keep-in-memory does not protect."""
+    """Caller holds the lock; frees cheapest residents on gpu_ids only, until it fits (one step if
+    unpriced); active chat last; media_only spares chat; keep-in-memory does not protect."""
     target = set(gpu_ids) if gpu_ids is not None else None
     freed: list[str] = []
 
@@ -970,7 +995,6 @@ def media_fit_kwargs(
     gpu_ordinal: Optional[int],
     policy: Optional[str] = None,
 ) -> dict:
-    """The acquire_for keywords for an image or video load: the policy and, when known, what it will hold."""
     policy = policy or current_policy()
     if policy == "off":
         return {}
@@ -984,24 +1008,37 @@ def media_fit_kwargs(
     return kwargs
 
 
-def settle_unpriced_chat_beside_media(policy: str) -> None:
-    """Media beside an unpriced chat model: When they fit evicts it, Always refuses."""
+def _evict_or_refuse_locked(
+    names,
+    policy,
+    allow_evict,
+    acting,
+    evicted,
+    *,
+    spare_chat: bool = False,
+) -> None:
+    if not names:
+        return
+    if policy == "always":
+        raise arb.refusal_for(
+            [slot for name in names for slot in arb.resident_slots(name)], arb.KIND_LABELS[names[0]]
+        )
+    if not allow_evict:
+        raise arb.GpuOwnerBusyError(names[-1])
+    if spare_chat and arb.CHAT in names:
+        raise arb.GpuOwnerBusyError(arb.CHAT)
+    for name in names:
+        _evict_resident(name, acting, evicted, [])
+
+
+def settle_unpriced_chat_beside_media(policy: str, *, allow_evict: bool = True) -> None:
     if policy not in ("fit", "always") or not _on_metal():
         return
     from utils.account_context import current_account_id
-
     with arb._lock:
         arb._sync_from_view()
         media = [name for name in MEDIA_OWNERS if name in arb._residents]
-        if not media:
-            return
-        if policy == "always":
-            raise arb.refusal_for(
-                [slot for name in media for slot in arb.resident_slots(name)],
-                arb.KIND_LABELS[media[0]],
-            )
-        for name in media:
-            _evict_resident(name, current_account_id(), None, [])
+        _evict_or_refuse_locked(media, policy, allow_evict, current_account_id(), None)
 
 
 def forget_media_price(owner: str, cancel: Any = None) -> None:
@@ -1126,18 +1163,8 @@ def coreside_locked(
             kept.remove(name)
 
     def evict_or_refuse(names: list[str]) -> None:
-        if not names:
-            return
-        if policy == "always":
-            raise arb.refusal_for(
-                [slot for n in names for slot in arb.resident_slots(n)], arb.KIND_LABELS[names[0]]
-            )
-        if not allow_evict:
-            raise arb.GpuOwnerBusyError(names[-1])
-        if spare_chat and arb.CHAT in names:
-            raise arb.GpuOwnerBusyError(arb.CHAT)
+        _evict_or_refuse_locked(names, policy, allow_evict, acting, evicted, spare_chat = spare_chat)
         for name in names:
-            _evict_resident(name, acting, evicted, [])
             kept.remove(name)
 
     if not kept:

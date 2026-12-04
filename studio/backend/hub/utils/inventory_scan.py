@@ -47,7 +47,11 @@ from hub.utils.hf_cache_state import (
     latest_snapshot_dir,
     repo_cache_dir_has_incomplete_blobs,
 )
-from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
+from utils.paths.path_utils import (
+    drop_appledouble_metadata,
+    is_appledouble_metadata,
+    is_network_or_device_path,
+)
 
 # Inventory is invalidated explicitly on every app-driven cache mutation, so this TTL only bounds staleness from out-of-band edits.
 _HF_CACHE_SCANS_TTL_SECONDS = 15.0
@@ -1575,7 +1579,8 @@ def _manifest_denoiser_components(snapshot: Path) -> Optional[tuple[str, ...]]:
         return None
     found = []
     for key, value in manifest.items():
-        if not isinstance(key, str) or key.startswith("_"):
+        # A share key joined onto the snapshot would make Windows sign in to its host.
+        if not isinstance(key, str) or key.startswith("_") or is_network_or_device_path(key):
             continue
         name = key.lower()
         if name != "unet" and "transformer" not in name:
@@ -1870,18 +1875,19 @@ def is_gguf_repo_partial(
     return has_broken and not has_clean
 
 
-def repo_listing_partial(
+def repo_partial_verdicts(
     repo_id: str,
     repo_cache_dir: Path,
     *,
     variant_state = None,
-) -> bool:
-    """``is_snapshot_partial`` or ``is_gguf_repo_partial``, reused while the repo and Hub state are unchanged."""
+) -> tuple[bool, bool]:
+    """``(is_snapshot_partial, is_gguf_repo_partial)``, reused while the repo and Hub state are unchanged."""
 
-    def compute() -> bool:
-        return is_snapshot_partial(
-            "model", repo_id, repo_cache_dir, variant_state = variant_state
-        ) or is_gguf_repo_partial(repo_id, repo_cache_dir, variant_state = variant_state)
+    def compute() -> tuple[bool, bool]:
+        return (
+            is_snapshot_partial("model", repo_id, repo_cache_dir, variant_state = variant_state),
+            is_gguf_repo_partial(repo_id, repo_cache_dir, variant_state = variant_state),
+        )
 
     key = ("listing", repo_id, variant_state is None, is_snapshot_partial, is_gguf_repo_partial)
     return partial_verdict_cache.cached_verdict(key, repo_cache_dir, compute)

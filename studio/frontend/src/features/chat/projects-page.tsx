@@ -31,6 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { isTauri } from "@/lib/api-base";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { isDownloadCancelled, pickNativeChatImport } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
@@ -395,9 +396,9 @@ export function ProjectsPage({
   }
 
   const sortedProjects = useMemo(() => {
-    const trimmed = query.trim().toLowerCase();
-    const filtered = trimmed
-      ? projects.filter((p) => p.name.toLowerCase().includes(trimmed))
+    const terms = searchTerms(query);
+    const filtered = terms.length > 0
+      ? projects.filter((p) => matchesSearch(terms, p.name, p.instructions))
       : projects.slice();
     // By last use, as the sidebar orders them: a project's updatedAt only moves on an edit.
     filtered.sort((a, b) =>

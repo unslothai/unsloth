@@ -52,6 +52,8 @@ from contextvars import ContextVar
 # What a truncated result costs besides its body, charged where the cut is decided rather than held back in advance.
 from .context_window import _RESULT_NOTICE_RESERVE, compaction_receipt_field
 from .browser_agent import (
+    BROWSER_CONTENT_CLOSE,
+    BROWSER_CONTENT_OPEN,
     BROWSER_TOOL_NAMES,
     execute_browser_tool,
     is_browser_tool,
@@ -60,6 +62,7 @@ from .browser_agent import (
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
 from . import file_history
+from . import self_kill_guard
 
 # Window of the model serving THIS request (set by execute_tool). Unset falls back to the
 # global probe, which is wrong for external providers.
@@ -126,7 +129,8 @@ from utils.account_context import (
 from utils.current_date_prompt_settings import strip_current_date_update_note
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
-from utils import sandbox_memory_limit, tool_result_limit
+from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
+from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
@@ -217,8 +221,7 @@ if sys.platform != "win32":
     except ImportError:
         pass
 
-# Pinned equal to _SANDBOX_MEDIA_TYPES by test_sandbox_files_and_storage_roots. No .svg (XSS),
-# .html or .pdf.
+# Pinned equal to _SANDBOX_MEDIA_TYPES (a test checks it); no .svg (XSS), .html or .pdf.
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif"})
 
 
@@ -231,8 +234,7 @@ def _env_int(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
-# Model-visible cap on python/terminal tool results. The live UI stream is capped separately and higher, so
-# _truncate's notice stays mode-neutral (tool_stream_exec.TOOL_OUTPUT_STREAM_MAX_CHARS).
+# Model-visible cap; UI stream is capped higher, so _truncate's notice stays mode-neutral.
 _MAX_OUTPUT_CHARS = _env_int(tool_result_limit.MAX_CHARS_ENV, tool_result_limit.DEFAULT_MAX_CHARS)
 
 
@@ -320,6 +322,7 @@ _OS_SANDBOX_CONTAINED_COMMANDS = frozenset(
 # The sandbox shares the host network, so these get only the per-call proxy that refuses metadata addresses.
 _OS_SANDBOX_PROXIED_COMMANDS = frozenset({"curl", "wget"})
 _OS_SANDBOX_BACKENDS = frozenset({"bubblewrap", "macos-seatbelt"})
+_MXC_BACKENDS = frozenset({"mxc-processcontainer"})
 _CHMOD_MODE_RE = re.compile(r"[0-7]{3,4}|[ugoa]*[-+=][rwxXst]*(,[ugoa]*[-+=][rwxXst]*)*")
 _CHMOD_OPTION_RE = re.compile(r"-[vcf]+")
 _SHELL_ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*\+?=")
@@ -575,6 +578,8 @@ _DOWNLOAD_OPERATORS = frozenset(
 
 
 _DOWNLOAD_BUILTINS = frozenset({"cd", "echo", "pwd", "test", "[", "true", "false", "fi", "done"})
+_CMD_DOWNLOAD_BUILTINS = frozenset({"cd", "echo", "mkdir"})
+_WINDOWS_NATIVE_EXECUTABLE_EXTENSIONS = (".EXE", ".COM")
 
 
 def _on_safe_path(name: str) -> bool:
@@ -653,8 +658,11 @@ def _plain_download_args(name: str, words: "list[tuple[str, str]]") -> bool:
     return True
 
 
-def _is_plain_download(command: str) -> bool:
+def _is_plain_download(command: str, *, windows_cmd: bool = False) -> bool:
     """Every curl/wget is a plain download at command position: allowlisted options, http(s) URLs, no expansions."""
+    builtins = _CMD_DOWNLOAD_BUILTINS if windows_cmd else _DOWNLOAD_BUILTINS
+    companions = _CMD_DOWNLOAD_BUILTINS if windows_cmd else _DOWNLOAD_COMPANIONS
+    on_safe_path = _on_cmd_isolated_path if windows_cmd else _on_safe_path
     # No $ (but $?) or backticks anywhere: a variable name built at run time could unset CURL_HOME.
     if _DOWNLOADER_CONFIG_NAMES_RE.search(command) or set(command.replace("$?", "")) & set("$`"):
         return False
@@ -708,18 +716,18 @@ def _is_plain_download(command: str) -> bool:
             return False
         if (
             at_start
-            and (token in _DOWNLOAD_COMPANIONS or token in ("curl", "wget"))
-            and token not in _DOWNLOAD_BUILTINS
-            and not _on_safe_path(token)
+            and (token in companions or token in ("curl", "wget"))
+            and token not in builtins
+            and not on_safe_path(token)
         ):
             return False
         name = token
         if not (at_start and name in ("curl", "wget")):
-            is_prefix = command[start:end_offset] in _SHELL_COMMAND_PREFIXES
+            is_prefix = not windows_cmd and command[start:end_offset] in _SHELL_COMMAND_PREFIXES
             # No assignments (PATH=. picks another curl); check the command word only (jq's . is not bash's .).
             if at_start and (
                 _SHELL_ASSIGNMENT_RE.match(token) is not None
-                or (not is_prefix and token not in _DOWNLOAD_COMPANIONS)
+                or (not is_prefix and token not in companions)
             ):
                 return False
             at_start = at_start and is_prefix
@@ -762,23 +770,52 @@ def _is_plain_download(command: str) -> bool:
     return seen > 0 and not {"curl", "wget"} & _find_blocked_commands("".join(rest))
 
 
+# Where cmd and the lexer above part ways: ^ % ! ' ; and a backslash before a quote, space or operator.
+_CMD_PLAIN_DOWNLOAD_UNREADABLE_RE = re.compile(r"""[\^%!'`;|]|\\(?:[\s"&<>()]|$)""")
+
+
+def _on_cmd_isolated_path(name: str) -> bool:
+    # Match the launch PATH before session packages are appended. Host shutil.which also uses cwd and PATHEXT.
+    path, git_ext = _safe_path("cmd_isolated")
+    directories = path.split(os.pathsep)
+    if not all(os.path.isabs(directory) for directory in directories):
+        return False
+    for directory in directories:
+        for extension in _windows_pathext(git_ext):
+            if os.path.isfile(os.path.join(directory, name + extension)):
+                return extension in _WINDOWS_NATIVE_EXECUTABLE_EXTENSIONS
+    return False
+
+
+def _is_plain_cmd_download(command: str) -> bool:
+    return not _CMD_PLAIN_DOWNLOAD_UNREADABLE_RE.search(command) and _is_plain_download(
+        command, windows_cmd = True
+    )
+
+
 # Without these the model reads the block as final and gives up on the download.
 _PLAIN_DOWNLOAD_HINT = (
     "In the OS sandbox curl and wget run only as a plain download: common options, http(s) URLs, "
     "no $ or globs, piped only into head, tail, jq, grep, wc, cat or a checksum tool. "
     "Run the download as its own command, then unpack or run it in the next one."
 )
+_PLAIN_CMD_DOWNLOAD_HINT = (
+    "In the isolated Terminal curl and wget run only as a plain download: common options, http(s) "
+    "URLs, double quotes only, no %, ^, !, ; or pipe, so a URL containing % cannot be fetched "
+    "here. Use curl -L for HTTP(S) redirects. Run the download as its own command, then unpack "
+    "or run it in the next one."
+)
 _PLAIN_CHMOD_HINT = (
     "In the OS sandbox chmod runs only as a plain `chmod MODE FILE...`: no -R, globs, $ or xargs."
 )
 
 
-def _runs_in_os_sandbox(prepared) -> bool:
+def _runs_in_os_sandbox(prepared, backends = _OS_SANDBOX_BACKENDS) -> bool:
     record = getattr(prepared, "execution_record", None)
     return bool(
         record is not None
         and record.os_isolation
-        and getattr(prepared, "backend", None) in _OS_SANDBOX_BACKENDS
+        and getattr(prepared, "backend", None) in backends
     )
 
 
@@ -994,7 +1031,6 @@ _FIND_EXEC_SEMICOLONS = frozenset({";", "\\;"})
 _SEPARATOR_CHARS = frozenset("".join(_SHELL_SEPARATORS))
 # Any non-whitespace, non-quote, non-punctuation char keeps the same word split.
 _QUOTED_SEPARATOR_MARK = "\x00"
-# Glob characters bash expands against the filesystem, plus the placeholder for a QUOTED word.
 _GLOB_CHARS = frozenset("*?[")
 _QUOTED_GLOB_MARK = "\x01"
 # A quoted redirection char is an ordinary word the command receives.
@@ -1021,9 +1057,7 @@ def _punctuation_lexer(text: str, punctuation: str) -> "shlex.shlex":
 
 
 def _looks_like_separator(token: str) -> bool:
-    """Whether a lexed token is a shell operator rather than a word a command receives: a known
-    separator, or a RUN of punctuation_chars characters, which is how bash builds `|&`, `;;` and
-    `;&`."""
+    """Known separators and punctuation_chars runs (|&, ;;, ;&) are operators, not arguments."""
     if token in _SHELL_SEPARATORS:
         return True
     return bool(token) and not (set(token) - _OPERATOR_TOKEN_CHARS)
@@ -1067,8 +1101,7 @@ _TEST_BUILTINS = frozenset({"[", "[[", "]", "]]"})
 
 
 def _is_unresolved_command_glob(base: str) -> bool:
-    """Whether a command word is a glob bash expands to some other name (`/bin/r[m]` runs rm). A
-    pattern with no literal character is not one, and the test builtins are not patterns."""
+    """Glob like /bin/r[m] runs rm; a pattern with no literal char and test builtins are not."""
     if base in _TEST_BUILTINS or not any(ch in base for ch in "*?["):
         return False
     return any(ch.isalnum() for ch in base)
@@ -1119,8 +1152,7 @@ def _sed_long_flag(name: str) -> str:
 
 
 def _sed_disables_exec(name: str) -> bool:
-    """--sandbox disables e/r/w; --posix drops GNU extensions e belongs to; either makes the script
-    inert."""
+    """Either --sandbox (disables e/r/w) or --posix (drops GNU e) makes the sed script inert."""
     if len(name) >= 4 and "--sandbox".startswith(name):
         return True
     return len(name) >= 3 and "--posix".startswith(name)
@@ -1147,10 +1179,9 @@ def _sed_program_source_is_stream(value: str) -> bool:
 
 
 def _end_program_source(programs: "list[str]", exec_disabled: bool) -> None:
-    """Close the script source the pieces collected so far belong to, by appending the blank line
-    the join needs. A source BOUNDARY ends any line continuation open across it, so a trailing
-    `a\\` appends a blank line instead of swallowing the next source's first line (verified on GNU
-    sed 4.9)."""
+    """Closes a sed script source with a blank line: a source boundary ends any open line
+    continuation, so a trailing a-command cannot swallow the next source's first line (verified
+    on GNU sed 4.9)."""
     if programs and programs[-1] and not exec_disabled:
         programs.append("")
 
@@ -1262,7 +1293,6 @@ def _sed_invocation(
         else:
             # Which script sed compiles depends on permutation; keep both as alternatives, not one program.
             joined.append(first_positional)
-    # Complete when a separator closed the invocation, or when the window already covered every remaining argument.
     scan_overflowed = not hit_separator and len(tokens) > start + 1 + limit
     # A pending -f value means the operand was never read: the program is unknown, not absent.
     joined = [piece.replace(_ANSI_C_NEWLINE_MARK, "\n") for piece in joined]
@@ -1338,7 +1368,6 @@ def _sed_exec_payloads(program: str) -> "list[str]":
     i = 0
     while i < n:
         if program[i] in " \t\n;{}":
-            # Separators and block braces carry no command.
             i += 1
             continue
         if program[i] == "#":
@@ -1460,8 +1489,7 @@ def _resolve_program_vars(program: str, env: "dict[str, str]") -> str:
 
 
 def _sed_program_variants(program: str, env: "dict[str, str]") -> "list[str]":
-    """The sed program as written, plus the variable-resolved and arithmetic-collapsed forms. All
-    are screened, because any spelling can be the one holding the `e`."""
+    """Program, variable-resolved and arithmetic-collapsed forms; any spelling can hold the e."""
     if "$" not in program:
         return [program]
     variants = [program]
@@ -1476,8 +1504,7 @@ def _sed_program_variants(program: str, env: "dict[str, str]") -> "list[str]":
 
 
 def _expansion_key(text: str) -> str:
-    """One expansion, keyed so the raw-command spelling and the post-lex one compare equal. Only the
-    escaping differs between them, so it is dropped."""
+    """Keys an expansion by dropping backslashes, so raw and post-lex spellings compare equal."""
     return text.replace("\\", "")
 
 
@@ -1496,7 +1523,6 @@ def _sed_program_unresolved(variants: "list[str]", live: "set[str]") -> bool:
 def _quoted_separator_indexes(text: str, tokens: "list[str]", punctuation: str) -> "frozenset[int]":
     """Quoted `;` lexes as a bare `;`, so quoted separators are found by masking and re-lexing."""
     if not any(_looks_like_separator(token) for token in tokens):
-        # Nothing to tell apart: skip the quote walk and the second lex.
         return frozenset()
     if _QUOTED_SEPARATOR_MARK in text:
         return frozenset()  # the mark is not ours to read back
@@ -1642,9 +1668,8 @@ def _unquoted_glob_indexes(text: str, tokens: "list[str]", punctuation: str) -> 
 
 
 def _xargs_replacement(tokens: "list[str]", start: int, end: int) -> str:
-    """The placeholder the xargs word at ``start`` substitutes into the command words behind it, or
-    "" when it replaces nothing. GNU xargs takes it attached (`-I{}`), as the next word or after
-    an `=`; `-i` and a bare `--replace` default to `{}`."""
+    """Returns the placeholder the xargs word at start substitutes into later words, or empty if
+    none; GNU takes -I{} attached, as next word or after =; -i and bare --replace imply {}."""
     index = start + 1
     while index < end:
         token = tokens[index]
@@ -1675,8 +1700,7 @@ def _sed_program_is_a_placeholder(program: str) -> bool:
 
 
 def _forwards_exec_flags(base: str) -> bool:
-    """Whether a command word runs a tool whose `-exec` / `-x` options hand the words behind them to
-    a child command. Exact names, plus any command-position GLOB that could expand to one."""
+    """Whether base forwards -exec/-x to a child, by exact name or command-position glob."""
     if base in _EXEC_FLAG_FORWARDING_COMMANDS:
         return True
     return _is_unresolved_command_glob(base) and any(
@@ -1874,7 +1898,6 @@ _BLOCKED_WORD_RE_WITH_ASSIGNMENTS = _blocked_word_re(True)
 def _join_escaped_newlines(text: str) -> str:
     """Removes backslash-LF only where the shell does: not in single quotes, comments, or before CRLF."""
     if "\\\n" not in text:
-        # Nothing to join: return the input after one C-level scan.
         return text
     out: list[str] = []
     i, n = 0, len(text)
@@ -2007,8 +2030,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
     # Decode ANSI-C quoting first so `$'ssh'` is still detected at command position.
     command = _decode_ansi_c(command, keep_one_word = True)
 
-    # bash removes backslash-newline before reading a command; join here so the token walk and the
-    # backstop read the same text.
+    # Join backslash-newlines as bash does so the token walk and backstop read the same text.
     command = _join_escaped_newlines(command)
 
     # Keyed to the shell that will run this, not the OS: a Windows bash still splits on `;`.
@@ -2051,8 +2073,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
         return base
 
     def _exec_child_index(start: int) -> "tuple[int, bool]":
-        """Hop-bound overflow is reported apart from no child, so a long wrapper chain cannot read
-        as safe."""
+        """Hop-bound overflow is not 'no child', so a long wrapper chain cannot read as safe."""
         i, steps, wrapper = start, 0, ""
         while i < len(tokens) and steps < _MAX_EXEC_PREFIX_SCAN:
             token = tokens[i]
@@ -2066,7 +2087,6 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             if wrapper and (
                 token.startswith("-") or _ASSIGNMENT_RE.match(token) or token.lstrip("-").isdigit()
             ):
-                # `env -i`, `env A=b`, `timeout 5`: the wrapper's own argument.
                 i += 1
                 continue
             base = _token_basename(token)
@@ -2142,7 +2162,6 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             ):
                 skip_operand = True
                 continue
-            # Keep expect_command while a wrapper prefix awaits its command.
             if not prefix_pending:
                 expect_command = False
             continue
@@ -2151,10 +2170,8 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
         # A redirection may precede the command word (`</dev/null rm -rf x`).
         if _REDIR_PREFIX_RE.match(token):
             continue
-        # FOO=bar assignment prefix; next non-assignment token is the command.
         if _ASSIGNMENT_RE.match(token):
             continue
-        # Numeric wrapper arg: `timeout 1 cmd` / `nice -n 5 cmd`.
         if prefix_pending and token.lstrip("-").isdigit():
             continue
         coproc_name_here = after_coproc and _is_coproc_name(tokens, token_index)
@@ -2202,8 +2219,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
         if attached:
             attached_base = _token_basename(attached.split()[0])
             if _is_sed_command(attached_base):
-                # Screen the forwarded sed's program from the flag; fd 9 runs nothing here, but forwarding
-                # spellings would otherwise be a free pass.
+                # Screen attached sed programs too; forwarding spellings would otherwise pass.
                 sed_indexes.append(i)
             if attached_base in _BLOCKED_COMMANDS:
                 blocked.add(attached_base)
@@ -2239,8 +2255,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
         quote_states = _shell_quote_states(command)
 
         def _site_expands(match: "re.Match") -> bool:
-            """Whether bash expands this substitution AT command position, rather than inside an
-            argument the outer command already owns."""
+            """Whether a substitution expands at command position (not inside an argument)."""
             opener = match.end() - 1
             state = quote_states[opener] if opener < len(quote_states) else ""
             if state in ("'", "$'", _ESCAPED_CHAR_STATE):
@@ -2335,12 +2350,10 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
                 else:
                     blocked.add(_BLOCKED_SYNTHESIZED_COMMAND)
 
-    # On a -c or /c flag, find the shell name behind it and scan the nested command.
     _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish"}
     _SHELLS_WIN = {"cmd", "cmd.exe"}
     for i, token in enumerate(tokens):
         tok_lower = token.lower()
-        # Match -c exactly, or combined flags ending in c (e.g. -lc, -xc)
         is_unix_c = tok_lower == "-c" or (
             tok_lower.startswith("-") and tok_lower.endswith("c") and not tok_lower.startswith("--")
         )
@@ -2473,8 +2486,7 @@ def _pyc_matches_source(cfile: str, source: bytes) -> bool:
 
 
 def _ensure_sandbox_site_bytecode() -> None:
-    """The sandboxes mount the shim read-only, so a child recompiled it on every start (~12 ms). Checked
-    hash (PEP 552): validated against the source bytes, so an edit never runs stale bytecode."""
+    """Read-only shim: a checked-hash pyc (PEP 552) validated against source, never stale."""
     global _sandbox_site_bytecode_for
     if sys.dont_write_bytecode:
         return
@@ -2589,7 +2601,6 @@ _AUTO_SAFE_TERMINAL_COMMANDS = frozenset(
         "jq",
     }
 )
-# Flags that make a read-only command write or execute.
 _AUTO_UNSAFE_COMMAND_FLAGS = {
     # --files0-from reads input paths from a file, bypassing path checks.
     "sort": frozenset(
@@ -2764,7 +2775,6 @@ _AUTO_EXEC_MCP_COMPOUND_RE = re.compile(
 # Verbs that may run without a prompt: reads and ordinary writes.
 _AUTO_KNOWN_MCP_VERBS = frozenset(
     {
-        # read / inspect
         "get",
         "list",
         "read",
@@ -2821,7 +2831,6 @@ _AUTO_KNOWN_MCP_VERBS = frozenset(
         "predict",
         "infer",
         "evaluate",
-        # ordinary writes
         "create",
         "add",
         "insert",
@@ -2889,7 +2898,6 @@ _AUTO_KNOWN_MCP_VERBS = frozenset(
         "poll",
         "wait",
         "sleep",
-        # browser / ui drivers
         "navigate",
         "click",
         "type",
@@ -2904,7 +2912,6 @@ _AUTO_KNOWN_MCP_VERBS = frozenset(
         "scrape",
         "fill",
         "focus",
-        # data shaping
         "sort",
         "filter",
         "group",
@@ -2932,7 +2939,6 @@ _AUTO_KNOWN_MCP_VERBS = frozenset(
         "simulate",
         "plot",
         "chart",
-        # build / ship
         "build",
         "compile",
         "bundle",
@@ -2991,8 +2997,7 @@ _AUTO_MCP_VERB_VOCAB = _AUTO_KNOWN_MCP_VERBS | _AUTO_GATED_MCP_VERBS
 
 
 def _mcp_verb_is_known(tool_name: str) -> bool:
-    """Whether any term of an MCP tool name is a verb this classifier knows. A name with none of
-    them cannot be screened, so the caller fails closed."""
+    """True if any term of an MCP tool name is a known verb, else the caller fails closed."""
     for part in re.split(r"[_\-]+", tool_name.lower()):
         if not part:
             continue
@@ -3010,7 +3015,6 @@ _AUTO_PRIVILEGE_MCP_VERB_RE = re.compile(
     r"(?:^|[_\-])(?:grant|authorize|authorise|elevate|escalate|impersonate|sudo|promote)(?:[_\-]|$)",
     re.IGNORECASE,
 )
-# Money movement and other irreversible external effects.
 _AUTO_HIGH_IMPACT_MCP_RE = re.compile(
     r"(?:^|[_\-])(?:transfer|payout|payment|pay|charge|refund|wire|remit|"
     r"withdraw|deposit|invoice|subscription|subscriptions|billing|"
@@ -3047,14 +3051,12 @@ _AUTO_UNSAFE_PY_MODULES = frozenset(
         "aiohttp",
         # hf_hub_download and snapshot_download fetch remote files over the network into an on-disk cache.
         "huggingface_hub",
-        # websockets opens a network connection; socketserver binds a listener.
         "websockets",
         "socketserver",
         "ftplib",
         "smtplib",
         "telnetlib",
         "paramiko",
-        # Mail, news, RPC and browser clients open outbound connections (imaplib, poplib, xmlrpc.client).
         "imaplib",
         "poplib",
         "nntplib",
@@ -3070,7 +3072,6 @@ _AUTO_UNSAFE_PY_MODULES = frozenset(
         "dbm",
         # sqlite3.connect(path) creates or mutates a database file with no open()/writer attribute, like dbm.
         "sqlite3",
-        # runpy runs a script/module as code.
         "runpy",
         # ensurepip.bootstrap and venv.create write to disk and can fetch/install packages.
         "ensurepip",
@@ -3122,14 +3123,12 @@ _AUTO_UNSAFE_PY_ATTRS = frozenset(
         "connect",
         "bind",
         "sendall",
-        # pathlib link creators, os node/metadata mutators, dynamic import.
         "symlink_to",
         "hardlink_to",
         "link_to",
         "mkfifo",
         "mknod",
         "utime",
-        # os.setxattr / os.removexattr mutate extended attributes, like chmod.
         "setxattr",
         "removexattr",
         "import_module",
@@ -3143,7 +3142,6 @@ _AUTO_UNSAFE_PY_ATTRS = frozenset(
         "create_subprocess_shell",
         "subprocess_exec",
         "subprocess_shell",
-        # asyncio outbound connections / listeners, like socket.connect.
         "open_connection",
         "create_connection",
         "create_server",
@@ -3167,11 +3165,9 @@ _AUTO_UNSAFE_PY_ATTRS = frozenset(
 )
 # Loaders that execute code embedded in the data they deserialize; gated by receiver module since bare load is too common
 _AUTO_UNSAFE_PY_LOAD_MODULES = frozenset({"torch", "joblib", "cloudpickle", "yaml"})
-# numpy loaders that unpickle under allow_pickle -> its positional index. The gate checks positions 1 and 2 of all of
-# them, so an alias pointing at another loader cannot shift the flag out of view.
+# Checks positions 1 and 2 of each numpy loader so an alias can't shift the allow_pickle flag.
 _NUMPY_PICKLE_FLAG_POS = {"load": 2, "read_array": 1, "NpzFile": 2}
-# The load entry points on those modules. yaml.load runs whatever its Loader= builds, and !!python/object/apply in the
-# data is a call, so it asks like the pickle-backed ones. yaml.safe_load is untouched.
+# yaml.load (not safe_load) runs Loader= code and !!python/object/apply calls, so it asks.
 _AUTO_UNSAFE_PY_LOAD_ATTRS = frozenset({"load", "load_all"})
 # Loader classes that deserialize one level down (yaml.Loader(s).get_data()) and custom loader subclasses; matched by receiver since words are common
 _AUTO_UNSAFE_PY_LOAD_CLASSES = frozenset({"Loader", "Constructor"})
@@ -3244,7 +3240,6 @@ _AUTO_UNSAFE_PY_WRITE_METHODS = frozenset(
 )
 # Mode is the 2nd arg like open, so gated only in write mode.
 _ARCHIVE_CTOR_NAMES = frozenset({"ZipFile", "TarFile", "GzipFile", "BZ2File", "LZMAFile"})
-# The stdlib module each archive constructor is imported from.
 _ARCHIVE_CTOR_MODULES = {
     "zipfile": "ZipFile",
     "tarfile": "TarFile",
@@ -3334,8 +3329,7 @@ _STUDIO_CREDENTIAL_BASENAME_RE = re.compile(
     # The per-launch key file, bare or as a glob (find / -name 'llama_api_key_*').
     + r"|(?:^|[/\\\s'\"=])llama_api_key_[^/\\\s'\";&|)(<>`]*"
     + _WORD_END
-    # Path form only: the bare name is an ordinary identifier. auth.db is absent for the same reason,
-    # and Studio's copy is covered by the auth-directory patterns below.
+    # Path form only: bare names are identifiers; auth.db is out and auth dirs cover its copy.
     + r"|[/\\]llama_api_key(?:_\w+)?"
     + _WORD_END
     # `unsloth start` keeps coding-agent keys here; path form only.
@@ -3353,8 +3347,7 @@ _BARE_AUTH_SEGMENT_RE = re.compile(
     r"(?:^|[/\\\s'\"=])auth(?:[/\\]|" + _WORD_END + r")", re.IGNORECASE
 )
 
-# Prefilter: a new pattern needs a hint here or it never runs.
-# normcase is identity on POSIX except macOS.
+# New patterns need a hint here or they never run; normcase is identity on POSIX except macOS.
 _CASE_SENSITIVE_PATHS = os.path.normcase("A") == "A" and sys.platform != "darwin"
 
 
@@ -3529,7 +3522,6 @@ _CREDENTIAL_BASENAME_RE = re.compile(
 )
 
 
-# An assignment to one of the studio home variables, anywhere in the command.
 _STUDIO_HOME_ASSIGN_RE = re.compile(
     r"(?:^|[;&|(\s])(?:export\s+|set\s+)?(" + "|".join(_STUDIO_HOME_ENV_VARS) + r")\s*=",
     re.IGNORECASE,
@@ -3564,7 +3556,6 @@ def _assignment_is_inert(text: str, index: int) -> bool:
         if escaped:
             escaped = False
         elif character == "\\" and quote != "'":
-            # A backslash escapes the next char wherever a single quote is not open.
             escaped = True
         elif quote:
             if character == quote:
@@ -3611,8 +3602,7 @@ def _rebinds_the_studio_home_first(text: str) -> bool:
         # A printed or subshell-only assignment does not rebind the later expansion.
         if _assignment_is_inert(text, match.end()):
             continue
-        # A prefix assignment does not govern its own command's argument expansion; only a
-        # standalone assignment rebinds what follows.
+        # Only a standalone assignment rebinds what follows; a command prefix does not.
         if (
             _assignment_is_a_command_prefix(text, match.end())
             and (os.environ.get(match.group(1).upper()) or "").strip()
@@ -3713,8 +3703,7 @@ def _names_the_studio_root_itself(text: str) -> bool:
     return any(_folded_word(word) in spellings for word in words)
 
 
-# Tree walkers that emit or copy contents; plain listings name files without reading them.
-# `7z a` recurses with no flag.
+# Tree walkers that emit or copy contents, not plain listings; 7z a recurses with no flag.
 _STUDIO_WALK_COMMANDS = frozenset({"rsync", "tar", "cpio", "rg", "ag", "ack", "7z", "7za", "7zr"})
 _STUDIO_WALK_FLAG_COMMANDS = frozenset({"grep", "egrep", "fgrep", "cp", "scp", "zip"})
 # `find` reads nothing by itself; an ACTION (or a pipe into another command) is what does.
@@ -3776,7 +3765,6 @@ _WALK_TRANSPARENT_WRAPPERS = frozenset(
 def _walks_a_tree_reading_it(text: str) -> bool:
     """True when the command recursively reads or copies a whole directory tree."""
     lowered = text.lower()
-    # Skip the lexer pass when no walker is named at all.
     if not any(name in lowered for name in _STUDIO_WALK_NAME_HINTS):
         return False
     names = set(_command_words(text))
@@ -3866,7 +3854,6 @@ def _references_studio_credential(text: str) -> bool:
     ):
         return True
     auth_markers, variable_markers, cd_into_root_re = _studio_auth_dir_markers()
-    # No `$`, `%` or `~` means no variable spelling.
     if variable_markers and ("$" in lowered or "%" in lowered or "~" in lowered):
         auth_markers = auth_markers + variable_markers
     if not auth_markers:
@@ -3886,8 +3873,7 @@ def _references_studio_credential(text: str) -> bool:
         )
     ]
     if matched:
-        # On case-sensitive filesystems require the original case for literal markers; variable and
-        # `~` spellings keep the folded answer.
+        # Case-sensitive: literal markers need original case; variable and ~ forms stay folded.
         raw_candidates = {text, normalized, unescaped, canonical}
         if _CASE_SENSITIVE_PATHS and not any(
             original in candidate
@@ -3917,7 +3903,6 @@ def _references_studio_credential(text: str) -> bool:
     )
 
 
-# Any run of text that could be a path argument, used to read one token at a time.
 _PATH_TOKEN_RE = re.compile(r"[^\s'\"()\[\]{},;|&<>]+")
 # `cd -` and `popd` return; matched in one pass so order is kept.
 _DIRECTORY_MOVE_RE = re.compile(
@@ -4074,8 +4059,7 @@ def _path_tokens_containing(text: str, wanted: str):
 
 def _cwds_after_cd(workdir: str, text: str) -> "list[tuple[int, int, str]]":
     """Relative paths before a `cd` open from the old directory; each cd applies from its end onward."""
-    # Possible directories, not one: a failed `cd` leaves the shell where it was. Each state
-    # is valid until end of text, or the closing bracket for a subshell move.
+    # A failed cd keeps the old directory; each state lasts to end of text or subshell close.
     states: "list[tuple[str, int]]" = [(workdir, len(text))]
     walked: "list[tuple[int, int, str]]" = []
     seen: "set[tuple[str, int]]" = set()
@@ -4092,7 +4076,6 @@ def _cwds_after_cd(workdir: str, text: str) -> "list[tuple[int, int, str]]":
             walked = [(offset, min(limit, match.start()), cwd) for offset, limit, cwd in walked]
             # Closed spans: re-entering the same directory is a new span, not a repeat.
             seen.clear()
-            # Re-open spans for the directories the return lands in.
             for cwd, until in states:
                 if cwd == workdir or until <= match.end() or (cwd, until) in seen:
                     continue
@@ -4131,8 +4114,7 @@ def _cwds_after_cd(workdir: str, text: str) -> "list[tuple[int, int, str]]":
             if (nxt, limit) not in seen:
                 seen.add((nxt, limit))
                 walked.append((match.end(), limit, nxt))
-        # Keep both outcomes, capped; the starting directory stays first since padding relies on
-        # every `cd` failing. The cap bounds states, never the scan.
+        # Starting dir first: padding needs every cd to fail. Cap limits states, not the scan.
         ordered = (
             [(workdir, len(text))]
             + [(c, u) for c, u in states if c != workdir]
@@ -4359,7 +4341,6 @@ def _calls_in_uncalled_scopes(tree) -> "set[int]":
 _PY_TREE_COPY_CALLS = frozenset({"copytree", "make_archive", "copy_tree", "unpack_archive"})
 # Recursive walks reach `auth/` too; shallow listings read nothing inside it.
 _PY_TREE_WALK_CALLS = frozenset("walk rglob glob iglob".split())
-# `glob` is shallow unless its pattern descends.
 _PY_SHALLOW_UNLESS_RECURSIVE = frozenset({"glob", "iglob"})
 _PY_TREE_ROOT_CALLS = _PY_TREE_COPY_CALLS | _PY_TREE_WALK_CALLS
 # One C-speed scan instead of a substring test per name.
@@ -4458,7 +4439,6 @@ def _python_builds_a_credential_path(code: str, workdir: "str | None") -> bool:
     # Possible directories: a failed `chdir` may be caught and execution continues.
     chdir_modules = _chdir_modules(tree)
     chdir_names = _chdir_names(tree, chdir_modules)
-    # A `chdir` in an uncalled function never runs.
     inert_moves = _calls_in_uncalled_scopes(tree)
     name_bases = _literal_name_bases(tree)
     # `os.open("../..")` fds joined with a later `dir_fd =` open by the kernel.
@@ -4534,8 +4514,7 @@ def _python_builds_a_credential_path(code: str, workdir: "str | None") -> bool:
                 return True
             continue
         if "\x00" in folded:
-            # Dynamic pieces belong to the sensitive-path analyzer unless the code reads a studio-home
-            # variable, which bypass keeps in the child env.
+            # Dynamic pieces: path analyzer, except studio-home env reads that bypass keeps.
             root = (
                 _studio_home_for_guard()
                 if _code_reads_the_studio_home(code)
@@ -5022,12 +5001,8 @@ _studio_home_lowered_cache: "tuple | None" = None
 
 
 def _studio_home_spellings_lowered() -> "tuple[str, ...]":
-    """The root as source text can spell it, memoized on the marker table it comes from.
-
-    A per-call prefilter, so rebuilding the root for every python snippet showed up. Three forms,
-    because a Windows root reaches the text as `c:\\dir`, as `c:\\\\dir` inside a python literal and
-    as `c:/dir`; on posix all three are the same string.
-    """
+    """Studio root spellings as source text, memoized since per-snippet rebuilds showed up; Windows
+    needs backslash, python-doubled and forward-slash forms, identical on posix."""
     global _studio_home_lowered_cache
     markers = _studio_auth_dir_markers()[0]
     if _studio_home_lowered_cache is None or _studio_home_lowered_cache[0] is not markers:
@@ -5089,7 +5064,6 @@ _SHELL_VAR_RE = re.compile(r"\$\{(\w+)(?::[^{}]*)?\}|\$(\w+)")
 _SHELL_PARAM_REPL_RE = re.compile(r"\$\{(\w+)/(/)?([^/{}]*)/([^{}]*)\}")
 # Apply case modification (${p,,}) before scanning.
 _SHELL_PARAM_CASE_RE = re.compile(r"\$\{(\w+)(\^\^|,,|\^|,)\}")
-# Resolve indirect expansion ${!p}.
 _SHELL_PARAM_INDIRECT_RE = re.compile(r"\$\{!(\w+)\}")
 _SHELL_PARAM_VALUE_OP_RE = re.compile(r"\$\{([A-Za-z_]\w*)(:?)([-=+])([^{}]*)\}")
 # A NAME=value word is an assignment (not an argument) after one of these characters or keywords.
@@ -5180,7 +5154,6 @@ _MAX_PATH_SCAN_CHARS = 2048
 _MAX_TERMINAL_SCAN_CHARS = 4096
 # Each pass doubles resolved alias hops; leftover work after the cap fails closed.
 _MAX_SHELL_ASSIGN_EXPAND_PASSES = 16
-# Where the memoised node list is parked on a parsed tree (see _tree_nodes).
 _TREE_NODES_ATTR = "_unsloth_walk_nodes"
 
 
@@ -5215,18 +5188,15 @@ def _tree_nodes(tree) -> list:
 
 
 def _references_sensitive_path(text: str) -> bool:
-    """True if a command or string literal reads a credential path or escapes the sandbox workdir
-    via parent traversal."""
+    """True if the text reads a credential path or escapes the workdir via parent traversal."""
     if len(text) > _MAX_PATH_SCAN_CHARS:
         return True
     if _PARENT_TRAVERSAL_RE.search(text) or _SENSITIVE_PATH_RE.search(text):
         return True
-    # Re-scan only when a rewrite actually changed the text.
     norm = _REDUNDANT_SLASH_RE.sub("", text)
     if norm != text and _SENSITIVE_PATH_RE.search(norm):
         return True
     debracket = _GLOB_BRACKET_RE.sub(lambda m: m.group(1)[0], text)
-    # Earlier checks already returned; only the credential test and de-bracketed rewrite still decide.
     return bool(
         _references_studio_credential(text)
         or (debracket != text and _SENSITIVE_PATH_RE.search(debracket))
@@ -5244,8 +5214,7 @@ def _pattern_matches_dir(pattern: str, target: str) -> bool:
 
 
 def _glob_token_sensitive(token: str) -> bool:
-    """True if a single ? / * / [..] glob token could expand to a sensitive file or a file under a
-    secret/credential directory. Shared by the terminal scan and the Python glob check."""
+    """True if a glob token may match a sensitive file or lie under a secret/credential dir."""
     # Rewrites never add a glob metacharacter, so a token without one cannot match.
     if not _GLOB_META_RE.search(token):
         return False
@@ -5545,8 +5514,7 @@ def _brace_options(text: str) -> "list[str]":
 
 
 def _expand_braces(command: str) -> str:
-    """Best-effort bash brace expansion so a sensitive path split across a brace group is scanned.
-    Bounded. Fail-open: only detects."""
+    """Bounded bash brace expansion to scan split sensitive paths; fail-open, only detects."""
     results = [command]
     for _ in range(6):
         if not any(_BRACE_ANY_RE.search(s) for s in results):
@@ -5758,7 +5726,6 @@ def _folded_path(
                     name = stem + arg
                 return head + name
             if isinstance(func, ast.Attribute) and func.attr in _PATH_PASSTHROUGH_ATTRS:
-                # Path-preserving normalizers fold their path arg, or the receiver for the Path method form.
                 return fold(node.args[0]) if node.args else fold(func.value)
             if isinstance(func, ast.Attribute) and func.attr == "join":
                 # str.join has the separator as receiver; tell it apart from os.path.join(*pieces).
@@ -5777,7 +5744,6 @@ def _folded_path(
             if isinstance(func, ast.Name) and func.id in join_names:
                 parts = [(fold(a) or "\x00") for a in node.args]
                 return _posix_join(parts)
-            # A bare/qualified/aliased pathlib constructor (Path(...), P(...)).
             if (isinstance(func, ast.Attribute) and func.attr in ctors) or (
                 isinstance(func, ast.Name) and func.id in ctors
             ):
@@ -5825,9 +5791,8 @@ def _dynamic_name_hits_sensitive(folded) -> bool:
 
 
 def _folded_is_sensitive(folded) -> bool:
-    """A folded path is sensitive if it names a credential file, has a dynamic segment (NUL)
-    directly under a sensitive directory, walks out of the sandbox via a pathlib .parent escape
-    (\x02), or is a glob that could resolve to a credential path."""
+    """A folded path is sensitive if it names a credential file, has a NUL segment directly under a
+    sensitive dir, escapes the sandbox via .parent, or is a glob reaching a credential path."""
     if not folded:
         return False
     return (
@@ -5843,9 +5808,8 @@ def _folded_is_sensitive(folded) -> bool:
 
 
 def _command_references_sensitive(command: str) -> bool:
-    """True if a shell command reads/writes a credential path or escapes the sandbox workdir (../),
-    after undoing the shell expansions that would hide it: quotes/backslash escapes,
-    brace/parameter/ANSI-C expansion and NAME=value prefixes."""
+    """True if a shell command reads/writes a credential path or escapes the workdir (../) after
+    undoing quotes, backslashes, brace/parameter/ANSI-C expansion and NAME=value prefixes."""
     stripped = _SHELL_QUOTE_RE.sub("", command).replace("\\", "")
     # A set drops identical candidates so the superlinear pattern runs once per distinct text.
     candidates = set()
@@ -5864,14 +5828,12 @@ _CMD_CONTROL_RE = re.compile(
 
 
 def _cmd_reading(command: str) -> str:
-    """How cmd splits a command for the POSIX classifiers: ' is an ordinary character, ^ only escapes,
-    a leading @ only turns the echo off, and IF / FOR ... DO / CALL run the command that follows."""
+    """cmd splitting: ' is plain, ^ only escapes, leading @ hides echo, IF/FOR/CALL run next."""
     text = _CMD_ECHO_OFF_RE.sub("", command.replace("^", "").replace("'", " "))
     return _CMD_CONTROL_RE.sub(" & ", text)
 
 
-# The request's sandbox level while a call is classified: Low runs the Terminal on the host shell,
-# so the classifier must not probe for (or assume) the isolated cmd profile.
+# Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
 _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
     "unsloth_classifying_sandbox_level", default = None
 )
@@ -6081,7 +6043,6 @@ def _is_literal_false(node: ast.AST) -> bool:
 
 
 def _is_inert_loader_arg(node: ast.AST, mmap_slot: bool) -> bool:
-    # False, None, or a string in load's mmap_mode slot.
     return isinstance(node, ast.Constant) and (
         node.value is None or node.value is False or (mmap_slot and isinstance(node.value, str))
     )
@@ -6179,7 +6140,6 @@ def _python_is_potentially_unsafe(code: str) -> bool:
         return False
 
     def _methodcaller_writes(call) -> bool:
-        # operator.methodcaller is unsafe when its method name is a known writer/mutator or non-constant.
         if not call.args:
             return False
         first = call.args[0]
@@ -6324,7 +6284,6 @@ def _python_is_potentially_unsafe(code: str) -> bool:
                     invoker_aliases.add(alias.asname or alias.name)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             value = node.value
-            # AnnAssign (f: object = open) has a single target, no destructuring.
             if isinstance(node, ast.AnnAssign):
                 assign_targets = [node.target]
             else:
@@ -6502,7 +6461,6 @@ def _python_is_potentially_unsafe(code: str) -> bool:
                     elif _did in dynamic_aliases:
                         dynamic_aliases.add(_param.arg)
                 elif isinstance(_default, ast.Attribute):
-                    # A writer, archive ctor or .open default binds the parameter; benign attributes like np.mean do not.
                     if _default.attr in _AUTO_UNSAFE_PY_WRITE_METHODS:
                         writer_aliases.add(_param.arg)
                     elif _default.attr in _ARCHIVE_CTOR_NAMES:
@@ -6617,7 +6575,6 @@ def _python_is_potentially_unsafe(code: str) -> bool:
                 ):
                     return True
             elif isinstance(node, (ast.BinOp, ast.JoinedStr)):
-                # Sensitive paths built by concatenation, pathlib, f-strings, or literal variables are caught.
                 if _folded_is_sensitive(
                     _folded_path(node, literal_str_vars, path_ctor_aliases, pathjoin_aliases)
                 ):
@@ -6629,7 +6586,6 @@ def _python_is_potentially_unsafe(code: str) -> bool:
                 ):
                     return True
                 func = node.func
-                # Unwrap x.__call__(args) so it reaches the checks below.
                 if isinstance(func, ast.Attribute) and func.attr == "__call__":
                     func = func.value
                 if isinstance(func, (ast.Call, ast.Subscript)):
@@ -6650,9 +6606,7 @@ def _python_is_potentially_unsafe(code: str) -> bool:
                     )
                 ):
                     return True
-                # A concrete write callable handed as an argument to any call escapes into a helper that can invoke it
-                # without a direct open()/writer site: the same bypass the map/starmap/reduce branches gate, but
-                # through a user-defined helper. A benign callable argument (run(len)) is unaffected.
+                # Passed write callables can run in a helper; benign ones like len are fine.
                 if any(_passed_write_callable(a) for a in node.args) or any(
                     _passed_write_callable(kw.value) for kw in node.keywords
                 ):
@@ -6880,7 +6834,6 @@ _SQL_DDL_OBJECTS = (
     r"table|database|schema|index|view|function|procedure|trigger|"
     r"sequence|role|user|extension|type|domain|aggregate|policy"
 )
-# Modifiers between the DDL verb and object (CREATE OR REPLACE VIEW, DROP MATERIALIZED VIEW).
 _SQL_DDL_MODIFIERS = (
     r"(?:(?:or\s+replace|unique|temp|temporary|global|local|materialized|recursive)\s+)*"
 )
@@ -6997,8 +6950,7 @@ _MCP_QUERY_KEYS = frozenset(
 
 
 def _mcp_arguments_mutate(arguments) -> bool:
-    """True if an MCP call's arguments carry a mutating command, so a read-named but write-capable
-    tool asks."""
+    """True if arguments carry a mutating command, so a read-named but write-capable tool asks."""
 
     def walk(value, in_query: bool = False) -> bool:
         if isinstance(value, str):
@@ -7032,8 +6984,7 @@ def _mcp_arguments_mutate(arguments) -> bool:
     return walk(arguments)
 
 
-# render_html runs arbitrary HTML/JS and can egress under the preview CSP when artifact network
-# access is on. Relative, url(#id) and data: refs are not matched.
+# render_html egresses with artifact network on; relative, fragment and data: refs unmatched.
 _RENDER_HTML_NETWORK_RE = re.compile(
     r"\bfetch\s*\(|"
     r"XMLHttpRequest|"
@@ -7113,10 +7064,8 @@ _TEXT_PREVIEW_TOOLS = frozenset({"python", "terminal", "edit_file"})
 
 
 def has_text_only_provisional_card(name: str) -> bool:
-    """True when streaming this tool's arguments before approval shows only text. A large code
-    payload takes a minute or more to write, and suppressing the card until the call completes
-    leaves the chat blank the whole time. Nothing runs before the decision either way. MCP calls
-    qualify too: an editor script (Unreal, Blender, Godot) is just as long, and the card is text."""
+    """True when pre-approval streaming shows only text, so long code payloads do not blank the
+    chat; nothing runs before approval; MCP calls qualify, as editor scripts are long."""
     return name in _TEXT_PREVIEW_TOOLS or name.startswith(MCP_TOOL_PREFIX)
 
 
@@ -7170,11 +7119,9 @@ def is_potentially_unsafe_tool_call(name: str, arguments: dict) -> bool:
     return True
 
 
-# High risk regardless of arguments; ordinary dev commands run. The hard blocks, rlimits and
-# env scrubbing still apply beneath this prompt.
+# High risk regardless of arguments; hard blocks, rlimits and env scrubbing still apply.
 _HIGH_RISK_COMMANDS = frozenset(
     {
-        # privilege escalation
         "sudo",
         "su",
         "doas",
@@ -7206,7 +7153,6 @@ _HIGH_RISK_COMMANDS = frozenset(
         "poweroff",
         # setcap grants file capabilities, a privilege change without sudo.
         "setcap",
-        # accounts / persistence / system services
         "crontab",
         # atd runs the payload later, outside this call's blocklist, rlimits and cancellation.
         "at",
@@ -7231,14 +7177,12 @@ _HIGH_RISK_COMMANDS = frozenset(
         "chpasswd",
         "visudo",
         "chsh",
-        # firewall / mounts
         "iptables",
         "ip6tables",
         "nft",
         "ufw",
         "mount",
         "umount",
-        # remote exec / raw network transfer
         "ssh",
         "slogin",
         "scp",
@@ -7332,8 +7276,7 @@ _HIGH_RISK_FIND_FLAGS = frozenset({"-delete"})
 _HIGH_RISK_ARG_EXEC_FLAGS = frozenset({"--checkpoint-action", "--rsh", "--rsync-path"})
 # Only for the owning utilities, so a mere mention does not prompt.
 _ARG_EXEC_FLAG_OWNERS = frozenset({"tar", "gtar", "bsdtar", "rsync", "scp", "sftp"})
-# No network namespace, so a listener exposes the workdir. Position-scoped: `pip install
-# uvicorn` starts nothing.
+# No network namespace, so listeners expose the workdir; pip install uvicorn starts nothing.
 _LISTENER_PY_MODULES = (
     r"http\.server|SimpleHTTPServer|uvicorn|gunicorn|waitress|flask|"
     r"twisted|websockets|aiohttp\.web"
@@ -7557,8 +7500,7 @@ def _expansion_has_heredoc(expansion: str) -> bool:
 
 
 def _python_reads_stdin_program(words: list) -> "bool | None":
-    """CPython's option grammar: True when stdin is executed (program `-`, or -i), False when it is
-    only data (-c, -m, a script operand), None when the words cannot be resolved."""
+    """CPython grammar: True if stdin runs (- or -i), False if only data, None if unresolved."""
     interactive = False
     words = iter(words)
     for word in words:
@@ -7832,15 +7774,12 @@ _SENSITIVE_CHDIR_RE = re.compile(
 
 
 def _is_inline_code_interpreter(name: str) -> bool:
-    """True for an interpreter whose ``-c`` / ``-e`` runs an inline program the terminal path never
-    screens, including versioned python/pypy binaries."""
+    """True for inline -c/-e code the terminal path never screens, incl. versioned python/pypy."""
     return name in _INLINE_CODE_INTERPRETERS or bool(_VERSIONED_INTERPRETER_RE.match(name))
 
 
 def _short_flag_cluster(token: str) -> "list[str]":
-    """Split a combined short-option token into its individual flags (`-qf` -> ['-q', '-f']). A long
-    option, a `-x=value` form or a bare `-` yields nothing, so only genuine clusters are
-    expanded."""
+    """Split combined flags (`-qf` -> ['-q', '-f']); long, `-x=value` and bare `-` return []."""
     if len(token) < 3 or not token.startswith("-") or token.startswith("--") or "=" in token:
         return []
     return ["-" + ch for ch in token[1:]]
@@ -7968,8 +7907,7 @@ def _collapse_shell_arithmetic(program: str) -> str:
 
 
 def _shell_expansions(command: str, quoted: bool = True) -> "list[str]":
-    """Lists every expansion the shell performs; arithmetic is skipped, since it can spell no sed
-    command."""
+    """Lists each shell expansion; arithmetic is skipped, since it can spell no sed command."""
     found: "list[str]" = []
     states = _shell_quote_states(command) if quoted else None
     i, n = 0, len(command)
@@ -8070,8 +8008,7 @@ _SCRIPT_LONG_VALUE_OPTS = (
 _COMMAND_SUBST_AT_CMD_RE = re.compile(
     r"(?:^|[;&|\n(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=[^\s;&|()]*\s+)*(?:\$\(|`)"
 )
-# `:` is absent: its arguments are expanded but never executed. coproc's operand is a command
-# position.
+# `:` is absent: its arguments expand but never run; a coproc operand is a command position.
 _SUBST_CMD_SEP = (
     r"(?:^|[;&|\n({]|&&|\|\||\b(?:then|do|else|elif|if|while|until)\b\s*"
     r"|\bcoproc\b\s*(?:[A-Za-z_]\w*\s+)?|!\s*)"
@@ -8321,13 +8258,11 @@ def _tokens_for_client_segment(tokens: list, has_curl: bool, has_wget: bool):
     segments.append(current)
     kept: list = []
     for seg in segments:
-        # Skip leading NAME=value prefixes to find the command word.
         i = 0
         while i < len(seg) and re.match(r"^[A-Za-z_]\w*=", seg[i]):
             i += 1
         if i >= len(seg):
             continue
-        # Step past a wrapper (env curl, timeout 5 curl) to the real client.
         while i < len(seg):
             base = os.path.basename(seg[i].strip(";&|()`{}")).lower()
             if base not in _CLIENT_WRAPPERS:
@@ -8344,8 +8279,7 @@ def _tokens_for_client_segment(tokens: list, has_curl: bool, has_wget: bool):
 
 
 def _command_is_network_exec_or_exfil(command: str) -> bool:
-    """curl/wget used to run remote code (piped into a shell, or via process substitution) or to
-    upload local data. Plain downloads stay out. Fails closed on an unparseable command."""
+    """curl/wget run remote code or upload local data; downloads ok; unparseable fails closed."""
     low = command.lower()
     # A non-curl/wget client (nc, ssh, socat) or openssl's TLS socket is a remote reach; gate it first.
     if _NETWORK_CLIENT_AT_CMD_RE.search(command) or _OPENSSL_NETWORK_RE.search(low):
@@ -8459,8 +8393,7 @@ _GIT_CLEAN_DRY_RUN_FLAGS = frozenset({"-n", "--dry-run"})
 
 
 def _container_subcommand_is_read_only(tokens: list, start: int) -> bool:
-    """Whether a container CLI's first positional is a read subcommand. A bare `docker` or `docker
-    --version` prints help and runs nothing."""
+    """Read subcommand check; bare docker or docker --version prints help and runs nothing."""
     for t in tokens[start + 1 :]:
         if t in _SHELL_SEPARATORS or not set(t) - set(";&|()"):
             break
@@ -8489,8 +8422,7 @@ def _segment_has_flag(
     exact: frozenset,
     letters: str = "",
 ) -> bool:
-    """Whether a flag appears in the same command segment as ``start``, so a later command's options
-    are not read as this command's."""
+    """Whether a flag is in this command's segment; a later command's options do not count."""
     for t in tokens[start + 1 :]:
         if t in _SHELL_SEPARATORS or not set(t) - set(";&|()"):
             break
@@ -8517,9 +8449,8 @@ def _segment_is_recursive(tokens: list, start: int) -> bool:
 
 
 def _inline_python_is_high_risk(code: str) -> bool:
-    """Screen a `python -c` payload with the same analyzer the python tool uses, so an ordinary
-    one-liner runs and a destructive one still asks. Source that does not parse fails closed:
-    shell quoting may have mangled it, leaving nothing to screen."""
+    """Screens a python -c payload with the python tool's analyzer, so ordinary one-liners run;
+    source that does not parse fails closed, since shell quoting may have mangled it."""
     if _parse_python(code)[1] is not None:
         return True
     return _python_is_high_risk(code)
@@ -9063,8 +8994,7 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
                 if base in _SED_COMMANDS:
                     # `e` / `s///e` may ride on -e rather than the next positional.
                     if sed_stops is None:
-                        # A quoted `';'` operand is a sed FILE, not the end of the invocation; redirections never
-                        # reach sed.
+                        # Quoted ';' is a sed FILE, not the end; redirections never reach sed.
                         sed_quoted = _quoted_separator_indexes(text, tokens, ";&|()")
                         _flags, sed_stops, sed_skips = _exec_scan_layout(
                             tokens, sed_quoted, _quoted_redirection_indexes(text, tokens, ";&|()")
@@ -9111,7 +9041,6 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
                     if sed_live and _sed_program_unresolved(sed_variants, live_expansions):
                         return True
             elif current_command == "git" and not git_subcommand:
-                # The first positional after `git` is its subcommand.
                 git_subcommand = base
                 if base == "clean" and _segment_has_flag(
                     tokens, _tok_idx, _GIT_CLEAN_DRY_RUN_FLAGS, "n"
@@ -9334,13 +9263,11 @@ def _python_is_high_risk(code: str) -> bool:
         return isinstance(node, ast.Attribute) and node.attr in _PY_PROCESS_KILL_ATTRS
 
     def _is_destructive_attr(attr: str, value) -> bool:
-        # Unlink/rmtree-style names flag on any receiver; `remove` only on the os module or its alias.
         if attr in _PY_DESTRUCTIVE_FS_ATTRS:
             return True
         return attr in _PY_DESTRUCTIVE_FS_OS_ATTRS and _is_os_module_ref(value)
 
     def _module_dict_target(value):
-        # The module namespace as a dict: vars(os) or os.__dict__.
         if isinstance(value, ast.Attribute) and value.attr == "__dict__":
             return value.value
         if (
@@ -9512,8 +9439,7 @@ def _python_is_high_risk(code: str) -> bool:
             attr_name = _folded_str_literal(node.args[1])
             if attr_name is not None and _is_destructive_attr(attr_name, node.args[0]):
                 return True
-    # Fold split paths through variables; unresolved fragments use a sentinel so partial folds
-    # never false-positive.
+    # Unresolved fragments use a sentinel so partial folds never false-positive.
     str_vars: "dict[str, str]" = {}
     for node in _tree_nodes(tree):
         if not (
@@ -9774,7 +9700,6 @@ def _python_is_high_risk(code: str) -> bool:
                 name = func.attr
         if name not in ("exec", "eval", "compile", "__import__"):
             continue
-        # The source is the first positional, or the source=/name= keyword when called by keyword.
         arg = node.args[0] if node.args else None
         if arg is None:
             for kw in node.keywords:
@@ -9865,15 +9790,12 @@ def is_high_risk_tool_call(name: str, arguments: dict) -> bool:
 
 
 def _canon_win_path(p: str) -> str:
-    """Canonical form for trust comparison: realpath (expands 8.3 aliases and resolves
-    junctions/symlinks) + normcase/normpath."""
+    """Trust-check form: realpath (8.3 aliases, junctions, symlinks) plus normcase/normpath."""
     return os.path.normcase(os.path.normpath(os.path.realpath(p)))
 
 
 def _augment_native_program_roots(roots: list[str]) -> list[str]:
-    """Add the native Program Files sibling for any x86 root by stripping the `` (x86)`` suffix, so
-    a 32-bit process (whose known-folder ids map only to the x86 root) still trusts a 64-bit Git
-    install."""
+    """Adds native Program Files sibling for (x86) roots so 32-bit processes trust 64-bit Git."""
     out = list(roots)
     for root in roots:
         base = root.rstrip("\\/")
@@ -9947,8 +9869,7 @@ def _is_trusted_windows_program_dir(path: str) -> bool:
     return False
 
 
-# Not dot-named (walks skip dot-dirs) and not "tmp" (too common). Shared with os_sandbox: a
-# drifted name would silently disable the scan's exemption.
+# Shared with os_sandbox (drift disables its exemption); avoid dot-dirs (walks skip) and tmp.
 _SANDBOX_TEMP_DIRNAME = os_sandbox.TOOL_TEMP_DIRNAME
 
 
@@ -9986,8 +9907,7 @@ def _reusable_sandbox_temp_dir(temp_dir: str, workdir: str) -> bool:
     return _is_sandbox_temp_dir(temp_dir, workdir) and os.access(temp_dir, os.W_OK | os.X_OK)
 
 
-# Git for Windows' MSYS sh.exe cannot start inside MXC, so disable hooks/pager/editor.
-# Compatibility defaults, not a boundary.
+# In MXC, MSYS sh.exe cannot start: hooks/pager/editor off (compatibility, not a boundary).
 _ISOLATED_CMD_GIT_ENV = {
     "GIT_CONFIG_COUNT": "1",
     "GIT_CONFIG_KEY_0": "core.hooksPath",
@@ -10000,12 +9920,18 @@ _ISOLATED_CMD_GIT_ENV = {
 }
 
 
+def _windows_pathext(git_ext: str) -> tuple[str, ...]:
+    extensions = _WINDOWS_NATIVE_EXECUTABLE_EXTENSIONS
+    if git_ext and git_ext not in extensions:
+        return (*extensions, git_ext)
+    return extensions
+
+
 def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
     # (PATH, the trusted Windows git's extension); every entry is read-only inside the sandbox.
     exe_dir = os.path.dirname(sys.executable)
     path_entries = [exe_dir] if exe_dir else []
 
-    # If a virtualenv is active, include its bin/Scripts directory.
     venv = os.environ.get("VIRTUAL_ENV")
     if venv:
         venv_bin = os.path.join(venv, "Scripts" if sys.platform == "win32" else "bin")
@@ -10022,8 +9948,7 @@ def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
     else:
         path_entries.extend(["/usr/local/bin", "/usr/bin", "/bin"])
 
-    # Inherit the host git's dir only under a system install root; user-writable shim dirs would
-    # let a planted rg.exe run as an auto-approved command.
+    # Host git dir only under system roots; user-writable shims let a planted rg.exe auto-run.
     git_ext = ""
     if sys.platform == "win32":
         # Canonical path, scanning past untrusted shims; cannot be retargeted via a junction later.
@@ -10034,7 +9959,6 @@ def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
         if _trusted_git_dir:
             path_entries.append(_trusted_git_dir)
 
-    # Deduplicate, preserving order.
     deduped = list(dict.fromkeys(p for p in path_entries if p))
     return os.pathsep.join(deduped), git_ext
 
@@ -10071,11 +9995,7 @@ def _build_safe_env(workdir: str, shell: "str | None" = None) -> dict[str, str]:
         # Path.home() ignores HOME on Windows; a workdir USERPROFILE would instead send pip's cache to .\pip in the cwd.
         env["HOMEDRIVE"], env["HOMEPATH"] = os.path.splitdrive(workdir)
         # Restrict PATHEXT so cwd .BAT/.CMD cannot hijack bare names (#7317).
-        pathext = ".EXE;.COM"
-        if git_ext and git_ext not in (".EXE", ".COM"):
-            # Keep the host git launcher (e.g. a .CMD shim) resolvable.
-            pathext += ";" + git_ext
-        env["PATHEXT"] = pathext
+        env["PATHEXT"] = ";".join(_windows_pathext(git_ext))
         # Disable cwd-before-PATH lookup on Windows so a workdir rg.exe or git.exe cannot shadow auto-approved commands.
         env["NoDefaultCurrentDirectoryInExePath"] = "1"
         if shell == "cmd_isolated":
@@ -10178,7 +10098,6 @@ _BYPASS_ENV_CRED_LOCATION_NAMES = frozenset(
         "GIT_CONFIG_SYSTEM",
         "CARGO_HOME",
         "RCLONE_CONFIG",
-        # auth-helper scripts that hand creds to git/ssh
         "GIT_ASKPASS",
         "SSH_ASKPASS",
         # shell startup hook: bash -c sources $BASH_ENV (can re-export secrets)
@@ -10247,14 +10166,25 @@ def _build_bypass_env(workdir: str) -> dict[str, str]:
 
 # Read by _sandbox_preexec after the fork, so it is resolved here first: the settings store cannot be read in the child.
 _sandbox_as_bytes = 8 * 1024 * 1024 * 1024
+_sandbox_fsize_bytes = sandbox_file_size_limit.DEFAULT_FILE_SIZE_LIMIT_MB * 1024 * 1024
 
 
 def _refresh_sandbox_memory_limit() -> None:
-    global _sandbox_as_bytes
+    """Resolves the saved memory and file size limits for the next sandboxed launch."""
+    global _sandbox_as_bytes, _sandbox_fsize_bytes
     # RLIMIT_AS only works on Linux; Windows and macOS get the limit from _cap_tool_memory.
     _sandbox_as_bytes = (
         sandbox_memory_limit.memory_limit_bytes() if sys.platform == "linux" else None
     )
+    fsize = sandbox_file_size_limit.file_size_limit_bytes()
+    # Above an inherited hard limit setrlimit fails and the child keeps the inherited soft limit: clamp instead.
+    try:
+        hard = _resource.getrlimit(_resource.RLIMIT_FSIZE)[1] if _resource is not None else None
+    except (ValueError, OSError):
+        hard = None
+    if hard is not None and hard != _resource.RLIM_INFINITY and 0 <= hard < fsize:
+        fsize = hard
+    _sandbox_fsize_bytes = fsize
 
 
 _MEMORY_WATCHDOG_POLL_S = 1.0
@@ -10348,6 +10278,38 @@ def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
     threading.Thread(target = _memory_watchdog, args = (proc, limit_bytes, pgid), daemon = True).start()
 
 
+_SIGXFSZ = getattr(signal, "SIGXFSZ", None)
+# The shell's report of a SIGXFSZ kill (Linux strsignal, then macOS).
+_FILE_SIZE_KILLED_RE = re.compile(r"File ?size limit exceeded", re.IGNORECASE)
+# Plus EFBIG for writers that ignore the signal (Python does) and bash refusing to raise the hard limit.
+_FILE_SIZE_EXCEEDED_RE = re.compile(
+    r"File ?size limit exceeded|File too large|ulimit: file size: cannot modify limit",
+    re.IGNORECASE,
+)
+
+
+def _file_size_exceeded_note(proc, output: str, sandboxed: bool) -> str:
+    """Names the sandbox file size limit when a call ran into it, so the model stops retrying with ulimit: the hard
+    limit is set too, so nothing inside the sandbox can raise it. Exit 0 counts only for a reported SIGXFSZ kill
+    (`head -c 1G > f; ls` leaves a truncated file behind)."""
+    if not sandboxed or sys.platform == "win32" or _SIGXFSZ is None:
+        return ""
+    hit = (
+        _FILE_SIZE_KILLED_RE.search(output or "")
+        if proc.returncode == 0
+        else proc.returncode in (-_SIGXFSZ, 128 + _SIGXFSZ)
+        or _FILE_SIZE_EXCEEDED_RE.search(output or "")
+    )
+    if not hit:
+        return ""
+    limit_mb = _sandbox_fsize_bytes // (1024 * 1024)
+    return (
+        f"Stopped: this call hit the {limit_mb} MB sandbox file size limit "
+        "(Settings > Security > File size limit). ulimit cannot raise it from inside the sandbox; ask the "
+        "user to raise the limit instead of retrying.\n"
+    )
+
+
 def _completion_reason(proc, timed_out: bool, cancel_event) -> str:
     if timed_out:
         return "timed_out"
@@ -10370,8 +10332,7 @@ def _memory_exceeded_note(proc) -> str:
 
 
 def _sandbox_preexec():
-    """Best-effort sandbox setup for sandboxed subprocesses (modules are resolved at import time so
-    the forked child runs no imports)."""
+    """Best-effort pre-exec; modules resolve at import, so the forked child runs no imports."""
     try:
         os.setsid()
     except OSError:
@@ -10393,8 +10354,7 @@ def _sandbox_preexec():
         except (OSError, AttributeError):
             pass
 
-        # CLONE_NEWNET not applied: with userns it blocks allowlisted egress too. Network policy is
-        # the AST host check and the bash blocklist.
+        # CLONE_NEWNET skipped: userns blocks allowlisted egress; AST host check and blocklist.
 
     if _resource is not None:
         # RLIMIT_NPROC is per-real-UID, so the cap is well above normal usage.
@@ -10404,7 +10364,8 @@ def _sandbox_preexec():
         except (ValueError, OSError, AttributeError):
             pass
         try:
-            _resource.setrlimit(_resource.RLIMIT_FSIZE, (100 * 1024 * 1024, 100 * 1024 * 1024))
+            fsize = _sandbox_fsize_bytes
+            _resource.setrlimit(_resource.RLIMIT_FSIZE, (fsize, fsize))
         except (ValueError, OSError):
             pass
         try:
@@ -10428,8 +10389,7 @@ def _sandbox_preexec():
             pass
 
 
-# _sandbox_preexec without a Python pre-exec (Linux): Popen does setsid/umask in C, setpriv and prlimit exec in
-# place (same PID), so the server is vforked instead of forked through interpreter code.
+# Shims replace _sandbox_preexec so Popen can vfork (setsid/umask in C, execs keep the PID).
 _SANDBOX_SHIM_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 _sandbox_shims: "tuple[str, str] | None | bool" = False  # False = not probed yet
 _sandbox_shims_lock = threading.Lock()
@@ -10468,9 +10428,8 @@ def _probe_sandbox_shims() -> "tuple[str, str] | None":
     if setpriv is None or prlimit is None:
         return None
     try:
-        # Old setpriv lacks --pdeathsig (util-linux < 2.33), and busybox-style builds take other flags.
-        # The limits a launch sets, so a policy refusing one of them (SELinux checks a changed hard limit) keeps
-        # the pre-exec, which skips a refused limit where prlimit would refuse the launch.
+        # Old setpriv lacks --pdeathsig (util-linux < 2.33) and busybox flags differ; SELinux
+        # refusing a limit keeps the pre-exec, which skips it, where prlimit would fail the launch.
         limits = _sandbox_rlimit_args()
         if not limits:
             soft, hard = _resource.getrlimit(_resource.RLIMIT_CPU)
@@ -10531,8 +10490,7 @@ def _sandbox_exec_shims() -> "tuple[str, str] | None":
 
 
 def _sandbox_rlimit_args() -> "list[str] | None":
-    """The limits _sandbox_preexec would set, as prlimit flags; None if one could fail there (it skips a failing
-    limit, prlimit refuses the launch), so the caller keeps the pre-exec for that host."""
+    """Prlimit flags for pre-exec limits, or None where prlimit would refuse; pre-exec stays."""
     if _resource is None:
         return None
     wanted = []
@@ -10546,7 +10504,7 @@ def _sandbox_rlimit_args() -> "list[str] | None":
         )
     except ValueError:
         pass
-    wanted.append(("fsize", _resource.RLIMIT_FSIZE, 100 * 1024 * 1024))
+    wanted.append(("fsize", _resource.RLIMIT_FSIZE, _sandbox_fsize_bytes))
     if _sandbox_as_bytes is not None:
         wanted.append(("as", _resource.RLIMIT_AS, _sandbox_as_bytes))
     try:
@@ -10719,120 +10677,15 @@ def _requested_execution_mode(tool_execution_mode: str, disable_sandbox: bool) -
 _with_session_packages = os_sandbox.with_session_packages
 
 
-def _script_top_level_imports(script: str) -> "list[str]":
-    """Top-level module names an approved script imports by absolute name; none if it does not parse."""
-    try:
-        tree = ast.parse(script)
-    except (SyntaxError, ValueError):
-        return []
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names.add(node.module.split(".")[0])
-    return sorted(names)
-
-
-def _requested_chat_clis(scripts: str, text: str, dest: str) -> "str | None":
-    """Copy the chat-installed CLIs whose names appear as words in *text* into *dest*; *dest* if any."""
-    try:
-        entries = os.listdir(scripts)
-    except OSError:
-        return None
-    # Windows resolves commands case-insensitively.
-    fold = str.lower if os.name == "nt" else str
-    words = {fold(word) for word in re.findall(r"[\w.+-]+", text)}
-    copied = False
-    for entry in entries:
-        stem = os.path.splitext(entry)[0] if os.name == "nt" else entry
-        source = os.path.join(scripts, entry)
-        if (fold(entry) in words or fold(stem) in words) and os.path.isfile(source):
-            os.makedirs(dest, exist_ok = True)
-            shutil.copy2(source, os.path.join(dest, entry))
-            copied = True
-    return dest if copied else None
-
-
-def _host_access_launch(plan, script: "str | None") -> "tuple[tuple, dict, str]":
-    """argv and env for an approved host-access launch: nothing it loads comes from the sandbox-writable workdir.
-
-    HOME and (for the python tool) the script move to a private per-call directory outside every workdir, and the
-    session packages and the helpers the script imports only ever go last on sys.path/PATH; earlier sandboxed calls can write all of those in the workdir. The
-    cwd stays the workdir, so relative paths in the approved code resolve as before.
-    """
-    private = tempfile.mkdtemp(prefix = "unsloth-host-call-")
-    try:
-        env = dict(plan.env)
-        env["HOME"] = private
-        if sys.platform == "win32":
-            env["HOMEDRIVE"], env["HOMEPATH"] = os.path.splitdrive(private)
-        argv = tuple(plan.argv)
-        packages = os.path.join(plan.workdir, os_sandbox.SESSION_PACKAGES_RELPATH)
-        if os.path.isdir(packages):
-            # Served by sitecustomize's last-resort finder, not sys.path, so plugin discovery never sees them.
-            env["_UNSLOTH_HOST_SESSION_PACKAGES"] = os.pathsep.join(
-                os_sandbox.session_package_paths(packages)
-            )
-            env["PYTHONNOUSERSITE"] = "1"
-            # Chat-installed CLIs the approved call names resolve too, but only after every system executable.
-            # Copies of just those: a tool probing for a command it lacks never reaches the rest of the folder.
-            requested = None
-            # Reversed, so the scheme's own scripts dir wins a name clash, as it does on PATH.
-            for scripts in reversed(os_sandbox.session_script_dirs(packages)):
-                requested = (
-                    _requested_chat_clis(
-                        scripts,
-                        script if script is not None else " ".join(map(str, argv)),
-                        os.path.join(private, ".unsloth-chat-bin"),
-                    )
-                    or requested
-                )
-            if requested:
-                env["PATH"] = os.pathsep.join(
-                    part for part in (env.get("PATH", ""), requested) if part
-                )
-        if script is not None and argv:
-            # Helper modules the approved script itself imports stay importable from the chat folder, after
-            # everything else. Only those names: a library probing an optional import never reaches the folder.
-            helpers = _script_top_level_imports(script)
-            if helpers:
-                env["_UNSLOTH_HOST_WORKDIR"] = plan.workdir
-                env["_UNSLOTH_HOST_WORKDIR_MODULES"] = ",".join(helpers)
-            # Written here, not read back from the workdir copy: a sandboxed call could have replaced that file.
-            path = os.path.join(private, os.path.basename(argv[-1]))
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding = _python_source_encoding(script) or "utf-8") as f:
-                f.write(script)
-            argv = (*argv[:-1], path)
-            # The script's own folder stays off sys.path too (CPython >= 3.11).
-            env["PYTHONSAFEPATH"] = "1"
-        return argv, env, private
-    except BaseException:
-        shutil.rmtree(private, ignore_errors = True)
-        raise
-
-
-def _software_safeguards_launch(
-    plan,
-    fault: str,
-    *,
-    off_workdir: bool = False,
-    host_script: "str | None" = None,
-):
-    """Prepare an unisolated launch, retaining session packages (unless *off_workdir*) and recording *fault*."""
+def _software_safeguards_launch(plan, fault: str):
     full = plan.requested_mode == "full"
-    argv, env, cleanup_paths = plan.argv, None, []
-    if off_workdir:
-        argv, env, private = _host_access_launch(plan, host_script)
-        cleanup_paths.append(private)
     return os_sandbox.PreparedSandboxLaunch(
-        argv = argv,
+        argv = plan.argv,
         workdir = plan.workdir,
-        env = env if env is not None else _with_session_packages(plan.env, plan.workdir),
+        env = _with_session_packages(plan.env, plan.workdir),
         preexec_fn = plan.preexec_fn,
         backend = "software-safeguards",
-        cleanup_paths = cleanup_paths,
+        cleanup_paths = [],
         timeout_seconds = plan.timeout_seconds,
         close_fds = plan.close_fds,
         terminate_descendants = plan.terminate_descendants,
@@ -10880,6 +10733,188 @@ def _reaches_host_paths(kind: str, text: str) -> bool:
     return False
 
 
+_MAX_APPROVED_GRANTS = 32
+# A writable grant never covers a folder holding any of these: a write there runs code or swaps a key later.
+_WRITE_GRANT_BLOCKERS = frozenset(
+    """
+    .ssh .aws .gnupg .config .bashrc .bash_profile .bash_login .bash_logout .profile .zshrc .zshenv
+    .zprofile .zlogin .zlogout .cshrc .tcshrc .kshrc .mkshrc .inputrc .netrc .gitconfig .pam_environment
+    """.split()
+)
+
+
+def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
+    """Host paths the call names that need approval, each with whether it is written."""
+    found: "list[tuple[str, bool]]" = []
+    try:
+        if kind == "python":
+            tree, error = _parse_python(text)
+            if error is None:
+                found = list(_path_gate._python_path_operands(tree))
+        else:
+            # Lexed exactly as _reaches_host_paths lexes, so the card and the grant see the same paths.
+            decoded = _decode_ansi_c(text, keep_one_word = True)
+            command = decoded.replace("\r\n", ";").replace("\n", ";").replace("\r", ";")
+            for variant in {command, _expand_shell_assignments(_expand_param_defaults(command))}:
+                lexer = shlex.shlex(variant, posix = True, punctuation_chars = ";&|()")
+                lexer.whitespace_split = True
+                found.extend(_path_gate._terminal_path_operands(list(lexer), variant))
+                if _path_gate._WINDOWS_SPELLING_RE.search(variant):
+                    raw = _path_gate._lex_keeping_backslashes(variant)
+                    if raw:
+                        found.extend(_path_gate._terminal_path_operands(raw, variant))
+    except Exception:  # noqa: BLE001 - unreadable code grants nothing
+        return []
+    if kind != "python" and _is_approvable_rm(text):
+        # The one approvable delete: its operands are removed, so they need a writable grant.
+        found = [(path, True) for path, _writing in found]
+    operands: "list[tuple[str, bool]]" = []
+    for path, writing in found:
+        if not isinstance(path, str):
+            continue
+        path = path.strip()
+        path = _path_gate._file_uri_path(path) or path
+        if "\x00" in path or "\x02" in path or not _path_gate._looks_absolute(path):
+            continue
+        if _path_gate._path_needs_approval(path, writing = writing):
+            operands.append((path, bool(writing)))
+    return operands
+
+
+def _vetted_host_grant(path: str, writing: bool) -> "str | None":
+    from storage.studio_db import is_denied_system_path
+
+    try:
+        named = os.path.abspath(os.path.expanduser(path))
+        target = os.path.realpath(named)
+        if not os.path.lexists(target):
+            parent = os.path.dirname(target)
+            # A new file grants its folder writable; a read glob grants the folder it lists.
+            if not os.path.isdir(parent) or not (
+                writing or any(ch in os.path.basename(named) for ch in "*?[")
+            ):
+                return None
+            target = parent
+        info = os.stat(target)
+        home = os.path.realpath(os.path.expanduser("~"))
+    except (OSError, ValueError):
+        return None
+    is_dir = stat.S_ISDIR(info.st_mode)
+    if not (is_dir or stat.S_ISREG(info.st_mode)):
+        return None
+    if (
+        os_sandbox._is_filesystem_root(target)
+        or (home and os_sandbox._is_within(home, target))
+        or os.path.normcase(target) in os_sandbox._never_a_model_library()
+        or is_denied_system_path(target)
+        or os_sandbox.overlaps_studio_state(target)
+    ):
+        return None
+    if is_dir:
+        if _references_sensitive_path(target + os.sep) or os_sandbox._holds_a_nested_credential(
+            target
+        ):
+            return None
+        if writing:
+            rows = os_sandbox._tree_fingerprint(target)
+            if rows is None or any(
+                name.casefold() in _WRITE_GRANT_BLOCKERS for _p, name, _t, _n in rows
+            ):
+                return None
+        return target
+    # A second name could alias any file, a credential included.
+    if info.st_nlink > 1:
+        return None
+    sensitive = _references_sensitive_path(target) or _path_gate._credential_under_silent_root(
+        _path_gate._normalized_fs_text(target)
+    )
+    if writing and (sensitive or os.path.basename(target).casefold() in _WRITE_GRANT_BLOCKERS):
+        return None
+    # A credential file is readable only when the card named it, not through a link to it.
+    if sensitive and not _references_sensitive_path(named):
+        return None
+    if writing and sys.platform.startswith("linux"):
+        # bwrap binds a file grant onto itself, and a mount point cannot be unlinked or renamed over:
+        # an approved rm or atomic save needs the vetted folder; a folder that fails stays a file grant.
+        return _vetted_host_grant(os.path.dirname(target), True) or target
+    return target
+
+
+def _approved_host_grants(
+    kind: str, text: str
+) -> "tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]":
+    """(read, write, not granted) for an approved call; anything unsafe or unresolvable stays hidden."""
+    reads: "list[str]" = []
+    writes: "list[str]" = []
+    dropped: "list[str]" = []
+    for path, writing in _host_path_operands(kind, text):
+        try:
+            grant = _vetted_host_grant(path, writing)
+        except Exception:  # noqa: BLE001 - a path that cannot be vetted is not granted
+            grant = None
+        if grant is None:
+            if path not in dropped:
+                dropped.append(path)
+            continue
+        bucket = writes if writing else reads
+        if grant not in bucket and len(reads) + len(writes) < _MAX_APPROVED_GRANTS:
+            bucket.append(grant)
+    return (
+        tuple(path for path in reads if path not in writes),
+        tuple(writes),
+        tuple(dropped),
+    )
+
+
+def _approved_grant_limitations(reads, writes, dropped) -> "tuple[str, ...]":
+    return (
+        "user_approved_host_paths",
+        *(f"approved_read:{path}" for path in reads),
+        *(f"approved_write:{path}" for path in writes),
+        *(f"approved_not_granted:{path}" for path in dropped),
+    )
+
+
+def approval_sandbox_paths(
+    name: str,
+    arguments,
+    session_id = None,
+) -> "dict | None":
+    """The OS-sandbox grants for a High card's approved call; None if it names no host path or no sandbox works."""
+    if name not in ("python", "terminal"):
+        return None
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(arguments, dict):
+        return None
+    text = str(arguments.get("code" if name == "python" else "command") or "")
+    try:
+        if not _reaches_host_paths(name, text):
+            return None
+        capability = os_sandbox.cached_tool_capability(name)
+        if not capability or not capability[0]:
+            return None
+        # A chosen project folder runs approved calls with software safeguards, not in the jail.
+        project = bool(session_id) and session_id.startswith(_PROJECT_SESSION_PREFIX)
+        workdir = _tool_workdir_for_guard(session_id) if project else None
+        if workdir and _is_user_project_folder(session_id, workdir):
+            return None
+        reads, writes, _dropped = _approved_host_grants(name, text)
+        if sys.platform == "win32":
+            # MXC grants folders: a file grant opens its parent folder (mxc_policy._approved_grants).
+            reads, writes = (
+                tuple(dict.fromkeys(p if os.path.isdir(p) else os.path.dirname(p) for p in paths))
+                for paths in (reads, writes)
+            )
+            reads = tuple(p for p in reads if p not in writes)
+    except Exception:  # noqa: BLE001 - the card line is informational
+        return None
+    return {"read": list(reads), "write": list(writes)}
+
+
 def approval_grants_host_access(name: str, arguments) -> bool:
     """Whether approving this call lets it reach host paths: what the executor checks before honouring the approval."""
     if isinstance(arguments, str):
@@ -10907,12 +10942,18 @@ def _prepare_tool_launch(
     *,
     host_access_approved: bool = False,
     user_folder: bool = False,
-    host_script: "str | None" = None,
+    host_paths: "tuple[str, str] | None" = None,
+    forced_required: bool = False,
+    folder_sandboxed: bool = False,
 ):
     """Fall back only when the backend is unavailable; unsafe workdirs, build failures and (outside `full`) planner errors refuse."""
     if user_folder and plan.requested_mode == "auto":
         os_sandbox.recheck_overran_workdir(plan.workdir)
-    if host_access_approved and plan.requested_mode == "auto" and _api_host_access_refused():
+    # forced_required: an auto call made required only so it never falls back to the host (Windows cmd).
+    grantable = plan.requested_mode == "auto" or (
+        forced_required and plan.requested_mode == "required"
+    )
+    if host_access_approved and grantable and _api_host_access_refused():
         # Approved from an API-key request: stay in the OS sandbox, and refuse rather than fall back if it is gone.
         logger.info(
             "Approved host access ignored for an API-key request; the call stays in the OS sandbox "
@@ -10921,21 +10962,27 @@ def _prepare_tool_launch(
         host_access_approved = False
         if not user_folder:
             plan = dataclasses.replace(plan, requested_mode = "required")
-    if host_access_approved and plan.requested_mode == "auto":
+    if host_access_approved and plan.requested_mode == "auto" and user_folder:
         # A chosen project folder is never a sandbox workdir in auto, so its calls keep importing from it.
-        return _software_safeguards_launch(
-            plan,
-            "user_approved_host_access",
-            off_workdir = not user_folder,
-            host_script = host_script,
+        return _software_safeguards_launch(plan, "user_approved_host_access")
+    granted = None
+    if host_access_approved and grantable:
+        # Approval never unjails the call: only the paths the card named are granted, for this launch.
+        granted = _approved_host_grants(*host_paths) if host_paths else ((), (), ())
+        plan = dataclasses.replace(
+            plan, approved_read_paths = granted[0], approved_write_paths = granted[1]
         )
-    # A project folder the owner picked is host access they granted: the isolation's workdir scan would refuse common
-    # repositories (hard links from git clone --local, pnpm, uv) and walk large trees on every call. Decided up front,
-    # never after a scan finding, which tool code could plant to drop its own boundary.
+    # Picked folders are host access, decided up front; a planted scan finding cannot drop it.
     if user_folder and plan.requested_mode == "auto":
-        return _software_safeguards_launch(plan, "user_working_folder")
+        if not folder_sandboxed:
+            return _software_safeguards_launch(plan, "user_working_folder")
+        # The owner asked for the sandbox here: refuse rather than fall back to the host.
+        plan = dataclasses.replace(plan, requested_mode = "required")
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
+        if folder_sandboxed:
+            # HOME and the model cache mounts land in the user's repo; keep them out of git.
+            _git_ignore_dir(os.path.join(plan.workdir, ".cache"))
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
             # Preserve setsid so timeout cleanup cannot kill the server's process group.
             logger.warning(
@@ -10946,6 +10993,14 @@ def _prepare_tool_launch(
         if prepared.execution_record is not None and not prepared.execution_record.os_isolation:
             # The other door: os_sandbox returns its own fallback through here.
             prepared.env = _with_session_packages(prepared.env, plan.workdir)
+        elif granted is not None and prepared.execution_record is not None:
+            prepared.execution_record = dataclasses.replace(
+                prepared.execution_record,
+                limitations = (
+                    *prepared.execution_record.limitations,
+                    *_approved_grant_limitations(*granted),
+                ),
+            )
         return prepared
     except (os_sandbox.WorkdirUnsafeError, os_sandbox.SandboxBuildError):
         # These failures can be tool-induced; fallback would let code remove its own boundary.
@@ -11163,8 +11218,7 @@ def _substitution_end(command: str, i: int) -> int:
 
 
 def _bash_nul_to_dev_null(command: str) -> str:
-    """Git Bash turns `2>nul` into a real file named nul that Explorer cannot delete (#16991).
-    Quoted text and heredoc bodies (a .bat written through cat) keep their spelling."""
+    """Git Bash's 2>nul makes an undeletable nul file (#16991); quoted and heredoc text stays."""
     if "nul" not in command.lower():
         return command
     out: list[str] = []
@@ -11430,9 +11484,7 @@ def _usable_session_id(session_id: str) -> bool:
 
 
 def _orphan_records_dir() -> str:
-    """Where a preserved project workspace's path is written down. One small file per project, named
-    by its id: the row that knew the path is gone, and a workspace the user pointed somewhere
-    custom cannot be derived from anything else."""
+    """One file per project id, since the row is gone and a custom workspace cannot be derived."""
     try:
         from utils.paths.storage_roots import account_path
         return str(account_path("orphaned-projects"))
@@ -11506,9 +11558,7 @@ def _write_orphan_record(kind: str, record_id: str, record: dict) -> None:
 
 
 def record_kept_sandbox(session_id: str) -> None:
-    """Remember a chat sandbox kept because a fork still shows its files. The user asked for those
-    files and the chat is gone, so nothing would come back to that folder: the fork's own delete
-    finishes the job instead."""
+    """Records a kept chat sandbox a fork still shows; only the fork's own delete finishes it."""
     if not session_id:
         return
     try:
@@ -11535,8 +11585,14 @@ def forget_orphaned_project(project_id: str, is_chat: bool = False) -> None:
         pass
 
 
-def list_orphaned_projects() -> "list[tuple[str, str, str | None, bool, bool]]":
-    """Every recorded (id, folder, project root, pending, is a chat) still there."""
+def list_orphaned_projects(
+    *, include_missing: bool = False
+) -> "list[tuple[str, str, str | None, bool, bool]]":
+    """Recorded (id, folder, project root, pending, is a chat), hiding missing folders by default.
+
+    Missing folders stay recorded: their drive may be offline. Path reservations include them,
+    while explicit cleanup removes records after deleting the workspace.
+    """
     import json as _json
 
     records = []
@@ -11563,17 +11619,13 @@ def list_orphaned_projects() -> "list[tuple[str, str, str | None, bool, bool]]":
             record_id = record["id"]
         except (ValueError, TypeError, KeyError):
             continue
-        if _recorded_workspace_remains(path, root):
+        if include_missing or _recorded_workspace_remains(path, root):
             records.append((record_id, path, root, pending, is_chat))
-        else:
-            forget_orphaned_project(record_id, is_chat)
     return records
 
 
 def _recorded_workspace_remains(workspace: str, root: "str | None") -> bool:
-    """Whether anything a record names is still on disk. The project root as well as its sandbox: a
-    delete that removed the sandbox and stopped at a locked file elsewhere leaves the rest of the
-    workspace, and dropping the record here loses both the path and the user's request."""
+    """Whether a recorded sandbox or root is still on disk; if so, keep its path and request."""
     for path in (workspace, root):
         if path and os.path.isdir(path) and not os.path.islink(path):
             return True
@@ -11638,9 +11690,8 @@ def collect_orphaned_project_workspaces() -> None:
 def finish_workspace_delete_when_idle(
     project_id: str, timeout: float = 600.0
 ) -> "threading.Thread":
-    """Wait out the tool call still using a workspace, then delete it. The delete dialog promised
-    those files would go, and nothing else would come back to them: the collection otherwise runs
-    only on the next delete."""
+    """Waits for tool calls still using a workspace, then deletes it: the delete dialog promised
+    those files would go, and collection otherwise runs only on the next delete."""
 
     def _wait_and_collect() -> None:
         session = project_session_id(project_id)
@@ -11657,9 +11708,8 @@ def finish_workspace_delete_when_idle(
 
 
 def _recorded_project_workdir(project_id: str) -> "str | None":
-    """The kept workspace of a deleted project, wherever the user put it. By key: a resolve happens
-    on every tool call for such a project, and no number of other records may keep it from
-    finding its own."""
+    """Kept workspace of a deleted project, wherever the user put it, looked up by key since a
+    resolve runs on every tool call and no other record may block finding its own."""
     record = _read_orphan_record(_ORPHAN_PROJECT, project_id)
     if not record:
         return None
@@ -11669,9 +11719,8 @@ def _recorded_project_workdir(project_id: str) -> "str | None":
 
 
 def _orphaned_project_workdir(project_id: str) -> "str | None":
-    """A deleted project's workspace, when its files were kept. The record answers for any id, since
-    it is keyed by a digest. Only the guess below builds a directory name, so only that needs an
-    id a filename can hold."""
+    """A deleted project's kept workspace; the record answers for any id since it is keyed by a
+    digest, and only the guessed directory name needs an id a filename can hold."""
     recorded = _recorded_project_workdir(project_id)
     if recorded:
         return recorded
@@ -11694,9 +11743,7 @@ def _orphaned_project_workdir(project_id: str) -> "str | None":
 
 
 def _thread_exists(thread_id: str, unknown: bool = False) -> bool:
-    """Whether a chat of the user's is stored under this exact id. ``unknown`` is what a check that
-    could not be made returns: a caller about to delete files passes True, so a database hiccup
-    keeps them, while one merely routing a call passes False and treats the id as a project's."""
+    """Chat exists with this id; a failed check gives unknown (True keeps files, False routes)."""
     try:
         from storage.studio_db import get_chat_thread
         return get_chat_thread(thread_id) is not None
@@ -11742,22 +11789,27 @@ def _is_managed_project_workdir(session_id: "str | None", workdir: str) -> bool:
         return False
 
 
-def _is_user_project_folder(session_id: "str | None", workdir: str) -> bool:
-    """Whether *workdir* is the owner's chosen folder for this project; False when unsure, which keeps isolation."""
+def _chosen_project(session_id: "str | None", workdir: str) -> "dict | None":
+    """The project row when *workdir* is the owner's chosen folder for it; None when unsure, which keeps isolation."""
     if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
-        return False
+        return None
     try:
         from storage.studio_db import available_project_working_folder, get_chat_project
         project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
-        return available_project_working_folder(project) == os.path.realpath(workdir)
+        if available_project_working_folder(project) == os.path.realpath(workdir):
+            return project
     except Exception:
-        return False
+        pass
+    return None
+
+
+def _is_user_project_folder(session_id: "str | None", workdir: str) -> bool:
+    return _chosen_project(session_id, workdir) is not None
 
 
 def _project_workdir_for(session_id: "str | None") -> "str | None":
-    """The project workspace a session id names, if it names one. The prefixed id can be longer than
-    a directory name may be, or carry a character one may not: it is the project part that has to
-    be usable, and the workspace path comes from the row rather than from the id."""
+    """Project workspace for a session id: the prefixed id may be too long or hold a character a
+    directory name cannot, so only the project part must be usable; the row gives the path."""
     if not session_id:
         return None
     if not _usable_session_id(session_id) and not session_id.startswith(_PROJECT_SESSION_PREFIX):
@@ -11794,15 +11846,24 @@ def _get_project_workdir(session_id: str) -> str | None:
     if _thread_exists(session_id):
         # A chat may use this id too; sharing the project's workspace would run its tools there.
         return None
+    from storage.studio_db import ProjectWorkspaceUnavailableError, ensure_chat_project_workspace
+
     try:
-        from storage.studio_db import ensure_chat_project_workspace
         project = ensure_chat_project_workspace(project_id)
+    except ProjectWorkspaceUnavailableError:
+        # A live project must not silently start using a fresh session sandbox.
+        raise
     except Exception:
         logger.warning("Failed to resolve project sandbox for %s", session_id, exc_info = True)
         return None
     if not project:
         # The project is gone but a forked chat still shows cards for this sandbox.
         return _orphaned_project_workdir(project_id)
+    from storage.studio_db import available_project_working_folder, require_project_directory
+
+    working_folder = available_project_working_folder(project)
+    if working_folder:
+        return working_folder
     root_path = project.get("rootPath")
     sandbox_path = project.get("sandboxPath")
     if not root_path or not sandbox_path:
@@ -11816,9 +11877,11 @@ def _get_project_workdir(session_id: str) -> str | None:
         or not sandbox_real.startswith(root_real + os.sep)
     ):
         return None
-    from storage.studio_db import available_project_working_folder
-
-    return available_project_working_folder(project) or sandbox_real
+    if project.get("workingFolder"):
+        # The linked folder may have disappeared after ensure skipped the managed workspace.
+        require_project_directory(root_real)
+        require_project_directory(sandbox_real)
+    return sandbox_real
 
 
 def _is_windows_reparse_point(path: str) -> bool:
@@ -11844,9 +11907,8 @@ _ANON_KEY = "\x00_default"
 
 
 def _sandbox_name(session_id: str) -> str:
-    """The directory name for an id. An id the filesystem cannot hold gets a name derived from it
-    rather than a shared bucket: those ids come from API clients, and one bucket meant every such
-    chat could read and delete every other one's files."""
+    """Directory name for an id; ids the filesystem cannot hold get a derived name, since one shared
+    bucket would let API clients' chats delete each other's files."""
     if (
         _usable_session_id(session_id)
         and not session_id.startswith(_DERIVED_PREFIX)
@@ -11876,8 +11938,7 @@ def _preserve_foreign_marker(workdir: str, name: "str | None" = None) -> None:
 
 
 def _mark_sandbox(workdir: str, session_id: str) -> None:
-    """(Re)write the marker. Never through a link: the file sits where tool code runs, so one
-    replaced by a symlink would send this write to whatever it points at and truncate it."""
+    """Never write the marker through a link: tool code could plant one to redirect the write."""
     marker = os.path.join(workdir, _SANDBOX_MARKER)
     try:
         if os.path.islink(marker):
@@ -11893,9 +11954,8 @@ def _mark_sandbox(workdir: str, session_id: str) -> None:
 
 
 def _marker_owner(workdir: str) -> "str | None":
-    """The id this directory was created for, when it says. Anything that is not an id reads as no
-    owner rather than as somebody else's: a tool writing over this file would otherwise send its
-    own chat to a fresh directory on the next launch, leaving its files behind."""
+    """The id this directory was created for, when its marker says so; a non-id reads as no owner,
+    not someone else's, so a tool overwriting the marker cannot strand files."""
     marker = os.path.join(workdir, _SANDBOX_MARKER)
     if os.path.islink(marker):
         return None  # not a marker we wrote, and not one to follow
@@ -11923,9 +11983,7 @@ def _session_dir(root: str, session_id: str) -> str:
 
 
 def _name_suffix(session_id: str) -> str:
-    """A short stable tail, so the same chat lands in the same directory. surrogatepass for the same
-    reason _sandbox_name uses it: an id with a lone surrogate reaches here on the collision path,
-    and a strict encode would raise rather than step aside."""
+    """Stable short hash tail per chat; surrogatepass so a lone surrogate id does not raise."""
     encoded = session_id.encode("utf-8", "surrogatepass")
     return hashlib.sha256(encoded).hexdigest()[:8]
 
@@ -11939,9 +11997,7 @@ _claimed_here: "set[str]" = set()
 
 
 def _claim_sandbox(workdir: str, session_id: str) -> bool:
-    """Write the marker if nobody has, and report whether this id owns it. O_EXCL, so of two
-    processes creating the same directory exactly one claims it and the other is told to go
-    elsewhere."""
+    """Writes the marker if absent; O_EXCL lets one of two racing processes claim it."""
     marker = os.path.join(workdir, _SANDBOX_MARKER)
     name = _sandbox_name(session_id)
     try:
@@ -11985,7 +12041,6 @@ def _ensure_session_dir(root: str, session_id: str) -> str:
         if _root_is_ours() and _marker_owner(workdir) is None:
             _mark_sandbox(workdir, session_id)
             return workdir
-        # Somebody else's: take our own name; the fallback gets the same test.
         workdir = _free_fallback_dir(root, session_id)
         if workdir is None or not _contained_in_root(workdir, root):
             return _sandbox_fallback(root, "_invalid")
@@ -11995,9 +12050,7 @@ def _ensure_session_dir(root: str, session_id: str) -> str:
 
 
 def _marked_sandbox_in(root: str, session_id: str) -> "str | None":
-    """A directory in *root* whose marker names this chat, if there is one. A fresh fallback has a
-    name nothing can recompute, so this is what finds it again on a later launch, on a read and
-    on a delete. Bounded: a root the user pointed us at can hold a lot of their own folders."""
+    """Directory in root whose marker names this chat, so a later launch finds the fallback."""
     name = _sandbox_name(session_id)
     # Only names derived from this id: tools can write any owner into the marker.
     candidates = [os.path.join(root, name), *_fallback_candidates(root, session_id)]
@@ -12019,9 +12072,8 @@ def _marked_sandbox_in(root: str, session_id: str) -> "str | None":
 
 
 def _free_fallback_dir(root: str, session_id: str) -> "str | None":
-    """A name in *root* this chat may take, or None when they are all spoken for. The deterministic
-    one first, so the same chat comes back to the same folder, then a fresh one rather than
-    running inside anything already there."""
+    """A name in root this chat may take, or None when all are taken; the deterministic name first
+    so the chat returns to its folder, then a fresh one rather than anything already there."""
     # One we already made wins, so files do not scatter across launches.
     ours = _marked_sandbox_in(root, session_id)
     if ours:
@@ -12067,9 +12119,8 @@ def _root_is_ours() -> bool:
 
 
 def _sandbox_is_ours(target: str) -> bool:
-    """Ours by construction at our own root, otherwise only with the marker. A real file: isfile()
-    follows a link, so a marker symlinked at any existing file would make an unrelated directory
-    in a shared root deletable."""
+    """Ours by construction at our own root, else only with a real marker file; isfile() follows
+    links, so a symlinked marker would make an unrelated shared-root dir deletable."""
     if _root_is_ours():
         return True
     marker = os.path.join(target, _SANDBOX_MARKER)
@@ -12195,8 +12246,7 @@ _legacy_moves_done = 0
 
 
 def _legacy_lock_peek(name: str) -> "threading.Lock | None":
-    """The lock covering this session's move, if one was ever started. Never creates the entry: a
-    name with nothing at the legacy root must not leave one behind."""
+    """Move lock for this session if one was started, else None; a lookup never creates one."""
     with _legacy_locks_guard:
         return _legacy_session_locks.get(name)
 
@@ -12206,8 +12256,7 @@ _LEGACY_SHARED_BUCKET = "_invalid"
 
 
 def _legacy_names(session_id: str) -> "list[str]":
-    """Every name this session's folder can have at the legacy root, which is also the key its move
-    is locked under."""
+    """Legacy-root names this session's folder can have; also the lock key for its move."""
     names = [_sandbox_name(session_id)]
     if not _usable_session_id(session_id):
         # Read in place, never moved or deleted, and only for such an id.
@@ -12219,9 +12268,8 @@ def _legacy_names(session_id: str) -> "list[str]":
 
 
 def _marked_sandbox_after_moves(root: str, session_id: str) -> "str | None | bool":
-    """_marked_sandbox_in with every legacy move of this session held off, or False when no move of
-    it ever started. Under whichever name it was moved from: a chat whose id starts with the
-    derived prefix moves under the literal id, and its staging tree is marked with the derived one."""
+    """_marked_sandbox_in with every legacy move of this session held off, or False if none started;
+    a derived-prefix id moves under the literal id, marked with the derived name."""
     locks = [_legacy_lock_peek(name) for name in _legacy_names(session_id)]
     locks = [lock for lock in locks if lock is not None]
     if not locks:
@@ -12271,8 +12319,7 @@ def _migrate_one_legacy_session(root: str, name: str) -> None:
     if os.path.isdir(source):
         lock = _legacy_lock_for(name)
     else:
-        # An entry is the durable trace of a move (entries are never removed). Peeking without
-        # inserting keeps the table bounded.
+        # Entries are never removed, so peek rather than insert to keep the table bounded.
         lock = _legacy_lock_peek(name)
         if lock is None:
             return
@@ -12321,9 +12368,7 @@ def _migrate_legacy_sandbox(root: str) -> None:
 
 
 def _migrate_legacy_sandbox_locked(root: str) -> bool:
-    """True when the legacy root holds nothing that could still be moved. A collision is not a
-    failure: the new root already has that session, and the legacy copy is deliberately left for
-    the user to find."""
+    """True when nothing movable is left; a collision is not a failure, the legacy copy stays."""
     global _legacy_sandbox_migrated
     legacy = _legacy_sandbox_root()
     try:
@@ -12427,9 +12472,7 @@ _nothing_lock = threading.Lock()
 
 
 def _nothing_to_serve(name: str) -> str:
-    """A path that exists nowhere the user keeps files. The name is derived first: callers pass the
-    id straight from the request, and an absolute one like ``/etc`` would make os.path.join drop
-    the root it was given and hand back a directory of the system's."""
+    """Path outside every root; the name is derived first, else an absolute id drops the root."""
     global _NOTHING_ROOT
     leaf = _sandbox_name(name)
     with _nothing_lock:
@@ -12445,9 +12488,7 @@ def _nothing_to_serve(name: str) -> str:
 
 
 def _contained_in_root(workdir: str, root: str) -> bool:
-    """Whether a resolved session path is still inside the sandbox root. Applied to cached paths
-    too: a directory replaced by a symlink after it was cached would otherwise keep serving from
-    wherever it now points."""
+    """Resolved path is inside root; cached paths too, since a symlink can swap them in later."""
     try:
         resolved, base = os.path.realpath(workdir), os.path.realpath(root)
         # commonpath, not prefix: a filesystem root already ends in a separator.
@@ -12478,8 +12519,7 @@ def _get_workdir(session_id: str | None = None) -> str:
     if cached is not None and project_now and os.path.realpath(cached) != project_now:
         cached = None
     if cached is not None and not project_now:
-        # The same checks a fresh resolve makes: the entry can have been renamed and replaced with a link to another
-        # chat's directory since, and containment alone accepts that.
+        # Same as a fresh resolve: containment alone accepts an entry relinked to another chat.
         root_now = sandbox_root()
         # A tool can delete the marker; rewrite it for a directory this run claimed, or it reads as somebody else's and strands the files.
         if (
@@ -12526,7 +12566,14 @@ def _get_workdir(session_id: str | None = None) -> str:
         else:
             workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
         created = not os.path.isdir(workdir)
-        os.makedirs(workdir, exist_ok = True)
+        if project_workdir:
+            from storage.studio_db import require_project_directory
+
+            # Project creation allocates its folders. A disconnect after resolution must not
+            # make an empty replacement here, including for linked and kept project folders.
+            require_project_directory(workdir)
+        else:
+            os.makedirs(workdir, exist_ok = True)
         if not project_workdir and not session_id:
             # Fallback dirs are claimed like any other, so the next run knows this one is the one we made.
             _claim_sandbox(workdir, "_default")
@@ -12536,8 +12583,7 @@ def _get_workdir(session_id: str | None = None) -> str:
                 os.chmod(sandbox_root_path, 0o700)
             except OSError:
                 pass
-        # Only ours: a shared root can already hold a directory with this name, and tightening it would cut off
-        # whoever else uses it. Never the user's project folder.
+        # Only ours: tightening a shared root cuts others off; never the user's project folder.
         if (created or _sandbox_is_ours(workdir)) and (
             not project_workdir or _is_managed_project_workdir(session_id, project_workdir)
         ):
@@ -12554,8 +12600,7 @@ def get_sandbox_workdir(session_id: str | None = None) -> str:
 
 
 def resolve_sandbox_workdir(session_id: str | None = None) -> str:
-    """Where a session's sandbox would be, without creating it. For read-only callers: serving a
-    file must not materialise a directory for every id someone asks about."""
+    """Sandbox path for a session, without creating it; read-only callers must not make dirs."""
     if session_id:
         project = _project_workdir_for(session_id)
         if project:
@@ -12604,15 +12649,12 @@ def resolve_sandbox_workdir(session_id: str | None = None) -> str:
         if ours:
             return ours
     if os.path.isdir(workdir) and not _owned_by_session(workdir, session_id):
-        # Somebody else's, so this session has nothing here to serve.
         return _nothing_to_serve(session_id)
     return workdir
 
 
 def migrate_legacy_sandbox_in_background() -> "threading.Thread":
-    """Move the legacy sandbox up at startup, off every request. Across filesystems this copies
-    every session, which is not something a listing or a download can wait on: those run on the
-    event loop."""
+    """Legacy sandbox migration, run off requests; cross-filesystem moves copy every session."""
 
     def _run() -> None:
         try:
@@ -12652,9 +12694,7 @@ def _drain_detached_deletes() -> None:
 
 
 def _retry_detached_delete(target: str, tries: int) -> None:
-    """Queue another attempt at a tree ignore_errors left behind. A file held open by a scanner or a
-    process still exiting is transient, and on Windows routine. The route has already told the
-    user those files went, so waiting for the next launch's sweep is not an answer."""
+    """Retries now rather than at the next sweep; scanner-held files are transient on Windows."""
     if tries + 1 >= _MAX_DETACHED_DELETE_TRIES:
         logger.warning("Could not delete %s; the next sweep retries it", target)
         return
@@ -12743,8 +12783,15 @@ def remove_session_sandbox(session_id: str, delete_files: bool = False) -> bool:
     """Drops a deleted chat's sandbox, its only handle: empty folders always go; files need delete_files as they are the user's. Project workspaces are excluded."""
     if not session_id:
         return False
-    # Only sessions that really resolve to a project workspace.
-    if session_id.startswith(_PROJECT_SESSION_PREFIX) and _get_project_workdir(session_id):
+    # An offline project still owns its workspace; only a separately claimed chat sandbox may go.
+    is_project = False
+    if session_id.startswith(_PROJECT_SESSION_PREFIX):
+        from storage.studio_db import ProjectWorkspaceUnavailableError
+        try:
+            is_project = bool(_get_project_workdir(session_id))
+        except ProjectWorkspaceUnavailableError:
+            is_project = True
+    if is_project:
         # Unless this id has its own sandbox: the row goes first and the files would stay behind.
         root_here = os.path.realpath(sandbox_root())
         if not _claimed_by_this_run(session_id, root_here) and not _marked_sandbox_in(
@@ -12858,9 +12905,7 @@ def project_session_id(project_id: str) -> str:
 
 
 def wait_for_sessions_idle(session_ids, timeout: float = 10.0) -> bool:
-    """Wait until no tool call is running for these sessions. True if none is. Cancelling a
-    generation only sets its event, so the call inside the executor is still using its working
-    directory for a moment after."""
+    """True if no tool call is still running; cancel only sets an event, so a call may linger."""
     keys = {_session_key(session_id) for session_id in session_ids or []}
     if not keys:
         return True
@@ -12876,9 +12921,7 @@ def wait_for_sessions_idle(session_ids, timeout: float = 10.0) -> bool:
 
 
 def sandbox_removal_deferred(session_id: str) -> bool:
-    """Whether this session's removal is queued behind a running tool call. The caller reports what
-    it kept, and the answer is not known yet: the call still in flight can write a file after the
-    sandbox looked empty, and the deferred removal would then keep it with nobody left to say so."""
+    """True if removal waits on a tool that may still write after the sandbox looked empty."""
     if not session_id:
         return False
     with _active_sessions_lock:
@@ -12894,8 +12937,7 @@ def _remove_session_sandbox_locked(session_id: str, delete_files: bool) -> bool:
         # Neither name is ours: this chat may be in a fallback, or in a dir whose marker a tool removed.
         if not _owned_by_session(entry, session_id):
             entry = _marked_sandbox_in(root, session_id) or claimed or entry
-    # The entry itself: a symlink to a sibling would take that chat's files. Drop links only at
-    # our own root.
+    # A symlink to a sibling would take that chat's files, so drop links only at our own root.
     if os.path.islink(entry):
         if not _root_is_ours():
             return False
@@ -12948,8 +12990,7 @@ def _remove_session_sandbox_locked(session_id: str, delete_files: bool) -> bool:
         return False
 
 
-# Exact-string replacement, not a unified diff: models corrupt hunk headers. A missing or
-# non-unique old_string is a hard error naming the match count.
+# Exact-string edits, not a diff (models corrupt hunk headers); old_string must match once.
 _EDIT_FILE_MAX_BYTES = _env_int("UNSLOTH_STUDIO_EDIT_FILE_MAX_BYTES", 16 * 1024 * 1024)
 
 # Characters are capped per line and overall: one line of minified JS can be the whole file.
@@ -13124,17 +13165,14 @@ def _edit_file_receipt(
     count: int,
     change_at: int = 0,
 ) -> str:
-    """A bounded unified diff of what changed. Line-numbered so the model can confirm the edit
-    landed where it meant. Two separate bounds, because either alone leaks: difflib sees only a
-    window around the first change, and the generator is consumed lazily."""
+    """Line-numbered diff windowed near the first change and capped; either bound alone leaks."""
     import difflib
     import itertools
 
     window_start, window_end = _edit_file_line_window(
         before, change_at, _EDIT_FILE_DIFF_WINDOW_LINES
     )
-    # Replay the replacement on the old window rather than cutting an equal-length window from
-    # the new text, which misaligns when the edit changes line count.
+    # Replay the edit on the old window: a new-text window misaligns when line count changes.
     window_end = max(window_end, change_at + len(old))  # keep the match whole
     before_window = before[window_start:window_end]
     # Right in both modes: without replace_all the file held exactly one match.
@@ -13163,7 +13201,6 @@ def _edit_file_receipt(
         else f"{line[:_EDIT_FILE_DIFF_LINE_CHARS]}... (+{len(line) - _EDIT_FILE_DIFF_LINE_CHARS} chars)"
         for line in diff
     ]
-    # Shift hunks from window to real file line numbers.
     if first_line > 1:
         diff = [_edit_file_shift_hunk(line, first_line - 1) for line in diff]
     body = "\n".join(diff)
@@ -13192,10 +13229,8 @@ def _edit_file_replace_all(value: object) -> "bool | None":
 
 
 def _edit_file_created_sentinel(target: str, workdir: str) -> str:
-    """The ``__FILES__`` row for a file edit_file just created, so its card offers the download
-    python and terminal cards do. Only files the download route can serve: inside the workdir,
-    within its depth, every segment servable. Edits are not reported; the creating call's row
-    already downloads the current bytes."""
+    """__FILES__ row offering a download for a new file; only servable paths (inside workdir, within
+    depth) qualify; edits are skipped since the creating row already serves current bytes."""
     try:
         root = os.path.realpath(workdir)
         relative = os.path.relpath(target, root)
@@ -13216,8 +13251,7 @@ def _edit_file_created_sentinel(target: str, workdir: str) -> str:
 def _edit_file_parent(
     target: str, workdir: "str | None", create_dirs: bool
 ) -> "tuple[int | None, str]":
-    """(folder fd or None, name); confined POSIX writes open each parent below workdir without
-    following links, so a swapped link fails; unconfined calls and Windows keep the path."""
+    """(dir fd or None, name); POSIX confined opens parents no-follow, so swapped links fail."""
     if workdir is None or not file_history.DIR_FD_WALK:
         if create_dirs:
             os.makedirs(os.path.dirname(target) or ".", exist_ok = True)
@@ -13265,8 +13299,7 @@ def _edit_file_create(
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(payload)
             except OSError as exc:
-                # A partial write after ENOSPC cannot be retried (empty old_string refuses non-empty), so
-                # remove the inode.
+                # After a partial ENOSPC write a retry would be refused, so remove the inode.
                 with contextlib.suppress(OSError):
                     os.remove(leaf, dir_fd = dir_fd)
                 return f"Error: cannot write '{name}': {exc}"
@@ -13442,8 +13475,7 @@ def _edit_file(
     session_id: "str | None" = None,
     disable_sandbox: bool = False,
 ) -> str:
-    """Replace exact strings in a file. See the notes above. The receipt can echo a model-chosen name, so it is
-    defused before the files row of a created file is appended."""
+    """Receipt can echo a model-chosen name, so it is defused before a created file is listed."""
     created: "list[str]" = []
     history: dict = {}
     try:
@@ -13464,8 +13496,7 @@ def _edit_file_apply(
     created: "list[str]",
     history: "dict | None" = None,
 ) -> str:
-    # The receipt echoes a window of the file back, so an edit is a read, and Bypass Permissions
-    # lifts the containment that would otherwise keep it out.
+    # Receipt echoes file text, so an edit is a read; Bypass Permissions lifts containment.
     if _references_studio_credential(str(arguments.get("path") or "")):
         return _STUDIO_CREDENTIAL_BLOCKED
     edits, error = _edit_file_parse_edits(arguments.get("edits"))
@@ -13662,8 +13693,7 @@ def _build_sandbox_paths_note() -> str:
     )
 
 
-# Full access edits the sandboxed text rather than keeping a drifting second copy.
-# test_full_access_tool_prompt.py checks the sandboxed markers are gone.
+# Full access edits the sandboxed text, not a copy; test_full_access_tool_prompt.py checks it.
 _FULL_ACCESS_SUBSTITUTIONS = (
     # Sandbox sentence omitted from python text: where code runs is said once, in the shared paths note.
     ("Execute Python code in a sandbox and", "Execute Python code and"),
@@ -13866,7 +13896,6 @@ EDIT_FILE_TOOL = {
     "type": "function",
     "function": {
         "name": "edit_file",
-        # The description steers models off heredocs.
         "description": (
             "Change a file by replacing exact strings. Prefer this over rewriting a "
             "file with python or a shell heredoc: it sends only what changes. Copy each "
@@ -14475,11 +14504,9 @@ def _mcp_listing(listed: list[tuple[dict, list[dict], list[dict]]]) -> list[dict
     listing_tokens = _text_token_cost(text, ctx)
     if listing_tokens <= budget:
         return specs
-    # Every tool is deferred, as Claude Code and Codex do: a small tool left listed beside the search tool was called
-    # in place of the right, deferred one (Qwen3-4B on Notion, #10997).
+    # Every tool is deferred: a small listed tool was called instead of the right one (#10997).
     by_name = {spec["function"]["name"]: spec for spec in specs}
-    # Always listed: a forced tool_choice names its tool, and an attached image is refused unless the catalog
-    # lists a tool mapped to take it.
+    # Forced tool_choice and image-taking tools stay listed; an image is refused without one.
     pinned = [_MCP_LISTING_FORCED.get()]
     catalog = []
     for server, payload, server_specs in listed:
@@ -14540,8 +14567,7 @@ def _mcp_note_matches(specs: list[dict], by_name: dict, listed: list[str], ctx: 
     if box is None or _mcp_thread_key() is None:
         return
     best = [name for name in _mcp_best(specs) if name not in listed]
-    # The exchange sits in the protected tail with the message, so it only gets the room the listing, the message
-    # and a reply leave (as _whole_doc_budget); else it ate the reply on a near-full window (#18529).
+    # Gets only the room the listing, message and reply leave; else it ate the reply (#18529).
     room = (
         ctx
         - max(1024, ctx // 4)
@@ -14680,8 +14706,7 @@ def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
         _MCP_SEARCH_INDEXES.move_to_end(digest)
         return cached
     conn = sqlite3.connect(":memory:", check_same_thread = False)
-    # The RAG store's tokenizer (storage/rag_db.py chunks_fts). Names get their own table: a word every
-    # description shares ("page" on Notion) has its BM25 IDF floored to nothing there, but still tells names apart.
+    # Names get own table: shared description words lose IDF there but still tell names apart.
     conn.execute("CREATE VIRTUAL TABLE tool_names USING fts5(name, tokenize='porter unicode61')")
     conn.execute(
         "CREATE VIRTUAL TABLE tool_text USING fts5(description, params, tokenize='porter unicode61')"
@@ -14871,11 +14896,7 @@ def _mcp_tool_prefix(server: dict) -> str:
 
 
 def _mcp_tool_names(server: dict, mcp_tools: list[dict]) -> dict[str, str]:
-    """Composed function name -> raw MCP name, for the tools this server ships to a model.
-
-    Names that already satisfy ``function.name`` are claimed first, so an alias minted for a dotted
-    or oversized one can never take a name another tool ships under.
-    """
+    """Maps composed names to raw MCP names; names valid as function.name win over aliases."""
     prefix = _mcp_tool_prefix(server)
     raw_names = [
         tool["name"] for tool in mcp_tools if tool.get("name") and tool_visible_to(tool, "model")
@@ -15333,8 +15354,7 @@ def execute_tool(
     _REQUEST_CONTEXT_TOKENS.set(context_tokens)
     # A stale budget predates this turn's tool results, undercounting so the last result overflows.
     _REQUEST_RESULT_BUDGET.set(result_budget_tokens)
-    # Answered here: the tool would blame the model for keys a truncated call never sent.
-    # Imported locally to avoid an import cycle.
+    # Answered here: the tool would blame the model for unsent keys; local import avoids cycle.
     from .tool_loop_controller import UNPARSED_ARGUMENTS_KEY  # noqa: PLC0415
 
     if isinstance(arguments, dict) and UNPARSED_ARGUMENTS_KEY in arguments:
@@ -15363,7 +15383,7 @@ def execute_tool(
         timeout if timeout is None or isinstance(timeout, (int, float)) else _EXEC_TIMEOUT
     )
     if is_browser_tool(name):
-        return execute_browser_tool(
+        result = execute_browser_tool(
             name,
             arguments,
             cancel_event = cancel_event,
@@ -15372,6 +15392,7 @@ def execute_tool(
             website_policy = website_policy,
             timeout = effective_timeout,
         )
+        return _fit_result_to_room(result, name)
     if name == "update_memory":
         from core.chat_memory import execute
         return execute(arguments, thread_id)
@@ -15715,8 +15736,7 @@ def _kb_top_k(value) -> int | None:
 
 
 def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
-    """Run the RAG search bound to the hidden per-request ``rag_scope`` (the model supplies only
-    ``query``/``top_k``). Lazy import; missing sqlite-vec degrades to a friendly message."""
+    """RAG search bound to the hidden rag_scope; missing sqlite-vec gives a friendly message."""
     scope = rag_scope or {}
     query = (arguments or {}).get("query", "")
     if not query or not str(query).strip():
@@ -15751,8 +15771,7 @@ _MAX_CONVERSATION_SEARCH_TOP_K = 8
 
 
 def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
-    """Search this thread's archived turns. ``rag_scope`` carries only the thread id here; the model
-    supplies ``query``/``top_k``."""
+    """Searches this thread's archived turns; rag_scope only supplies the thread id."""
     scope = rag_scope or {}
     thread_id = scope.get("thread_id")
     query = (arguments or {}).get("query", "")
@@ -15806,8 +15825,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     if not found:
         return "No earlier turns of this conversation matched that query."
 
-    # One fewer until the text the model reads fits: chunk size is a target, not a weight (overlap,
-    # other tokenizer, markup). A single chunk that still does not fit is refused.
+    # Fewer chunks until it fits (size is a target); a lone chunk that does not fit is refused.
     if budget is not None:
         counter = scope.get("token_counter")
         attempt = max(1, int(top_k or 1))
@@ -15872,10 +15890,8 @@ def _search_knowledge_base_with_budget(
         if deadline is not None and time.monotonic() >= deadline:
             return "Error: knowledge base search timed out."
 
-    # The running search owns the admission slot until it actually stops; release it exactly once, from whichever path
-    # terminates the work. Releasing on caller timeout/cancel would let a second search in while the first worker is
-    # still doing embedding/index/GPU work, defeating the capacity-of-one bound, so the worker frees the slot in its
-    # finally instead.
+    # The worker frees the admission slot in finally, since freeing on caller timeout or cancel lets
+    # a second search overlap embedding/index/GPU work, breaking the capacity-of-one bound.
     _slot_lock = threading.Lock()
     _slot_released = False
 
@@ -16067,8 +16083,7 @@ def build_synthetic_search_exchange(
     text: str,
     sources: list[dict] | None,
 ) -> dict:
-    """Renders a forced retrieval as a normal tool exchange: messages for the model, events for the UI.
-    ``sources`` None sends no source map, for a tool whose replay does not strip one."""
+    """Forced retrieval as tool exchange; sources None when replay cannot strip the source map."""
     import json as _json
     import uuid as _uuid
 
@@ -16265,19 +16280,82 @@ def _thread_document_ids(thread_id) -> set | None:
     return {d["id"] for d in docs if d.get("status") == "completed" and d.get("num_chunks")}
 
 
-def build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> dict | None:
+def build_rag_autoinject(
+    conversation: list[dict],
+    rag_scope: dict | None,
+    *,
+    whole_document_only: bool = False,
+) -> dict | None:
     """Pre-retrieves the latest turn for models that skip search_knowledge_base. Toggle rag_scope.autoinject or RAG_AUTOINJECT; floor RAG_AUTOINJECT_MIN_SCORE."""
     try:
         from core.rag.retrieval import query_vector_memo
     except Exception:  # noqa: BLE001 - the build reports an unavailable RAG stack itself
-        return _build_rag_autoinject(conversation, rag_scope)
+        return _build_rag_autoinject(
+            conversation, rag_scope, whole_document_only = whole_document_only
+        )
     # The thread retry, the hybrid retry and the dense probe re-ask the same query: encode it once.
     with query_vector_memo():
-        return _build_rag_autoinject(conversation, rag_scope)
+        return _build_rag_autoinject(
+            conversation, rag_scope, whole_document_only = whole_document_only
+        )
 
 
-def _build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> dict | None:
+def _cover_thread_attachments(
+    query,
+    thread_id,
+    thread_docs,
+    hits,
+    top_k,
+    document_opening,
+    ranked_thread_lead = None,
+):
+    """Keep one hit per attachment and preserve any project hits."""
+    if not thread_docs or not 1 < len(thread_docs) <= top_k:
+        return None
+    from core.rag.document_query import requested_document_set_size
+
+    if requested_document_set_size(query) not in (0, len(thread_docs)):
+        return None
+    if ranked_thread_lead is not None:
+        lead_id = ranked_thread_lead.get("chunkId")
+        if lead_id is not None:
+            for i, hit in enumerate(hits):
+                if hit.get("chunkId") == lead_id:
+                    # Opening chunks can have overlap stripped against preceding chunks.
+                    hits = [ranked_thread_lead, *hits[:i], *hits[i + 1 :]]
+                    break
+    covered = set()
+    required, extra = [], []
+    for hit in hits:
+        document = hit.get("documentId")
+        if document in covered:
+            extra.append(hit)
+        else:
+            required.append(hit)
+            if document in thread_docs:
+                covered.add(document)
+    missing = thread_docs - covered
+    if not missing or len(required) + len(missing) > max(top_k, len(hits)):
+        return None
+    for document in sorted(missing):
+        opening = document_opening(scope_thread_id = thread_id, document_id = document)
+        if not opening:
+            return None
+        required.append(opening[0])
+    remaining = max(top_k, len(hits)) - len(required)
+    # render_sources renumbers citations in place. The ranked fallback must remain intact.
+    return [dict(hit) for hit in required + extra[:remaining]], len(required)
+
+
+def _build_rag_autoinject(
+    conversation: list[dict],
+    rag_scope: dict | None,
+    *,
+    whole_document_only: bool = False,
+) -> dict | None:
     enabled, whole_doc_requested = rag_autoinject_reaches_retrieval(conversation, rag_scope)
+    if whole_document_only and not whole_doc_requested:
+        return None
     if not enabled and not whole_doc_requested:
         return None
     thread_id = rag_scope.get("thread_id")
@@ -16299,12 +16377,12 @@ def _build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> d
 
     floor_override = rag_scope.get("autoinject_min_score")
     floor = float(floor_override) if floor_override is not None else _autoinject_floor()
-    # Cap at the lean top_k, but honor a lower user setting.
     lean_k = _autoinject_top_k()
     sidebar_k = _opt_int(rag_scope.get("default_top_k"))
     # Zero or below is no limit to the search, which then returns its own default count.
     top_k = min(sidebar_k, lean_k) if sidebar_k is not None and sidebar_k > 0 else lean_k
     budget: int | None = None
+    whole_document = False
     # Only trust a GGUF actually serving this same window.
     ctx_tokens = (
         _opt_int(rag_scope.get("context_length") or rag_scope.get("max_context_tokens")) or 0
@@ -16333,8 +16411,7 @@ def _build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> d
             rendered = render_sources(kept)
         return (rendered, kept) if _fits(rendered, max_tokens) else None
 
-    # Thread attachments under budget go in whole. KB selection is exclusive; project sources are
-    # still top-K. Oversized thread docs fall through to top-K.
+    # Under budget: thread docs whole, else top-K. KB exclusive; project sources stay top-K.
     if whole_doc_requested:
         try:
             budget = _whole_doc_budget(rag_scope, conversation)
@@ -16343,6 +16420,7 @@ def _build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> d
             logger.warning("RAG whole-document context failed: %s", exc)
             whole = None
         if whole is not None:
+            whole_document = True
             text, sources = whole
             project_id = rag_scope.get("project_id")
             if project_id:
@@ -16365,22 +16443,33 @@ def _build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> d
                         text, sources = trimmed
             logger.info("RAG auto-inject: whole-document context (%d chunk(s))", len(sources))
 
+    if whole_document_only and not whole_document:
+        return None
+
     def retrieve(*, max_tokens = None, **scope):
         found = search_for_autoinject(query = query, top_k = top_k, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
     thread_docs = _thread_document_ids(thread_id) if whole_doc_requested and text is None else set()
     opening_ids: set = set()
+    ranked_thread_lead = None
 
     def retrieve_thread_unfloored(*, max_tokens = None):
+        nonlocal ranked_thread_lead
         # Lexical-only misses generic requests ("summarize this"), so retry with the dense leg.
         if thread_docs is not None and not thread_docs:
             return None
         scope_kwargs = _scope_retrieval_kwargs(rag_scope)
+        lexical = scope_kwargs["mode"] == "lexical"
         found = retrieve(
-            max_tokens = max_tokens, scope_thread_id = thread_id, min_dense_score = None, **scope_kwargs
+            max_tokens = max_tokens,
+            scope_thread_id = thread_id,
+            min_dense_score = None,
+            # A named file's cover would end the lexical search before the hybrid retry finds its answer.
+            name_thread_documents = not lexical,
+            **scope_kwargs,
         )
-        if not found and scope_kwargs["mode"] == "lexical":
+        if not found and lexical:
             found = retrieve(
                 max_tokens = max_tokens,
                 scope_thread_id = thread_id,
@@ -16405,6 +16494,7 @@ def _build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> d
             # render_sources renumbered these hits in place for the merged list.
             return render_sources(found[1]), found[1]
         opening_ids.update(seen)
+        ranked_thread_lead = dict(found[1][0])
         return kept
 
     def _strong_thread_match() -> bool:
@@ -16448,6 +16538,8 @@ def _build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> d
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
+                    # A forced slot would count as grounded and skip the attachment's own fallback below.
+                    name_thread_documents = not whole_doc_requested,
                     **_scope_retrieval_kwargs(rag_scope),
                 )
                 # Do not let project hits crowd out the attachment.
@@ -16485,6 +16577,30 @@ def _build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> d
         except Exception as exc:  # noqa: BLE001
             logger.warning("RAG auto-inject retrieval failed: %s", exc)
             return None
+        try:
+            covered = _cover_thread_attachments(
+                query,
+                thread_id,
+                thread_docs,
+                found[1] if found else [],
+                top_k,
+                document_opening,
+                ranked_thread_lead,
+            )
+        except Exception:
+            logger.warning("RAG attachment coverage failed", exc_info = True)
+            covered = None
+        if covered:
+            candidates, keep_first = covered
+            found = (
+                _trim(
+                    render_sources(candidates),
+                    candidates,
+                    budget if not enabled else None,
+                    keep_first = keep_first,
+                )
+                or found
+            )
         if not found:
             logger.info("RAG auto-inject: no matching passage; skipping")
             return None
@@ -16501,6 +16617,7 @@ def _build_rag_autoinject(conversation: list[dict], rag_scope: dict | None) -> d
         sources = sources,
     )
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
+    built["whole_document"] = whole_document
     return built
 
 
@@ -17012,16 +17129,14 @@ def _explicit_proxy_applies(scheme: str, host: str) -> bool:
         return False
 
 
-# Fake-IP DNS (Clash/sing-box/Surge TUN) answers from 198.18.0.0/15; allowed only once the resolver probe sees it
-# (else any public domain could point into the range). Literals stay refused.
+# Fake-IP 198.18.0.0/15 is allowed only once the resolver probe sees it; literals stay refused.
 _FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 _FAKE_IP_PROBE_TTL = 60.0
 _fake_ip_probe: list = [None, False]  # (monotonic time checked, answer)
 
 
 def _resolver_is_fake_ip() -> bool:
-    """Whether the system resolver answers a name nobody registered from the fake-IP range, as fake-IP DNS answers every
-    name and real DNS says NXDOMAIN. Without this, any public domain could point into the range."""
+    """True if the resolver answers an unknown fake-IP name; else any domain could point there."""
     import secrets
     import socket
 
@@ -17200,9 +17315,8 @@ def _github_blob_raw_url(url: str) -> str | None:
     return f"https://raw.githubusercontent.com/{owner}/{repo}/" + "/".join(parts[3:])
 
 
-# A single fetch can chain several steps (README API attempt, HTML fallback, up to five redirect hops, each reading a
-# body). A per-operation socket timeout bounds one stalled step but not their sum, and nothing aborts on client
-# disconnect, so one overall wall-clock deadline (plus a cooperative cancel_event) bounds the whole fetch instead.
+# A per-socket timeout bounds one step, not a fetch chaining README, HTML and redirect hops; nothing
+# aborts on client disconnect, so one deadline and cancel_event bound the whole fetch.
 def _fetch_budget_exceeded(deadline, cancel_event):
     """User-facing error string when the fetch must stop early, else None."""
     if cancel_event is not None and cancel_event.is_set():
@@ -17731,8 +17845,7 @@ def _fetch_url_raw(
                 local = _host_problem(current_host)
                 if local:
                     return f"Blocked: {local}.", "", ""
-                # Enterprise proxies need the hostname in CONNECT for policy and TLS interception, and they resolve
-                # it, so nothing rebinds behind us.
+                # Proxy needs CONNECT hostname (policy, TLS); it resolves, so nothing rebinds.
                 request_url = urlunparse(cp._replace(netloc = validated_netloc))
             else:
                 # Pin the first validated IP against DNS rebinding; the rest are below.
@@ -17788,8 +17901,7 @@ def _fetch_url_raw(
                     if not location:
                         return "Failed to fetch URL: redirect missing Location header.", "", ""
                     current_url = urljoin(current_url, location)
-                    # Fetch's HTTP-redirect fetch: 301/302 turn a POST, and 303 anything but GET/HEAD,
-                    # into a bodiless GET; otherwise the method and body go to the next hop.
+                    # 301/302 POST, 303 non-GET/HEAD: bodiless GET; else keep method and body.
                     sent = pending_method or ("GET" if pending_post is None else "POST")
                     if (e.code in (301, 302) and sent == "POST") or (
                         e.code == 303 and sent not in ("GET", "HEAD")
@@ -18028,8 +18140,7 @@ def _looks_like_html(body: str) -> bool:
     return bool(_HTML_LEADING_RE.match(probe))
 
 
-# Only a real document opener, so a Markdown README starting with an HTML block is not
-# collapsed by html_to_markdown.
+# Only real document openers match, so a Markdown README starting with HTML is not collapsed.
 _HTML_DOCUMENT_RE = re.compile(r"<(?:!doctype\s+html\b|/?(?:html|head|body)\b)")
 
 
@@ -18097,8 +18208,7 @@ def _tool_result_char_budget() -> int:
 
 
 def _other_tool_result_char_budget(name = None) -> int:
-    """Web, edit and the other built-in tools keep the install cap: their results are bounded by their own caps. An MCP
-    result has none, so it follows the Settings > Chat limit like Python and Terminal (#13576)."""
+    """Built-in tools keep the install cap; MCP results follow Settings > Chat limit (#13576)."""
     if isinstance(name, str) and name.startswith(MCP_TOOL_PREFIX):
         return _tool_result_char_budget()
     return _result_char_budget(_MAX_OUTPUT_CHARS)
@@ -18196,20 +18306,16 @@ def _dense_prefix_chars(text: str, token_budget: float) -> int:
     return length
 
 
-# Probe as a user turn: some templates (Gemma-4) drop standalone tool messages, so their
-# payload would go unpriced, and Mistral rejects most tool call ids.
+# User turn: some templates (Gemma-4) drop tool messages; Mistral rejects most tool call ids.
 _PROBE_ROLE = "user"
 
-# Far past real text (densest measured is 128 chars/token); a template dropping content lands
-# in the hundreds or infinity.
+# Far past real text (densest 128 chars/token); dropped content gives hundreds or infinity.
 _MAX_PROBE_CHARS_PER_TOKEN = 256
 
-# Counts are a pure function of (model, template, window, chunk) and cost two llama-server
-# calls. Keyed on the server process: user extra args can override the chat template.
+# Keyed on the server process: user extra args can override the chat template.
 _PROBE_COUNT_CACHE: dict = {}
 
-# Tool calls run in threads; the LRU touch and eviction are not atomic. Held only around dict
-# work, never across a count; a duplicate measurement is harmless.
+# Tool calls run in threads: LRU touch and eviction are not atomic; lock only dict work.
 _PROBE_COUNT_LOCK = threading.Lock()
 
 # Named so the two special cases cannot drift from a bare "".
@@ -18224,8 +18330,7 @@ _PROBE_COUNT_CACHE_CHARS = 1_000_000
 
 
 def _probe_identity(llama, ctx: int):
-    """A key that changes whenever a measured count could, or None to disable the cache. None is the
-    safe answer: it costs round trips, it never returns a stale number."""
+    """Key changing when a count could; None disables caching: costs round trips, never stale."""
     try:
         # No process, no key: uncacheable backends keep paying round trips (the safe direction).
         pid = getattr(getattr(llama, "_process", None), "pid", None)
@@ -18247,9 +18352,7 @@ def _probe_identity(llama, ctx: int):
 
 
 def _probe_cache(llama, ctx: int) -> dict:
-    """The count cache for the model serving this request. A fresh per-call dict when the model has
-    no identity, so the caller's code path is the same either way and an unidentifiable backend
-    simply gets no reuse between calls."""
+    """Per-model count cache; a fresh dict when there is no identity, so nothing is reused."""
     identity = _probe_identity(llama, ctx)
     if identity is None:
         return {}
@@ -18352,8 +18455,7 @@ def _loaded_token_counter(ctx: int):
             _remember(chunk, value)
         return value
 
-    # Empty-turn baseline: a template rendering no content shows as a count that does not move.
-    # Left in the total (errs smaller).
+    # Empty-turn baseline (no content, count does not move) stays in the total, errs smaller.
     baseline: list[int] = []
 
     def _framing() -> int:
@@ -18404,8 +18506,7 @@ def _exact_prefix_chars(
     counter = _loaded_token_counter(ctx)
     if counter is None:
         return chars
-    # Returns a measured fit, the caller's estimate, or the floor, never an unmeasured shrink:
-    # cutting prose off dense-then-English output raises the remaining density.
+    # Returns a measured fit, the estimate, or the floor, never an unmeasured shrink.
     previous = None  # the last (chars, tokens) pair, for the secant step below
     for _ in range(_EXACT_FIT_PASSES):
         # A count that already fits can skip pricing the baseline. See `_count`.
@@ -18421,6 +18522,10 @@ def _exact_prefix_chars(
             per_char = (prior_spent - spent) / (prior_chars - chars)
             if per_char > 0:
                 fitted = min(fitted, chars - int((spent - token_budget) / per_char))
+            else:
+                # Removing characters did not save a token. Bisect toward the
+                # floor so a plateau cannot consume every remaining probe.
+                fitted = min(fitted, (chars + floor) // 2)
         previous = (chars, spent)
         # The floor still applies, and stopping here saves a round trip that cannot change the answer.
         if fitted <= floor:
@@ -18472,8 +18577,7 @@ def _dense_char_limit(
         # Nothing measured, so the cap is the only budget; the reserve uses the usual 4 chars/token.
         return max(0, max_chars - int(reserve_tokens * 4))
     if room is not None and not _can_measure_tokens(ctx or 0, text):
-        # Nothing here can measure this model's tokens, and 4 chars/token undercharges dense ASCII;
-        # halve so a wrong estimate errs short.
+        # Unmeasurable: 4 chars/token undercharges dense ASCII, so halve the room to err short.
         room = int(room * _UNMEASURED_ROOM_MARGIN)
     # A float so English text lands exactly on the budget. Unknown window: the room is the answer.
     share = float(ctx * _PAGE_CONTEXT_SHARE) if ctx else float(room)
@@ -18689,9 +18793,7 @@ def _ddgs_wait_recording(
 
 
 def _ddgs_text(client, query, max_results, backend) -> list:
-    """``client.text`` plus answers ddgs dropped: its batch wait returns at the first failure and
-    never reads engines still running after the last batch, so an engine failing its connect cap
-    discarded a slower engine's results (#15143). Its executor has joined them by return."""
+    """Keeps slower engines' results that a first failure drops (#15143); executor joins them."""
     _DDGS_PENDING.futures = []
     try:
         results, error = client.text(query, max_results = max_results, backend = backend), None
@@ -19150,7 +19252,6 @@ def _web_search(
     image_queries = None,
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
-    # Direct URL fetch mode.
     if url and url.strip():
         return _fetch_page_text(
             url.strip(),
@@ -19535,9 +19636,7 @@ def _network_candidates_possible(nodes) -> bool:
 
 
 def _check_signal_escape_patterns(code: str):
-    """Check for patterns that could escape signal-based timeouts. Returns (safe: bool, details:
-    dict). Vendored from unsloth_zoo.rl_environments to avoid importing unsloth_zoo (needs GPU
-    drivers; fails on Apple Silicon)."""
+    """Returns (safe, details); vendored: unsloth_zoo needs GPU drivers, fails on Apple Silicon"""
     tree, _parse_error = _parse_python(code)
     if _parse_error is not None:
         e = _parse_error
@@ -19573,7 +19672,6 @@ def _check_signal_escape_patterns(code: str):
             return full_name in names
         return False
 
-    # Dangerous os/subprocess functions that can execute shell commands.
     _SHELL_EXEC_FUNCS = frozenset(
         {
             "os.system",
@@ -19670,7 +19768,6 @@ def _check_signal_escape_patterns(code: str):
     ) | {"modules"}
 
     def _module_expr(dotted):
-        # posix and nt are the os module under its platform name.
         top, _, rest = dotted.partition(".")
         if top in ("posix", "nt"):
             dotted = "os" + (f".{rest}" if rest else "")
@@ -19763,8 +19860,7 @@ def _check_signal_escape_patterns(code: str):
             return self._cache[key]
 
         def _converged(self, query, node):
-            # Self-referential bindings need repeats until no answer grows; keep only converged
-            # answers.
+            # Repeat self-referential bindings until stable; keep only converged answers.
             previous, self._guess = None, {}
             while True:
                 self._cache, self._cyclic = {}, False
@@ -20017,13 +20113,11 @@ def _check_signal_escape_patterns(code: str):
                         }
                     )
 
-            # Shell escape detection: resolve the FQ function name for os.*/subprocess.*
             self._followed.add(id(func))
             self._flag_shell_reference(self._shell_method_named_by, node)
             shell_func = self._converged(self._shell_func_of, func)
 
             if shell_func and shell_func in _SHELL_EXEC_FUNCS:
-                # Expand **kwargs dicts to inspect their keys.
                 expanded_kwargs: dict[str, ast.AST] = {}
                 has_opaque_kwargs = False
                 for kw in node.keywords:
@@ -20276,7 +20370,6 @@ def _check_signal_escape_patterns(code: str):
         }
     )
     _HTTP_VERBS = ("get", "post", "put", "delete", "patch", "head", "options")
-    # Calls whose first positional is the host or URL.
     _NETWORK_URL_ARG0_FQ = frozenset(
         {
             "socket.create_connection",
@@ -20501,7 +20594,6 @@ def _check_signal_escape_patterns(code: str):
             "preupload_lfs_files",
         }
     )
-    # Cloud-metadata / link-local hosts.
     _METADATA_HOST_LITERALS = {
         "169.254.169.254",
         "fd00:ec2::254",
@@ -20520,14 +20612,12 @@ def _check_signal_escape_patterns(code: str):
     # Allowlist kept explicit so each entry is auditable.
     _TRUSTED_PUBLIC_HOST_LITERALS = frozenset(
         {
-            # search
             "www.google.com",
             "google.com",
             "www.bing.com",
             "bing.com",
             "duckduckgo.com",
             "html.duckduckgo.com",
-            # encyclopedic / reference
             "wikipedia.org",
             "www.wikipedia.org",
             "wikimedia.org",
@@ -20538,7 +20628,6 @@ def _check_signal_escape_patterns(code: str):
             "www.britannica.com",
             "openlibrary.org",
             "www.openstreetmap.org",
-            # ML / dev / data
             "huggingface.co",
             "hf.co",
             "github.com",
@@ -20552,7 +20641,6 @@ def _check_signal_escape_patterns(code: str):
             "registry.npmjs.org",
             "crates.io",
             "static.crates.io",
-            # docs
             "docs.python.org",
             "python.org",
             "www.python.org",
@@ -20571,7 +20659,6 @@ def _check_signal_escape_patterns(code: str):
             "matplotlib.org",
             "fastapi.tiangolo.com",
             "starlette.io",
-            # academic
             "arxiv.org",
             "export.arxiv.org",
             "scholar.google.com",
@@ -20584,25 +20671,21 @@ def _check_signal_escape_patterns(code: str):
             "www.medrxiv.org",
             "pubmed.ncbi.nlm.nih.gov",
             "www.ncbi.nlm.nih.gov",
-            # Q&A / community
             "stackoverflow.com",
             "stackexchange.com",
             "askubuntu.com",
             "superuser.com",
             "serverfault.com",
-            # standards
             "www.w3.org",
             "tools.ietf.org",
             "datatracker.ietf.org",
             "www.rfc-editor.org",
-            # reputable news
             "www.bbc.com",
             "www.bbc.co.uk",
             "www.reuters.com",
             "apnews.com",
             "www.nature.com",
             "www.science.org",
-            # government / open data
             "data.gov",
             "catalog.data.gov",
             "www.census.gov",
@@ -20611,7 +20694,6 @@ def _check_signal_escape_patterns(code: str):
             "www.cdc.gov",
             "www.nih.gov",
             "www.who.int",
-            # weather / time
             "api.weather.gov",
             "worldtimeapi.org",
         }
@@ -20737,9 +20819,7 @@ def _check_signal_escape_patterns(code: str):
     _hf_in_scope = _module_has_hf_import(tree)
 
     def _method_call_hf_upload_name(node: ast.Call) -> str | None:
-        """Return the HF upload method name (`upload_file`, ...) or None. Covers the Attribute and
-        bare-Name forms; the bare-name branch fires only when an HF import is in scope so
-        paramiko/boto3 don't false-positive."""
+        """Returns HF upload method or None; bare names need HF import to spare paramiko/boto3."""
         if not _hf_in_scope:
             return None
         f = node.func
@@ -20958,8 +21038,7 @@ def _check_signal_escape_patterns(code: str):
     # Their handlers rebind first and then register, so generic_visit must not sweep them again.
     _REBOUND_BY_HANDLER = (ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign)
 
-    # A shadow removes recognition, so only believe one that cannot be skipped (not inside
-    # if/try/for/while/with).
+    # Only a shadow that cannot be skipped counts; one inside if/try/for/while/with does not.
     _UNCONDITIONAL_SHADOW_TYPES = frozenset(
         {
             ast.Assign,
@@ -21031,13 +21110,8 @@ def _check_signal_escape_patterns(code: str):
         return "://" not in target
 
     def _local_database_names(nodes) -> frozenset:
-        """names that can only ever hold `sqlite3` / `duckdb`, judged over the whole source.
-
-        Deliberately scope-blind: any other binding of the name anywhere (parameter, assignment,
-        loop target, class attribute, `nonlocal` rebinding, ...) or any star import fails closed
-        to the host check, so no scope resolution can be fooled. `db = sqlite3` copies are kept,
-        resolved with a worklist so long copy chains stay linear.
-        """
+        """Names that only ever hold sqlite3 or duckdb; scope-blind by design, so other bindings or
+        star imports fail closed; copies resolve via a worklist so long chains stay linear."""
         imported: set[str] = set()
         other: set[str] = set()
         copies: dict[str, set[str]] = {}
@@ -21119,8 +21193,7 @@ def _check_signal_escape_patterns(code: str):
         return out
 
     def _collect_literal_names(nodes) -> "dict[str, frozenset[str] | None]":
-        """Ignores order and scope on purpose, so a call is checked against every value its name
-        could hold."""
+        """Order- and scope-blind on purpose, so every value a name may hold is checked."""
         values: "dict[str, set[str] | None]" = {}
 
         def bind(name: str, literal: "str | None") -> None:
@@ -21145,8 +21218,7 @@ def _check_signal_escape_patterns(code: str):
         return {k: (None if v is None else frozenset(v)) for k, v in values.items()}
 
     def _literal_str_prefixes(node, names) -> "list[tuple[str, bool]]":
-        """Known leading text per possible value; ('', False) marks unreadable, so the caller fails
-        closed."""
+        """Leading text per value; ('', False) marks unreadable, so the caller fails closed."""
         if isinstance(node, ast.Constant):
             return [(node.value, True)] if isinstance(node.value, str) else [("", False)]
         if isinstance(node, ast.Name):
@@ -21578,9 +21650,7 @@ def _check_signal_escape_patterns(code: str):
             return found
 
         def _shadowing_names(self, node) -> "list[str]":
-            """The names a node binds IN THE ENCLOSING scope, which is the only scope that can
-            shadow an imported name. A def or class binds its own name there and its parameters
-            inside itself, so only the name counts."""
+            """Names bound in the enclosing scope, the only scope that can shadow an import."""
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 return [node.name]
             if isinstance(node, ast.Lambda):
@@ -21663,8 +21733,7 @@ def _check_signal_escape_patterns(code: str):
                 for name in _binding_names(node):
                     if name != getattr(node, "name", None):
                         self.shadow_lines.setdefault((name, id(node)), []).append(where)
-            # Decorators, defaults, annotations and bases run in the enclosing scope; only the body is
-            # the new scope.
+            # Decorators, defaults, annotations, bases run in the enclosing scope; body is new.
             for field, value in ast.iter_fields(node):
                 if field == "body":
                     continue
@@ -21771,8 +21840,7 @@ def _check_signal_escape_patterns(code: str):
             self.generic_visit(node)
 
         def _modules_named_by(self, value, at) -> "set[str]":
-            """Carries every module a name could hold, not just the first, since a never-run import
-            can add one."""
+            """Keeps every module a name could hold, since a never-run import can add one more."""
             alts = _alternatives(value)
             if alts != [value]:
                 return set().union(*(self._modules_named_by(alt, at) for alt in alts))
@@ -21798,8 +21866,7 @@ def _check_signal_escape_patterns(code: str):
             }
 
         def _functions_named_by(self, value, at) -> "set[str]":
-            """Tracks every network function a name can hold through assignments, so aliases stay
-            screened."""
+            """Network functions a name can hold via assignment, so aliases stay screened."""
             alts = _alternatives(value)
             if alts != [value]:
                 return set().union(*(self._functions_named_by(alt, at) for alt in alts))
@@ -22240,8 +22307,7 @@ def _check_signal_escape_patterns(code: str):
                         self._record_proxy(func.value, value, mutated = True)
                 self.generic_visit(node)
                 return
-            # Resolution may only add candidates: the alias map is not scope aware, so check both
-            # spellings and let the recognised one decide.
+            # Scope-blind, so resolution only adds candidates and the recognised one decides.
             fq_candidates = self._fq_candidates(
                 node.func, (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
             )
@@ -22346,8 +22412,7 @@ def _check_signal_escape_patterns(code: str):
                 # 2) Extract hosts once per value the argument can hold.
                 hosts: list[str] = []
                 unreadable = False
-                # Read each candidate with its own signature: one name can carry candidates with the URL in
-                # different positions.
+                # Each candidate has its own signature; its URL may sit at another position.
                 specs = [
                     _NETWORK_DESTINATION_ARG[c] for c in recognised if c in _NETWORK_DESTINATION_ARG
                 ]
@@ -22597,8 +22662,7 @@ def _check_code_safety(
     analysis: "tuple | None" = None,
     _depth: int = 0,
 ) -> str | None:
-    """Validate code safety via static analysis. Returns an error message string if the code is
-    unsafe, or None if OK. host_approved lets an approved call reach hosts off the allowlist."""
+    """Returns an error message if unsafe, else None; host_approved admits off-allowlist hosts."""
     safe, info = analysis or _signal_escape_analysis(code)
     # A literal `python -c PROGRAM` the code launches runs PROGRAM unscreened; screen it the same way.
     if _depth < 3 and not info.get("error"):
@@ -22641,9 +22705,7 @@ def _check_code_safety(
 
 
 def _adopt_tool_pid(pid: "int | None") -> None:
-    """Record a tool subprocess for the startup sweep. macOS has no parent-death signal, so a force
-    quit mid-call would otherwise leave a session-leading tool (and whatever it spawned) with
-    nothing able to find it. Best-effort: a failure here must never break a tool call."""
+    """Records tool pid for the startup sweep (macOS lacks parent-death signals); best-effort."""
     if not pid:
         return
     try:
@@ -22969,8 +23031,7 @@ def _truncate(
     size = len(text) + omitted[0]
     if omitted[0]:
         limit = min(limit, _SPILL_MAX_BYTES)
-    # Reserve for what the loop (error nudge) or caller appends after this result, so concatenated
-    # fitted strings do not spend the room twice.
+    # Reserve room for text the loop or caller appends later, so that room is not spent twice.
     cap, cost = limit, _appended_by_the_loop(text) + reserve_tokens
     if hint:
         # Priced in tokens and capped at half the room; dense paths cost more than their length.
@@ -22987,8 +23048,7 @@ def _truncate(
     # Mode-neutral and byte-identical with or without an output_callback (tested invariant).
     if len(text) <= limit:
         return text + hint
-    # Notice charged only now that it is certain, and only against a priced room; legacy character
-    # caps always appended it past the cap.
+    # Charged only if certain and only against a priced room; legacy caps appended it past cap.
     if _request_result_room() is not None:
         limit = _dense_char_limit(text, cap, cost + _RESULT_NOTICE_RESERVE)
     if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
@@ -23073,7 +23133,42 @@ def _fit_result_to_room(text, name = None):
     body, suffix = _split_frontend_suffix(text, name)
     if not body:
         return text
-    fitted = _truncate(body, _other_tool_result_char_budget(name))
+    cap = _other_tool_result_char_budget(name)
+    if is_browser_tool(name) and body.startswith("Error:"):
+        # The tool loop records success or failure from this prefix.
+        limit = _dense_char_limit(body, cap, reserve_tokens = _appended_by_the_loop(body))
+        return body[: max(len("Error:"), limit)] + suffix
+    if is_browser_tool(name) and body.startswith(BROWSER_CONTENT_OPEN):
+        if len(body) <= _dense_char_limit(body, cap):
+            return text
+        # Page content cannot contain the closing fence. Keep the trusted footer,
+        # screenshot dimensions and image envelope intact when shortening the page.
+        page, close, footer = body[len(BROWSER_CONTENT_OPEN) :].partition(BROWSER_CONTENT_CLOSE)
+        # A navigation or snapshot can open the same numbered file as a read.
+        # Its original page boundary would skip rows after we shorten it.
+        page, numbered_file = re.subn(
+            r"\A(File: [^\n]*\n(?:[^\n]*? )?)Lines \d+-\d+ of (\d+)\."
+            r"(?: browser_read_file with start_line \d+ reads on\.)?",
+            r"\1File lines: \2.",
+            page,
+            count = 1,
+        )
+        hint = (
+            "\n[Resume with browser_read_file at the first incomplete or unseen start_line.]"
+            if numbered_file or name == "browser_read_file"
+            else "\n[Browser output truncated.]"
+        )
+        tail = hint + close + footer
+        framing = BROWSER_CONTENT_OPEN + tail
+        limit = _dense_char_limit(
+            page,
+            max(0, cap - len(framing)),
+            reserve_tokens = _text_token_cost(framing, _window_context_tokens()),
+        )
+        if not limit:
+            return _zero_room_stub(len(body), None, True) + suffix
+        return BROWSER_CONTENT_OPEN + page[:limit] + tail + suffix
+    fitted = _truncate(body, cap)
     return fitted + suffix if fitted is not body else text
 
 
@@ -23277,9 +23372,8 @@ _DIR_FD_WRITES = (
 )
 
 
-# A tool sharing the directory can swap an in-flight temp name for a symlink. Linking must not follow it, or the
-# backend hard-links the symlink's target (any host file it can read) into the sandbox. Windows hard links never
-# follow a symlink source, and os.link there takes no such flag.
+# A tool in the directory can swap a temp name for a symlink; linking must not follow it, or the
+# target is hard-linked into the sandbox. Windows hard links never follow a symlink source.
 _LINK_NOFOLLOW = (
     {"follow_symlinks": False} if os.link in getattr(os, "supports_follow_symlinks", set()) else {}
 )
@@ -23491,8 +23585,7 @@ def save_sandbox_upload(
     chunks: "Iterable[bytes]",
     overwrite: bool = False,
 ) -> dict:
-    """Write an uploaded file into the root of a chat's sandbox. Raises SandboxUploadExists when the
-    name is taken, unless ``overwrite``."""
+    """Writes into the sandbox root; raises SandboxUploadExists if taken, unless overwrite."""
     name = sandbox_upload_name(name)
     with _session_in_flight(session_id):
         workdir = _get_workdir(session_id)
@@ -23610,8 +23703,7 @@ def _file_digest(path: str, expected_size: "int | None" = None) -> "str | None":
     flags = os.O_RDONLY | no_follow | getattr(os, "O_NONBLOCK", 0)
     fd = None
     try:
-        # Windows has no O_NOFOLLOW: refuse a link up front, and a link swapped in before the
-        # open shows up as a different file once it is open.
+        # No O_NOFOLLOW on Windows: refuse links; a link swapped before open is another file.
         named = None if no_follow else os.lstat(path)
         if named is not None and not stat.S_ISREG(named.st_mode):
             return None
@@ -23716,9 +23808,7 @@ def _spill_scope(session_id: "str | None", thread_id: "str | None") -> "str | No
 
 
 def _spill_phrase(spill: str, complete: bool) -> str:
-    """How the notice names the spill, which depends on whether all of it got there. Lower case, and
-    capitalised by the caller that needs it: the phrase ends in a path, and case-folding a whole
-    sentence to fit it into another would fold that too."""
+    """Lower case as the caller capitalises it; case-folding the sentence would fold the path."""
     if complete:
         return f"full output saved to {spill}"
     return f"the first {_SPILL_MAX_BYTES} bytes of it are saved to {spill}"
@@ -23761,8 +23851,7 @@ def _spill_full_output(
         expected = os.path.join(os.path.realpath(workdir), *relative.split("/"))
         if os.path.realpath(target_dir) != expected:
             return None, True
-        # Named from content so the notice is byte-identical with and without streaming (tested), and
-        # repeats reuse one spill. Bounded before writing.
+        # Named by content (byte-identical notice, streamed or not); bounded before writing.
         digest, spilled_bytes, head = _digest_and_head(text, _SPILL_MAX_BYTES)
         name = f"{digest}.txt"
         complete = spilled_bytes <= _SPILL_MAX_BYTES
@@ -23920,8 +24009,7 @@ def _prune_spills_locked(target_dir: str, root: str) -> None:
                 continue
             if _unlink_verified_spill(root, path, owned):
                 removed.add(path)
-        # Manifest follows the files: a name left after its file is gone would still count as owned.
-        # Sandbox removal drops the record without this lock; a recreated directory must not inherit it.
+        # Manifest written after the files; a recreated directory must not inherit the record.
         if not os.path.exists(_spill_record_path(root)):
             identity = None
         _write_spill_manifest(
@@ -24327,8 +24415,7 @@ def _defuse_sentinels(text: str) -> str:
 _MAX_SNAPSHOT_HASH_BYTES = 64 * 1024 * 1024
 
 
-# Dependency and bytecode trees. Walked early, their thousands of files spent the walk's budget and a file the call
-# wrote beside them got no download row.
+# Dependency and bytecode trees skipped: their files use the walk budget, hiding new files.
 _SNAPSHOT_SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
 
 
@@ -24490,8 +24577,7 @@ def _call_finished(token: "dict | None") -> None:
 
 
 def _history_walk(workdir: str, snap: "dict | None" = None) -> "tuple[dict, bool]":
-    """The walk as file history keeps it: without scratch scripts and Studio's own trees. The flag
-    says whether the walk was whole, since a capped one cannot prove a file is gone."""
+    """Walk minus scratch and Studio trees; flag is False when capped, so absence is unproven."""
     if snap is None:
         snap = _snapshot_workdir_files(workdir, history = True)
     with _scratch_lock:
@@ -24601,12 +24687,10 @@ def _created_file_sentinels(
     exclude: "str | None" = None,
     token: "dict | None" = None,
 ) -> str:
-    """Sentinels naming the files this call created or overwrote. ``__IMAGES__`` renders inline as
-    before; ``__FILES__`` carries every file with its size so the UI can offer a download. Both
-    are stripped before the model sees the result."""
+    """Sentinels for files this call created or overwrote: __IMAGES__ renders inline, __FILES__
+    gives each file's size for download; both are stripped before the model sees the result."""
     if token is not None and token.get("shared") and token.get("history") is None:
-        # Another call ran in this directory while this one did, so nothing here can be said to be ours. A missing
-        # card beats one that names, and downloads, another chat's file.
+        # Shared workdir: nothing here is ours, and a missing card beats another chat's file.
         return ""
     if token is not None and token.get("history") is not None and token.get("workdir") == workdir:
         after, walked = _snapshot_workdir_views(workdir, (False, True))
@@ -24718,6 +24802,8 @@ def _python_exec(
     host_access_approved: bool = False,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
     if not code or not code.strip():
         return "No code provided."
 
@@ -24728,6 +24814,8 @@ def _python_exec(
             code, _guard_workdir
         ) or _python_builds_a_credential_path(code, _guard_workdir):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.python_kills_studio(code):
+            return self_kill_guard.refusal()
 
         source_encoding = _python_source_encoding(code)
         if source_encoding is None:
@@ -24764,7 +24852,11 @@ def _python_exec(
     try:
         workdir = _get_workdir(session_id)
         confinement = _account_confinement()
-    except (ToolConfinementUnavailable, RetiredAccountError) as exc:
+    except (
+        ToolConfinementUnavailable,
+        RetiredAccountError,
+        ProjectWorkspaceUnavailableError,
+    ) as exc:
         return _truncate(f"Execution error: {exc}")
     # No spill in shared sandboxes (`_default` or a project): see `_spill_scope`.
     spill_scope = _spill_scope(session_id, thread_id)
@@ -24793,8 +24885,8 @@ def _python_exec(
             # close_fds leaves 0-2 open, so an unset stdin would be the server's.
             stdin = subprocess.DEVNULL,
             text = True,
-            # Decode as utf-8 (PYTHONIOENCODING); errors=replace so non-ASCII output can't crash Windows reads.
-            encoding = "utf-8",
+            # PYTHONIOENCODING covers Python's output only; os.system() output is OEM on Windows.
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":
@@ -24811,6 +24903,7 @@ def _python_exec(
             _refresh_sandbox_memory_limit()
         # Managed accounts keep their own boundary as the outer contract; `confines`, not `is not None` (placeholder).
         if confinement is None or not confinement.confines:
+            chosen = _chosen_project(session_id, workdir)
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
                     argv = (sys.executable, "-u", tmp_path),
@@ -24823,8 +24916,9 @@ def _python_exec(
                     cancel_event = cancel_event,
                 ),
                 host_access_approved = host_access_approved and _reaches_host_paths("python", code),
-                user_folder = _is_user_project_folder(session_id, workdir),
-                host_script = code,
+                user_folder = chosen is not None,
+                host_paths = ("python", code),
+                folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder")),
             )
             proc = os_sandbox.spawn_prepared_launch(
                 prepared, **_apply_prepared_launch(prepared, popen_kwargs)
@@ -24877,7 +24971,11 @@ def _python_exec(
                 else ""
             )
 
-        result = _memory_exceeded_note(proc) + (output or "")
+        result = (
+            _memory_exceeded_note(proc)
+            + _file_size_exceeded_note(proc, output, not disable_sandbox)
+            + (output or "")
+        )
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         # Detect on full output (truncation may hide it), append after truncation; use the real workdir.
@@ -24944,6 +25042,8 @@ def _bash_exec(
     host_access_approved: bool = False,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
     if not command or not command.strip():
         return "No command provided."
 
@@ -24953,11 +25053,12 @@ def _bash_exec(
             command, _tool_workdir_for_guard(session_id) if _needs_a_workdir(command) else None
         ):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.kills_studio(command):
+            return self_kill_guard.refusal()
     except RecursionError:
         return _TERMINAL_TOO_DEEP_TO_SCREEN
 
-    # Chosen once, so the blocklist, env and argv all agree on the shell that will run this call.
-    # Sandbox Low runs on the host shell: cmd is only picked to stay inside MXC.
+    # Chosen once so blocklist, env and argv agree; cmd is picked only to stay inside MXC.
     profile = _terminal_profile(disable_sandbox or tool_execution_mode == "software")
     if profile == "bash" and sys.platform == "win32":
         command = _bash_nul_to_dev_null(command)
@@ -24989,7 +25090,13 @@ def _bash_exec(
             if profile in _CMD_PROFILES or not _is_approvable_rm(command):
                 return _APPROVED_RM_REFUSED
             blocked = set()
-        if sys.platform != "win32" and profile not in _CMD_PROFILES:
+        if profile == "cmd_isolated":
+            contained = blocked & _OS_SANDBOX_PROXIED_COMMANDS
+            if contained and not _is_plain_cmd_download(command):
+                contained = set()
+                hints.append(_PLAIN_CMD_DOWNLOAD_HINT)
+            blocked -= contained
+        elif sys.platform != "win32" and profile not in _CMD_PROFILES:
             # Decided at launch: allowed only if this call really runs inside the OS sandbox.
             contained = blocked & _OS_SANDBOX_CONTAINED_COMMANDS
             if "chmod" in contained and not _is_plain_chmod(command):
@@ -25012,7 +25119,6 @@ def _bash_exec(
         # A same-UID child can read /proc/<ppid>/environ; best-effort since the child env is scrubbed.
         _harden_parent_against_proc_env_leak()
     elif not _harden_parent_against_proc_env_leak():
-        # Fail closed if the /proc/<parent>/environ path cannot be closed.
         return (
             "Execution error: could not harden the Unsloth process against "
             "/proc environment reads; refusing bypass execution."
@@ -25028,7 +25134,11 @@ def _bash_exec(
         try:
             workdir = _get_workdir(session_id)
             confinement = _account_confinement()
-        except (ToolConfinementUnavailable, RetiredAccountError) as exc:
+        except (
+            ToolConfinementUnavailable,
+            RetiredAccountError,
+            ProjectWorkspaceUnavailableError,
+        ) as exc:
             return _truncate(f"Execution error: {exc}")
         # Same scoping as _python_exec: nothing is retained in a sandbox that is shared.
         spill_scope = _spill_scope(session_id, thread_id)
@@ -25047,8 +25157,7 @@ def _bash_exec(
             # See _python_exec: the server's stdin must not reach a tool call.
             stdin = subprocess.DEVNULL,
             text = True,
-            # utf-8 with replace so the streaming reader never swallows a decode error.
-            encoding = "utf-8",
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":
@@ -25063,17 +25172,14 @@ def _bash_exec(
                 _active_scratch.add(_scratch_name)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
-        # From the resolved workdir: a chosen project folder in Auto keeps this cmd (the syntax the request
-        # advertised) but runs it with software safeguards (_prepare_tool_launch).
-        chosen_folder = _is_user_project_folder(session_id, workdir)
-        if (
-            profile == "cmd_isolated"
-            and requested_mode == "auto"
-            and not host_reach_approved
-            and not chosen_folder
-        ):
-            # Written for the isolated cmd Terminal and screened only by its lexer: never replayed on the host if
-            # isolation drops out between the profile check and the launch.
+        # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.
+        chosen = _chosen_project(session_id, workdir)
+        chosen_folder = chosen is not None
+        folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
+        host_folder = chosen_folder and not folder_sandboxed
+        forced_required = profile == "cmd_isolated" and requested_mode == "auto" and not host_folder
+        if forced_required:
+            # Cmd is screened only by its lexer; never replayed on the host if isolation drops, approved or not.
             requested_mode = "required"
         base_preexec = (
             None
@@ -25097,8 +25203,19 @@ def _bash_exec(
                 ),
                 host_access_approved = host_reach_approved,
                 user_folder = chosen_folder,
+                host_paths = ("terminal", command),
+                forced_required = forced_required,
+                folder_sandboxed = folder_sandboxed,
             )
-            if contained and (chosen_folder or not _runs_in_os_sandbox(prepared)):
+            in_mxc = profile == "cmd_isolated"
+            if contained and (
+                host_folder
+                # An MXC launch in auto replays on the host when the container fails to start.
+                or (in_mxc and requested_mode != "required")
+                or not _runs_in_os_sandbox(
+                    prepared, _MXC_BACKENDS if in_mxc else _OS_SANDBOX_BACKENDS
+                )
+            ):
                 return _truncate(f"Blocked command(s) for safety: {', '.join(sorted(contained))}")
             proxied = contained & _OS_SANDBOX_PROXIED_COMMANDS
             if proxied and not prepared.egress_proxy:
@@ -25156,7 +25273,11 @@ def _bash_exec(
                 else ""
             )
 
-        result = _memory_exceeded_note(proc) + (output or "")
+        result = (
+            _memory_exceeded_note(proc)
+            + _file_size_exceeded_note(proc, output, not disable_sandbox)
+            + (output or "")
+        )
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         # Same missing-path healing as _python_exec.

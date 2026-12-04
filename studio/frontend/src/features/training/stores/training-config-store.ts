@@ -512,6 +512,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     modelSizeBytes,
                     patch.contextLength ?? get().contextLength,
                     controller.signal,
+                    modelDetails.bnb_4bit === true,
                   )
                 : null;
 
@@ -650,6 +651,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     ...streamingCompatiblePatch(nextStreamingState),
                     datasetStreaming: true,
                     isDatasetImage: null,
+                    datasetTotalRows: null,
                     isDatasetAudio: false,
                     datasetCheckFailed: false,
                   }
@@ -854,6 +856,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             const updates: Partial<TrainingConfigState> = {
               isDatasetImage: isImage,
               isDatasetAudio: isAudio,
+              datasetTotalRows:
+                typeof res.total_rows === "number" && res.total_rows > 0
+                  ? res.total_rows
+                  : null,
               isCheckingDataset: false,
               datasetCheckFailed: false,
               ...(streamingDisabled ? { datasetStreaming: false } : {}),
@@ -964,6 +970,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             }
             set({
               isDatasetImage: null,
+              datasetTotalRows: null,
               isDatasetAudio: false,
               isCheckingDataset: false,
               datasetCheckFailed: true,
@@ -999,6 +1006,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         datasetSliceEnd: null,
         uploadedEvalFile: null,
         isDatasetImage: null,
+        datasetTotalRows: null,
         isDatasetAudio: false,
         isCheckingDataset: false,
         datasetCheckFailed: false,
@@ -1167,6 +1175,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         }
         if (selectionChanged) Object.assign(patch, resolveTrainingToggleDefaults({ ...currentState, ...patch }));
         setUserEdit(patch);
+        if (
+          selectionChanged &&
+          patch.modelFormat === "gguf" &&
+          get().trainingMethod !== "lora"
+        ) {
+          get().setTrainingMethod("lora");
+        }
 
         if (!selectedModel) {
           _modelConfigController?.abort();
@@ -1284,6 +1299,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             ...(cacheReferenceChanged && !state.datasetStreaming
               ? {
                   isDatasetImage: null,
+                  datasetTotalRows: null,
                   isDatasetAudio: false,
                   datasetCheckFailed: false,
                 }
@@ -1405,6 +1421,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             datasetSliceStart: null,
             datasetSliceEnd: null,
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             isCheckingDataset: false,
             datasetCheckFailed: false,
@@ -1431,6 +1448,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             manualDatasetOptionsValid: true,
             datasetManualMapping: emptyManualMapping(),
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             isCheckingDataset: false,
           });
@@ -1446,6 +1464,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             datasetSplit,
             datasetManualMapping: emptyManualMapping(),
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             isCheckingDataset: false,
             ...streamingPatch,
@@ -1514,6 +1533,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...(changed
                 ? {
                     isDatasetImage: null,
+                    datasetTotalRows: null,
                     isDatasetAudio: false,
                     datasetCheckFailed: false,
                   }
@@ -1546,6 +1566,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             trainOnCompletionsDefaultPendingFor: null,
             evalSteps: dropsEval ? 0 : state.evalSteps,
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             datasetCheckFailed: false,
           });
@@ -1645,6 +1666,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           notifyStreamingCompat(streamingPatch);
         },
         setSaveSteps: (saveSteps) => setUserEdit({ saveSteps }),
+        setSaveTotalLimit: (saveTotalLimit) => setUserEdit({ saveTotalLimit }),
         setEvalSteps: (evalSteps) => {
           const state = get();
           const streamingPatch = streamingCompatiblePatch({
@@ -1764,13 +1786,19 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit(initialTrainingConfigState);
         },
         resetToModelDefaults: () => {
-          const { selectedModel } = get();
+          const state = get();
+          const { selectedModel } = state;
           if (!selectedModel) return;
+          const evalSteps =
+            state.datasetEvalSplit || state.uploadedEvalFile ? 0.1 : 0;
           setUserEdit({
             modelDefaultsAppliedFor: null,
             advancedSettingsBaseline: null,
             trainingToggleChoices: {},
             visionImageSize: DEFAULT_HYPERPARAMS.visionImageSize,
+            earlyStoppingPatience: DEFAULT_HYPERPARAMS.earlyStoppingPatience,
+            evalSteps,
+            ...streamingCompatiblePatch({ ...state, evalSteps }),
           });
           loadAndApplyModelDefaults(selectedModel, {
             keepModelSubfolder: true,

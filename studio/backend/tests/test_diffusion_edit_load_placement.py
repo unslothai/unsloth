@@ -338,3 +338,54 @@ def test_a_learned_edit_peak_keeps_the_planned_release_whole(q21, monkeypatch):
     trim = trim[: trim.index("extra_mib = short")]
     assert "static_reference_release_mib(state.pipe, reference_need)" in trim
     assert "extra_mib <= static_release" in trim
+
+
+def _default_edit_side():
+    side = _q21_family().edit_output_resolution
+    assert side == 2048
+    return side
+
+
+@pytest.mark.parametrize("budget,total", [(21432, 24576), (20000, 23034), (14500, 16376)])
+def test_a_default_2048_edit_is_priced_from_its_tokens(q21, budget, total):
+    """Regression #17856: default 2048x2048 edits must not be priced from the pixel-scaled seed."""
+    side = _default_edit_side()
+    plan = _refine(q21, _plan(budget, total))
+    _with_reserve(q21, plan)
+    need = dm.load_covered_reference_need_mib(
+        q21, width = side, height = side, reference_pixels = REF, cfg = False
+    )
+    assert need == 6400
+    extra = _edit_extra(q21, plan, width = side, height = side)
+    covered = plan.estimates["measured_reference_reserve_mib"]
+    assert extra == need - covered == dm.static_reference_release_mib(q21, need)
+    assert extra <= int(plan.resident_text_encoder_mib or 0)
+
+
+def test_an_edit_past_the_default_edit_size_keeps_the_seed_price(q21):
+    plan = _refine(q21, _plan(14500, 16376))
+    _with_reserve(q21, plan)
+    need = dm.load_covered_reference_need_mib(
+        q21, width = 2400, height = 1792, reference_pixels = REF, cfg = False
+    )
+    assert _edit_extra(q21, plan, width = 2400, height = 1792) > need - 2304
+
+
+def test_a_learned_2048_edit_peak_still_raises_the_token_price(q21, monkeypatch):
+    side = _default_edit_side()
+    plan = _refine(q21, _plan(14500, 16376))
+    _with_reserve(q21, plan)
+    real = dm.measured_image_runtime_mib
+
+    def learned(
+        family,
+        speed_mode,
+        quant = None,
+        **kw,
+    ):
+        if quant and "edit" in str(quant) and not kw.get("static_seed", True):
+            return 9000
+        return real(family, speed_mode, quant = quant, **kw)
+
+    monkeypatch.setattr(dm, "measured_image_runtime_mib", learned)
+    assert _edit_extra(q21, plan, width = side, height = side) == 9000 - 2304

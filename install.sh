@@ -4367,7 +4367,7 @@ _CU130_TORCH_CEILING="2.15.0"
 _CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
 # Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
 _MACOS_TORCH_CEILING="2.15.0"
-_MACOS_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
+_MACOS_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
 
 # ── Resolve repo root (for --local installs) ──
 _REPO_ROOT="$(cd "$(dirname "$0" 2>/dev/null || echo ".")" && pwd)"
@@ -7052,8 +7052,8 @@ elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_UR
        && { [ "$_EXISTING_INSTALL" = false ] || [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ]; } \
        && [ "${_torch_index_pinned:-false}" = false ] \
        && [ "$(_macos_torch213_host_ok)" = "yes" ] \
-       && [ "$(_pypi_unsloth_admits_torch "2.13.0")" = "yes" ]; then
-        # an index set with UNSLOTH_TORCH_INDEX_URL (a mirror or snapshot) may not carry 2.13: only the chosen one moves
+       && [ "$(_pypi_unsloth_admits_torch "2.14.1")" = "yes" ]; then
+        # an index set with UNSLOTH_TORCH_INDEX_URL (a mirror or snapshot) may not carry 2.14: only the chosen one moves
         _MACOS_NEW_INSTALL_ROUTE=true
     fi
 fi
@@ -7079,7 +7079,7 @@ if [ -z "$_PREV_TORCH_PIN" ] && [ "$_CU130_NEW_INSTALL_ROUTE" = true ]; then
 fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_MACOS_NEW_INSTALL_TORCH"
-    TORCHVISION_CONSTRAINT="torchvision>=0.28.0,<0.29.0"
+    TORCHVISION_CONSTRAINT="torchvision>=0.29.0,<0.30.0"
 fi
 
 _TAURI_TORCH_INDEX_FAMILY=$(_tauri_torch_index_family "$TORCH_INDEX_URL")
@@ -7661,6 +7661,28 @@ print(path if path.is_file() else '')
 
 _bootstrap_packaged_mlx_override
 
+_drop_unavailable_mlx_override() {
+    _NO_MLX_OVERRIDE_FILE=""
+    [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || return 0
+    _dum_major=$(_macos_product_major)
+    if [ -n "$_dum_major" ] && [ "$_dum_major" -ge 14 ] \
+       && "$_VENV_PY" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+        return 0
+    fi
+    if [ -z "$_UV_OVERRIDE_TMPDIR" ]; then
+        _dum_tmp_root=${TMPDIR:-/tmp}
+        case "$_dum_tmp_root" in *[[:space:]]*) _dum_tmp_root=/tmp ;; esac
+        _UV_OVERRIDE_TMPDIR=$(mktemp -d "$_dum_tmp_root/unsloth_uv.XXXXXX" 2>/dev/null) \
+            || { _UV_OVERRIDE_TMPDIR=""; return 0; }
+    fi
+    _dum_file="$_UV_OVERRIDE_TMPDIR/overrides-darwin-arm64-no-mlx.txt"
+    printf '%s; sys_platform == "never"\n' mlx mlx-lm mlx-vlm bitsandbytes > "$_dum_file" || return 0
+    _NO_MLX_OVERRIDE_FILE="$_dum_file"
+    export UV_OVERRIDE="${UV_OVERRIDE:+$UV_OVERRIDE }$_NO_MLX_OVERRIDE_FILE"
+}
+
+_drop_unavailable_mlx_override
+
 # -I hides a PYTHONPATH torch from the install but not from `import torch` at runtime: say so once.
 _TORCH_SHADOW_WARNED=false
 _warn_torch_shadowed() {
@@ -7701,6 +7723,8 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
             _ov_dir=""
             _ov_dir_ok=1
             for _ov_file in ${UV_OVERRIDE:-}; do
+                # Only inherited files can have relative includes.
+                [ "$_ov_file" != "${_NO_MLX_OVERRIDE_FILE:-}" ] || continue
                 [ -f "$_ov_file" ] || continue
                 _ov_this=$(CDPATH= cd -- "$(dirname -- "$_ov_file")" 2>/dev/null && pwd) || _ov_this=""
                 if [ -z "$_ov_this" ]; then
@@ -7739,8 +7763,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.11.12}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.11.12"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.1}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.1"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.

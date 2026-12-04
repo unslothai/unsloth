@@ -209,7 +209,7 @@ class ProviderRegistryEntry(BaseModel):
         description = "Backend-only entry; the UI surfaces it via a custom preset, not the dropdown",
     )
 
-    auth_kind: Literal["api_key", "chatgpt_oauth"] = "api_key"
+    auth_kind: Literal["api_key", "chatgpt_oauth", "github_oauth"] = "api_key"
     api_key_url: Optional[str] = Field(
         None, description = "Provider console page where an API key is created"
     )
@@ -254,6 +254,10 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
     available_models: list[str] = Field(
         default_factory = list,
         description = "Discovered catalog model IDs last fetched for this connection",
+    )
+    manual_models: list[str] = Field(
+        default_factory = list,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
     )
     max_output_tokens: Optional[int] = Field(
         None,
@@ -306,6 +310,10 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
     available_models: Optional[list[str]] = Field(
         None,
         description = "Discovered catalog model IDs last fetched for this connection",
+    )
+    manual_models: Optional[list[str]] = Field(
+        None,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
     )
     max_output_tokens: Optional[int] = Field(
         None,
@@ -373,7 +381,7 @@ class ProviderResponse(BaseModel):
 
     has_api_key: bool = Field(False, description = "Whether this caller has a saved API key")
 
-    auth_kind: Literal["api_key", "chatgpt_oauth"] = "api_key"
+    auth_kind: Literal["api_key", "chatgpt_oauth", "github_oauth"] = "api_key"
     auth_status: Literal["disconnected", "connected", "reauthorization_required"] = "disconnected"
     models: list[str] = Field(
         default_factory = list,
@@ -382,6 +390,10 @@ class ProviderResponse(BaseModel):
     available_models: list[str] = Field(
         default_factory = list,
         description = "Discovered catalog model IDs last fetched for this connection",
+    )
+    manual_models: list[str] = Field(
+        default_factory = list,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
     )
     max_output_tokens: Optional[int] = Field(
         None,

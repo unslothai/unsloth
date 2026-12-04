@@ -57,12 +57,27 @@ __all__ = [
 ]
 
 
+def _is_rocm_torch(torch):
+    # Inlined, not imported: tests load this file standalone. The +rocm version tag backs up a build that leaves
+    # torch.version.hip unset (the AMD SDK gfx1151 wheels checked so far set it).
+    if getattr(torch.version, "hip", None):
+        return True
+    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph. A plain str
+    # there (set by a caller or test) wins, else the plain-str torch.version.__version__.
+    version = getattr(torch, "__version__", None)
+    if type(version) is not str:
+        version = getattr(getattr(torch, "version", None), "__version__", None)
+    if type(version) is not str:
+        version = str(version or "")
+    return "rocm" in version.lower()
+
+
 # Read once: an environment lookup inside a compiled forward would be a guard on every call.
 _TRITON_ENABLED = HAS_TRITON and os.environ.get("UNSLOTH_MULTI_LORA_TRITON", "1") != "0"
 _COMPILE_STACKS_ENABLED = (
     HAS_TRITON
     and os.name != "nt"
-    and torch.version.hip is None
+    and not _is_rocm_torch(torch)
     and os.environ.get("UNSLOTH_MULTI_LORA_COMPILE_STACKS", "1") != "0"
     and os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") not in ("1", "true", "True")
 )
@@ -880,7 +895,12 @@ def _peft_expert_in_axis(is_transposed: bool) -> int:
 
 
 def _expert_stack_shape(param) -> tuple[int, int, int]:
-    shape = getattr(param, "_original_shape", None) or tuple(param.shape)
+    shape = getattr(param, "_original_shape", None)
+    # FSDP2 sharded load: a local chunk recording the whole shape.
+    preload = getattr(param, "_unsloth_fsdp2_preload", None)
+    if shape is None and isinstance(preload, dict) and not preload.get("packed"):
+        shape = preload["shape"]
+    shape = shape or tuple(param.shape)
     if len(shape) != 3:
         raise ValueError(f"Expected a fused (experts, d1, d2) parameter, got shape {tuple(shape)}.")
     return tuple(int(x) for x in shape)
@@ -959,6 +979,16 @@ def _zoo_moe_utils():
     return moe_utils if all(hasattr(moe_utils, n) for n in _ZOO_GROUPED) else None
 
 
+def _triton_routes_lora(moe_utils, device: torch.device) -> bool:
+    """Zoo's policy sends LoRA-sized grouped GEMMs to Triton on this device. A passing Triton self-check alone is not
+    enough: on ROCm the self-check passes on every arch while only some route there (the rest loop per group)."""
+    max_rows = getattr(moe_utils, "_triton_grouped_mm_max_rows", None)
+    if max_rows is None:
+        return True
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    return max_rows(index, "lora") != 0
+
+
 def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
     """Zoo's grouped GEMM runs as a kernel here: its Triton grouped GEMM (CUDA, half) or torch's grouped GEMM.
     Elsewhere it loops over groups, which at E * (U + 1) groups is slower than one adapter at a time."""
@@ -968,7 +998,7 @@ def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
     if device.type != "cuda":
         return True
     try:
-        if dtype in _HALF:
+        if dtype in _HALF and _triton_routes_lora(moe_utils, device):
             from unsloth_zoo.temporary_patches import moe_grouped_fp16
             if moe_grouped_fp16.triton_grouped_available(device):
                 return True
@@ -1623,6 +1653,26 @@ def _token_cross_entropy(logits, shift_labels, ignore_index):
     return _ChunkedTokenCrossEntropy.apply(logits, shift_labels, ignore_index, chunk)
 
 
+def _hidden_token_cross_entropy(hidden, head, shift_labels, ignore_index):
+    from unsloth_zoo.fused_losses.fused_linear import fused_linear_logprobs
+
+    weight, bias, (multiply, divide, softcap) = head
+    # No hidden[:, :-1] copy: the padded last position is masked out, so it gets no gradient.
+    labels = F.pad(shift_labels, (0, 1), value = ignore_index)
+    valid = labels != ignore_index
+    logps = fused_linear_logprobs(
+        hidden,
+        weight,
+        torch.where(valid, labels, 0),
+        bias = bias,
+        mask = valid,
+        logit_scale_multiply = multiply,
+        logit_scale_divide = divide,
+        logit_softcapping = softcap,
+    )
+    return -logps[:, :-1]
+
+
 def per_adapter_loss(
     logits: torch.Tensor,
     labels: torch.Tensor,
@@ -1633,6 +1683,7 @@ def per_adapter_loss(
     model: Optional[nn.Module] = None,
     num_items_in_batch: Optional[torch.Tensor] = None,
     grad_scale: Optional[torch.Tensor] = None,
+    head: Optional[tuple] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Causal LM loss averaged within each adapter, summed over adapters.
 
@@ -1640,10 +1691,16 @@ def per_adapter_loss(
     gradient accumulation ``num_items_in_batch`` = per-adapter ``adapter_token_counts`` summed over the window.
     ``grad_scale``: per-row (B,) or per-token (B, T) fp32 factor on each logit's gradient (fp16 loss
     scaling), applied before the gradient is rounded to the logits dtype; values stay unscaled.
+    ``head``: ``(weight, bias, (multiply, divide, softcap))`` of the lm_head; ``logits`` are hidden states (B, T, H).
     Returns (total, this rank's per-adapter losses).
     """
     shift_labels = labels[:, 1:]
-    token_loss = _token_cross_entropy(logits, shift_labels.to(logits.device), ignore_index)
+    if head is None:
+        token_loss = _token_cross_entropy(logits, shift_labels.to(logits.device), ignore_index)
+    else:
+        token_loss = _hidden_token_cross_entropy(
+            logits, head, shift_labels.to(logits.device), ignore_index
+        )
     if grad_scale is not None:
         scale = grad_scale.to(token_loss)
         scale = scale[:, :-1] if scale.dim() == 2 else scale[:, None]
@@ -1792,18 +1849,25 @@ def adapter_state_dict(
             layout = "rank_major" if experts.peft_mode == "fold" else b_layout
             A, B = experts.adapters[param].peft_tensors(adapter, layout)
             num_experts = _full(experts.adapters[param].lora_B[adapter]).shape[0]
-            A, B = _vanilla_expert_factors(experts.base_layer, A, B, num_experts, layout)
+            A, B = _vanilla_expert_factors(experts.base_layer, A, B, num_experts, layout, param)
             out[f"{key}.lora_A.weight"] = A
             out[f"{key}.lora_B.weight"] = B
     return out
 
 
 def _vanilla_expert_factors(
-    base: nn.Module, A: torch.Tensor, B: torch.Tensor, num_experts: int, layout: str
+    base: nn.Module,
+    A: torch.Tensor,
+    B: torch.Tensor,
+    num_experts: int,
+    layout: str,
+    param: str | None = None,
 ):
     """Apply Zoo's moe_lora_factor_swap save rules (bypassed by this export) so vanilla PEFT loads it.
 
-    Only flagged classes, never a square pair; a legacy grouped lora_B is saved [out, E, R] as Zoo does."""
+    Only flagged classes, never a square pair; a legacy grouped lora_B is saved [out, E, R] as Zoo does. A Zoo
+    that decides per stack (fast_inference holds vLLM's [E, 2I, H], not the patched class's layout) reads the
+    live stack; an older one reads the class flag."""
     try:
         from unsloth_zoo.temporary_patches import moe_lora_factor_swap as swap
     except Exception:  # noqa: BLE001 - Zoo without the converter: nothing is rewritten on any save
@@ -1812,7 +1876,12 @@ def _vanilla_expert_factors(
         if hasattr(swap, "_flatten_grouped_lora_B") and B.shape[1] % num_experts == 0:
             B = B.reshape(B.shape[0], num_experts, B.shape[1] // num_experts)
         return A, B
-    if A.shape[1] == B.shape[0] or not swap._factors_swapped(type(base)):
+    stack_swapped = getattr(swap, "_stack_factors_swapped", None)
+    if param is not None and stack_swapped is not None:
+        swapped = stack_swapped(base, param.split(".")[-1])
+    else:
+        swapped = swap._factors_swapped(type(base))
+    if A.shape[1] == B.shape[0] or not swapped:
         return A, B
     return swap.swap_expert_lora_factors(A, B, num_experts)
 

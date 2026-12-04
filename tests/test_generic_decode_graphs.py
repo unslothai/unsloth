@@ -238,6 +238,59 @@ def test_batches_over_the_knob_decode_eagerly(host, llama, monkeypatch):
     assert GG.stats(llama)["replays"] == 8
 
 
+@pytest.mark.skipif(
+    "UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ" in os.environ, reason = "cap overridden by the environment"
+)
+def test_rl_rollout_batches_take_the_graph_by_default(host, llama):
+    """RL rollout batches (8-64 rows) take the graph path by default, tokens equal to eager."""
+    assert GG.MAX_BSZ == 64
+    for bsz in (32, 64):
+        ids, mask = _ids(llama, bsz, pad = 2)
+        s = _both(llama, ids, mask)
+        assert s["captures"] == 1 and s["replays"] == 8 and s["refusals"] == {}, s
+    ids, mask = _ids(llama, 65, pad = 2)
+    s = _both(llama, ids, mask)
+    assert s["captures"] == 0 and s["refusals"] == {"batch over max": 9}, s
+
+
+def _rollout(model, ids, mask, graphs, eos, sample):
+    scope = vision._GraphDecodeSteps(model) if graphs else contextlib.nullcontext()
+    torch.manual_seed(7)
+    with torch.inference_mode(), scope:
+        return model.generate(
+            input_ids = ids,
+            attention_mask = mask,
+            max_new_tokens = 10,
+            do_sample = sample,
+            temperature = 1.5,
+            top_k = 0,
+            repetition_penalty = 1.3,
+            cache_implementation = "static",
+            pad_token_id = 0,
+            eos_token_id = eos,
+            disable_compile = True,
+        )
+
+
+@pytest.mark.parametrize("sample", [False, True])
+def test_rollout_batch_with_per_row_eos_and_processors_matches_eager(host, llama, sample):
+    """32 rows, per-row EOS at different steps, sampling and a logits processor: tokens equal to eager."""
+    ids, mask = _ids(llama, 32, pad = 2)
+    _fresh(llama)
+    probe = _rollout(llama, ids, mask, False, None, sample)[:, ids.shape[1] :]
+    # Row 0's step-3 token as EOS: some rows stop early, others keep running.
+    eos = int(probe[0, 3])
+    stops = (probe == eos).float().argmax(1)
+    assert (probe == eos).any(1).sum() < 32
+    _fresh(llama)
+    eager = _rollout(llama, ids, mask, False, eos, sample)
+    graphed = _rollout(llama, ids, mask, True, eos, sample)
+    assert torch.equal(eager, graphed)
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["refusals"] == {} and s["replays"] >= 1, s
+    assert len(set(stops.tolist())) > 1
+
+
 def test_counts_captures_refusals_and_recompiles_separately(host, llama):
     def compiles():
         return counters["stats"]["unique_graphs"], sum(counters["recompiles"].values())
@@ -519,6 +572,36 @@ def test_capture_setup_failure_runs_eagerly(host, llama, monkeypatch):
     monkeypatch.setattr(host, "pool", staticmethod(no_pool))
     s = _both(llama, *_ids(llama))
     assert s["replays"] == 0 and any("capture setup failed" in r for r in s["refusals"]), s
+
+
+def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, monkeypatch):
+    real = GG._buffer_like
+    fail = [True]
+
+    def buffer_like(leaf):
+        if fail[0]:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+        return real(leaf)
+
+    monkeypatch.setattr(GG, "_buffer_like", buffer_like)
+    ids, mask = _ids(llama)
+    s = _both(llama, ids, mask)
+    assert s["captures"] == 0 and s["refused_keys"] == 0, s
+    assert s["refusals"] == {"capture setup failed: out of memory": 9}, s
+    fail[0] = False
+    assert torch.equal(_generate(llama, ids, mask, False), _generate(llama, ids, mask, True))
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8, s
+
+
+def test_other_capture_setup_failures_still_refuse_the_key(host, llama, monkeypatch):
+    def buffer_like(leaf):
+        raise RuntimeError("unsupported leaf")
+
+    monkeypatch.setattr(GG, "_buffer_like", buffer_like)
+    s = _both(llama, *_ids(llama))
+    assert s["captures"] == 0 and s["refused_keys"] == 1, s
+    assert s["refusals"] == {"capture setup failed: RuntimeError": 9}, s
 
 
 def test_fingerprint_invalidation(host, llama, monkeypatch):
@@ -1001,3 +1084,11 @@ def test_step_that_fills_the_window_is_never_captured(host, gemma3):
     assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == new - 3, s
     state = gemma3.__dict__[GG._ATTR]
     assert all(all(key[2]) for key in state.validated), state.validated
+
+
+def test_replayable_allows_only_restartable_stopping_criteria():
+    recorder = types.SimpleNamespace(_unsloth_restartable = True)
+    assert GG.replayable({})
+    assert GG.replayable({"stopping_criteria": [recorder]})
+    assert not GG.replayable({"stopping_criteria": [recorder, object()]})
+    assert not GG.replayable({"stopping_criteria": [object()]})

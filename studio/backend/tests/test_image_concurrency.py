@@ -534,6 +534,40 @@ def test_seeded_requests_join_a_batch_only_when_opted_in(studio, monkeypatch, pa
     ]
 
 
+def test_a_seed_the_images_page_drew_batches_and_is_kept_but_a_picked_one_does_not(
+    studio, monkeypatch
+):
+    monkeypatch.delenv("UNSLOTH_STUDIO_IMAGE_BATCH_SEEDED", raising = False)
+    app, backend, saved = studio
+    path = "/api/inference/images/generate"
+
+    async def run(drawn):
+        transport = httpx.ASGITransport(app = app)
+        async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
+            backend.rendering = True
+            sent = []
+            for account, prompt, seed in (("alice", "a fox", 11), ("bob", "a cat", 22)):
+                body = _create(prompt, seed = seed, seed_is_random = drawn)
+                post = client.post(path, json = body, headers = {"x-test-account": account})
+                sent.append(asyncio.ensure_future(post))
+                await asyncio.sleep(0.2)
+            backend.rendering = False
+            return await asyncio.gather(*sent)
+
+    assert all(r.status_code == 200 for r in asyncio.run(run(False)))
+    assert _batched_calls(backend) == []
+
+    backend.calls.clear()
+    saved.clear()
+    assert all(r.status_code == 200 for r in asyncio.run(run(True)))
+    [call] = backend.calls
+    assert call["seeds"] == [11, 22] and call["prompts"] == ["a fox", "a cat"]
+    assert sorted((r["account"], r["seed"], r["image"]) for r in saved) == [
+        ("alice", 11, "a fox#11"),
+        ("bob", 22, "a cat#22"),
+    ]
+
+
 def _queued(engine) -> int:
     with engine._generation_cancel_lock:
         return len(engine._queued_generate_cancels)
@@ -605,3 +639,47 @@ def test_a_cancelled_waiter_leaves_the_queue_and_the_next_one_is_served():
     b.join(timeout = 5)
     assert outcome["second"] == "served"
     assert not engine._generate_lock.locked()
+
+
+@pytest.mark.parametrize(
+    "intervals, shared",
+    [((0.5, 0.75), False), ((0.5, None), False), ((0.5, 0.5), True)],
+)
+def test_a_fast_cfg_interval_is_part_of_the_batch_key(studio, intervals, shared):
+    """Fast CFG (``cfg_interval_end`` -> FLUX.3 ``guidance_stop``) is set per pipeline call: requests with different
+    intervals never share one, the same interval still does."""
+    app, backend, _saved = studio
+    plain = backend.generate
+
+    def generate(
+        *,
+        prompt,
+        cfg_interval_end = None,
+        **kwargs,
+    ):
+        if cfg_interval_end is not None:
+            kwargs["cfg_interval_end"] = cfg_interval_end
+        return plain(prompt = prompt, **kwargs)
+
+    backend.generate = generate
+    posts = [
+        (
+            "/api/inference/images/generate",
+            account,
+            _create(prompt, **({} if end is None else {"cfg_interval_end": end})),
+        )
+        for account, prompt, end in (
+            ("alice", "a fox", intervals[0]),
+            ("bob", "a cat", intervals[1]),
+        )
+    ]
+    responses = _post_while_rendering(app, backend, posts, waiting = 2)
+    assert all(r.status_code == 200 for r in responses), [r.text for r in responses]
+    batched = _batched_calls(backend)
+    if shared:
+        assert len(batched) == 1 and batched[0]["kwargs"].get("cfg_interval_end") == 0.5
+    else:
+        assert batched == [] and len(backend.calls) == 2
+        assert sorted(str(c["kwargs"].get("cfg_interval_end")) for c in backend.calls) == sorted(
+            str(end) for end in intervals
+        )

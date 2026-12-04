@@ -3,6 +3,7 @@
 
 """Expert parallel (UNSLOTH_EP_SIZE) in the registry: its refusals, family eligibility and cells. CPU, meta models."""
 
+import sys
 import types
 
 import pytest
@@ -81,9 +82,13 @@ def _refusal(query):
 def test_ep_with_vllm_is_refused():
     message = _refusal(_ep_query(trainer = "grpo", vllm = True))
     assert message.startswith("Unsloth: ep x vLLM: "), message
-    assert "DTensor" in message and "fast_inference = False" in message, message
+    assert "one rank's slice" in message and "fast_inference = False" in message, message
     caps.check(_ep_query(trainer = "grpo"), cells = False)
     caps.check(_ep_query(ep = 1, trainer = "grpo", vllm = True), cells = False)
+
+
+def test_ep_with_its_expert_parallel_vllm_engine_passes():
+    caps.check(_ep_query(trainer = "grpo", vllm = True, vllm_ep = True), cells = False)
 
 
 @pytest.mark.parametrize(
@@ -130,6 +135,32 @@ def test_a_model_ep_shards_is_not_refused_and_no_ep_asks_nothing():
     assert caps.query_from(_ep_layout(), None, model).ep_blocker == ""
     jetmoe = _meta("jetmoe")
     assert caps.query_from(ParallelLayout(1, 2, 2, False), None, jetmoe).ep_blocker == ""
+
+
+def test_swapped_expert_lora_factors_shard_under_ep_and_stay_replicated_under_tp(monkeypatch):
+    # zoo flags Llama4TextExperts (is_transposed) and Qwen3VLMoeTextExperts (transformers 5.x) as training expert
+    # LoRA factors swapped against vanilla PEFT's: expert parallel cuts and saves them (gloo parity in
+    # test_ep_moe_families_gloo.py), tensor parallel keeps such experts whole.
+    from unsloth.models import tp_native
+
+    for family in ("llama4", "qwen3_vl_moe"):
+        assert caps._ep_blocker(family, 2) == "", family
+        status, cell = caps.cell_status(_ep_query(family = family, expert_lora = True))
+        assert status == "supported", (family, status, cell)
+        assert (
+            cell.parity
+            == f"tests/test_ep_moe_families_gloo.py::test_ep_family_matches_one_process[{family}]"
+        )
+    model = _meta("qwen3_moe")
+    block = tp_native.moe_blocks_with_experts(model)[0]
+    experts = tp_native._experts_chain(block)[-1]
+    if isinstance(experts, torch.nn.ModuleList):
+        pytest.skip("transformers 4.x per-expert modules: no fused experts class to flag")
+    monkeypatch.setattr(type(experts), "_unsloth_expert_lora_factors_swapped", True, raising = False)
+    assert tp_native.expert_shard_problem(block, 2) is None
+    assert tp_native.expert_shard_problem(block, 2, packed = False) == "swapped expert LoRA factors"
+    assert caps.query_from(_ep_layout(), None, model).ep_blocker == ""
+    caps.check_layout(_ep_layout(), None, model, types.SimpleNamespace(packing = False))
 
 
 def test_family_table_answers_when_only_the_model_type_is_known():
@@ -208,6 +239,124 @@ def test_fast_inference_is_refused_at_load_under_ep(clean_env):
         "Unsloth: UNSLOTH_EP_SIZE=2 (expert parallel) does not support vLLM"
     ), message
     assert "fast_inference = False" in message and not calls, message
+
+
+@pytest.mark.parametrize(
+    "kwargs, why",
+    [
+        (dict(load_in_4bit = True), "only 16-bit"),
+        (dict(load_in_4bit = False, load_in_8bit = True), "only 16-bit"),
+        (dict(load_in_4bit = False, full_finetuning = True), "only LoRA"),
+    ],
+    ids = ["4bit", "8bit", "full_finetuning"],
+)
+def test_fast_inference_under_ep_refuses_outside_the_proven_set(clean_env, kwargs, why):
+    from unsloth.models import tp_env
+
+    clean_env.setenv("UNSLOTH_EP_SIZE", "2")
+    clean_env.setenv("WORLD_SIZE", "2")
+    calls = []
+
+    def from_pretrained(
+        model_name = None,
+        fast_inference = False,
+        load_in_4bit = True,
+        **kw,
+    ):
+        calls.append(model_name)
+
+    load = tp_env.tensor_parallel_env_load(from_pretrained)
+    with pytest.raises(NotImplementedError, match = why):
+        load("unsloth/Qwen3-30B-A3B", fast_inference = True, **kwargs)
+    assert not calls
+
+
+def test_fast_inference_under_ep_kill_switch_and_replicas(clean_env):
+    from unsloth.models import ep_native
+
+    clean_env.setenv("UNSLOTH_EP_SIZE", "2")
+    clean_env.setenv("WORLD_SIZE", "2")
+    values = dict(fast_inference = True, load_in_4bit = False)
+    assert ep_native.ep_vllm_load_problem(values) is None
+    ep_native.ep_refuse_fast_inference(values)
+    clean_env.setenv("UNSLOTH_EP_VLLM", "0")
+    with pytest.raises(NotImplementedError, match = "UNSLOTH_EP_VLLM=0"):
+        ep_native.ep_refuse_fast_inference(values)
+    clean_env.delenv("UNSLOTH_EP_VLLM")
+    clean_env.setenv("WORLD_SIZE", "4")
+    with pytest.raises(NotImplementedError, match = "must equal the world size"):
+        ep_native.ep_refuse_fast_inference(values)
+    assert ep_native.ep_vllm_family_problem("qwen3_moe") is None
+    assert "not proven" in ep_native.ep_vllm_family_problem("deepseek_v3")
+
+
+@pytest.mark.parametrize(
+    "family",
+    ["qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "qwen3_vl_moe_text", "mixtral", "qwen3_next"],
+)
+def test_ep_vllm_proven_families_are_admitted(family, monkeypatch):
+    from unsloth.models import ep_native
+    for name, (_, lacks) in list(ep_native._EP_VLLM_ZOO_FIXES.items()):
+        monkeypatch.setitem(ep_native._EP_VLLM_ZOO_FIXES, name, (lambda: True, lacks))
+    assert ep_native.ep_vllm_family_problem(family) is None
+
+
+@pytest.mark.parametrize("family, fix", [("mixtral", "#3110"), ("qwen3_next", "#3113")])
+def test_ep_vllm_refuses_family_when_unsloth_zoo_predates_its_fix(family, fix, monkeypatch):
+    from unsloth.models import ep_native
+
+    lacks = ep_native._EP_VLLM_ZOO_FIXES[family][1]
+    monkeypatch.setitem(ep_native._EP_VLLM_ZOO_FIXES, family, (lambda: False, lacks))
+    why = ep_native.ep_vllm_family_problem(family)
+    assert why is not None and fix in why and "upgrade unsloth_zoo" in why, why
+
+    def broken():
+        raise ImportError("old unsloth_zoo")
+
+    monkeypatch.setitem(ep_native._EP_VLLM_ZOO_FIXES, family, (broken, lacks))
+    assert "upgrade unsloth_zoo" in ep_native.ep_vllm_family_problem(family)
+
+
+def test_ep_vllm_zoo_probes_read_the_fixes(monkeypatch):
+    import unsloth_zoo
+    from unsloth.models import ep_native
+
+    fixed = types.ModuleType("unsloth_zoo.empty_model")
+    fixed._gdn_is_qwen3_next_layout = lambda gdn: True
+    fixed.get_model_layer_config = lambda: {
+        "standard_layers": ["model.layers.{kk}.block_sparse_moe.gate.weight"]
+    }
+    old = types.ModuleType("unsloth_zoo.empty_model")
+    old.get_model_layer_config = lambda: {"standard_layers": ["model.layers.{kk}.mlp.gate.weight"]}
+    for module, expect in ((fixed, True), (old, False)):
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.empty_model", module)
+        monkeypatch.setattr(unsloth_zoo, "empty_model", module, raising = False)
+        assert ep_native._zoo_rebuilds_mixtral_experts() is expect
+        assert ep_native._zoo_splits_qwen3_next_gdn() is expect
+
+
+def test_ep_vllm_vision_admits_only_proven_vision_families():
+    from unsloth.models import ep_native
+
+    assert ep_native.ep_vllm_vision_problem("qwen3_vl_moe_text") is None
+    for model_type in ("qwen3_5_moe_text", "qwen3_moe", None):
+        assert "not proven" in ep_native.ep_vllm_vision_problem(model_type), model_type
+    assert "not proven" in ep_native.ep_vllm_family_problem("qwen3_5_moe_text")
+
+
+@pytest.mark.parametrize(
+    "family, reason",
+    [
+        ("glm4_moe", "not proven"),
+        ("gpt_oss", "not proven"),
+    ],
+)
+def test_ep_vllm_unproven_families_name_the_reason(family, reason):
+    from unsloth.models import ep_native
+
+    why = ep_native.ep_vllm_family_problem(family)
+    assert why is not None and reason in why, why
+    assert "without expert parallel as well" in why or "not proven" in why
 
 
 def _hunyuan_meta():

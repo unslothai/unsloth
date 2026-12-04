@@ -1102,6 +1102,9 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
             }
             // Not compositing paints on the CPU, also when WebKit turned it off itself (no variable).
             let launch = handle.state::<gpu_rendering::LaunchState>();
+            if policy_never {
+                launch.note_compositing_off();
+            }
             if policy_never && launch.note_cpu_painting() {
                 info!("GPU rendering: WebKitGTK is not compositing; cpu_painting=true");
             }
@@ -2620,6 +2623,7 @@ fn main() {
             native_file_dialogs::finish_native_file_save,
             native_file_dialogs::cancel_native_file_save,
             native_file_dialogs::save_native_file_from_url,
+            native_file_dialogs::finish_native_file_save_from_url,
             native_file_dialogs::pick_native_download_directory,
             native_file_dialogs::save_native_file_in_directory,
             native_file_dialogs::release_native_download_directory,

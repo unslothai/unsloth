@@ -245,6 +245,42 @@ def test_compute_loss_matches_trl(dpo_module, monkeypatch, case, reference):
 
 
 @needs_hook
+def test_padding_free_arg_reset_by_trl_keeps_fused_path(dpo_module, monkeypatch):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _batch(seed = 9)
+    results = []
+    for fused in (False, True):
+        model = _model(0)
+        trainer = _trainer(model, _model(1), padding_free = False)
+        trainer.args.padding_free = True
+        results.append(_run(trainer, model, batch, fused, dpo_module))
+    _same(*results)
+
+
+@needs_hook
+@pytest.mark.parametrize("arg", [True, False])
+def test_trainer_padding_free_declines(dpo_module, monkeypatch, arg):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    model = _model(0)
+    trainer = _trainer(model, _model(1), padding_free = True)
+    trainer.args.padding_free = arg
+    assert (
+        dpo_module.unsloth_fused_dpo_compute_loss_v1(
+            trainer, model, _batch(1), False, trl_semantics = TRL_SEMANTICS
+        )
+        is None
+    )
+
+
+def test_padding_free_falls_back_to_the_arg(dpo_module):
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(padding_free = True))
+    assert dpo_module._padding_free_active(trainer)
+    trainer.args.padding_free = False
+    assert not dpo_module._padding_free_active(trainer)
+    assert not dpo_module._padding_free_active(types.SimpleNamespace())
+
+
+@needs_hook
 def test_compute_loss_peft_reference(dpo_module, monkeypatch):
     peft = pytest.importorskip("peft")
     monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))

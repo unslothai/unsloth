@@ -3,7 +3,6 @@
 
 export { ModelSelector } from "./components/model-selector";
 export { FolderBrowser } from "./components/model-selector/folder-browser";
-export { invalidateLlamaFlagCatalog } from "./api/llama-flags";
 export { ModelRowMenu } from "./components/model-selector/model-row-menu";
 export {
   formatFootprintBytes,
@@ -11,7 +10,8 @@ export {
   ModelRow,
 } from "./components/model-selector/pickers";
 export {
-  makePinRank,
+  makeRepoPinRank,
+  pinCoversId,
   pinKey,
   usePinnedModelsStore,
 } from "./components/model-selector/pinned-models";
@@ -59,7 +59,7 @@ export type {
 } from "./components/model-selector";
 export { modelConfigInstanceKey } from "./model-config/config-signature";
 export { modelConfigDraftKey } from "./model-config/model-config-draft";
-export { splitQuantSuffix } from "./model-config/model-identity";
+export { ggufQuantLabel, splitQuantSuffix } from "./model-config/model-identity";
 export {
   clearModelConfigHandoff,
   createModelConfigHandoffRequestId,

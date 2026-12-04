@@ -80,6 +80,8 @@ class Query:
     ep: int = 1  # UNSLOTH_EP_SIZE
     fsdp2: bool = False
     vllm: bool = False
+    vllm_ep: bool = False
+    vllm_tp: bool = False
     pp_schedule: Optional[str] = None  # gpipe, 1f1b, interleaved1f1b
     attention: str = "sdpa"  # sdpa, eager, flash, flash_varlen, fa3, fa4, flex, flex_sparse
     compile: str = "eager"  # eager, block (Unsloth's per decoder layer torch.compile)
@@ -112,6 +114,10 @@ class Rule:
 
 def _rl(q):
     return q.trainer in ("dpo", "grpo", "other_rl")
+
+
+def _vllm_tp_shared(q):
+    return q.tp > 1 and q.pp == 1 and q.cp == 1 and q.ep == 1 and q.vllm_tp and q.mode == "lora"
 
 
 # UNSLOTH_CP_ROUTER_AUX=0 turns cp router aux off (refused again). Each family matched one process under Ulysses
@@ -243,14 +249,6 @@ RULES = (
         "packing = False, or drop pp",
     ),
     Rule(
-        "tp x packing",
-        "tensor parallel with packed / padding-free rows",
-        lambda q: q.tp > 1 and q.packing,
-        "packed rows under tensor parallel do not match one GPU (2-GPU Qwen3-0.6B LoRA: a different loss and "
-        "gradient on the same first batch, while unpacked rows match)",
-        "packing = False, or drop tp",
-    ),
-    Rule(
         "pp x mode",
         "pipeline parallel full finetuning",
         lambda q: q.pp > 1 and q.mode == "full",
@@ -318,6 +316,14 @@ RULES = (
         "(dp without fsdp) for another Muon",
     ),
     Rule(
+        "fsdp2 / tp x optimizer",
+        "4-bit AdamW (adamw_4bit_unsloth) under native FSDP2 or tensor parallel",
+        lambda q: (q.fsdp2 or q.tp > 1)
+        and ("adamw4bit" in q.optim or q.optim == "adamw_4bit_unsloth"),
+        "its 4-bit state and Triton kernels index whole local tensors, not DTensor shards",
+        "adamw_torch / adamw_8bit, or DDP (dp without fsdp) for adamw_4bit_unsloth",
+    ),
+    Rule(
         "fsdp2 x optimizer",
         "Adafactor under native FSDP2",
         lambda q: q.fsdp2 and "adafactor" in q.optim,
@@ -365,16 +371,18 @@ RULES = (
     Rule(
         "pp / tp x vLLM",
         "pipeline / tensor parallel with vLLM (fast_inference)",
-        lambda q: (q.pp > 1 or q.tp > 1) and q.vllm,
-        "vLLM needs the whole model on each rank",
-        "fast_inference = False, or drop tp / pp",
+        lambda q: (q.pp > 1 or q.tp > 1) and q.vllm and not _vllm_tp_shared(q),
+        "vLLM needs the whole model on each rank, except a tensor parallel vLLM engine over the tp ranks "
+        "(UNSLOTH_TP_SIZE with from_pretrained(fast_inference = True)) whose 16-bit shards LoRA training aliases",
+        "fast_inference = False, or drop tp / pp, or 16-bit LoRA with fast_inference loaded under UNSLOTH_TP_SIZE",
     ),
     Rule(
         "ep x vLLM",
         "expert parallel with vLLM (fast_inference)",
-        lambda q: q.ep > 1 and q.vllm,
-        "the vLLM LoRA sync gathers only DTensor adapters, and each rank holds its own experts' LoRA as local "
-        "parameters, so vLLM would get one rank's slice",
+        lambda q: q.ep > 1 and q.vllm and not q.vllm_ep,
+        "only an expert parallel vLLM engine (from_pretrained(fast_inference = True) under UNSLOTH_EP_SIZE on a "
+        "proven 16-bit family) gets each rank's experts' LoRA; any other vLLM engine holds every expert and its "
+        "LoRA sync would send one rank's slice",
         "fast_inference = False, or drop ep (DDP / UNSLOTH_FSDP2=1)",
     ),
     # Repeats parallel_env.parse_parallel_spec and ep_native.apply_expert_parallel, for the variables set alone.
@@ -393,6 +401,15 @@ RULES = (
         "models/ep_native.py apply_expert_parallel shards fused expert stacks by expert index and refuses a model "
         "with none (its reason follows the layout below)",
         "drop ep (DDP, or UNSLOTH_FSDP2=1, over the dp axis)",
+    ),
+    Rule(
+        "ep x memory",
+        "block swap (offload_layers) under expert parallel",
+        lambda q: q.ep > 1 and q.block_swap,
+        "block swap keeps decoder layers in host RAM behind placeholders it rebinds each step, while expert "
+        "parallel replaces each rank's expert parameters by its own slice (models/ep_native.py refuses it on "
+        "every rank); no run proves the two compose",
+        "offload_layers = 0 at load and in get_peft_model, or drop ep (DDP with offload_layers)",
     ),
 )
 
@@ -1305,11 +1322,12 @@ _MOE_EVIDENCE = {
     )
     * 2
     + ("eager: no compiled region",),
-    # 2 gloo ranks, DDP + ep_sync_expert_grads vs one process.
+    # 2 gloo ranks, DDP + ep_sync_expert_grads vs one process. llama4 / qwen3_vl_moe train expert LoRA factors
+    # swapped against vanilla PEFT's (zoo patches), cut by expert and saved as vanilla's like the others.
     **{
         (family, "lora+experts", False, "ep"): (_EP_FAMILY + f"[{family}]",) * 2
         + ("eager: no compiled region",)
-        for family in ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss")
+        for family in ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe")
     },
     ("gpt_oss", "qlora", False, "ep"): (
         "tests/test_ep_expert_lists_gloo.py::test_ep_gpt_oss_linear_lists_match_one_process"
@@ -1409,8 +1427,8 @@ def _moe_note(family, precision, aux, mode):
         # Not opened: micro-batches resolve at the first step (pp_env.resolve_microbatches), not in the layout.
         return (
             "with UNSLOTH_PP_MICROBATCHES=1 and gpipe it matched one process on 2 T4 (tiny and 128-wide Qwen3-MoE, "
-            "4-bit experts); more micro-batches are refused at the first step (the router loss would be summed "
-            "per micro-batch), and the registry cannot see the micro-batch count before then"
+            "4-bit experts); more micro-batches form the router loss over the whole batch under GPipe (the "
+            "default schedule runs it) and have only run on gloo with 16-bit experts"
         )
     if precision == "qlora":
         # Measured on one G4 (2 NCCL ranks sharing the card): qwen3_moe QLoRA under DDP equals one process over the
@@ -1733,7 +1751,8 @@ def _gated(query: Query) -> bool:
 
 def cell_status(query: Query) -> tuple:
     """("supported", cell) | ("unverified", reason) | ("single", None) for one axis alone or none."""
-    axes = sum(1 for n in (query.tp, query.pp, query.cp) if n > 1) + (query.dp > 1)
+    # ep counts beside dp (its ranks are data parallel too): ep with anything no cell covers is not "single".
+    axes = sum(1 for n in (query.tp, query.pp, query.cp, query.ep) if n > 1) + (query.dp > 1)
     for cell in CELLS:
         if cell.covers(query):
             missing = cell.missing()
@@ -1818,11 +1837,26 @@ def _torch_version():
     return (v.major, v.minor)
 
 
-def _sm():
+def _model_cuda_device(model):
+    parameters = getattr(model, "parameters", None)
+    if not callable(parameters):
+        return None
+    try:
+        for p in parameters():
+            if p.device.type == "cuda":
+                return p.device
+    except Exception:
+        pass
+    return None
+
+
+def _sm(model = None):
+    """Major compute capability of the model's CUDA card, else the current device's."""
     try:
         import torch
         if torch.cuda.is_available() and getattr(torch.version, "cuda", None):
-            return torch.cuda.get_device_capability()[0]
+            device = _model_cuda_device(model)
+            return torch.cuda.get_device_capability(device)[0]
     except Exception:
         pass
     return None
@@ -2222,7 +2256,11 @@ def _optimizer_name(args, optimizer = None):
             return "torch.optim.muon"
         return type(inner).__name__.lower()
     optim = getattr(args, "optim", "") if args is not None else ""
-    return str(getattr(optim, "value", optim) or "").lower()
+    optim = str(getattr(optim, "value", optim) or "").lower()
+    optim_args = str(getattr(args, "optim_args", None) or "").replace(" ", "")
+    if optim == "adamw_torch" and ",unsloth_adamw_4bit=" in f",{optim_args}":
+        return "adamw_4bit_unsloth"
+    return optim
 
 
 def query_from(
@@ -2262,7 +2300,7 @@ def query_from(
         packing = packing,
         cp_backend = backend,
         torch = _torch_version(),
-        sm = _sm(),
+        sm = _sm(model),
         dp = getattr(layout, "dp", 1),
         tp = getattr(layout, "tp", 1),
         pp = getattr(layout, "pp", 1),
@@ -2272,6 +2310,11 @@ def query_from(
         vllm = bool(
             getattr(model, "vllm_engine", None) is not None or getattr(args, "use_vllm", False)
         ),
+        vllm_ep = getattr(getattr(model, "vllm_engine", None), "_unsloth_expert_parallel", None)
+        == getattr(layout, "ep", 1),
+        vllm_tp = getattr(layout, "tp", 1) > 1
+        and getattr(getattr(model, "vllm_engine", None), "_unsloth_tensor_parallel", None)
+        == getattr(layout, "tp", 1),
         pp_schedule = getattr(layout, "schedule", None) if getattr(layout, "pp", 1) > 1 else None,
         attention = _attention(
             model, packing, inkling2_cp = cp_size > 1 and family in ("inkling2", "inkling2_loop")
@@ -2324,8 +2367,10 @@ def check_layout(
     the rules and feature declarations only (the model and trainer are not known yet)."""
     size = cp if cp is not None else getattr(layout, "cp", 1)
     if size > 1 and cp_backend in (None, "auto"):
-        from .context_parallel import resolve_cp_backend
-        cp_backend = resolve_cp_backend("auto", size, model, tp = getattr(layout, "tp", 1))
+        from .context_parallel import packs_rows, resolve_cp_backend
+        cp_backend = resolve_cp_backend(
+            "auto", size, model, tp = getattr(layout, "tp", 1), packed = packs_rows(args)
+        )
     check(
         query_from(layout, trainer_cls, model, args, cp, cp_backend, optimizer, peft_config),
         cells = cells,

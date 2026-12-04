@@ -4,6 +4,7 @@
 """Each tests/ directory is claimed by exactly one Repo tests (CPU) shard, the third a catch-all."""
 
 import fnmatch
+import re
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _BACKEND_CI = REPO_ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
-# The multi-rank shards live in their own path-filtered workflow; both matrices together are
-# Repo tests (CPU), so every check below reads both.
+# Multi-rank shards are in a separate path-filtered workflow; checks below read both matrices.
 _DISTRIBUTED_CI = REPO_ROOT / ".github" / "workflows" / "distributed-cpu-ci.yml"
 _SHARD_JOBS = ((_BACKEND_CI, "repo-cpu-tests"), (_DISTRIBUTED_CI, "distributed-cpu-tests"))
 _TESTS_DIR = REPO_ROOT / "tests"
@@ -86,8 +86,7 @@ def _claiming_shards(path: str, shards: dict) -> list:
     """Which shards would collect `path`, by pytest's own root-and-ignore rules."""
     claiming = []
     for name, (roots, ignores) in shards.items():
-        # A file root (the shell expands tests/test_x*.py into file arguments) is collected even when an
-        # --ignore / --ignore-glob matches it: pytest applies those only while recursing into directories.
+        # --ignore only prunes while recursing into dirs, so a file root is collected anyway.
         if any(root.endswith(".py") and _covers(root, path) for root in roots):
             claiming.append(name)
             continue
@@ -136,8 +135,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         assert not doubled, f"these files are collected by more than one shard: {doubled}"
 
     def test_a_brand_new_top_level_directory_is_claimed(self):
-        """The property the catch-all exists for: a directory nobody has heard of yet still
-        runs, without a workflow edit."""
+        """The catch-all lets a new directory under tests/ run without a workflow edit."""
         claiming = _claiming_shards("tests/a_directory_added_tomorrow/test_new.py", _shards())
         assert claiming == ["rest"], (
             "a new directory under tests/ must land in the catch-all shard, and only there; "
@@ -156,8 +154,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
 
 class TestEveryGlobRootMatchesAFile:
     def test_no_shard_hands_pytest_an_unexpanded_pattern(self):
-        """bash passes an unmatched glob through literally and pytest then fails the whole shard on
-        the missing path, so a split must not empty any glob."""
+        """Unmatched glob reaches pytest as is and fails the shard; no split may empty a glob."""
         files = _test_files()
         empty = [
             (name, root)
@@ -175,8 +172,7 @@ class TestEveryGlobRootMatchesAFile:
 
 class TestTheSplitKeepsTheSelectionItInherited:
     def test_the_deselected_hub_tests_stay_deselected(self):
-        """Both hit huggingface_hub for live model existence checks. The deselect only acts in
-        the shard that collects their file, so it is checked there, not anywhere in the matrix."""
+        """Both hit huggingface_hub live; the deselect acts only in the file's own shard."""
         owners = _claiming_shards("tests/test_model_registry.py", _shards())
         assert len(owners) == 1, f"tests/test_model_registry.py is collected by {owners}"
         selection = _selection_text(owners[0])
@@ -190,8 +186,7 @@ class TestTheSplitKeepsTheSelectionItInherited:
             )
 
     def test_every_shard_keeps_the_marker_filter(self):
-        """`server` needs a studio venv and `e2e` needs the network. The filter is on the
-        shared step rather than per shard, so it is checked there."""
+        """`server` needs studio venv, `e2e` the network; the filter sits on the shared step."""
         step = _shard_pytest_step()
         assert "-m 'not server and not e2e'" in step["run"]
 
@@ -205,8 +200,7 @@ class TestTheSplitKeepsTheSelectionItInherited:
         assert "--timeout-method=thread" in run
 
     def test_the_split_out_shards_run_the_same_step_and_install(self):
-        """The multi-rank shards moved workflows, not behaviour: same pytest step, same
-        install, same environment, so a shard means the same thing in either file."""
+        """Multi-rank shards moved workflows only: same pytest step, install and environment."""
 
         def named(path, job):
             return {
@@ -219,16 +213,78 @@ class TestTheSplitKeepsTheSelectionItInherited:
         for name in (
             "Repo tests (CPU, auto-discovered)",
             "Install deps (shared shape with backend pytest job)",
-            "Install the pinned ruff-unsloth (formatter fixed-point guard)",
         ):
             assert name in distributed, f"distributed-cpu-ci.yml lost the {name!r} step"
             for field in ("run", "env"):
-                assert backend[name].get(field) == distributed[name].get(
-                    field
-                ), f"{name!r} differs between the two workflows in {field!r}"
+                ours, theirs = backend[name].get(field), distributed[name].get(field)
+                if field == "run" and name.startswith("Install deps"):
+                    ours = _without_sentence_transformers(ours)
+                assert ours == theirs, f"{name!r} differs between the two workflows in {field!r}"
         jobs = [_workflow(path)["jobs"][job] for path, job in _SHARD_JOBS]
         for field in ("runs-on", "timeout-minutes", "name"):
             assert jobs[0][field] == jobs[1][field], f"the two jobs differ in {field!r}"
+
+    def test_the_split_out_shards_skip_what_only_backend_tests_use(self):
+        """Every distributed job paid for a pip cache restore (uv installs without it), node and the
+        pinned ruff-unsloth, which only Backend CI's suites use. Bringing one back must come with a
+        multi-rank test that needs it."""
+        steps = _workflow(_DISTRIBUTED_CI)["jobs"]["distributed-cpu-tests"]["steps"]
+        uses = [str(step.get("uses", "")) for step in steps]
+        runs = "\n".join(str(step.get("run", "")) for step in steps)
+        assert not any(u.endswith("pip-cache-restore") or "setup-node" in u for u in uses), uses
+        assert "ruff-unsloth" not in runs and "run_ruff_format" not in runs
+        selected = TestTheDistributedWorkflowSeesWhatItsTestsRead()._shard_files()
+        assert selected and "tests/test_formatter_fixed_point.py" not in selected
+        for path in selected:
+            text = (REPO_ROOT / path).read_text(encoding = "utf-8")
+            assert not re.search(r"shutil\.which\(\s*[\'\"](?:node|npm|ruff)", text), path
+
+
+def _without_sentence_transformers(run: str) -> str:
+    """Backend CI's install as the distributed shards run it: the same, minus sentence-transformers.
+
+    It pulls in scikit-learn and scipy, which transformers then imports in every process (about 2.7 of
+    13.5 CPU s per `import unsloth`, paid by every rank), and only Backend CI's
+    tests/test_st_modules_json_trust_gate.py uses it."""
+    lines = run.split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        line = lines[i]
+        if line.strip().startswith("# sentence-transformers rides the transformers pin"):
+            i += 2  # the comment's second line
+            continue
+        out.append(line.replace(" sentence-transformers", ""))
+        i += 1
+    return "\n".join(out)
+
+
+class TestTheDistributedInstallLeavesOutSentenceTransformers:
+    def test_no_shard_test_imports_what_it_brought(self):
+        """Dropping sentence-transformers also drops scikit-learn and scipy; a multi-rank test importing
+        one of them would skip or fail here instead of running."""
+        import ast
+
+        selected = TestTheDistributedWorkflowSeesWhatItsTestsRead()._shard_files()
+        assert selected
+        banned = {"sentence_transformers", "sklearn", "scipy"}
+        for path in selected:
+            tree = ast.parse((REPO_ROOT / path).read_text(encoding = "utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                    names = [node.module]
+                else:
+                    continue
+                hit = {name.split(".", 1)[0] for name in names} & banned
+                assert (
+                    not hit
+                ), f"{path} imports {sorted(hit)}, which distributed-cpu-ci.yml no longer installs"
+
+    def test_the_install_has_no_sentence_transformers(self):
+        steps = _workflow(_DISTRIBUTED_CI)["jobs"]["distributed-cpu-tests"]["steps"]
+        runs = "\n".join(str(step.get("run", "")) for step in steps)
+        assert "sentence-transformers" not in runs and "sentence_transformers" not in runs
 
 
 class TestTheDistributedShardsForkTheirRanks:
