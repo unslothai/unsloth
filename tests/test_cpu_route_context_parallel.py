@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from real_accelerator import hide_accelerators
 
 _ROOT = Path(__file__).resolve().parents[1]
 _REPO = "trl-internal-testing/tiny-Qwen3ForCausalLM"
@@ -26,7 +27,7 @@ def _env(extra = None):
         and not k.startswith("UNSLOTH_CP_")
         and k != "UNSLOTH_PARALLEL"
     }
-    env["CUDA_VISIBLE_DEVICES"] = ""
+    hide_accelerators(env)
     env["UNSLOTH_FORCE_CPU"] = "1"
     env["OMP_NUM_THREADS"] = "2"
     env["TOKENIZERS_PARALLELISM"] = "false"

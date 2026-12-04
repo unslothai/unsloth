@@ -21,6 +21,8 @@ import pickle
 import sys
 import time
 
+from real_accelerator import HIDDEN_ACCELERATORS
+
 ENABLE_ENV = "UNSLOTH_TEST_RANK_ZYGOTE"
 STATS_ENV = "UNSLOTH_TEST_RANK_ZYGOTE_STATS"
 _SPEC_ENV = "_UNSLOTH_RANK_ZYGOTE_SPEC"
@@ -56,7 +58,12 @@ _RANK_NEUTRAL_READS = {
     ),
 }
 # Read by the CUDA / ROCm runtimes outside os.environ, so compared whatever the recorder saw.
-_DEVICE_MASKS = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+_DEVICE_MASKS = (
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "ZE_AFFINITY_MASK",
+)
 # Environment scans during the import that only look at names with a prefix: (scanning function) -> prefix.
 _PREFIX_SCANS = {
     "unsloth_zoo/disk_utils.py:is_colab_environment": "COLAB_",
@@ -301,7 +308,7 @@ def _early_differs(zygote):
     if early is None:
         return None  # still importing: the rank itself checks when it starts
     env = dict(os.environ)
-    env["CUDA_VISIBLE_DEVICES"] = ""
+    env.update(HIDDEN_ACCELERATORS)
     for key, value in early.items():
         if env.get(key) != value and key not in _DEVICE_MASKS:
             return key
@@ -364,7 +371,7 @@ def _world_arg(process_obj):
 def _zygote_for(process_obj, mode):
     """The zygote whose import environment matches what this rank is expected to have, started if needed."""
     env = dict(os.environ)
-    env["CUDA_VISIBLE_DEVICES"] = ""  # what every gloo test module sets in its ranks before torch
+    env.update(HIDDEN_ACCELERATORS)  # what every gloo test module sets in its ranks before torch
     guess = _env_args(process_obj)
     inputs = None
     for zygote in _servers.values():

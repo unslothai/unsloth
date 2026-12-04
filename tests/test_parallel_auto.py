@@ -15,7 +15,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()  # spawned gloo ranks: CPU only, also on GPU / XPU hosts
 
 import importlib  # noqa: E402
 import sys  # noqa: E402

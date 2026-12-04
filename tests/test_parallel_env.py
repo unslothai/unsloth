@@ -1926,3 +1926,106 @@ def test_default_schedule_resolved_in_the_layout(clean_env, schedule, microbatch
     layout = pe.read_layout()
     assert layout.schedule == expect
     assert layout.schedule_auto is auto
+
+
+@pytest.mark.parametrize(
+    "cuda, xpu, force_cpu, allow_cpu, expect",
+    [
+        (True, True, False, False, "cuda"),
+        (False, True, False, False, "xpu"),
+        (False, False, False, False, None),
+        (False, True, True, False, None),
+        (True, False, True, False, None),
+        (True, False, True, True, "cuda"),
+        (False, True, True, True, "xpu"),
+    ],
+)
+def test_local_accelerator_is_cuda_then_xpu(clean_env, cuda, xpu, force_cpu, allow_cpu, expect):
+    from unsloth import parallel_env as pe
+
+    clean_env.setattr(torch.cuda, "is_available", lambda: cuda)
+    clean_env.setattr(torch.xpu, "is_available", lambda: xpu, raising = False)
+    for name, on in (("UNSLOTH_FORCE_CPU", force_cpu), ("UNSLOTH_ALLOW_CPU", allow_cpu)):
+        if on:
+            clean_env.setenv(name, "1")
+        else:
+            clean_env.delenv(name, raising = False)
+    assert pe._local_accelerator(torch) == expect
+
+
+@pytest.mark.parametrize(
+    "cuda, xpu, force_cpu, backend, device",
+    [
+        (False, True, False, "cpu:gloo,xpu:xccl", "xpu"),
+        (True, False, False, "nccl", "cuda"),
+        (False, False, False, "gloo", "cpu"),
+        (False, True, True, "gloo", "cpu"),
+        (True, False, True, "gloo", "cpu"),
+    ],
+)
+def test_mesh_builds_the_process_group_and_mesh_on_the_rank_device(
+    clean_env, cuda, xpu, force_cpu, backend, device
+):
+    from torch.distributed import device_mesh
+    from unsloth import nccl_env
+    from unsloth import parallel_env as pe
+
+    calls = {}
+    clean_env.delenv("UNSLOTH_ALLOW_CPU", raising = False)
+    if force_cpu:
+        clean_env.setenv("UNSLOTH_FORCE_CPU", "1")
+    else:
+        clean_env.delenv("UNSLOTH_FORCE_CPU", raising = False)
+    clean_env.setenv("LOCAL_RANK", "1")
+    clean_env.setattr(torch.cuda, "is_available", lambda: cuda)
+    clean_env.setattr(torch.xpu, "is_available", lambda: xpu, raising = False)
+    for name in ("cuda", "xpu"):
+        clean_env.setattr(
+            getattr(torch, name),
+            "set_device",
+            lambda i, name = name: calls.setdefault("set_device", (name, i)),
+            raising = False,
+        )
+    clean_env.setattr(torch.distributed, "is_initialized", lambda: "backend" in calls)
+    clean_env.setattr(torch.distributed, "get_world_size", lambda *a: 2)
+    clean_env.setattr(torch.distributed, "get_rank", lambda *a: 0)
+    clean_env.setattr(
+        nccl_env, "init_default_process_group", lambda b, **k: calls.setdefault("backend", b)
+    )
+    clean_env.setattr(
+        device_mesh, "init_device_mesh", lambda d, shape, **k: calls.setdefault("mesh", (d, shape))
+    )
+    layout = pe.ParallelLayout(tp = 2, dp = 1, world = 2, fsdp2 = False)
+    clean_env.setattr(layout, "check_backend", lambda: None)
+    layout.mesh()
+    assert calls["backend"] == backend
+    assert calls["mesh"] == (device, (2,))
+    assert calls.get("set_device") == (None if device == "cpu" else (device, 1))
+
+
+@pytest.mark.parametrize("kind", ["cuda", "xpu"])
+@pytest.mark.parametrize(
+    "device_map, index",
+    [
+        (lambda kind: None, 3),
+        (lambda kind: "auto", 3),
+        (lambda kind: 1, 1),
+        (lambda kind: f"{kind}:1", 1),
+        (lambda kind: torch.device(kind, 1), 1),
+        (lambda kind: {"": 1}, 1),
+        (lambda kind: {"": f"{kind}:1"}, 1),
+    ],
+    ids = ["none", "auto", "int", "str", "device", "dict-int", "dict-str"],
+)
+def test_load_device_honors_an_explicit_device_on_cuda_and_xpu(clean_env, kind, device_map, index):
+    import types
+
+    from unsloth.models import tp_native
+
+    clean_env.setattr(getattr(torch, kind), "current_device", lambda: 3, raising = False)
+    device_map = device_map(kind)
+    mesh = types.SimpleNamespace(device_type = kind)
+    assert tp_native._load_device(device_map, mesh) == torch.device(kind, index)
+    assert tp_native._load_device(
+        device_map, types.SimpleNamespace(device_type = "cpu")
+    ) == torch.device("cpu")
