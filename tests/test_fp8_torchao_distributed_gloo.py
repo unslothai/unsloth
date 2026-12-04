@@ -149,10 +149,15 @@ def _fsdp_case(native, rank, shard_frozen):
     return res
 
 
+def _shard1_on_float8(p):
+    from torch.distributed.tensor import Shard
+    return Shard(1) if "Float8Tensor" in type(p).__name__ else None
+
+
 def _fsdp_sharded_case(
     native,
     rank,
-    ignore_one = False,
+    variant = None,
 ):
     """UNSLOTH_FSDP2_SHARD_PACKED=1 on the sharded layout: each rank keeps half of every FP8 weight's
     codes and scales, the gathered weights are bitwise the loaded ones and train like one process."""
@@ -166,11 +171,14 @@ def _fsdp_sharded_case(
         names[id(p)]: (p.qdata.view(torch.uint8).clone(), p.scale.clone(), p.qdata.numel())
         for p in _fp8_weights(model)
     }
+    ignore_one = variant == "ignore_one"
     kept = _fp8_weights(model)[0] if ignore_one else None
     cfg = native.FSDP2Config(
         param_dtype = torch.float32,
         shard_frozen = True,
         ignored_params = {kept} if ignore_one else None,
+        # Shard(1) on FP8 weights: unsupported by ShardableFloat8Tensor, so they stay replicated.
+        shard_placement_fn = _shard1_on_float8 if variant == "shard1" else None,
     )
     model = native.shard_model(model, cfg)
     kept_name = names[id(kept)] if ignore_one else None
@@ -387,12 +395,16 @@ def test_fsdp2_keeps_float8tensor_replicated_and_matches_one_process(shard_froze
         assert r["grad_diff"] < 1e-5, (rank, r)
 
 
-@pytest.mark.parametrize("ignore_one", [False, True])
-def test_fsdp2_shards_float8tensor_when_asked_and_matches_one_process(ignore_one):
-    results = _run("fsdp_sharded", ignore_one)
+@pytest.mark.parametrize("variant", [None, "ignore_one", "shard1"])
+def test_fsdp2_shards_float8tensor_when_asked_and_matches_one_process(variant):
+    results = _run("fsdp_sharded", variant)
     for rank, r in results.items():
         assert r["wrap"] == "ok", (rank, r)
-        if ignore_one:
+        if variant == "shard1":
+            assert r["fp8_sharded"] == 0, (rank, r)
+            assert r["grad_diff"] < 1e-5, (rank, r)
+            continue
+        if variant == "ignore_one":
             # A weight in FSDP2Config.ignored_params stays replicated.
             assert r["kept_replicated"], (rank, r)
             assert r["fp8_sharded"] == r["fp8_total"] - 1 > 0, (rank, r)

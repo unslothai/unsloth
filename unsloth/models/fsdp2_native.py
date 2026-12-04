@@ -2844,6 +2844,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             torchao_fp8 = _shardable_float8_tensors(
                 model, fp8, units + list(extra_units), _shard_world(mesh)
             ) - set(config.ignored_params or ())
+            if config.shard_placement_fn is not None:
+                # ShardableFloat8Tensor only splits dim 0.
+                torchao_fp8 = {
+                    p for p in torchao_fp8 if getattr(config.shard_placement_fn(p), "dim", 0) == 0
+                }
             fp8 = {p for p in fp8 if not _is_torchao_float8_weight(p)}
             candidates = packed | fp8
             if shard_packed is None:
