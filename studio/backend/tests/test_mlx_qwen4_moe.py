@@ -273,6 +273,41 @@ def test_mlx_vlm_builds_the_vision_tower():
         VisionModel(vc)
 
 
+def test_mlx_lm_layout_keeps_the_vision_tower_keys():
+    import mlx.nn as nn
+
+    class _Stub:
+        language_model = nn.Module()
+
+    weights = {
+        "model.layers.0.mlp.gate.weight": mx.zeros((2, 2)),
+        "model.layers.0.self_attn.q_norm.weight": mx.ones((2,)),
+        "lm_head.weight": mx.zeros((2, 2)),
+        "vision_tower.blocks.0.attn.qkv.weight": mx.ones((6, 2)),
+        "vision_tower.blocks.0.norm1.weight": mx.ones((2,)),
+        "model.visual.merger.norm.weight": mx.ones((2,)),
+    }
+    assert Q._is_mlx_lm_layout(weights)
+    out = Q._from_mlx_lm_layout(_Stub(), weights)
+    assert set(out) == {
+        "language_model.model.layers.0.mlp.gate.weight",
+        "language_model.model.layers.0.self_attn.q_norm.weight",
+        "language_model.lm_head.weight",
+        "vision_tower.blocks.0.attn.qkv.weight",
+        "vision_tower.blocks.0.norm1.weight",
+        "model.visual.merger.norm.weight",
+    }
+    # Folded text norms unfold (1 -> 0); vision norms pass through.
+    np.testing.assert_array_equal(
+        np.array(out["language_model.model.layers.0.self_attn.q_norm.weight"]), 0
+    )
+    np.testing.assert_array_equal(np.array(out["vision_tower.blocks.0.norm1.weight"]), 1)
+    assert (
+        out["vision_tower.blocks.0.attn.qkv.weight"]
+        is weights["vision_tower.blocks.0.attn.qkv.weight"]
+    )
+
+
 @needs_vlm
 def test_mlx_vlm_text_config_reads_what_transformers_writes():
     if _has("mlx_vlm.models.qwen4_moe"):
