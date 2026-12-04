@@ -6367,6 +6367,22 @@ def _spec_start_failure(output: str) -> tuple[str, str]:
     )
 
 
+# llama.cpp's graph_reserve failure: the compute buffer did not fit.
+_COMPUTE_BUFFER_ALLOC_FAILED_RE = re.compile(
+    r"failed to allocate compute (?:pp )?buffers", re.IGNORECASE
+)
+# Frames and log prefixes of the vision projector loader (libmtmd / clip).
+_PROJECTOR_LOAD_RE = re.compile(r"\bmtmd_|\bclip_|clip\.cpp|clip_model_loader", re.IGNORECASE)
+
+
+def _projector_memory_failure(output: str) -> bool:
+    """A GPU allocation failure while the vision projector was loading: the text model was up."""
+    text = output or ""
+    return LlamaCppBackend._is_gpu_memory_start_failure(text) and bool(
+        _PROJECTOR_LOAD_RE.search(text)
+    )
+
+
 def _target_failed_before_drafter(output: str, drafter_path: Optional[str]) -> bool:
     """The target context loads before the drafter, so its OOM is not the drafter's fault."""
     if not drafter_path or "loading draft model" in output:
@@ -36995,9 +37011,14 @@ class LlamaCppBackend:
                         healthy = _spawn_and_wait(cmd, label = "-single-seq")
 
                 # FA kernels hard-crash on some ROCm builds; retry FA-off before dropping vision or MTP.
+                # An abort after a GPU allocation failure is out of memory, not the FA kernel:
+                # FA off only grows the compute buffer, so that crash never takes this rung.
+                _projector_oom = False
                 if not healthy and not _load_cancelled():
                     _proc_snap3 = self._process  # snapshot: re-reading races the teardown
                     _fa_rc = _proc_snap3.poll() if _proc_snap3 is not None else None
+                    _crash_out = "\n".join(self._stdout_lines)
+                    _projector_oom = launched_with_mmproj and _projector_memory_failure(_crash_out)
                     _fa_cmd = (
                         self._with_flash_attn_off(
                             _last_spawn_cmd,
@@ -37005,8 +37026,10 @@ class LlamaCppBackend:
                             draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
                         )
                         if self._is_signal_crash(_fa_rc)
+                        and not self._is_gpu_memory_start_failure(_crash_out)
                         else None
                     )
+                    _pre_flash_cmd = list(_last_spawn_cmd)
                     if _fa_cmd is not None:
                         logger.warning(
                             "llama-server hard-crashed at startup (exit %s) with "
@@ -37036,6 +37059,22 @@ class LlamaCppBackend:
                         _flash_attn_known_off = True
                         cmd = _fa_cmd
                         healthy = _spawn_and_wait(_fa_cmd, label = "-noflash")
+                        if (
+                            not healthy
+                            and not _load_cancelled()
+                            and _COMPUTE_BUFFER_ALLOC_FAILED_RE.search(
+                                "\n".join(self._stdout_lines)
+                            )
+                        ):
+                            # FA off grew the compute buffer past the card: it was not the cause,
+                            # so every later rung goes back to the flash-attention launch.
+                            logger.info(
+                                "The --flash-attn off retry ran out of memory for its compute "
+                                "buffer; later retries keep flash attention on."
+                            )
+                            cmd = _pre_flash_cmd
+                            _last_spawn_cmd = list(_pre_flash_cmd)
+                            _flash_attn_known_off = False
 
                 # MTP from Unsloth's spec flags or the user's (extra_args
                 # --spec-type / LLAMA_ARG_SPEC_TYPE). The env survives to the child only
@@ -37129,6 +37168,9 @@ class LlamaCppBackend:
                     and not _target_failed_before_drafter(
                         "\n".join(self._stdout_lines), launch_mtp_draft_path
                     )
+                    # The projector ran out of GPU memory after the text model loaded: the
+                    # drafter is not the cause, so go straight to the projector on CPU.
+                    and not _projector_oom
                 ):
                     _spec_cpu_replay_cmd = list(_last_spawn_cmd)
                     # Launched without spec group; keep MTP only in requested state or the next Apply repeats the crash.
