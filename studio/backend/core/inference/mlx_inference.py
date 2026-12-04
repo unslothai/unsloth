@@ -8762,7 +8762,9 @@ class MLXInferenceBackend:
                 self._tokenizer, prompt, reasoning_channel_markers
             )
             think_close_survives = (
-                bool(tools) or tool_protocol_active or reasoning_channel_markers is not None
+                bool(tools)
+                or tool_protocol_active
+                or reasoning_channel_markers is not None
                 or keeps_think_close
             ) and decoder_preserves_token(
                 self._tokenizer, "</think>", reasoning_control_tokens(reasoning_channel_markers)
@@ -9131,8 +9133,7 @@ class MLXInferenceBackend:
                 self._tokenizer, prompt, reasoning_channel_markers
             )
             think_close_survives = (
-                bool(tools) or tool_protocol_active or preserve_native_channels
-                or keeps_think_close
+                bool(tools) or tool_protocol_active or preserve_native_channels or keeps_think_close
             ) and decoder_preserves_token(
                 self._tokenizer, "</think>", reasoning_control_tokens(reasoning_channel_markers)
             )
