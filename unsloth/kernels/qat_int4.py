@@ -345,7 +345,7 @@ def supported(merged, W, group_size):
         and W.dtype in _OUT_DTYPES
         and isinstance(group_size, int)
         and (
-            (group_size == 0 and W.shape[1] > 1)
+            (group_size == 0 and W.shape[1] > 1)  # torchao's PerAxis needs > 1 column
             or (
                 16 <= group_size <= 1024
                 and group_size & (group_size - 1) == 0
