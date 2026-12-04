@@ -7190,17 +7190,13 @@ def _patch_async_distill_head_matmul(module):
 _ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
     "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
 )
-# The same empty-teacher branch keeps the loss connected with `(sum) * 0.0`, which is NaN once the sum overflows
-# (fp16 hidden states: a 4096 x 2048 sum at 0.01 is inf). An empty slice's sum is 0, still connected, grads 0.
+# Same branch: `(sum) * 0.0` is NaN once an fp16 sum overflows; an empty slice's sum is 0 and stays connected.
 _ASYNC_DISTILL_EMPTY_TEACHER_LOSS = (
     (
         "loss = (hidden_states.sum() + lm_head_weight.sum()) * 0.0",
-        "loss = hidden_states.reshape(-1)[:0].sum() + lm_head_weight.reshape(-1)[:0].sum()",
+        "loss = hidden_states[:0].sum() + lm_head_weight[:0].sum()",
     ),
-    (
-        "loss = loss + lm_head_bias.sum() * 0.0",
-        "loss = loss + lm_head_bias.reshape(-1)[:0].sum()",
-    ),
+    ("loss = loss + lm_head_bias.sum() * 0.0", "loss = loss + lm_head_bias[:0].sum()"),
 )
 
 
