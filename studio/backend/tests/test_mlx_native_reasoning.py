@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native renderer reasoning survives MLX capture, the real worker reply, and status."""
+"""Native renderer capabilities survive MLX capture, the real worker reply, and status."""
 
 import asyncio
 import json
@@ -22,6 +22,7 @@ NATIVE_REASONING = {
     "preserve_thinking_default": True,
     "reasoning_effort_default": "high",
 }
+NATIVE_TOOLS = {"supports_tools": True, "replays_reasoning_content": True}
 
 
 class Qwen4Tokenizer:
@@ -88,6 +89,7 @@ def test_native_reasoning_capture_does_not_invent_a_jinja_template():
 
     info = backend.models[MODEL_ID]["chat_template_info"]
     assert info.get("native_reasoning_flags") == NATIVE_REASONING
+    assert info.get("native_tool_capabilities") == NATIVE_TOOLS
     assert info["template"] is None
     assert info["has_template"] is False
     assert "supports_tools" not in info["native_reasoning_flags"]
@@ -111,6 +113,7 @@ def test_native_reasoning_survives_the_real_worker_load_reply(monkeypatch):
     assert model_info["is_mlx"] is True
     info = model_info["chat_template_info"]
     assert info.get("native_reasoning_flags") == NATIVE_REASONING
+    assert info.get("native_tool_capabilities") == NATIVE_TOOLS
     assert info["template"] is None
     assert json.loads(json.dumps(info)) == info
 
@@ -121,7 +124,7 @@ def test_native_worker_metadata_reaches_the_route_classifier(monkeypatch):
     model_info = _loaded_info(monkeypatch)
     flags, template = _sf_rendered_features(_route_backend(model_info), model_info)
 
-    assert flags == {**NATIVE_REASONING, "supports_tools": False}
+    assert flags == {**NATIVE_REASONING, "supports_tools": True}
     assert template is None
 
 
@@ -145,7 +148,7 @@ def test_native_worker_metadata_reaches_inference_status(monkeypatch):
     assert response.is_mlx is True
     for name, expected in NATIVE_REASONING.items():
         assert getattr(response, name) == expected, name
-    assert response.supports_tools is False
+    assert response.supports_tools is True
     assert response.chat_template is None
 
 
@@ -153,8 +156,9 @@ def test_native_worker_metadata_reaches_inference_status(monkeypatch):
     "template, reasoning_fallback",
     [
         (PLAIN_TEMPLATE, True),
+        (PLAIN_TEMPLATE, False),
+        ("", True),
         ("{% if enable_thinking %}<think>{% endif %}", True),
-        (None, False),
     ],
 )
 def test_native_metadata_does_not_widen_an_explicit_template(template, reasoning_fallback):
@@ -167,12 +171,64 @@ def test_native_metadata_does_not_widen_an_explicit_template(template, reasoning
             "chat_template_info": {
                 "template": None,
                 "native_reasoning_flags": NATIVE_REASONING,
+                "native_tool_capabilities": NATIVE_TOOLS,
             },
         }
     )
     flags = _detect_safetensors_features(backend, template, reasoning_fallback = reasoning_fallback)
 
     assert flags == detect_reasoning_flags(template, model_identifier = MODEL_ID)
+
+
+def test_native_tools_do_not_depend_on_reasoning_fallback(monkeypatch):
+    from core.inference.llama_cpp import detect_reasoning_flags
+    from routes.inference import _detect_safetensors_features
+
+    model_info = _loaded_info(monkeypatch)
+    flags = _detect_safetensors_features(_route_backend(model_info), None, reasoning_fallback = False)
+
+    assert flags == {
+        **detect_reasoning_flags(None, model_identifier = MODEL_ID),
+        "supports_tools": True,
+    }
+
+
+def test_reasoning_metadata_alone_does_not_advertise_tools():
+    from routes.inference import _detect_safetensors_features
+
+    backend = _route_backend(
+        {
+            "is_mlx": True,
+            "chat_template_info": {
+                "template": None,
+                # Only the dedicated tool capability is authoritative for tools.
+                "native_reasoning_flags": {**NATIVE_REASONING, "supports_tools": True},
+            },
+        }
+    )
+
+    flags = _detect_safetensors_features(backend, None)
+
+    assert flags == {**NATIVE_REASONING, "supports_tools": False}
+
+
+@pytest.mark.parametrize("rejected", [False, True], ids = ["applied", "rejected"])
+def test_native_tools_follow_the_rendered_override(monkeypatch, rejected):
+    from core.inference.llama_cpp import detect_reasoning_flags
+    from routes.inference import _sf_rendered_features
+
+    model_info = _loaded_info(monkeypatch)
+    model_info["chat_template_override_requested"] = PLAIN_TEMPLATE
+    model_info["chat_template_override_reason"] = "no replaceable template" if rejected else None
+
+    flags, template = _sf_rendered_features(_route_backend(model_info), model_info)
+
+    if rejected:
+        assert flags == {**NATIVE_REASONING, "supports_tools": True}
+        assert template is None
+    else:
+        assert flags == detect_reasoning_flags(PLAIN_TEMPLATE, model_identifier = MODEL_ID)
+        assert template == PLAIN_TEMPLATE
 
 
 def test_capture_profiles_the_selected_processor_not_its_native_tokenizer():
@@ -186,6 +242,7 @@ def test_capture_profiles_the_selected_processor_not_its_native_tokenizer():
 
     info = backend.models[MODEL_ID]["chat_template_info"]
     assert not info.get("native_reasoning_flags")
+    assert not info.get("native_tool_capabilities")
     assert info["template"] == PLAIN_TEMPLATE
 
 
@@ -199,3 +256,15 @@ def test_capture_does_not_advertise_reasoning_for_unverified_renderers(known_cla
 
     info = backend.models[MODEL_ID]["chat_template_info"]
     assert not info.get("native_reasoning_flags")
+    assert not info.get("native_tool_capabilities")
+
+
+def test_capture_does_not_inherit_tools_through_a_callable_override():
+    tokenizer = Qwen4Tokenizer()
+    tokenizer._chat_template = lambda *_args, **_kwargs: "custom renderer"
+    backend = _backend(tokenizer = tokenizer)
+    backend._populate_chat_template_info(MODEL_ID)
+
+    info = backend.models[MODEL_ID]["chat_template_info"]
+    assert not info.get("native_reasoning_flags")
+    assert not info.get("native_tool_capabilities")

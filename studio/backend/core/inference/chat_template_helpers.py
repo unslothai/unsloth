@@ -1331,8 +1331,8 @@ def chat_render_target(processor, tokenizer = None):
     return processor
 
 
-def native_reasoning_flags(tokenizer) -> dict:
-    """Reasoning controls of a verified Python renderer with no Jinja template.
+def _native_qwen4_parameters(tokenizer) -> set[str]:
+    """Explicit keyword parameters of the verified native Qwen4 renderer.
 
     Qwen4's controls live in tokenization_qwen4.py / encoding_qwen4.py. Match the
     loaded method, not a checkpoint name, and unwrap only known delegating renderers.
@@ -1346,7 +1346,7 @@ def native_reasoning_flags(tokenizer) -> dict:
                 getattr(tokenizer, "chat_template", None) is not None
                 or getattr(tokenizer, "_chat_template", None) is not None
             ):
-                return {}
+                return set()
             render = getattr(tokenizer, "apply_chat_template", None)
             module = getattr(render, "__module__", "") or ""
             name = getattr(render, "__qualname__", "") or ""
@@ -1376,10 +1376,10 @@ def native_reasoning_flags(tokenizer) -> dict:
                 module.split(".")[-1] != "tokenization_qwen4"
                 or owner != "Qwen4Tokenizer.apply_chat_template"
             ):
-                return {}
+                return set()
             # Inspect names without evaluating annotations from remote-code tokenizers.
             parameters = inspect.signature(render, eval_str = False).parameters
-            keywords = {
+            return {
                 name
                 for name, parameter in parameters.items()
                 if parameter.kind
@@ -1388,21 +1388,39 @@ def native_reasoning_flags(tokenizer) -> dict:
                     inspect.Parameter.KEYWORD_ONLY,
                 )
             }
-            if not {"enable_thinking", "reasoning_effort", "preserve_thinking"} <= keywords:
-                return {}
         except Exception:
-            logger.debug("Native reasoning capability inspection failed", exc_info = True)
-            return {}
-        return {
-            "supports_reasoning": True,
-            "reasoning_style": "enable_thinking_effort",
-            "reasoning_always_on": False,
-            "reasoning_effort_levels": ["low", "high", "xhigh"],
-            "reasoning_effort_default": "high",
-            "supports_preserve_thinking": True,
-            "preserve_thinking_default": True,
-        }
-    return {}
+            logger.debug("Native renderer capability inspection failed", exc_info = True)
+            return set()
+    return set()
+
+
+def native_reasoning_flags(tokenizer) -> dict:
+    """Reasoning controls of a verified Python renderer with no Jinja template."""
+    if not {"enable_thinking", "reasoning_effort", "preserve_thinking"} <= _native_qwen4_parameters(
+        tokenizer
+    ):
+        return {}
+    return {
+        "supports_reasoning": True,
+        "reasoning_style": "enable_thinking_effort",
+        "reasoning_always_on": False,
+        "reasoning_effort_levels": ["low", "high", "xhigh"],
+        "reasoning_effort_default": "high",
+        "supports_preserve_thinking": True,
+        "preserve_thinking_default": True,
+    }
+
+
+def native_tool_capabilities(tokenizer) -> dict:
+    """Qwen4 renders schemas/results and the function XML our tool loop parses.
+
+    Its native encoder consumes reasoning_content when replaying assistant turns.
+    A tools kwarg on an unknown renderer is not evidence of this protocol.
+    """
+    required = {"tools", "enable_thinking", "reasoning_effort", "preserve_thinking"}
+    if not required <= _native_qwen4_parameters(tokenizer):
+        return {}
+    return {"supports_tools": True, "replays_reasoning_content": True}
 
 
 # Matches tool_calls access and role comparisons, not the bare word: a literal "{{ 'tool_calls are unsupported' }}" must not count as tool use
@@ -1826,12 +1844,27 @@ def replays_reasoning_content(
     tools = None,
     template = None,
 ) -> bool:
-    """Inkling's thought replays as a field; read the rendering template, not the cached native one an override hides."""
+    """Read the active renderer's reasoning replay contract, including worker metadata."""
     if template is None and tokenizer is None and isinstance(model_info, dict):
-        template = (model_info.get("chat_template_info") or {}).get("template")
+        info = model_info.get("chat_template_info") or {}
+        override = model_info.get("chat_template_override_requested")
+        if (
+            isinstance(override, str)
+            and override.strip()
+            and not model_info.get("chat_template_override_reason")
+        ):
+            template = override
+        else:
+            template = info.get("template")
+            native = info.get("native_tool_capabilities")
+            if template is None and isinstance(native, dict):
+                if native.get("replays_reasoning_content") is True:
+                    return True
     if template is not None:
         markers = detect_reasoning_channel_markers_from_template(template, tools)
     else:
+        if native_tool_capabilities(tokenizer).get("replays_reasoning_content") is True:
+            return True
         markers = detect_reasoning_channel_markers(tokenizer, tools = tools)
     return markers == (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END)
 

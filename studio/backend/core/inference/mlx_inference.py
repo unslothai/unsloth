@@ -8203,10 +8203,13 @@ class MLXInferenceBackend:
         from core.inference.chat_template_helpers import (
             chat_render_target as _chat_render_target,
             native_reasoning_flags,
+            native_tool_capabilities,
         )
 
         _proc = entry.get("processor")
-        info["native_reasoning_flags"] = native_reasoning_flags(_chat_render_target(_proc, tok))
+        _render_target = _chat_render_target(_proc, tok)
+        info["native_reasoning_flags"] = native_reasoning_flags(_render_target)
+        info["native_tool_capabilities"] = native_tool_capabilities(_render_target)
         # A processor template alone does not mean the render selects it (#7066).
         _proc_tpl = (
             getattr(_proc, "chat_template", None) if _chat_render_target(_proc) is _proc else None
