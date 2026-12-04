@@ -2038,8 +2038,7 @@ def _generation_chunks(
     and the next image's encode would bring it back for the rest of the chunk)."""
     from .diffusion_batch_adapters import BATCHED_FORWARD_ATTR, batched_forward
 
-    # ``rows_alone``: this load renders concurrent requests one at a time; a multi-image request does the same, so
-    # each image is the single request's render (same graphs, no batch-size compile) (_flux3_rows_alone).
+    # _flux3_rows_alone: each image is the single request's render (same graphs, no batch-size compile).
     if rows_alone:
         return [[job] for job in jobs]
     # Anima fuses rows only on a card with a G2c verdict (diffusion_batch_adapters).
@@ -19589,12 +19588,9 @@ class DiffusionBackend:
         return prompt_key, private
 
     def _flux3_rows_alone(self, state: Any) -> bool:
-        """A multi-image FLUX.3 request renders one image per modular call wherever concurrent requests render one at
-        a time (``request_batching`` serial: resident weights, CUDA graphs of one batch size). Batched rows there run
-        the same cycles per image (L4: 652 vs 649 Mcycles per image-step) but at a lower clock under the power cap
-        (1044 vs 1135 MHz), compile and capture a new batch size on the first such request, and round differently
-        from the single-image renders. The idle batch race keeps its rows (it measures them);
-        ``UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL=0`` keeps the batched call."""
+        """Multi-image FLUX.3 renders one image per call where ``request_batching`` is serial: batched rows there are
+        no faster per image, compile a new batch size in the first such request, and differ from single renders.
+        The idle race keeps its rows (it measures them)."""
         if not is_flux3_family(getattr(state, "family", None)) or batch_idle_race.racing():
             return False
         if (os.environ.get(FLUX3_ROWS_SERIAL_ENV) or "").strip().lower() in (
