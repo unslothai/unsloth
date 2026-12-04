@@ -10,6 +10,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
+import { SandboxHtmlPreviews } from "@/features/chat";
 import { formatBytes } from "@/features/hub";
 import { isTauri } from "@/lib/api-base";
 import { isDownloadCancelled } from "@/lib/native-files";
@@ -128,6 +129,7 @@ export function SandboxFiles({
           <SandboxFileRow key={file.name} sessionId={sessionId} file={file} />
         ))}
       </div>
+      <SandboxHtmlPreviews sessionId={sessionId} files={files} />
     </div>
   );
 }
