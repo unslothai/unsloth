@@ -1214,15 +1214,21 @@ def gguf_packed_quantization_config():
     return config
 
 
+_HUB_OPTIONS = contextvars.ContextVar("_unsloth_gguf_hub_options", default = (False, None))
+
+
 def check_gguf_packed_request(
     kwargs,
     full_finetuning = False,
     fast_inference = False,
     load_in_fp8 = False,
     qat_scheme = None,
+    token = None,
 ):
     """Validate a `gguf_packed` request at the loader's entry point; returns whether it is on. The flag stays in
     kwargs until `gguf_dequantize_kwargs` turns it into the quantization config."""
+    # Every load passes here first: split shard fetches follow its local_files_only and token.
+    _HUB_OPTIONS.set((bool(kwargs.get("local_files_only")), token))
     if not kwargs.get(GGUF_PACKED_KWARG):
         kwargs.pop(GGUF_PACKED_KWARG, None)
         return False
@@ -1936,11 +1942,53 @@ def gguf_split_paths(path):
     paths = [f"{stem}-{i:05d}-of-{count:05d}.gguf" for i in range(1, count + 1)]
     missing = [p for p in paths if not os.path.exists(p)]
     if missing:
+        missing = _fetch_hub_snapshot_shards(missing)
+    if missing:
         raise FileNotFoundError(
             f"Unsloth: the split GGUF {os.path.basename(os.fspath(path))} needs all {count} shards next to it; "
             f"missing {', '.join(os.path.basename(p) for p in missing[:3])}."
         )
     return paths
+
+
+def _fetch_hub_snapshot_shards(missing):
+    """Fetches missing shards into their Hub snapshot (same repo, revision, cache); returns those still missing.
+    A repo id load downloads only `gguf_file`, the first shard."""
+    import re
+
+    found = re.match(
+        r"^(.*)/models--([^/]+)--([^/]+)/snapshots/([^/]+)/(.+)$",
+        os.path.abspath(os.fspath(missing[0])).replace("\\", "/"),
+    )
+    if found is None:
+        return missing
+    cache_dir, owner, name, revision, _ = found.groups()
+    try:
+        from huggingface_hub import hf_hub_download
+        from huggingface_hub.constants import HF_HUB_OFFLINE
+    except Exception:
+        return missing
+    offline = os.environ.get("HF_HUB_OFFLINE", "0").lower() in ("1", "true", "yes", "on")
+    local_files_only, token = _HUB_OPTIONS.get()
+    if local_files_only or HF_HUB_OFFLINE or offline:
+        return missing
+    snapshot = f"{cache_dir}/models--{owner}--{name}/snapshots/{revision}/"
+    print(
+        f"Unsloth: fetching {len(missing)} missing shard(s) of a split GGUF from {owner}/{name}: "
+        f"{', '.join(os.path.basename(os.fspath(p)) for p in missing[:3])}."
+    )
+    still = []
+    for path in missing:
+        filename = os.path.abspath(os.fspath(path)).replace("\\", "/")[len(snapshot) :]
+        try:
+            hf_hub_download(
+                f"{owner}/{name}", filename, revision = revision, cache_dir = cache_dir, token = token
+            )
+        except Exception as error:
+            print(f"Unsloth: could not fetch {filename} ({type(error).__name__}: {error}).")
+        if not os.path.exists(path):
+            still.append(path)
+    return still
 
 
 def _shard_header(path, architecture):
