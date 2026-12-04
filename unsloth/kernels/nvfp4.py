@@ -125,17 +125,22 @@ def _nvfp4_dequant_kernel(
         (packed.shape[0], packed.shape[1] * 2), dtype = dtype
     ),
 )
+def _bf16_dequant_via_fp32(packed, dtype):
+    # Triton < 3.3 cannot assemble a bf16 store for sm75 (cvt.bf16.f32 needs sm80): decode to fp32, round in torch
+    # (round to nearest even either way). CUDA only: XPU (Triton 3.2 pin) has no CUDA capability to read.
+    return (
+        dtype == torch.bfloat16
+        and _GEMV_OLD_TRITON
+        and packed.is_cuda
+        and _device_capability(packed.get_device()) < (8, 0)
+    )
+
+
 def _nvfp4_dequantize_triton(
     packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor, dtype: torch.dtype
 ) -> torch.Tensor:
     rows, half = packed.shape
-    # Triton < 3.3 cannot assemble a bf16 store for sm75 (cvt.bf16.f32 needs sm80): decode to fp32, round in torch
-    # (round to nearest even either way).
-    via_fp32 = (
-        dtype == torch.bfloat16
-        and _GEMV_OLD_TRITON
-        and _device_capability(packed.get_device()) < (8, 0)
-    )
+    via_fp32 = _bf16_dequant_via_fp32(packed, dtype)
     out = torch.empty(
         (rows, half * 2), dtype = torch.float32 if via_fp32 else dtype, device = packed.device
     )
