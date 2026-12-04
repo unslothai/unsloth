@@ -345,7 +345,6 @@ def supported(merged, W, group_size):
         and W.dtype in _OUT_DTYPES
         and isinstance(group_size, int)
         and (
-            # per row: torchao's PerAxis fake quantizer needs more than one column
             (group_size == 0 and W.shape[1] > 1)
             or (
                 16 <= group_size <= 1024

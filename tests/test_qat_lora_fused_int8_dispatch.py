@@ -81,9 +81,7 @@ def test_symmetric_reciprocal_traces_in_one_graph():
         return x * qat_int4._symmetric_rcp(8) + qat_int4._symmetric_rcp(4)
 
     torch._dynamo.reset()
-    with torch._dynamo.config.patch(
-        capture_scalar_outputs = False
-    ):  # torch's default; Unsloth may turn it on
+    with torch._dynamo.config.patch(capture_scalar_outputs = False):
         explain = torch._dynamo.explain(f)(torch.randn(4))
     torch._dynamo.reset()
     assert explain.graph_break_count == 0 and explain.graph_count == 1
