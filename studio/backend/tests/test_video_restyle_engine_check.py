@@ -30,12 +30,15 @@ def server(tmp_path, monkeypatch):
 
 
 def _probe(monkeypatch, *, runs: bool, listing: str, calls: list):
+    def identifies(binary):
+        calls.append(("--help",))
+        return runs
+
     def probe(binary, *args):
         calls.append(args)
-        if not runs:
-            return None
-        return listing if args == ("--list-devices",) else "usage: sd-server --help"
+        return listing if runs else None
 
+    monkeypatch.setattr("core.inference.sd_cpp_engine.sd_cpp_binary_identifies", identifies)
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", probe)
 
 
@@ -85,3 +88,19 @@ def test_setup_refuses_an_engine_that_cannot_run_restyle(server, monkeypatch):
     monkeypatch.setattr(rs, "install_accelerator", lambda: "cuda")
     with pytest.raises(rs.SetupError, match = "CPU-only build"):
         rs._ensure_engine(threading.Event())
+
+
+def test_old_build_that_exits_1_on_help_still_counts_as_starting(server, monkeypatch):
+    import subprocess
+
+    from core.inference import sd_cpp_engine
+
+    monkeypatch.setattr(sd_cpp_engine, "_IDENTITY_MEMO", {})
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0], 1, "usage: sd-server [options]\nstable-diffusion.cpp", ""),
+    )
+    monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda binary, *args: _CUDA_LISTING)
+    assert vr.engine_problem(str(server)) is None
+

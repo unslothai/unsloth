@@ -353,16 +353,17 @@ def engine_problem(binary: str) -> Optional[str]:
     start (a CUDA 12 bundle on a CUDA 13 host) and a CPU-only build, which would run hours on the CPU."""
     from core.inference.sd_cpp_backend import (
         _binary_stat_identity,
-        _sd_cpp_probe_output,
         sd_cpp_accelerator_device_verdict,
     )
+    from core.inference.sd_cpp_engine import sd_cpp_binary_identifies
 
     ident = _binary_stat_identity(binary)
     key = (binary, *ident) if ident else None
     if key is not None and key in _ENGINE_PROBE_CACHE:
         return _ENGINE_PROBE_CACHE[key]
     problem: Optional[str] = None
-    if _sd_cpp_probe_output(binary, "--help") is None:
+    # Not a clean-exit probe: old builds print their help and exit 1.
+    if not sd_cpp_binary_identifies(binary):
         problem = (
             f"The stable-diffusion.cpp server at {binary} does not start on this machine (often a CUDA runtime "
             "it was not built for). Set up Restyle again, or point SD_SERVER_PATH at a build that runs here."
