@@ -61,6 +61,7 @@ from .browser_agent import (
 )
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
+from .context_usage_tool import CONTEXT_USAGE_TOOL_NAME, context_usage_report
 from . import file_history
 from . import self_kill_guard
 
@@ -7036,6 +7037,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "search_knowledge_base",
         "search_conversation",
         "update_memory",
+        # Reads the loop's own token count; nothing runs.
+        CONTEXT_USAGE_TOOL_NAME,
         "read_skill",
         "deep_research",
         "mcp_tool_search",
@@ -7051,7 +7054,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory"}
+    return name in {"search_conversation", "update_memory", CONTEXT_USAGE_TOOL_NAME}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -15344,6 +15347,7 @@ def execute_tool(
     mcp_image = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
+    context_usage: dict | None = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -15396,6 +15400,12 @@ def execute_tool(
     if name == "update_memory":
         from core.chat_memory import execute
         return execute(arguments, thread_id)
+    if name == CONTEXT_USAGE_TOOL_NAME:
+        return context_usage_report(
+            context_usage,
+            arguments,
+            archived = _thread_has_archive(thread_id) if context_usage else None,
+        )
 
     if is_computer_tool(name):
         return execute_computer_tool(
@@ -15768,6 +15778,18 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
 
 # Small: whole archived turns land in a protected exchange the window cannot trim.
 _MAX_CONVERSATION_SEARCH_TOP_K = 8
+
+
+def _thread_has_archive(thread_id: str | None) -> bool | None:
+    """None when the archive cannot be read, so the report leaves the field out."""
+    if not thread_id:
+        return False
+    try:
+        from core.rag.conversation_archive import has_archive
+        return has_archive(thread_id)
+    except Exception:  # noqa: BLE001 -- the usage figures still stand without it
+        logger.debug("context usage: archive check failed", exc_info = True)
+        return None
 
 
 def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
