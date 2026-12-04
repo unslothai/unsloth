@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel sharded loading builds the model on meta; hub kernels must stay off for that skeleton.
-
-transformers 5.25+ resolves `use_kernels` to True by default whenever the `kernels` package is installed, and
-kernelize refuses a model on device 'meta' ("Unsupported device type 'meta'"), so every sharded load (tensor
-parallel, native FSDP2) failed before reading a byte. Here the load asks for use_kernels = True explicitly (what
-that default does) and transformers' set_use_kernels refuses a meta model the way kernelize does, so the check
-does not depend on the `kernels` package being installed."""
+"""Sharded loading builds a meta skeleton, which kernelize refuses; transformers 5.25+ defaults use_kernels on.
+The spy refuses kernels on meta like kernelize, so this holds without the `kernels` package."""
 
 import multiprocessing
 import os
@@ -110,7 +105,7 @@ def _worker(rank, world, port, tmp, ckpt):
 def test_tensor_parallel_sharded_load_keeps_hub_kernels_off_on_meta():
     skip_unsupported("llama")
     if not _kernels_arg_supported():
-        pytest.skip("transformers before 4.53 has no use_kernels")
+        pytest.skip(reason = "transformers before 4.53 has no use_kernels argument")
     world = 2
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()
@@ -132,3 +127,14 @@ def test_tensor_parallel_sharded_load_keeps_hub_kernels_off_on_meta():
         assert res["error"] is None, res["error"]
         assert res["seen"] == [False], res["seen"]  # the meta skeleton never asks for hub kernels
         assert res["stats"]["sharded_numel"] > 0, res["stats"]  # the sharded path ran
+
+
+def test_meta_load_kwargs_drops_kernel_config():
+    import importlib
+
+    meta_load_kwargs = importlib.import_module("unsloth.models.bnb_sharded_load").meta_load_kwargs
+
+    out = meta_load_kwargs({"kernel_config": object(), "use_kernels": True, "dtype": "x"})
+    assert "kernel_config" not in out and out["dtype"] == "x"
+    if _kernels_arg_supported():
+        assert out["use_kernels"] is False

@@ -20,16 +20,16 @@ __all__ = [
 
 
 def meta_load_kwargs(kwargs):
-    """from_pretrained kwargs for a skeleton built on meta: hub kernels off. transformers 5.25+ turns
-    `use_kernels` on by default whenever the `kernels` package is installed, and kernelize refuses a model on
-    device 'meta'. transformers before 4.53 has no use_kernels (it would reach the model's __init__)."""
+    """Hub kernels off for a meta skeleton: transformers 5.25+ defaults use_kernels on and kernelize refuses
+    device 'meta'. 5.24 forces use_kernels on for any kernel_config; before 4.53 use_kernels reaches __init__."""
+    kwargs = {k: v for k, v in kwargs.items() if k != "kernel_config"}
     try:
         import transformers
         from packaging.version import Version
         if Version(transformers.__version__) < Version("4.53.0"):
-            return dict(kwargs)
+            return kwargs
     except Exception:
-        return dict(kwargs)
+        return kwargs
     return dict(kwargs, use_kernels = False)
 
 
