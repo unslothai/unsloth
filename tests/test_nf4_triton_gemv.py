@@ -604,12 +604,16 @@ def test_the_bnb_gemm_runs_only_on_listed_archs_unless_forced(env, monkeypatch):
         monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
+    monkeypatch.setattr(utils, "_BNB_GEMM_4BIT_RULE", {})
+    # bitsandbytes' per-shape choice (sm89) is its own heuristic: this test is about the arch gate only.
+    monkeypatch.setattr(utils, "_bnb_picks_fused", lambda X, q, rows: True)
     proj = _linear4bit(1024, 4096, dtype = torch.float16)
     X = torch.randn(8, 4096, dtype = torch.float16, device = "cuda")
-    listed = [
-        torch.cuda.get_device_capability(i) in utils._BNB_GEMM_4BIT_ARCHS
-        for i in range(torch.cuda.device_count())
-    ]
+    monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
+    # Listed: the arch table plus its bandwidth rule (sm89 only up to _BNB_GEMM_4BIT_SM89_MAX_GBS).
+    listed = [utils._bnb_gemm_4bit_arch_ok(i) for i in range(torch.cuda.device_count())]
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
     with torch.no_grad():
         ok = utils._bnb_gemm_4bit_ok(X, proj.weight.data, proj.weight.quant_state)
     # Decided once for the process: off when no visible GPU is listed, so the decode loop skips the check.
