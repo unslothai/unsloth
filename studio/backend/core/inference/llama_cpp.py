@@ -1004,8 +1004,6 @@ _LOG_LEVEL_TOKEN_RE = re.compile(rf"^{_ANSI}(?:\d+\.\d+\.\d+\.\d+{_ANSI} )?{_ANS
 # The startup head is never trimmed: its load lines are read for the server's whole life.
 _STDOUT_TRIM_AT = 20000
 _STDOUT_TAIL_KEEP = 5000
-# An error-level llama.cpp log line, with or without its timestamp: "12.03.340.052 E srv ...".
-_LLAMA_LOG_ERROR_LINE = re.compile(r"^\s*(?:\d+(?:\.\d+)+\s+)?E\s")
 _STDOUT_HEAD_MAX = 5000
 # Bind addresses whose listener accepts the health probe's 127.0.0.1 connection.
 _LOOPBACK_REACHABLE_BIND_IPS = frozenset(
@@ -42267,7 +42265,8 @@ class LlamaCppBackend:
             drain.join(timeout = 2)
         for line in list(self._stdout_lines)[-30:]:
             low = line.lower()
-            if _LLAMA_LOG_ERROR_LINE.match(line) or any(m in low for m in self._CRASH_LOG_MARKERS):
+            level = _LOG_LEVEL_TOKEN_RE.match(line)
+            if (level and level.group(1) == "E") or any(m in low for m in self._CRASH_LOG_MARKERS):
                 return True
         return False
 
