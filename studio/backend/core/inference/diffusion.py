@@ -309,10 +309,6 @@ from .diffusion_memory import (
     release_for_decode,
     chained_restore,
     defer_resident_restore,
-    restore_in_background,
-    pause_background_restore,
-    take_background_restore,
-    te_yields_to_edit,
     take_deferred_restore,
     resident_group_mib,
     hook_resident_denoiser,
@@ -3569,6 +3565,24 @@ def _defer_tiling_to_decode(
     return restore_all
 
 
+def _chain_restores(
+    first: Optional[Callable[[], None]], then: Optional[Callable[[], None]]
+) -> Optional[Callable[[], None]]:
+    """One restore running ``first`` (the later release) and then ``then``; None when both are None."""
+    if first is None:
+        return then
+    if then is None:
+        return first
+
+    def restore() -> None:
+        try:
+            first()
+        finally:
+            then()
+
+    return restore
+
+
 def _tile_for_verdict(
     pipe: Any,
     verdict: Any,
@@ -4134,17 +4148,6 @@ def _edit_vae_park_credit(
         return mib
     except Exception:  # noqa: BLE001 - unknown: the transformer streams as before
         return 0
-
-
-def _chain_restores(
-    first: Optional[Callable[[], None]], second: Optional[Callable[[], None]]
-) -> Optional[Callable[[], None]]:
-    """One restore running ``first`` (the later release) and then ``second``; None when both are None."""
-    if first is None:
-        return second
-    if second is None:
-        return first
-    return chained_restore(first, second)
 
 
 def _release_graphs_for_guard(
@@ -5806,16 +5809,6 @@ class DiffusionBackend:
                 callback()
             except Exception:  # noqa: BLE001 - a listener never breaks the slot
                 pass
-
-    def _te_restore_busy(self) -> bool:
-        if (
-            self._loading is not None
-            or getattr(self, "_prelaunch", None)
-            or getattr(self, "_transition_owns_slot", False)
-        ):
-            return True
-        with self._slot_turn_changed:
-            return bool(self._slot_turns)
 
     def _gc_settle_busy(self) -> bool:
         """A generation or load is running, queued, or about to launch."""
@@ -17885,7 +17878,6 @@ class DiffusionBackend:
             restore_vae: Optional[Callable[[], None]] = None
             restore_vae_park: Optional[Callable[[], None]] = None
             restore_resident: Optional[Callable[[], None]] = None
-            te_bg_left: Optional[Callable[[], None]] = None
             bg = None
             # Kicked from the finally below: an offloaded denoiser's placement (restore_resident) must be back first.
             kick_bg = False
@@ -18536,28 +18528,6 @@ class DiffusionBackend:
                         guard_capture_gen = cuda_graph.capture_generation(_peak_device_index(state))
                     # groups an earlier oversized request streamed out stay out when this one streams them all too
                     carried_restore, extra_mib = take_deferred_restore(state.pipe, extra_mib)
-                    te_bg_left = take_background_restore(state.pipe)
-                    te_yield_mib = 0
-                    if (
-                        extra_mib > 0
-                        and (
-                            guard_condition_pixels > 0
-                            or guard_reference_pixels > 0
-                            or guard_unpriced_refs
-                        )
-                        and te_yields_to_edit(state.pipe)
-                    ):
-                        # Stream all yielding groups first: the guard then prices the card a streaming load holds.
-                        te_yield = release_resident_groups(
-                            state.pipe,
-                            resident_group_mib(state.pipe),
-                            logger,
-                            reason = "an edit (the encoder yields to it)",
-                            device = guard_target.torch_device,
-                            encoders_only = True,
-                        )
-                        te_yield_mib = int(getattr(te_yield, "released_mib", 0) or 0)
-                        te_bg_left = _chain_restores(te_bg_left, te_yield)
 
                     # The measured row the placement was sized from: the load's reserve, else the same row the plan read.
                     guard_flux3_denoise = _flux3_guard_denoise_mib(
@@ -18627,9 +18597,6 @@ class DiffusionBackend:
                             short = live_reference_shortfall_mib(
                                 state.pipe, reference_need, guard_target.torch_device
                             )
-                            if short is not None:
-                                # read after the yield: it already counts the encoder
-                                te_yield_mib = 0
                             # never looser than the activation guard below
                             if short is not None and short < extra_mib:
                                 fits = image_activation_verdict(
@@ -18650,8 +18617,6 @@ class DiffusionBackend:
                                         guard_vae_park_mib = 0
                                     else:
                                         extra_mib = 0
-                    if te_yield_mib:
-                        extra_mib = max(0, int(extra_mib) - te_yield_mib)
                     if (
                         extra_mib > 0
                         and guard_condition_pixels > 0
@@ -18695,37 +18660,6 @@ class DiffusionBackend:
                                 f"batch {guard_batch} does not fit beside the resident model "
                                 f"({fits.action}: {fits.message or 'no headroom left'})"
                             )
-                    residency = te_residency.of(state.pipe)
-                    if residency is not None and residency.resident_mib() > 0:
-                        # Encoder groups yield before a refusal: their pinned host copies make that cost only a stream.
-                        pre = image_activation_verdict(
-                            **{k: v for k, v in _guard_kwargs().items() if k != "logger"}
-                        )
-                        if pre.action == ACTIVATION_REFUSE:
-                            te_short = _area_reference_extra_mib(
-                                state.pipe,
-                                int(residency.resident_mib()),
-                                pre,
-                                guard_target.torch_device,
-                            )
-                            if te_short > 0:
-                                te_restore = release_resident_groups(
-                                    state.pipe,
-                                    # yielding: all resident groups go, as in a streaming load (no graph released)
-                                    int(residency.resident_mib())
-                                    if te_yields_to_edit(state.pipe)
-                                    else te_short,
-                                    logger,
-                                    reason = "a request the guard would refuse beside them",
-                                    device = guard_target.torch_device,
-                                    encoders_only = True,
-                                )
-                                if te_restore is not None:
-                                    restore_resident = (
-                                        te_restore
-                                        if restore_resident is None
-                                        else chained_restore(restore_resident, te_restore)
-                                    )
                     guard_kwargs = _guard_kwargs()
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger
@@ -19504,26 +19438,10 @@ class DiffusionBackend:
                 from .diffusion_krea2_text_cache import end_render as end_krea2_text_render
 
                 end_krea2_text_render(getattr(state, "pipe", None))
-                if te_bg_left is not None:
-                    restore_resident = (
-                        te_bg_left
-                        if restore_resident is None
-                        else chained_restore(restore_resident, te_bg_left)
-                    )
                 if restore_resident is not None:
                     try:
-                        if kick_bg:
+                        if kick_bg or not defer_resident_restore(state.pipe, restore_resident):
                             restore_resident()  # a background compile kicked below needs it back first
-                        elif restore_in_background(
-                            state.pipe,
-                            restore_resident,
-                            lock = self._generate_lock,
-                            busy = self._te_restore_busy,
-                            logger = logger,
-                        ):
-                            pass
-                        elif not defer_resident_restore(state.pipe, restore_resident):
-                            restore_resident()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
                 if kick_bg and bg is not None:
@@ -20110,7 +20028,6 @@ class DiffusionBackend:
         try:
             state = self._state
             pipe = getattr(state, "pipe", None) if state is not None else None
-            pause_background_restore(pipe)
             return te_residency.lend(
                 pipe, reason, logger = logger, at_least_mib = at_least_mib, need_mib = need_mib
             )
