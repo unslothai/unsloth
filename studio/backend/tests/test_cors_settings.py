@@ -40,7 +40,6 @@ def stored(monkeypatch):
 
 def _middleware(*, api_only = True):
     from main import RemoteAccessCORSMiddleware
-
     return RemoteAccessCORSMiddleware(
         lambda *_: None,
         remote_access_state = SimpleNamespace(cloudflare_url = None),
@@ -112,7 +111,11 @@ def test_allow_loopback_admits_any_local_port_only():
     cors_settings.save_settings([], True)
     for origin in ("http://localhost:4000", "http://127.0.0.1:9", "http://[::1]:1234"):
         assert _preflight(middleware, origin).status_code == 200
-    for origin in ("http://localhost.attacker.com", "http://127.0.0.1.attacker.com", "http://evil.example"):
+    for origin in (
+        "http://localhost.attacker.com",
+        "http://127.0.0.1.attacker.com",
+        "http://evil.example",
+    ):
         assert _preflight(middleware, origin).status_code == 400
 
 
@@ -159,7 +162,9 @@ def test_the_refused_list_is_bounded_and_keeps_the_newest():
         cors_settings.note_blocked(f"http://localhost:{3000 + port}")
     blocked = cors_settings.blocked_origins()
     assert len(blocked) == cors_settings.MAX_BLOCKED_ORIGINS
-    assert blocked[0]["origin"] == f"http://localhost:{3000 + cors_settings.MAX_BLOCKED_ORIGINS + 4}"
+    assert (
+        blocked[0]["origin"] == f"http://localhost:{3000 + cors_settings.MAX_BLOCKED_ORIGINS + 4}"
+    )
 
 
 def test_outside_the_desktop_lockdown_everything_is_admitted_and_nothing_is_recorded():
@@ -168,8 +173,12 @@ def test_outside_the_desktop_lockdown_everything_is_admitted_and_nothing_is_reco
     assert cors_settings.blocked_origins() == []
 
 
-def test_saved_origins_survive_a_restart_and_an_unreadable_store_admits_nothing(stored, monkeypatch):
-    cors_settings.save_settings(["http://localhost:3000", "http://localhost:3000", "https://a.example"], True)
+def test_saved_origins_survive_a_restart_and_an_unreadable_store_admits_nothing(
+    stored, monkeypatch
+):
+    cors_settings.save_settings(
+        ["http://localhost:3000", "http://localhost:3000", "https://a.example"], True
+    )
     cors_settings._reset_for_tests()
     assert cors_settings.saved_settings() == (("http://localhost:3000", "https://a.example"), True)
 
@@ -217,10 +226,16 @@ def test_the_route_saves_validates_and_reports_refused_origins():
         assert body["origins"] == []
         assert [item["origin"] for item in body["blocked"]] == ["http://localhost:3000"]
 
-        for invalid in ({"origins": ["*"], "allow_loopback": False}, {"origins": ["not a url"], "allow_loopback": False}):
+        for invalid in (
+            {"origins": ["*"], "allow_loopback": False},
+            {"origins": ["not a url"], "allow_loopback": False},
+        ):
             response = client.put("/settings/cors-origins", json = invalid)
             assert response.status_code == 422, response.text
-        for malformed in ({"origins": "http://a.example", "allow_loopback": False}, {"origins": [], "allow_loopback": "yes"}):
+        for malformed in (
+            {"origins": "http://a.example", "allow_loopback": False},
+            {"origins": [], "allow_loopback": "yes"},
+        ):
             assert client.put("/settings/cors-origins", json = malformed).status_code == 422
 
         response = client.put(
@@ -236,6 +251,8 @@ def test_the_route_saves_validates_and_reports_refused_origins():
 def test_an_api_key_cannot_change_the_allowed_origins():
     with _client(via_api_key = True) as client:
         assert client.get("/settings/cors-origins").status_code == 403
-        response = client.put("/settings/cors-origins", json = {"origins": ["http://a.example"], "allow_loopback": True})
+        response = client.put(
+            "/settings/cors-origins", json = {"origins": ["http://a.example"], "allow_loopback": True}
+        )
         assert response.status_code == 403
     assert cors_settings.saved_settings() == ((), False)

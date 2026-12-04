@@ -5084,7 +5084,9 @@ def update_cors_origins(
 ) -> CorsOriginsResponse:
     """Choose which web pages may call this backend from a browser, beyond the desktop app itself."""
     try:
-        origins, allow_loopback = cors_settings.save_settings(payload.origins, payload.allow_loopback)
+        origins, allow_loopback = cors_settings.save_settings(
+            payload.origins, payload.allow_loopback
+        )
     except ValueError as exc:
         raise HTTPException(status_code = 422, detail = str(exc))
     logger.info(

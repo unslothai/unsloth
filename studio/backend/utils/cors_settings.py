@@ -51,7 +51,12 @@ def normalize_origin(value: Any) -> Optional[str]:
     except ValueError:
         return None
     scheme = parts.scheme.lower()
-    if scheme not in _DEFAULT_PORTS or not host or parts.username is not None or parts.password is not None:
+    if (
+        scheme not in _DEFAULT_PORTS
+        or not host
+        or parts.username is not None
+        or parts.password is not None
+    ):
         return None
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         return None
@@ -87,7 +92,6 @@ def _read_saved() -> tuple[tuple[str, ...], bool]:
     """Anything unreadable counts as nothing admitted: this widens who may call the API."""
     try:
         from storage.studio_db import get_app_settings
-
         stored = get_app_settings([CORS_ORIGINS_KEY, CORS_LOOPBACK_KEY])
     except Exception:
         return (), False
