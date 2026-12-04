@@ -7190,6 +7190,18 @@ def _patch_async_distill_head_matmul(module):
 _ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
     "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
 )
+# The same empty-teacher branch keeps the loss connected with `(sum) * 0.0`, which is NaN once the sum overflows
+# (fp16 hidden states: a 4096 x 2048 sum at 0.01 is inf). An empty slice's sum is 0, still connected, grads 0.
+_ASYNC_DISTILL_EMPTY_TEACHER_LOSS = (
+    (
+        "loss = (hidden_states.sum() + lm_head_weight.sum()) * 0.0",
+        "loss = hidden_states.reshape(-1)[:0].sum() + lm_head_weight.reshape(-1)[:0].sum()",
+    ),
+    (
+        "loss = loss + lm_head_bias.sum() * 0.0",
+        "loss = loss + lm_head_bias.reshape(-1)[:0].sum()",
+    ),
+)
 
 
 def _patch_async_distill_teacher_stats(trainer_class):
@@ -7206,6 +7218,9 @@ def _patch_async_distill_teacher_stats(trainer_class):
         _ASYNC_DISTILL_EMPTY_TEACHER_STATS,
         "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers, dtype = torch.float32)",
     )
+    for old, new in _ASYNC_DISTILL_EMPTY_TEACHER_LOSS:
+        if source.count(old) == 1:
+            source = source.replace(old, new)
     namespace = {}
     exec(
         compile(source, f"<unsloth {compute_loss.__qualname__}>", "exec"),
