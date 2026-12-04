@@ -1664,6 +1664,23 @@ class _MuonRounding:
     def covers(self, p):
         return id(p) in self.tracked and p.dtype == torch.bfloat16 and not _is_dtensor(p)
 
+    def track(self, params):
+        """Weights added by add_param_group after the rounding was enabled."""
+        for p in params:
+            if id(p) not in self.tracked and _tracked(p):
+                self.tracked[id(p)] = len(self.tracked)
+
+    @staticmethod
+    def active():
+        """Off under torch.compile, tracing and CUDA graph capture: the seed would be baked into the graph and
+        the Triton write is invisible to tracers. The plain step runs there."""
+        compiler = getattr(torch, "compiler", None)
+        if compiler is not None and getattr(compiler, "is_compiling", lambda: False)():
+            return False
+        if _tracing():
+            return False
+        return not (torch.cuda.is_available() and torch.cuda.is_current_stream_capturing())
+
     def _kernel_ok(self, device):
         if device.type != "cuda" or not _fused_enabled() or not _triton_ok(device):
             return False

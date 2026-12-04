@@ -621,3 +621,62 @@ def _load_path(name, path):
     sys.modules[name] = module  # dataclasses resolve annotations through sys.modules
     spec.loader.exec_module(module)
     return module
+
+
+def test_dataclass_subclass_of_translating_config_takes_optim_muon(tmp_path):
+    # DiffusionConfig: a @dataclass subclass inherits the acceptance flag but its generated __init__ skips the
+    # parent's translation, so build_training_args must translate for it.
+    import dataclasses
+
+    transformers = pytest.importorskip("transformers")
+
+    class Translating(transformers.TrainingArguments):
+        _unsloth_accepts_muon = True
+
+        def __init__(self, *args, **kwargs):
+            muon = M.is_muon(kwargs.get("optim"))
+            if muon:
+                kwargs["optim"] = M._MUON_PLACEHOLDER
+            super().__init__(*args, **kwargs)
+            if muon:
+                M.mark_muon(self)
+
+    @dataclasses.dataclass
+    class Child(Translating):
+        diffusion_eps: float = None
+
+    kwargs = dict(output_dir = str(tmp_path), optim = "muon", report_to = "none", use_cpu = True)
+    assert M.is_muon_marked(M.build_training_args(Translating, **kwargs))
+    assert M.is_muon_marked(M.build_training_args(Child, **kwargs))
+
+
+def test_checkpoint_saved_before_norm_routing_still_loads():
+    # Saved when a 2-D LayerNorm weight was a Muon matrix: one group of [proj, norm]; now [proj] + [norm].
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(16, 8, bias = False)
+            self.norm = torch.nn.LayerNorm((8, 16), bias = False)
+
+    torch.manual_seed(0)
+    old, new = Block(), Block()
+    new.load_state_dict(old.state_dict())
+    legacy_ids = M._adamw_only_ids(old, legacy = True)
+    saved = M.UnslothMuon(list(old.parameters()), lr = 0.02, adamw_param_ids = legacy_ids)
+    assert [len(g["params"]) for g in saved.param_groups] == [2]
+    for p in old.parameters():
+        p.grad = torch.randn_like(p)
+    saved.step()
+    opt = M.UnslothMuon(list(new.parameters()), lr = 0.02, adamw_param_ids = M.adamw_param_ids_for(new))
+    assert [len(g["params"]) for g in opt.param_groups] == [1, 1]
+    opt.load_state_dict(saved.state_dict())
+    assert [g["use_muon"] for g in opt.param_groups] == [True, False]
+    assert torch.equal(
+        opt.state[new.proj.weight]["momentum_buffer"],
+        saved.state[old.proj.weight]["momentum_buffer"],
+    )
+    assert not opt.state.get(new.norm.weight)  # moved to AdamW: fresh state
+    for p in new.parameters():
+        p.grad = torch.randn_like(p)
+    opt.step()
+    assert "exp_avg" in opt.state[new.norm.weight]

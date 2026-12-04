@@ -254,3 +254,25 @@ def test_cuda_bf16_muon_takes_the_one_pass_routes(sr, batched):
     for i, (r, a, b) in enumerate(zip(ref[:4], rne, rounded)):
         assert _kept(a, r) < 0.3, (i, _kept(a, r))
         assert abs(_kept(b, r) - 1) < 0.1, (i, _kept(b, r))
+
+
+def test_weights_added_after_enabling_are_rounded(sr):
+    params = _weights(torch.bfloat16)
+    opt = _make(params[:2] + params[3:])
+    sr.enable_bf16_stochastic_rounding(opt, verbose = False)
+    opt.add_param_group({"params": [params[2]]})
+    assert sr._MuonRounding.covers(opt._unsloth_sr_muon, params[2])
+    _grads(params, 0)
+    opt.step()
+    assert "step" in opt.state[params[2]]
+
+
+def test_rounding_steps_aside_under_tracing(sr, monkeypatch):
+    params = _weights(torch.bfloat16)
+    opt = _make(params)
+    sr.enable_bf16_stochastic_rounding(opt, verbose = False)
+    monkeypatch.setattr(sr, "_tracing", lambda: True)
+    _grads(params, 0)
+    opt.step()
+    assert not any("step" in opt.state[p] for p in params[:3])
+    assert not opt.__dict__.get("_unsloth_sr_muon_float32")

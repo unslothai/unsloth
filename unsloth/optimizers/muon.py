@@ -178,16 +178,23 @@ def _is_norm(module):
     return isinstance(module, _NORM_TYPES) or "norm" in type(module).__name__.lower()
 
 
-def _adamw_only_ids(model):
+def _adamw_only_ids(model, legacy = False):
+    # legacy: the routing before norms and biases moved to AdamW, to load checkpoints saved under it.
     ids = set(_embedding_weight_ids(model))
     for module in model.modules():
-        if isinstance(module, torch.nn.Embedding) or _is_norm(module):
+        if isinstance(module, torch.nn.Embedding) or (not legacy and _is_norm(module)):
             ids.update(id(p) for p in module.parameters(recurse = False))
     for name, p in model.named_parameters():
         lowered = name.lower()
-        if any(hint in lowered for hint in _ADAMW_NAME_HINTS) or lowered.endswith("bias"):
+        if any(hint in lowered for hint in _ADAMW_NAME_HINTS) or (
+            not legacy and lowered.endswith("bias")
+        ):
             ids.add(id(p))
     return ids
+
+
+class _AdamwIds(frozenset):
+    legacy = None
 
 
 def muon_param_groups(
@@ -277,6 +284,8 @@ class UnslothMuon(torch.optim.Optimizer):
         if adamw_lr is not None:
             adamw_defaults["lr"] = adamw_lr
         adamw_ids = set(adamw_param_ids)
+        legacy_ids = getattr(adamw_param_ids, "legacy", None)
+        legacy_layout = []
         self._route_defaults = {True: dict(muon_defaults), False: dict(adamw_defaults)}
         self._adamw_ids = adamw_ids
 
@@ -294,10 +303,15 @@ class UnslothMuon(torch.optim.Optimizer):
             members = [members] if isinstance(members, torch.Tensor) else list(members)
             if "use_muon" in group:
                 split = {bool(group.pop("use_muon")): members}
+                legacy_split = split
             else:
                 split = {True: [], False: []}
+                legacy_split = {True: [], False: []}
                 for p in members:
                     split[_is_muon_shape(p) and id(p) not in adamw_ids].append(p)
+                    old = legacy_ids if legacy_ids is not None else adamw_ids
+                    legacy_split[_is_muon_shape(p) and id(p) not in old].append(p)
+            legacy_layout += [(m, legacy_split[m]) for m in (True, False) if legacy_split.get(m)]
             for use_muon in (True, False):
                 members = split.get(use_muon)
                 if not members:
@@ -324,6 +338,10 @@ class UnslothMuon(torch.optim.Optimizer):
             )
         defaults = {"lr": lr, "weight_decay": weight_decay}
         super().__init__(groups, defaults)
+        layout = [len(m) for _, m in legacy_layout]
+        self._legacy_layout = (
+            legacy_layout if layout != [len(g["params"]) for g in groups] else None
+        )
 
     def __setstate__(self, state):
         super().__setstate__(state)
@@ -332,6 +350,7 @@ class UnslothMuon(torch.optim.Optimizer):
         self.__dict__.setdefault("ns_fp16_accumulate", False)
         self.__dict__.setdefault("_adamw_ids", set())
         self.__dict__.setdefault("_route_defaults", _default_routes())
+        self.__dict__.setdefault("_legacy_layout", None)
 
     def add_param_group(self, param_group):
         """Route groups without use_muon like the constructor: 2-D / 3-D weights to Muon, the rest to AdamW."""
@@ -341,7 +360,10 @@ class UnslothMuon(torch.optim.Optimizer):
                 param_group = dict(param_group)
                 for key, value in routes[bool(param_group["use_muon"])].items():
                     param_group.setdefault(key, value)
-            return super().add_param_group(param_group)
+            super().add_param_group(param_group)
+            members = param_group["params"]
+            self._track_rounding([members] if isinstance(members, torch.Tensor) else members)
+            return
         group = dict(param_group)
         members = group.pop("params")
         members = [members] if isinstance(members, torch.Tensor) else list(members)
@@ -354,9 +376,61 @@ class UnslothMuon(torch.optim.Optimizer):
                 super().add_param_group(
                     {**routes[use_muon], **group, "params": split[use_muon], "use_muon": use_muon}
                 )
+        self._track_rounding(members)
+
+    def _track_rounding(self, params):
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        if sr is not None:
+            sr.track(params)
 
     def load_state_dict(self, state_dict):
         """Keep each group's route: torch replaces groups with saved ones, which may lack use_muon."""
+        saved = [len(g["params"]) for g in state_dict["param_groups"]]
+        legacy = self.__dict__.get("_legacy_layout")
+        if (
+            legacy
+            and saved != [len(g["params"]) for g in self.param_groups]
+            and saved == [len(m) for _, m in legacy]
+        ):
+            return self._load_legacy(state_dict, legacy)
+        self._load(state_dict)
+
+    def _load_legacy(self, state_dict, legacy):
+        """A checkpoint saved before norms / biases moved to AdamW: load it into that layout, then regroup.
+        Moved weights restart their state (Muon momentum does not carry over to AdamW)."""
+        current = self.param_groups
+        owner = {id(p): g for g in current for p in g["params"]}
+        self.param_groups = []
+        for use_muon, members in legacy:
+            base = next(
+                (owner[id(p)] for p in members if owner[id(p)]["use_muon"] == use_muon),
+                owner[id(members[0])],
+            )
+            group = {k: v for k, v in base.items() if k != "params"}
+            for key, value in self._route_defaults[use_muon].items():
+                group.setdefault(key, value)
+            self.param_groups.append({**group, "use_muon": use_muon, "params": list(members)})
+        self._load(state_dict)
+        where = {id(p): g for g in self.param_groups for p in g["params"]}
+        rebuilt = []
+        for g in current:
+            src = next(
+                (where[id(p)] for p in g["params"] if where[id(p)]["use_muon"] == g["use_muon"]),
+                where[id(g["params"][0])],
+            )
+            new = {k: v for k, v in src.items() if k != "params"}
+            if src["use_muon"] != g["use_muon"]:
+                for key in self._route_defaults[src["use_muon"]]:
+                    new.pop(key, None)
+                new.update({k: g[k] for k in self._route_defaults[g["use_muon"]] if k in g})
+            new["use_muon"], new["params"] = g["use_muon"], g["params"]
+            rebuilt.append(new)
+            for p in g["params"]:
+                if where[id(p)]["use_muon"] != g["use_muon"]:
+                    self.state.pop(p, None)
+        self.param_groups = rebuilt
+
+    def _load(self, state_dict):
         routes = [group.get("use_muon", False) for group in self.param_groups]
         saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
         super().load_state_dict(state_dict)
@@ -365,7 +439,9 @@ class UnslothMuon(torch.optim.Optimizer):
         sr = self.__dict__.get("_unsloth_sr_muon")
         params = [p for group in self.param_groups for p in group["params"]]
         for i, p in zip(saved_ids, params):
-            if sr is None or not sr.covers(p):
+            if (
+                sr is None or not sr.covers(p) or p.device.type != "cpu"
+            ):  # only the CPU route keeps float32
                 continue
             saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
             for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
@@ -418,7 +494,7 @@ class UnslothMuon(torch.optim.Optimizer):
             return
         sr = self.__dict__.get("_unsloth_sr_muon")
         sr_steps = {}
-        if sr is not None:
+        if sr is not None and sr.active():
             for p in params:
                 if sr.covers(p):
                     sr_steps[id(p)] = sr.count_step(self, p)
@@ -552,7 +628,7 @@ class UnslothMuon(torch.optim.Optimizer):
         if any(p.grad.is_sparse for p in params):
             raise RuntimeError("AdamW does not support sparse gradients")
         sr = self.__dict__.get("_unsloth_sr_muon")
-        if sr is not None:
+        if sr is not None and sr.active():
             covered = [p for p in params if sr.covers(p)]
             if covered:
                 sr.adamw_(self, group, covered, self._adamw_step)
@@ -570,6 +646,12 @@ class UnslothMuon(torch.optim.Optimizer):
                 state["step"] = torch.tensor(0.0, dtype = torch.float32)
                 state["exp_avg"] = torch.zeros_like(p, memory_format = torch.preserve_format)
                 state["exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
+            for key in (
+                "exp_avg",
+                "exp_avg_sq",
+            ):  # float32 ones from the rounded CPU route / a checkpoint
+                if state[key].dtype != p.dtype:
+                    state[key] = state[key].to(p.dtype)
             params.append(p)
             grads.append(p.grad)
             exp_avgs.append(state["exp_avg"])
@@ -675,14 +757,23 @@ def unmark_muon(training_args):
     return training_args
 
 
+def _translates(args_cls, flag):
+    """args_cls translates the optim name itself: the class setting flag wrote the __init__ args_cls runs.
+    A dataclass subclass (DiffusionConfig) inherits the flag but gets a generated __init__ that does not."""
+    for klass in getattr(args_cls, "__mro__", ()):
+        if flag in vars(klass):
+            return bool(vars(klass)[flag]) and args_cls.__init__ is klass.__init__
+    return False
+
+
 def build_training_args(args_cls, **kwargs):
     from .adamw_4bit import is_adamw_4bit, mark_adamw_4bit
 
-    if is_adamw_4bit(kwargs.get("optim")) and not getattr(
-        args_cls, "_unsloth_accepts_adamw_flash", False
+    if is_adamw_4bit(kwargs.get("optim")) and not _translates(
+        args_cls, "_unsloth_accepts_adamw_flash"
     ):  # Unsloth configs translate it themselves
         return mark_adamw_4bit(args_cls(**{**kwargs, "optim": "adamw_torch"}))
-    if getattr(args_cls, "_unsloth_accepts_muon", False) or not is_muon(kwargs.get("optim")):
+    if not is_muon(kwargs.get("optim")) or _translates(args_cls, "_unsloth_accepts_muon"):
         return args_cls(**kwargs)
     return mark_muon(args_cls(**{**kwargs, "optim": _MUON_PLACEHOLDER}))
 
@@ -736,7 +827,9 @@ def _parse_optim_args(optim_args):
 
 
 def adamw_param_ids_for(model):
-    return frozenset(_adamw_only_ids(model))
+    ids = _AdamwIds(_adamw_only_ids(model))
+    ids.legacy = frozenset(_adamw_only_ids(model, legacy = True))
+    return ids
 
 
 def get_muon_cls_and_kwargs(args, model):
