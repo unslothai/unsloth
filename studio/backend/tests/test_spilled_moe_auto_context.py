@@ -331,6 +331,66 @@ def test_auto_context_shrinks_to_keep_the_qwen4_mtp_head(
         assert backend.spec_fallback_reason == "drafter_no_vram"
 
 
+def _qwen4_named(backend):
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+        backend._kv_lora_rank = None
+
+    backend._read_gguf_metadata = read_qwen4exp
+    return backend
+
+
+def test_qwen4_keeps_its_head_on_fewer_slots_before_less_context(tmp_path):
+    # Four slots fit the head only at half context; two fit at full context, so slots drop first.
+    gb = 1024**3
+    backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
+        2.0 * gb * int(_np or n_parallel or 1) * n_ctx / 8192
+    )
+
+    def fit(
+        requested,
+        budget_mib,
+        base,
+        *a,
+        mtp_engaged = False,
+        mtp_overhead_fn = None,
+        **k,
+    ):
+        ctx = requested
+        while (
+            mtp_engaged
+            and mtp_overhead_fn is not None
+            and ctx > 256
+            and base + gb + mtp_overhead_fn(ctx) > budget_mib * MIB
+        ):
+            ctx //= 2
+        return ctx
+
+    backend._fit_context_to_vram = fit
+    _qwen4_named(backend)
+    result = placement._launch_default_slots(backend, gguf, model_identifier = "unsloth/Qwen4-GGUF")
+    assert placement._launched(result, "--spec-type") == "draft-mtp"
+    assert placement._launched(result, "--parallel") == "2"
+    assert placement._launched(result, "-c") == "8192"
+
+
+def test_qwen4_pays_context_when_fewer_slots_cannot_hold_its_head(tmp_path, monkeypatch):
+    backend, gguf = placement._tight_embedded_mtp_backend(
+        tmp_path, monkeypatch, architecture = "qwen4exp", floor = 8192
+    )
+    caps = {**backend.probe_server_capabilities(), "supports_kv_unified": True}
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    _qwen4_named(backend)
+    result = placement._launch_default_slots(backend, gguf, model_identifier = "unsloth/Qwen4-GGUF")
+    assert placement._launched(result, "--spec-type") == "draft-mtp"
+    assert placement._launched(result, "--parallel") == "4"
+    assert placement._launched(result, "-c") == "4096"
+
+
 @pytest.mark.parametrize("raise_cost_gib, kept", [(1.5, True), (2.0, False)])
 def test_the_spilled_context_never_costs_the_ubatch_raise(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, kept
