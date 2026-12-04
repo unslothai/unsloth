@@ -1666,18 +1666,14 @@ def _gemv_rows_cap(device):
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
 # gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
-# sm89 with low memory bandwidth (L4, 300 GB/s): 2 to 64 rows, bf16 and fp16, where bitsandbytes' own per-GPU
-# choice picks the fused kernel (elsewhere Unsloth's dequantize + GEMM, faster than bitsandbytes' fallback): L4
-# Qwen3-4B 4-bit batched decode 1.23-1.47x at batch 8-64, teacher-forced NLL unchanged. The dequantize pass costs
-# less on faster memory: an RTX PRO 6000 (sm120, 1.8 TB/s) decodes 6-12% slower with it, so sm89 cards above
-# _BNB_GEMM_4BIT_SM89_MAX_GBS (unmeasured: RTX 4070+, L40S) and sm120 keep dequantize + GEMM.
-# Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice per shape).
+# sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
+# fuses (its dequantize fallback is slower than ours). Faster memory loses: sm120 at 1.8 TB/s decodes 6-12% slower.
+# Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice).
 _BNB_GEMM_4BIT_ARCH_RULES = {(7, 5): (16, False, False), (8, 9): (64, True, True)}
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
-# ROCm gfx1151 and UNSLOTH_BNB_GEMM_4BIT=1 on any other arch: 2 to 16 rows, any dtype, always fused.
+# gfx1151 and UNSLOTH_BNB_GEMM_4BIT=1 elsewhere.
 _BNB_GEMM_4BIT_OTHER_RULE = (16, True, False)
-# fast_linear_forward's cheap pre-check: the most rows any rule takes.
 _BNB_GEMM_4BIT_MAX_ROWS = max(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
 _BNB_GEMM_4BIT_SHIM_ROWS = 16
 _BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151",)
@@ -1751,9 +1747,10 @@ def _bnb_gemm_4bit_device_rule(device):
 
 
 def _bnb_picks_fused(X, quant_state, rows):
-    """bitsandbytes' own fused-or-dequantize choice for this weight and row count (0.50+), cached on the state."""
+    """bitsandbytes' own fused-or-dequantize choice (0.50+), cached on the state per row count and dtype."""
     picks = getattr(quant_state, "_unsloth_bnb_picks", None)
-    take = None if picks is None else picks.get(rows)
+    key = (rows, X.dtype)
+    take = None if picks is None else picks.get(key)
     if take is None:
         try:
             from bitsandbytes.backends.cuda import ops as _bnb_cuda_ops
@@ -1767,7 +1764,7 @@ def _bnb_picks_fused(X, quant_state, rows):
                 quant_state._unsloth_bnb_picks = picks
             except Exception:
                 return take
-        picks[rows] = take
+        picks[key] = take
     return take
 
 
@@ -1813,7 +1810,6 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
                 and isinstance(quant_state.offset, torch_Tensor)
             )
         )
-        # Where bitsandbytes would dequantize itself, Unsloth's dequantize + GEMM is faster.
         and (not ask_bnb or _bnb_picks_fused(X, quant_state, rows))
     )
 

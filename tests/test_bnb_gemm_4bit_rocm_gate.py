@@ -224,7 +224,8 @@ def test_bitsandbytes_choice_is_asked_once_per_row_count(monkeypatch):
     x = _X(8, 4096, torch.bfloat16)
     assert U._bnb_picks_fused(x, q, 8) and U._bnb_picks_fused(x, q, 8)
     assert not U._bnb_picks_fused(x, q, 64)
-    assert calls == [(8, 12288, 4096), (64, 12288, 4096)]
+    assert U._bnb_picks_fused(_X(8, 4096, torch.float16), q, 8)
+    assert calls == [(8, 12288, 4096), (64, 12288, 4096), (8, 12288, 4096)]
 
 
 def test_bitsandbytes_without_a_choice_function_dequantizes(monkeypatch):

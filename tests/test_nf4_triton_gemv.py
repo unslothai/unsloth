@@ -459,7 +459,6 @@ def test_decode_rows_above_the_gemv_cap_use_the_bnb_gemm(bsz, monkeypatch):
     monkeypatch.setattr(utils, "_GEMV_ROWS_BNB_FROM", {X.device.index: 4})
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", True)
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
-    # T4 rule (fp16, up to 16 rows, no per-shape choice): the result does not depend on the test GPU
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     monkeypatch.setattr(utils, "fast_dequantize", lambda *a, **k: pytest.fail("dequantized"))
     calls = []
@@ -503,7 +502,6 @@ def test_the_bnb_gemm_is_skipped_where_it_does_not_apply(case, monkeypatch):
         monkeypatch.setattr(utils, "_BNB_GEMM_4BIT_DEVICE", {})
     else:
         monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
-        # T4 rule (fp16, up to 16 rows, no per-shape choice): the result does not depend on the test GPU
         monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     if case == "unaligned_k":
         # K not a multiple of the 64 blocksize.
@@ -567,7 +565,6 @@ def test_a_bnb_handoff_at_4_rows_leaves_the_gemv_only_for_a_bnb_gemm_that_runs(c
         utils._gemv_rows_cap(torch.device("cuda", torch.cuda.current_device()))
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", case != "switch_off")
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
-    # T4 rule (fp16, up to 16 rows, no per-shape choice): the result does not depend on the test GPU
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     if case == "compiling":
         monkeypatch.setattr(utils, "_is_compiling", lambda: True)
@@ -610,7 +607,6 @@ def test_the_bnb_gemm_runs_only_on_listed_archs_unless_forced(env, monkeypatch):
     proj = _linear4bit(1024, 4096, dtype = torch.float16)
     X = torch.randn(8, 4096, dtype = torch.float16, device = "cuda")
     monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
-    # Listed: the arch table plus its bandwidth rule (sm89 only up to _BNB_GEMM_4BIT_SM89_MAX_GBS).
     listed = [utils._bnb_gemm_4bit_arch_ok(i) for i in range(torch.cuda.device_count())]
     if env is not None:
         monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
