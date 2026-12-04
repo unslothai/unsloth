@@ -567,3 +567,31 @@ def test_own_shards_without_their_index_read_the_twin(tiny, _hub_cache):
     }
     base = _snapshot(_hub_cache, "o/Base", files)
     assert twins.dense_twin_folder(str(base), "text_encoder") is not None
+
+
+def test_twin_component_never_imports_a_library_named_by_metadata(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match = "not transformers or diffusers"):
+        twins.load_twin_component(
+            str(tmp_path), "text_encoder", config_dir = None, class_spec = ("os", "system"), dtype = None
+        )
+
+    import transformers
+
+    seen = {}
+
+    class FakeEncoder:
+        @classmethod
+        def from_pretrained(cls, folder, **kwargs):
+            seen.update(folder = folder, **kwargs)
+            return "loaded"
+
+    monkeypatch.setattr(transformers, "FakeTwinEncoder", FakeEncoder, raising = False)
+    out = twins.load_twin_component(
+        str(tmp_path),
+        "text_encoder",
+        config_dir = None,
+        class_spec = ["transformers", "FakeTwinEncoder"],
+        dtype = "bf16",
+    )
+    assert out == "loaded" and seen["folder"] == str(tmp_path) and seen["local_files_only"] is True
+    assert "bf16" in (seen.get("dtype"), seen.get("torch_dtype"))
