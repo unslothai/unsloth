@@ -3209,8 +3209,8 @@ def _extract_model_size_b(model_id: str):
 # studio/frontend/src/features/chat/provider-capabilities.ts.
 _REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
-# Matches Qwen3.8 but not future names such as Qwen3.80.
-_QWEN38_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])qwen3\.8(?:$|[-_/\\])", re.IGNORECASE)
+# Anchored so Qwen40, Qwen3.80 and Qwen4.1 don't inherit the preserve_thinking default.
+_QWEN38_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])qwen(?:3\.8|4)(?:$|[-_/\\])", re.IGNORECASE)
 
 
 def _extract_reasoning_effort_levels(chat_template: str) -> list:
@@ -3395,7 +3395,6 @@ def detect_reasoning_flags(
     # preserve_thinking is an independent kwarg on some Qwen templates that keeps prior <think> blocks.
     if "preserve_thinking" in tpl:
         flags["supports_preserve_thinking"] = True
-        # Qwen3.8 deliberately defaults preserve_thinking on; keep it family-scoped.
         flags["preserve_thinking_default"] = bool(_QWEN38_MODEL_RE.search(model_identifier or ""))
         _log(f"{prefix}model supports preserve_thinking")
 
