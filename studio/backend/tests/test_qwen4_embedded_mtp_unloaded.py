@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 GGUFs can embed their MTP head (blk.<n_layer>, nextn_predict_layers 1). llama.cpp skips those tensors unless
---spec-type draft-mtp loads them, so a load without MTP must not charge them to the fit."""
+"""Qwen4 embedded MTP heads are skipped without --spec-type draft-mtp, so an MTP-less load must not charge them."""
 
 from __future__ import annotations
 

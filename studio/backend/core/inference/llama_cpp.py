@@ -4387,8 +4387,7 @@ _TP_UNMEASURED_CTX = 4096
 # Auto offload context when no GPU subset holds the model; prefers a chat-useful size, kept separate from _FIT_MIN_CTX (search and Apple floor).
 _AUTO_OFFLOAD_CTX = 8192
 
-# A spilling MoE's --fit offloads routed experts first, so Auto may give the context this share of the GPU budget
-# (KV, its compute scratch and the drafter's growth) and leave the rest to dense weights and resident experts.
+# Share of the GPU budget Auto may give a spilling MoE's context: --fit offloads its routed experts first.
 _SPILLED_MOE_CTX_SHARE = 0.25
 
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
@@ -7947,9 +7946,7 @@ def _spilled_moe_auto_ctx(
     share: Optional[float] = None,
     step: int = 256,
 ) -> int:
-    """Largest Auto context in [floor, ceiling] for a MoE whose routed experts spill to host: the weights that never
-    spill plus everything the context brings (ctx_bytes) fit the budget, and the part that grows with it (grow_bytes)
-    stays within ``share`` of it; ``floor`` when nothing above it qualifies."""
+    """Largest ctx in [floor, ceiling] that fits the budget beside dense_bytes, with growth within share; else floor."""
     if ceiling <= floor or budget_bytes <= 0 or dense_bytes <= 0:
         return floor
     share = _SPILLED_MOE_CTX_SHARE if share is None else share
@@ -19592,8 +19589,6 @@ class LlamaCppBackend:
         mtp_bytes: Callable[[int], float],
         cc_bytes: Callable[..., float],
     ) -> int:
-        """Auto context of a MoE that spills on every GPU subset: _spilled_moe_auto_ctx on the first subset whose
-        non-expert footprint fits; ``floor`` for a dense model or unknown expert bytes."""
         if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
             return floor
         try:
@@ -29872,8 +29867,7 @@ class LlamaCppBackend:
                                         use_fit = False
                                         break
                                     else:
-                                        # Still spilling: a MoE offloads routed experts before anything else, so a
-                                        # chat-sized floor wastes the card; size the context on the dense weights.
+                                        # Still spilling: experts offload first, so the chat floor wastes the card.
                                         _moe_ctx = self._spilled_moe_context(
                                             model_path,
                                             effective_ctx,

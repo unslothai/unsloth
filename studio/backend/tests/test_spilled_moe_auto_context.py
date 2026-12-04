@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto context of a MoE whose routed experts spill to host RAM: sized on the weights that stay on the GPU, not the
-fixed offload floor."""
-
 from __future__ import annotations
 
 import sys
@@ -32,17 +29,13 @@ GIB = 1024**3
 def test_the_spilled_moe_context_search():
     auto = lc._spilled_moe_auto_ctx
     kv = lambda c: c * 30_000
-    # Nothing beyond the floor qualifies when the dense weights take the card.
     assert auto(8192, 1 << 20, 10 * GIB, 10 * GIB, kv, kv) == 8192
-    # The share binds first: a quarter of 24 GiB at 30 kB per cell.
     ctx = auto(8192, 1 << 20, 24 * GIB, 4 * GIB, kv, kv)
     assert ctx % 256 == 0 and kv(ctx) <= 6 * GIB < kv(ctx + 256)
-    # Then the budget: dense weights leave less than the share.
     ctx = auto(8192, 1 << 20, 24 * GIB, 21 * GIB, kv, kv)
     assert 4 * GIB + kv(ctx) <= 24 * GIB + 1 and 21 * GIB + kv(ctx) <= 24 * GIB < 21 * GIB + kv(
         ctx + 256
     )
-    # Never past the ceiling, never below the floor.
     assert auto(8192, 65536, 80 * GIB, 1 * GIB, kv, kv) == 65536
     assert auto(8192, 4096, 80 * GIB, 1 * GIB, kv, kv) == 8192
 
@@ -62,7 +55,6 @@ def _spilled_moe(
     n_ctx = 0,
     kv_per_cell = 25 * 1024,
 ):
-    """A 33 GiB MoE with an 11 GiB lookup table in host RAM, on a 24 GiB card with 64 GiB of RAM."""
     backend, gguf = placement._moe_backend(
         tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = moe
     )
@@ -92,7 +84,6 @@ def test_a_spilling_moe_gets_a_context_beyond_the_offload_floor(tmp_path, _moe_c
     assert cmd[cmd.index("--fit") + 1] == "on", cmd
     ctx = _ctx(cmd)
     assert lc._AUTO_OFFLOAD_CTX < ctx <= 1048576, cmd
-    # The context's own bytes stay within its share of the card.
     assert ctx * 25 * 1024 <= lc._SPILLED_MOE_CTX_SHARE * 24_576 * MIB
 
 
