@@ -16121,10 +16121,20 @@ def _estimate_spec_mode_terms(
 
 
 def _estimate_draft_n_max(
-    config: ModelConfig, drafter_path: str, *, requested: Optional[int], extras: list[str]
+    config: ModelConfig,
+    drafter_path: str,
+    *,
+    requested: Optional[int],
+    extras: list[str],
+    model_names: tuple = (),
+    header_names: tuple = (),
 ) -> int:
     """A blank draft depth means the launch default, not zero (zero drops the rollback allocation); an explicit 0 is honored as a request to draft nothing."""
-    from core.inference.llama_cpp import _extra_args_set_spec_type, _extra_args_spec_draft_n_max
+    from core.inference.llama_cpp import (
+        _extra_args_set_spec_type,
+        _extra_args_spec_draft_n_max,
+        _mtp_default_draft_n_max,
+    )
 
     depth = _extra_args_spec_draft_n_max(extras)
     if depth is None and _extra_args_set_spec_type(extras):
@@ -16141,7 +16151,7 @@ def _estimate_draft_n_max(
         gpus = LlamaCppBackend._effective_gpu_count() > 0
     except Exception:
         gpus = False
-    return 2 if gpus else 3
+    return _mtp_default_draft_n_max(gpus, model_names, header_names)
 
 
 def _embedded_mtp_engages(
@@ -16422,7 +16432,12 @@ def _gguf_memory_breakdown(
             logger.debug("draft cache-type capability probe failed: %s", _dc_exc)
         _field_draft_cache = spec_draft_cache_type if _managed_draft_cache else None
         draft_n_max = _estimate_draft_n_max(
-            config, drafter_path, requested = spec_draft_n_max, extras = extras
+            config,
+            drafter_path,
+            requested = spec_draft_n_max,
+            extras = extras,
+            model_names = (getattr(config, "identifier", None), gguf_path),
+            header_names = getattr(probe, "_gguf_general_names", ()),
         )
         keeps_target_ctx, target_rollback = _estimate_spec_mode_terms(
             drafter_kind,

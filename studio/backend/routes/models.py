@@ -3788,6 +3788,8 @@ async def get_kv_cache_estimate(
                                     drafter_path or "",
                                     requested = None,
                                     extras = [],
+                                    model_names = (repo_id, path),
+                                    header_names = getattr(be, "_gguf_general_names", ()),
                                 )
                             except Exception as e:
                                 logger.debug(f"draft depth default failed: {e}")

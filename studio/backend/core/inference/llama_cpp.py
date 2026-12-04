@@ -5918,6 +5918,40 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
     return 2 if architecture in _INKLING2_ARCHS else 3
 
 
+# Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
+_QWEN4_MTP_DRAFT_N_MAX = 1
+
+
+def _is_qwen4_family(
+    model_names: Iterable[Optional[str]] = (), header_names: Iterable[Optional[str]] = ()
+) -> bool:
+    """Qwen4 by the sampling-defaults family of its id / repo / path, or a GGUF general.name / basename starting
+    with Qwen4; never by architecture, which other models share. Any name of another family vetoes it."""
+    from utils.inference.inference_config import get_inference_family
+
+    model_names = [str(n) for n in model_names if n]
+    header_names = [str(n) for n in header_names if n]
+    families = {get_inference_family(n) for n in model_names + header_names} - {None}
+    if families - {"qwen4"}:
+        return False
+    return any(get_inference_family(n) == "qwen4" for n in model_names) or any(
+        n.strip().lower().startswith("qwen4") for n in header_names
+    )
+
+
+def _mtp_default_draft_n_max(
+    has_gpu: bool,
+    model_names: Iterable[Optional[str]] = (),
+    header_names: Iterable[Optional[str]] = (),
+) -> int:
+    """MTP draft depth when nothing names one: 2 on GPU, 3 on CPU, but Qwen4 drafts 1 everywhere. On RTX 5090,
+    M5 Max and RTX Spark, depth 1 was the fastest or tied: depth 3 lifts Qwen4 prose only 1.04-1.05x vs
+    1.20-1.22x at 1 (code 1.27-1.35x vs 1.28-1.30x), since later drafted tokens are rarely accepted."""
+    if _is_qwen4_family(model_names, header_names):
+        return _QWEN4_MTP_DRAFT_N_MAX
+    return 2 if has_gpu else 3
+
+
 # Nemotron-H also zeroes head_count_kv on its MLP/MoE layers; its SSM layers have no FFN.
 _SSM_FFN_FREE_LAYER_ARCHS = frozenset({"nemotron_h", "nemotron_h_moe"})
 
@@ -21645,6 +21679,7 @@ class LlamaCppBackend:
         self._shared_kv_layers = None
         self._nextn_predict_layers = None
         self._architecture = None
+        self._gguf_general_names = ()
         self._gguf_type = None
         self._decision_type = None
         self._is_diffusion = False
@@ -21668,6 +21703,7 @@ class LlamaCppBackend:
                 "general.base_model.0.repo_url",
                 "general.base_model.0.organization",
                 "general.base_model.0.name",
+                "general.name",
                 "general.basename",
                 "general.organization",
                 "general.size_label",
@@ -21882,6 +21918,11 @@ class LlamaCppBackend:
                 self._sliding_window_pattern = [
                     (i + 1) % sliding_window_pattern_period != 0 for i in range(self._n_layers)
                 ]
+
+            # Family hints for per-model defaults (see _is_qwen4_family).
+            self._gguf_general_names = tuple(
+                general[k] for k in ("general.name", "general.basename") if general.get(k)
+            )
 
             if arch in _LOOP_SLOT_ARCHS:
                 self._expand_loop_slots()
@@ -28157,7 +28198,7 @@ class LlamaCppBackend:
                     )
 
                     # Effective draft depth follows what the child runs on: extras depth wins
-                    # (last-wins), else the field, else 2 GPU / 3 CPU default.
+                    # (last-wins), else the field, else the platform default (_mtp_default_draft_n_max).
                     _extra_n_max = _extra_args_spec_draft_n_max(extra_args)
                     _mtp_eff_n_max = _extra_n_max
                     if _mtp_eff_n_max is None and _extra_args_set_spec_type(extra_args):
@@ -28194,7 +28235,11 @@ class LlamaCppBackend:
                         _mtp_eff_n_max = (
                             _dspark_default_draft_n_max(getattr(self, "_architecture", None))
                             if _mtp_effective == "dspark"
-                            else (2 if _detected_gpus else 3)
+                            else _mtp_default_draft_n_max(
+                                bool(_detected_gpus),
+                                (model_identifier, hf_repo, self._gguf_path),
+                                getattr(self, "_gguf_general_names", ()),
+                            )
                         )
                     # Size the drafter the launch loads: extras --model-draft (last wins), else Unsloth mtp_draft_path, else env. A wrong one under-reserves and OOMs.
                     _cli_draft_for_budget = _extra_args_mtp_draft_path(extra_args, env = {})
@@ -37097,7 +37142,11 @@ class LlamaCppBackend:
                 return n
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
-            return 2 if gpus else 3
+            return _mtp_default_draft_n_max(
+                bool(gpus),
+                (model_identifier, model_path),
+                getattr(self, "_gguf_general_names", ()),
+            )
 
         def _emit_dspark() -> None:
             """Appends --model-draft <sidecar> for draft-dspark; check capability first."""
