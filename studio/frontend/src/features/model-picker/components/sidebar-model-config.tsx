@@ -8,7 +8,11 @@ import {
   residentModelConfigTarget,
   settingsKeyedPick,
 } from "../model-config/model-config-handoff";
-import type { PerModelConfig } from "../model-config/per-model-config";
+import { cachedRepoConfigId } from "../model-config/model-identity";
+import {
+  type PerModelConfig,
+  resolveResidentInitialConfig,
+} from "../model-config/per-model-config";
 import { ModelConfigPage } from "./model-config-page";
 import type { ModelSelectorChangeMeta } from "./model-selector/types";
 
@@ -79,6 +83,14 @@ export const SidebarFailedLoadConfig = memo(function SidebarFailedLoadConfig({
     const keyed = settingsKeyedPick(id, meta);
     return modelConfigTarget(keyed.id, keyed.meta, displayName);
   }, [id, meta, displayName]);
+  // Seeded as the loader seeds it; a bare snapshot is already keyed by repo, and resolving it would migrate records.
+  const initialConfig = useMemo(() => {
+    if (cachedRepoConfigId(id, meta.ggufVariant)) {
+      return null;
+    }
+    const resolved = resolveResidentInitialConfig(id, meta.ggufVariant ?? null);
+    return resolved.remembered ? resolved.config : null;
+  }, [id, meta.ggufVariant]);
 
   return (
     <div className="flex flex-col gap-3">
@@ -99,6 +111,7 @@ export const SidebarFailedLoadConfig = memo(function SidebarFailedLoadConfig({
         target={target}
         onRun={onLoad}
         loadedConfig={null}
+        initialConfig={initialConfig}
         variant="sidebar"
         isDiffusion={meta.isDiffusion}
       />
