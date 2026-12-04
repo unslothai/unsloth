@@ -34,6 +34,8 @@ GGUF_TRAINABLE_ARCHITECTURES = frozenset(
         "qwen3moe",
         "gemma2",
         "gemma3",
+        "gemma4",
+        "glm5-next",
         "inkling2",
         "inkling2_loop",
         "deepseek41",

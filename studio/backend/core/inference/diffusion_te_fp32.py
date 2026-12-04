@@ -9,7 +9,7 @@ exact too. Opt-in because the encode costs ~2.4x on every new prompt.
 No fp32 weight copy: on CUDA a bf16 GEMM runs as ``W @ bf16(x) + W @ bf16(x - bf16(x))`` with fp32 output, else the
 weight is upcast per call. The embedding output is upcast so norms, RoPE and attention run in fp32; each model's
 outputs go back to the stored dtype (Qwen-Image-2.1 takes its latent dtype from ``prompt_embeds``). Only plain
-``nn.Linear`` with a dense bf16 / fp16 weight is touched. Install before offload hooks wrap the modules."""
+``nn.Linear`` and ``nn.Conv1d`` are touched; install before offload hooks wrap them."""
 
 from __future__ import annotations
 
@@ -114,10 +114,38 @@ def _restore_dtype_hook(dtype: Any) -> Any:
     return hook
 
 
-def _eligible_linear(module: Any) -> bool:
+def _fp32_conv_forward(self: Any, x: Any) -> Any:
+    bias = self.bias.float() if self.bias is not None else None
+    return self._conv_forward(x.float(), self.weight.float(), bias)
+
+
+def _fp32_conv_parent_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
+    """Parent forward reads ``conv.weight`` directly, bypassing the child's forward patch. Swaps ``.data`` so the
+    Parameter objects stay the ones group offloading keys its pinned copies on."""
     import torch
 
-    if type(module) is not torch.nn.Linear:  # quantised / LoRA / GGUF subclasses
+    swapped = []
+    try:
+        for conv in self._unsloth_te_fp32_convs:
+            for p in (conv._parameters.get("weight"), conv._parameters.get("bias")):
+                if p is not None and p.dtype != torch.float32:
+                    stored = p.data
+                    p.data = stored.float()
+                    swapped.append((p, stored, p.data.data_ptr()))
+        return self._unsloth_te_fp32_parent_forward(*args, **kwargs)
+    finally:
+        # An offload hook that moved the weight meanwhile owns it now.
+        for p, stored, ptr in swapped:
+            if p.data.data_ptr() == ptr:
+                p.data = stored
+
+
+def _eligible_linear(module: Any, cls: Any = None) -> bool:
+    import torch
+
+    if type(module) is not (
+        cls or torch.nn.Linear
+    ):  # isinstance would also patch LoRA / quantised / GGUF subclasses
         return False
     w = getattr(module, "weight", None)
     if (
@@ -155,6 +183,19 @@ def install_te_fp32(text_encoder: Any) -> int:
     stored = linears[0].weight.dtype
     for m in linears:
         m.forward = types.MethodType(_fp32_linear_forward, m)
+    import torch
+
+    for parent in text_encoder.modules():
+        if id(parent) in skip:
+            continue
+        convs = [c for c in parent.children() if _eligible_linear(c, torch.nn.Conv1d)]
+        if not convs:
+            continue
+        for c in convs:
+            c.forward = types.MethodType(_fp32_conv_forward, c)
+        parent._unsloth_te_fp32_convs = convs
+        parent._unsloth_te_fp32_parent_forward = parent.forward
+        parent.forward = types.MethodType(_fp32_conv_parent_forward, parent)
     embed.register_forward_hook(_upcast_output)
     # Each model entry point hands its outputs back in the stored dtype; inside, the residual stream stays fp32.
     restore = _restore_dtype_hook(stored)

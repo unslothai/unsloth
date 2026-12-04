@@ -32,6 +32,7 @@ import torch
 from . import diffusion_int8_gemm as _gemm
 from . import diffusion_merged_quant_linear as _mql
 from .diffusion_flux3_qk_rope import is_qk_processor, qk_norm_rope
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FLUX_CONVROT_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED"
 FLUX3_SPAN_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX3_SPAN_FUSED"
@@ -259,7 +260,7 @@ def _flux_modules() -> tuple:
 
 def _count(kind: str) -> None:
     """Engagement census, eager calls only (a traced forward counts nothing: no side effect in the graph)."""
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         _CALLS[kind][0] += 1
 
 

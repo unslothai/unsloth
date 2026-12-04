@@ -38,6 +38,7 @@ from typing import Any, Callable, Optional, Sequence
 from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = get_logger(__name__)
 
@@ -638,7 +639,7 @@ def _grid_embedder_class() -> Any:
             dist = (t - grid[None, :]).abs()
             best, index = dist.min(dim = 1)
             # A timestep off the grid has no table row: refuse rather than return a neighbour's modulation.
-            if not torch.compiler.is_compiling() and bool((best > 1e-6).any()):
+            if not _thread_compiling() and bool((best > 1e-6).any()):
                 raise ValueError(
                     "MiniMax-H3-Image's AdaLN table holds only the reference sampler's timesteps for 1 to "
                     f"{H3_IMAGE_MAX_STEPS} steps; got timesteps {timestep.tolist()}"
@@ -4078,9 +4079,10 @@ def resolve_dit_scheme(
         if req in QUANT_SCHEMES:
             return None, f"{req} needs a CUDA device; {dev.type} runs bf16"
         return None, f"{dev.type}: bf16"
-    try:
-        import torchao  # noqa: F401
-    except Exception:  # noqa: BLE001 - torchao absent
+    from .diffusion_precision import torchao_quantize_importable
+
+    # Not a bare import: on Windows ROCm torchao is Studio's stub, which imports but cannot quantize.
+    if not torchao_quantize_importable():
         return None, "torchao unavailable: bf16"
     if req == "fp8":
         cap = torch.cuda.get_device_capability(dev)

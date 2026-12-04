@@ -1312,6 +1312,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # encoder is Z-Image's own variant of it (layer 35 MLP up/down_proj maxdiff 0.86 against klein's).
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/Z-Image-Turbo-FP8"),),
         # No te_quant_auto: 3 of 4 ComfyUI templates keep this encoder bf16; int8/fp8 explicit.
+        # Measured closer to fp32 encode; not FLUX.3 klein base or Krea 2.
+        te_fp32_compute = True,
         aliases = ("zimage", "z_image"),
         # LoRA training via the DiT trainer (bf16); defaults to the prequant nf4 repo for QLoRA
         trainable = True,
@@ -1577,6 +1579,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         fp16_incompatible = True,
         # cudnn.benchmark on the fp32 VAE decode took 254 s / 73 GiB and picked a 4x slower plan: keep the heuristic.
         cudnn_benchmark = False,
+        te_fp32_compute = True,
         native_transformer_files_only = True,
         # MOSS's own small-decoder FLUX.2 VAE, not FLUX.2-dev's.
         sd_cpp_vae = ("unsloth/MOSS-Image-SFT-FP8", "vae/diffusion_pytorch_model.safetensors"),

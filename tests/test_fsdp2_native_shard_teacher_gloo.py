@@ -59,8 +59,17 @@ def _local_bytes(model):
     return total
 
 
+def _gkd_trainer():
+    """TRL's GKDTrainer: top level up to trl 1.18, only under trl.experimental.gkd from 1.19."""
+    try:
+        from trl import GKDTrainer
+    except ImportError:
+        from trl.experimental.gkd import GKDTrainer
+    return GKDTrainer
+
+
 def _gkd_class(native):
-    from trl import GKDTrainer
+    GKDTrainer = _gkd_trainer()
 
     class Trainer:
         compute_loss = GKDTrainer.compute_loss
@@ -104,7 +113,7 @@ def _worker(rank, world, port, out, case):
         "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 120)
     )
     try:
-        from trl import GKDTrainer  # before _load_native's stub unsloth package
+        GKDTrainer = _gkd_trainer()  # before _load_native's stub unsloth package
 
         native = _load_native()
         student = _tiny(0, layers = 2)
@@ -236,7 +245,9 @@ def test_teacher_stays_replicated(case):
 
 
 def test_rl_routes_distillation_trainers_through_the_teacher_sharding():
-    tree = ast.parse(open(os.path.join(REPO, "unsloth", "models", "rl.py")).read())
+    tree = ast.parse(
+        open(os.path.join(REPO, "unsloth", "models", "rl.py"), encoding = "utf-8").read()
+    )
     routed = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.If) or "wrap_native_fsdp2_shard_reference" not in ast.unparse(
@@ -250,7 +261,9 @@ def test_rl_routes_distillation_trainers_through_the_teacher_sharding():
 
 
 def test_gkd_chunked_loss_gathers_a_sharded_teacher_before_the_head_check():
-    tree = ast.parse(open(os.path.join(REPO, "unsloth", "models", "rl_replacements.py")).read())
+    tree = ast.parse(
+        open(os.path.join(REPO, "unsloth", "models", "rl_replacements.py"), encoding = "utf-8").read()
+    )
     fn = next(
         n
         for n in ast.walk(tree)

@@ -47,6 +47,9 @@ def _load(
             calls.append((layers, n, depth, placement))
 
     ns = {
+        # _utils.py's identity, so the exec'd functions' relative imports resolve.
+        "__name__": "unsloth.models._utils",
+        "__package__": "unsloth.models",
         "is_moe_model": lambda m: moe,
         "is_integrated_unified_memory_gpu": lambda: integrated,
         "BlockSwap": FakeSwap if zoo else None,
@@ -78,6 +81,9 @@ class _Model:
 
     def parameters(self):
         return []
+
+    def modules(self):
+        return [self]
 
 
 def test_zero_is_a_no_op():
@@ -770,6 +776,7 @@ def test_auto_prefetch_depth_plans_one_slot_ahead_and_reaches_the_swapper():
         layers = _Layers(list(range(8))),
         config = types.SimpleNamespace(),
         parameters = lambda: [],
+        modules = lambda: [],
         max_seq_length = 128,
     )
     ns["install_block_swap"](model, "auto", prefetch_depth = "auto")
@@ -791,6 +798,7 @@ def test_old_zoo_plans_auto_depth_at_the_two_slots_it_builds():
         layers = _Layers(list(range(8))),
         config = types.SimpleNamespace(),
         parameters = lambda: [],
+        modules = lambda: [],
         max_seq_length = 128,
     )
     ns["install_block_swap"](model, "auto", prefetch_depth = "auto")

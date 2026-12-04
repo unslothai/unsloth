@@ -128,6 +128,44 @@ def _qwen3moe(config):
     return _qwen3(config) + renamings + converters
 
 
+def _gguf_rope_parameters(
+    metadata,
+    prefix,
+    theta,
+    arch,
+    truncate = None,
+):
+    kind = str(metadata.get(f"{prefix}.rope.scaling.type", "none") or "none").lower()
+    if kind == "none":
+        return {"rope_type": "default", "rope_theta": theta}
+
+    def get(name, default = None):
+        value = metadata.get(f"{prefix}.rope.scaling.{name}", default)
+        if value is None:
+            raise KeyError(
+                f"Unsloth: the GGUF has {kind} RoPE scaling but no `{prefix}.rope.scaling.{name}`."
+            )
+        return value
+
+    if kind == "linear":
+        return {"rope_type": "linear", "rope_theta": theta, "factor": float(get("factor"))}
+    if kind != "yarn":
+        raise NotImplementedError(f"Unsloth: {arch} GGUF with RoPE scaling {kind!r}.")
+    rope = {
+        "rope_type": "yarn",
+        "rope_theta": theta,
+        "factor": float(get("factor")),
+        "original_max_position_embeddings": int(get("original_context_length")),
+        "beta_fast": float(get("yarn_beta_fast", 32.0)),
+        "beta_slow": float(get("yarn_beta_slow", 1.0)),
+    }
+    # No yarn_attn_factor: llama.cpp recomputes the YaRN scale from `factor` for these archs.
+    truncate = metadata.get(f"{prefix}.rope.scaling.yarn_truncate", truncate)
+    if truncate is not None:
+        rope["truncate"] = bool(truncate)
+    return rope
+
+
 def _qwen3moe_config(metadata, tensor_names):
     """Reads expert_feed_forward_length itself: transformers' legacy GGUF reader drops it."""
     prefix = "qwen3moe"
@@ -144,21 +182,35 @@ def _qwen3moe_config(metadata, tensor_names):
     if not isinstance(vocab, int):
         vocab = len(vocab) if isinstance(vocab, (list, tuple)) else None
     heads = get("attention.head_count")
+    layers = int(get("block_count"))
+    widths = metadata.get(f"{prefix}.expert_feed_forward_length")
+    if widths is None:
+        widths = [
+            int(width) // int(get("expert_used_count"))
+            for width in _per_layer(get("feed_forward_length"), layers)
+        ]
+    widths = {int(width) for width in _per_layer(widths, layers)[:layers]}
+    if len(widths) != 1:
+        raise NotImplementedError(
+            f"Unsloth: Qwen3-MoE GGUF with per-layer expert widths {sorted(widths)}."
+        )
     config = {
         "model_type": "qwen3_moe",
         "architectures": ["Qwen3MoeForCausalLM"],
         "vocab_size": vocab,
         "hidden_size": get("embedding_length"),
-        "num_hidden_layers": get("block_count"),
+        "num_hidden_layers": layers,
         "max_position_embeddings": get("context_length"),
         "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
         "num_attention_heads": heads,
         "num_key_value_heads": get("attention.head_count_kv"),
         "head_dim": get("attention.key_length", get("embedding_length") // heads),
-        "rope_parameters": {"rope_type": "default", "rope_theta": get("rope.freq_base")},
+        "rope_parameters": _gguf_rope_parameters(
+            metadata, prefix, get("rope.freq_base"), "Qwen3-MoE"
+        ),
         "num_experts": get("expert_count"),
         "num_experts_per_tok": get("expert_used_count"),
-        "moe_intermediate_size": get("expert_feed_forward_length"),
+        "moe_intermediate_size": widths.pop(),
         # llama.cpp renormalizes selected expert weights for qwen3moe.
         "norm_topk_prob": True,
         # Metadata-only first shard has no tensor names: assume untied.
@@ -386,7 +438,7 @@ def _gguf_values(
     value = metadata.get(f"{prefix}.{name}", default)
     if value is None:
         raise KeyError(
-            f"Unsloth: the GGUF has no `{prefix}.{name}`, which the Inkling 2 config needs."
+            f"Unsloth: the GGUF has no `{prefix}.{name}`, which the {prefix} config needs."
         )
     return value
 
@@ -420,6 +472,11 @@ def _inkling2_config(
             "Unsloth: Inkling 2 GGUFs route with sigmoid scores; this file does not."
         )
     head_dim = get("attention.key_length")
+    softcap = float(get("final_logit_softcapping"))
+    if not softcap:
+        raise NotImplementedError(
+            "Unsloth: Inkling 2 GGUF without a final logit softcap; transformers' Inkling 2 always applies one."
+        )
     config = {
         "model_type": f"{prefix}_text",
         "architectures": [
@@ -450,10 +507,10 @@ def _inkling2_config(
         "n_routed_experts": get("expert_count"),
         "num_experts_per_tok": get("expert_used_count"),
         "moe_intermediate_size": get("expert_feed_forward_length"),
-        "route_scale": get("expert_weights_scale"),
+        "route_scale": float(metadata.get(f"{prefix}.expert_weights_scale", 0.0) or 0.0) or 1.0,
         "mlp_gate_softcap": get("activation.situ_beta"),
         "mlp_up_softcap": get("activation.situ_linear_beta"),
-        "final_logit_softcapping": get("final_logit_softcapping"),
+        "final_logit_softcapping": softcap,
         # lm_head drops the padded vocabulary rows, so it is never the embedding; the tensor names may not be at
         # hand either (the first shard of a split file holds metadata only).
         "tie_word_embeddings": False,
@@ -526,6 +583,30 @@ def _deepseek41(config):
     return renamings + converters
 
 
+def _deepseek41_rope_scaling(metadata, prefix):
+    """YaRN of compressing layers; betas as in llama.cpp. "none" sets original_max = 0, not the 16x default."""
+    kind = metadata.get(f"{prefix}.rope.scaling.type")
+    if kind is None:
+        kind = "yarn" if f"{prefix}.rope.scaling.factor" in metadata else "none"
+    kind = str(kind).lower()
+    scaling = {"rope_type": kind, "beta_fast": 32.0, "beta_slow": 1.0}
+    if kind == "none":
+        return scaling | {
+            "rope_type": "default",
+            "factor": 1.0,
+            "original_max_position_embeddings": 0,
+        }
+    if kind != "yarn":
+        raise NotImplementedError(f"Unsloth: DeepSeek-V4.1 GGUF with RoPE scaling {kind!r}.")
+    get = lambda name, default = None: _gguf_values(metadata, prefix, name, default)  # noqa: E731
+    return scaling | {
+        "factor": get("rope.scaling.factor"),
+        "original_max_position_embeddings": get("rope.scaling.original_context_length"),
+        "beta_fast": get("rope.scaling.yarn_beta_fast", 32.0),
+        "beta_slow": get("rope.scaling.yarn_beta_slow", 1.0),
+    }
+
+
 def _deepseek41_config(metadata, tensor_names):
     prefix = "deepseek41"
     get = lambda name, default = None: _gguf_values(metadata, prefix, name, default)  # noqa: E402,E731
@@ -536,7 +617,9 @@ def _deepseek41_config(metadata, tensor_names):
             f"Unsloth: DeepSeek-V4.1 GGUF with expert gating function {get('expert_gating_func')}."
         )
     clamps = {float(v) for v in _per_layer(get("swiglu_clamp_exp"), layers)[:layers]}
-    clamps |= {float(v) for v in _per_layer(get("swiglu_clamp_shexp"), layers)[:layers]}
+    shared_clamp = metadata.get(f"{prefix}.swiglu_clamp_shexp")
+    if shared_clamp is not None:
+        clamps |= {float(v) for v in _per_layer(shared_clamp, layers)[:layers]}
     if len(clamps) != 1:
         raise NotImplementedError(
             f"Unsloth: DeepSeek-V4.1 GGUF with per-layer SwiGLU clamps {sorted(clamps)}."
@@ -570,19 +653,13 @@ def _deepseek41_config(metadata, tensor_names):
         "max_position_embeddings": get("context_length"),
         "rope_theta": get("rope.freq_base"),
         "compress_rope_theta": get("attention.compress_rope_freq_base"),
-        "rope_scaling": {
-            "rope_type": metadata.get(f"{prefix}.rope.scaling.type", "yarn"),
-            "factor": get("rope.scaling.factor"),
-            "original_max_position_embeddings": get("rope.scaling.original_context_length"),
-            "beta_fast": get("rope.scaling.yarn_beta_fast"),
-            "beta_slow": get("rope.scaling.yarn_beta_slow"),
-        },
+        "rope_scaling": _deepseek41_rope_scaling(metadata, prefix),
         "n_routed_experts": get("expert_count"),
         "n_shared_experts": get("expert_shared_count"),
         "num_experts_per_tok": get("expert_used_count"),
         "scoring_func": gating,
         "norm_topk_prob": bool(get("expert_weights_norm")),
-        "routed_scaling_factor": get("expert_weights_scale"),
+        "routed_scaling_factor": float(get("expert_weights_scale")) or 1.0,
         "sliding_window": get("attention.sliding_window"),
         "compress_ratios": list(get("attention.compress_ratios"))[:layers],
         "kv_source_layer_ids": list(get("attention.kv_source_layers")),
@@ -789,7 +866,8 @@ def _qwen4exp_config(metadata, tensor_names):
         "hidden_size": get("embedding_length"),
         "num_hidden_layers": layers,
         "layer_types": ["full_attention" if r else "linear_attention" for r in ratios],
-        "full_attention_interval": get("full_attention_interval"),
+        # Optional in llama.cpp (default 4); layer_types don't use it.
+        "full_attention_interval": int(metadata.get(f"{prefix}.full_attention_interval", 4) or 4),
         "max_position_embeddings": get("context_length"),
         "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
         "num_attention_heads": get("attention.head_count"),
@@ -1015,7 +1093,9 @@ def _lfm2moe_config(metadata, tensor_names):
         "norm_topk_prob": True,
         "routed_scaling_factor": scale if scale else 1.0,
         "max_position_embeddings": get("context_length"),
-        "rope_parameters": {"rope_type": "default", "rope_theta": get("rope.freq_base")},
+        "rope_parameters": _gguf_rope_parameters(
+            metadata, prefix, get("rope.freq_base"), "LFM2 MoE"
+        ),
         # llama.cpp writes the output projection only when it is not the embedding matrix
         "tie_word_embeddings": "output.weight" not in tensor_names,
         "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
@@ -1100,6 +1180,21 @@ def _gpt_oss(config):
     return renamings + converters
 
 
+def _gpt_oss_layer_types(pattern, layers):
+    """llama.cpp's reading of `attention.sliding_window_pattern`: a per-layer flag array, else a period (default 2)
+    whose last layer is full attention; period 0 makes every layer sliding."""
+    if isinstance(pattern, (list, tuple)):
+        if len(pattern) < layers:
+            raise ValueError(
+                f"Unsloth: the gpt-oss GGUF's sliding_window_pattern has {len(pattern)} entries for {layers} layers."
+            )
+        sliding = [bool(v) for v in pattern[:layers]]
+    else:
+        period = int(pattern)
+        sliding = [period == 0 or layer % period < period - 1 for layer in range(layers)]
+    return ["sliding_attention" if s else "full_attention" for s in sliding]
+
+
 def _gpt_oss_config(metadata, tensor_names):
     """transformers' GptOss config from llama.cpp's gpt-oss metadata; the literals are what llama.cpp hardcodes."""
     prefix = "gpt-oss"
@@ -1118,21 +1213,8 @@ def _gpt_oss_config(metadata, tensor_names):
         vocab = len(vocab) if isinstance(vocab, (list, tuple)) else None
     if vocab is None:
         raise KeyError("Unsloth: the gpt-oss GGUF has no vocabulary to size the embeddings from.")
-    rope_type = metadata.get(f"{prefix}.rope.scaling.type", "none")
-    rope = {"rope_type": "default", "rope_theta": get("rope.freq_base")}
-    if rope_type == "yarn":
-        rope = {
-            "rope_type": "yarn",
-            "rope_theta": get("rope.freq_base"),
-            "factor": get("rope.scaling.factor"),
-            "original_max_position_embeddings": get("rope.scaling.original_context_length"),
-            "beta_fast": metadata.get(f"{prefix}.rope.scaling.yarn_beta_fast", 32.0),
-            "beta_slow": metadata.get(f"{prefix}.rope.scaling.yarn_beta_slow", 1.0),
-            # Older files omit it; gpt-oss ships False.
-            "truncate": bool(metadata.get(f"{prefix}.rope.scaling.yarn_truncate", False)),
-        }
-    elif rope_type != "none":
-        raise NotImplementedError(f"Unsloth: gpt-oss GGUF with RoPE scaling {rope_type!r}.")
+    # Older files omit yarn_truncate; gpt-oss ships False.
+    rope = _gguf_rope_parameters(metadata, prefix, get("rope.freq_base"), "gpt-oss", truncate = False)
     experts_per_token = get("expert_used_count")
     return {
         "model_type": "gpt_oss",
@@ -1148,9 +1230,9 @@ def _gpt_oss_config(metadata, tensor_names):
         "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
         "max_position_embeddings": get("context_length"),
         "sliding_window": get("attention.sliding_window"),
-        "layer_types": [
-            "sliding_attention" if layer % 2 == 0 else "full_attention" for layer in range(layers)
-        ],
+        "layer_types": _gpt_oss_layer_types(
+            metadata.get(f"{prefix}.attention.sliding_window_pattern", 2), layers
+        ),
         "rope_parameters": rope,
         "num_local_experts": get("expert_count"),
         "num_experts_per_tok": experts_per_token,
@@ -1522,6 +1604,10 @@ def glm5_next_causal_lm():
     # Unsloth's MoE backends call `_apply_gate` (clamps gate and up) only for experts flagged here, else eager.
     glm.Glm5NextTextExperts._unsloth_own_apply_gate = True
     AutoModelForCausalLM.register(glm.Glm5NextTextConfig, Glm5NextForCausalLM, exist_ok = True)
+    mapping = AutoModelForCausalLM._model_mapping
+    if glm.Glm5NextTextConfig not in mapping:
+        # Some transformers 5.x register() skips native configs; none maps a causal LM to this one.
+        mapping._extra_content[glm.Glm5NextTextConfig] = Glm5NextForCausalLM
     _GLM5_NEXT_CAUSAL_LM = Glm5NextForCausalLM
     return Glm5NextForCausalLM
 
@@ -1593,8 +1679,9 @@ def _glm5_next_config(metadata, tensor_names):
         "num_experts_per_tok": get("expert_used_count"),
         "n_group": get("expert_group_count", 1),
         "topk_group": get("expert_group_used_count", 1),
-        "norm_topk_prob": bool(get("expert_weights_norm", True)),
-        "routed_scaling_factor": get("expert_weights_scale", 1.0),
+        # llama.cpp: both optional; absent norm is off, and a scale of 0 (its default) means no scaling.
+        "norm_topk_prob": bool(get("expert_weights_norm", False)),
+        "routed_scaling_factor": float(get("expert_weights_scale", 0.0)) or 1.0,
         "kv_lora_rank": get("attention.kv_lora_rank"),
         "q_lora_rank": get("attention.q_lora_rank"),
         "qk_rope_head_dim": 0,
@@ -1718,15 +1805,27 @@ _LLAMA3_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
     r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
+# Qwen3.5's tokenizer.json split; llama.cpp maps both `qwen35` and `qwen4` to it, transformers lacks `qwen4`.
+_QWEN35_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+"
+    r"|\s+(?!\S)|\s+"
+)
 EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
     "glm4": _LLAMA3_SPLIT,
     "glm5": _LLAMA3_SPLIT,
     "inkling2": _GPT4O_SPLIT,
+    "qwen35": _QWEN35_SPLIT,
+    "qwen4": _QWEN35_SPLIT,
 }
 # `tokenizer.ggml.pre` -> Split regexes applied in order, for a pre-tokenizer transformers' one-regex table cannot hold.
 # `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
 # LLAMA_VOCAB_PRE_TYPE_JOYAI_LLM uses the same three).
 EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
+    # Single digits, then GPT-2's split (llama.cpp's SMOLLM pre-type; tokenizer.json is Digits + ByteLevel).
+    **dict.fromkeys(
+        ("smollm", "codeshell", "exaone", "minerva-7b", "mellum2"),
+        (r"\p{N}", r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)"),
+    ),
     "joyai-llm": (
         r"\p{N}{1,3}",
         "[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+",
