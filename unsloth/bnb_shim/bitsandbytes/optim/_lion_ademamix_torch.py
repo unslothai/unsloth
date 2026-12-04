@@ -5,7 +5,7 @@
 
 import torch
 
-from ._adam_torch import BLOCKSIZE, quantize_2d_torch
+from ._adam_torch import BLOCKSIZE, decay_first, quantize_2d_torch
 
 __all__ = [
     "lion_8bit_blockwise_torch",
@@ -139,10 +139,13 @@ def _corrections(step, beta1, beta2, cd, dev):
 
 
 def _ademamix_p(p, s1, s2, s3, c1, c2, lr, alpha, eps, weight_decay, has_decay, dtype):
-    stepped = (p.to(s1.dtype) - lr * ((s1 / c1 + alpha * s3) / (torch.sqrt(s2) / c2 + eps))).to(
-        dtype
-    )
-    if has_decay:
+    # decay before the step (bitsandbytes >= 0.51), or after it with UNSLOTH_BNB_DECAY_AFTER_STEP=1
+    first = has_decay and decay_first()
+    base = p.to(s1.dtype)
+    if first:
+        base = (base * (1.0 - lr * weight_decay)).to(dtype).to(s1.dtype)
+    stepped = (base - lr * ((s1 / c1 + alpha * s3) / (torch.sqrt(s2) / c2 + eps))).to(dtype)
+    if has_decay and not first:
         stepped = (stepped.to(s1.dtype) * (1.0 - lr * weight_decay)).to(dtype)
     return stepped
 
