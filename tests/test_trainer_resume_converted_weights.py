@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers 5 saves a checkpoint in the release layout (MoE experts split per expert, renamed keys)
-but Trainer resume / load_best_model_at_end read it back by name, so every converted parameter kept its
-pre-resume value. The resumed run must match a straight run bit for bit."""
-
 import importlib.util
 import os
 import pathlib
@@ -87,7 +83,6 @@ def _args(out):
 
 @pytest.fixture(autouse = True)
 def _few_threads():
-    # Tiny matrices: a full thread pool only adds contention.
     threads = torch.get_num_threads()
     torch.set_num_threads(min(2, threads))
     yield
@@ -163,7 +158,6 @@ def test_trainer_resume_matches_a_straight_run(tmp_path, patched):
     straight, resumed, checkpoint = _straight_and_resumed(tmp_path / "fixed")
     assert _equal(straight, resumed) == []
 
-    # load_best_model_at_end goes through _load_best_model.
     other = _model(3)
     trainer = Trainer(model = other, args = _args(tmp_path / "c"), train_dataset = _Data())
     trainer.state.best_model_checkpoint = str(checkpoint)

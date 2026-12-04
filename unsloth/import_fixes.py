@@ -6379,7 +6379,6 @@ def patch_unsafe_trainer_rng_load():
 
 
 def _checkpoint_tensor_index(checkpoint_dir):
-    """{tensor name: safetensors file} of a Trainer checkpoint's full model, or None."""
     single = os.path.join(checkpoint_dir, "model.safetensors")
     index = os.path.join(checkpoint_dir, "model.safetensors.index.json")
     if os.path.isfile(single):
@@ -6394,8 +6393,7 @@ def _checkpoint_tensor_index(checkpoint_dir):
 
 
 def _group_of_state_dict_key(key):
-    # A conversion fuses or splits tensors of one block (experts of a layer, q / k / v), never across
-    # blocks, so the keys of one numbered block are reverted together.
+    # Conversions never fuse or split across numbered blocks, so each block is reverted as one group.
     parts = key.split(".")
     for i, part in enumerate(parts):
         if part.isdigit():
@@ -6404,16 +6402,7 @@ def _group_of_state_dict_key(key):
 
 
 def restore_converted_checkpoint_weights(model, checkpoint_dir):
-    """Load the tensors that transformers 5 wrote in the checkpoint's original layout back into `model`.
-
-    `save_pretrained` reverts the load's weight conversions (fused experts split per expert, renamed
-    keys), but `Trainer._load_from_checkpoint` / `_load_best_model` read the file with a plain
-    `load_state_dict(strict = False)`: every converted parameter stays at its pre-resume value and is
-    only reported as missing. The save ran `revert_weight_conversion` on this model's state dict, so
-    reverting a state dict of element ids instead of values tells exactly where each saved element came
-    from; the saved values are then scattered back, bit for bit. Conversions that are not pure data
-    movement (the ids do not come back as ids) and partially covered parameters are left untouched.
-    Returns the restored state dict keys."""
+    """Restore converted-layout tensors into `model` by reverting element ids; returns restored keys."""
     import torch
 
     try:
@@ -6503,10 +6492,6 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
 
 
 def patch_trainer_resume_converted_weights():
-    """transformers 5: resuming a full finetune (and `load_best_model_at_end`) silently kept the
-    pre-resume values of every parameter whose checkpoint name or layout differs from the model's
-    (MoE experts, models with renamed release keys). Restores them from the checkpoint; see
-    `restore_converted_checkpoint_weights`. No-op on transformers without weight conversions."""
     if importlib.util.find_spec("transformers") is None:
         return
     try:
