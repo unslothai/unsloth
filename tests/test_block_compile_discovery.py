@@ -292,7 +292,6 @@ def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
 
 
 def test_qwen4_moe_gate_after_forced_load(monkeypatch):
-    # A forced load wraps the class; a later default load must still run its layers eager.
     M = _load()
     monkeypatch.setattr(torch, "compile", _fake_compile([]))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
