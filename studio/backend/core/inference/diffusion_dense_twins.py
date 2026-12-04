@@ -315,7 +315,7 @@ def load_twin_component(
     folder: str, component: str, *, config_dir: Optional[str], class_spec: Any, dtype: Any
 ) -> Any:
     library, class_name = str(class_spec[0]), str(class_spec[1])
-    # The library name comes from the cached repo's model_index.json: import only the two a pipeline names.
+    # model_index.json is repo metadata: never import a module it names.
     if library == "transformers":
         import transformers as module
     elif library == "diffusers":
@@ -336,12 +336,11 @@ def load_twin_component(
         config_cls = getattr(cls, "config_class", None)
         if config_cls is not None:
             kwargs["config"] = config_cls.from_pretrained(config_dir)
-    if str(library) == "transformers":
-        import transformers
+    if library == "transformers":
         from packaging import version
         key = (
             "dtype"
-            if version.parse(transformers.__version__) >= version.parse("4.56.0")
+            if version.parse(module.__version__) >= version.parse("4.56.0")
             else "torch_dtype"
         )
     else:

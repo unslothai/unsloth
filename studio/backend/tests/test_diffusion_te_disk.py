@@ -579,7 +579,6 @@ def test_own_shards_without_their_index_read_the_twin(tiny, _hub_cache):
     ],
 )
 def test_a_twin_loads_only_a_transformers_or_diffusers_model_class(tmp_path, class_spec):
-    # model_index.json is repo metadata: it must not choose which module Studio imports or what it calls.
     with pytest.raises(ValueError):
         twins.load_twin_component(
             str(tmp_path), "text_encoder", config_dir = None, class_spec = class_spec, dtype = None
