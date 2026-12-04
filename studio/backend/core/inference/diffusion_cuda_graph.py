@@ -2074,7 +2074,6 @@ class GraphedForward:
         return state
 
     def _verdict_timed(self, state: dict, side: str, args: tuple, kwargs: dict) -> Any:
-        """Times one replay-less call of an open side (events never waited on; a side's first call is untimed)."""
         samples = state[side]
         want = _cverdict.EAGER_SAMPLES if side == "eager" else _cverdict.COMPILED_SAMPLES
         if state["verdict"] is not None or len(samples) >= want:
@@ -2115,7 +2114,6 @@ class GraphedForward:
         return self._verdict_timed(state, "compiled", args, kwargs)
 
     def _judge_compile(self) -> None:
-        """Between renders: decide shapes whose timings have all finished; never waits on the device for a timing."""
         table = getattr(self, "_cverdict", None)
         if not table:
             return
@@ -2261,7 +2259,6 @@ class GraphedForward:
         return self.orig(*args, **kwargs)
 
     def _verdict_says_eager(self, args: tuple, kwargs: dict) -> bool:
-        """Lookup only. An untimed shape takes its image latent's eager verdict when every decided shape there is eager."""
         table = self.__dict__.get("_cverdict")
         if not table or _bg_eager_forced():
             return False
@@ -2759,7 +2756,6 @@ class GraphedForward:
                     start.record()
         vstart = None
         if vstate is not None and vstate["verdict"] is None:
-            # Compiled side: the replay as a render runs it, copies and clones included.
             vstate["graph_keys"].add(key)
             if len(vstate["compiled"]) < _cverdict.COMPILED_SAMPLES:
                 with hold_off_capture() as safe:

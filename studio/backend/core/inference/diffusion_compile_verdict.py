@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compiled-or-eager verdict per denoiser call shape, from timed calls a load runs anyway; persisted per card."""
-
 from __future__ import annotations
 
 import hashlib
@@ -24,7 +22,6 @@ _MAX_SHAPES = 64
 MARGIN = 0.01
 EAGER_SAMPLES = 3
 COMPILED_SAMPLES = 3
-# Edits to these change what either side runs.
 _SOURCES = (
     "diffusion_compile_verdict.py",
     "diffusion_speed.py",
@@ -82,7 +79,7 @@ def module_signature(module: Any) -> Optional[str]:
         cls = type(module)
         try:
             source = Path(inspect.getsourcefile(cls) or "").read_bytes()
-        except Exception:  # noqa: BLE001 - no source file: keyed by name and weights
+        except Exception:  # noqa: BLE001
             source = b""
         count = numel = 0
         dtypes: set = set()
@@ -106,7 +103,7 @@ def module_signature(module: Any) -> Optional[str]:
 
 
 def shape_text(key: Any) -> str:
-    """A stable name for a graph-layer call key (shapes, strides, dtypes, scalars; never object ids)."""
+    """Stable across processes; graph keys must never embed object ids."""
     return hashlib.sha256(repr(key).encode()).hexdigest()[:20]
 
 
@@ -127,7 +124,6 @@ def _fingerprint(card: str) -> Optional[dict]:
     if not isinstance(fp, dict):
         return None
     fp = dict(fp)
-    # The quant probe's own sources are no part of this verdict; these are.
     fp.pop("probe_source", None)
     fp["verdict_source"] = _source_digest()
     fp["verdict_format"] = _FORMAT

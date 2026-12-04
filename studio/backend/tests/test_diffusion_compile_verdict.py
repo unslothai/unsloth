@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Verdict tests on the CUDA graph layer's fake torch (CPU only): a fake clock prices eager and compiled forwards."""
-
 from __future__ import annotations
 
 import contextlib
@@ -72,7 +70,6 @@ def stub(monkeypatch):
     monkeypatch.delenv(cv.ENV, raising = False)
     monkeypatch.delenv(cv.CACHE_ENV, raising = False)
     monkeypatch.setattr(cv, "_TABLES", {})
-    # an eager verdict retires pools: a leftover count makes later tests flush once more
     monkeypatch.setattr(cg, "_RETIRED_POOLS", [0, 0])
     yield torch
     cg._POOL_BOX[0] = None
@@ -123,7 +120,6 @@ def _load(torch, eager_ms, compiled_ms, **kwargs):
 
 
 def test_compiled_slower_than_eager_goes_eager_from_the_next_render(stub):
-    """Z-Image-Turbo on an A100 (compiled 337 ms, eager 294 ms): eager from the next render; no switch mid-render."""
     module, handle = _load(stub, 294.0, 337.0)
     _render(handle, 9, pending = True)
     assert module.paths == ["eager"] * 9
@@ -168,7 +164,6 @@ def test_compiled_faster_keeps_its_graph(stub):
     ],
 )
 def test_eager_must_win_by_more_than_the_margin(stub, compiled_ms, verdict):
-    """Ties keep the compiled path: FLUX.2 klein-base's 171.5 vs 171.3 ms (A100) sits inside the A/A band."""
     _, handle = _load(stub, 385.0, compiled_ms)
     _render(handle, 6, pending = True)
     _render(handle, 6)
@@ -195,7 +190,7 @@ def test_unfinished_timings_wait_for_a_later_boundary(stub):
     for _ in range(6):
         _step(handle)
     (state,) = handle._cverdict.values()
-    state["compiled"][-1][1].done = False  # the device has not reached this event yet
+    state["compiled"][-1][1].done = False
     cg.seal_lengths([handle])
     assert state["verdict"] is None and len(handle.cache) == 1
     state["compiled"][-1][1].done = True
@@ -204,7 +199,6 @@ def test_unfinished_timings_wait_for_a_later_boundary(stub):
 
 
 def test_a_failed_capture_times_the_compiled_call_itself(stub):
-    """Z-Image's capture failed on some VMs: the compiled call that runs instead is the compiled side."""
     module, handle = _load(stub, 294.0, 337.0)
     _render(handle, 9, pending = True)
     stub._records["graph_error"] = RuntimeError(
@@ -267,7 +261,7 @@ def test_verdict_persists_and_the_next_load_records_no_graph_for_an_eager_shape(
     (record,) = shapes.values()
     assert record["verdict"] == "eager" and record["compiled_ms"] == 337.0
 
-    cv._TABLES.clear()  # a new process reads the file
+    cv._TABLES.clear()
     module, handle = _load(stub, 294.0, 337.0)
     _render(handle, 9)
     assert module.paths == ["eager"] * 9
@@ -342,7 +336,6 @@ def test_a_compiled_verdict_leaves_unrecorded_calls_compiled(stub):
 
 @pytest.mark.parametrize("image_rows, path", [(1, "eager"), (2, "compiled")])
 def test_a_new_prompt_length_takes_the_verdict_of_its_image_latent(stub, image_rows, path):
-    """A prompt length first seen after the first render takes its image latent's eager verdict, not the compiled step."""
     module, handle = _load(stub, 294.0, 337.0)
     handle.length_varies = True
     _render(handle, 9, pending = True)
