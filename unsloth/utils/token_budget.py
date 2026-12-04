@@ -1030,8 +1030,7 @@ def _balance_dataloader(
         )
         if label_counts is None or len(label_counts) != len(lengths):
             lengths = None
-    # Every rank of a sharded sampler must install the same order from the same lengths: a length probe that fails
-    # (or reads differently) on one rank would otherwise deal some rows twice and drop others.
+    # A length probe failing on one rank only would make the shards overlap (rows repeated and dropped).
     if world_size > 1 and not _ranks_agree(lengths, label_counts):
         return False
     if lengths is None:

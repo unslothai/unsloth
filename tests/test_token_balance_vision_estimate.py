@@ -261,7 +261,6 @@ def test_padded_step_groups_similar_lengths_and_evens_ranks():
 
 
 def _fake_collective(monkeypatch, other):
-    """Two ranks under torch.distributed; the other rank reports `other` (None: its length probe failed)."""
     import torch.distributed as dist
 
     monkeypatch.setattr(dist, "is_available", lambda: True)
@@ -280,15 +279,14 @@ def _fake_collective(monkeypatch, other):
 
 
 def test_ranks_install_the_balanced_sampler_only_together(ddp_env):
-    # The vision length probe failing on one rank (an image it cannot read) must not leave the others balanced:
-    # rank 0 would deal its rows in the balanced order and rank 1 in the plain one, repeating and dropping rows.
+    # The other rank's vision probe failed (None): this one must keep the plain order too.
     rows, collator = _rows(), _VisionCollator()
     seen = _fake_collective(ddp_env, None)
     batches, active = _rank_batches(rows, 0, collator)
-    assert seen and seen[0] is not None  # this rank's probe worked
+    assert seen and seen[0] is not None
     assert not active
     ddp_env.setenv("UNSLOTH_TOKEN_BALANCE", "0")
-    assert batches == _rank_batches(rows, 0, collator)[0]  # the plain order
+    assert batches == _rank_batches(rows, 0, collator)[0]
 
 
 def test_ranks_that_agree_still_balance(ddp_env):
