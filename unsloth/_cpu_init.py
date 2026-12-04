@@ -444,8 +444,7 @@ _install_cpu_muon()
 
 
 def _install_cpu_adamw_4bit():
-    # Stock trl.SFTConfig(optim = "adamw_4bit_unsloth") on CPU: transformers validates optim against OptimizerNames,
-    # so build with the adamw_torch placeholder and mark it, as UnslothTrainingArguments does.
+    # Stock trl.SFTConfig rejects optim = "adamw_4bit_unsloth": build with the placeholder, then mark, like UnslothTrainingArguments.
     import functools
     from types import SimpleNamespace
 
@@ -475,7 +474,7 @@ def _install_cpu_adamw_4bit():
 
 
 _install_cpu_adamw_4bit()
-del _install_cpu_muon
+del _install_cpu_muon, _install_cpu_adamw_4bit
 
 
 class UnslothTrainingArguments(_SFTConfig):
