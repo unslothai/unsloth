@@ -699,6 +699,13 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
+        if self.mng.index2config or self.mng.pid2config:
+            # Every active parameter's effective config before any of them steps: a refusal on a later
+            # parameter must not leave earlier weights stepped (a retry would step them twice).
+            for gindex, group in enumerate(self.param_groups):
+                for pindex, p in enumerate(group["params"]):
+                    if p.grad is not None:
+                        _refuse_unsupported(self.get_config(gindex, pindex, group))
         if _multi_tensor_step(self):
             return loss
         for gindex, group in enumerate(self.param_groups):

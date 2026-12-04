@@ -30,25 +30,30 @@ import bitsandbytes as bnb
 out = {{}}
 for cls in ("Lion8bit", "Lion32bit", "AdamW8bit", "AdamW32bit", "AdEMAMix8bit"):
     for key, value in (("skip_zeros", True), ("max_unorm", 1.0)):
-        torch.manual_seed(0)
-        lin = torch.nn.Linear(64, 64)  # 4096-element weight: 8-bit state
-        mng = bnb.optim.GlobalOptimManager.get_instance()
-        mng.initialize()
-        mng.register_parameters(lin.parameters())
-        mng.override_config(lin.weight, key, value)
-        opt = getattr(bnb.optim, cls)(lin.parameters(), lr = 1e-2)
-        lin.weight.grad = torch.ones_like(lin.weight)
-        lin.bias.grad = torch.ones_like(lin.bias)
-        before = lin.weight.detach().clone()
-        try:
-            opt.step()
-            refused = False
-        except ValueError as error:
-            refused = "skip_zeros" in str(error)
-        st = opt.state.get(lin.weight, {{}})
-        out[f"{{cls}}/{{key}}"] = {{"refused": refused, "weight_unchanged": bool(torch.equal(before, lin.weight)),
-                                   "step": int(st.get("step", 0))}}
-        mng.initialize()
+        for where in ("first", "last"):  # a refusal on a later weight must not leave earlier ones stepped
+            torch.manual_seed(0)
+            a, b = torch.nn.Linear(64, 64), torch.nn.Linear(64, 64)  # 4096-element weights: 8-bit state
+            params = [*a.parameters(), *b.parameters()]
+            mng = bnb.optim.GlobalOptimManager.get_instance()
+            mng.initialize()
+            mng.register_parameters(params)
+            mng.override_config(a.weight if where == "first" else b.weight, key, value)
+            opt = getattr(bnb.optim, cls)(params, lr = 1e-2)
+            for p in params:
+                p.grad = torch.ones_like(p)
+            before = [p.detach().clone() for p in params]
+            try:
+                opt.step()
+                refused = False
+            except ValueError as error:
+                refused = "skip_zeros" in str(error)
+            out[f"{{cls}}/{{key}}/{{where}}"] = {{
+                "refused": refused,
+                "weights_unchanged": all(torch.equal(x, p) for x, p in zip(before, params)),
+                "stepped": sum(int(opt.state.get(p, {{}}).get("step", 0)) for p in params),
+                "state_allocated": sum(len(opt.state.get(p, {{}})) > 0 for p in params),
+            }}
+            mng.initialize()
 print("OUT " + json.dumps(out))
 """
 
@@ -69,4 +74,5 @@ def test_per_parameter_unsupported_override_is_refused():
     assert proc.returncode == 0, proc.stdout + proc.stderr
     out = json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
     for case, row in out.items():
-        assert row["refused"] and row["weight_unchanged"] and row["step"] == 0, (case, row)
+        assert row["refused"] and row["weights_unchanged"], (case, row)
+        assert row["stepped"] == 0 and row["state_allocated"] == 0, (case, row)
