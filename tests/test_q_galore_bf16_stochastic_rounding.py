@@ -69,3 +69,33 @@ def test_bf16_weight_keeps_the_float32_update():
     off, _ = _run({"UNSLOTH_BF16_STOCHASTIC_ROUNDING": "0"})
     assert abs(on - 1) < 0.1, on
     assert off < 0.3 and opted_out < 0.3, (off, opted_out)
+
+
+def test_round_into_noncontiguous_weight():
+    spec = importlib.util.spec_from_file_location(
+        "_q_galore_round_into", os.path.join(_ROOT, "unsloth/optimizers/q_galore_adamw.py")
+    )
+    try:
+        source = open(spec.origin).read()
+    except OSError:
+        pytest.skip("q_galore_adamw.py missing")
+    import torch
+    import types
+
+    namespace = {"torch": torch}
+    start = source.index("def _round_into(")
+    end = source.index("\n\n", start)
+    sr = importlib.util.spec_from_file_location(
+        "_q_galore_sr", os.path.join(_ROOT, "unsloth/optimizers/bf16_stochastic_rounding.py")
+    )
+    module = importlib.util.module_from_spec(sr)
+    sr.loader.exec_module(module)
+    pkg = types.ModuleType("_q_galore_pkg")
+    sys.modules["_q_galore_pkg"] = pkg
+    sys.modules["_q_galore_pkg.bf16_stochastic_rounding"] = module
+    namespace["__package__"] = "_q_galore_pkg"
+    exec(source[start:end], namespace)
+    w = torch.randn(16, 8).bfloat16().t()  # transposed: not contiguous
+    src = w.float() + 1e-4
+    namespace["_round_into"](w, src, torch.Generator().manual_seed(0))
+    assert (w.float() - src).abs().max() < 1e-2

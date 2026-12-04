@@ -35,7 +35,12 @@ def _bf16_sr_enabled():
 
 def _round_into(dst, src, generator):
     from .bf16_stochastic_rounding import stochastic_round_to_bf16_
-    stochastic_round_to_bf16_(dst, src, generator)
+
+    if dst.is_contiguous():
+        return stochastic_round_to_bf16_(dst, src, generator)
+    out = torch.empty(dst.shape, dtype = dst.dtype, device = dst.device)  # the helper rounds flat views
+    stochastic_round_to_bf16_(out, src, generator)
+    dst.copy_(out)
 
 
 _WEIGHT_GRID = "weight_quant_grid"
