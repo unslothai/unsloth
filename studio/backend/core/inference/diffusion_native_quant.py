@@ -39,6 +39,10 @@ _INT_MM_MIN_ROWS = 17
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Compiled linear holds int32 acc + output chunk (6 B/elem); eager's row budget keeps its peak <= eager's (#15183 used 4x).
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
+# The sm75 CUTLASS path holds no int32 [M, N] and writes its output once: per row only the codes step's rotated fp16
+# copy plus the int8 codes (3 B per input feature), held to the fused path's byte budget (6 B * its elements).
+_CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
+_CUT16_ROW_BYTES_PER_IN = 3
 # ``0`` keeps eager CUDA W8A8 kernels instead of one compiled function per linear.
 NATIVE_INT8_FUSED_ENV = "UNSLOTH_NATIVE_INT8_FUSED"
 # fp8 codes a native fp8 layer may hold; e5m2 only from a checkpoint (the quantise path writes e4m3fn).
@@ -874,8 +878,8 @@ def native_linear_class():
             )
             if not entry:
                 return None
-            # Same row budget as the fused path: never codes for every row at once.
-            chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            # Rows per chunk from what this path holds (codes, never an int32 accumulator), so a 1024^2 call is one GEMM.
+            chunk = _CUT16_CHUNK_BYTES // (_CUT16_ROW_BYTES_PER_IN * max(1, self.in_features))
             parts = (
                 (x2,)
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS
