@@ -49,7 +49,7 @@ def _weights(dtype):
 def _grads(params, step):
     g = torch.Generator().manual_seed(100 + step)
     for p in params:
-        p.grad = (torch.randn(p.shape, generator = g) * 1e-3).to(p.dtype)
+        p.grad = (torch.randn(p.shape, generator = g) * 1e-3).to(device = p.device, dtype = p.dtype)
 
 
 def _make(params, **kw):
@@ -233,8 +233,6 @@ def test_cuda_bf16_muon_takes_the_one_pass_routes(sr, batched):
             assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == len(params)
         for step in range(STEPS):
             _grads(params, step)
-            for p in params:
-                p.grad = p.grad.cuda()
             opt.step()
             opt.zero_grad(set_to_none = True)
         return [p.detach().float().cpu() - s.cpu() for p, s in zip(params, start)], opt
