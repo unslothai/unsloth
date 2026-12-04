@@ -816,6 +816,10 @@ class TestInstallLatestTransformers:
         assert result["latest_main_version"] == "5.14.0.dev0"
 
 
+def _canonical(name):
+    return name.lower().replace("_", "-")
+
+
 class TestCompatPlan:
     def _patch_env(
         self,
@@ -823,6 +827,7 @@ class TestCompatPlan:
         requires,
         installed,
         package_requires = None,
+        installed_requires = None,
     ):
         monkeypatch.setattr(tl, "_fetch_requires_dist", lambda v: requires)
         package_requires = package_requires or {}
@@ -830,6 +835,13 @@ class TestCompatPlan:
             tl,
             "_fetch_package_requires",
             lambda name, v: package_requires.get(name, []),
+            raising = False,
+        )
+        installed_requires = installed_requires or {}
+        monkeypatch.setattr(
+            tl,
+            "_installed_requires",
+            lambda name: installed_requires.get(_canonical(name), []),
             raising = False,
         )
 
@@ -974,6 +986,21 @@ class TestCompatPlan:
         assert len(blockers) == 1 and blockers[0].startswith("kernels<0.20,>=0.19.1 (")
         assert "retry" in blockers[0]
         assert not any(p.startswith("kernels==") for p in extras)
+
+    def test_inconsistent_base_hub_pair_pins_hf_xet_on_its_own(self, monkeypatch):
+        # Base hub 2.6.0 meets transformers, but the base hf-xet 1.5.0 is below hub's own floor.
+        self._patch_env(
+            monkeypatch,
+            ["huggingface-hub<3.0,>=2.4.0"],
+            {"huggingface-hub": "2.6.0", "hf-xet": "1.5.0"},
+            installed_requires = {"huggingface-hub": ["hf-xet<2.0.0,>=1.8.0"]},
+        )
+        monkeypatch.setattr(
+            tl, "_resolve_exact_version", lambda name, spec: self._RELEASES_5_26.get(name)
+        )
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == []
+        assert extras == ("huggingface-hub==2.6.0", "hf-xet==1.9.0")
 
     def test_requirement_met_before_a_later_pin_is_rechecked(self, monkeypatch):
         # tokenizers' hub<2.0 is met by the recipe's 1.8.0 until kernels pins hub 2.6.0.

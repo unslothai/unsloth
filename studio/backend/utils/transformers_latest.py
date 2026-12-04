@@ -637,11 +637,14 @@ def compat_plan(version: str) -> tuple[tuple[str, ...], list[str]]:
                 name in base_pins
                 and req.specifier.contains(base_pins[name], prereleases = True)
                 and not base_pins.keys() & pins.keys()
+                and _pins_meet_each_other(base_pins)
             ):
                 pins.update(base_pins)
                 continue
             if satisfied:
+                # Alone, so the base release's own deps (hub's hf-xet floor) are planned like any other.
                 pins[name] = installed
+                pending.extend(_installed_requires(req.name))
                 continue
         elif satisfied:
             met.append((name, req, raw))
@@ -666,6 +669,33 @@ def compat_plan(version: str) -> tuple[tuple[str, ...], list[str]]:
         if name in pins and not req.specifier.contains(pins[name], prereleases = True)
     )
     return tuple(f"{name}=={pin}" for name, pin in pins.items()), blockers
+
+
+def _installed_requires(name: str) -> list[str]:
+    """requires_dist of the base env's installed *name*, from its local metadata."""
+    from importlib.metadata import PackageNotFoundError, requires
+    try:
+        return list(requires(name) or [])
+    except PackageNotFoundError:
+        return []
+
+
+def _pins_meet_each_other(pins: dict[str, str]) -> bool:
+    """Whether each installed package in *pins* accepts the others' pinned versions."""
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    for name in pins:
+        for raw in _installed_requires(name):
+            try:
+                req = Requirement(raw)
+            except InvalidRequirement:
+                continue
+            if req.extras or (req.marker is not None and not req.marker.evaluate()):
+                continue
+            other = _canonical_dep_name(req.name)
+            if other in pins and not req.specifier.contains(pins[other], prereleases = True):
+                return False
+    return True
 
 
 def _base_env_sidecar_pins() -> list[str]:
