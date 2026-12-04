@@ -129,7 +129,16 @@ def _nvfp4_dequantize_triton(
     packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor, dtype: torch.dtype
 ) -> torch.Tensor:
     rows, half = packed.shape
-    out = torch.empty((rows, half * 2), dtype = dtype, device = packed.device)
+    # Triton < 3.3 cannot assemble a bf16 store for sm75 (cvt.bf16.f32 needs sm80): decode to fp32, round in torch
+    # (round to nearest even either way).
+    via_fp32 = (
+        dtype == torch.bfloat16
+        and _GEMV_OLD_TRITON
+        and _device_capability(packed.get_device()) < (8, 0)
+    )
+    out = torch.empty(
+        (rows, half * 2), dtype = torch.float32 if via_fp32 else dtype, device = packed.device
+    )
     BLOCK_R, BLOCK_C = 8, 256
     e4m3 = scale.dtype == torch.float8_e4m3fn
     if e4m3:
@@ -151,7 +160,7 @@ def _nvfp4_dequantize_triton(
             num_warps = 4,
             enable_fp_fusion = True,
         )
-    return out
+    return out.to(dtype) if via_fp32 else out
 
 
 def nvfp4_dequantize(
@@ -722,8 +731,10 @@ _GEMV_ENV = None
 _GEMV_BROKEN = set()
 
 
-def _gemv_key(X, M):
-    return (X.get_device(), X.dtype, _gemv_config(M, X.device))
+def _gemv_key(X, M, packed, scale):
+    ROWS, BN, BK, warps = cfg = _gemv_config(M, X.device)
+    mask_pad = packed.shape[0] % BN != 0 or X.shape[-1] % BK != 0
+    return (X.get_device(), X.dtype, scale.dtype, cfg, mask_pad)
 
 
 def _gemv_env():
@@ -743,8 +754,12 @@ def _gemv_env():
 def _gemv_ok(X, packed, scale, global_scale):
     if _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
         return False
-    # The GEMV's bf16 conversions need sm80 (Triton cannot assemble them for T4), as on the fused route.
-    if X.dtype == torch.bfloat16 and _device_capability(X.get_device()) < (8, 0):
+    # Triton < 3.3 cannot assemble the GEMV's bf16 conversions for sm75 (cvt.bf16.f32 needs sm80); newer Triton can.
+    if (
+        X.dtype == torch.bfloat16
+        and _GEMV_OLD_TRITON
+        and _device_capability(X.get_device()) < (8, 0)
+    ):
         return False
     mode, fused_rows = _fused_env()
     if mode in _FUSED_OFF or mode in _FUSED_FORCE:
@@ -763,7 +778,7 @@ def _gemv_ok(X, packed, scale, global_scale):
             cap = min(cap, _GEMV_OLD_TRITON_MAX_ROWS)
     if not (0 < rows <= cap):
         return False
-    if _GEMV_BROKEN and _gemv_key(X, rows) in _GEMV_BROKEN:
+    if _GEMV_BROKEN and _gemv_key(X, rows, packed, scale) in _GEMV_BROKEN:
         return False
     return (
         packed.device == X.device
@@ -832,7 +847,9 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
         if type(error).__module__.startswith("torch._dynamo"):
             raise
         # Triton compile / resource errors raise before launch: keep main's route for this device, dtype and tile.
-        _GEMV_BROKEN.add(_gemv_key(X2, M))
+        # A driver out-of-memory (a RuntimeError from Triton's launcher) is transient: fall back, but only this call.
+        if "out of memory" not in str(error).lower():
+            _GEMV_BROKEN.add(_gemv_key(X2, M, packed, scale))
         print(f"Unsloth: NVFP4 decode GEMV failed ({error!r}); using the previous route.")
         return None
     _GEMV_CALLS["fwd"] += 1
@@ -1088,6 +1105,8 @@ class NVFP4Linear_matmul(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output):
         packed, scale, global_scale = ctx.saved_tensors
+        if grad_output.is_neg():
+            grad_output = grad_output.resolve_neg()
         grad_X = None
         if ctx.needs_input_grad[0]:
             grad_X = _nvfp4_matmul_bwd(grad_output, packed, scale, global_scale)
@@ -1106,4 +1125,8 @@ def nvfp4_linear(
     global_scale,
     bias = None,
 ):
+    # The kernels read storage: a negative view (neg bit, unit stride; _neg_view, conj().imag) is materialized
+    # first. is_neg() costs ~0.15 us, resolve_neg() on every call ~0.4 us.
+    if X.is_neg():
+        X = X.resolve_neg()
     return NVFP4Linear_matmul.apply(X, packed, scale, global_scale, bias)

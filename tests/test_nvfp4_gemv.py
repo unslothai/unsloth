@@ -258,10 +258,44 @@ def test_config_table_is_consistent(N):
             assert R in (1, 2, 4, 8) and BK % 16 == 0 and warps in (2, 4, 8)
 
 
-def test_bf16_on_pre_sm80_never_takes_the_gemv(N):
-    packed, scale, gs = _random_nvfp4(128, 256)
-    X = torch.randn(2, 256, device = "cuda", dtype = torch.bfloat16)
-    assert N._gemv_ok(X, packed, scale, gs) == (torch.cuda.get_device_capability() >= (8, 0))
+@pytest.mark.parametrize("dtype", _dtypes())
+@pytest.mark.parametrize("M", [1, 2, 4])
+def test_negative_view_reads_its_logical_values(N, dtype, M):
+    # A negative view (neg bit, unit stride: torch._neg_view, conj().imag) must not be read by its storage.
+    packed, scale, gs = _random_nvfp4(64, 256, seed = M)
+    base = torch.randn(M, 256, device = "cuda", dtype = dtype, requires_grad = True)
+    X = torch._neg_view(base.detach()).requires_grad_()
+    assert X.is_neg() and X.stride(-1) == 1
+    want = N.nvfp4_linear(-base.detach(), packed, scale, gs)
+    Y = N.nvfp4_linear(X, packed, scale, gs)
+    assert torch.equal(Y, want)
+    G = torch.randn_like(Y)
+    (dX,) = torch.autograd.grad(Y, X, torch._neg_view(G))
+    (dW,) = torch.autograd.grad(N.nvfp4_linear(X, packed, scale, gs), X, -G)
+    assert torch.equal(dX, dW)
+
+
+@pytest.mark.parametrize("gemv", ["8", "0"])
+def test_bf16_linear_matches_the_fp64_oracle_on_every_gpu(N, live_env, monkeypatch, gemv):
+    # bf16 on any card, GEMV or dense route: on T4 with Triton < 3.3 neither may emit a bf16 conversion.
+    monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", gemv)
+    live_env()
+    packed, scale, gs = _random_nvfp4(96, 512, seed = 3)
+    X = torch.randn(2, 512, device = "cuda", dtype = torch.bfloat16)
+    W = N.nvfp4_dequantize(packed, scale, gs, torch.float32)
+    ref = X.double() @ W.double().t()
+    before = N._GEMV_CALLS["fwd"]
+    Y = N.nvfp4_linear(X, packed, scale, gs)
+    assert Y.dtype == torch.bfloat16
+    err = ((Y.double() - ref).abs().max() / ref.abs().max()).item()
+    assert err <= 2**-6, err
+    expect_gemv = gemv == "8" and not (
+        N._GEMV_OLD_TRITON and torch.cuda.get_device_capability() < (8, 0)
+    )
+    assert (N._GEMV_CALLS["fwd"] > before) == expect_gemv
+    assert torch.equal(
+        N.nvfp4_dequantize(packed, scale, gs, torch.bfloat16), W.to(torch.bfloat16)
+    )  # the dense decode rounds once, whichever path stores it
 
 
 def test_failed_launch_keeps_the_gemv_for_other_dtypes_and_tiles(N, live_env, monkeypatch):
@@ -270,19 +304,36 @@ def test_failed_launch_keeps_the_gemv_for_other_dtypes_and_tiles(N, live_env, mo
     X8 = torch.randn(8, 256, device = "cuda", dtype = torch.float16)
     real = N._nvfp4_gemv_rows_kernel
 
-    class BrokenOnce:
+    class Broken:
         def __getitem__(self, grid):
             def launch(*args, **kwargs):
                 raise RuntimeError("out of resources")
 
             return launch
 
-    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", BrokenOnce())
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", Broken())
     N._nvfp4_matmul_fwd(X8, packed, scale, gs)
-    assert N._GEMV_BROKEN == {N._gemv_key(X8, 8)}
     assert not N._gemv_ok(X8, packed, scale, gs)
     monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", real)
-    if N._gemv_key(X1, 1) != N._gemv_key(X8, 8):  # another tile of the same dtype still runs
-        _gemv(N, X1, packed, scale, gs)
+    _gemv(N, X1, packed, scale, gs)  # another tile of the same dtype still runs
     if torch.cuda.get_device_capability() >= (8, 0):  # and so does the other dtype
         _gemv(N, X8.bfloat16(), packed, scale, gs)
+
+
+def test_driver_out_of_memory_is_not_remembered(N, live_env, monkeypatch):
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X = torch.randn(2, 256, device = "cuda", dtype = torch.float16)
+    real = N._nvfp4_gemv_rows_kernel
+
+    class OutOfMemory:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                raise RuntimeError("Triton Error [CUDA]: out of memory")
+
+            return launch
+
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", OutOfMemory())
+    N._nvfp4_matmul_fwd(X, packed, scale, gs)
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", real)
+    assert N._gemv_ok(X, packed, scale, gs)
+    _gemv(N, X, packed, scale, gs)
