@@ -360,9 +360,13 @@ class UnslothMuon(torch.optim.Optimizer):
         routes = [group.get("use_muon", False) for group in self.param_groups]
         saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
         super().load_state_dict(state_dict)
-        # torch casts moments to the weight dtype; restore the saved float32 ones (bf16 moments freeze).
+        # torch casts moments to the weight dtype; weights under stochastic rounding take float32 ones back
+        # (bf16 moments freeze), the plain AdamW step needs them in the weight's dtype.
+        sr = self.__dict__.get("_unsloth_sr_muon")
         params = [p for group in self.param_groups for p in group["params"]]
         for i, p in zip(saved_ids, params):
+            if sr is None or not sr.covers(p):
+                continue
             saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
             for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
                 value = saved.get(key)

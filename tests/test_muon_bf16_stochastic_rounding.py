@@ -151,6 +151,20 @@ def test_resume_draws_what_an_uninterrupted_run_draws(sr):
         assert torch.equal(a, p.detach().float() - s)
 
 
+def test_float32_checkpoint_into_bf16_weights_without_rounding():
+    # The plain AdamW step needs moments in the weight's dtype: only rounded weights keep float32 ones.
+    fp32 = _weights(torch.float32)
+    saved = _make(fp32)
+    _grads(fp32, 0)
+    saved.step()
+    params = _weights(torch.bfloat16)
+    opt = _make(params)
+    opt.load_state_dict(saved.state_dict())
+    assert opt.state[params[3]]["exp_avg_sq"].dtype == torch.bfloat16
+    _grads(params, 1)
+    opt.step()
+
+
 def test_expert_stack_slices_and_weight_decay(sr, monkeypatch):
     # _MAX_STACK_BYTES of one 16x24 slice: each slice rounds at its own offset.
     monkeypatch.setattr(M, "_MAX_STACK_BYTES", 16 * 24 * 4)
