@@ -55,6 +55,7 @@ def _run(
     drop_step = None,
     zero_lr_step = None,
     other = None,
+    drop = None,
     hook = False,
     **kwargs,
 ):
@@ -71,6 +72,8 @@ def _run(
     for step in range(STEPS):
         for p, g in zip(params, _grads(step, seed, sign)):
             p.grad = None if step == drop_step and p.ndim >= 2 else g.to(p.dtype)
+        for i in (drop or {}).get(step, ()):
+            params[i].grad = None
         if other is not None:
             for p, g in zip(other[0], _grads(step, other[1])):
                 p.grad = g
@@ -134,6 +137,9 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
         )
         if mode == "two_groups":
             run["other"] = (_params(100 + rank), 100 + rank)
+        if mode == "subsets":
+            # Step 0: each rank steps a different (48, 48) matrix; step 1: both step the same one.
+            run["drop"] = {0: {2 - rank}, 1: {2}}
         kwargs = dict(distributed_ns = True, hook = mode == "hooks")
         params = _params(seed, sign)
         keep = None
@@ -278,6 +284,12 @@ def test_each_muon_group_is_checked_on_its_own():
     rows = _spawn(2, torch.float32, 48 * 48 * 4, "two_groups")
     _assert_local(rows)
     assert all(sum(r["owned_calls"]) < sum(r["local_calls"]) for r in rows)
+
+
+def test_cache_hits_on_one_rank_only_recheck_on_every_rank():
+    # Rank 0's cached verdict hits on step 1 while rank 1's misses: both must recheck, not strand rank 1.
+    rows = _spawn(2, torch.float32, 48 * 48 * 4, "subsets")
+    _assert_local(rows)
 
 
 @pytest.mark.parametrize("mode", ["hooks", "compiling"])

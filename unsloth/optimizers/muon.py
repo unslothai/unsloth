@@ -499,21 +499,22 @@ class UnslothMuon(torch.optim.Optimizer):
             [(c[1], c[2], c[3], str(c[5]), str(c[6])) for c in chunks]
             + [(tuple(p.shape), str(p.dtype)) for p in params]
         )
-        mine = [zlib.crc32(layout.encode()) if ok else 0, len(chunks), int(ok)]
+        # Local identities too: two groups with one layout are checked apart. Each rank's cached verdict joins
+        # the exchange, so all ranks recheck together when any of them misses or disagrees.
+        key = (zlib.crc32(layout.encode()) if ok else 0, len(chunks), tuple(id(p) for p in params))
+        cached = self._ns_replicated.get(key)
+        mine = [key[0], key[1], int(ok), 0 if cached is None else 1 + int(cached)]
         every = _all_gather(torch.tensor(mine, dtype = torch.int64, device = device), pg)
-        every = every.view(-1, 3).tolist()
-        if not ok or any(row != every[0] for row in every):
+        every = every.view(-1, 4).tolist()
+        if not ok or any(row[:3] != every[0][:3] for row in every):
             # Some rank stepped differently: its replicas may have diverged, so check contents again later.
             self._ns_replicated.clear()
             return None
-        # Local identities too: two groups with one layout are checked apart (same order on every rank).
-        key = (every[0][0], every[0][1], tuple(id(p) for p in params))
-        if key not in self._ns_replicated:
+        if every[0][3] == 0 or any(row[3] != every[0][3] for row in every):
             # Equal norms do not prove equal tensors (sign flips, permutations): compare a positional checksum.
             tensors = [t for c in chunks for member in c[0] for t in member]
-            mine = _content_checksum(tensors)
-            every = _all_gather(mine, pg).view(dist.get_world_size(pg), -1)
-            self._ns_replicated[key] = bool((every == every[0]).all())
+            gathered = _all_gather(_content_checksum(tensors), pg).view(dist.get_world_size(pg), -1)
+            self._ns_replicated[key] = bool((gathered == gathered[0]).all())
         return pg if self._ns_replicated[key] else None
 
     def _ns_process_group(self):
