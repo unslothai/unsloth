@@ -5,44 +5,49 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   FRESH_SECONDS,
-  INCIDENT_GAP_SECONDS,
   originToAnnounce,
 } from "../src/features/settings/lib/blocked-origin-announce.ts";
 
 const A = "http://localhost:3000";
 
-test("a refusal is announced once, and a page that keeps retrying does not bring it back", () => {
+test("an incident is announced once, however long the page keeps retrying or Studio stays hidden", () => {
   const announced = new Map<string, number>();
-  const first = originToAnnounce(
-    [{ origin: A, lastSeen: 1000 }],
-    announced,
-    1001,
+  assert.equal(
+    originToAnnounce(
+      [{ origin: A, since: 1000, lastSeen: 1001 }],
+      announced,
+      1002,
+    )?.origin,
+    A,
   );
-  assert.equal(first?.origin, A);
   announced.set(A, 1000);
-  for (const seen of [1005, 1010, 1015]) {
+  for (const lastSeen of [1005, 1400, 1700]) {
     assert.equal(
-      originToAnnounce([{ origin: A, lastSeen: seen }], announced, seen),
+      originToAnnounce(
+        [{ origin: A, since: 1000, lastSeen }],
+        announced,
+        lastSeen,
+      ),
       null,
     );
-    announced.set(A, seen);
   }
 });
 
-test("a new attempt after a long pause is announced again; a stale refusal never is", () => {
+test("a new incident is announced again; a stale refusal never is", () => {
   const announced = new Map([[A, 1000]]);
-  const later = 1000 + INCIDENT_GAP_SECONDS + 1;
-  assert.equal(
-    originToAnnounce([{ origin: A, lastSeen: later }], announced, later)
-      ?.origin,
-    A,
-  );
-  const old = 1000;
   assert.equal(
     originToAnnounce(
-      [{ origin: "http://b.example", lastSeen: old }],
+      [{ origin: A, since: 2000, lastSeen: 2001 }],
+      announced,
+      2002,
+    )?.origin,
+    A,
+  );
+  assert.equal(
+    originToAnnounce(
+      [{ origin: "http://b.example", since: 1000, lastSeen: 1000 }],
       new Map(),
-      old + FRESH_SECONDS + 1,
+      1000 + FRESH_SECONDS + 1,
     ),
     null,
   );

@@ -10,7 +10,7 @@ export type CorsOriginsSettings = {
   allowLoopback: boolean;
   envOrigins: string[];
   envAllowLoopback: boolean;
-  blocked: { origin: string; lastSeen: number }[];
+  blocked: { origin: string; since: number; lastSeen: number }[];
 };
 
 type ApiCorsOriginsSettings = {
@@ -24,6 +24,7 @@ type ApiCorsOriginsSettings = {
   env_allow_loopback: boolean;
   blocked: {
     origin: string;
+    since: number;
     // biome-ignore lint/style/useNamingConvention: API schema
     last_seen: number;
   }[];
@@ -38,6 +39,7 @@ function fromApi(settings: ApiCorsOriginsSettings): CorsOriginsSettings {
     envAllowLoopback: settings.env_allow_loopback,
     blocked: settings.blocked.map((item) => ({
       origin: item.origin,
+      since: item.since,
       lastSeen: item.last_seen,
     })),
   };

@@ -60,14 +60,8 @@ export function BlockedOriginPrompt() {
           announced,
           Date.now() / 1000,
         );
-        for (const item of settings.blocked) {
-          if (announced.has(item.origin)) {
-            announced.set(item.origin, item.lastSeen);
-          }
-        }
-
         if (fresh) {
-          announced.set(fresh.origin, fresh.lastSeen);
+          announced.set(fresh.origin, fresh.since);
           toast("A web page was blocked", {
             id: toastId(fresh.origin),
             className: "toast-action-pair",
