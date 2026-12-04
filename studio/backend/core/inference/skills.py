@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import copy
 import errno
+import hashlib
 import io
 import itertools
 import json
@@ -16,6 +18,7 @@ import tempfile
 import threading
 import unicodedata
 import zipfile
+from collections import OrderedDict
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
 
@@ -69,6 +72,7 @@ class _FrontmatterLoader(yaml.SafeLoader):
     def __init__(self, stream):
         super().__init__(stream)
         self._pairs_left = MAX_SKILL_FRONTMATTER_PAIRS
+        self._expanded = {}
 
     def construct_mapping(
         self,
@@ -82,18 +86,25 @@ class _FrontmatterLoader(yaml.SafeLoader):
                 raise yaml.YAMLError("YAML frontmatter has too many keys.")
         return super().construct_mapping(node, deep = deep)
 
-    def flatten_mapping(self, node):
+    def expanded_pairs(self, node):
+        # Counted on the composed nodes, not on what flatten_mapping leaves: PyYAML 6.0.4
+        # de-duplicates repeated merges, and the same frontmatter must be refused on every version.
+        if id(node) in self._expanded:
+            return self._expanded[id(node)]
         total = len(node.value)
         for key, value in node.value:
             if key.tag != "tag:yaml.org,2002:merge":
                 continue
             for merged in value.value if isinstance(value, yaml.SequenceNode) else (value,):
                 if isinstance(merged, yaml.MappingNode):
-                    self.flatten_mapping(merged)
-                    total += len(merged.value)
+                    total += self.expanded_pairs(merged)
                 if total > MAX_SKILL_FRONTMATTER_PAIRS:
                     raise yaml.YAMLError("YAML merge keys expand too far.")
-        if total > MAX_SKILL_FRONTMATTER_PAIRS:
+        self._expanded[id(node)] = total
+        return total
+
+    def flatten_mapping(self, node):
+        if self.expanded_pairs(node) > MAX_SKILL_FRONTMATTER_PAIRS:
             raise yaml.YAMLError("YAML frontmatter has too many keys.")
         super().flatten_mapping(node)
 
@@ -464,6 +475,27 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
     return parsed
 
 
+# Memoizes the pure parse only: output may depend on raw bytes and parent_name alone.
+_PARSE_CACHE: OrderedDict[tuple[bytes, Optional[str]], dict] = OrderedDict()
+_PARSE_CACHE_MAX = 1024
+_PARSE_LOCK = threading.Lock()
+
+
+def _parse_skill_markdown_cached(raw: bytes, parent_name: Optional[str]) -> dict:
+    key = (hashlib.sha256(raw).digest(), parent_name)
+    with _PARSE_LOCK:
+        parsed = _PARSE_CACHE.get(key)
+        if parsed is not None:
+            _PARSE_CACHE.move_to_end(key)
+            return copy.deepcopy(parsed)
+    parsed = _parse_skill_markdown(raw, parent_name)
+    with _PARSE_LOCK:
+        _PARSE_CACHE[key] = copy.deepcopy(parsed)
+        while len(_PARSE_CACHE) > _PARSE_CACHE_MAX:
+            _PARSE_CACHE.popitem(last = False)
+    return parsed
+
+
 def _validate_skill_dir(skill_dir: Path) -> tuple[dict, Path]:
     """Metadata plus the real directory. A linked entry (npx skills, Zed, dotfiles) is
     followed once here; every later read is pinned to the resolved directory, not the link."""
@@ -478,7 +510,7 @@ def _validate_skill_dir(skill_dir: Path) -> tuple[dict, Path]:
     manifest = target / "SKILL.md"
     if _is_linked_path(manifest) or not manifest.is_file():
         raise SkillError("Skill directory must contain a regular SKILL.md file.")
-    metadata = _parse_skill_markdown(
+    metadata = _parse_skill_markdown_cached(
         _read_limited(manifest, MAX_SKILL_MD_BYTES, contained_in = target),
         skill_dir.name,
     )

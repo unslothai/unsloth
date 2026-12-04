@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import inspect
+import itertools
 import os
 import sys
 import textwrap
@@ -135,6 +136,22 @@ def test_mlx_studio_optimizer_aliases_are_explicit(monkeypatch):
     assert _normalize_mlx_studio_optimizer("adafactor") == "adafactor"
 
 
+@pytest.mark.parametrize(
+    "name",
+    (
+        "adamw_torch_8bit",
+        "adamw_4bit_unsloth",
+        "lion_8bit",
+        "paged_lion_8bit",
+        "ademamix_8bit",
+        "paged_ademamix_8bit",
+    ),
+)
+def test_mlx_studio_runs_cuda_only_ui_optimizers_as_adamw(monkeypatch, name):
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.trainer", None)
+    assert _normalize_mlx_studio_optimizer(name) == "adamw"
+
+
 def test_mlx_studio_rejects_unknown_optimizer():
     with pytest.raises(ValueError, match = "Supported"):
         _normalize_mlx_studio_optimizer("adamw_typo")
@@ -198,6 +215,38 @@ def test_mlx_dora_requires_the_named_use_dora_parameter():
     ) == {"use_dora": True}
     assert _mlx_dora_peft_kwargs({}, old_zoo) == {}
     assert _mlx_dora_peft_kwargs({"use_dora": False}, old_zoo) == {}
+
+
+@pytest.mark.parametrize("marker", [True, None])
+def test_mlx_text_lora_drops_vision_only_on_a_zoo_that_trains_without_it(monkeypatch, marker):
+    loader = types.ModuleType("unsloth_zoo.mlx.loader")
+    if marker is not None:
+        loader.DROP_VISION_WEIGHTS_TRAINS_LORA = marker
+    mlx = types.ModuleType("unsloth_zoo.mlx")
+    mlx.loader = loader
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx", mlx)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.loader", loader)
+    drops = {"drop_vision_weights": True} if marker else {}
+    for use_lora, image, audio in itertools.product((True, False), repeat = 3):
+        kwargs = _run_mlx_assignment(
+            "drop_vision_kwargs",
+            use_lora = use_lora,
+            is_dataset_image = image,
+            is_dataset_audio = audio,
+        )
+        assert kwargs == (drops if use_lora and not (image or audio) else {})
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))
+    loads = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "FastMLXModel.from_pretrained"
+    ]
+    assert len(loads) == 2
+    assert all(
+        any(kw.arg is None and ast.unparse(kw.value) == "drop_vision_kwargs" for kw in n.keywords)
+        for n in loads
+    )
 
 
 def test_mlx_studio_keeps_hf_style_tokenizer_dual_purpose():
@@ -418,12 +467,11 @@ def _masking_call_and_guard():
     return calls[0], guards[0]
 
 
-def test_alpaca_datasets_still_get_explicit_markers():
-    """Alpaca text carries no chat markers, so the template must be passed explicitly."""
+def test_masking_uses_the_formatter_selected_dataset_template():
     call, _ = _masking_call_and_guard()
     passed = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
 
-    assert passed["dataset_template"] == "'alpaca' if dataset_final_format == 'alpaca' else None"
+    assert passed["dataset_template"] == "dataset_template"
 
 
 def _run_masking(
@@ -450,6 +498,7 @@ def _run_masking(
             "config": {"train_on_completions": overrides.pop("train_on_completions", True)},
             "raw_text_mode": overrides.pop("raw_text_mode", False),
             "dataset_final_format": overrides.pop("dataset_final_format", "chatml"),
+            "dataset_template": overrides.pop("dataset_template", None),
             "model_name": model_name,
             "trainer": trainer,
             "train_on_responses_only": lambda t, **_kw: t,
@@ -572,15 +621,18 @@ def _finalize(
     trainer,
     stop = (False, True),
     checkpoint_ok = True,
+    output_dir = "/out",
+    owns_output_dir = False,
 ):
     events = []
     _worker._finalize_mlx_training(
         trainer,
         lambda: stop,
-        "/out",
+        output_dir,
         lambda: None,
         lambda event_type, **payload: events.append((event_type, payload)),
         lambda: checkpoint_ok,
+        owns_output_dir = owns_output_dir,
     )
     return events
 
@@ -627,12 +679,53 @@ def test_mlx_rank0_save_failure_reaches_every_rank():
 
 def test_mlx_single_process_finalization_keeps_prior_contract():
     trainer = _FakeRankTrainer()
+    trainer._global_step = 3
     assert _finalize(trainer, stop = (True, False))[-1][1]["status_message"] == "Training cancelled"
     assert trainer.saved == []
 
     events = _finalize(trainer, stop = (True, True), checkpoint_ok = False)
     assert trainer.saved == ["/out"]
     assert events[-1][0] == "error" and events[-1][1]["resume_blocked"] is True
+
+
+@pytest.mark.parametrize(
+    "rank, world_size, owns_output_dir",
+    [(0, 1, True), (0, 2, True), (1, 2, True), (0, 1, False)],
+)
+def test_mlx_stop_before_first_step_saves_nothing_and_is_not_an_error(
+    tmp_path, rank, world_size, owns_output_dir
+):
+    out = tmp_path / "run"
+    out.mkdir()
+    (out / _worker.ROW_BOUND_MARKER_FILE).write_text("{}")
+    trainer = _FakeRankTrainer(rank = rank, world_size = world_size)
+    trainer._global_step = 0
+    events = _finalize(
+        trainer,
+        stop = (True, True),
+        checkpoint_ok = False,
+        output_dir = str(out),
+        owns_output_dir = owns_output_dir,
+    )
+    assert trainer.saved == []
+    # Only the main rank removes the folder, and only one this run created.
+    assert out.exists() == (rank != 0 or not owns_output_dir)
+    assert events[-1] == (
+        "complete",
+        {"output_dir": None, "saved": False, "status_message": "Training stopped"},
+    )
+
+
+def test_mlx_stop_before_first_step_keeps_an_output_dir_with_other_files(tmp_path):
+    (tmp_path / _worker.ROW_BOUND_MARKER_FILE).write_text("{}")
+    (tmp_path / "keep.txt").write_text("x")
+    trainer = _FakeRankTrainer()
+    trainer._global_step = 0
+    events = _finalize(trainer, stop = (True, True), output_dir = str(tmp_path), owns_output_dir = True)
+    assert events[-1][1]["saved"] is False
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [_worker.ROW_BOUND_MARKER_FILE, "keep.txt"]
+    )
 
 
 def _adapter_setup_block():
@@ -750,17 +843,18 @@ class _UnsizedStream:
         raise TypeError("a stream has no length")
 
 
-@pytest.mark.parametrize("embedding_lr_value", [5e-6, None])
-@pytest.mark.parametrize("dataset_streaming", [True, False])
-def test_mlx_trainer_config_follows_streaming_and_embedding_lr(
-    dataset_streaming, embedding_lr_value
+def _exec_trainer_config(
+    dataset_streaming,
+    embedding_lr_value,
+    config = None,
+    fields = None,
 ):
     block = compile(ast.Module(body = _trainer_config_block(), type_ignores = []), "<cfg>", "exec")
     configs, schedules = [], []
     namespace = dict(vars(_worker))
     namespace.update(
         {
-            "config": {},
+            "config": config or {},
             "dataset": _UnsizedStream() if dataset_streaming else [0] * 7,
             "dataset_streaming": dataset_streaming,
             "embedding_lr_value": embedding_lr_value,
@@ -770,7 +864,7 @@ def test_mlx_trainer_config_follows_streaming_and_embedding_lr(
                 "MLXTrainingConfig",
                 (),
                 {
-                    "__dataclass_fields__": {"dataset_order": None},
+                    "__dataclass_fields__": fields or {"dataset_order": None},
                     "__init__": lambda self, **kw: configs.append(kw),
                 },
             ),
@@ -808,11 +902,28 @@ def test_mlx_trainer_config_follows_streaming_and_embedding_lr(
         }
     )
     exec(block, namespace)
+    return configs, schedules
+
+
+@pytest.mark.parametrize("embedding_lr_value", [5e-6, None])
+@pytest.mark.parametrize("dataset_streaming", [True, False])
+def test_mlx_trainer_config_follows_streaming_and_embedding_lr(
+    dataset_streaming, embedding_lr_value
+):
+    configs, schedules = _exec_trainer_config(dataset_streaming, embedding_lr_value)
 
     assert configs[0]["streaming"] is dataset_streaming
     assert configs[0]["dataset_order"] == ("sequential" if dataset_streaming else "torch_randperm")
     assert configs[0].get("embedding_learning_rate") == embedding_lr_value
     assert schedules[0][2] == (None if dataset_streaming else 7)
+
+
+@pytest.mark.parametrize(
+    "config, expected", [({}, 2), ({"save_total_limit": 5}, 5), ({"save_total_limit": 0}, 0)]
+)
+def test_mlx_trainer_config_forwards_checkpoint_limit(config, expected):
+    configs, _ = _exec_trainer_config(False, None, config, {"save_total_limit": None})
+    assert configs[0]["save_total_limit"] == expected
 
 
 def test_mlx_slice_reads_a_stream_lazily():

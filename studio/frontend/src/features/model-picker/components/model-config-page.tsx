@@ -7,7 +7,15 @@ import { VramBudgetControl } from "@/features/settings/components/vram-budget-co
 import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
+import { engineForModel, ggufOnManagedEngine } from "@/lib/managed-engine";
+import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
+import {
+  cachedStagedDims,
+  rememberStagedDims,
+  stagedDimsLastInconclusive,
+  type StagedDims,
+} from "../model-config/staged-dims-cache";
 import { type RunSettingsNaming, RunSettingsPicker } from "./saved-run-settings-row";
 import {
   adoptRememberedRunSettings,
@@ -131,6 +139,7 @@ import {
 import { type MemoryEstimate, type MlxOffloadablePart } from "../api/memory-estimate";
 import { fetchMlxDrafters } from "../api/mlx-drafters";
 import {
+  autoContextQuote,
   fixedLayerContextPin,
   resolveEstimateContext,
   resolveMlxServedWindow,
@@ -143,6 +152,7 @@ import {
   mlxOffloadModePatch,
   mlxOffloadSliderValue,
   resolveReclaimableMemoryCredit,
+  residentPlacementGpuIds,
 } from "../model-config/memory-fit";
 import {
   resolveResidentEstimateRequest,
@@ -243,7 +253,7 @@ import {
   subscribeAdvancedSettingsOpen,
   sameEngramPrecision,
 } from "../model-config/per-model-config";
-import { type EngramTableDetail, listGgufVariants } from "@/features/hub";
+import { type EngramTableDetail, formatBytes, listGgufVariants } from "@/features/hub";
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
   isNpuModelId,
@@ -284,6 +294,13 @@ const SELECT_WIDTH_CLASS = "w-auto max-w-full shrink-0";
 const SELECT_TRIGGER_CLASS = `panel-select-trigger grid h-8! min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 ${SELECT_WIDTH_CLASS} [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate [&>svg]:shrink-0`;
 const NUMBER_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS}`;
 const TEXT_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS} min-w-0`;
+
+// Bare number: "auto (2048)" overflows the 84px field.
+function autoFieldProps(served: number | null | undefined) {
+  return served != null
+    ? { placeholder: String(served), title: `Auto: ${served} in use` }
+    : { placeholder: "auto" };
+}
 
 // Mirrors the backend's Auto default once GPU-only placement is impossible.
 const AUTO_OFFLOAD_CONTEXT_LENGTH = 8192;
@@ -572,6 +589,7 @@ function GgufContextLengthSetting({
   max,
   nativeContextLength,
   activeLoadedContext,
+  refitsLoadedContext = null,
   inputRef,
   onChange,
   renderWarning,
@@ -583,6 +601,7 @@ function GgufContextLengthSetting({
   max: number;
   nativeContextLength: number | null;
   activeLoadedContext: number | null;
+  refitsLoadedContext?: number | null;
   inputRef?: Ref<NumericValueInputHandle>;
   onChange: (value: number) => void;
   renderWarning: (value: number) => ReactNode;
@@ -629,6 +648,9 @@ function GgufContextLengthSetting({
           {max.toLocaleString()} tokens; larger ones use more memory.
           {isAuto && activeLoadedContext != null
             ? ` Auto currently selected ${activeLoadedContext.toLocaleString()} tokens.`
+            : ""}
+          {isAuto && refitsLoadedContext != null
+            ? ` The loaded ${refitsLoadedContext.toLocaleString()} tokens were fitted to other settings; Auto fits again on load.`
             : ""}
           {nativeContextLength != null
             ? ` This model's native context is ${nativeContextLength.toLocaleString()} tokens.`
@@ -732,7 +754,6 @@ function VramBudgetRow() {
   return <VramBudgetControl modelLoading={modelLoading} />;
 }
 
-// --tensor-split is set per GPU row but not persisted per model.
 function GpuMemorySettings({
   config,
   update,
@@ -943,7 +964,7 @@ function GpuMemorySettings({
               {showSplit &&
                 (splitIsPercent
                   ? " The number beside each is its share of every layer, in percent (--tensor-split)."
-                  : " The number beside each is how many of the GPU Layers it holds (--tensor-split).")}
+                  : " The numbers set the relative layer split (--tensor-split). Estimated Memory Usage shows the resulting placement when available.")}
             </InfoHint>
             {showSplit && splitIsCustom && (
               <button
@@ -961,11 +982,17 @@ function GpuMemorySettings({
                 key={d.index}
                 className="flex items-center justify-between gap-3"
               >
-                <span className="min-w-0 truncate text-ui-12 text-muted-foreground">
+                <span className="min-w-0 break-words text-ui-12 text-muted-foreground">
                   GPU {d.index}: {d.name}
                   {d.memoryTotalGb
                     ? ` · ${Math.round(d.memoryTotalGb)} GiB`
                     : ""}
+                  {(d.pcieLinkWidth || d.pcieLinkGen) ? (
+                    <span className="whitespace-nowrap">
+                      {" · PCIe"}{d.pcieLinkGen ? ` Gen${d.pcieLinkGen}` : ""}
+                      {d.pcieLinkWidth ? ` ×${d.pcieLinkWidth}` : ""}
+                    </span>
+                  ) : null}
                 </span>
                 {showSplit && isGpuChecked(d.index) && (
                   <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -979,14 +1006,14 @@ function GpuMemorySettings({
                       ariaLabel={
                         splitIsPercent
                           ? `Share of each layer on GPU ${d.index}, percent`
-                          : `Layers on GPU ${d.index}`
+                          : `Layer split weight for GPU ${d.index}`
                       }
                       className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0"
                       fixedWidth={true}
                       size={4}
                     />
                     <span className="w-[3.25em] text-ui-12 text-muted-foreground">
-                      {splitIsPercent ? "%" : "layers"}
+                      {splitIsPercent ? "%" : "share"}
                     </span>
                   </div>
                 )}
@@ -1396,11 +1423,13 @@ function ParallelSlotsRow({
   update,
   hint,
   focusOnMount = false,
+  served = null,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
   hint: string;
   focusOnMount?: boolean;
+  served?: number | null;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -1427,7 +1456,7 @@ function ParallelSlotsRow({
         max={N_PARALLEL_MAX}
         step={1}
         value={config.nParallel ?? ""}
-        placeholder="auto"
+        {...autoFieldProps(served)}
         onChange={(event) => {
           const raw = event.target.value;
           if (raw === "") {
@@ -2044,10 +2073,6 @@ type EngramTableListing = {
   supported: boolean | null;
 };
 
-function formatTableSize(bytes: number): string {
-  return `${(bytes / 1e9).toFixed(1)} GB`;
-}
-
 /** Tables the repo publishes for this quant, or null when it publishes none (the row then hides). */
 function useEngramTables(source: EngramTableSource | null): EngramTableListing | null {
   const [listing, setListing] = useState<EngramTableListing | null>(null);
@@ -2111,13 +2136,13 @@ function EngramTableRow({
       ? "This llama.cpp build cannot load a separate table, so the next load fails. Update llama.cpp, or pick the built-in table."
       : "Swapping the table needs a newer llama.cpp. Update it to choose another precision.";
   } else if (swapped && table && !table.downloaded) {
-    note = `The next load downloads the ${table.precision} table (${formatTableSize(table.size_bytes)}).`;
+    note = `The next load downloads the ${table.precision} table (${formatBytes(table.size_bytes)}).`;
     if (!ownReady && ownTable) {
-      note += ` The built-in ${own} table (${formatTableSize(ownTable.size_bytes)}) is not needed.`;
+      note += ` The built-in ${own} table (${formatBytes(ownTable.size_bytes)}) is not needed.`;
     }
   } else if (!swapped && quantDownloaded && !ownReady && ownTable) {
     // On disk with another table in place of its own.
-    note = `The next load downloads the built-in ${own} table (${formatTableSize(ownTable.size_bytes)}).`;
+    note = `The next load downloads the built-in ${own} table (${formatBytes(ownTable.size_bytes)}).`;
   }
   return (
     <div className="space-y-1">
@@ -2158,7 +2183,7 @@ function EngramTableRow({
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
                     <span>{t.precision}</span>
                     <span className="text-ui-12 tabular-nums text-muted-foreground">
-                      {formatTableSize(t.size_bytes)}
+                      {formatBytes(t.size_bytes)}
                       {builtIn ? " · built-in" : downloaded ? " · downloaded" : ""}
                     </span>
                   </span>
@@ -2194,6 +2219,7 @@ function GgufAdvancedSettings({
   draftKey,
   focusParallelSlots,
   engramSource,
+  served,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
@@ -2211,6 +2237,12 @@ function GgufAdvancedSettings({
   onExtraArgsLoadableChange: (loadable: boolean) => void;
   draftKey: string;
   focusParallelSlots: boolean;
+  /** Null unless this page is the loaded model. */
+  served: {
+    parallelSlots: number | null;
+    nBatch: number | null;
+    nUbatch: number | null;
+  } | null;
 }) {
   const batchAdviceId = useId();
   const ubatchAdviceId = useId();
@@ -2414,6 +2446,7 @@ function GgufAdvancedSettings({
         update={update}
         hint={GGUF_PARALLEL_HINT}
         focusOnMount={focusParallelSlots}
+        served={served?.parallelSlots}
       />
 
       {!isDiffusion && (
@@ -2432,7 +2465,7 @@ function GgufAdvancedSettings({
               max={N_BATCH_MAX}
               step={1}
               value={config.nBatch ?? ""}
-              placeholder="auto"
+              {...autoFieldProps(served?.nBatch)}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {
@@ -2480,7 +2513,7 @@ function GgufAdvancedSettings({
               max={N_BATCH_MAX}
               step={1}
               value={config.nUbatch ?? ""}
-              placeholder="auto"
+              {...autoFieldProps(served?.nUbatch)}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {
@@ -2819,6 +2852,7 @@ export function ModelConfigPage({
   // Wording only ("Unified" vs "Shared"); not the capacity signal, see hasUnifiedMemory.
   const isAppleUnifiedMemory = usePlatformStore((s) => s.appleSilicon);
   const platformChatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
+  const platformMlxInference = usePlatformStore((s) => s.mlxInference);
   const mlxKvQuantReason = useChatRuntimeStore((s) => s.mlxKvQuantReason);
   const chatTemplateOverrideReason = useChatRuntimeStore(
     (s) => s.chatTemplateOverrideReason,
@@ -2830,6 +2864,13 @@ export function ModelConfigPage({
   const loadedGpuIds = useChatRuntimeStore((s) => s.loadedGpuIds);
   const loadedGpuIndexKind = useChatRuntimeStore((s) => s.loadedGpuIndexKind);
   const loadedCpuFallback = useChatRuntimeStore((s) => s.loadedCpuFallback);
+  const loadedGpuLayers = useChatRuntimeStore((s) => s.loadedGpuLayers);
+  const loadedParallelSlots = useChatRuntimeStore((s) => s.loadedParallelSlots);
+  const loadedEffectiveNBatch = useChatRuntimeStore((s) => s.loadedEffectiveNBatch);
+  const loadedEffectiveNUbatch = useChatRuntimeStore(
+    (s) => s.loadedEffectiveNUbatch,
+  );
+  const loadedSplitRatio = useChatRuntimeStore((s) => s.loadedSplitRatio);
   const residentModelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const residentEstimateSettings = useChatRuntimeStore(
     useShallow(selectResidentEstimateSettings),
@@ -2998,6 +3039,7 @@ export function ModelConfigPage({
     target.isGguf,
     platformDeviceType,
     platformChatOnlyReason,
+    platformMlxInference,
   );
   const prefillOptionPath =
     servedByMlx &&
@@ -3068,7 +3110,11 @@ export function ModelConfigPage({
   const autoOpenForNpuFlm = targetIsNpu && initialNpuFlm;
   // Opened to change one field: show its section for this visit, leaving the saved switch alone.
   const [revealForFocus, setRevealForFocus] = useState(focusField != null);
-  const showAdvanced =
+  const onManagedEngine = ggufOnManagedEngine(
+    target.isGguf,
+    configState.engine,
+  );
+  const advancedExpanded =
     revealForFocus ||
     (advancedPreference ??
       (autoOpenAdvanced ||
@@ -3078,6 +3124,7 @@ export function ModelConfigPage({
         autoOpenForMlxFastVerify ||
         autoOpenForMlxOffload ||
         autoOpenForNpuFlm));
+  const showAdvanced = advancedExpanded && !onManagedEngine;
   const toggleAdvanced = (open: boolean) => {
     setRevealForFocus(false);
     saveAdvancedSettingsOpen(open);
@@ -3111,16 +3158,12 @@ export function ModelConfigPage({
   const contextFetchKey = target.isGguf && !sharedVariantUnresolved
     ? `${target.id}\n${target.ggufVariant ?? ""}\n${hfToken || ""}\n${nativePathToken ?? ""}`
     : null;
-  const [fetchedStagedDims, setFetchedStagedDims] = useState<{
-    key: string;
-    contextLength: number | null;
-    layerCount: number | null;
-    moeLayerCount: number | null;
-    isDiffusion?: boolean;
-    diffusionUnknown?: boolean;
-  } | null>(null);
+  const [fetchedStagedDims, setFetchedStagedDims] = useState<StagedDims | null>(null);
   useEffect(() => {
     if (contextFetchKey == null) {
+      return;
+    }
+    if (cachedStagedDims(contextFetchKey)) {
       return;
     }
     let cancelled = false;
@@ -3151,6 +3194,7 @@ export function ModelConfigPage({
         nativePathToken,
       });
       if (!cancelled) {
+        rememberStagedDims({ key: contextFetchKey, ...dims });
         setFetchedStagedDims({ key: contextFetchKey, ...dims });
       }
     })().catch(() => {
@@ -3167,7 +3211,9 @@ export function ModelConfigPage({
     nativePathToken,
   ]);
   const stagedDims =
-    fetchedStagedDims?.key === contextFetchKey ? fetchedStagedDims : null;
+    fetchedStagedDims?.key === contextFetchKey
+      ? fetchedStagedDims
+      : cachedStagedDims(contextFetchKey);
   // Tri-state on purpose: collapsing unknown to false lets a compare pane inherit another split.
   const classifiedIsDiffusion = resolveStagedDiffusionClassification(
     isDiffusion,
@@ -3480,8 +3526,8 @@ export function ModelConfigPage({
       config.selectedGpuIds != null ||
       config.nBatch != null ||
       config.nUbatch != null);
-  const gpuIndexKind =
-    pinnableGpuContext(gpuDevices, resolvedIsDiffusion).indexKind ?? null;
+  const gpuSelectionContext = pinnableGpuContext(gpuDevices, resolvedIsDiffusion);
+  const gpuIndexKind = gpuSelectionContext.indexKind ?? null;
   const handleSharedConfigEdit = () => {
     cancelRunConfigImportForEdit(draftKey);
     setImportedConfig(null);
@@ -3532,6 +3578,9 @@ export function ModelConfigPage({
     ? withoutUnsupportedDiffusionSettings(rawBaseline, gpuIndexKind)
     : rawBaseline;
   const targetIsMlx = servedByMlx;
+  const localMlxCheckpoint =
+    targetIsMlx && !target.meta.isLora && looksLikeLocalPath(target.meta.loadId || target.id);
+  const weightPrecisionLabel = localMlxCheckpoint ? "Use saved precision" : "Load in 4-bit";
   const pinsContextLength = targetIsMlx || targetIsNpu;
   const atBaseline = perModelConfigsEqual(config, baseline, {
     followGlobal: true,
@@ -3589,6 +3638,7 @@ export function ModelConfigPage({
     customContextLength: loadableConfig.customContextLength,
     activeLoadedContext,
   });
+  const autoQuote = autoContextQuote({ atBaseline, activeLoadedContext, fixedLayerPin });
   const runtimeConfig =
     fixedLayerPin != null
       ? { ...loadableConfig, customContextLength: fixedLayerPin }
@@ -3604,6 +3654,9 @@ export function ModelConfigPage({
     })
       ? {
           modelPath: target.id,
+          loadIn4bit: localMlxCheckpoint
+            ? !runtimeConfig.mlxPreserveDtype && runtimeConfig.loadIn4bit !== false
+            : undefined,
           ggufVariant: target.ggufVariant ?? null,
           hfToken: hfToken || null,
           nativePathToken,
@@ -3642,10 +3695,23 @@ export function ModelConfigPage({
               : null,
           nCpuMoe: runtimeConfig.nCpuMoe ?? null,
           selectedGpuIds: runtimeConfig.selectedGpuIds ?? null,
+          tensorSplit: target.isGguf ? (runtimeConfig.tensorSplit ?? null) : null,
           llamaExtraArgs: runtimeConfig.llamaExtraArgs ?? null,
         }
       : null;
-  const memoryEstimate = useMemoryEstimate(memoryEstimateRequest);
+  const estimateGpuDevices = gpuSelectionContext.indexKind
+    ? gpuSelectionContext.devices ?? []
+    : [];
+  const memoryEstimate = useMemoryEstimate(memoryEstimateRequest, {
+    gpuDevices: target.isGguf ? estimateGpuDevices : undefined,
+  });
+  // The header probe gates the request; hold the row's place while it runs.
+  const estimateAwaitingProbe =
+    memoryEstimateRequest == null &&
+    contextFetchKey != null &&
+    stagedDims == null &&
+    !isDiffusion &&
+    !stagedDimsLastInconclusive(contextFetchKey);
   // The loaded model's reason answers only the request it was given.
   const mlxOffloadNote = (
     value: MlxOffload | undefined,
@@ -3694,6 +3760,9 @@ export function ModelConfigPage({
     residentContext,
     targetIsMlx && !residentModelLoading
       ? {
+          loadIn4bit: localMlxCheckpoint
+            ? loadedConfig?.mlxPreserveDtype ? false : loadedConfig?.loadIn4bit
+            : undefined,
           kvQuant: loadedMlxKvQuantRequested ?? null,
           pleOffload: loadedMlxPleOffload,
           expertOffload: loadedMlxExpertOffload,
@@ -3838,7 +3907,9 @@ export function ModelConfigPage({
       normalizePerModelConfig(storedSpeculativeAuto(runtimeConfig, targetIsMlx)),
       storedRecord.config,
     );
-  const modelName = modelDisplayName(configId);
+  // Name NPU sets after the picker's name; before the NPU list arrives, the bare id it falls back to.
+  const modelName =
+    npuName ?? (targetIsNpu ? configId.replace(/^lemonade:/, "") : modelDisplayName(configId));
   const savedSets = useSavedRunSettings(configId);
   const persistedSet = useSelectedRunSettings(configId, target.ggufVariant);
   // undefined: follow what is stored. Shared, or the other editor saves this set's values elsewhere.
@@ -3849,11 +3920,13 @@ export function ModelConfigPage({
   );
   const [naming, setNaming] = useState<RunSettingsNaming | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  // Until the NPU list arrives an NPU model has no name but its id, and an adopted set keeps its first name.
+  const npuNamePending = targetIsNpu && !npuCatalogListed;
   useEffect(() => {
-    if (storedRecord.remembered && persistedSet === undefined) {
+    if (storedRecord.remembered && persistedSet === undefined && !npuNamePending) {
       adoptRememberedRunSettings(configId, target.ggufVariant, storedRecord.config, modelName);
     }
-  }, [storedRecord, persistedSet, configId, target.ggufVariant, modelName]);
+  }, [storedRecord, persistedSet, configId, target.ggufVariant, modelName, npuNamePending]);
   const forSetStore = (next: PerModelConfig) =>
     normalizePerModelConfig(storedSpeculativeAuto(next, targetIsMlx));
   const persistedEntry =
@@ -4476,26 +4549,31 @@ export function ModelConfigPage({
         remember={remember}
         hasSavedSettings={savedRemember}
       />
-      <div className="space-y-5">
-        {!target.isGguf && !targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={config.engine ?? "auto"} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
-        )}
+      <div data-pinned-footer-above={variant === "page" || undefined} className="space-y-5">
         {/* LoRA adapters keep the precision they were trained in, so they get no switch. */}
-        {!target.isGguf && !targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (config.engine ?? "auto") === "auto" && (
+        {!target.isGguf &&
+          (!targetIsMlx || localMlxCheckpoint) &&
+          !targetIsNpu &&
+          !classifiedIsDiffusion &&
+          !target.meta.isLora &&
+          !target.meta.audioType &&
+          (config.engine ?? "auto") === "auto" && (
           <div className={ROW_CLASS}>
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className={LABEL_CLASS}>Load in 4-bit</span>
+              <span className={LABEL_CLASS}>{weightPrecisionLabel}</span>
               <InfoHint>
-                Quantizes the model to 4 bits as it loads, using about a quarter
-                of the memory. Turn it off to run the model in 16-bit, the same
-                precision as a 16-bit LoRA or full fine-tune.
+                {localMlxCheckpoint
+                  ? "Load dense FP16 or BF16 weights at their saved precision. This can use more memory than the default 4-bit load."
+                  : "Quantizes the model to 4 bits as it loads, using about a quarter of the memory. Turn it off to run the model in 16-bit, the same precision as a 16-bit LoRA or full fine-tune."}
               </InfoHint>
             </div>
             <Switch
               className="shrink-0"
-              aria-label="Load in 4-bit"
-              checked={config.loadIn4bit !== false}
-              onCheckedChange={(checked) => update({ loadIn4bit: checked })}
+              aria-label={weightPrecisionLabel}
+              checked={localMlxCheckpoint ? config.mlxPreserveDtype === true : config.loadIn4bit !== false}
+              onCheckedChange={(checked) =>
+                update(localMlxCheckpoint ? { mlxPreserveDtype: checked } : { loadIn4bit: checked })
+              }
             />
           </div>
         )}
@@ -4506,11 +4584,26 @@ export function ModelConfigPage({
             once it is loaded.
           </p>
         ) : null}
-        {memoryEstimateRequest != null && !audioRuntimeGguf && (
+        {!onManagedEngine && (memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
           <MemoryEstimateRow
             estimate={memoryEstimate.estimate}
-            loading={memoryEstimate.loading}
+            loading={memoryEstimate.loading || estimateAwaitingProbe}
             stale={memoryEstimate.stale}
+            gpuDevices={estimateGpuDevices}
+            residentGpuIds={residentPlacementGpuIds({
+              isActiveModel,
+              loadedCpuFallback,
+              loadedGpuLayers,
+              loadedGpuIds,
+              loadedGpuIndexKind,
+              loadedSplitRatio,
+              gpuIndexKind,
+            })}
+            placementMode={
+              target.isGguf && (pinnedGpuIds ?? gpuSelectionContext.ids ?? []).length > 1
+                ? memoryBudgetGovernsLaunch ? "auto" : "manual"
+                : undefined
+            }
             gpuCapacityGb={memoryGpuCapacityGb}
             totalCapacityGb={memoryTotalCapacityGb}
             systemRamCapacityGb={inferenceGpu.systemRamTotalGb}
@@ -4528,7 +4621,7 @@ export function ModelConfigPage({
             onExpandedChange={setMemoryBreakdownOpen}
           />
         )}
-        {isActiveModel && target.isGguf && !audioRuntimeGguf ? (
+        {isActiveModel && target.isGguf && !onManagedEngine && !audioRuntimeGguf ? (
           // The same pool the estimate above names: "Unified" on Apple Silicon, "Shared" on other one-pool machines.
           <LoadedPlacementRow
             pool={singleMemoryPool ? (isAppleUnifiedMemory ? "unified" : "shared") : null}
@@ -4548,7 +4641,8 @@ export function ModelConfigPage({
               min={minContext}
               max={maxContext}
               nativeContextLength={nativeContextLength}
-              activeLoadedContext={activeLoadedContext}
+              activeLoadedContext={autoQuote.loaded}
+              refitsLoadedContext={autoQuote.refits}
               inputRef={contextInputRef}
               onChange={(v) => update({ customContextLength: v === 0 ? null : v })}
               stacked={variant === "sidebar"}
@@ -4583,7 +4677,7 @@ export function ModelConfigPage({
             />
 
             <AdvancedSettingsToggle
-              checked={showAdvanced}
+              checked={advancedExpanded}
               onCheckedChange={toggleAdvanced}
             />
 
@@ -4604,9 +4698,20 @@ export function ModelConfigPage({
                 draftKey={draftKey}
                 onExtraArgsLoadableChange={setExtraArgsLoadable}
                 focusParallelSlots={focusField === "parallelSlots"}
+                served={
+                  isActiveModel
+                    ? {
+                        parallelSlots:
+                          loadedConfig?.nParallel == null ? loadedParallelSlots : null,
+                        nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
+                        nUbatch:
+                          loadedConfig?.nUbatch == null ? loadedEffectiveNUbatch : null,
+                      }
+                    : null
+                }
                 engramSource={
                   target.ggufVariant
-                    ? { repoId: target.id, ggufVariant: target.ggufVariant, hfToken: hfToken || null }
+                    ? { repoId: configId, ggufVariant: target.ggufVariant, hfToken: hfToken || null }
                     : null
                 }
               />
@@ -4695,6 +4800,9 @@ export function ModelConfigPage({
                 />
               ))}
           </>
+        )}
+        {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
         )}
       </div>
 

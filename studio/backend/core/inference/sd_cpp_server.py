@@ -149,6 +149,10 @@ class SdCppServerUnsupported(RuntimeError):
     """The sd-server has no route / mode for this job kind; nothing ran, so the caller can fall back to sd-cli."""
 
 
+class SdCppLatentFormatError(RuntimeError):
+    """A completed ``output_latent`` job whose latents this client cannot use; the render can be redone as PNG."""
+
+
 def _route_unsupported(status_code: int, text: str, kind: str) -> bool:
     # 404: no route in this build; 400 "does not support": the loaded model lacks the mode (runtime.cpp).
     if status_code == 404:
@@ -197,8 +201,7 @@ class SdCppServer:
 
     @property
     def lora_dir(self) -> Optional[str]:
-        """Server rescans this dir per request; reference staged files via the lora field, not
-        prompt tags."""
+        """Server rescans this dir per request; refer staged files via lora, not prompt tags."""
         return self._scratch_dir
 
     def vid_gen_accepts(self, features: tuple[str, ...]) -> bool:
@@ -265,6 +268,7 @@ class SdCppServer:
         startup_timeout: float = 600.0,
         extra_args: Optional[list[str]] = None,
         rng: Optional[str] = None,
+        metal_vae_conv_direct: bool = False,
     ) -> None:
         """Spawns the server and blocks until ready under the lifecycle lock; extra_args go last so they win, which pins the CPU-backend restart off the GPU."""
         with self._lifecycle_lock:
@@ -289,6 +293,7 @@ class SdCppServer:
                 extra_args = list(extra_args or []),
                 accelerator = binary_accelerator(self.binary),
                 rng = rng,
+                metal_vae_conv_direct = metal_vae_conv_direct,
             )
             run_env = runtime_env(self.binary, child_env_without_native_path_secret())
             if files.clip_l:
@@ -558,8 +563,7 @@ class SdCppServer:
             self._dispose()
 
     def _dispose(self) -> None:
-        """Closes the httpx client and drops the atexit handler, which would pin each reloaded
-        instance; the backend never reuses a disposed server."""
+        """Closes httpx client; drops atexit hook (would pin reloaded instances); never reused."""
         try:
             atexit.unregister(self.stop)
         except Exception:  # noqa: BLE001
@@ -855,24 +859,30 @@ class SdCppServer:
         for item in sorted(items, key = lambda d: d.get("index", 0)):
             latent = item.get("latent")
             if not isinstance(latent, dict) or latent.get("dtype") != "float32":
-                raise RuntimeError("sd-server returned an image item without a float32 latent.")
+                raise SdCppLatentFormatError(
+                    "sd-server returned an image item without a float32 latent."
+                )
             shape = latent.get("shape")
             if not isinstance(shape, list) or not all(isinstance(n, int) and n > 0 for n in shape):
-                raise RuntimeError(f"sd-server returned a latent with an invalid shape: {shape!r}")
+                raise SdCppLatentFormatError(
+                    f"sd-server returned a latent with an invalid shape: {shape!r}"
+                )
             try:
                 data = base64.b64decode(latent.get("b64") or "")
             except Exception as exc:  # noqa: BLE001
-                raise RuntimeError(f"sd-server returned an undecodable latent: {exc}") from exc
+                raise SdCppLatentFormatError(
+                    f"sd-server returned an undecodable latent: {exc}"
+                ) from exc
             count = 1
             for n in shape:
                 count *= n
             if len(data) != count * 4:
-                raise RuntimeError(
+                raise SdCppLatentFormatError(
                     f"sd-server returned {len(data)} latent bytes for shape {shape}, expected {count * 4}."
                 )
             out.append((tuple(shape), data))
         if not out:
-            raise RuntimeError("sd-server completed the job but returned no latents.")
+            raise SdCppLatentFormatError("sd-server completed the job but returned no latents.")
         return out
 
     def _died_message(self, where: str, exc: Optional[Exception]) -> str:

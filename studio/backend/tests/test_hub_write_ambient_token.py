@@ -641,6 +641,7 @@ def test_the_mcp_export_tool_never_goes_ambient(monkeypatch):
     the server's own Hugging Face token."""
     import json
 
+    pytest.importorskip("fastmcp")
     from studio_mcp import export_jobs
 
     from .mcp_harness import bodies, fake_studio, run_export_job

@@ -1,0 +1,342 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""bitsandbytes' small batch 4-bit matmul for 2 to 16 decode rows: on ROCm only for the measured gfx1151, matched
+by arch name (ROCm reports gfx versions as capabilities), bf16 included, UNSLOTH_BNB_GEMM_4BIT=0 off."""
+
+import types
+
+import pytest
+import torch
+
+U = pytest.importorskip("unsloth.kernels.utils")
+
+
+def _device(
+    monkeypatch,
+    hip,
+    arch = None,
+    capability = None,
+):
+    monkeypatch.setattr(U, "_is_rocm_torch", lambda _torch: hip)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda *a: types.SimpleNamespace(gcnArchName = arch),
+    )
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: capability)
+    monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
+
+
+@pytest.mark.parametrize(
+    "arch, ok",
+    [
+        ("gfx1151", True),
+        ("gfx1151:sramecc-:xnack-", True),
+        ("gfx1100", False),
+        ("gfx942:sramecc+:xnack-", False),
+        ("gfx1201", False),
+    ],
+)
+def test_rocm_arch_name(monkeypatch, arch, ok):
+    # gfx1151 reports capability (11, 5); the CUDA table must not be what decides.
+    _device(monkeypatch, True, arch, (7, 5))
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+@pytest.mark.parametrize("capability, ok", [((7, 5), True), ((8, 0), False), ((11, 5), False)])
+def test_cuda_capability_table_unchanged(monkeypatch, capability, ok):
+    _device(monkeypatch, False, "gfx1151", capability)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+def test_env_forces_any_arch(monkeypatch):
+    _device(monkeypatch, True, "gfx1100", None)
+    monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", "1")
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0))
+
+
+def _setup(
+    monkeypatch,
+    hip,
+    arch,
+    capability,
+    env = None,
+):
+    _device(monkeypatch, hip, arch, capability)
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16,))
+    monkeypatch.setattr(U, "bnb", types.SimpleNamespace())
+    monkeypatch.setattr(
+        torch.ops, "bitsandbytes", types.SimpleNamespace(gemm_4bit = object()), raising = False
+    )
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    with torch.no_grad():
+        # A CPU tensor: the lazy setup runs, then the device check declines.
+        assert not U._bnb_gemm_4bit_ok(torch.zeros(2, 1, 64, dtype = torch.bfloat16), None, None)
+    return U._BNB_GEMM_4BIT, U._BNB_GEMM_4BIT_DTYPES
+
+
+def test_setup_on_gfx1151_takes_bf16(monkeypatch):
+    on, dtypes = _setup(monkeypatch, True, "gfx1151", (11, 5))
+    assert on and torch.bfloat16 in dtypes and torch.float16 in dtypes
+
+
+def test_setup_off_on_other_rocm_archs(monkeypatch):
+    on, _ = _setup(monkeypatch, True, "gfx1100", (11, 0))
+    assert not on
+
+
+def test_kill_switch(monkeypatch):
+    on, _ = _setup(monkeypatch, True, "gfx1151", (11, 5), env = "0")
+    assert not on
+
+
+def test_cuda_t4_dtypes_unchanged(monkeypatch):
+    on, dtypes = _setup(monkeypatch, False, None, (7, 5))
+    assert on and dtypes == (torch.float16,)
+
+
+def _rule(
+    monkeypatch,
+    capability,
+    env = None,
+):
+    _device(monkeypatch, False, None, capability)
+    props = types.SimpleNamespace(gcnArchName = None, memory_clock_rate = 6251000, memory_bus_width = 192)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: props)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    return U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0))
+
+
+def test_sm89_takes_64_bf16_rows_and_follows_bitsandbytes(monkeypatch):
+    assert _rule(monkeypatch, (8, 9)) == (64, True, True)
+
+
+@pytest.mark.parametrize(
+    "clock_khz, bus_bits, ok",
+    [
+        (6251000, 192, True),  # L4, 300 GB/s
+        (8501000, 128, True),  # RTX 4060 Ti class, 272 GB/s
+        (10501000, 384, False),  # RTX 4090, 1008 GB/s: unmeasured
+        (9001000, 384, False),  # L40S, 864 GB/s
+        (None, None, False),  # torch without the fields
+        (0, 0, False),
+    ],
+)
+def test_sm89_only_with_low_memory_bandwidth(monkeypatch, clock_khz, bus_bits, ok):
+    _device(monkeypatch, False, None, (8, 9))
+    props = types.SimpleNamespace(gcnArchName = None)
+    if clock_khz is not None:
+        props.memory_clock_rate, props.memory_bus_width = clock_khz, bus_bits
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: props)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+def test_sm120_not_in_the_table(monkeypatch):
+    _device(monkeypatch, False, None, (12, 0))
+    assert not U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0))
+
+
+def test_t4_rule_unchanged(monkeypatch):
+    assert _rule(monkeypatch, (7, 5)) == (16, False, False)
+    assert U._BNB_GEMM_4BIT_SHIM_ROWS == 16
+
+
+def test_env_on_other_arch_keeps_16_rows_any_dtype(monkeypatch):
+    assert _rule(monkeypatch, (8, 0), env = "1") == (16, True, False)
+    # =1 on a table arch: every shape fused, as before
+    assert _rule(monkeypatch, (8, 9), env = "1") == (64, True, False)
+
+
+class _X:
+    def __init__(self, rows, K, dtype):
+        self.shape, self.dtype, self.is_cuda = (rows, 1, K), dtype, True
+        self.device = torch.device("cuda", 0)
+
+    def numel(self):
+        return self.shape[0] * self.shape[-1]
+
+    def data_ptr(self):
+        return 0
+
+
+def _state(N, K):
+    return types.SimpleNamespace(
+        absmax = types.SimpleNamespace(device = torch.device("cuda", 0)),
+        quant_type = "nf4",
+        shape = (N, K),
+        blocksize = 64,
+        nested = False,
+    )
+
+
+@pytest.mark.parametrize(
+    "rule, rows, dtype, picks, ok",
+    [
+        ((64, True, True), 64, torch.bfloat16, True, True),
+        ((64, True, True), 65, torch.bfloat16, True, False),  # above the arch's rows
+        (
+            (64, True, True),
+            8,
+            torch.bfloat16,
+            False,
+            False,
+        ),  # bitsandbytes would dequantize: Unsloth does
+        ((64, True, True), 8, torch.float16, True, True),
+        ((16, False, False), 8, torch.bfloat16, True, False),  # T4: fp16 only
+        ((16, False, False), 17, torch.float16, True, False),
+        ((16, False, False), 16, torch.float16, False, True),  # T4 never asks
+    ],
+)
+def test_rows_dtype_and_bitsandbytes_choice(monkeypatch, rule, rows, dtype, picks, ok):
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16,))
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_rule", lambda device: rule)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X: False)
+    asked = []
+    monkeypatch.setattr(U, "_bnb_picks_fused", lambda X, q, r: asked.append(r) or picks)
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
+    with torch.no_grad():
+        assert bool(U._bnb_gemm_4bit_ok(_X(rows, 4096, dtype), W, _state(1024, 4096))) is ok
+    assert asked == ([rows] if rule[2] and rows <= rule[0] else [])
+
+
+def test_bitsandbytes_choice_is_asked_once_per_row_count(monkeypatch):
+    import sys
+
+    calls = []
+    fake = types.SimpleNamespace(
+        _gemm_4bit_use_custom_fn = lambda idx, dtype, M, N, K: calls.append((M, N, K)) or M <= 32
+    )
+    mods = {
+        "bitsandbytes": types.ModuleType("bitsandbytes"),
+        "bitsandbytes.backends": types.ModuleType("bitsandbytes.backends"),
+        "bitsandbytes.backends.cuda": types.ModuleType("bitsandbytes.backends.cuda"),
+    }
+    mods["bitsandbytes.backends.cuda"].ops = fake
+    mods["bitsandbytes.backends.cuda.ops"] = fake
+    for k, v in mods.items():
+        monkeypatch.setitem(sys.modules, k, v)
+    q = _state(12288, 4096)
+    x = _X(8, 4096, torch.bfloat16)
+    assert U._bnb_picks_fused(x, q, 8) and U._bnb_picks_fused(x, q, 8)
+    assert not U._bnb_picks_fused(x, q, 64)
+    assert U._bnb_picks_fused(_X(8, 4096, torch.float16), q, 8)
+    assert calls == [(8, 12288, 4096), (64, 12288, 4096), (8, 12288, 4096)]
+
+
+def test_bitsandbytes_without_a_choice_function_dequantizes(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules, "bitsandbytes.backends.cuda", types.ModuleType("bitsandbytes.backends.cuda")
+    )
+    monkeypatch.setitem(sys.modules, "bitsandbytes.backends.cuda.ops", None)
+    assert not U._bnb_picks_fused(_X(8, 4096, torch.bfloat16), _state(1024, 4096), 8)
+
+
+def test_declined_inputs_stop_before_any_pointer(monkeypatch):
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X: True)
+    x = _X(8, 4096, torch.float16)
+
+    def no_pointer():
+        raise RuntimeError("Cannot access data pointer of Tensor")
+
+    x.data_ptr = no_pointer
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = no_pointer)
+    with torch.no_grad():
+        assert not U._bnb_gemm_4bit_ok(x, W, _state(1024, 4096))
+
+
+def test_forward_ad_is_declined():
+    import torch.autograd.forward_ad as fwAD
+
+    x = torch.randn(2, 4)
+    assert not U._shim_rows_declined(x)
+    with fwAD.dual_level():
+        assert U._shim_rows_declined(x)
+
+
+def test_memory_clock_read_on_the_asked_device(monkeypatch):
+    # memory_clock_rate reads the current device: switch only to a GPU that already has a CUDA context.
+    current = [0]
+    contexts = {0: True, 1: True, 2: False}
+    clocks = {0: 6251000, 1: 10501000, 2: 6251000}
+    entered = []
+
+    class _Dev(torch.cuda.device):
+        def __enter__(self):
+            entered.append(self.idx)
+            self.prev, current[0] = current[0], self.idx
+
+        def __exit__(self, *a):
+            current[0] = self.prev
+
+    class _Props:
+        memory_bus_width = 192
+
+        @property
+        def memory_clock_rate(self):
+            return clocks[current[0]]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    monkeypatch.setattr(torch._C, "_cuda_hasPrimaryContext", lambda i: contexts[i])
+    monkeypatch.setattr(torch.cuda, "device", _Dev)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: _Props())
+    for first in (0, 1):
+        current[0] = first
+        assert round(U._memory_gbs(torch.device("cuda", 0))) == 300
+        assert round(U._memory_gbs(1)) == 504
+        assert U._memory_gbs(2) is None
+        assert current[0] == first
+    assert 2 not in entered
+
+
+def test_bitsandbytes_choice_is_cached_per_device(monkeypatch):
+    import sys
+
+    calls = []
+    fake = types.SimpleNamespace(
+        _gemm_4bit_use_custom_fn = lambda idx, dtype, M, N, K: calls.append(idx) or idx == 1
+    )
+    mods = {
+        "bitsandbytes": types.ModuleType("bitsandbytes"),
+        "bitsandbytes.backends": types.ModuleType("bitsandbytes.backends"),
+        "bitsandbytes.backends.cuda": types.ModuleType("bitsandbytes.backends.cuda"),
+    }
+    mods["bitsandbytes.backends.cuda"].ops = fake
+    mods["bitsandbytes.backends.cuda.ops"] = fake
+    for k, v in mods.items():
+        monkeypatch.setitem(sys.modules, k, v)
+    q = _state(4096, 4096)
+    x0, x1 = _X(32, 4096, torch.bfloat16), _X(32, 4096, torch.bfloat16)
+    x1.device = torch.device("cuda", 1)
+    assert not U._bnb_picks_fused(x0, q, 32)
+    assert U._bnb_picks_fused(x1, q, 32)
+    assert not U._bnb_picks_fused(x0, q, 32)
+    assert calls == [0, 1]
+
+
+@pytest.mark.parametrize(
+    "clock_khz, rule", [(6251000, (64, True, False)), (10501000, (16, True, False))]
+)
+def test_forced_on_keeps_16_rows_on_fast_sm89(monkeypatch, clock_khz, rule):
+    _device(monkeypatch, False, None, (8, 9))
+    props = types.SimpleNamespace(
+        gcnArchName = None, memory_clock_rate = clock_khz, memory_bus_width = 192
+    )
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: props)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", "1")
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == rule

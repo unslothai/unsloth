@@ -111,6 +111,7 @@ import {
   QUANT_OPTIONS,
   buildQuantSizeLabels,
   getEstimatedSize,
+  MOE_GGUF_ADAPTER_HINT,
   mergedFormatPayload,
 } from "./constants";
 import {
@@ -131,6 +132,7 @@ import {
   reapRequest,
   reapSummaryLabel,
 } from "./lib/reap";
+import { defaultGgufTarget, exportBaseModelLabel } from "./lib/gguf-run";
 import { Q4NX_GUIDE_STEPS } from "./lib/q4nx-source";
 import { exportRemoteCodeConsent } from "./lib/remote-code-consent";
 import {
@@ -448,8 +450,17 @@ export function ExportPage() {
     () => selectedModelData?.checkpoints ?? [],
     [selectedModelData],
   );
+  const moeExpertAdapter =
+    sourceMode === "checkpoint" &&
+    selectedModelData?.adapter_features?.moe_target_parameters === true;
 
   const baseModelName = selectedModelData?.base_model ?? "—";
+  const baseModelLabel = exportBaseModelLabel(
+    selectedModelData?.base_model,
+    selectedModelData?.gguf_base,
+  );
+  const ggufTrainedRun =
+    sourceMode === "checkpoint" && selectedModelData?.gguf_base != null;
   const isAdapter = !!selectedModelData?.peft_type;
   const isQuantized = !!selectedModelData?.is_quantized;
   // Checkpoint metadata is stale in "model" source mode, so ignore it there.
@@ -684,6 +695,21 @@ export function ExportPage() {
     setCheckpoint(null);
   }, [selectedModelIdx]);
 
+  // Per selected run, so a later click on Full model sticks.
+  const ggufRunDefaultRef = useRef<{ run: string | null; gguf: boolean }>({
+    run: null,
+    gguf: false,
+  });
+  useEffect(() => {
+    const previous = ggufRunDefaultRef.current;
+    if (previous.run === selectedModelIdx && previous.gguf === ggufTrainedRun)
+      return;
+    ggufRunDefaultRef.current = { run: selectedModelIdx, gguf: ggufTrainedRun };
+    setGgufTarget((current) =>
+      defaultGgufTarget(current, ggufTrainedRun, previous.gguf),
+    );
+  }, [selectedModelIdx, ggufTrainedRun]);
+
   // Declared after the reset effect so it runs last.
   useEffect(() => {
     if (sourceMode !== "checkpoint") return;
@@ -759,7 +785,15 @@ export function ExportPage() {
     }
   };
 
-  const estimatedSize = getEstimatedSize(exportMethod, quantLevels, fp16Bytes);
+  const estimateMethod =
+    exportMethod === "gguf" && ggufTarget === "lora" && effectiveIsAdapter
+      ? "lora"
+      : exportMethod;
+  // Expert LoRA scales with the expert count, so "~100 MB" would mislead.
+  const estimatedSize =
+    estimateMethod === "lora" && moeExpertAdapter
+      ? ""
+      : getEstimatedSize(estimateMethod, quantLevels, fp16Bytes);
   const selectedExportSource =
     sourceMode === "checkpoint" ? checkpoint : selectedSourceModel;
   // Derived, not reset in an effect: an imatrix is calibrated for one model only.
@@ -894,7 +928,7 @@ export function ExportPage() {
               : "—",
           },
           { label: "Checkpoint", value: checkpoint ?? "—" },
-          { label: "Base model", value: baseModelName },
+          { label: "Base model", value: baseModelLabel },
           {
             label: "Training",
             value: selectedModelData ? trainingMethodLabel : "—",
@@ -1092,7 +1126,7 @@ export function ExportPage() {
         checkpointLabel: selectedExportSource,
         methodLabel,
         method: effectiveMethod,
-        quantLevels,
+        quantLevels: ggufAsLora ? [] : quantLevels,
         mergedFormats: exportMethod === "merged" ? selectedFormats : [],
         destination,
         reapLabel,
@@ -1871,6 +1905,11 @@ export function ExportPage() {
                                       ? "Adapter weights only; pick the on-disk format below."
                                       : "Standard PEFT adapter files. Pair with the base model at inference."}
                                 </div>
+                                {loraAsGguf && moeExpertAdapter && (
+                                  <div className="text-xs text-muted-foreground">
+                                    {MOE_GGUF_ADAPTER_HINT}
+                                  </div>
+                                )}
                               </div>
 
                               {!loraAsGguf && isMacHost && (
@@ -2036,6 +2075,11 @@ export function ExportPage() {
                                       ? "Converts the adapter to a GGUF LoRA (llama.cpp `--lora`). The base model stays separate."
                                       : "Merges the adapter into the base model, then quantizes the full model to GGUF."}
                                   </div>
+                                  {ggufTarget === "lora" && moeExpertAdapter && (
+                                    <div className="text-xs text-muted-foreground">
+                                      {MOE_GGUF_ADAPTER_HINT}
+                                    </div>
+                                  )}
                                 </div>
                               )}
 
@@ -2220,7 +2264,7 @@ export function ExportPage() {
                     {showPanel && (
                       <ExportRunPanel
                         exportMethod={exportMethod}
-                        quantLevels={quantLevels}
+                        quantLevels={ggufAsLora ? [] : quantLevels}
                         checkpoint={selectedExportSource}
                         baseModelName={sourceBaseModelName}
                         isAdapter={sourceMode === "checkpoint" && isAdapter}
@@ -2268,7 +2312,7 @@ export function ExportPage() {
                           })
                         }
                         aria-label="Scroll to export output"
-                        className="fixed bottom-6 right-6 z-30 flex size-10 items-center justify-center rounded-full bg-background/90 text-foreground shadow-md backdrop-blur transition-colors hover:bg-muted"
+                        className="glass-card fixed bottom-6 right-6 z-30 flex size-10 items-center justify-center rounded-full bg-background/90 text-foreground shadow-md backdrop-blur transition-colors hover:bg-muted"
                       >
                         <HugeiconsIcon
                           icon={ChevronDownStandardIcon}

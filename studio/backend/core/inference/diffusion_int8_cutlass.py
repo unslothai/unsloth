@@ -10,7 +10,10 @@ the race by ``_MARGIN``. ``UNSLOTH_DIFFUSION_INT8_CUTLASS=0`` disables, ``=1`` s
 16384-row race on sustained timings (the 4096-row race on short ones, as before).
 Large calls (1024 to 8191 rows) take the winner of a race at their own row bucket once an earlier load recorded it
 (``row_bucket``: a 1024^2 FLUX.3 joint call has 4176 rows, where the 4096-row winner's 256-row tile leaves a 17th row
-tile 31% full); ``UNSLOTH_DIFFUSION_INT8_CUTLASS_ROW_RACE=0`` keeps the 4096-row race for every large call."""
+tile 31% full); ``UNSLOTH_DIFFUSION_INT8_CUTLASS_ROW_RACE=0`` keeps the 4096-row race for every large call. A bucket
+no earlier load recorded is raced at its first call (``UNSLOTH_DIFFUSION_INT8_CUTLASS_LIVE_RACE=0``: next load only).
+Winners within ``_FILL_TIE`` of the fastest go to the tile whose last row tile is fullest at the race's row count
+(``pick``; ``UNSLOTH_DIFFUSION_INT8_CUTLASS_FILL_TIES=0`` keeps the fastest)."""
 
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import os
 import threading
 from functools import lru_cache
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 CUTLASS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS"
 CUTLASS_LIB_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_LIB"
@@ -74,8 +78,48 @@ def row_race_enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
+LIVE_RACE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_LIVE_RACE"
+
+
+def live_race_enabled() -> bool:
+    """A large call's unrecorded row bucket is raced in this load, at its first call (``diffusion_int8_gemm``)."""
+    raw = (os.environ.get(LIVE_RACE_ENV) or "").strip().lower()
+    return row_race_enabled() and raw not in ("0", "off", "false", "no")
+
+
 def row_bucket(m: int) -> int:
     return -(-int(m) // ROW_BUCKET) * ROW_BUCKET
+
+
+FILL_TIE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FILL_TIES"
+# Timings within 3% of the fastest winner are a tie; sustained timings moved 1.7-5.7% between loads.
+_FILL_TIE = 0.03
+
+
+def fill_ties_enabled() -> bool:
+    raw = (os.environ.get(FILL_TIE_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def last_tile_fill(m: int, rows: int) -> float:
+    """How full the last of an ``m``-row call's row tiles of ``rows`` rows is (1.0 when ``rows`` divides ``m``)."""
+    rest = int(m) % int(rows)
+    return rest / int(rows) if rest else 1.0
+
+
+def pick(timing: dict, top: Any, base_name: str, m: int, rows: dict) -> tuple:
+    """(tile the race keeps or None for today's path, its fastest winner). A winner beats ``base_name`` by ``_MARGIN``;
+    of the winners within ``_FILL_TIE`` of the fastest, the one whose last row tile is fullest at ``m`` rows (``rows``:
+    tile -> rows per tile) is kept, then the faster. At a row count every tile height divides (512, 4096, 16384) that is
+    the fastest winner, as before; ``UNSLOTH_DIFFUSION_INT8_CUTLASS_FILL_TIES=0`` keeps the fastest everywhere."""
+    wins = [t for t in top if timing[t] < timing[base_name] * (1.0 - _MARGIN)]
+    if not wins:
+        return None, None
+    fastest = min(wins, key = lambda t: timing[t])
+    if not fill_ties_enabled() or any(not rows.get(t) for t in wins):
+        return fastest, fastest
+    near = [t for t in wins if timing[t] <= timing[fastest] * (1.0 + _FILL_TIE)]
+    return max(near, key = lambda t: (last_tile_fill(m, rows[t]), -timing[t])), fastest
 
 
 def large_points(rows: Any = None) -> tuple:
@@ -92,9 +136,8 @@ def race_points(rows: Any = None) -> tuple:
 
 
 def slot(m: int, entry: dict) -> Optional[int]:
-    """The plan entry's tile for an ``m``-row call: below ``_LARGE_M`` the small race, from ``_HUGE_M`` the huge race
-    when the entry has one (None there keeps today's path), else the race at the call's row bucket, else the nearest
-    large race (the 4096-row one when nothing was recorded)."""
+    """Tile for an m-row call: the small race below _LARGE_M, the huge race from _HUGE_M (None if
+    unrecorded, keeping today's path), else the bucket race or nearest large (4096 if none)."""
     if m < _LARGE_M:
         return entry.get(min(_RACE_M))
     if m >= _HUGE_M and _RACE_M_HUGE in entry:
@@ -108,8 +151,46 @@ def slot(m: int, entry: dict) -> Optional[int]:
     return entry[min(large, key = lambda r: abs(r - m))] if large else None
 
 
+def slot_point(m: int, entry: dict) -> Optional[int]:
+    """The race point ``slot`` reads for an m-row call: ``slot(m, entry) == entry[slot_point(m, entry)]``."""
+    if m < _LARGE_M:
+        return min(_RACE_M) if min(_RACE_M) in entry else None
+    if m >= _HUGE_M and _RACE_M_HUGE in entry:
+        return _RACE_M_HUGE
+    b = row_bucket(m)
+    if b in entry:
+        return b
+    if max(_RACE_M) in entry:
+        return max(_RACE_M)
+    large = [r for r in entry if _LARGE_M <= r < _HUGE_M]
+    return min(large, key = lambda r: abs(r - m)) if large else None
+
+
+DECIDED_ROWS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DECIDED_ROWS"
+# Prompt text rows (27..222, Qwen-Image-2.1 1024^2) move joint-call rows; a new 64-row bucket race cost 7.9 s on L4.
+DECIDED_ROWS = 1024
+
+
+def decided_rows() -> int:
+    raw = (os.environ.get(DECIDED_ROWS_ENV) or "").strip()
+    try:
+        return max(0, int(raw)) if raw else DECIDED_ROWS
+    except ValueError:
+        return DECIDED_ROWS
+
+
+def decided_point(m: int, entry: dict) -> Optional[int]:
+    """The large point serving an m-row call within ``decided_rows`` of its bucket; None = race its own bucket."""
+    if not (_LARGE_M <= m < _HUGE_M):
+        return None
+    band = decided_rows()
+    p = slot_point(m, entry)
+    if not band or p is None or not (_LARGE_M <= p < _HUGE_M) or row_bucket(p) != p:
+        return None
+    return p if abs(p - row_bucket(m)) < band else None
+
+
 def large_slots(entry: dict) -> tuple:
-    """Tiles of the entry's slots that serve M >= ``_LARGE_M``."""
     return tuple(v for r, v in entry.items() if r >= _LARGE_M)
 
 
@@ -423,11 +504,84 @@ def _probe_tile(index: int, fam: int, tile: int, pairs: tuple) -> bool:
                 return False
         torch.cuda.synchronize(dev)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            _PROBE_OOMS[0] += 1
         return False
 
 
+def _is_oom(exc: BaseException) -> bool:
+    try:
+        import torch
+        if isinstance(exc, torch.OutOfMemoryError):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return "out of memory" in str(exc).lower()
+
+
+# OOMs counted here: num_ooms stays 0 under PYTORCH_CUDA_ALLOC_CONF=backend:cudaMallocAsync.
+_PROBE_OOMS: list = [0]
 _PROBED: dict = {}
+# The tile verdicts persist per card (uuid), driver, torch / CUDA / Triton / torchao, this module's source, and
+# (``_probe_extra``) the loaded library's bytes plus the race code digest, which covers the probe's diffusion_int8_gemm
+# input (``tie_operands``): any change re-probes. Not the whole diffusion_int8_gemm.py: an unrelated edit there
+# would drop every stored tile verdict, and with it a returning card's stored races (``_cut_misses``).
+# UNSLOTH_DIFFUSION_PROBE_CACHE=0 turns it off.
+PROBE_PERSIST_SOURCES = ("diffusion_int8_cutlass.py",)
+_PROBE_STORE: list = [None]
+
+
+def _probe_extra() -> dict:
+    from .diffusion_int8_gemm import _sources_digest
+
+    lib = library_path()
+    if not lib:
+        raise RuntimeError("no library")
+    return {"abi": ABI_VERSION, "lib": _sources_digest(lib)}
+
+
+def _probe_store() -> Any:
+    if _PROBE_STORE[0] is None:
+        from .diffusion_probe_cache import Namespace
+        _PROBE_STORE[0] = Namespace("int8_cutlass_tiles", PROBE_PERSIST_SOURCES, extra = _probe_extra)
+    return _PROBE_STORE[0]
+
+
+def _stored_tiles(index: int, fam: int) -> Optional[tuple]:
+    """The persisted probe verdict for this card, or None (missing, stale, malformed). Never raises."""
+    try:
+        got = _probe_store().get(f"cuda:{int(index)}", f"tiles|{fam}")
+        n = len(tiles(fam))
+        if (
+            not isinstance(got, dict)
+            or got.get("n") != n
+            or not isinstance(got.get("ok"), list)
+            or not all(isinstance(t, int) and 0 <= t < n for t in got["ok"])
+        ):
+            return None
+        return tuple(got["ok"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _alloc_failures(index: int) -> Optional[int]:
+    """OOM count after sync; None if context cannot answer (sticky launch error); never raises."""
+    try:
+        import torch
+        torch.cuda.synchronize(index)
+        return int(torch.cuda.memory_stats(index).get("num_ooms", 0))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _store_tiles(index: int, fam: int, ok: tuple) -> None:
+    try:
+        _probe_store().put(
+            f"cuda:{int(index)}", f"tiles|{fam}", {"n": len(tiles(fam)), "ok": list(ok)}
+        )
+    except Exception:  # noqa: BLE001 - the next process probes again
+        pass
 
 
 def probed_tiles(index: int) -> tuple:
@@ -438,8 +592,24 @@ def probed_tiles(index: int) -> tuple:
         import torch
         fam = family(torch.cuda.get_device_capability(index))
         if fam is not None and library() is not None:
-            pairs = _scale_dtypes(fam)
-            ok = tuple(t for t in range(len(tiles(fam))) if _probe_tile(index, fam, t, pairs))
+            stored = _stored_tiles(index, fam)
+            if stored is not None:
+                ok = stored
+            else:
+                pairs = _scale_dtypes(fam)
+                ooms = _alloc_failures(index)
+                probe_ooms = _PROBE_OOMS[0]
+                ok = tuple(t for t in range(len(tiles(fam))) if _probe_tile(index, fam, t, pairs))
+                failed = [t for t in range(len(tiles(fam))) if t not in ok]
+                # Drop a tile for good only if its failure repeats and nothing else failed.
+                repeated = not any(_probe_tile(index, fam, t, pairs) for t in failed)
+                after = _alloc_failures(index)
+                if _PROBE_OOMS[0] != probe_ooms or (
+                    ooms is not None and after is not None and after != ooms
+                ):
+                    return ok  # out of memory: not kept in this process either, the next call probes again
+                if repeated and ooms is not None and after == ooms:
+                    _store_tiles(index, fam, ok)
     except Exception:  # noqa: BLE001
         ok = ()
     _PROBED[index] = ok
@@ -483,8 +653,56 @@ def sustained_for(m: int) -> bool:
 _CLOCK_DRIFT = 0.05
 
 
+_CLOCK_PROBE_NK = 3072 * 3072
+# clock key -> True (stable) / False / None (not probed)
+_CLOCK_STABLE: dict = {}
+
+
+def _clock_key(index: Any) -> Optional[str]:
+    try:
+        from . import diffusion_int8_gemm as g8
+        ckey = g8._cut_cache_key(index)
+    except Exception:  # noqa: BLE001
+        return None
+    return f"{ckey}|clock" if ckey else None
+
+
+def clock_stable(index: Any) -> bool:
+    key = _clock_key(index)
+    if key is None:
+        return False
+    if key not in _CLOCK_STABLE:
+        try:
+            from . import diffusion_int8_gemm as g8
+            hit = g8._cut_cache_read().get(key)
+        except Exception:  # noqa: BLE001
+            hit = None
+        _CLOCK_STABLE[key] = (
+            hit["stable"] if isinstance(hit, dict) and isinstance(hit.get("stable"), bool) else None
+        )
+    return _CLOCK_STABLE[key] is True
+
+
+def _clock_note(index: Any, m: int, nk: int, drift: Optional[float]) -> None:
+    if drift is None or not (_LARGE_M <= m < _HUGE_M) or nk < _CLOCK_PROBE_NK:
+        return
+    key = _clock_key(index)
+    if key is None or _CLOCK_STABLE.get(key) is not None:
+        return
+    stable = abs(drift) <= _CLOCK_DRIFT / 2.0
+    _CLOCK_STABLE[key] = stable
+    try:
+        from . import diffusion_int8_gemm as g8
+
+        table = g8._cut_cache_read()
+        table.pop(key, None)
+        table[key] = {"stable": stable, "drift": round(float(drift), 4), "m": int(m), "nk": int(nk)}
+        g8._cut_cache_write(table)
+    except Exception:  # noqa: BLE001 - the verdict still holds for this process
+        pass
+
+
 def sustained_decides(m: int, short: dict, sustained: dict, base_name: str) -> tuple:
-    """(decide on the sustained timings, today's sustained / short - 1)."""
     try:
         drift = float(sustained[base_name]) / float(short[base_name]) - 1.0
     except (KeyError, TypeError, ZeroDivisionError):
@@ -525,6 +743,188 @@ def time_sustained_us(
         end.synchronize()
         out[name] = start.elapsed_time(end) * 1000.0 / n
     return out
+
+
+PAIRED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_PAIRED"
+
+
+def paired_enabled() -> bool:
+    raw = (os.environ.get(PAIRED_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+# DiT classes whose large-row races (1024 to 8191 rows) also take the pair check: H3-Image (~4100 rows) lost ~5% on Ada.
+PAIRED_ROW_FAMILIES = ("MiniMaxH3ImageTransformer2DModel",)
+_PAIRED_ROWS: dict = {}
+
+
+def set_paired_rows(index: Any, transformer: Any) -> bool:
+    on = type(transformer).__name__ in PAIRED_ROW_FAMILIES
+    _PAIRED_ROWS[index] = on
+    return on
+
+
+def paired_rows(index: Any) -> bool:
+    return bool(_PAIRED_ROWS.get(index))
+
+
+def paired_for(m: int, index: Any = None) -> bool:
+    """Pair-check the 16384-row race, plus large-row races on a ``PAIRED_ROW_FAMILIES`` card. Not other image
+    families: on L4 it vetoed FLUX.2 klein / Qwen-Image-2.1 winners, costing up to 3% a render."""
+    if not (paired_enabled() and sustained_for(m)):
+        return False
+    return m >= _HUGE_M or (m >= _LARGE_M and index is not None and paired_rows(index))
+
+
+def paired_cost_us(fns: dict, base_name: str) -> dict:
+    """{name: us per call} of each candidate run back to back as (candidate, today's path) pairs, minus today's share.
+
+    A candidate timed alone runs at the clock its own draw leaves on a power-capped card. In a denoise step the clock
+    is set by every kernel together: a GEMM that draws more per cycle lowers the clock of the attention and GEMMs
+    around it too, which no timing of it alone sees. Each pair here runs at the clock both halves set, so the pair's
+    excess over a (today's path, today's path) pair is the candidate's cost in the step. RTX 6000 Ada (300 W), MiniMax-H3
+    video: the CUTLASS tiles won every H3 shape alone, sustained, yet the step ran 13% slower on them (SM clock 1240 ->
+    1035 MHz at the same 291 W)."""
+    base = fns[base_name]
+
+    def pair(fn: Callable) -> Callable:
+        def run() -> None:
+            fn()
+            base()
+
+        return run
+
+    pairs = {name: pair(fn) for name, fn in fns.items()}
+    t = time_sustained_us(pairs)
+    half = t[base_name] / 2.0
+    return {name: (half if name == base_name else us - half) for name, us in t.items()}
+
+
+STEP_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK"
+# Whole-step check, per arm: settle untimed, then measure (seconds)
+_STEP_SETTLE_S = 1.0
+_STEP_MEASURE_S = 1.0
+_STEP_PAIRS = 3
+# Device work per unit; a request waits ~2 units (two in flight).
+_STEP_UNIT_S = 0.025
+# After this many interrupted tries, a pair ignores waiting renders; short idle gaps still get a verdict.
+_STEP_YIELDS = 3
+# CUTLASS keeps its tiles unless its median round is this much slower than Triton
+_STEP_VETO = 0.01
+
+
+def step_check_enabled() -> bool:
+    raw = (os.environ.get(STEP_CHECK_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _clock_power(index: Any) -> tuple:
+    """(SM MHz, board W) now, or (None, None) without NVML."""
+    import torch
+
+    try:
+        mhz = float(torch.cuda.clock_rate(index))
+    except Exception:  # noqa: BLE001 - no pynvml / amdsmi
+        mhz = None
+    try:
+        w = float(torch.cuda.power_draw(index)) / 1000.0
+    except Exception:  # noqa: BLE001
+        w = None
+    return mhz, w
+
+
+class StepYield(Exception):
+    """Raised when ``stop()`` asks to yield; the partial timing is dropped."""
+
+
+def time_round_us(
+    fn: Callable,
+    index: Any = None,
+    settle_s: float = _STEP_SETTLE_S,
+    measure_s: float = _STEP_MEASURE_S,
+    stop: Optional[Callable[[], bool]] = None,
+) -> dict:
+    """``{"us", "mhz", "w"}`` per round of ``fn`` (one step's int8 GEMMs), ``settle_s`` untimed then ~``measure_s`` timed.
+
+    Per-shape races (0.25 s) miss power-cap droop: RTX 6000 Ada, MiniMax-H3-Image 2048^2, tiles won every race yet the
+    render ran 8% slower (SM 1480 -> 1340 MHz)."""
+    import collections
+    import time
+
+    import torch
+
+    parts = list(getattr(fn, "parts", None) or (fn,))
+    marks: collections.deque = collections.deque()
+    unit = [1]
+    since = [0]
+    mhz, w = [], []
+    sample = [None, 0.0]
+
+    def submit(part: Callable) -> None:
+        part()
+        since[0] += 1
+        if since[0] < unit[0]:
+            return
+        since[0] = 0
+        ev = torch.cuda.Event()
+        ev.record()
+        marks.append(ev)
+        if len(marks) < 2:
+            return
+        marks.popleft().synchronize()
+        if sample[0] is not None and time.perf_counter() - sample[1] >= 0.02:
+            sample[1] = time.perf_counter()
+            c, p = _clock_power(index)
+            if c is not None:
+                mhz.append(c)
+            if p is not None:
+                w.append(p)
+        if stop is not None and stop():
+            marks.clear()
+            torch.cuda.synchronize()
+            raise StepYield()
+
+    start, end = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
+    rounds, t0 = 0, time.perf_counter()
+    while True:
+        for part in parts:
+            submit(part)
+        rounds += 1
+        if rounds == 1:
+            torch.cuda.synchronize()
+            per_part = (time.perf_counter() - t0) / len(parts)
+            unit[0] = max(1, int(_STEP_UNIT_S / max(per_part, 1e-6)))
+        if time.perf_counter() - t0 >= settle_s and rounds >= 2:
+            break
+    torch.cuda.synchronize()
+    marks.clear()
+    per_round = (time.perf_counter() - t0) / rounds
+    n = max(2, int(measure_s / max(per_round, 1e-6)))
+    sample[0] = True
+    start.record()
+    for _ in range(n):
+        for part in parts:
+            submit(part)
+    end.record()
+    end.synchronize()
+    if not mhz:
+        c, p = _clock_power(index)
+        mhz, w = ([c] if c is not None else []), ([p] if p is not None else [])
+    return {
+        "us": start.elapsed_time(end) * 1000.0 / n,
+        "mhz": round(sum(mhz) / len(mhz)) if mhz else None,
+        "w": round(sum(w) / len(w), 1) if w else None,
+    }
+
+
+def step_verdict(pairs: list) -> dict:
+    """``pairs``: [(CUTLASS us, Triton us)]; keep unless the median ratio exceeds ``1 + _STEP_VETO``."""
+    ratios = sorted(float(c) / float(t) for c, t in pairs if c and t)
+    if not ratios:
+        return {"keep": True, "ratio": None}
+    mid = len(ratios) // 2
+    med = ratios[mid] if len(ratios) % 2 else (ratios[mid - 1] + ratios[mid]) / 2.0
+    return {"keep": med <= 1.0 + _STEP_VETO, "ratio": round(med, 4)}
 
 
 def time_us(
@@ -608,7 +1008,9 @@ def race(
         fns.update({t: cut(t) for t in top})
         timing = time_us(fns, rounds = 3, reps = 3, warm = 1)
         info: dict = {}
-        if sustained_for(m):
+        if sustained_for(m) and m < _HUGE_M and clock_stable(index):
+            info = {"sustained": False, "clock": "stable"}
+        elif sustained_for(m):
             sustained = time_sustained_us(fns)
             decides, drift = sustained_decides(m, timing, sustained, base_name)
             info = {
@@ -618,10 +1020,29 @@ def race(
             }
             if decides:
                 timing = sustained
-    best = min(top, key = lambda t: timing[t])
-    keep = timing[best] < timing[base_name] * (1.0 - _MARGIN)
+            _clock_note(index, m, int(w.shape[0]) * int(k), drift)
+    dims = tiles(fam)
+    rows = {t: int(dims[t][0]) for t in top if 0 <= t < len(dims)}
+    best, fastest = pick(timing, top, base_name, m, rows)
+    if best is not None and paired_for(m, index) and (m >= _HUGE_M or info.get("sustained")):
+        # winners must also win where the clock is shared with today's path; below video rows only when the
+        # sustained timings decided (a clock-stable card keeps its short-timing winners)
+        wins = [t for t in top if timing[t] < timing[base_name] * (1.0 - _MARGIN)]
+        with torch.cuda.device(dev):
+            paired = paired_cost_us(
+                {base_name: fns[base_name], **{t: fns[t] for t in wins}}, base_name
+            )
+        info["paired_us"] = {str(k_): round(v, 1) for k_, v in paired.items()}
+        kept, fastest_paired = pick(paired, wins, base_name, m, rows)
+        if kept != best:
+            info["paired_veto"] = best  # the tile the timings alone picked
+        best, fastest = kept, fastest_paired
+    if best != fastest:
+        info["fill_tie"] = (
+            fastest  # the faster winner this race passed over for a fuller last row tile
+        )
     us = {str(k_): round(v, 1) for k_, v in timing.items()}
-    return {"tile": best if keep else None, "us": us, "m": m, **info}
+    return {"tile": best, "us": us, "m": m, **info}
 
 
 # (card, N, K) -> {race M: tile or None}, sm75 NativeWeightOnlyLinear
@@ -640,10 +1061,14 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
         key = (index, int(weight_q.shape[0]), int(weight_q.shape[1]))
         if key in _NATIVE_PLAN:
             return
-        if torch.cuda.is_current_stream_capturing() or torch.compiler.is_compiling():
+        if torch.cuda.is_current_stream_capturing() or _thread_compiling():
             return
         _NATIVE_PLAN[key] = {}
         if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
+            return
+        cached = _native_cache_get(index, key)
+        if cached is not None:
+            _NATIVE_PLAN[key] = cached
             return
         g = torch.Generator(device = "cpu").manual_seed(13)
         ws = (torch.rand(weight_q.shape[0], generator = g) * 1e-3 + 1e-5).to(weight_q.device)
@@ -657,14 +1082,184 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
             entry[m] = r["tile"]
             _NATIVE_RACES.setdefault(key, {})[m] = r
         _NATIVE_PLAN[key] = entry
+        _native_cache_put(index, key, entry)
     except Exception:  # noqa: BLE001
         return
+
+
+# (card, N, K) -> owner: shapes whose race waits for an idle spell (``native_prepare_or_defer``)
+_NATIVE_DEFERRED: dict = {}
+# (card, N, K) whose weight sat offloaded at idle: raced inline in the next forward, as before
+_NATIVE_INLINE: set = set()
+# back-to-back renders before a never-idle client's queued shapes race one per render end
+_NATIVE_TRICKLE_AFTER = 3
+
+
+def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
+    """The layer forward's hook (request path). On an image render or load (``diffusion_int8_cutlass_defer.allow``)
+    a shape with no stored verdict is not raced here, where its race (seconds per shape on a T4) landed in the first
+    denoise step: it runs the stock ``_int_mm`` path (``native_tile`` None) and ``native_prepare`` races it on the
+    deferred-race thread once Studio is idle, one shape per unit (a client busy past ``_NATIVE_TRICKLE_AFTER``
+    renders: one per render end). A stored verdict is served at once, as before. Not armed (video) or ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0``: ``native_prepare`` inline."""
+    import torch
+    try:
+        index = weight_q.device.index
+        key = (index, int(weight_q.shape[0]), int(weight_q.shape[1]))
+        if key in _NATIVE_PLAN or key in _NATIVE_DEFERRED:
+            return
+        from . import diffusion_int8_cutlass_defer as defer
+
+        if (
+            not defer.allowed()
+            or key in _NATIVE_INLINE
+            or mode() == "off"
+            or has_bias
+            or x_dtype != torch.float16
+            or not weight_q.is_cuda
+            or torch.cuda.is_current_stream_capturing()
+            or _thread_compiling()
+        ):
+            native_prepare(weight_q, x_dtype, has_bias)
+            return
+        if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
+            _NATIVE_PLAN[key] = {}  # what native_prepare stores here, without probing twice
+            return
+        cached = _native_cache_get(index, key)
+        if cached is not None:
+            _NATIVE_PLAN[key] = cached
+            return
+        import weakref
+        from functools import partial
+
+        owner = defer.current_owner() or 0
+        _NATIVE_DEFERRED[key] = owner
+        try:
+            defer.schedule(
+                index,
+                [partial(_native_defer_unit, key, weakref.ref(weight_q), x_dtype)],
+                _native_logger(),
+                before = _native_defer_before,
+                after = _native_defer_after,
+                owner = owner,
+                # idle spells first: only a client that stays busy past this many renders waits for one shape per render
+                drain = False,
+                promote_after = _NATIVE_TRICKLE_AFTER,
+            )
+        except Exception:
+            _NATIVE_DEFERRED.pop(key, None)  # never queued: the next forward tries again
+            raise
+    except Exception:  # noqa: BLE001 - the stock path serves; the next load races
+        return
+
+
+def _native_logger() -> Any:
+    try:
+        from loggers import get_logger
+        return get_logger(__name__)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _native_defer_before() -> bool:
+    return True
+
+
+def _native_defer_after() -> int:
+    return 0
+
+
+def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
+    """One shape: ``native_prepare`` (race, verdict, disk cache) outside every capture on its card. False = a capture
+    held it off (retried); 1 = a tile won (the next render re-records its CUDA graphs on it); 0 = it lost."""
+    from .diffusion_cuda_graph import hold_device_off_capture
+
+    if key not in _NATIVE_DEFERRED:
+        return 0  # cancelled meanwhile
+    weight_q = ref()
+    if weight_q is None:
+        _NATIVE_DEFERRED.pop(key, None)  # unloaded: the next load that needs it queues it again
+        return 0
+    if not weight_q.is_cuda:
+        _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
+        _NATIVE_DEFERRED.pop(key, None)
+        return 0
+    import torch
+
+    card = key[0] if key[0] is not None else 0
+    with hold_device_off_capture(card) as safe:
+        if not safe:
+            return False
+        try:
+            with torch.cuda.device(card):  # this thread's current card is 0
+                native_prepare(weight_q, x_dtype, False)
+        finally:
+            _NATIVE_DEFERRED.pop(key, None)
+    del weight_q
+    return 1 if any(v is not None for v in (_NATIVE_PLAN.get(key) or {}).values()) else 0
+
+
+def native_cancel(owner: Any = None) -> None:
+    """Unload (None) / a failed load (its owner): forget the queued shapes so the next load that needs them queues
+    them again (``diffusion_int8_cutlass_defer.cancel`` drops the units themselves)."""
+    for key, o in list(_NATIVE_DEFERRED.items()):
+        if owner is None or o == owner:
+            _NATIVE_DEFERRED.pop(key, None)
+    if owner is None:
+        _NATIVE_INLINE.clear()
+
+
+def _native_cache_key(index: int) -> Optional[str]:
+    """The torchao plan's disk-cache key (card, toolchain, library, sources, timing mode) plus the native kind."""
+    from . import diffusion_int8_gemm as g8
+
+    ckey = g8._cut_cache_key(index)
+    return f"{ckey}|native|{mode()}" if ckey else None
+
+
+def _native_cache_get(index: int, key: tuple) -> Optional[dict]:
+    """A complete earlier race for this card and shape (seconds per shape on a T4), else None."""
+    try:
+        from . import diffusion_int8_gemm as g8
+
+        nkey = _native_cache_key(index)
+        if not nkey:
+            return None
+        slot = g8._cut_cache_read().get(nkey)
+        hit = slot.get(f"{key[1]}x{key[2]}") if isinstance(slot, dict) else None
+        if not isinstance(hit, dict):
+            return None
+        ok = probed_tiles(index)
+        entry = {m: hit.get(str(m)) for m in _RACE_M}
+        if any(str(m) not in hit for m in _RACE_M) or any(
+            v is not None and v not in ok for v in entry.values()
+        ):
+            return None
+        return entry
+    except Exception:  # noqa: BLE001 - no cache: race as before
+        return None
+
+
+def _native_cache_put(index: int, key: tuple, entry: dict) -> None:
+    try:
+        from . import diffusion_int8_gemm as g8
+
+        nkey = _native_cache_key(index)
+        if not nkey:
+            return
+        table = g8._cut_cache_read()
+        slot = table.pop(nkey, None)
+        slot = dict(slot) if isinstance(slot, dict) else {}
+        slot[f"{key[1]}x{key[2]}"] = {str(m): v for m, v in entry.items()}
+        table[nkey] = slot
+        g8._cut_cache_write(table)
+    except Exception:  # noqa: BLE001 - the plan still holds for this process
+        pass
 
 
 def native_tile(xq: Any, weight_q: Any, x_scale: Any, w_scale: Any) -> Optional[int]:
     import torch
 
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return None
     entry = _NATIVE_PLAN.get(
         (weight_q.device.index, int(weight_q.shape[0]), int(weight_q.shape[1]))

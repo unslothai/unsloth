@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Trimming padded text rows is exact in math (masked keys, sliced-away outputs), not bit-identical."""
+
+from __future__ import annotations
+
+import os
+import weakref
+from typing import Any, Optional
+
+TEXT_TRIM_ENV = "UNSLOTH_DIFFUSION_HUNYUANIMAGE_TEXT_TRIM"
+CLASS_NAME = "HunyuanImageTransformer2DModel"
+BUCKET = 128
+_HOOK_ATTR = "_unsloth_hunyuanimage_text_trim_hook"
+_MEMO_ATTR = "_unsloth_hunyuanimage_text_trim_memo"
+_GLYPH_ATTR = "_unsloth_hunyuanimage_text_trim_glyph"
+_MEMO_MAX = 4
+_OFF = ("0", "off", "false", "no")
+_CALLS = [0]
+_ROWS_SKIPPED = [0]
+
+
+def enabled() -> bool:
+    return (os.environ.get(TEXT_TRIM_ENV) or "").strip().lower() not in _OFF
+
+
+def call_count() -> int:
+    return _CALLS[0]
+
+
+def rows_skipped() -> int:
+    return _ROWS_SKIPPED[0]
+
+
+def bucket_length(valid: int, total: int) -> int:
+    return min(int(total), max(BUCKET, -(-int(valid) // BUCKET) * BUCKET))
+
+
+def _version(t: Any) -> Any:
+    # inference tensors have no version counter
+    return "inference" if t.is_inference() else t._version
+
+
+def _lookup(memo: list, srcs: tuple) -> Any:
+    versions = tuple(_version(t) for t in srcs)
+    for refs, held_versions, value in memo:
+        if held_versions == versions and all(r() is t for r, t in zip(refs, srcs)):
+            return value
+    return _MISS
+
+
+def _store(memo: list, srcs: tuple, value: Any) -> Any:
+    memo.insert(0, (tuple(weakref.ref(t) for t in srcs), tuple(_version(t) for t in srcs), value))
+    del memo[_MEMO_MAX:]
+    return value
+
+
+_MISS = object()
+
+
+def _columns(mask: Any) -> Optional[Any]:
+    import torch
+
+    mb = mask.bool()
+    total = int(mb.shape[1])
+    keep = mb.any(dim = 0)
+    valid = int(keep.sum().item())
+    rows = bucket_length(valid, total)
+    if valid == 0 or rows >= total or not bool(keep[0].item()):
+        # refiner always attends key 0: an all-padding column 0 blocks the trim
+        return None
+    index = keep.nonzero().squeeze(1)
+    if rows > valid:
+        # pad to the bucket with masked columns: few shapes per load, not one per prompt length
+        index = torch.cat((index, (~keep).nonzero().squeeze(1)[: rows - valid]))
+    return index.sort().values
+
+
+def _qwen_plan(module: Any, mask: Any) -> Optional[Any]:
+    memo = module.__dict__.setdefault(_MEMO_ATTR, [])
+    hit = _lookup(memo, (mask,))
+    if hit is not _MISS:
+        return hit
+    return _store(memo, (mask,), _columns(mask))
+
+
+def _has_glyph(module: Any, mask: Any) -> bool:
+    memo = module.__dict__.setdefault(_MEMO_ATTR + "_glyph", [])
+    hit = _lookup(memo, (mask,))
+    if hit is not _MISS:
+        return hit
+    return _store(memo, (mask,), bool(mask.bool().any().item()))
+
+
+def _glyph_projection_is_dense(module: Any) -> bool:
+    """Dense projections only: a quantized linear may reject the 0-row ByT5 stream."""
+    from torch import nn
+
+    from .diffusion_quant_pad import is_quantized_linear
+
+    proj = getattr(module, "context_embedder_2", None)
+    if proj is None:
+        return False
+    for m in proj.modules():
+        if isinstance(m, nn.Linear) and (is_quantized_linear(m) or type(m) is not nn.Linear):
+            return False
+    return True
+
+
+def _drop_glyph_stream(module: Any, hidden: Any, mask: Any) -> bool:
+    """Cond runs first: if it keeps the glyph stream, uncond must too, or the pair cannot stack."""
+    glyph = _has_glyph(module, mask)
+    held = module.__dict__.get(_GLYPH_ATTR)
+    same_step = held is not None and held[0]() is hidden and held[1] == _version(hidden) and held[2]
+    keep = glyph or same_step
+    module.__dict__[_GLYPH_ATTR] = (weakref.ref(hidden), _version(hidden), keep)
+    return not keep
+
+
+def _pre_hook(module: Any, args: tuple, kwargs: dict) -> tuple:
+    try:
+        import torch
+
+        if args or not enabled():
+            return args, kwargs
+        states = kwargs.get("encoder_hidden_states")
+        mask = kwargs.get("encoder_attention_mask")
+        hidden = kwargs.get("hidden_states")
+        if not all(torch.is_tensor(t) for t in (states, mask, hidden)):
+            return args, kwargs
+        if states.dim() != 3 or mask.dim() != 2 or tuple(mask.shape) != tuple(states.shape[:2]):
+            return args, kwargs
+        if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
+            return args, kwargs
+        out = None
+        skipped = 0
+        index = _qwen_plan(module, mask)
+        if index is not None:
+            out = dict(kwargs)
+            out["encoder_hidden_states"] = states.index_select(1, index)
+            out["encoder_attention_mask"] = mask.index_select(1, index)
+            skipped += int(states.shape[1]) - int(index.shape[0])
+        states_2 = kwargs.get("encoder_hidden_states_2")
+        mask_2 = kwargs.get("encoder_attention_mask_2")
+        if (
+            torch.is_tensor(states_2)
+            and torch.is_tensor(mask_2)
+            and states_2.dim() == 3
+            and mask_2.dim() == 2
+            and tuple(mask_2.shape) == tuple(states_2.shape[:2])
+            and int(states_2.shape[1]) > 0
+            and _glyph_projection_is_dense(module)
+            and _drop_glyph_stream(module, hidden, mask_2)
+        ):
+            out = dict(kwargs) if out is None else out
+            out["encoder_hidden_states_2"] = states_2[:, :0]
+            out["encoder_attention_mask_2"] = mask_2[:, :0]
+            skipped += int(states_2.shape[1])
+        if out is None:
+            return args, kwargs
+        _CALLS[0] += 1
+        _ROWS_SKIPPED[0] += skipped
+        return args, out
+    except Exception:  # noqa: BLE001
+        return args, kwargs
+
+
+def installed(transformer: Any) -> bool:
+    return getattr(transformer, _HOOK_ATTR, None) is not None
+
+
+def uninstall(transformer: Any) -> None:
+    handle = getattr(transformer, _HOOK_ATTR, None)
+    if handle is not None:
+        handle.remove()
+        try:
+            delattr(transformer, _HOOK_ATTR)
+        except AttributeError:
+            pass
+    if transformer is not None:
+        for attr in (_MEMO_ATTR, _MEMO_ATTR + "_glyph", _GLYPH_ATTR):
+            transformer.__dict__.pop(attr, None)
+
+
+def install_for_pipe(
+    pipe: Any,
+    logger: Any = None,
+    explicit_off: bool = False,
+) -> bool:
+    transformer = getattr(pipe, "transformer", None)
+    if type(transformer).__name__ != CLASS_NAME:
+        return False
+    if explicit_off or not enabled():
+        uninstall(transformer)
+        return False
+    if installed(transformer):
+        return True
+    try:
+        handle = transformer.register_forward_pre_hook(_pre_hook, with_kwargs = True)
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.warning("diffusion.hunyuanimage: text trim unavailable: %s", exc)
+        return False
+    object.__setattr__(transformer, _HOOK_ATTR, handle)
+    if logger is not None:
+        logger.info(
+            "diffusion.hunyuanimage: text rows trimmed to the valid prompt (multiples of %d of 1000; the empty "
+            "glyph stream dropped)",
+            BUCKET,
+        )
+    return True

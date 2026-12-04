@@ -1186,6 +1186,13 @@ def test_shared_settings_must_match(batching, tmp_path, fields):
     assert openai_fine_tuning._batch_for(head) == [head]
 
 
+def test_muon_requests_batch_together(batching, tmp_path):
+    head = _entry(tmp_path, "a", optim = "muon")
+    other = _entry(tmp_path, "b", optim = "muon")
+    batching.extend([head, other])
+    assert openai_fine_tuning._batch_for(head) == [head, other]
+
+
 def test_another_subject_or_account_is_never_batched(batching, tmp_path):
     import dataclasses
 
@@ -1459,12 +1466,17 @@ def test_paging_stays_complete_when_a_loading_batch_gets_its_history_rows(batch_
         "jamba",
         "lfm2",
         "ssm_keys",
+        "gpt2",
         "dense",
         "hybrid_gated_deltanet",
         "qwen3_5_moe",
         "qwen3_moe",
         "qwen3_moe_on_transformers_4",
         "qwen3_moe_without_expert_kernels",
+        "dbrx",
+        "aria",
+        "ernie4_5_moe",
+        "ernie4_5_vl_moe_remote_code",
     ],
 )
 def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
@@ -1514,6 +1526,7 @@ def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
         },
         "lfm2": {"model_type": "lfm2", "layer_types": ["conv", "full_attention"]},
         "ssm_keys": {"model_type": "custom_hybrid", "mamba_d_state": 64},
+        "gpt2": {"model_type": "gpt2", "n_layer": 12},
         "hybrid_gated_deltanet": {
             "model_type": "qwen3_5",
             "text_config": {
@@ -1532,6 +1545,19 @@ def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
         "qwen3_moe": {"model_type": "qwen3_moe", "num_experts": 128},
         "qwen3_moe_on_transformers_4": {"model_type": "qwen3_moe", "num_experts": 128},
         "qwen3_moe_without_expert_kernels": {"model_type": "qwen3_moe", "num_experts": 128},
+        "dbrx": {
+            "model_type": "dbrx",
+            "ffn_config": {"model_type": "", "moe_num_experts": 16, "moe_top_k": 4},
+        },
+        "aria": {
+            "model_type": "aria",
+            "text_config": {"model_type": "aria_text", "moe_num_experts": 64},
+        },
+        "ernie4_5_moe": {"model_type": "ernie4_5_moe", "moe_num_experts": 64},
+        "ernie4_5_vl_moe_remote_code": {
+            "model_type": "ernie4_5_moe_vl",
+            "moe_num_experts": [64, 64],
+        },
     }
     monkeypatch.setattr(
         model_config,
@@ -2228,3 +2254,36 @@ def test_a_queue_poll_reads_one_history_row_when_the_backlog_waited(monkeypatch)
     page = openai_fine_tuning._list_job_page(pending, {}, None, None, 1, False)
     assert [job["id"] for job in page["data"]] == ["ftjob_q0"]
     assert page["has_more"] and pulled == ["run300"]
+
+
+def test_job_parameters_too_large_to_keep_are_refused(queue):
+    client, _calls, _live, _gpu = queue
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        return await _create(
+            client, uploaded.id, extra_body = {"custom_format_mapping": {"x": "a" * 2_000_000}}
+        )
+
+    with pytest.raises(openai.BadRequestError, match = "too large"):
+        _run(flow())
+    assert openai_fine_tuning._QUEUE == []
+
+
+def test_an_account_can_queue_only_so_many_jobs(queue, monkeypatch):
+    client, _calls, _live, _gpu = queue
+    monkeypatch.setattr(openai_fine_tuning, "_MAX_QUEUED_PER_ACCOUNT", 3, raising = False)
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        queued = [await _create(client, uploaded.id, suffix = f"job{i}") for i in range(3)]
+        try:
+            await _create(client, uploaded.id, suffix = "one too many")
+        except openai.RateLimitError as exc:
+            return queued, exc
+        return queued, None
+
+    queued, refused = _run(flow())
+    assert all(job.status == "queued" for job in queued)
+    assert refused is not None and "At most 3" in str(refused)
+    assert len(openai_fine_tuning._QUEUE) == 3

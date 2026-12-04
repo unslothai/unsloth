@@ -85,6 +85,19 @@ def _write_gguf(path: Path, architecture: str = "llama") -> Path:
     return path
 
 
+# Placement reads the host's total RAM (the pinned-host share, #19231). Pin one host so a launch decides the same on a
+# 16 GB runner as on a large one; the tests about host RAM set their own after this.
+_PINNED_HOST_TOTAL_MIB = 256 * 1024
+
+
+@pytest.fixture(autouse = True)
+def _pinned_host_ram(monkeypatch):
+    monkeypatch.setattr(
+        LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: _PINNED_HOST_TOTAL_MIB)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_cgroup_memory_limit_mib", staticmethod(lambda: None))
+
+
 def _backend(tmp_path: Path, *, vulkan: bool, memory):
     backend = LlamaCppBackend()
     gguf = _write_gguf(tmp_path / "model.gguf")
@@ -3019,6 +3032,237 @@ def test_the_igpu_fit_headroom_survives_the_per_device_margin(tmp_path, monkeypa
     ), cmd
 
 
+@pytest.mark.parametrize(
+    "is_vulkan_backend, gpu_id, expected",
+    [(False, 0, "2868"), (False, 1, "16384"), (True, 0, "16384")],
+    ids = ["integrated-cuda", "other-device", "vulkan-index-collision"],
+)
+def test_paged_fit_target_on_windows_integrated_cuda(
+    monkeypatch, is_vulkan_backend, gpu_id, expected
+):
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {LlamaCppBackend._integrated_cuda_mask_key(): {0}}
+    )
+
+    # llama.cpp reads 18 GiB free. The Studio row has already subtracted its 1 GiB reserve.
+    headroom = LlamaCppBackend._paged_fit_headroom_mib(
+        [(gpu_id, 17 * 1024, 18 * 1024)], set(), is_vulkan_backend = is_vulkan_backend
+    )
+    flags = LlamaCppBackend._paged_fit_headroom_flags(
+        ["--fit", "on"], {}, [], headroom_mib = headroom
+    )
+
+    assert flags == ["--fit-target", expected]
+
+
+def _vulkan_carve_out_igpu_backend(
+    tmp_path,
+    monkeypatch,
+    *,
+    carve_out_mib,
+    row_free_mib,
+    used_mib = 0,
+):
+    """#18001: Radeon 780M on Windows with a 16 GiB carve-out; Vulkan reads 23161 MiB free."""
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, row_free_mib, 0)])
+    backend._get_gguf_size_bytes = lambda _path: int(6.24 * _GiB)
+    backend._launch_host_shortfall_message = lambda *a, **k: "About 7 GB of this model ..."
+    backend._lazy_auto_resolves_off = lambda **_kw: True
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(supports_load_mode = True, supports_load_mode_auto = True, supports_fit_target = True)
+    monkeypatch.setattr(LlamaCppBackend, "probe_server_capabilities", lambda *a, **k: caps)
+    carve_out = None if carve_out_mib is None else carve_out_mib * 1024 * 1024
+    monkeypatch.setattr(
+        LlamaCppBackend, "_igpu_dedicated_memory_bytes", staticmethod(lambda *_a, **_k: carve_out)
+    )
+    used = None if used_mib is None else used_mib * 1024 * 1024
+    monkeypatch.setattr(LlamaCppBackend, "_igpu_dedicated_used_bytes", staticmethod(lambda: used))
+    return backend, gguf
+
+
+@pytest.mark.parametrize(
+    "carve_out_mib, row_free_mib, used_mib, headroom",
+    [
+        (16 * 1024, 22137, 300, 23161 - (16 * 1024 - 300)),
+        (16 * 1024, 14336, 8 * 1024, 15360 - 8 * 1024),
+        (512, 22137, 300, llama_cpp_module._IGPU_PAGED_FIT_HEADROOM_MIB),
+        (96 * 1024, 120 * 1024, 300, llama_cpp_module._IGPU_PAGED_FIT_HEADROOM_MIB),
+        (None, 22137, 300, llama_cpp_module._IGPU_PAGED_FIT_HEADROOM_MIB),
+        (16 * 1024, 22137, None, llama_cpp_module._IGPU_PAGED_FIT_HEADROOM_MIB),
+        (24 * 1024, 22137, 0, 0),
+    ],
+    ids = [
+        "780m-16g-carve-out",
+        "carve-out-half-occupied",
+        "auto-carve-out",
+        "strix-halo-96g",
+        "unreadable-carve-out",
+        "unreadable-usage",
+        "all-carve-out",
+    ],
+)
+def test_the_paging_headroom_never_starves_the_carve_out(
+    tmp_path, monkeypatch, carve_out_mib, row_free_mib, used_mib, headroom
+):
+    """A flat 15 GiB margin left a 780M's fit 7 GiB of its 16 GiB carve-out."""
+    backend, gguf = _vulkan_carve_out_igpu_backend(
+        tmp_path,
+        monkeypatch,
+        carve_out_mib = carve_out_mib,
+        row_free_mib = row_free_mib,
+        used_mib = used_mib,
+    )
+    logged = _override_log(monkeypatch)
+
+    # The reporter's Manual mode with Auto layers hands placement to --fit.
+    cmd = _launch(backend, gguf, gpu_memory_mode = "manual")["cmd"]
+
+    assert _modes(cmd, "--load-mode") == ["mmap"], cmd
+    assert any("Overriding the unmapped load mode" in line for line in logged), logged
+    margins = [float(v) for v in _modes(cmd, "--fit-target")]
+    if not headroom:
+        assert len(margins) == 1, cmd
+        return
+    assert len(margins) == 2 and margins[-1] == margins[0] + headroom, cmd
+    if carve_out_mib == 16 * 1024 and used_mib is not None:
+        # llama.cpp fits into its raw free reading minus the last margin: the free carve-out.
+        fits = row_free_mib + 1024 - margins[-1]
+        assert carve_out_mib - used_mib - 1024 <= fits <= carve_out_mib - used_mib
+
+
+def test_the_paging_headroom_cap_reads_only_a_lone_windows_vulkan_igpu(monkeypatch):
+    full = llama_cpp_module._IGPU_PAGED_FIT_HEADROOM_MIB
+    headroom = LlamaCppBackend._paged_fit_headroom_mib
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_igpu_dedicated_memory_bytes", staticmethod(lambda *_a, **_k: 16 * _GiB)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_igpu_dedicated_used_bytes", staticmethod(lambda: 0))
+    assert headroom([(0, 22137)], {0}) == 23161 - 16 * 1024
+    assert headroom([(0, 22137)], set()) == full
+    assert headroom([(0, 22137), (1, 8000)], {0}) == full
+    assert headroom([], {0}) == full
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: False)
+    assert headroom([(0, 22137)], {0}) == full
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+
+    def unreadable(*_a, **_k):
+        raise OSError("registry")
+
+    monkeypatch.setattr(LlamaCppBackend, "_igpu_dedicated_memory_bytes", staticmethod(unreadable))
+    assert headroom([(0, 22137)], {0}) == full
+
+    flags = LlamaCppBackend._paged_fit_headroom_flags
+    assert flags(["--fit", "on"], {}, [], headroom_mib = 0) == []
+    pair = flags(["--fit", "on", "--fit-target", "512"], {}, [], headroom_mib = 6777)
+    assert pair == ["--fit-target", "7289"]
+    added = LlamaCppBackend._margins_with_paged_headroom({0: 512.0}, pair, headroom_mib = 6777)
+    assert added == {0: 7289.0}
+    cmd = ["-m", "x.gguf", "--fit-target", "512", *pair]
+    withdrawn = LlamaCppBackend._withdraw_paged_headroom(cmd, added, pair, headroom_mib = 6777)
+    assert withdrawn == (["-m", "x.gguf", "--fit-target", "512"], {0: 512.0})
+
+
+@pytest.mark.parametrize(
+    "gguf_gib, oversized",
+    [(6.24, False), (11.3, False), (21.0, True)],
+    ids = ["gemma-12b", "gpt-oss-20b", "past-the-pool"],
+)
+def test_a_fit_owned_vulkan_igpu_load_credits_what_the_fitter_can_place(
+    tmp_path, monkeypatch, gguf_gib, oversized
+):
+    """#18001: Manual mode with Auto layers (--fit on) priced a 780M's whole model as host RAM."""
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 22137, 0)])
+    _restore_host_guard(backend)
+    backend._get_gguf_size_bytes = lambda _path: int(gguf_gib * _GiB)
+    backend._lazy_auto_resolves_off = lambda **_kw: True
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(supports_load_mode = True, supports_load_mode_auto = True, supports_fit_target = True)
+    monkeypatch.setattr(LlamaCppBackend, "probe_server_capabilities", lambda *a, **k: caps)
+    monkeypatch.setattr(LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 7843))
+    monkeypatch.setattr(LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 15992))
+    monkeypatch.setattr(LlamaCppBackend, "_cgroup_available_memory_mib", staticmethod(lambda: None))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_igpu_dedicated_memory_bytes", staticmethod(lambda *_a, **_k: 16 * _GiB)
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_igpu_dedicated_used_bytes", staticmethod(lambda: 300 * 1024 * 1024)
+    )
+    monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
+
+    cmd = _launch(backend, gguf, gpu_memory_mode = "manual")["cmd"]
+
+    warning = backend.last_load_warning or ""
+    if oversized:
+        assert _modes(cmd, "--load-mode") == ["mmap"], cmd
+        assert "does not fit in GPU memory" in warning, warning
+    else:
+        assert _modes(cmd, "--load-mode") == [], cmd
+        assert "does not fit in GPU memory" not in warning, warning
+
+
+@pytest.mark.parametrize(
+    "argv, env, expected",
+    [
+        (["--fit", "on"], {}, True),
+        (["--fit", "on", "-ngl", "-1"], {}, True),
+        (["--fit", "on", "-ngl", "20"], {}, False),
+        (["--fit", "on"], {"LLAMA_ARG_N_GPU_LAYERS": "0"}, False),
+        (["--fit", "on"], {"LLAMA_ARG_N_GPU_LAYERS": "20"}, False),
+        (["--fit", "on"], {"LLAMA_ARG_N_GPU_LAYERS": "all"}, True),
+        (["--fit", "on"], {"LLAMA_ARG_N_GPU_LAYERS": "auto"}, True),
+        (["--fit", "off"], {}, False),
+        (["--fit", "on", "--device", "none"], {}, False),
+    ],
+)
+def test_the_fitter_owns_igpu_placement_only_without_a_layer_cap(argv, env, expected):
+    backend = LlamaCppBackend()
+    backend._n_layers = 48
+    assert backend._fit_may_place_every_layer(argv, env) is expected
+
+
+def test_a_per_device_fit_target_charges_the_igpu_its_largest_margin(monkeypatch):
+    monkeypatch.setattr(LlamaCppBackend, "_igpu_backed_usable_mib", staticmethod(lambda f: f))
+    backend = LlamaCppBackend()
+    backend._n_layers = 48
+    rows = [(0, 8000), (1, 22137)]
+    argv = ["--fit", "on", "--device", "Vulkan0,Vulkan1", "--fit-target", "512,23000"]
+    pool, _bytes = backend._shared_heap_budget(rows, {1}, 10 * _GiB, argv, {})
+    assert pool == max(0, 22137 + 1024 - 23000)
+    pool, _bytes = backend._shared_heap_budget(rows, {1}, 10 * _GiB, ["--fit", "on"], {})
+    assert pool == 0
+    pool, _bytes = backend._shared_heap_budget(
+        [(1, 22137)], {1}, 10 * _GiB, ["--fit", "on", "--fit-target", "512"], {}
+    )
+    assert pool == 22137
+
+
+def test_the_igpu_dedicated_usage_is_read_for_the_carve_out_adapter(monkeypatch):
+    import utils.hardware.hardware as hw
+
+    luid = (0x1 << 32) | 0xAD4C
+    records = {luid: {"name": "AMD Radeon 780M Graphics", "dedicated_memory_bytes": 16 * _GiB}}
+    samples = [
+        ("luid_0x00000001_0x0000AD4C_phys_0", 2 * _GiB),
+        ("luid_0x00000000_0x00001111_phys_0", 5 * _GiB),
+    ]
+    monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *_a, **_k: records)
+    monkeypatch.setattr(hw, "_rocm_windows_perf_counter_vram_by_adapter", lambda *_a: samples)
+    assert LlamaCppBackend._igpu_dedicated_used_bytes() == 2 * _GiB
+    monkeypatch.setattr(hw, "_rocm_windows_perf_counter_vram_by_adapter", lambda *_a: None)
+    assert LlamaCppBackend._igpu_dedicated_used_bytes() is None
+    monkeypatch.setattr(hw, "_rocm_windows_perf_counter_vram_by_adapter", lambda *_a: samples)
+    two = {luid: records[luid], luid + 1: records[luid]}
+    monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *_a, **_k: two)
+    assert LlamaCppBackend._igpu_dedicated_used_bytes() is None
+
+
 def test_a_retry_off_the_igpu_withdraws_the_paging_headroom():
     """The arch-crash respawn on a discrete sibling must not keep the iGPU's 15 GiB margin."""
     import inspect
@@ -3906,7 +4150,7 @@ def _vulkan_cpu_replay_backend(tmp_path, monkeypatch, *, gguf_gb, free_mib, avai
     backend.probe_server_capabilities = lambda _binary: {"found": True}
     # The real _prepare_cpu_fallback_launch and _cpu_isolated_replay run: the replay argv is real.
     backend._cpu_isolated_binary = lambda _binary: "/fake/llama-server"
-    backend._llama_server_env_for_binary = lambda _binary: {_loader_path_var(): ""}
+    backend._llama_server_env_for_binary = lambda _binary, **_kwargs: {_loader_path_var(): ""}
     backend._record_server_pid = lambda _pid: None
     backend._clear_server_pid = lambda: None
     monkeypatch.setattr(
@@ -5028,6 +5272,9 @@ def test_the_resident_expert_share():
         # L4, gemma-4-26B-A4B UD-Q4_K_XL under the --fit split at 8 / 12 / 16 GB.
         (0.197, False),
         (0.23, False),
+        (0.25, True),
+        # Inkling-2-Mini UD-Q4_K_M at 200K on 16 GB: the cache decodes 1.6-3.0x the split.
+        (0.33, True),
         (0.35, True),
         (0.494, True),
         (0.527, True),
@@ -5231,28 +5478,95 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
 
 
 @pytest.mark.parametrize(
-    "free_mib, raised, cached",
+    "free_mib, ubatch, cached",
     [
-        # ~25% resident, raise costs ~27%: default micro-batch, split.
-        (11_000, False, False),
-        # ~44% resident, the raise would cost ~15%: the cache at the default micro-batch.
-        (14_000, False, True),
+        # ~25% resident, the full raise costs ~27% and no cache would serve it: the smaller raise
+        # (only the full one grows this compute buffer) keeps the experts, split.
+        (11_000, "1536", False),
+        # ~44% resident, the full raise would cost ~15%, but the expert cache serves what it evicts.
+        (14_000, "2048", True),
         # ~70% resident, the raise costs ~10% or less: raised, and 63% is in the band.
-        (18_000, True, True),
+        (18_000, "2048", True),
         # ~83% resident, the raise costs ~8%: raised, 77% is above the band, so split.
-        (20_000, True, False),
+        (20_000, "2048", False),
     ],
     ids = ["tight_split", "tight_cache", "roomy_cache", "roomy_split"],
 )
 def test_the_spill_raise_is_priced_against_the_resident_experts(
-    tmp_path, _moe_cache_host, monkeypatch, free_mib, raised, cached
+    tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch, cached
 ):
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
 
-    assert _ubatch_values(cmd) == (["2048"] if raised else []), cmd
-    assert (backend._moe_spill_batch_restore is not None) is raised
+    assert _ubatch_values(cmd) == [ubatch], cmd
+    assert backend._moe_spill_batch_restore is not None
     assert _has_moe_cache(cmd) is cached, cmd
+
+
+def test_no_raise_when_neither_a_smaller_one_nor_the_cache_keeps_the_experts(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
+
+    assert _ubatch_values(cmd) == [], cmd
+    assert backend._moe_spill_batch_restore is None
+    assert not _has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize("partials, ubatch", [((1536, 1024), ["1536"]), ((), [])])
+def test_a_raise_the_cache_would_serve_falls_back_when_ram_cannot_pin_it(
+    tmp_path, _moe_cache_host, monkeypatch, partials, ubatch
+):
+    # The tight_cache plan, on a host whose RAM cannot pin the experts: no cache serves the raise.
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], ram_gib = 24)
+
+    assert not _has_moe_cache(cmd), cmd
+    assert _ubatch_values(cmd) == ubatch, cmd
+    assert (backend._moe_spill_batch_restore is not None) is bool(ubatch)
+
+
+@pytest.mark.parametrize(
+    "load_kwargs",
+    [dict(load_mode = "mmap"), dict(extra_args = ["--load-mode", "mmap"])],
+    ids = ["setting", "extras"],
+)
+@pytest.mark.parametrize("partials, ubatch", [((1536, 1024), "1536"), ((), "512")])
+def test_a_raise_the_cache_would_serve_falls_back_on_an_mmap_load(
+    tmp_path, _moe_cache_host, monkeypatch, load_kwargs, partials, ubatch
+):
+    # The tight_cache plan under mmap: the cache is pinned-only, so it never serves the raise.
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], **load_kwargs)
+
+    assert not _has_moe_cache(cmd), cmd
+    assert _ubatch_values(cmd)[0] == ubatch, cmd
+    assert "--ubatch-size" in backend._moe_spill_batch_tokens[0], backend._moe_spill_batch_tokens
+    assert ubatch in backend._moe_spill_batch_tokens[0]
+
+
+@pytest.mark.parametrize("partials, fallback", [((1536, 1024), "1536"), ((), "512")])
+def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
+    tmp_path, _moe_cache_host, monkeypatch, partials, fallback
+):
+    # The tight_cache plan keeps 2048 only on the cache; a retry without the cache must not.
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)])
+    assert _has_moe_cache(cmd) and _ubatch_values(cmd) == ["2048"], cmd
+
+    tokens_before = repr(backend._moe_spill_batch_tokens)
+    retry = backend._drop_moe_cache(cmd, "retry")
+    assert not _has_moe_cache(retry), retry
+    assert _ubatch_values(retry) == [fallback], retry
+    # Pure: a caller may discard the result.
+    assert repr(backend._moe_spill_batch_tokens) == tokens_before
+    # The CPU replay still finds and undoes the raise after the swap.
+    assert _ubatch_values(backend._undo_moe_spill_batch(retry)) == []
 
 
 @pytest.mark.parametrize(
@@ -5275,7 +5589,7 @@ def test_a_cache_launch_keeps_a_raise_the_resident_rule_allows(
 
 @pytest.mark.parametrize(
     "free_mib, ubatch",
-    [(11_000, ["1120"]), (14_000, ["1120"]), (18_000, ["2048"])],
+    [(11_000, ["1120"]), (14_000, ["2048"]), (18_000, ["2048"])],
     ids = ["tight_split", "tight_cache", "roomy"],
 )
 def test_a_skipped_raise_keeps_the_projector_micro_batch(
@@ -5283,6 +5597,7 @@ def test_a_skipped_raise_keeps_the_projector_micro_batch(
 ):
     """gemma-4's vision projector needs -ub 1120; a skipped 2048 raise must hand it back."""
     monkeypatch.setattr(llama_cpp_module, "_launch_required_ubatch", lambda *a, **k: 1120)
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     _backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
 
@@ -5490,6 +5805,112 @@ def test_a_cache_crash_retries_once_without_the_cache(
         assert _without_cache(spawned[0]) == spawned[1]
     else:
         assert len(spawned) < 2 or spawned[1] != _without_cache(spawned[0])
+
+
+def test_a_compute_buffer_failure_retries_at_the_default_ubatch(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    """The raised micro-batch's compute buffer did not fit: same launch at the default first."""
+    _ubatch_sized_compute_buffer(monkeypatch, 0.4)
+    crash_line = "llama_init_from_model: failed to initialize the context: failed to allocate compute pp buffers"
+    spawned = []
+
+    def fake_popen(cmd, **kwargs):
+        if not cmd or str(cmd[0]) != "/fake/llama-server":
+            return _REAL_POPEN(cmd, **kwargs)
+        spawned.append(list(cmd))
+        crashed = len(spawned) == 1
+        return type(
+            "Process",
+            (),
+            {
+                "pid": 100 + len(spawned),
+                "stdout": iter([crash_line + "\n"]) if crashed else iter(()),
+                "returncode": 1 if crashed else None,
+                "poll": lambda self: 1 if crashed else None,
+                "terminate": lambda self: None,
+                "wait": lambda self, timeout = None: 1 if crashed else 0,
+                "kill": lambda self: None,
+            },
+        )()
+
+    backend, gguf = _moe_backend(tmp_path, size_gib = 20, memory = [(0, 15_000, 32_000)])
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda *a, **k: _GIB // 4
+    backend._available_system_memory_mib = lambda: 256 * 1024
+    backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 15 * _GIB)
+    full_caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    full_caps.update(_CACHE_CAPS_ON)
+    backend.probe_server_capabilities = lambda _binary = None: full_caps
+
+    def health(timeout, **_kw):
+        if len(spawned) == 1:
+            backend._stdout_lines = [crash_line]
+            return False
+        return True
+
+    backend._wait_for_health = health
+    with patch.object(subprocess, "Popen", side_effect = fake_popen):
+        try:
+            backend.load_model(GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test"))
+        except Exception:
+            pass
+
+    assert _ubatch_values(spawned[0]) == ["2048"], spawned[0]
+    assert len(spawned) >= 2, spawned
+    assert _ubatch_values(spawned[1]) == [], spawned[1]
+    # Only the micro-batch changes: the expert cache and the rest of the launch stay.
+    assert _has_moe_cache(spawned[1]), spawned[1]
+
+
+@pytest.mark.parametrize(
+    "raise_cost_gib, ubatch",
+    [(0.3, ["2048"]), (1.5, ["1024"]), (6.0, [])],
+    ids = ["full_fits", "smaller_fits", "none_fits"],
+)
+def test_an_unpriced_raise_is_priced_against_the_card(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, ubatch
+):
+    """No resident-share price (manual layers, several cards): the raise's extra compute buffer
+    must fit a slice of the card; the largest micro-batch that does wins."""
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        n_parallel = 1,
+        per_device_tensor = False,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int(raise_cost_gib * _GIB * max(0, ub - 512) / 1536)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    monkeypatch.setattr(llama_cpp_module, "_moe_resident_expert_share", lambda *a, **k: None)
+    _backend, cmd = _cache_launch(tmp_path, memory = [(0, 8_000, 32_000)])
+
+    assert _ubatch_values(cmd) == ubatch, cmd
+
+
+def test_no_raise_pushes_the_dense_weights_off_the_card(tmp_path, _moe_cache_host, monkeypatch):
+    """Nothing resident before or after reads as no loss; the raise must still leave the dense
+    weights room (a 1M context's ub 2048 buffer did not, and the load failed)."""
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        n_parallel = 1,
+        per_device_tensor = False,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int(3 * _GIB * max(0, ub - 512) / 1536)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    _backend, cmd = _cache_launch(tmp_path, memory = [(0, 6_000, 32_000)])
+
+    assert _ubatch_values(cmd) == [], cmd
 
 
 def _without_cache(cmd):
@@ -5722,7 +6143,11 @@ def test_the_launch_discounts_the_lazy_table(tmp_path, _moe_cache_host):
     _b, cmd = _cache_launch(tmp_path, ram_gib = 12, lazy = lazy, caps = no_auto, **card)
     assert _load_mode(cmd) is None, "qwen3moe does not mark the table lazy"
 
-    _b, cmd = _cache_launch(tmp_path, ram_gib = 12, lazy = lazy, arch = "qwen4exp", caps = no_auto, **card)
+    # The prompt cache is off so only the table decides: a pinned load has to leave room for the
+    # cache it would grow into, and 12 GiB cannot hold the 8 GiB default beside the weights.
+    _b, cmd = _cache_launch(
+        tmp_path, ram_gib = 12, lazy = lazy, arch = "qwen4exp", caps = no_auto, cache_ram = 0, **card
+    )
     assert _load_mode(cmd) == "none", cmd
     # And "-lzm off" makes it an ordinary tensor again.
     _b, cmd = _cache_launch(
@@ -5811,7 +6236,7 @@ def test_an_igpu_only_child_gets_no_auto_lazy_discount(tmp_path, _moe_cache_host
     card = dict(memory = _EIGHT_GIB_CARD)
     _b, cmd = _cache_launch(tmp_path, ram_gib = 12, lazy = lazy, arch = "qwen4exp", caps = no_auto, **card)
     assert _load_mode(cmd) is None, cmd
-    # An explicit "on" is read lazily on any device.
+    # An explicit "on" is read lazily on any device (prompt cache off, as above).
     _b, cmd = _cache_launch(
         tmp_path,
         ram_gib = 12,
@@ -5819,6 +6244,7 @@ def test_an_igpu_only_child_gets_no_auto_lazy_discount(tmp_path, _moe_cache_host
         arch = "qwen4exp",
         caps = no_auto,
         extra_args = ["-lzm", "on"],
+        cache_ram = 0,
         **card,
     )
     assert _load_mode(cmd) == "none", cmd
@@ -5962,9 +6388,9 @@ def _apu_qwen38(
 def test_a_mixed_cuda_host_keeps_the_lazy_discount_through_the_preflight(
     tmp_path, _moe_cache_host, monkeypatch, load_kwargs
 ):
-    """No --device list."""
+    """No --device list. The prompt cache is off so only the lazy discount decides the pin."""
     _mixed_cuda_soc_host(monkeypatch)
-    backend, cmd = _mixed_cuda_launch(tmp_path, host_guard = True, **load_kwargs)
+    backend, cmd = _mixed_cuda_launch(tmp_path, host_guard = True, cache_ram = 0, **load_kwargs)
     assert _load_mode(cmd) == "none", cmd
     assert backend.last_load_warning is None, backend.last_load_warning
 
@@ -6145,7 +6571,7 @@ def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
     assert src.index("_vulkan_igpu_ids = (") < src.index(
         "_gpu_mem = self._vulkan_auto_gpu_memory(_gpu_mem)"
     )
-    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 7
+    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 9
 
 
 def test_the_oversized_readings_share_their_preflights_ram_snapshot():

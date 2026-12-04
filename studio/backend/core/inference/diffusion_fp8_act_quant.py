@@ -10,6 +10,7 @@ import contextlib
 import os
 import threading
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FAST_QUANT_ENV = "UNSLOTH_MODELOPT_FP8_FAST_QUANT"
 FP8_E4M3_MAX = 448.0
@@ -114,6 +115,20 @@ def _verify(device: Any) -> bool:
     return True
 
 
+def capturing(device: Any) -> bool:
+    """Whether a CUDA graph is recording on the current stream of ``device``'s card (queried on that card, not the
+    current one). An unanswerable query counts as capturing: the caller only skips a cold probe for this call."""
+    import torch
+    try:
+        index = device.index
+        if index is None or index == torch.cuda.current_device():
+            return bool(torch.cuda.is_current_stream_capturing())
+        with torch.cuda.device(index):
+            return bool(torch.cuda.is_current_stream_capturing())
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def ready(device: Any) -> bool:
     if triton is None or not enabled():
         return False
@@ -121,6 +136,10 @@ def ready(device: Any) -> bool:
     state = _STATE["verified"].get(index)
     if state is not None:
         return state
+    if capturing(device):
+        # The cold check syncs the host (.tolist(), torch.equal): never inside a capture, and no verdict recorded,
+        # so the first eager call outside it still verifies. This call takes the eager formula.
+        return False
     with _LOCK:
         state = _STATE["verified"].get(index)
         if state is None:
@@ -144,7 +163,7 @@ def quantize_static(x2: Any, scale: Any) -> Optional[Any]:
         or not x2.is_contiguous()
         or x2.dtype not in (torch.bfloat16, torch.float16, torch.float32)
         or scale.device != x2.device
-        or torch.compiler.is_compiling()
+        or _thread_compiling()
     ):
         return None
     if not ready(x2.device):

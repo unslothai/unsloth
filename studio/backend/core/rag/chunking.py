@@ -25,6 +25,8 @@ class Chunk:
     page_char_start: int
     page_char_end: int
     whole_document_token_count: int | None = None
+    # "image" / "video": embedded from pixels, so reembed reloads the file.
+    kind: str = "text"
 
 
 @dataclass(frozen = True, slots = True)

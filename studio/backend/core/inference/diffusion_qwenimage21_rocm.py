@@ -9,6 +9,7 @@ import functools
 import os
 from typing import Any
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 QUERY_CHUNK_ENV = "UNSLOTH_QWEN_IMAGE_ROCM_QUERY_CHUNKING"
 QUERY_CHUNK_SIZE = 512
@@ -60,7 +61,7 @@ def _can_chunk(processor, attn, hidden_states, attention_mask, segments, key_val
         or attn.heads != 32
         or attn.inner_dim != 4096
         or torch.is_grad_enabled()
-        or torch.compiler.is_compiling()
+        or _thread_compiling()
         or not _native_backend(processor)
     )
 

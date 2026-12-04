@@ -66,6 +66,7 @@ import {
   runBoundedVariantsRequest,
 } from "./gguf-variants-request";
 import { assertCompletedPaddedBody } from "./padded-response";
+import { copyChatEditedSamplingKeys } from "../utils/chat-edited-sampling-keys";
 import {
   type LengthStopCause,
   lengthStopCause,
@@ -85,6 +86,51 @@ export type ChatHistoryUpdatedDetail = {
 // bounds the request itself so a wedged socket cannot stall every reader waiting on the write
 const THREAD_WRITE_TIMEOUT_MS = 30_000;
 
+export type OwnChatHistoryWrite = {
+  threadId: string;
+  thread: readonly [before: number, after: number];
+  history: readonly [before: number, after: number];
+};
+
+const CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision";
+const ownChatHistoryWriteListeners = new Set<
+  (write: OwnChatHistoryWrite) => void
+>();
+
+export function subscribeOwnChatHistoryWrites(
+  listener: (write: OwnChatHistoryWrite) => void,
+): () => void {
+  ownChatHistoryWriteListeners.add(listener);
+  return () => {
+    ownChatHistoryWriteListeners.delete(listener);
+  };
+}
+
+function publishOwnChatHistoryWrite(
+  response: Response,
+  affected: readonly string[] | null,
+): void {
+  const header = response.ok
+    ? response.headers?.get(CHAT_REVISION_HEADER)
+    : null;
+  if (!header || affected?.length !== 1) return;
+  const values = header.split(",").map(Number);
+  if (values.length !== 4 || !values.every(Number.isSafeInteger)) return;
+  const [threadBefore, threadAfter, historyBefore, historyAfter] = values;
+  const write: OwnChatHistoryWrite = {
+    threadId: affected[0],
+    thread: [threadBefore, threadAfter],
+    history: [historyBefore, historyAfter],
+  };
+  for (const listener of ownChatHistoryWriteListeners) {
+    try {
+      listener(write);
+    } catch {
+      // A listener failing must not fail the write that already landed.
+    }
+  }
+}
+
 async function threadWriteFetch(
   input: string,
   init: RequestInit,
@@ -94,7 +140,12 @@ async function threadWriteFetch(
   const timeout = disposableTimeoutSignal(THREAD_WRITE_TIMEOUT_MS);
   if (caller === undefined) {
     try {
-      return await authFetch(input, { ...init, signal: timeout.signal });
+      const response = await authFetch(input, {
+        ...init,
+        signal: timeout.signal,
+      });
+      publishOwnChatHistoryWrite(response, affected);
+      return response;
     } finally {
       timeout.dispose();
       forgetThreadReads(affected);
@@ -107,7 +158,12 @@ async function threadWriteFetch(
   caller.addEventListener("abort", abort);
   timeout.signal.addEventListener("abort", abort);
   try {
-    return await authFetch(input, { ...init, signal: controller.signal });
+    const response = await authFetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+    publishOwnChatHistoryWrite(response, affected);
+    return response;
   } finally {
     caller.removeEventListener("abort", abort);
     timeout.dispose();
@@ -145,12 +201,27 @@ const LENGTH_STOP_ADVICE: Record<LengthStopCause, string> = {
     "Max Tokens, disable thinking, or start a new chat.",
 };
 
+const KV_CACHE_HINT =
+  " A q8_0 KV Cache Dtype in Model settings fits more context in the same memory.";
+const FULL_PRECISION_KV = new Set(["f16", "bf16", "f32"]);
+
+/** FastFlowLM and providers have no KV cache setting; an already quantized cache gains nothing. */
+export function offersKvCacheHint(
+  loadedIsGguf: boolean | null,
+  loadedKvCacheDtype: string | null,
+): boolean {
+  return loadedIsGguf === true && FULL_PRECISION_KV.has(loadedKvCacheDtype ?? "f16");
+}
+
 /** A reasoning model spent its output budget before emitting any standard content. */
 export class GenerationLengthError extends Error {
   readonly stopCause: LengthStopCause;
 
-  constructor(stopCause: LengthStopCause) {
-    super(LENGTH_STOP_ADVICE[stopCause]);
+  constructor(stopCause: LengthStopCause, kvCacheHint = false) {
+    super(
+      LENGTH_STOP_ADVICE[stopCause] +
+        (kvCacheHint && stopCause === "context_length" ? KV_CACHE_HINT : ""),
+    );
     this.name = "GenerationLengthError";
     this.stopCause = stopCause;
   }
@@ -685,15 +756,18 @@ export async function getDatasetDownloadProgress(
   return parseJsonOrThrow(response);
 }
 
-export type ModelLoadPhase = "mmap" | "ready" | null;
+export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
 
 export interface LoadProgressResponse {
-  /** Load phase: "mmap" while llama-server pages weight shards into RAM, "ready" once healthy, or
-   *  null when no load is in flight. */
+  /** Load phase: "fit" while llama-server's --fit searches for a layer placement (no weights read
+   *  yet), "mmap" while it pages weight shards into RAM, "ready" once healthy, or null when no
+   *  load is in flight. */
   phase: ModelLoadPhase | "starting" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
+  /** Advisory recorded before the launch (Windows GPU commit), shown while the load runs. */
+  warning?: string | null;
 }
 
 /** GGUF load mmap/upload progress, covering the download-to-ready window for large models. */
@@ -1035,13 +1109,24 @@ export async function uploadChatAttachmentOriginal(
   return parseJsonOrThrow<{ sha256: string; sizeBytes: number }>(response);
 }
 
+export function fetchChatAttachmentBlob(
+  messageId: string,
+  attachmentId: string,
+): Promise<Blob>;
+export function fetchChatAttachmentBlob(
+  messageId: string,
+  attachmentId: string,
+  allowMissing: true,
+): Promise<Blob | null>;
 export async function fetchChatAttachmentBlob(
   messageId: string,
   attachmentId: string,
-): Promise<Blob> {
+  allowMissing = false,
+): Promise<Blob | null> {
   const response = await authFetch(
     `/api/chat/attachments/${encodeURIComponent(messageId)}/${encodeURIComponent(attachmentId)}/file`,
   );
+  if (allowMissing && response.status === 404) return null;
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(parseErrorText(response.status, body));
@@ -1172,6 +1257,7 @@ export interface UpdateChatThreadOptions {
  *  names, for a writer that knows what changed but not what else the row holds. */
 export type ChatThreadWritePatch = Partial<ThreadRecord> & {
   settingsPatch?: ThreadRecord["settings"];
+  settingsDefaults?: ThreadRecord["settings"];
   /** Orders a writer's snapshot writes against its own earlier ones, never across tabs. */
   settingsSeq?: number;
   settingsWriter?: string;
@@ -1237,6 +1323,7 @@ export async function forkChatThread(
     messages: MessageRecord[];
     containerSnapshotWarning: string | null;
   }>(response);
+  copyChatEditedSamplingKeys(threadId, args.newThreadId);
   notifyChatHistoryUpdated({ thread: data.thread });
   return data;
 }
@@ -1290,9 +1377,11 @@ export async function listChatProjects(
 
 export async function getChatProject(
   projectId: string,
+  args: { requireWorkspace?: boolean } = {},
 ): Promise<ProjectRecord | null> {
+  const query = args.requireWorkspace === false ? "?require_workspace=false" : "";
   const response = await authFetch(
-    `/api/chat/projects/${encodeURIComponent(projectId)}`,
+    `/api/chat/projects/${encodeURIComponent(projectId)}${query}`,
   );
   if (response.status === 404) return null;
   return parseJsonOrThrow<ProjectRecord>(response);
@@ -1491,6 +1580,21 @@ export async function deleteChatProject(
   return Array.isArray(data?.sandboxes_kept) ? data.sandboxes_kept : [];
 }
 
+const confirmedMessageIdsByThread = new Map<string, Set<string>>();
+
+function confirmChatMessages(threadId: string, messages: readonly { id: string }[]): void {
+  let known = confirmedMessageIdsByThread.get(threadId);
+  if (!known) {
+    known = new Set();
+    confirmedMessageIdsByThread.set(threadId, known);
+  }
+  for (const { id } of messages) known.add(id);
+}
+
+export function confirmedChatMessageIds(threadId: string): Set<string> {
+  return new Set(confirmedMessageIdsByThread.get(threadId));
+}
+
 export async function listChatMessages(
   threadId: string,
 ): Promise<MessageRecord[]> {
@@ -1499,6 +1603,7 @@ export async function listChatMessages(
   );
   if (response.status === 404) return [];
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
+  confirmChatMessages(threadId, data.messages);
   return data.messages;
 }
 
@@ -1531,6 +1636,7 @@ export async function batchListChatMessages(
   }>(response);
   for (const id of threadIds) {
     out.set(id, data.messagesByThreadId[id] ?? []);
+    confirmChatMessages(id, out.get(id) ?? []);
   }
   return out;
 }
@@ -1559,7 +1665,9 @@ export async function getChatMessage(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`,
   );
   if (response.status === 404) return null;
-  return parseJsonOrThrow<MessageRecord>(response);
+  const message = await parseJsonOrThrow<MessageRecord>(response);
+  confirmChatMessages(threadId, [message]);
+  return message;
 }
 
 /** Set by routes/chat_history.py; exposed through the CORS middleware in main.py. */
@@ -1611,6 +1719,7 @@ export async function saveChatMessage(
     );
   }
   const savedMessage = await parseJsonOrThrow<MessageRecord>(response);
+  confirmChatMessages(message.threadId, [message]);
   // Only the per-chunk streaming autosave coalesces; manual edits publish at once.
   notifyChatHistoryUpdated({ coalesce: options.coalesce === true });
   return savedMessage;
@@ -1619,10 +1728,19 @@ export async function saveChatMessage(
 export async function syncChatMessages(
   threadId: string,
   messages: MessageRecord[],
-  options: { pruneMissing?: boolean; deletedMessageIds?: string[] } = {},
+  options: {
+    pruneMissing?: boolean;
+    deletedMessageIds?: string[];
+    echo?: boolean;
+  } = {},
 ): Promise<MessageRecord[]> {
+  // Deletes always echo: publishForkBoundary reads the stored rows back.
+  const skipEcho =
+    options.echo === false &&
+    options.pruneMissing !== true &&
+    (options.deletedMessageIds?.length ?? 0) === 0;
   const response = await threadWriteFetch(
-    `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
+    `/api/chat/threads/${encodeURIComponent(threadId)}/messages${skipEcho ? "?echoMessages=false" : ""}`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -1635,9 +1753,11 @@ export async function syncChatMessages(
     [threadId],
   );
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
+  confirmChatMessages(threadId, skipEcho ? messages : data.messages);
   // Pruning deletes messages, which other tabs must see immediately, so it does not coalesce.
   notifyChatHistoryUpdated({ coalesce: options.pruneMissing !== true });
-  return data.messages;
+  // An older backend ignores the flag and echoes as before; either answer resolves the same.
+  return skipEcho ? messages : data.messages;
 }
 
 export async function countBackendChats(): Promise<number> {
@@ -1684,18 +1804,52 @@ export async function clearBackendChats(
   };
 }
 
-export async function buildBackendChatExport(): Promise<{
+type BackendChatExport = {
   exportedAt: string;
   version: number;
   threadCount: number;
   projects?: ProjectRecord[];
   threads: ThreadRecord[];
   messages: MessageRecord[];
-}> {
-  const response = await authFetch("/api/chat/export");
-  const data = await parseJsonOrThrow<Awaited<
-    ReturnType<typeof buildBackendChatExport>
-  > | null>(response);
+};
+
+export async function buildBackendChatExport(
+  archived = false,
+): Promise<BackendChatExport> {
+  const response = await authFetch(
+    `/api/chat/export${archived ? "?archived=true" : ""}`,
+  );
+  if (!response.ok) await parseJsonOrThrow(response);
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  const messages: MessageRecord[] = [];
+  let head = null as BackendChatExport | null;
+  let data = null as BackendChatExport | null;
+  let pending: string[] = [];
+  const readLine = (line: string) => {
+    if (head === null) head = JSON.parse(`${line}]}`);
+    else messages.push(JSON.parse(line.endsWith(",") ? line.slice(0, -1) : line));
+  };
+  try {
+    while (reader) {
+      const { done, value } = await reader.read();
+      const text = done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let start = 0;
+      for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
+        pending.push(text.slice(start, end));
+        readLine(pending.join(""));
+        pending = [];
+        start = end + 1;
+      }
+      pending.push(text.slice(start));
+      if (done) break;
+    }
+    const last = pending.join("");
+    if (head === null) data = JSON.parse(last);
+    else if (last === "]}") data = { ...head, messages };
+  } catch {
+    data = null;
+  }
   if (!data) throw new Error("The chat export did not download completely.");
   return data;
 }
@@ -1984,11 +2138,95 @@ function classifyStructuredDeltaContent(content: unknown): {
   return { hasAssistantContent, hasReasoningContent };
 }
 
+/** Detects a reasoning-only length stop; shared by the direct stream and durable chat runs. */
+export function createReasoningOnlyLengthCheck({
+  cap,
+  contextLength,
+  kvCacheHint = false,
+}: {
+  cap: number | null;
+  contextLength: number | null;
+  kvCacheHint?: boolean;
+}) {
+  let terminalFinishReason: string | null = null;
+  let sawAssistantContent = false;
+  let sawReasoningContent = false;
+  // Needed to tell the walls apart: a Max Tokens below context did not necessarily stop it.
+  let promptTokens: number | null = null;
+  let windowCount: number | null = null;
+  // Anthropic's explicit model_context_window_exceeded signal.
+  let providerReportedWindow = false;
+
+  return {
+    observe(chunk: unknown) {
+      if (!chunk || typeof chunk !== "object") return;
+      const {
+        usage: parsedUsage,
+        timings: parsedTimings,
+        _toolEvent: parsedToolEvent,
+        choices: parsedChoices,
+      } = chunk as {
+        usage?: { prompt_tokens?: number };
+        timings?: { predicted_n?: number };
+        _toolEvent?: { type?: string };
+        choices?: Array<{
+          delta?: Record<string, unknown>;
+          finish_reason?: string | null;
+        }>;
+      };
+      if (typeof parsedUsage?.prompt_tokens === "number") {
+        promptTokens = parsedUsage.prompt_tokens;
+      }
+      windowCount = windowEvidenceCount(parsedTimings) ?? windowCount;
+      if (parsedToolEvent?.type === "context_window_exceeded") {
+        providerReportedWindow = true;
+      }
+      for (const choice of parsedChoices ?? []) {
+        const delta = choice.delta;
+        if (delta) {
+          const contentState = classifyStructuredDeltaContent(delta.content);
+          sawAssistantContent ||= contentState.hasAssistantContent;
+          sawReasoningContent ||= contentState.hasReasoningContent;
+          const reasoning =
+            delta.reasoning_content ??
+            delta.reasoning ??
+            delta.reasoning_details;
+          sawReasoningContent ||= hasNonWhitespaceText(reasoning);
+        }
+        if (choice.finish_reason) {
+          terminalFinishReason = choice.finish_reason;
+        }
+      }
+    },
+    throwIfReasoningOnlyLength() {
+      if (
+        terminalFinishReason === "length" &&
+        sawReasoningContent &&
+        !sawAssistantContent
+      ) {
+        // Backend substitutes the context length for Max Tokens "Max", so equal means unset.
+        throw new GenerationLengthError(
+          providerReportedWindow
+            ? "context_window"
+            : lengthStopCause({
+                cap,
+                contextLength,
+                promptTokens,
+                completionTokens: windowCount,
+              }),
+          kvCacheHint,
+        );
+      }
+    },
+  };
+}
+
 export async function* streamChatCompletions(
   payload: OpenAIChatCompletionsRequest,
   signal: AbortSignal,
   /** Served context window for length-stop attribution; null or omitted when unknown. */
   loadedContextLength?: number | null,
+  kvCacheHint = false,
 ): AsyncGenerator<OpenAIChatChunk> {
   const response = await authFetch("/v1/chat/completions", {
     method: "POST",
@@ -2016,34 +2254,11 @@ export async function* streamChatCompletions(
   let completed = false;
   // EOF without `[DONE]` or a finish_reason chunk means the stream was cut mid-generation.
   let sawTerminalSignal = false;
-  let terminalFinishReason: string | null = null;
-  let sawAssistantContent = false;
-  let sawReasoningContent = false;
-  // Needed to tell the walls apart: a Max Tokens below context did not necessarily stop it.
-  let promptTokens: number | null = null;
-  let windowCount: number | null = null;
-  // Anthropic's explicit model_context_window_exceeded signal.
-  let providerReportedWindow = false;
-
-  const throwIfReasoningOnlyLength = () => {
-    if (
-      terminalFinishReason === "length" &&
-      sawReasoningContent &&
-      !sawAssistantContent
-    ) {
-      // Backend substitutes the context length for Max Tokens "Max", so equal means unset.
-      throw new GenerationLengthError(
-        providerReportedWindow
-          ? "context_window"
-          : lengthStopCause({
-              cap: payload.max_tokens ?? null,
-              contextLength: loadedContextLength ?? null,
-              promptTokens,
-              completionTokens: windowCount,
-            }),
-      );
-    }
-  };
+  const lengthCheck = createReasoningOnlyLengthCheck({
+    cap: payload.max_tokens ?? null,
+    contextLength: loadedContextLength ?? null,
+    kvCacheHint,
+  });
 
   try {
     while (true) {
@@ -2063,7 +2278,7 @@ export async function* streamChatCompletions(
         if (!sawTerminalSignal) {
           throw new StreamInterruptedError();
         }
-        throwIfReasoningOnlyLength();
+        lengthCheck.throwIfReasoningOnlyLength();
         break;
       }
 
@@ -2086,7 +2301,7 @@ export async function* streamChatCompletions(
         if (dataText === "[DONE]") {
           completed = true;
           sawTerminalSignal = true;
-          throwIfReasoningOnlyLength();
+          lengthCheck.throwIfReasoningOnlyLength();
           return;
         }
 
@@ -2145,48 +2360,11 @@ export async function* streamChatCompletions(
           yield { _generationProgress: parsed } as unknown as OpenAIChatChunk;
           continue;
         }
-        const {
-          usage: parsedUsage,
-          timings: parsedTimings,
-          _toolEvent: parsedToolEvent,
-        } = parsed as {
-          usage?: { prompt_tokens?: number };
-          timings?: { predicted_n?: number };
-          _toolEvent?: { type?: string };
-        };
-        if (typeof parsedUsage?.prompt_tokens === "number") {
-          promptTokens = parsedUsage.prompt_tokens;
-        }
-        windowCount = windowEvidenceCount(parsedTimings) ?? windowCount;
-        if (parsedToolEvent?.type === "context_window_exceeded") {
-          providerReportedWindow = true;
-        }
+        lengthCheck.observe(parsed);
         // finish_reason is a valid terminal signal for providers that close without a [DONE] sentinel.
-        const parsedChoices = (
-          parsed as {
-            choices?: Array<{
-              delta?: Record<string, unknown>;
-              finish_reason?: string | null;
-            }>;
-          }
-        ).choices;
-        for (const choice of parsedChoices ?? []) {
-          const delta = choice.delta;
-          if (delta) {
-            const contentState = classifyStructuredDeltaContent(delta.content);
-            sawAssistantContent ||= contentState.hasAssistantContent;
-            sawReasoningContent ||= contentState.hasReasoningContent;
-            const reasoning =
-              delta.reasoning_content ??
-              delta.reasoning ??
-              delta.reasoning_details;
-            sawReasoningContent ||= hasNonWhitespaceText(reasoning);
-          }
-          if (choice.finish_reason) {
-            terminalFinishReason = choice.finish_reason;
-          }
-        }
-        const finishReason = parsedChoices?.[0]?.finish_reason;
+        const finishReason = (
+          parsed as { choices?: Array<{ finish_reason?: string | null }> }
+        ).choices?.[0]?.finish_reason;
         if (finishReason) {
           sawTerminalSignal = true;
         }

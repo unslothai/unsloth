@@ -3,6 +3,11 @@
 
 import { authFetch } from "@/features/auth/api";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import {
+  compactSearchHaystack,
+  compactSearchTerms,
+  compactHaystackHasTerms,
+} from "@/lib/search-match";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import type { NpuCompat } from "./compat";
 import { npuSearchText } from "./display-name";
@@ -87,15 +92,16 @@ export function npuRowsFor(
     query: string;
   },
 ): NpuModel[] {
-  const needle = query.trim().toLowerCase();
+  const terms = compactSearchTerms(query);
   return (models ?? [])
     .filter(
       (model) =>
         (!onDevice || model.downloaded) &&
-        (!needle ||
-          `${npuSearchText(model)} ${model.local?.folder ?? ""}`
-            .toLowerCase()
-            .includes(needle)),
+        (terms.length === 0 ||
+          compactHaystackHasTerms(
+            compactSearchHaystack(npuSearchText(model), model.local?.folder),
+            terms,
+          )),
     )
     .sort((a, b) => npuRank(a.checkpoint) - npuRank(b.checkpoint));
 }

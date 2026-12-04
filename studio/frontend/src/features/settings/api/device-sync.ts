@@ -14,6 +14,7 @@ export type ClientPreferences = {
   material: Record<string, unknown> | null;
   timeFormat: string | null;
   spellcheck: boolean | null;
+  translate: Record<string, unknown> | null;
 };
 
 export type ClientPreferencesChanges = Partial<

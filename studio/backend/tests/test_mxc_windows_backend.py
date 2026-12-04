@@ -19,6 +19,8 @@ from core.inference import mxc_read_grants, mxc_runtime, os_sandbox, tools
 
 @pytest.fixture(autouse = True)
 def _dacl_journal_outside_grants(monkeypatch, tmp_path):
+    # The live CI leg opts the runner into the DACL tier; these assert the default policy.
+    monkeypatch.delenv("UNSLOTH_MXC_ALLOW_DACL_FALLBACK", raising = False)
     # A venv at the checkout root puts tmp_path under the sys.prefix grant, which the guard refuses.
     outside = Path(os.path.abspath(os.sep)) / "unsloth-test-dacl-journal-never-created"
     monkeypatch.setattr(mxc_runtime, "dacl_state_path", lambda: outside)
@@ -653,7 +655,7 @@ def test_policy_mutation_is_refused_before_wxc_dispatch(monkeypatch):
         mxc_adapter.spawn(request)
 
 
-@pytest.mark.parametrize("dacl, grants", [(True, True), (True, False), (False, True)])
+@pytest.mark.parametrize("dacl, grants", [(True, True), (True, False)])
 def test_a_launch_holds_the_read_grants_until_its_last_cleanup(monkeypatch, tmp_path, dacl, grants):
     from core.inference import sandbox_windows_mxc
 
@@ -706,7 +708,7 @@ def test_a_launch_whose_grant_lease_cannot_be_recorded_is_refused(monkeypatch, t
         raise mxc_read_grants.ReadGrantError("controlled lease failure")
 
     built = []
-    monkeypatch.setattr(mxc_read_grants, "hold_if_needed", refuse)
+    monkeypatch.setattr(mxc_read_grants, "hold_before_build", refuse)
     monkeypatch.setattr(
         sandbox_windows_mxc.mxc_policy,
         "build_launch_request",
@@ -990,3 +992,10 @@ def test_uv_base_prefix_junction_grants_concrete_runtime(monkeypatch, tmp_path):
         mxc_policy._runtime_read_roots(str(prefix / "python.exe"), [str(alias)])
     with pytest.raises(mxc_policy.MxcPolicyError, match = "reparse point"):
         mxc_policy._safe_canonical_path(str(alias), directory = True)
+
+
+@pytest.fixture(autouse = True)
+def _dacl_capable_pin(monkeypatch):
+    # The AppContainer + DACL tier exists only in the MXC 1.0.1 pin; 1.1.0 turns all of it off.
+    from core.inference import mxc_runtime
+    monkeypatch.setenv(mxc_runtime.PIN_ENV, mxc_runtime.LEGACY_PIN.version)

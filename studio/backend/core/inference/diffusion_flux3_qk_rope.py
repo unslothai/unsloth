@@ -17,6 +17,8 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 QK_NORM_ROPE_ENV = "UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE"
 # registry switch; strided and ConvRot paths call the helper without the swap
@@ -56,6 +58,7 @@ def reference_qk(x: Any, weight: Any, eps: float, cos: Any, sin: Any, out_dtype:
 
 
 @lru_cache(maxsize = None)
+@publishes_closure_globals
 def _kernel() -> Any:
     import triton
     import triton.language as tl
@@ -383,9 +386,7 @@ def _fused_one(norm: Any, x: Any, rotary: Any, out_dtype: Any) -> Optional[Any]:
 def qk_norm_rope(
     attn: Any, query: Any, key: Any, value_dtype: Any, image_rotary_emb: Any, rope_fn: Any
 ) -> tuple:
-    import torch
-
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         if enabled() and image_rotary_emb is not None:
             q = _fused_one(attn.norm_q, query, image_rotary_emb, value_dtype)
             if q is not None:
