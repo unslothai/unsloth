@@ -29,6 +29,7 @@ ROW_SHARDED_MARK = "_unsloth_fsdp2_row_sharded_embedding"
 ROW_SHARDED_ENV = "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING"
 # Engagement counters, read by tests.
 ROW_SHARDED_CALLS = {"forward": 0, "backward": 0, "plain": 0}
+_FSDP_FORWARD_HOOKS = ("_pre_forward_hook_handle", "_post_forward_hook_handle")
 
 
 def row_sharded_embedding_requested():
@@ -72,6 +73,10 @@ def row_sharded_embedding_problem(
         or getattr(placements[0], "dim", 0) != 0
     ):
         return f"placements {placements} (needs Shard(0))"
+    state = getattr(table, "_get_fsdp_state", None)
+    state = state() if state is not None else None
+    if state is None or not all(hasattr(state, n) for n in _FSDP_FORWARD_HOOKS):
+        return "this torch's FSDP2 forward hooks cannot be detached"
     return None
 
 
@@ -117,7 +122,7 @@ class _RowShardedLookup(torch.autograd.Function):
         owned = (every >= 0) & (local >= 0) & (local < rows)
         index = torch.where(owned, local, 0)
         partial = F.embedding(index, weight).to(out_dtype)
-        partial.mul_(owned.unsqueeze(-1).to(out_dtype))
+        partial.masked_fill_(~owned.unsqueeze(-1), 0)
         mine = _reduce_scatter(partial, group, world)[:n]
         ctx.save_for_backward(index, owned)
         ctx.group, ctx.world, ctx.n, ctx.longest = group, world, n, longest
@@ -145,16 +150,12 @@ class _RowShardedLookup(torch.autograd.Function):
         return out, None, None, None, None, None, None
 
 
-def _row_sharded_call(module, input, *args, **kwargs):
+def _row_sharded_forward(module, input):
     weight = module._parameters["weight"]
-    if args or kwargs or not hasattr(weight, "placements"):
-        # Gathered (generate / saves swap in the whole weight) or an unexpected call: the stock embedding.
+    if not hasattr(weight, "placements"):
+        # Generate / saves swap in the whole weight.
         ROW_SHARDED_CALLS["plain"] += 1
-        return F.embedding(
-            input,
-            _local(weight) if not hasattr(weight, "placements") else weight.full_tensor(),
-            module.padding_idx,
-        )
+        return F.embedding(input, weight, module.padding_idx)
     info = module.__dict__[ROW_SHARDED_MARK]
     local = weight.to_local()
     out = _RowShardedLookup.apply(
@@ -174,8 +175,7 @@ def install_row_sharded_embedding(
     mesh,
     param_dtype = None,
 ):
-    """Serve `table`'s lookups from its FSDP2 shard (see the module docstring). Bypasses the unit's forward hooks,
-    so FSDP2 never gathers it; returns the row range this rank owns."""
+    """Serve `table`'s lookups from its FSDP2 shard; returns the row range this rank owns."""
     import torch.distributed as dist
 
     weight = table._parameters["weight"]
@@ -189,10 +189,14 @@ def install_row_sharded_embedding(
     table.__dict__[ROW_SHARDED_MARK] = dict(
         lo = lo, group = group, world = world, dtype = param_dtype, rows = _local(weight).shape[0]
     )
+    # Only FSDP2's own forward hooks go (no gather); user hooks (NEFTune, require-grads) still run.
+    state = table._get_fsdp_state()
+    for name in _FSDP_FORWARD_HOOKS:
+        getattr(state, name).remove()
     cls = type(table)
     table.__class__ = type(
         f"RowSharded{cls.__name__}",
         (cls,),
-        {"__call__": _row_sharded_call, "__module__": __name__},
+        {"forward": _row_sharded_forward, "__module__": __name__},
     )
     return lo, lo + _local(weight).shape[0]

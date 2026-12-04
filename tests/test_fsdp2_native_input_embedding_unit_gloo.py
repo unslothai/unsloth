@@ -98,7 +98,10 @@ def _run_case(native, case):
         at_lookup.append(isinstance(table.weight, DTensor))
         return grad
 
+    lookup_hook_calls = [0]
+
     def _lookup_hook(module, args, output):
+        lookup_hook_calls[0] += 1
         if output.requires_grad:
             output.register_hook(_at_embedding_backward)
 
@@ -141,6 +144,7 @@ def _run_case(native, case):
     return {
         "row_calls": dict(row.ROW_SHARDED_CALLS) if row is not None else None,
         "table_unshards": unshards[0],
+        "lookup_hook_calls": lookup_hook_calls[0],
         "splits": counter[0] - before,
         "extra_units": len(model._unsloth_fsdp2_extra_units),
         "reshard_after_forward": bool(model._unsloth_fsdp2_layout.get("reshard_after_forward")),
@@ -312,6 +316,9 @@ def test_row_sharded_input_embedding_is_never_gathered_and_trains_alike(case):
         )
         assert r["row_calls"]["plain"] == 0, (rank, r["row_calls"])
         assert r["table_unshards"] == 0, (rank, r["table_unshards"])  # never all-gathered
+        # User forward hooks on the table (NEFTune, require-grads) still run.
+        assert r["lookup_hook_calls"] == s["lookup_hook_calls"] == n, (rank, r, s)
+        assert r["sharded_at_embedding_backward"] == [True] * n, rank
         assert s["table_unshards"] > 0, (rank, s["table_unshards"])
         assert r["losses"][0] == s["losses"][0], (rank, r["losses"], s["losses"])
         torch.testing.assert_close(
