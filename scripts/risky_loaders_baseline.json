@@ -862,6 +862,14 @@
       "file": "unsloth/models/rl.py",
       "rule": "dynamic-import",
       "sink": "import_module",
+      "digest": "59e72c01edb14c86",
+      "count": 1,
+      "reason": "Imports the fixed TRL tree-router modules listed in _ASYNC_GRPO_TRL_TREE_ROUTERS; no caller input selects the name."
+    },
+    {
+      "file": "unsloth/models/rl.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
       "digest": "705322645c08649e",
       "count": 1,
       "reason": "Prefix-bounded to trl.experimental.<name>; names come from walking the installed TRL package."
