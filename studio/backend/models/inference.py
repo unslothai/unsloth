@@ -2021,6 +2021,10 @@ class _InferenceRuntimeFields(BaseModel):
         False,
         description = "Default preserve_thinking value resolved for the active model family",
     )
+    reasoning_effort_default: Optional[str] = Field(
+        None,
+        description = "Default reasoning_effort level for the active model family, when it has one",
+    )
     supports_tools: bool = Field(
         False,
         description = "Whether model supports tool calling (web search, etc.)",

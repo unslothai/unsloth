@@ -3325,6 +3325,7 @@ def detect_reasoning_flags(
         "reasoning_effort_levels": [],
         "supports_preserve_thinking": False,
         "preserve_thinking_default": False,
+        "reasoning_effort_default": None,
         "supports_tools": False,
     }
     if not chat_template:
@@ -3356,6 +3357,9 @@ def detect_reasoning_flags(
         flags["supports_reasoning"] = True
         flags["reasoning_style"] = "enable_thinking_effort"
         flags["reasoning_effort_levels"] = effort_levels
+        # Qwen3.8 / Qwen4 templates fall back to high; Studio's medium would clamp down to low.
+        if "high" in effort_levels and _QWEN38_MODEL_RE.search(model_identifier or ""):
+            flags["reasoning_effort_default"] = "high"
         _log(
             f"{prefix}model supports reasoning "
             f"(enable_thinking + reasoning_effort: {effort_levels})"
@@ -9508,6 +9512,7 @@ class LlamaCppBackend:
         self._reasoning_effort_levels: list = []
         self._supports_preserve_thinking: bool = False
         self._preserve_thinking_default: bool = False
+        self._reasoning_effort_default: Optional[str] = None
         self._supports_tools: bool = False
         self._cache_type_kv: Optional[str] = None
         # Whether --split-mode tensor was applied on the active load.
@@ -10436,6 +10441,11 @@ class LlamaCppBackend:
     @property
     def preserve_thinking_default(self) -> bool:
         return self._preserve_thinking_default
+
+    @property
+    def reasoning_effort_default(self) -> Optional[str]:
+        """The model family's own default effort level when Studio's global default is not offered."""
+        return self._reasoning_effort_default
 
     @property
     def reasoning_default(self) -> bool:
@@ -22035,6 +22045,7 @@ class LlamaCppBackend:
         self._reasoning_default = True
         self._supports_preserve_thinking = False
         self._preserve_thinking_default = False
+        self._reasoning_effort_default = None
         self._supports_tools = False
         self._n_layers = None
         self._n_experts = None
@@ -22392,6 +22403,7 @@ class LlamaCppBackend:
                 self._reasoning_always_on = flags["reasoning_always_on"]
                 self._supports_preserve_thinking = flags["supports_preserve_thinking"]
                 self._preserve_thinking_default = flags["preserve_thinking_default"]
+                self._reasoning_effort_default = flags.get("reasoning_effort_default")
                 self._supports_tools = flags["supports_tools"]
         except Exception as e:
             logger.warning(f"Failed to read GGUF metadata: {e}")
@@ -33357,6 +33369,7 @@ class LlamaCppBackend:
                     self._reasoning_always_on = flags["reasoning_always_on"]
                     self._supports_preserve_thinking = flags["supports_preserve_thinking"]
                     self._preserve_thinking_default = flags["preserve_thinking_default"]
+                    self._reasoning_effort_default = flags.get("reasoning_effort_default")
                     self._supports_tools = flags["supports_tools"]
 
                     self._chat_template_file = tempfile.NamedTemporaryFile(
@@ -38375,6 +38388,7 @@ class LlamaCppBackend:
             self._reasoning_default = True
             self._supports_preserve_thinking = False
             self._preserve_thinking_default = False
+            self._reasoning_effort_default = None
             self._supports_tools = False
             self._cache_type_kv = None
             # Not a bare pid_is_running read: kills are async, so asking right after one answers its own latency.

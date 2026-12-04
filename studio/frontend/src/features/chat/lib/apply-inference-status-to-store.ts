@@ -27,7 +27,7 @@ import {
   recommendedValuesForPick,
   replayMaxTokensCap,
 } from "../presets/preset-policy";
-import { clampReasoningEffortToLevels } from "../provider-capabilities";
+import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   CHAT_REASONING_ENABLED_KEY,
   type ReasoningEffort,
@@ -264,7 +264,12 @@ export function applyActiveModelStatusToStore(
   const clampedReasoningEffort =
     reasoningStyle === "enable_thinking_effort" ||
     reasoningStyle === "reasoning_effort"
-      ? clampReasoningEffortToLevels(effortToClamp, reasoningEffortLevels)
+      ? reasoningEffortOnLoad(
+          effortToClamp,
+          reasoningEffortLevels,
+          status.reasoning_effort_default,
+          hydratingExistingModel && !options.adoptingExistingServerModel,
+        )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
     status.chat_template === undefined
