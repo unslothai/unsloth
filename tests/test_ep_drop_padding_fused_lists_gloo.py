@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trailing padding rows stay home under expert parallel for fused-call per-expert Linear lists too (zoo's
-load_in_4bit gpt-oss GptOssExpertsBnb4bit layout), not only for stacked experts. 2 gloo ranks vs one process."""
-
 import multiprocessing
 import os
 
