@@ -125,4 +125,3 @@ def test_changing_gpu_visibility_asks_again(server, monkeypatch):
     _probe(monkeypatch, runs = True, listing = _CUDA_LISTING, calls = calls)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     assert vr.engine_problem(str(server)) is None
-
