@@ -12385,11 +12385,16 @@ class LlamaCppBackend:
         self._gguf_tensor_table_cache = (key, result)
         return result
 
-    def _unloaded_nextn_bytes(self, model_path: Optional[str]) -> int:
+    def _unloaded_nextn_bytes(
+        self,
+        model_path: Optional[str],
+        *,
+        experts_only: bool = False,
+    ) -> int:
         """Bytes of the embedded NextN/MTP blocks llama.cpp leaves unloaded without
         ``--spec-type draft-mtp`` (nextn_flags marks them TENSOR_SKIP unless load_mtp).
         Only for architectures measured to skip them; 0 when unknown or unreadable."""
-        from core.inference.offload_layout import _BLOCK_RE
+        from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
 
         nextn = int(getattr(self, "_nextn_predict_layers", None) or 0)
         n_blocks = int(getattr(self, "_n_layers", None) or 0)
@@ -12412,7 +12417,11 @@ class LlamaCppBackend:
 
         def in_head(name: str) -> bool:
             match = _BLOCK_RE.match(name)
-            return bool(match) and int(match.group(1)) >= first
+            return (
+                bool(match)
+                and int(match.group(1)) >= first
+                and (not experts_only or bool(_MOE_EXPERT_RE.match(match.group(2))))
+            )
 
         try:
             return sum(
@@ -19596,6 +19605,7 @@ class LlamaCppBackend:
         kv_bytes: Callable[[int], float],
         mtp_bytes: Callable[[int], float],
         cc_bytes: Callable[..., float],
+        unloaded_expert_bytes: int = 0,
     ) -> int:
         if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
             return floor
@@ -19603,7 +19613,8 @@ class LlamaCppBackend:
             scan = self._gguf_tensor_scan(model_path)
         except Exception:
             scan = None
-        experts = int(scan[2]) if scan else 0
+        # subset_bytes already dropped an unloaded embedded head, its experts included.
+        experts = (int(scan[2]) if scan else 0) - max(0, int(unloaded_expert_bytes or 0))
         if experts <= 0:
             return floor
         for n_gpus, subset in subsets:
@@ -29886,6 +29897,13 @@ class LlamaCppBackend:
                                             kv_bytes = _kv_bytes,
                                             mtp_bytes = _mtp_bytes,
                                             cc_bytes = _cc_bytes,
+                                            unloaded_expert_bytes = (
+                                                self._unloaded_nextn_bytes(
+                                                    model_path, experts_only = True
+                                                )
+                                                if _nextn_unloaded
+                                                else 0
+                                            ),
                                         )
                                         if _moe_ctx > effective_ctx:
                                             logger.info(
