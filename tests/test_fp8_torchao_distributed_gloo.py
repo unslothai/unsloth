@@ -149,7 +149,11 @@ def _fsdp_case(native, rank, shard_frozen):
     return res
 
 
-def _fsdp_sharded_case(native, rank):
+def _fsdp_sharded_case(
+    native,
+    rank,
+    ignore_one = False,
+):
     """UNSLOTH_FSDP2_SHARD_PACKED=1 on the sharded layout: each rank keeps half of every FP8 weight's
     codes and scales, the gathered weights are bitwise the loaded ones and train like one process."""
     from torch.distributed.tensor import DTensor
@@ -162,8 +166,14 @@ def _fsdp_sharded_case(native, rank):
         names[id(p)]: (p.qdata.view(torch.uint8).clone(), p.scale.clone(), p.qdata.numel())
         for p in _fp8_weights(model)
     }
-    cfg = native.FSDP2Config(param_dtype = torch.float32, shard_frozen = True)
+    kept = _fp8_weights(model)[0] if ignore_one else None
+    cfg = native.FSDP2Config(
+        param_dtype = torch.float32,
+        shard_frozen = True,
+        ignored_params = {kept} if ignore_one else None,
+    )
     model = native.shard_model(model, cfg)
+    kept_name = names[id(kept)] if ignore_one else None
     weights = {
         n: p
         for n, p in model.named_parameters()
@@ -192,6 +202,9 @@ def _fsdp_sharded_case(native, rank):
         "bitwise": bitwise,
         "loss": loss.item(),
         "grad_diff": _grad_diff(model, want),
+        "kept_replicated": kept_name is not None
+        and kept_name not in weights
+        and not isinstance(dict(model.named_parameters())[kept_name], DTensor),
     }
 
 
@@ -307,7 +320,7 @@ def _worker(rank, world, port, out, kind, arg):
         if kind == "fsdp":
             res = _fsdp_case(_load_native(), rank, arg)
         elif kind == "fsdp_sharded":
-            res = _fsdp_sharded_case(_load_native(), rank)
+            res = _fsdp_sharded_case(_load_native(), rank, arg)
         elif kind == "fsdp_other":
             res = _fsdp_other_case(_load_native(), rank, arg)
         else:
@@ -374,10 +387,17 @@ def test_fsdp2_keeps_float8tensor_replicated_and_matches_one_process(shard_froze
         assert r["grad_diff"] < 1e-5, (rank, r)
 
 
-def test_fsdp2_shards_float8tensor_when_asked_and_matches_one_process():
-    results = _run("fsdp_sharded", None)
+@pytest.mark.parametrize("ignore_one", [False, True])
+def test_fsdp2_shards_float8tensor_when_asked_and_matches_one_process(ignore_one):
+    results = _run("fsdp_sharded", ignore_one)
     for rank, r in results.items():
         assert r["wrap"] == "ok", (rank, r)
+        if ignore_one:
+            # A weight in FSDP2Config.ignored_params stays replicated.
+            assert r["kept_replicated"], (rank, r)
+            assert r["fp8_sharded"] == r["fp8_total"] - 1 > 0, (rank, r)
+            assert r["grad_diff"] < 1e-5, (rank, r)
+            continue
         assert r["fp8_sharded"] == r["fp8_total"] > 0, (rank, r)
         assert 2 * r["codes_local"] == r["codes_total"], (rank, r)  # half of every weight per rank
         assert r["bitwise"] == r["fp8_total"], (

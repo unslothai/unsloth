@@ -2843,7 +2843,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             # load_in_fp8's torchao Float8Tensor: sharded through its own all-gather hooks (fsdp2_float8).
             torchao_fp8 = _shardable_float8_tensors(
                 model, fp8, units + list(extra_units), _shard_world(mesh)
-            )
+            ) - set(config.ignored_params or ())
             fp8 = {p for p in fp8 if not _is_torchao_float8_weight(p)}
             candidates = packed | fp8
             if shard_packed is None:
