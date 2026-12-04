@@ -25,6 +25,7 @@ NAMES = (
     "_text_prepended_position_ids",
     "_packing_honored",
     "_unsloth_async_grpo_lm_head",
+    "_async_grpo_mark_tree_routed",
 )
 
 
@@ -155,6 +156,39 @@ def test_backbone_that_leaks_across_sequences_is_refused():
     ns = _load()
     with pytest.raises(ValueError, match = "attend to each other"):
         ns["_unsloth_async_grpo_lm_head"](_fake_fused_head, "fused_lm_head")(_LeakyLM())
+
+
+def test_model_trl_tree_routes_is_left_to_trl():
+    # TRL >= 1.20 patches Qwen4-Exp / Qwen4-MoE (sdpa) and Inkling 2 (eager) layers to follow each sample's path,
+    # then sets that attention instead of its tree kernel: the position_ids self-test does not apply.
+    ns = _load()
+    calls = []
+
+    def patch_tree_model(model):
+        calls.append(model)
+        return isinstance(model, _LeakyLM)
+
+    router = ns["_async_grpo_mark_tree_routed"](patch_tree_model)
+    other = types.SimpleNamespace()
+    assert router(other) is False and not hasattr(other, "_unsloth_trl_tree_routed")
+    model = _LeakyLM()
+    assert router(model) is True and model._unsloth_trl_tree_routed is True
+    ns["_unsloth_async_grpo_lm_head"](_fake_fused_head, "fused_lm_head", "tree_fa3")(model)
+    pos = torch.tensor([[0, 1, 2, 0, 1]])
+    out = model.forward(position_ids = pos, fused_lm_head = True)
+    assert out["position_ids"] is pos
+    # Without TRL's routing the same backbone is still refused.
+    with pytest.raises(ValueError, match = "attend to each other"):
+        ns["_unsloth_async_grpo_lm_head"](_fake_fused_head, "fused_lm_head", "tree_fa3")(_LeakyLM())
+
+
+def test_trl_tree_routers_are_wrapped_once():
+    src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
+    assert '("trl.kernels.tree_qwen4_exp", "patch_tree_qwen4_exp")' in src
+    assert '("trl.kernels.tree_inkling2", "patch_tree_inkling2")' in src
+    ns = _load()
+    router = ns["_async_grpo_mark_tree_routed"](lambda model: True)
+    assert router._unsloth_tree_routed is True
 
 
 def test_self_test_restores_training_mode():

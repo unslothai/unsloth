@@ -6433,6 +6433,28 @@ def _unsloth_patch_tree_recurrent(original):
     return patch_tree_recurrent
 
 
+# TRL >= 1.20 patches these models' own layers to follow each sample's path in a tree-packed row, and then sets the
+# attention they pack under (sdpa / eager) instead of its tree attention kernel.
+_ASYNC_GRPO_TRL_TREE_ROUTERS = (
+    ("trl.kernels.tree_qwen4_exp", "patch_tree_qwen4_exp"),
+    ("trl.kernels.tree_inkling2", "patch_tree_inkling2"),
+)
+
+
+def _async_grpo_mark_tree_routed(original):
+    @functools.wraps(original)
+    def router(model, *args, **kwargs):
+        routed = original(model, *args, **kwargs)
+        if routed:
+            for candidate in (model, getattr(model, "get_base_model", lambda: None)()):
+                if candidate is not None:
+                    candidate._unsloth_trl_tree_routed = True
+        return routed
+
+    router._unsloth_tree_routed = True
+    return router
+
+
 def _unsloth_async_grpo_lm_head(
     original,
     flag,
@@ -6470,6 +6492,12 @@ def _unsloth_async_grpo_lm_head(
             attn = str(getattr(config, "_attn_implementation", None) or "")
             if tree_attention is not None and attn == tree_attention:
                 # TRL's own tree attention routes every segment along its path; it runs only on its GPU kernel.
+                return
+            if getattr(model, "_unsloth_trl_tree_routed", False) or getattr(
+                target, "_unsloth_trl_tree_routed", False
+            ):
+                # TRL patched this model's own layers to follow each sample's path (Qwen4-Exp / Qwen4-MoE under sdpa,
+                # Inkling 2 under eager), so its packed rows never rely on position_ids resets.
                 return
             if "flash" in attn and not is_vlm:
                 # Varlen flash attention reads sequence boundaries from position_ids, as TRL expects; TRL builds
@@ -7239,6 +7267,14 @@ def patch_trl_async_grpo():
         )
     elif callable(getattr(async_module, "patch_tree_gdn", None)):
         async_module.patch_tree_gdn = _unsloth_patch_tree_gdn(async_module.patch_tree_gdn)
+    for module_name, function_name in _ASYNC_GRPO_TRL_TREE_ROUTERS:
+        try:
+            kernel_module = importlib.import_module(module_name)
+        except Exception:
+            continue
+        router = getattr(kernel_module, function_name, None)
+        if callable(router) and not getattr(router, "_unsloth_tree_routed", False):
+            setattr(kernel_module, function_name, _async_grpo_mark_tree_routed(router))
     tree_attention = getattr(async_module, "TREE_ATTENTION", None)
     for name, flag in heads:
         setattr(
