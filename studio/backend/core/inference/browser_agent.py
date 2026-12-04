@@ -424,6 +424,8 @@ _LOCAL_SUFFIXES = (
 _STUDIO_PORTS = range(8888, 8909)
 _ASSIGNED_PORTS = 32768
 _FENCE = "untrusted_web_content"
+BROWSER_CONTENT_OPEN = f"<{_FENCE}>\n"
+BROWSER_CONTENT_CLOSE = f"\n</{_FENCE}>\n"
 # Google's country domains, not google.com.evil.example; mirrored in features/browser/address.ts.
 _GOOGLE_HOST = r"google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})"
 
@@ -991,7 +993,11 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
     if text:
         page.append(text)
     joined = "\n".join(page)
-    body = f"<{_FENCE}>\n{_fenced(joined)}\n</{_FENCE}>\n{_UNTRUSTED_NOTE}" if page else "Done."
+    body = (
+        f"{BROWSER_CONTENT_OPEN}{_fenced(joined)}{BROWSER_CONTENT_CLOSE}{_UNTRUSTED_NOTE}"
+        if page
+        else "Done."
+    )
     if name == BROWSER_SCREENSHOT:
         return _with_screenshot(body, result.get("image"))
     return body
