@@ -99,8 +99,9 @@ def test_old_build_that_exits_1_on_help_still_counts_as_starting(server, monkeyp
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda *a, **k: subprocess.CompletedProcess(a[0], 1, "usage: sd-server [options]\nstable-diffusion.cpp", ""),
+        lambda *a, **k: subprocess.CompletedProcess(
+            a[0], 1, "usage: sd-server [options]\nstable-diffusion.cpp", ""
+        ),
     )
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda binary, *args: _CUDA_LISTING)
     assert vr.engine_problem(str(server)) is None
-
