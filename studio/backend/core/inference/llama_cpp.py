@@ -123,7 +123,6 @@ from core.inference.llama_server_args import (
     _CACHE_RAM_FLAGS,
     _CACHE_TYPE_K_FLAGS,
     _CACHE_TYPE_V_FLAGS,
-    _CTX_CHECKPOINTS_FLAGS,
     _DEVICE_FLAGS,
     _GPU_LAYER_FLAGS,
     _LAYER_OFFLOAD_FLAGS,
@@ -25847,26 +25846,18 @@ class LlamaCppBackend:
 
     @staticmethod
     def _retry_cache_tuning_flags(
-        cmd: list[str],
-        *,
-        cache_ram: Optional[int],
-        ctx_checkpoints: Optional[int],
-        server_caps: Mapping[str, Any],
+        cmd: list[str], *, cache_ram: Optional[int], server_caps: Mapping[str, Any]
     ) -> list[str]:
         """Skips cache flags already in cmd; appended ones would win the last-wins parse."""
         # Short spellings state the setting too; appending after one would clobber the user's value.
         stated = {_flag_name(str(token)) for token in cmd}
-        flags: list[str] = []
         if (
             cache_ram is None
             and server_caps.get("supports_cache_ram")
             and not (_CACHE_RAM_FLAGS & stated)
         ):
-            flags.extend(["--cache-ram", "0"])
-        checkpoints_flag = server_caps.get("ctx_checkpoints_flag")
-        if ctx_checkpoints is None and checkpoints_flag and not (_CTX_CHECKPOINTS_FLAGS & stated):
-            flags.extend([str(checkpoints_flag), "0"])
-        return flags
+            return ["--cache-ram", "0"]
+        return []
 
     @staticmethod
     def _without_flag_pairs(cmd: list[str], pairs: list[str]) -> list[str]:
@@ -33491,14 +33482,9 @@ class LlamaCppBackend:
                 else:
                     self._api_key = None
 
-                # Windows discrete full offload: drop host-RAM KV checkpoints but keep prompt cache; not on iGPUs, where --cache-ram 0 also drops --cache-idle-slots
+                # Windows discrete full offload: --cache-ram 0, not on iGPUs where it also drops --cache-idle-slots.
+                # Never --ctx-checkpoints 0: a hybrid or SWA model would re-read the whole prompt every turn.
                 _cache_flags_emitted: list[str] = []
-                # llama.cpp reads env before argv, so an appended 0 would override the operator's value.
-                _ctx_checkpoints_owned = (
-                    ctx_checkpoints
-                    if ctx_checkpoints is not None
-                    else _env_ctx_checkpoints_override()
-                )
                 # extra_args, not the memory policy's list: that one is built later, and
                 # a gpu_ids pin is the case _strip_device_extra_args removes the flag in.
                 # The env twin counts too: only an explicit gpu_ids clears
@@ -33529,8 +33515,8 @@ class LlamaCppBackend:
                 elif _shared_memory_offload:
                     logger.info(
                         "Keeping the llama-server prompt cache: this load offloads to a GPU "
-                        "that shares system memory, so --cache-ram 0 and --ctx-checkpoints 0 "
-                        "would remove prefix reuse without saving a transfer."
+                        "that shares system memory, so --cache-ram 0 would remove prefix "
+                        "reuse without saving a transfer."
                     )
                 elif sys.platform == "win32" and full_offload_tuning_active:
                     unsupported_cache_flags: list[str] = []
@@ -33541,12 +33527,6 @@ class LlamaCppBackend:
                         _cache_flags_emitted.extend(["--cache-ram", "0"])
                     else:
                         unsupported_cache_flags.append("--cache-ram")
-                    if _ctx_checkpoints_owned is not None:
-                        pass
-                    elif server_caps.get("ctx_checkpoints_flag"):
-                        _cache_flags_emitted.extend([str(server_caps["ctx_checkpoints_flag"]), "0"])
-                    else:
-                        unsupported_cache_flags.append("--ctx-checkpoints")
                     cmd.extend(_cache_flags_emitted)
                     if unsupported_cache_flags:
                         logger.info(
@@ -33574,13 +33554,7 @@ class LlamaCppBackend:
                 _auto_ckpt_emitted: list[str] = []
 
                 def _emit_auto_ctx_checkpoints(command: list[str]) -> list[str]:
-                    """Append the automatic cap unless the Windows tuning already zeroed it."""
                     if _auto_ctx_checkpoints is None:
-                        return []
-                    if any(
-                        _flag_name(str(token)) in _CTX_CHECKPOINTS_FLAGS
-                        for token in _cache_flags_emitted
-                    ):
                         return []
                     pair = [
                         str(server_caps["ctx_checkpoints_flag"]),
@@ -36194,7 +36168,7 @@ class LlamaCppBackend:
                                     gpu_indices = _remaining,
                                 )
                             )
-                            # Off first, or the cap reads as user-typed and is not zeroed.
+                            # Off first, so the re-decided cap replaces the old pair instead of stacking on it.
                             if _auto_ckpt_emitted:
                                 cmd = self._without_flag_pairs(cmd, _auto_ckpt_emitted)
                                 _auto_ckpt_emitted = []
@@ -36204,14 +36178,12 @@ class LlamaCppBackend:
                                 _cache_flags_emitted = []
                                 logger.info(
                                     "Retry lands on a GPU that shares system memory: dropped "
-                                    "--cache-ram 0 and --ctx-checkpoints 0 so the prompt cache "
-                                    "survives."
+                                    "--cache-ram 0 so the prompt cache survives."
                                 )
                             elif not _retry_shared and not _cache_flags_emitted:
                                 _retry_flags = self._retry_cache_tuning_flags(
                                     cmd,
                                     cache_ram = cache_ram,
-                                    ctx_checkpoints = _ctx_checkpoints_owned,
                                     server_caps = server_caps,
                                 )
                                 if _retry_flags:
