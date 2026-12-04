@@ -566,16 +566,19 @@ _S2_PRODUCT_FMA = {torch.float32: True, torch.float16: False, torch.bfloat16: Fa
 
 
 def bump_versions(tensors):
-    """The kernels write weights through raw pointers: bump their autograd version counters as an in-place torch op
-    would, so a graph saved before the step refuses to backward instead of reading the new weights. One tensor at a
-    time (torch < 2.5 takes a single tensor); a tensor without a counter (inference mode) is skipped."""
+    """Bump autograd versions of weights the kernels wrote through raw pointers, as an in-place op would."""
     increment = getattr(torch.autograd.graph, "increment_version", None)
     if increment is None:
         return
+    try:
+        increment(list(tensors))  # torch >= 2.5 takes a list
+        return
+    except Exception:
+        pass
     for t in tensors:
         try:
             increment(t)
-        except Exception:
+        except Exception:  # no counter (inference tensor)
             pass
 
 
