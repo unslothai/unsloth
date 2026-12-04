@@ -60,6 +60,7 @@ __all__ = [
     "is_gguf_packed_model",
     "stamp_lora_gguf_base",
     "lora_gguf_base_note",
+    "fuse_hf_lora_gguf_halves",
     "densify_gguf_packed_model",
 ]
 
@@ -2126,7 +2127,15 @@ def stamp_lora_gguf_base(
         return False
 
 
-def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
+def _write_stamped_gguf(
+    gguf,
+    path,
+    tmp,
+    identity,
+    stem,
+    repo,
+    fused = None,
+):
     reader = gguf.GGUFReader(path)
     arch = _gguf_field_value(reader.fields["general.architecture"], gguf)
     writer = gguf.GGUFWriter(tmp, arch = arch, endianess = reader.endianess)
@@ -2136,7 +2145,9 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
         writer.add_custom_alignment(int(_gguf_field_value(alignment, gguf)))
     for field in reader.fields.values():
         name = field.name
-        if name.startswith(("GGUF.", "general.base_model.", "adapter.unsloth.")) or name in (
+        if name.startswith(
+            ("GGUF.",) + (("general.base_model.", "adapter.unsloth.") if identity else ())
+        ) or name in (
             "general.architecture",
             "general.alignment",
         ):
@@ -2146,6 +2157,9 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
             gguf.GGUFValueType(int(field.types[-1])) if kind == gguf.GGUFValueType.ARRAY else None
         )
         writer.add_key_value(name, _gguf_field_value(field, gguf), kind, sub_type = sub_type)
+    if identity is None:
+        _write_lora_tensors(writer, _lora_tensors_on_fused_base(reader, fused, gguf))
+        return
     writer.add_uint32("general.base_model.count", 1)
     writer.add_string("general.base_model.0.name", stem)
     if repo is not None:
@@ -2156,7 +2170,10 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
         writer.add_string("adapter.unsloth.base_gguf.sha256", identity["sha256"])
     if repo is not None:
         writer.add_string("adapter.unsloth.base_gguf.repo", repo)
-    tensors = _lora_tensors_on_fused_base(reader, identity.get("fused"), gguf)
+    _write_lora_tensors(writer, _lora_tensors_on_fused_base(reader, identity.get("fused"), gguf))
+
+
+def _write_lora_tensors(writer, tensors):
     for name, data, kind in tensors:
         writer.add_tensor_info(name, data.shape, data.dtype, data.nbytes, kind)
     writer.write_header_to_file()
@@ -2166,6 +2183,110 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
         # Bytes as stored: the writer swaps non-byte arrays to its order, so a big-endian file would swap twice.
         writer.write_tensor_data(data.reshape(-1).view("uint8"))
     writer.close()
+
+
+_HF_FUSED_HALVES = {
+    "qwen4exp": (
+        ("attn_qkv_gate.weight", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"), True),
+        ("ssm_beta_alpha.weight", ("linear_attn.in_proj_b", "linear_attn.in_proj_a"), True),
+        (
+            "hc_attn_down_inject.weight",
+            (
+                "attn_hyper_connection.input_mix_weight_down",
+                "attn_hyper_connection.block_inject_weight",
+            ),
+            False,
+        ),
+        (
+            "hc_ffn_down_inject.weight",
+            (
+                "mlp_hyper_connection.input_mix_weight_down",
+                "mlp_hyper_connection.block_inject_weight",
+            ),
+            False,
+        ),
+    ),
+}
+
+
+def _hf_fused_rows(model, arch):
+    import re
+
+    halves = _HF_FUSED_HALVES.get(arch)
+    if not halves:
+        return {}
+    modules = dict(model.named_modules())
+    layers = {}
+    for name in modules:
+        match = re.fullmatch(r"(.*(?:^|\.)layers\.(\d+))", name)
+        if match and "visual" not in name and "mtp" not in name:
+            layers[int(match.group(2))] = match.group(1)
+
+    def rows(module):
+        module = getattr(module, "base_layer", module)
+        value = getattr(module, "out_features", None)
+        return int(value) if isinstance(value, int) else None
+
+    fused = {}
+    for index, prefix in sorted(layers.items()):
+        linear = f"{prefix}.linear_attn" in modules
+        for leaf, (first, second), linear_only in halves:
+            if linear_only and not linear:
+                continue
+            pair = [rows(modules.get(f"{prefix}.{first}")), rows(modules.get(f"{prefix}.{second}"))]
+            if None not in pair:
+                fused[f"blk.{index}.{leaf}"] = pair
+    return fused
+
+
+def _gguf_arch_and_tensor_names(gguf, path):
+    # Own frame: a field view keeps the file mapped, and Windows refuses os.replace on a mapped file.
+    reader = gguf.GGUFReader(path)
+    field = reader.fields.get("general.architecture")
+    arch = str(_gguf_field_value(field, gguf)) if field is not None else None
+    return arch, {str(t.name) for t in reader.tensors}
+
+
+def fuse_hf_lora_gguf_halves(path, model):
+    if os.environ.get("UNSLOTH_LORA_GGUF_FUSE", "1") == "0":
+        return 0
+    import gguf
+
+    arch, names = _gguf_arch_and_tensor_names(gguf, path)
+    fused = _hf_fused_rows(model, arch)
+    if not fused:
+        return 0
+
+    def adapted(name):
+        index, leaf = _block_leaf(name)
+        return any(
+            f"blk.{index}.{half.partition('.')[0]}.weight.lora_a" in names
+            for half in _FUSED_ROW_SPLITS[leaf][:2]
+        )
+
+    fused = {name: rows for name, rows in fused.items() if adapted(name)}
+    if not fused:
+        return 0
+    import shutil
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(
+        prefix = "." + os.path.basename(os.fspath(path)) + ".",
+        suffix = ".fused",
+        dir = os.path.dirname(os.path.abspath(os.fspath(path))),
+    )
+    os.close(fd)
+    try:
+        _write_stamped_gguf(gguf, path, tmp, None, None, None, fused = fused)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return len(fused)
 
 
 def _lora_tensors_on_fused_base(reader, fused, gguf):
