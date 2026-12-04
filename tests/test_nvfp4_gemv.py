@@ -179,7 +179,6 @@ def test_kill_switches_and_row_cap(N, live_env, monkeypatch):
 
 
 def test_old_triton_caps_the_per_gpu_rows_at_four(N, live_env, monkeypatch):
-    # Triton < 3.3 runs the 4-row bucket with half the K step, which lost to main's route past 4 rows on T4.
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(128, 256)
     X = torch.randn(9, 256, device = "cuda", dtype = dtype)
@@ -190,7 +189,7 @@ def test_old_triton_caps_the_per_gpu_rows_at_four(N, live_env, monkeypatch):
         live_env()
         assert N._gemv_ok(X[:last], packed, scale, gs), old
         assert not N._gemv_ok(X[: last + 1], packed, scale, gs), old
-    # an explicit row cap is the user's choice and stays as set
+    # an explicit UNSLOTH_NVFP4_GEMV cap overrides the old-Triton limit
     monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", "8")
     live_env()
     assert N._gemv_ok(X[:8], packed, scale, gs)

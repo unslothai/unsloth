@@ -779,8 +779,7 @@ _GEMV_CFG = {
 }
 
 
-# Triton < 3.3 spills registers on the 4 x 4 x 512 tile: half the K step there. That tile then lost to main's route
-# past 4 rows on T4 (torch 2.6: 0.72-0.86x at 5-8 rows, 1.6-1.7x at 1-4), so the per-GPU cap stops at 4 rows.
+# Triton < 3.3 spills registers on the 4x4x512 tile (BK halved), which loses to main's route past 4 rows on T4.
 _GEMV_OLD_TRITON = tuple(int(v) for v in triton.__version__.split(".")[:2] if v.isdigit()) < (3, 3)
 _GEMV_OLD_TRITON_MAX_ROWS = 4
 
