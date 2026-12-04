@@ -479,31 +479,10 @@ LOCAL_DELETE_SOURCES = frozenset({"models_dir", "lmstudio", "custom", "ollama", 
 
 
 def _nested_training_gguf(folder: Path) -> Optional[str]:
-    """The GGUF a training start picks in a folder that keeps its quants in subfolders (UD-IQ1_S/...-00001-of-00002.gguf):
-    the same ranking as the HF cache lookup the start uses, over this folder only."""
-    from utils.models.model_config import (
-        _extract_quant_label,
-        _is_big_endian_gguf_path,
-        _is_imatrix_path,
-        _is_mmproj,
-        _is_mtp_drafter,
-        _iter_gguf_files,
-        _pick_best_gguf,
-        detect_gguf_model,
-    )
+    """The GGUF a training start picks from a folder keeping its quants in subfolders (UD-IQ1_S/...-00001-of-00002.gguf)."""
+    from utils.models.model_config import _main_gguf_rel_files, _pick_best_gguf, detect_gguf_model
 
-    names = []
-    for f in _iter_gguf_files(folder, recursive = True):
-        rel = f.relative_to(folder).as_posix()
-        if (
-            _is_mmproj(f.name)
-            or _is_mtp_drafter(rel)
-            or _is_imatrix_path(f.name)
-            or _is_big_endian_gguf_path(rel, _extract_quant_label(rel))
-        ):
-            continue
-        names.append(rel)
-    best = _pick_best_gguf(names) if names else None
+    best = _pick_best_gguf(_main_gguf_rel_files(folder))
     return detect_gguf_model(str(folder / best), model_root = str(folder)) if best else None
 
 
