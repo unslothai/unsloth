@@ -16,9 +16,7 @@ from unsloth.kernels import fp8
 DEVICE = real_accelerator_type() or "cpu"
 
 HIP = torch.version.hip is not None
-needs_gpu = pytest.mark.skipif(
-    not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU"
-)
+needs_gpu = pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU")
 BLOCK = 16
 
 
