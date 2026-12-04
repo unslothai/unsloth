@@ -2207,18 +2207,16 @@ _HF_FUSED_HALVES = {
             False,
         ),
     ),
-    # llama.cpp fuses these since its 2026-11-12 converter; published Qwen3.5 GGUFs before that keep them split.
+    # Fused by llama.cpp converters from 2026-11-12; older published Qwen3.5 GGUFs keep them split.
     "qwen35": (
         ("attn_qkv_gate.weight", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"), True),
         ("ssm_beta_alpha.weight", ("linear_attn.in_proj_b", "linear_attn.in_proj_a"), True),
     ),
 }
-# Bases on the Hub keep the split names, newer conversions fuse: the split LoRA stays, the fused one goes beside it.
 _HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35",))
 
 
 def fused_lora_gguf_sibling(path):
-    """`x-lora-f16.gguf` -> `x-lora-f16-fused.gguf`: the LoRA for a base GGUF whose GDN projections are fused."""
     stem, ext = os.path.splitext(os.fspath(path))
     return f"{stem}-fused{ext or '.gguf'}"
 
@@ -2266,8 +2264,6 @@ def fuse_hf_lora_gguf_halves(
     model,
     sibling = False,
 ):
-    """Merge the LoRA halves of fused base tensors in place, or (sibling = True, archs whose Hub bases are split)
-    into `fused_lora_gguf_sibling(path)`, leaving `path` as written. Returns the number of fused tensors."""
     if os.environ.get("UNSLOTH_LORA_GGUF_FUSE", "1") == "0":
         return 0
     import gguf
@@ -2277,7 +2273,7 @@ def fuse_hf_lora_gguf_halves(
         return 0
     dest = fused_lora_gguf_sibling(path) if sibling else path
     if sibling:
-        # A sibling left by an earlier save to this path would pair stale weights with the new split LoRA.
+        # Drop a sibling from an earlier save; it would pair stale weights with this split LoRA.
         try:
             os.remove(dest)
         except FileNotFoundError:
