@@ -3,29 +3,22 @@
 
 """Frozen load_in_fp8 weights (torchao Float8Tensor) sharded by native FSDP2.
 
-torchao's Float8Tensor implements only the ops its linear needs, and no FSDP2 all-gather extension, so
-fully_shard cannot shard it (aten.new_zeros / a block-scaled dim-0 split fail) and it used to stay
-replicated: every rank held the whole FP8 base. `ShardableFloat8Tensor` is a Float8Tensor that adds
-what fully_shard needs: a dim-0 split / slice / new_zeros / copy_ that keep the rows of each scale block
-together, and all-gather hooks that send the float8 codes as bytes plus their scales, and rebuild a
-Float8Tensor (this class) from the gathered pieces. The gathered weight is bitwise the original one, so
-the linear (torchao's or Unsloth's fp8 kernels, which check isinstance(W, Float8Tensor)) computes
-exactly as on one GPU. Saves gather the codes and scales the same way and hand back a plain Float8Tensor.
+torchao's Float8Tensor lacks the ops fully_shard needs (aten.new_zeros, a block-safe dim-0 split) and an
+FSDP2 all-gather extension. ShardableFloat8Tensor adds both: dim-0 split / slice / new_zeros / copy_ keep
+each scale block's rows together, and the all-gather sends codes as bytes plus scales, rebuilding a
+bitwise-identical Float8Tensor subclass (Unsloth's fp8 kernels check isinstance).
 
-Eligible: frozen, 2D or 3D, a scale of the same rank whose dim 0 divides the weight's (per-row,
-per-block such as 128 x 128, per-expert), and dim 0 a multiple of world x rows per scale block (even
-shards, whole blocks on every rank). Everything else keeps the old replicated path."""
+Eligible: frozen, 2D / 3D, scale of the same rank whose dim 0 tiles the weight's, and dim 0 a multiple
+of world x rows per scale block. Everything else stays replicated."""
 
 import torch
 
 __all__ = [
     "float8_tensor_class",
     "shardable_float8_class",
-    "is_torchao_float8_tensor",
     "is_shardable_float8",
     "float8_shard_problem",
     "make_float8_shardable",
-    "float8_storage_bytes",
     "gather_full_float8",
 ]
 
@@ -36,14 +29,6 @@ def float8_tensor_class():
     except Exception:
         return None
     return Float8Tensor
-
-
-def is_torchao_float8_tensor(t):
-    cls = float8_tensor_class()
-    if cls is None:
-        return False
-    local = getattr(t, "_local_tensor", t)
-    return isinstance(local, cls)
 
 
 def _rows_per_scale(qdata, scale):
@@ -284,18 +269,6 @@ def float8_shard_problem(param, world):
     if qdata.shape[0] % (world * r):
         return f"dim 0 ({qdata.shape[0]}) is not a multiple of {world} ranks x {r} rows per scale block"
     return None
-
-
-def float8_storage_bytes(param):
-    """Bytes a Float8Tensor really holds (codes + scales); its element_size() is the high-precision dtype's."""
-    local = getattr(param, "_local_tensor", param)
-    qdata, scale = getattr(local, "qdata", None), getattr(local, "scale", None)
-    if not isinstance(qdata, torch.Tensor):
-        return None
-    total = qdata.numel() * qdata.element_size()
-    if isinstance(scale, torch.Tensor):
-        total += scale.numel() * scale.element_size()
-    return total
 
 
 def make_float8_shardable(model, params):
