@@ -4062,7 +4062,21 @@ def _keep_base_wanted(layer, experts):
         return False
     if not keep_base_enabled() or not getattr(layer, "gradient_checkpointing", False):
         return False
-    return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
+    param = experts._parameters.get("gate_up_proj")
+    return type(param).__name__ == "Params4bit" or _packed_keeps_base(param)
+
+
+def _packed_keeps_base(param):
+    # Packed expert stacks (GGUF, NVFP4, MXFP8, FP8 block) keep their base outputs only with a zoo that has
+    # kept_packed_mm; legacy MXFP4 stacks are not packed_experts params and have no keep path.
+    if param is None or getattr(param, "requires_grad", True):
+        return False
+    try:
+        from unsloth_zoo.packed_experts import is_new_packed_expert_param
+        from unsloth_zoo.temporary_patches.moe_gc_keep_base import kept_packed_mm  # noqa: F401
+    except Exception:
+        return False
+    return bool(is_new_packed_expert_param(param))
 
 
 def _checkpoint_plan_pending(layer, traced = False):

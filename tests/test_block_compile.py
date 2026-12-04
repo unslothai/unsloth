@@ -2658,6 +2658,84 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
     assert not outside(forced)
 
 
+def test_checkpointed_packed_experts_leave_the_block_for_keep_base(monkeypatch):
+    M = _load()
+
+    class PackedParam(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(
+            self,
+            packed,
+            frozen = True,
+        ):
+            super().__init__()
+            weight = torch.zeros(2, 4, 4)
+            cls = PackedParam if packed else torch.nn.Parameter
+            self.gate_up_proj = cls(weight, requires_grad = not frozen)
+
+        def forward(self, x):
+            return x * 2
+
+    def layer(
+        packed,
+        checkpointed = True,
+        frozen = True,
+    ):
+        out = torch.nn.Module()
+        out.gradient_checkpointing = checkpointed
+        out.mlp = torch.nn.Module()
+        out.mlp.experts = ToyExperts(packed, frozen)
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    packed = types.ModuleType("unsloth_zoo.packed_experts")
+    packed.is_new_packed_expert_param = lambda param: isinstance(param, PackedParam)
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: os.environ.get("UNSLOTH_MOE_GC_KEEP_BASE", "1") != "0"
+    keep_base.kept_packed_mm = lambda *args: None
+    for module in (new_zoo, packed, keep_base):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+        "UNSLOTH_MOE_GC_KEEP_BASE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.delitem(sys.modules, "unsloth.models._utils", raising = False)
+    cases = {
+        (True, True, True): True,  # frozen packed stack in a checkpointed layer
+        (True, False, True): False,  # kept layer: no replay to save
+        (True, True, False): False,  # trainable stack: no keep path
+        (False, True, True): False,  # plain 16-bit stack: stays compiled
+    }
+    for (is_packed, checkpointed, frozen), expected in cases.items():
+        probe = layer(is_packed, checkpointed, frozen)
+        assert M._experts_may_move(probe) is expected
+        M._experts_outside(probe)
+        assert outside(probe) is expected
+    # A zoo without kept_packed_mm keeps packed experts compiled.
+    old_keep = types.ModuleType(keep_base.__name__)
+    old_keep.keep_base_enabled = keep_base.keep_base_enabled
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, keep_base.__name__, old_keep)
+        assert M._experts_may_move(layer(True)) is False
+    monkeypatch.setenv("UNSLOTH_MOE_GC_KEEP_BASE", "0")
+    off = layer(True)
+    assert M._experts_may_move(off) is False
+    M._experts_outside(off)
+    assert not outside(off)
+
+
 def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
     M = _load()
 
