@@ -138,7 +138,9 @@ def _modes_active():
     at = getattr(torch._C, "_get_function_stack_at", None)
     try:
         n = length() if length is not None else 0
-        if n and at is None:
+        if not n:
+            return False
+        if at is None:
             return True
         from torch.utils._device import DeviceContext
 

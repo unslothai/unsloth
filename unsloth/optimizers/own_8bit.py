@@ -4,6 +4,7 @@
 import functools
 import inspect
 import os
+import weakref
 
 import torch
 
@@ -66,6 +67,7 @@ def _stand_in():
 
 
 _PLAIN = (torch.Tensor, torch.nn.Parameter)
+_ROCM = [None]  # torch is a ROCm build: per process
 
 
 def _native_32bit():
@@ -142,6 +144,13 @@ def match_installed_decay_order(device):
     return _DECAY_ORDER[0] in ("after", "first")
 
 
+# Operands _kernels_for accepted, by the id of the first state tensor: a later call with the same weight and first
+# state tensor skips the per-tensor type / device / paging checks. What can still change is checked again here (the
+# gradient's type and dtype, the kernels' availability) or by the kernel step itself (every operand's identity and
+# address, the gradient's device / size / layout, through its launch plan or its operand checks).
+_VERDICTS = {}
+
+
 def _installed_lion_decay(device):
     """How an installed bitsandbytes' 32-bit Lion applies weight decay: "decoupled" (0.50+, p * (1 - lr * wd), as its
     8-bit kernel and Unsloth's) or "l2" (<= 0.49: wd * p added to the gradient). One 1-element float32 step with a zero
@@ -180,33 +189,70 @@ def _kernels_for(
     tensors,
     family = "adam",
 ):
-    if torch.compiler.is_compiling() or not own_8bit_enabled(family):
+    if torch.compiler.is_compiling() or family not in _enabled_families():
         return None
-    if type(p) not in _PLAIN or type(g) not in _PLAIN or p.device.type != "cuda":
+    owner = tensors[0]
+    key = id(owner)
+    seen = _VERDICTS.get(key)
+    if (
+        seen is not None
+        and seen[0]() is owner
+        and seen[1]() is p
+        and seen[2] == family
+        and type(g) in _PLAIN
+        and g.dtype is p.dtype is seen[3]
+    ):
+        stand_in = _stand_in()
+        device = seen[4]
+        if family == "adam":
+            kernels = stand_in._triton_kernels(device)
+        else:
+            kernels = stand_in._lion_ademamix_kernels(device)
+        if kernels is not None and not match_installed_decay_order(device):
+            return None
+        return kernels
+    if type(p) not in _PLAIN or type(g) not in _PLAIN:
+        return None
+    device = p.device
+    if device.type != "cuda" or g.device != device or getattr(p, "is_paged", False):
         return None
     for t in tensors:
         if t is None:
             continue
-        if type(t) not in _PLAIN or t.device != p.device or getattr(t, "is_paged", False):
+        if type(t) not in _PLAIN or t.device != device or getattr(t, "is_paged", False):
             return None
-    if g.device != p.device or getattr(p, "is_paged", False):
-        return None
     if p.dtype not in (torch.float32, torch.float16, torch.bfloat16) or g.dtype != p.dtype:
         return None
     stand_in = _stand_in()
-    if stand_in._is_rocm_torch(torch):
+    if _ROCM[0] is None:
+        _ROCM[0] = bool(stand_in._is_rocm_torch(torch))
+    if _ROCM[0]:
         # ROCm steps with IEEE ops, not bitsandbytes' fast math: keep bitsandbytes' ROCm kernel
         return None
-    if p.dtype is torch.bfloat16 and not stand_in._bf16_triton_ok(p.device):
+    if p.dtype is torch.bfloat16 and not stand_in._bf16_triton_ok(device):
         return None
     if family == "adam":
-        kernels = stand_in._triton_kernels(p.device)
+        kernels = stand_in._triton_kernels(device)
     else:
-        kernels = stand_in._lion_ademamix_kernels(p.device)
+        kernels = stand_in._lion_ademamix_kernels(device)
     # every family waits for the decay-order probe: AdEMAMix follows the installed order (Lion decays first in
     # every bitsandbytes, and takes the same gate)
-    if kernels is not None and not match_installed_decay_order(p.device):
+    if kernels is not None and not match_installed_decay_order(device):
         return None
+    if kernels is not None and owner is not None:
+
+        def drop(ref, key = key):
+            old = _VERDICTS.get(key)
+            if old is not None and old[0] is ref:
+                del _VERDICTS[key]
+
+        _VERDICTS[key] = (
+            weakref.ref(owner, drop),
+            weakref.ref(p),
+            family,
+            p.dtype,
+            device,
+        )
     return kernels
 
 
@@ -235,17 +281,25 @@ def _binder(original):
     """Bind args by name: cheaper than Signature.bind on this per-weight, per-step path."""
     parameters = inspect.signature(original).parameters
     names = tuple(parameters)
-    defaults = {
-        k: v.default for k, v in parameters.items() if v.default is not inspect.Parameter.empty
-    }
+    n = len(names)
+    defaults = tuple(
+        (k, v.default) for k, v in parameters.items() if v.default is not inspect.Parameter.empty
+    )
 
     def bind(args, kwargs):
-        if len(args) > len(names) or any(k not in parameters for k in kwargs):
+        if len(args) > n:
             return None
-        a = dict(defaults)
-        a.update(zip(names, args))
-        a.update(kwargs)
-        return a if len(a) == len(names) else None
+        a = dict(zip(names, args))
+        if kwargs:
+            for k in kwargs:
+                if k not in parameters or k in a:
+                    return None
+            a.update(kwargs)
+        if len(a) < n:
+            for k, v in defaults:
+                if k not in a:
+                    a[k] = v
+        return a if len(a) == n else None
 
     return bind
 
