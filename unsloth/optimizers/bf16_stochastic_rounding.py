@@ -79,6 +79,27 @@ if triton is not None:
         tl.store(DST + i, _round_bf16(x, r0), valid)
 
     @triton.jit(do_not_specialize = ["N", "SEED", "OFFSET"])
+    def _muon_kernel(
+        P,
+        U,
+        N,
+        SEED,
+        OFFSET,  # element index of P[0] in its weight: an expert slice draws what the whole stack would
+        DECAY,  # 1 - lr * weight_decay
+        ALPHA,  # -adjusted lr
+        BLOCK: tl.constexpr,  # elements per program, fixed at _BLOCK
+    ):
+        # UnslothMuon's p.mul_(decay); p.add_(update, alpha) in float32, then one stochastic rounding.
+        i = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        valid = i < N
+        p = tl.load(P + i, valid, 0).to(tl.float32)
+        u = tl.load(U + i, valid, 0).to(tl.float32)
+        p = p * DECAY
+        p = p + ALPHA * u
+        r0, _, _, _ = tl.randint4x(SEED, i + OFFSET)
+        tl.store(P + i, _round_bf16(p, r0), valid)
+
+    @triton.jit(do_not_specialize = ["N", "SEED", "OFFSET"])
     def _adamw_kernel(
         P,
         G,
@@ -1610,7 +1631,122 @@ def _wrap_torchao(optimizer, tracked, seed):
     optimizer.step = types.MethodType(step, optimizer)
 
 
+_MUON_OK = {}
+
+
+class _MuonRounding:
+    """UnslothMuon (optim = "muon") steps its own bfloat16 weights with these hooks (muon.py calls them): the
+    Muon update p * (1 - lr * wd) - lr' * O in float32 with one stochastic rounding, and its AdamW group
+    (embeddings, lm_head, norms) on the routes torch AdamW takes here, moments kept bfloat16 and rounded
+    stochastically (round to nearest freezes exp_avg_sq: v * beta2 rounds back to v)."""
+
+    def __init__(self, tracked, seed):
+        self.tracked = tracked
+        self.seed = seed
+
+    def covers(self, p):
+        return id(p) in self.tracked and p.dtype == torch.bfloat16 and not _is_dtensor(p)
+
+    def _kernel_ok(self, device):
+        if device.type != "cuda" or not _fused_enabled() or not _triton_ok(device):
+            return False
+        key = str(device)
+        if key not in _MUON_OK:
+            try:
+                with torch.cuda.device(device):
+                    p = torch.ones(3, dtype = torch.bfloat16, device = device)
+                    u = torch.full((3,), -1.0, dtype = torch.bfloat16, device = device)
+                    _muon_kernel[(1,)](
+                        p, u, 3, 1 << 40, 0, 0.5, 0.5, BLOCK = _BLOCK, enable_fp_fusion = False
+                    )
+                    torch.cuda.synchronize(device)
+                _MUON_OK[key] = bool(p.float().eq(0).all().item())
+            except torch.cuda.OutOfMemoryError:
+                return False
+            except Exception as exc:
+                print(
+                    f"Unsloth: one-pass Muon stochastic rounding is unavailable on {device} ({exc})."
+                )
+                _MUON_OK[key] = False
+        return _MUON_OK[key]
+
+    def count_step(self, optimizer, p):
+        """Muon keeps no step count; the rounding seeds by one (state["step"], as AdamW) so resumes draw alike."""
+        state = optimizer.state[p]
+        step = state.get("step")
+        if not torch.is_tensor(step):
+            step = state["step"] = torch.tensor(float(step or 0), dtype = torch.float32)
+        step.add_(1)
+        return int(step.item())
+
+    def update_(self, optimizer, owner, view, update, offset, decay, alpha, step):
+        """view (bfloat16, contiguous, owner's elements [offset, offset + numel)) <- round(view * decay + alpha * update)."""
+        n = view.numel()
+        if n == 0:
+            return
+        seed = _seed_for(optimizer, owner, self.seed, step)
+        if self._kernel_ok(view.device) and update.device == view.device:
+            u = update if update.is_contiguous() else update.contiguous()
+            try:
+                with torch.cuda.device(view.device):
+                    _muon_kernel[_grid(n)](
+                        view, u, n, seed, offset, float(decay), float(alpha),
+                        BLOCK = _BLOCK, enable_fp_fusion = False,
+                    )  # fmt: skip
+                increment = getattr(torch.autograd.graph, "increment_version", None)
+                if increment is not None:
+                    try:
+                        increment(owner)
+                    except Exception:
+                        pass
+                _count(optimizer, "_unsloth_sr_muon_fused")
+                return
+            except torch.cuda.OutOfMemoryError:
+                raise
+            except Exception as exc:
+                _MUON_OK[str(view.device)] = False
+                print(
+                    f"Unsloth: one-pass Muon stochastic rounding failed on {view.device} ({exc}); "
+                    "using the float32 route there."
+                )
+        stepped = view.float()
+        if decay != 1:
+            stepped.mul_(decay)
+        stepped.add_(update.to(torch.float32), alpha = alpha)
+        g = _generator(optimizer, view.device, self.seed)
+        g.manual_seed((seed + offset * 0x9E3779B97F4A7C15) & 0x7FFFFFFFFFFFFFFF)
+        stochastic_round_to_bf16_(view, stepped, g)
+        _count(optimizer, "_unsloth_sr_muon_float32")
+
+    def adamw_(self, optimizer, group, params, plain):
+        """Step the AdamW group's covered weights; plain(group, params) is UnslothMuon's own AdamW step."""
+        seed = self.seed
+        # UnslothMuon's AdamW group decays decoupled, like torch.optim.AdamW.
+        group = dict(group, decoupled_weight_decay = True)
+        if _fused_group(optimizer, group):
+            fused = [p for p in params if _fused_param(optimizer, p)]
+            left = (
+                {id(p) for p in _fused_adamw_step(optimizer, group, fused, seed)}
+                if fused
+                else set()
+            )
+            done = {id(p) for p in fused if id(p) not in left}
+            params = [p for p in params if id(p) not in done]
+        if params and _cpu_group(optimizer, group):
+            params = _cpu_adamw_step(optimizer, group, params, seed)
+        for p in params:
+            state = optimizer.state.get(p)
+            if state:
+                _upcast_state(state, p)
+            with _Float32Step(optimizer, p, seed, triton_round = True) as copy:
+                plain(group, [copy])
+            _store_state(optimizer, optimizer.state[p], p, seed)
+            _count(optimizer, "_unsloth_sr_muon_adamw_float32")
+
+
 def _kind(optimizer):
+    if getattr(type(optimizer), "_unsloth_muon_sr", False):
+        return "muon"
     try:
         from bitsandbytes.optim.optimizer import Optimizer8bit
         if isinstance(optimizer, Optimizer8bit) and hasattr(optimizer, "update_step"):
@@ -1656,14 +1792,19 @@ def enable_bf16_stochastic_rounding(
     if kind is None:
         return 0
     params = [
-        p for group in optimizer.param_groups for p in group["params"] if _tracked(p, dtensor = True)
+        p
+        for group in optimizer.param_groups
+        for p in group["params"]
+        if _tracked(p, dtensor = kind != "muon")  # UnslothMuon steps DTensors on its own path
     ]
     if not params:
         return 0
     # A routed weight may first receive a gradient on either side of a checkpoint.
     tracked = {id(p): index for index, p in enumerate(params)}
     optimizer._unsloth_sr_index = tracked
-    if kind == "torchao":
+    if kind == "muon":
+        optimizer.__dict__["_unsloth_sr_muon"] = _MuonRounding(tracked, seed)
+    elif kind == "torchao":
         optimizer.bf16_stochastic_round = True
         _wrap_torchao(optimizer, tracked, seed)
     elif kind == "bitsandbytes":

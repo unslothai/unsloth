@@ -377,6 +377,68 @@ except ImportError:
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
 
 
+def _install_cpu_muon():
+    # The GPU route's TRL configs translate optim = "muon" (models/rl.py); on CPU stock trl.SFTConfig would
+    # reject it, so translate it there too, and step bfloat16 weights under Muon with stochastic rounding
+    # (unsloth_zoo's CPU rounding covers torch AdamW only).
+    import functools
+
+    from unsloth.optimizers.muon import (
+        _MUON_PLACEHOLDER,
+        UnslothMuon,
+        is_muon,
+        mark_muon,
+    )
+
+    config_cls = _SFTConfig
+    if isinstance(config_cls, type) and not getattr(config_cls, "_unsloth_accepts_muon", False):
+        original_init = config_cls.__init__
+
+        @functools.wraps(original_init)
+        def __init__(self, *args, **kwargs):
+            muon = is_muon(kwargs.get("optim", None))
+            if muon:
+                kwargs["optim"] = _MUON_PLACEHOLDER
+            original_init(self, *args, **kwargs)
+            if muon:
+                mark_muon(self)
+
+        config_cls.__init__ = __init__
+        config_cls._unsloth_accepts_muon = True
+
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    original = Trainer.create_optimizer
+    if getattr(original, "_unsloth_cpu_muon", False):
+        return
+
+    @functools.wraps(original)
+    def create_optimizer(self, *args, **kwargs):
+        optimizer = original(self, *args, **kwargs)
+        inner, seen = optimizer, set()
+        while hasattr(getattr(inner, "optimizer", None), "param_groups") and id(inner) not in seen:
+            seen.add(id(inner))
+            inner = inner.optimizer
+        if isinstance(inner, UnslothMuon):
+            try:
+                from unsloth.optimizers.bf16_stochastic_rounding import (
+                    enable_bf16_stochastic_rounding,
+                )
+                enable_bf16_stochastic_rounding(inner, seed = getattr(self.args, "seed", 3407))
+            except Exception as exc:  # never block training on this
+                print(f"Unsloth: bfloat16 stochastic rounding was not enabled for Muon ({exc}).")
+        return optimizer
+
+    create_optimizer._unsloth_cpu_muon = True
+    Trainer.create_optimizer = create_optimizer
+
+
+_install_cpu_muon()
+del _install_cpu_muon
+
+
 class UnslothTrainingArguments(_SFTConfig):
     _unsloth_accepts_muon = True
 

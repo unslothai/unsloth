@@ -209,6 +209,9 @@ def muon_param_groups(
 
 
 class UnslothMuon(torch.optim.Optimizer):
+    # bf16_stochastic_rounding.enable_bf16_stochastic_rounding installs its hooks as _unsloth_sr_muon.
+    _unsloth_muon_sr = True
+
     def __init__(
         self,
         params,
@@ -347,9 +350,17 @@ class UnslothMuon(torch.optim.Optimizer):
             bufs.append(state["momentum_buffer"])
         if not params:
             return
+        # bfloat16 weights under stochastic rounding: the update is applied in float32 and rounded once.
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        sr_steps = {}
+        if sr is not None:
+            for p in params:
+                if sr.covers(p):
+                    sr_steps[id(p)] = sr.count_step(self, p)
         lr = group["lr"]
         lr = lr.item() if isinstance(lr, torch.Tensor) else lr
         weight_decay = group["weight_decay"]
+        decay = 1 - lr * weight_decay if weight_decay != 0 and lr != 0 else 1.0
         momentum = group["momentum"]
         nesterov = group["nesterov"]
         coefficients = group["ns_coefficients"]
@@ -372,8 +383,12 @@ class UnslothMuon(torch.optim.Optimizer):
                             for u in update.unbind(0)
                         ]
                     )
+                alpha = -_adjust_lr(lr, adjust_lr_fn, p.shape)
+                if id(p) in sr_steps:
+                    sr.update_(self, p, p.detach(), update, 0, decay, alpha, sr_steps[id(p)])
+                    continue
                 p.mul_(1 - lr * weight_decay)
-                p.add_(update, alpha = -_adjust_lr(lr, adjust_lr_fn, p.shape))
+                p.add_(update, alpha = alpha)
             return
 
         torch._foreach_lerp_(bufs, grads, 1 - momentum)
@@ -390,15 +405,22 @@ class UnslothMuon(torch.optim.Optimizer):
             if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
                 # Pre-Ampere (T4): batched fp16 matmuls of big matrices ran slower; go per matrix.
                 per_stack = 1
+            # (weight or expert slice, grad, buffer, owning weight, element offset in it)
             pieces = []
             for p, g, buf in members:
                 if g.ndim == 3 and g.size(0) > per_stack:
                     for e in range(0, g.size(0), per_stack):
                         pieces.append(
-                            (p[e : e + per_stack], g[e : e + per_stack], buf[e : e + per_stack])
+                            (
+                                p[e : e + per_stack],
+                                g[e : e + per_stack],
+                                buf[e : e + per_stack],
+                                p,
+                                e * m * n,
+                            )
                         )
                 else:
-                    pieces.append((p, g, buf))
+                    pieces.append((p, g, buf, p, 0))
             members = pieces
             start = 0
             while start < len(members):
@@ -412,12 +434,12 @@ class UnslothMuon(torch.optim.Optimizer):
                     start += 1
                 X = torch.empty((count, m, n), dtype = stack_dtype, device = device)
                 views, offset = [], 0
-                for _, g, _ in chunk:
+                for _, g, *_ in chunk:
                     k = g.numel() // (m * n)
                     views.append(X[offset : offset + k].view(g.shape))
                     offset += k
-                chunk_grads = [g for _, g, _ in chunk]
-                chunk_bufs = [buf for _, _, buf in chunk]
+                chunk_grads = [g for _, g, *_ in chunk]
+                chunk_bufs = [buf for _, _, buf, *_ in chunk]
                 if not nesterov:
                     torch._foreach_copy_(views, chunk_bufs)
                 elif all(g.dtype == stack_dtype for g in chunk_grads):
@@ -429,12 +451,32 @@ class UnslothMuon(torch.optim.Optimizer):
                     )
                 O = zeropower_via_newtonschulz(X, coefficients, ns_steps, eps, dtype, fp16_acc)
                 outs, offset = [], 0
-                for _, g, _ in chunk:
+                for _, g, *_ in chunk:
                     k = g.numel() // (m * n)
                     out = O[offset : offset + k]
                     outs.append(out[0] if g.ndim == 2 else out)
                     offset += k
-                targets = [p for p, _, _ in chunk]
+                if sr_steps:
+                    plain = []
+                    for (p, _, _, owner, start_at), out in zip(chunk, outs):
+                        if id(owner) in sr_steps:
+                            sr.update_(
+                                self,
+                                owner,
+                                p.detach(),
+                                out,
+                                start_at,
+                                decay,
+                                alpha,
+                                sr_steps[id(owner)],
+                            )
+                        else:
+                            plain.append((p, out))
+                    if not plain:
+                        continue
+                    targets, outs = [p for p, _ in plain], [o for _, o in plain]
+                else:
+                    targets = [p for p, *_ in chunk]
                 if weight_decay != 0 and lr != 0:
                     # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
                     decay = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
@@ -442,14 +484,23 @@ class UnslothMuon(torch.optim.Optimizer):
                 torch._foreach_add_(targets, outs, alpha = alpha)
 
     def _adamw_group(self, group):
+        params = [p for p in group["params"] if p.grad is not None]
+        if any(p.grad.is_sparse for p in params):
+            raise RuntimeError("AdamW does not support sparse gradients")
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        if sr is not None:
+            covered = [p for p in params if sr.covers(p)]
+            if covered:
+                sr.adamw_(self, group, covered, self._adamw_step)
+                done = {id(p) for p in covered}
+                params = [p for p in params if id(p) not in done]
+        self._adamw_step(group, params)
+
+    def _adamw_step(self, group, members):
         from torch.optim.adamw import adamw
 
         params, grads, exp_avgs, exp_avg_sqs, steps = [], [], [], [], []
-        for p in group["params"]:
-            if p.grad is None:
-                continue
-            if p.grad.is_sparse:
-                raise RuntimeError("AdamW does not support sparse gradients")
+        for p in members:
             state = self.state[p]
             if len(state) == 0:
                 state["step"] = torch.tensor(0.0, dtype = torch.float32)
