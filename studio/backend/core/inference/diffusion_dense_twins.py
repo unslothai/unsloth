@@ -135,12 +135,26 @@ def _cache_roots() -> tuple[Optional[str], ...]:
 
 
 def _cached_file(repo: str, rfilename: str, root: Optional[str]) -> Optional[str]:
+    """``rfilename`` of ``repo`` in the cache at ``root``: the snapshot ``refs/main`` names, else any snapshot that
+    holds it (newest first; a load pinned to a commit leaves no ``refs/main``)."""
     try:
         from huggingface_hub import try_to_load_from_cache
         hit = try_to_load_from_cache(repo, rfilename, cache_dir = root)
     except Exception:  # noqa: BLE001 - not cached there
+        hit = None
+    if isinstance(hit, str) and os.path.isfile(hit):
+        return hit
+    try:
+        if root is None:
+            from huggingface_hub import constants
+            root = constants.HF_HUB_CACHE
+        snapshots = Path(str(root)) / f"models--{repo.replace('/', '--')}" / "snapshots"
+        found = [s / rfilename for s in snapshots.iterdir() if (s / rfilename).is_file()]
+    except OSError:
         return None
-    return hit if isinstance(hit, str) and os.path.isfile(hit) else None
+    if not found:
+        return None
+    return str(max(found, key = lambda p: p.stat().st_mtime))
 
 
 def tensor_digest(paths: Iterable[Any]) -> Optional[str]:

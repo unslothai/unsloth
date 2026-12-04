@@ -904,9 +904,9 @@ def _te_bf16_auto_disk_shortfall(fetch_repo: str, hf_token: Optional[str]) -> Op
     try:
         import shutil
 
-        from huggingface_hub import HfApi, try_to_load_from_cache
+        from huggingface_hub import HfApi
 
-        from .diffusion_dense_twins import dense_twin_folder
+        from .diffusion_dense_twins import _cached_file, dense_twin_folder
 
         info = hub_reachability.model_info(HfApi(), fetch_repo, files_metadata = True, token = hf_token)
         by_folder: dict[str, list[Any]] = {}
@@ -925,9 +925,7 @@ def _te_bf16_auto_disk_shortfall(fetch_repo: str, hf_token: Optional[str]) -> Op
                 continue
             for sibling in weights:
                 cached = any(
-                    isinstance(
-                        try_to_load_from_cache(fetch_repo, sibling.rfilename, cache_dir = r), str
-                    )
+                    _cached_file(fetch_repo, sibling.rfilename, r) is not None
                     for r in dict.fromkeys((root, None))
                 )
                 if not cached:

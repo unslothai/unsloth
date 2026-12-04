@@ -466,3 +466,10 @@ def test_the_room_check_declines_bf16_on_a_full_disk_and_records_why(monkeypatch
     _free(monkeypatch, 5)
     assert b._te_bf16_auto_room(fam, "Qwen/Qwen-Image-2.1-Turbo", "pipeline", kwargs) is False
     assert "not picked" in kwargs["_te_bf16_disk_note"]
+
+
+def test_a_twin_cached_at_a_pinned_commit_without_refs_main_is_found(tiny, _hub_cache):
+    # A load pinned to a commit writes the snapshot but no refs/main: the twin is still found.
+    base = _snapshot(_hub_cache, "o/Base", tiny.base_files)
+    (_hub_cache / "models--o--Base" / "refs" / "main").unlink()
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
