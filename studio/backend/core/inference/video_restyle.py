@@ -344,21 +344,22 @@ def binary_supports_cosmos3(binary: str) -> bool:
     return _binary_has_marker(binary, _COSMOS3_MARKER)
 
 
-# (binary, size, mtime) -> engine_problem() answer; the status route polls, and each probe execs the server.
-_ENGINE_PROBE_CACHE: dict[tuple[str, int, int], Optional[str]] = {}
+# (binary, its device-listing identity) -> engine_problem() answer; the status route polls, and each probe execs the server.
+_ENGINE_PROBE_CACHE: dict[tuple, Optional[str]] = {}
 
 
 def engine_problem(binary: str) -> Optional[str]:
     """Why a Cosmos3-capable sd-server still cannot run Restyle here, or None. Catches a build that does not
     start (a CUDA 12 bundle on a CUDA 13 host) and a CPU-only build, which would run hours on the CPU."""
     from core.inference.sd_cpp_backend import (
-        _binary_stat_identity,
+        _device_listing_identity,
         sd_cpp_accelerator_device_verdict,
     )
     from core.inference.sd_cpp_engine import sd_cpp_binary_identifies
 
-    ident = _binary_stat_identity(binary)
-    key = (binary, *ident) if ident else None
+    # Visibility env vars and the GPU inventory change the listing as much as a rebuilt binary does.
+    ident = _device_listing_identity(binary)
+    key = (binary, ident) if ident[0] is not None else None
     if key is not None and key in _ENGINE_PROBE_CACHE:
         return _ENGINE_PROBE_CACHE[key]
     problem: Optional[str] = None

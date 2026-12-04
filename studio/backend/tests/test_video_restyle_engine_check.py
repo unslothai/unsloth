@@ -115,3 +115,14 @@ def test_indeterminate_probe_is_asked_again(server, monkeypatch, runs, listing):
     first = len(calls)
     vr.engine_problem(str(server))
     assert len(calls) == 2 * first
+
+
+def test_changing_gpu_visibility_asks_again(server, monkeypatch):
+    calls: list = []
+    _probe(monkeypatch, runs = True, listing = _CPU_LISTING, calls = calls)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert "CPU-only build" in vr.engine_problem(str(server))
+    _probe(monkeypatch, runs = True, listing = _CUDA_LISTING, calls = calls)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    assert vr.engine_problem(str(server)) is None
+
