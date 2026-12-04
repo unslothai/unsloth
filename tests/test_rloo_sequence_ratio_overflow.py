@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-import inspect
+import ast
 import os
 import textwrap
 from types import SimpleNamespace
@@ -32,8 +32,18 @@ def _ppo_lines(source):
     return textwrap.dedent("\n".join(lines[start : end + 1]))
 
 
+def _trl_source():
+    # Importing unsloth may swap RLOOTrainer for the generated class: read TRL's own file.
+    text = open(rloo.__file__, encoding = "utf-8").read()
+    cls = next(
+        n for n in ast.parse(text).body if isinstance(n, ast.ClassDef) and n.name == "RLOOTrainer"
+    )
+    fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_compute_loss")
+    return "\n".join(text.split("\n")[fn.lineno - 1 : fn.end_lineno]) + "\n"
+
+
 def _rewritten():
-    source = inspect.getsource(rloo.RLOOTrainer._compute_loss)
+    source = _trl_source()
     if "log_ratio = logps - old_logps" not in source or "per_sequence_loss" not in source:
         pytest.skip("this TRL's RLOO has no sequence-level PPO loss")
     for edit in RL_FUNCTIONS["rloo_trainer"]:
@@ -70,7 +80,7 @@ ORDINARY = [-30.0, -5.0, -0.5, -0.1, 0.0, 0.05, 0.2, 0.3, 1.0, 5.0, 30.0]
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_ordinary_ratios_match_trl_and_float64(dtype):
     code = _rewritten()
-    stock = _ppo_lines(inspect.getsource(rloo.RLOOTrainer._compute_loss))
+    stock = _ppo_lines(_trl_source())
     for adv in (-1.0, -0.3, 0.0, 0.4, 1.0):
         lr = ORDINARY
         a = [adv] * len(lr)
