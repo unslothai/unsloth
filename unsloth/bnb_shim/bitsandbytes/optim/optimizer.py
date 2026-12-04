@@ -474,8 +474,10 @@ def _overlapping(params):
 
 
 def _state_ids(st):
+    # address too: Tensor.set_ / `.data =` keep the object but move the memory the plan points at
     return tuple(
-        id(st.get(k)) for k in ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2")
+        (id(t), t.data_ptr() if torch.is_tensor(t) else None)
+        for t in (st.get(k) for k in ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2"))
     )
 
 
