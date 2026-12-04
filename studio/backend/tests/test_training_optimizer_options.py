@@ -85,6 +85,10 @@ def test_torchao_optimizer_falls_back_without_a_working_torchao(monkeypatch, stu
         "adamw_torch_8bit", device_backend = "cuda"
     )
     assert swapped == training.DEFAULT_TRAINING_OPTIMIZER
+    on_xpu = training.normalize_training_optimizer_for_device(
+        "adamw_torch_8bit", device_backend = training.XPU_DEVICE_BACKEND
+    )
+    assert on_xpu == training.XPU_SAFE_TRAINING_OPTIMIZER
     monkeypatch.undo()
     assert (
         training.normalize_training_optimizer_for_device("lion_8bit", device_backend = "cuda")

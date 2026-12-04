@@ -275,12 +275,15 @@ def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: s
     ):
         return XPU_SAFE_TRAINING_OPTIMIZER
     if optimizer_key == TORCHAO_TRAINING_OPTIMIZER and not _torchao_usable():
-        logger.warning(
-            "torchao is unavailable here; training with %s instead of %s",
-            DEFAULT_TRAINING_OPTIMIZER,
-            optimizer,
+        fallback = (
+            XPU_SAFE_TRAINING_OPTIMIZER
+            if device_backend == XPU_DEVICE_BACKEND
+            else DEFAULT_TRAINING_OPTIMIZER
         )
-        return DEFAULT_TRAINING_OPTIMIZER
+        logger.warning(
+            "torchao is unavailable here; training with %s instead of %s", fallback, optimizer
+        )
+        return fallback
     return optimizer
 
 
