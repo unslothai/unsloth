@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DDP token balancing for vision datasets the collator tokenizes per batch (no input_ids column).
-
-Studio's VLM rows are `{"messages": [...]}` with PIL images, so `_dataset_lengths` finds no lengths
-and the vision collator pads every micro-batch: before this, ranks were never balanced and waited on
-the rank holding the longest rows. Now each row's tokens are estimated (chat template text tokens plus
-the processor's image token count for each image's resized size, from image headers), and padded
-micro-batches are balanced on their padded cost. The collator here mirrors the zoo collator's API
-with Qwen2-VL patch math. CPU only.
-"""
+"""DDP token balancing for vision datasets the collator tokenizes per batch (no input_ids column)."""
 
 from __future__ import annotations
 
@@ -43,7 +35,6 @@ def smart_resize(
     min_pixels = 4 * 28 * 28,
     max_pixels = 1280 * 28 * 28,
 ):
-    # Read by the estimator off the collator's module, as from unsloth_zoo.vision_utils.
     h = max(factor, round(height / factor) * factor)
     w = max(factor, round(width / factor) * factor)
     if h * w > max_pixels:
@@ -83,7 +74,7 @@ class _Processor:
 
 
 class _VisionCollator:
-    """The zoo collator's surface: template with one placeholder per image, which the processor expands."""
+    """Mirrors the zoo collator: one `<image>` placeholder per image, which the processor expands."""
 
     processor = _Processor()
     patch_size = PATCH
@@ -238,7 +229,6 @@ def test_lazy_vision_rows_are_balanced_under_ddp(ddp_env):
         rows_of = lambda per_rank: sorted(
             i for r in range(WS) for b in per_rank[r][s * GA : (s + 1) * GA] for i in b
         )
-        # Every optimizer step keeps its rows, so the loss and gradient are unchanged.
         assert rows_of(balanced) == rows_of(plain)
         assert _slowest_rank_padded(balanced, lengths, s) <= _slowest_rank_padded(plain, lengths, s)
     total = lambda per_rank: sum(_slowest_rank_padded(per_rank, lengths, s) for s in range(steps))
@@ -259,7 +249,6 @@ def test_estimate_is_capped_at_the_collator_truncation():
 
 
 def test_unreadable_image_keeps_todays_path(ddp_env):
-    # A URL would have to be fetched to size it: no estimate, the sampler is left alone.
     rows = _rows(image = "https://example.invalid/a.png")
     per_rank = [_rank_batches(rows, r, _VisionCollator()) for r in range(WS)]
     assert not any(active for _, active in per_rank)

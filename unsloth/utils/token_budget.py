@@ -192,8 +192,7 @@ def balance_step_indices(
     ranks. False (DDP, which synchronises once per step): only each rank's total matters, which
     `equal_size_partition` evens out far better on long-tailed lengths.
 
-    `padded`: the collator pads each micro-batch to its longest row, so a micro-batch costs
-    `batch_size * longest` tokens; see `_balance_padded_step`.
+    `padded`: micro-batches pad to their longest row (cost `batch_size * longest`); see `_balance_padded_step`.
     """
     bs, ga, ws = int(batch_size), int(grad_accum), int(world_size)
     window = bs * ga * ws
@@ -228,8 +227,6 @@ def balance_step_indices(
 
 
 def _padded_cost(order, lengths, bs, ga, ws, lockstep):
-    """Padded tokens of a step layout: the slowest rank's total, or with `lockstep` the sum over
-    micro-steps of the slowest rank's micro-batch."""
     cost = [
         [
             bs * max(lengths[i] for i in order[(g * ws + r) * bs : (g * ws + r + 1) * bs])
@@ -243,10 +240,7 @@ def _padded_cost(order, lengths, bs, ga, ws, lockstep):
 
 
 def _balance_padded_step(indices, lengths, bs, ga, ws, cross_rank, lockstep):
-    """`balance_step_indices` for padded micro-batches: rows of similar length share a micro-batch
-    (least padding), then whole micro-batches are spread over ranks on their padded cost. Without
-    `cross_rank` each rank only regroups its own rows. Kept only when the slowest rank's padded
-    tokens do not grow."""
+    """Padded-cost `balance_step_indices`: similar lengths share micro-batches; reverted if padded cost grows."""
     if cross_rank and ws > 1:
         pools = [list(indices)]
     else:
@@ -308,7 +302,6 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
 
     With `label_counts`, `label_window` consecutive step windows are first regrouped by
     `balance_label_steps`; `balance_lengths` False then leaves each step's rows in that order.
-    `lockstep` and `padded` are passed to `balance_step_indices`.
     """
 
     def __init__(
@@ -573,8 +566,6 @@ def _dataset_lengths(dataset):
 
 
 class _ImageExtent:
-    """Stands in for a PIL image in the vision collator's resize: it reads `size` and calls `resize`."""
-
     __slots__ = ("size",)
 
     def __init__(self, size):
@@ -585,8 +576,7 @@ class _ImageExtent:
 
 
 def _image_extent(image):
-    """(width, height) of an image without decoding its pixels: a PIL image's size, or a header read
-    of a local path, bytes or datasets `Image(decode = False)` dict. None for URLs and anything else."""
+    """(width, height) from the header without decoding pixels; None for URLs and unreadable images."""
     size = getattr(image, "size", None)
     if hasattr(image, "getpixel") and isinstance(size, tuple) and len(size) == 2:
         return size
@@ -601,8 +591,6 @@ def _image_extent(image):
     try:
         from io import BytesIO
         from PIL import Image
-
-        # Image.open parses the header only; the pixels are never decoded.
         with Image.open(BytesIO(image) if isinstance(image, bytes) else image) as opened:
             return tuple(opened.size)
     except Exception:
@@ -610,7 +598,6 @@ def _image_extent(image):
 
 
 def _vision_collator(trainer):
-    """The trainer's Unsloth vision collator when it tokenizes rows per batch, else None."""
     collator = getattr(trainer, "data_collator", None)
     processor = getattr(collator, "processor", None)
     if processor is None or not callable(getattr(processor, "_get_num_multimodal_tokens", None)):
@@ -622,9 +609,7 @@ def _vision_collator(trainer):
 
 
 def _collator_module_attr(collator, name):
-    """`name` from the module that defines the collator's class (unsloth_zoo.vision_utils)."""
     import sys
-
     for cls in type(collator).__mro__:
         value = getattr(sys.modules.get(cls.__module__), name, None)
         if value is not None:
@@ -633,8 +618,6 @@ def _collator_module_attr(collator, name):
 
 
 def _vision_row_parts(collator, example, smart_resize):
-    """(chat template text, image (height, width) list as the processor gets them) for one row, or None
-    when the row has something the estimate does not model (video, audio, prompt / completion rows)."""
     if getattr(collator, "formatting_func", None) is not None:
         example = collator.formatting_func(example)
     if not isinstance(example, Mapping) or ("prompt" in example and "completion" in example):
@@ -661,7 +644,7 @@ def _vision_row_parts(collator, example, smart_resize):
         return None
     extents = []
     if example.get("images") is not None:
-        # Column images reach the processor unresized by the zoo (only the collator's resize below).
+        # Message images are snapped as process_vision_info's fetch_image does (below); column images are not.
         for image in example["images"]:
             if image is None:
                 continue
@@ -691,7 +674,6 @@ def _vision_row_parts(collator, example, smart_resize):
                     if extent is None:
                         return None
                     width, height = extent
-                # process_vision_info's fetch_image snaps every message image before the collator resizes it.
                 height, width = smart_resize(
                     height,
                     width,
@@ -707,10 +689,6 @@ _VISION_CALIBRATION_ROWS = 4
 
 
 def _estimated_vision_lengths(collator, dataset):
-    """Per-row token counts for a dataset the vision collator tokenizes per batch (no input_ids column):
-    chat template text tokens plus the processor's image token count for each image's size after the
-    collator's resizing, read from image headers. A few rows run through the real collator fix the
-    per-image placeholder offset. None when any row cannot be estimated, so callers keep today's path."""
     smart_resize = _collator_module_attr(collator, "smart_resize")
     processor = collator.processor
     tokenizer = getattr(processor, "tokenizer", processor)
@@ -720,7 +698,6 @@ def _estimated_vision_lengths(collator, dataset):
         rows = dataset
         features = getattr(dataset, "features", None)
         if isinstance(features, Mapping) and hasattr(dataset, "cast_column"):
-            # Top-level datasets Image columns: header reads instead of decoding every image.
             for name, feature in features.items():
                 if type(feature).__name__ == "Image" and getattr(feature, "decode", False):
                     rows = rows.cast_column(name, type(feature)(decode = False))
@@ -760,11 +737,8 @@ def _estimated_vision_lengths(collator, dataset):
 
 
 def _vision_placeholder_offset(collator, dataset, raw, sizes, max_length):
-    """Tokens each image's chat template placeholder adds beyond the processor's image token count
-    (Qwen2-VL: -1, its one <|image_pad|> is replaced): the median over a few untruncated rows
-    collated for real. 0 if none can be collated."""
+    """Median extra tokens per image placeholder over a few real collations (Qwen2-VL: -1); 0 if none."""
     offsets = []
-    # Shortest rows first: the fewest pixels to process.
     for i in sorted(range(len(sizes)), key = lambda i: (raw[i], i)):
         row = sizes[i]
         if len(offsets) >= _VISION_CALIBRATION_ROWS:
@@ -1006,9 +980,8 @@ def _balance_dataloader(
     ):
         # DeepSpeed / accelerate FSDP stay opt-in.
         return False
-    # The labels mode regroups rows across steps (a data order change), so it does not need the
-    # within-step exactness guards; it then length-balances inside each step only when they pass.
-    # A vision collator pads every micro-batch itself: those steps balance padded cost instead.
+    # Labels mode regroups rows across steps, so only the within-step length balance needs the exactness guards.
+    # A vision collator pads every micro-batch itself, so those steps balance padded cost.
     vision = _vision_collator(trainer)
     padded = (
         not getattr(vision, "padding_free", False)
@@ -1052,7 +1025,6 @@ def _balance_dataloader(
     dataset = getattr(dataloader, "dataset", None)
     lengths = _dataset_lengths(dataset)
     if lengths is None and vision is not None and balance_lengths and not labels_mode:
-        # Rows the collator tokenizes per batch: estimate each row's tokens, images included.
         lengths = _estimated_vision_lengths(vision, dataset)
     if lengths is None:
         return False
