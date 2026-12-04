@@ -330,10 +330,8 @@ class AdamW4bit(torch.optim.Optimizer):
             for p in group["params"]:
                 if p.grad is None:
                     continue
-                index += 1
-                # The weight's position among all weights, not among those stepped now: a step over a subset (the
-                # in-backward tier) seeds each weight's rounding as the full step does.
-                index = order.get(id(p), index)
+                # Position among all weights, so a subset step (in-backward tier) seeds as the full step does.
+                index = order.get(id(p), index + 1)
                 if p.grad.is_sparse:
                     raise RuntimeError("Unsloth: AdamW4bit does not support sparse gradients.")
                 st = self.state[p]
@@ -382,8 +380,7 @@ class AdamW4bit(torch.optim.Optimizer):
                         self._step_one(p, g, st, self.param_groups[gi], index)
         return loss
 
-    # Each weight steps on its own (optimizers/auto_fit.py's in-backward tier may step any subset).
-    _unsloth_per_weight_step = True
+    _unsloth_per_weight_step = True  # auto_fit's in-backward tier may step any subset
 
     def add_param_group(self, param_group):
         super().add_param_group(param_group)

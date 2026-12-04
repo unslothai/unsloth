@@ -1856,10 +1856,8 @@ def _tiny_model_low_bit():
 @pytest.mark.parametrize("optim", ["adamw_torch_8bit", "adamw_torch_4bit", "adamw_4bit_unsloth"])
 @pytest.mark.parametrize("sr_on", ["0", "1"])
 def test_in_backward_steps_low_bit_adamw(af, sr, monkeypatch, optim, sr_on, tmp_path):
-    """torchao AdamW8bit / AdamW4bit and Unsloth's AdamW4bit used to be refused by the in-backward tier. Stepped per
-    weight from its hook they give the standard step bit for bit with rounding off (each weight steps on its own,
-    AdamW4bit seeds each by its position), and train alike with torchao's stochastic rounding on (a per-weight call
-    draws other noise than one call over every weight)."""
+    """Low-bit AdamW in the in-backward tier: bit for bit the standard step, except torchao with stochastic
+    rounding on (a per-weight call draws other noise), which only trains alike."""
     optim_args = None
     if optim == "adamw_4bit_unsloth":
         from transformers import Trainer
@@ -1884,7 +1882,7 @@ def test_in_backward_steps_low_bit_adamw(af, sr, monkeypatch, optim, sr_on, tmp_
     try:
         reference = run(standard, "0")
     except (RuntimeError, NotImplementedError, ImportError) as error:
-        pytest.skip(f"{optim} does not train on this CPU ({error})")
+        pytest.skip(reason = f"{optim} does not train on this CPU ({error})")
     head = copy.deepcopy(base)
     trainer = run(head, "in_backward")
     wrapper = trainer._unsloth_in_backward_optimizer

@@ -154,8 +154,7 @@ def _step_kind(optimizer):
     # transformers' Adafactor (optim="adafactor") factors each weight on its own as well.
     if cls.__module__.startswith("transformers.") and cls.__name__ == "Adafactor":
         return "torch"
-    # torchao's low-bit Adam / AdamW (optim = "adamw_torch_8bit" / "adamw_torch_4bit") and Unsloth's 4-bit AdamW
-    # step each weight on its own (their state is per weight; AdamW4bit seeds each weight by its position).
+    # torchao low-bit Adam / AdamW and Unsloth's AdamW4bit keep per-weight state.
     if cls.__module__.startswith("torchao.optim") and cls.__name__ in _TORCHAO_PER_PARAM:
         return "torch"
     if getattr(cls, "_unsloth_per_weight_step", False) is True:
