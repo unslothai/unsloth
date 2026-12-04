@@ -9410,6 +9410,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         audio_music = None,
         # Older/custom backend doubles predate this additive runtime field.
         preserve_thinking_default = bool(getattr(llama_backend, "preserve_thinking_default", False)),
+        reasoning_effort_default = getattr(llama_backend, "reasoning_effort_default", None),
         speculative_type = llama_backend.requested_spec_mode,
         requested_parallel_slots = (
             None if llama_backend.is_diffusion else llama_backend.requested_parallel_slots
@@ -9471,8 +9472,8 @@ def _gguf_load_response(
         is_lora = False,
         is_gguf = True,
         is_local_model = is_local_model,
-        inference = load_inference_config(
-            inference_identifier or llama_backend.model_identifier or model
+        inference = _gguf_inference_config(
+            llama_backend, inference_identifier or llama_backend.model_identifier or model
         ),
         # Advisory, None on most loads; load_model sets it when weights outgrow fast memory.
         memory_warning = getattr(llama_backend, "last_load_warning", None),
@@ -10773,6 +10774,7 @@ _MIXED_CATALOG_PROVIDER_TYPES = frozenset(
 # Mixed catalogs whose models.dev namespace answers vision per model.
 # Mirrors CATALOG_VISION_PROVIDER_TYPES in external-providers.ts.
 _CATALOG_VISION_NAMESPACES = {
+    "openrouter": "openrouter",
     "qwencloud": "qwen",
     "zai": "zai",
     "opencode": "opencode",
@@ -10790,8 +10792,10 @@ def _external_takes_mcp_images(
     supports_vision: bool,
     model: "str | None" = None,
     info: "dict | None" = None,
+    live_inputs: "list[str] | None" = None,
 ) -> bool:
-    """Stricter than the provider flag: an unsupported image fails the run, so unknown models answer no."""
+    """Stricter than the provider flag: an unsupported image fails the run, so unknown models answer no.
+    live_inputs is the provider's own listing for this model and outranks models.dev, as in the frontend."""
     if provider_type in _TEXT_ONLY_PROVIDER_TYPES:
         return False
     if not supports_vision:
@@ -10800,6 +10804,8 @@ def _external_takes_mcp_images(
     if model and model in capabilities:
         return bool(capabilities[model].get("vision"))
     if provider_type in _MIXED_CATALOG_PROVIDER_TYPES:
+        if live_inputs is not None:
+            return "image" in live_inputs
         namespace = _CATALOG_VISION_NAMESPACES.get(provider_type)
         if namespace and model:
             from routes.providers import cached_catalog_model_inputs
@@ -16116,10 +16122,20 @@ def _estimate_spec_mode_terms(
 
 
 def _estimate_draft_n_max(
-    config: ModelConfig, drafter_path: str, *, requested: Optional[int], extras: list[str]
+    config: ModelConfig,
+    drafter_path: str,
+    *,
+    requested: Optional[int],
+    extras: list[str],
+    model_names: tuple = (),
+    header_names: tuple = (),
 ) -> int:
     """A blank draft depth means the launch default, not zero (zero drops the rollback allocation); an explicit 0 is honored as a request to draft nothing."""
-    from core.inference.llama_cpp import _extra_args_set_spec_type, _extra_args_spec_draft_n_max
+    from core.inference.llama_cpp import (
+        _extra_args_set_spec_type,
+        _extra_args_spec_draft_n_max,
+        _mtp_default_draft_n_max,
+    )
 
     depth = _extra_args_spec_draft_n_max(extras)
     if depth is None and _extra_args_set_spec_type(extras):
@@ -16136,7 +16152,7 @@ def _estimate_draft_n_max(
         gpus = LlamaCppBackend._effective_gpu_count() > 0
     except Exception:
         gpus = False
-    return 2 if gpus else 3
+    return _mtp_default_draft_n_max(gpus, model_names, header_names)
 
 
 def _embedded_mtp_engages(
@@ -16417,7 +16433,12 @@ def _gguf_memory_breakdown(
             logger.debug("draft cache-type capability probe failed: %s", _dc_exc)
         _field_draft_cache = spec_draft_cache_type if _managed_draft_cache else None
         draft_n_max = _estimate_draft_n_max(
-            config, drafter_path, requested = spec_draft_n_max, extras = extras
+            config,
+            drafter_path,
+            requested = spec_draft_n_max,
+            extras = extras,
+            model_names = (getattr(config, "identifier", None), gguf_path),
+            header_names = getattr(probe, "_gguf_general_names", ()),
         )
         keeps_target_ctx, target_rollback = _estimate_spec_mode_terms(
             drafter_kind,
@@ -21643,6 +21664,7 @@ async def _load_model_impl(
                     reasoning_always_on = _sf_flags["reasoning_always_on"],
                     supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
                     preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
+                    reasoning_effort_default = _sf_flags.get("reasoning_effort_default"),
                     supports_tools = _sf_flags["supports_tools"],
                     context_length = _positive_int_or_none(_model_info.get("context_length")),
                     native_context_length = _positive_int_or_none(
@@ -22551,6 +22573,7 @@ async def _load_model_impl(
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
+            reasoning_effort_default = _sf_flags.get("reasoning_effort_default"),
             supports_tools = _sf_flags["supports_tools"],
             context_length = _positive_int_or_none(_model_info.get("context_length")),
             native_context_length = _positive_int_or_none(_model_info.get("native_context_length")),
@@ -24491,7 +24514,7 @@ def _sampling_defaults_for(model: str) -> dict:
     """
     from utils.inference.inference_config import resolve_effective_sampling
 
-    model_id, thinking = model, None
+    model_id, thinking, variant_kwargs = model, None, {}
     llama_backend = get_llama_cpp_backend()
     # Another account's resident stays hidden, as on the monitor: resolving against it would tell
     # the caller which model that account has loaded.
@@ -24506,7 +24529,8 @@ def _sampling_defaults_for(model: str) -> dict:
                 llama_backend,
                 ChatCompletionRequest(messages = [{"role": "user", "content": "Hello!"}]),
             )
-    return resolve_effective_sampling(model_id, {}, thinking = thinking)
+            variant_kwargs = _loaded_variant_kwargs(llama_backend)
+    return resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
 
 
 @studio_router.delete("/monitor")
@@ -25143,7 +25167,7 @@ async def _slot_status(current_subject: str):
             _native_grant_backed = getattr(llama_backend, "_native_grant_backed", False)
             # Shared with /chat/count_tokens, so a client can tell whose tokenizer counted.
             _display_model_id, _reported_model_identifier = _llama_status_model_ids(llama_backend)
-            _inference_cfg = load_inference_config(_model_id) if _model_id else None
+            _inference_cfg = _gguf_inference_config(llama_backend, _model_id) if _model_id else None
             # Hide Unsloth's auto-applied bundled template: the frontend would re-send it as an override.
             _reported_chat_template_override = llama_backend.chat_template_override
             _auto_chat_template_override = resolve_effective_chat_template_override(
@@ -25312,6 +25336,7 @@ async def _slot_status(current_subject: str):
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
+            reasoning_effort_default = _sf_flags.get("reasoning_effort_default"),
             supports_tools = _sf_flags["supports_tools"],
             context_length = _positive_int_or_none(model_info.get("context_length")),
             native_context_length = _positive_int_or_none(model_info.get("native_context_length")),
@@ -25389,7 +25414,11 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
         progress = llama_backend.load_progress()
         if progress is None:
             return LoadProgressResponse()
-        resp = LoadProgressResponse(**progress)
+        # Only while the child is still loading: once ready, the load response carries the final warning.
+        notice = getattr(llama_backend, "prelaunch_load_notice", None)
+        if not isinstance(notice, str) or not notice or progress.get("phase") == "ready":
+            notice = None
+        resp = LoadProgressResponse(**progress, warning = notice)
         _log_load_progress_step(resp.fraction, resp.phase)
         return resp
     except Exception as e:
@@ -32938,7 +32967,16 @@ async def _proxy_to_external_provider(
     # Metadata preflights (served context window, template) run before streaming starts.
     if extra_headers:
         client.set_header_context(payload.thread_id, model)
-    _takes_tool_images = _external_takes_mcp_images(provider_type, _supports_vision, model, _pinfo)
+    _live_inputs = None
+    if (
+        provider_type == "openrouter"
+        and _supports_vision
+        and (studio_tool_loop or _messages_mention_mcp_images(payload.messages))
+    ):
+        _live_inputs = await client.openrouter_model_inputs(model)
+    _takes_tool_images = _external_takes_mcp_images(
+        provider_type, _supports_vision, model, _pinfo, live_inputs = _live_inputs
+    )
     if (
         _takes_tool_images
         and provider_type in ("ollama", "llama_cpp")
@@ -34566,18 +34604,33 @@ def _client_sampling(payload) -> dict:
     }
 
 
+def _loaded_variant_kwargs(llama_backend) -> dict:
+    """``{"variant": ...}`` for the loaded GGUF's quant, so sampling resolution sees it; {} when unknown."""
+    variant = getattr(llama_backend, "hf_variant", None)
+    return {"variant": variant} if isinstance(variant, str) and variant else {}
+
+
+def _gguf_inference_config(llama_backend, model_id):
+    """The GGUF's inference block, with the Qwen4 low-bit overrides for its loaded quant."""
+    from utils.inference.inference_config import with_low_bit_sampling
+    return with_low_bit_sampling(
+        load_inference_config(model_id), model_id, getattr(llama_backend, "hf_variant", None)
+    )
+
+
 def _fill_recommended_sampling_openai(
     payload,
     model_id,
     thinking = None,
     explicit = None,
+    variant = None,
 ) -> None:
     """Fills only fields the client did not send; a second fill must pass the first fill's explicit set."""
     from utils.inference.inference_config import resolve_effective_sampling
 
     if explicit is None:
         explicit = _client_sampling(payload)
-    effective = resolve_effective_sampling(model_id, explicit, thinking = thinking)
+    effective = resolve_effective_sampling(model_id, explicit, thinking = thinking, variant = variant)
     for field, value in effective.items():
         setattr(payload, field, value)
 
@@ -34586,12 +34639,16 @@ def _fill_recommended_sampling_openai(
 _COMPLETIONS_SAMPLING_BODY_KEY = {"repetition_penalty": "repeat_penalty"}
 
 
-def _fill_recommended_sampling_completions(body: dict, model_id) -> None:
+def _fill_recommended_sampling_completions(
+    body: dict,
+    model_id,
+    variant = None,
+) -> None:
     """Fields with no pin, client value or recommendation keep llama-server's own default."""
     from utils.inference.inference_config import resolve_effective_sampling, SAMPLING_FIELD_NAMES
 
     explicit = {f: body.get(_COMPLETIONS_SAMPLING_BODY_KEY.get(f, f)) for f in SAMPLING_FIELD_NAMES}
-    effective = resolve_effective_sampling(model_id, explicit, fill_defaults = False)
+    effective = resolve_effective_sampling(model_id, explicit, fill_defaults = False, variant = variant)
     for field, value in effective.items():
         body[_COMPLETIONS_SAMPLING_BODY_KEY.get(field, field)] = value
 
@@ -36039,6 +36096,7 @@ async def produce_openai_chat_completions(
         _reco_model_id,
         thinking = _sampling_thinking_mode(llama_backend, payload) if using_gguf else None,
         explicit = _client_sampling_fields,
+        variant = getattr(llama_backend, "hf_variant", None) if using_gguf else None,
     )
 
     # ── Standard OpenAI function-calling pass-through (GGUF only) ────
@@ -42487,7 +42545,11 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         else (llama_backend.context_length or _DEFAULT_MAX_TOKENS_FLOOR)
     )
     # Apply recommended sampling and any UNSLOTH_SAMPLING_* operator pin so /v1/completions honors the same pins as chat; otherwise it is a verbatim proxy
-    _fill_recommended_sampling_completions(body, getattr(llama_backend, "model_identifier", None))
+    _fill_recommended_sampling_completions(
+        body,
+        getattr(llama_backend, "model_identifier", None),
+        getattr(llama_backend, "hf_variant", None),
+    )
     is_stream = body.get("stream", False)
     prompt_text = _flatten_monitor_prompt(body.get("prompt", ""))
     monitor_model = _monitor_active_model() or str(
@@ -45708,6 +45770,7 @@ async def _responses_stream(
             chat_req,
             getattr(llama_backend, "model_identifier", None),
             thinking = _sampling_thinking_mode(llama_backend, chat_req),
+            variant = getattr(llama_backend, "hf_variant", None),
         )
         body = await _build_openai_passthrough_body_async(
             chat_req, backend_ctx = llama_backend.context_length, llama_backend = llama_backend
@@ -49273,6 +49336,7 @@ async def anthropic_messages(
             "presence_penalty": payload.presence_penalty,
         },
         thinking = _sampling_thinking_mode(llama_backend, payload),
+        **_loaded_variant_kwargs(llama_backend),
     )
     temperature = _anthropic_sampling["temperature"]
     top_p = _anthropic_sampling["top_p"]

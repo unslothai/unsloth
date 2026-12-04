@@ -377,8 +377,8 @@ class _Engine:
         self.active[request_id] = (future, lora_id)
 
     def _default_kwargs(self):
-        # The generation config's sampling defaults, as `vllm serve` applies them to fields a request leaves unset.
-        names = ("temperature", "top_p", "top_k", "min_p", "repetition_penalty")
+        # As `vllm serve` fills unset fields, minus min_p: TRL omits it unless set, and its log-probs are full-vocab.
+        names = ("temperature", "top_p", "top_k", "repetition_penalty")
         return {
             name: getattr(self.defaults, name) for name in names if hasattr(self.defaults, name)
         }

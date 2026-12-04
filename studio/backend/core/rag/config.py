@@ -90,6 +90,7 @@ VIDEO_FRAME_INTERVAL_S = float(os.environ.get("RAG_VIDEO_FRAME_INTERVAL_S", "5")
 VIDEO_MAX_FRAMES = int(os.environ.get("RAG_VIDEO_MAX_FRAMES", "24"))
 EMBED_MMPROJ_VARIANT = os.environ.get("RAG_EMBED_MMPROJ_VARIANT", "Q8_0")
 EMBED_MEDIA_BATCH = int(os.environ.get("RAG_EMBED_MEDIA_BATCH", "8"))
+MEDIA_PROJECTOR_IDLE_S = float(os.environ.get("RAG_MEDIA_PROJECTOR_IDLE_S", "120"))
 EMBED_IMAGE_TOKENS = os.environ.get("RAG_EMBED_IMAGE_TOKENS", "").strip()
 
 

@@ -120,3 +120,54 @@ def test_a_freed_weight_at_a_reused_address_is_stale_not_shared():
     new.data = buf.view(8, 8)
     assert torch.equal(_lookup(new), buf.view(8, 8).to(torch.bfloat16) * 0.5)
     assert dc.STATS.get("shared", 0) == 0 and dc.cached_count() == 1
+
+
+def _alias(param, shape):
+    # Inductor's reinterpret_tensor, as a compiled backward passes a saved weight: no _base.
+    from torch._C._dynamo.guards import _reinterpret_tensor
+    return _reinterpret_tensor(param, shape, (1,) * len(shape), 0)
+
+
+def test_a_compiled_backward_alias_of_the_cached_weight_still_hits():
+    W = torch.nn.Parameter(torch.arange(64, dtype = torch.uint8).view(64, 1), requires_grad = False)
+    first = _lookup(W)
+    alias = _alias(W, (64, 1))
+    assert alias._base is None and alias.data_ptr() == W.data_ptr()
+    for _ in range(3):
+        assert _lookup(alias) is first
+    assert _lookup(W) is first
+    assert dc.STATS["hits"] == 4 and dc.STATS.get("shared", 0) == 0 and dc.cached_count() == 1
+
+
+def test_an_alias_into_a_slot_the_cached_layer_left_is_not_served_its_weight():
+    slot = _Slot(64)
+    hosts, params = _layers(2)
+    slot.fetch(params[0], hosts[0])
+    _lookup(params[0])
+    slot.evict(params[0])
+    slot.fetch(params[1], hosts[1])
+    alias = _alias(params[1], (8, 8))
+    assert torch.equal(_lookup(alias), hosts[1].to(torch.bfloat16) * 0.5)
+    assert dc.STATS.get("hits", 0) == 0
+
+
+def test_aliases_of_a_shared_slot_are_decoded_every_time():
+    slot = _Slot(64)
+    hosts, params = _layers(3)
+    for _ in range(2):
+        for p, host in zip(params, hosts):
+            slot.fetch(p, host)
+            want = host.to(torch.bfloat16) * 0.5
+            assert torch.equal(_lookup(p), want)
+            assert torch.equal(_lookup(_alias(p, (8, 8))), want)
+            slot.evict(p)
+    # Only the first layer's alias hits, before the next layer shows the slot is shared.
+    assert dc.STATS["hits"] == 1 and dc.STATS["shared"] == 1 and dc.cached_count() == 0
+
+
+def test_a_smaller_alias_at_the_cached_weights_address_is_not_served_its_weight():
+    W = torch.nn.Parameter(torch.arange(64, dtype = torch.uint8).view(64, 1), requires_grad = False)
+    _lookup(W)
+    half = _alias(W, (32, 1))
+    assert torch.equal(_lookup(half), W[:32].to(torch.bfloat16) * 0.5)
+    assert dc.STATS.get("hits", 0) == 0

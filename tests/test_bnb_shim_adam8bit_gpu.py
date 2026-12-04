@@ -69,8 +69,10 @@ import bitsandbytes as bnb
 cls_name, out_path, save_path, resume_path, steps, save_at = sys.argv[1:7]
 steps, save_at = int(steps), int(save_at)
 dev = "cuda"
-SPECS = [("emb", (300, 64), torch.float32), ("w1", (300, 257), torch.bfloat16),
-         ("w2", (4097,), torch.float16), ("w3", (64, 64), torch.float32), ("b1", (300,), torch.bfloat16)]
+# below sm80 Triton has no bfloat16: the stand-in steps those weights with torch ops, so use float16
+HALF = torch.bfloat16 if torch.version.hip or torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+SPECS = [("emb", (300, 64), torch.float32), ("w1", (300, 257), HALF),
+         ("w2", (4097,), torch.float16), ("w3", (64, 64), torch.float32), ("b1", (300,), HALF)]
 gen = torch.Generator(device = dev).manual_seed(1234)
 params = {n: torch.nn.Parameter((torch.randn(s, generator = gen, device = dev) * 0.1).to(d)) for n, s, d in SPECS}
 emb = torch.nn.Embedding(300, 64, device = dev)
@@ -256,11 +258,13 @@ os.environ["UNSLOTH_BNB_SHIM_MULTI_TENSOR"] = "0"  # the per-tensor kernel (mult
 import bitsandbytes as bnb
 from unsloth.kernels import adam8bit_blockwise as K
 dev = "cuda"
+# below sm80 Triton has no bfloat16: the stand-in steps those weights with torch ops, so use float16
+HALF = torch.bfloat16 if torch.version.hip or torch.cuda.get_device_capability()[0] >= 8 else torch.float16
 out = {}
 def build(n, dtype, capturable):
     p = torch.nn.Parameter(torch.randn(n, device = dev).to(dtype))
     return p, bnb.optim.AdamW8bit([p], lr = 1e-3, capturable = capturable)
-for dtype in (torch.bfloat16, torch.float32):
+for dtype in (HALF, torch.float32):
     for n in (4097, 65549, 300001, 1 << 20):
         p, opt = build(n, dtype, False)
         for t in range(3):
@@ -322,7 +326,7 @@ print("OUT " + json.dumps(out))
 
 def test_one_variant_cuda_graphs_and_compile():
     out = run(VARIANTS_GRAPHS_COMPILE)
-    # one compiled kernel per weight dtype across sizes (bf16, fp32 here)
+    # one compiled kernel per weight dtype across sizes (bf16, or fp16 below sm80, and fp32 here)
     assert out["variants"] == 2, out
     assert out["graph_equal"] and out["graph_step"], out
     assert out["state_dict_step"] == 6
@@ -340,15 +344,17 @@ for _ in range(3):
     p.grad = torch.randn_like(p)
     opt.step()
 print("OUT " + json.dumps({"covered": covered, "fused": getattr(opt, "_unsloth_sr_bnb_fused_steps", 0),
+                           "multi": getattr(opt, "_unsloth_sr_multi_tensor_steps", 0),
                            "codes": str(opt.state[p]["state1"].dtype)}))
 """
 
 
 def test_bf16_stochastic_rounding_drives_the_stand_in():
     out = run(SR)
-    # The rounding wrapper sees a bitsandbytes Adam with 8-bit state and steps it in one kernel.
+    # The rounding wrapper sees a bitsandbytes Adam with 8-bit state: the multi-tensor launch rounds it (the
+    # per-weight one-pass kernel when that launch declines).
     assert out["covered"] == 1 and out["codes"] == "torch.uint8"
-    assert out["fused"] == 3, out
+    assert out["multi"] == 3 and out["fused"] == 0, out
 
 
 MULTI_TENSOR = """
@@ -356,7 +362,9 @@ import json, os, sys, torch
 import bitsandbytes as bnb
 from unsloth.kernels import adam8bit_blockwise as K
 dev = "cuda"
-SPECS = [((300, 257), torch.bfloat16), ((4097,), torch.bfloat16), ((64, 64), torch.float32), ((300,), torch.float32),
+# below sm80 Triton has no bfloat16: the stand-in steps those weights with torch ops, so use float16
+HALF = torch.bfloat16 if torch.version.hip or torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+SPECS = [((300, 257), HALF), ((4097,), HALF), ((64, 64), torch.float32), ((300,), torch.float32),
          ((5000,), torch.float16), ((1,), torch.float32), ((70001,), torch.float32)]
 
 
@@ -413,7 +421,7 @@ def test_multi_tensor_step_matches_per_tensor_step():
     assert out["same"], out
     assert out["multi_steps"] == 12 and out["single_steps"] == 0, out
     assert out["fallback"] == [0, 0], out
-    # 8-bit: bf16 + fp16 + fp32 weights; 32-bit: small fp32 weights; at most 2 variants per dtype
+    # 8-bit: bf16 (fp16 below sm80) + fp16 + fp32 weights; 32-bit: small fp32 weights; at most 2 variants per dtype
     assert out["variants"] <= 6 and out["variants32"] <= 2, out
 
 

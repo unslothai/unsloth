@@ -2021,6 +2021,10 @@ class _InferenceRuntimeFields(BaseModel):
         False,
         description = "Default preserve_thinking value resolved for the active model family",
     )
+    reasoning_effort_default: Optional[str] = Field(
+        None,
+        description = "Default reasoning_effort level for the active model family, when it has one",
+    )
     supports_tools: bool = Field(
         False,
         description = "Whether model supports tool calling (web search, etc.)",
@@ -2521,6 +2525,13 @@ class LoadProgressResponse(BaseModel):
         description = "Total bytes across all GGUF shards for the active model.",
     )
     fraction: float = Field(0.0, description = "bytes_loaded / bytes_total, clamped to 0..1.")
+    warning: Optional[str] = Field(
+        None,
+        description = (
+            "Advisory recorded before the llama-server launch (the Windows GPU commit warning), "
+            "so the UI can show it while the load runs; null when there is none or once ready."
+        ),
+    )
 
 
 class LlamaFlagCatalogResponse(BaseModel):
@@ -6704,6 +6715,13 @@ class DiffusionStatusResponse(BaseModel):
         "'compiled_sizes' (static compile, only batch sizes already compiled), 'measured' (an idle race measured a faster "
         "shared call on this card: only the winning batch sizes and shapes) or 'serial' (every request renders alone), "
         "with the reason; null when nothing is loaded.",
+    )
+    batch_race: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "The batch race Studio runs by itself in idle time for this load's default shape: state "
+        "'pending' (waiting for the first image and an idle spell, or resuming after a request stopped it), 'running', "
+        "'measured' (the batch sizes with a stored verdict) or 'skipped' (with the reason), plus a one-line label; "
+        "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE=0 turns it off.",
     )
     batch_trace: Optional[Dict[str, Any]] = Field(
         None,

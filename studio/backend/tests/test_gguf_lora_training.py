@@ -166,6 +166,38 @@ def test_gguf_training_uses_its_own_transformers_sidecar(monkeypatch, tmp_path):
     assert tv.os.environ["PYTHONPATH"].split(tv.os.pathsep)[0] == str(sidecar)
 
 
+def test_gguf_training_pin_runs_the_packed_load():
+    from packaging.version import Version
+    from utils import transformers_version as tv
+
+    tree = ast.parse((_REPO / "unsloth" / "models" / "gguf_packed.py").read_text(encoding = "utf-8"))
+    minimum = next(
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(getattr(t, "id", None) == "GGUF_PACKED_MIN_TRANSFORMERS" for t in node.targets)
+    )
+    assert Version(tv.TRANSFORMERS_GGUF_VERSION) >= Version(minimum)
+    trainer = ast.parse(
+        (_REPO / "studio" / "backend" / "core" / "training" / "trainer.py").read_text(
+            encoding = "utf-8"
+        )
+    )
+    load = next(
+        node
+        for node in ast.walk(trainer)
+        if isinstance(node, ast.FunctionDef) and node.name == "_load_gguf_model"
+    )
+    packed = [
+        kw.value.value
+        for call in ast.walk(load)
+        if isinstance(call, ast.Call)
+        for kw in call.keywords
+        if kw.arg == "gguf_packed"
+    ]
+    assert packed == [True]
+
+
 def _request(**overrides):
     values = dict(
         model_name = "",

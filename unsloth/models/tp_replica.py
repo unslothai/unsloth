@@ -573,12 +573,21 @@ def _store():
         return None
 
 
+def _handshake_done(dist, store):
+    """Call after each rank's last store access; rank 0 then outlives the readers (fsdp2_save's guard)."""
+    from .fsdp2_save import _handshake_done as done
+    done(dist, store)
+
+
 def _publish(key, payload):
     store = _store()
     if store is None:
         _dist().barrier()
         return
-    store.set(key, _store_codec.encode(tuple(payload)))
+    try:
+        store.set(key, _store_codec.encode(tuple(payload)))
+    finally:
+        _handshake_done(_dist(), store)
 
 
 def _wait(key):
@@ -586,9 +595,13 @@ def _wait(key):
     if store is None:
         _dist().barrier()
         return ("ok", None)
-    store.wait([key], _timeout())
     try:
-        payload = _store_codec.decode(store.get(key))
+        store.wait([key], _timeout())
+        raw = store.get(key)
+    finally:
+        _handshake_done(_dist(), store)
+    try:
+        payload = _store_codec.decode(raw)
     except ValueError:
         payload = None
     if not isinstance(payload, tuple) or len(payload) < 2 or payload[0] not in ("ok", "error"):

@@ -45,7 +45,7 @@ _PREQUANTIZED_HINT = (
 )
 _GGUF_HINT = (
     "Drop fsdp2_sharded_loading / UNSLOTH_FSDP2_SHARDED_LOAD: native FSDP2 then shards the model after a full "
-    "load (gguf_packed = True blocks stay replicated on every rank)."
+    "load (gguf_packed = True blocks too when they would not fit whole on every rank)."
 )
 # A 4-bit chunk is a byte range: equal for every float storage FSDP2 may view the packed bytes in (up to
 # 4-byte float32) when the packed size divides by this many bytes per rank.

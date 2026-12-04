@@ -316,6 +316,14 @@ RULES = (
         "(dp without fsdp) for another Muon",
     ),
     Rule(
+        "fsdp2 / tp x optimizer",
+        "4-bit AdamW (adamw_4bit_unsloth) under native FSDP2 or tensor parallel",
+        lambda q: (q.fsdp2 or q.tp > 1)
+        and ("adamw4bit" in q.optim or q.optim == "adamw_4bit_unsloth"),
+        "its 4-bit state and Triton kernels index whole local tensors, not DTensor shards",
+        "adamw_torch / adamw_8bit, or DDP (dp without fsdp) for adamw_4bit_unsloth",
+    ),
+    Rule(
         "fsdp2 x optimizer",
         "Adafactor under native FSDP2",
         lambda q: q.fsdp2 and "adafactor" in q.optim,
@@ -2248,7 +2256,11 @@ def _optimizer_name(args, optimizer = None):
             return "torch.optim.muon"
         return type(inner).__name__.lower()
     optim = getattr(args, "optim", "") if args is not None else ""
-    return str(getattr(optim, "value", optim) or "").lower()
+    optim = str(getattr(optim, "value", optim) or "").lower()
+    optim_args = str(getattr(args, "optim_args", None) or "").replace(" ", "")
+    if optim == "adamw_torch" and ",unsloth_adamw_4bit=" in f",{optim_args}":
+        return "adamw_4bit_unsloth"
+    return optim
 
 
 def query_from(

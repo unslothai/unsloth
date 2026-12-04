@@ -266,17 +266,18 @@ def _full_router_params(module):
     except Exception:
         DTensor = None
     swapped = []
-    if DTensor is not None:
-        for name, param in list(module._parameters.items()):
-            if isinstance(param, DTensor):
-                full = torch.nn.Parameter(param.full_tensor().detach(), requires_grad = False)
-                swapped.append((name, param))
-                module._parameters[name] = full
     try:
+        # Child modules too: Gemma 4's router projects through router.proj.
+        for owner in module.modules() if DTensor is not None else ():
+            for name, param in list(owner._parameters.items()):
+                if isinstance(param, DTensor):
+                    full = torch.nn.Parameter(param.full_tensor().detach(), requires_grad = False)
+                    swapped.append((owner, name, param))
+                    owner._parameters[name] = full
         yield
     finally:
-        for name, param in swapped:
-            module._parameters[name] = param
+        for owner, name, param in swapped:
+            owner._parameters[name] = param
 
 
 def _remove_hook(module, name, extras, hook_id):

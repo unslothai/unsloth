@@ -248,7 +248,8 @@ def _shard_offset(p):
     """Flat index of the local shard's first element in the whole tensor, None if not contiguous."""
     global _SHARD_OFFSETS
     if not _is_dtensor(p):
-        return 0
+        # Offloaded element range of a larger weight: rounds from its own offset in that weight.
+        return getattr(p, "_unsloth_flat_offset", 0)
     if _SHARD_OFFSETS is None:
         from torch.utils.weak import WeakIdKeyDictionary
         _SHARD_OFFSETS = WeakIdKeyDictionary()
@@ -447,7 +448,15 @@ class AdamWBF16(torch.optim.Optimizer):
         if hasattr(self, "_ready"):
             self._initialize()
 
-    def _initialize(self):
+    # Element-wise, keyed by flat index: state offload may step a weight in ranges, bit identical.
+    _unsloth_tileable_step = True
+    _unsloth_moment_dtype = torch.float32
+
+    def _unsloth_initialize_on_host(self, empty):
+        """_initialize, with device weights' new state in host buffers from empty(param, key, shape, dtype)."""
+        self._initialize(empty)
+
+    def _initialize(self, empty = None):
         params = [
             p
             for group in self.param_groups
@@ -478,13 +487,26 @@ class AdamWBF16(torch.optim.Optimizer):
                     index += 1
                     continue
                 state = self.state[p]
+                seed = (int(group["seed"]) + (index << 32)) % (2**63 - 1)
+                if (
+                    not state
+                    and empty is not None
+                    and p.device.type != "cpu"
+                    and not _is_dtensor(p)
+                ):
+                    state.update(
+                        step = empty(p, "step", (), torch.int64).zero_(),
+                        exp_avg = empty(p, "exp_avg", p.shape, torch.float32).zero_(),
+                        exp_avg_sq = empty(p, "exp_avg_sq", p.shape, torch.float32).zero_(),
+                        sr_seed = empty(p, "sr_seed", (), torch.int64).fill_(seed),
+                    )
                 if not state:
                     state.update(
                         step = torch.zeros((), device = p.device, dtype = torch.int64),
                         exp_avg = torch.zeros_like(p, dtype = torch.float32),
                         exp_avg_sq = torch.zeros_like(p, dtype = torch.float32),
                         sr_seed = torch.tensor(
-                            (int(group["seed"]) + (index << 32)) % (2**63 - 1),
+                            seed,
                             device = p.device,
                             dtype = torch.int64,
                         ),

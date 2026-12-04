@@ -99,8 +99,19 @@ def _agree(flag):
     return _all_ranks_agree(bool(flag), None)
 
 
+def _clean_name(name):
+    """`name` without torch.compile's `_orig_mod.` segments, so names match with or without compile."""
+    if "_orig_mod" not in name:
+        return name
+    return ".".join(part for part in name.split(".") if part != "_orig_mod")
+
+
+def _named_parameters(model):
+    return [(_clean_name(n), p) for n, p in model.named_parameters()]
+
+
 def _trainables(model):
-    return [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    return [(n, p) for n, p in _named_parameters(model) if p.requires_grad]
 
 
 def _tree_keys(model):
@@ -116,7 +127,7 @@ def _tree_keys(model):
         seen.add(id(module))
         for j, (name, p) in enumerate(module._parameters.items()):
             if p is not None:
-                keys.setdefault(prefix + name, path + ((0, j),))
+                keys.setdefault(_clean_name(prefix + name), path + ((0, j),))
         # Per-expert containers (ep_expert_lists) hold only this rank's experts: order them by global index.
         experts = getattr(module, "_unsloth_global_expert_keys", False)
         for c, (name, child) in enumerate(module._modules.items()):
@@ -264,6 +275,49 @@ def _is_bnb_adam(optimizer):
     )
 
 
+def _dense(value):
+    """A torchao packed moment (or a DTensor of one) as plain float32: .float() keeps the subclass."""
+    local = value.to_local() if _is_dtensor(value) else value
+    dequantize = getattr(local, "dequantize", None)
+    if not torch.is_tensor(local) or type(local) is torch.Tensor or not callable(dequantize):
+        return value
+    dense = dequantize().float()
+    if not _is_dtensor(value):
+        return dense
+    from .tp_native import _dtensor_api
+
+    return _dtensor_api()[0].from_local(
+        dense,
+        value.device_mesh,
+        value.placements,
+        run_check = False,
+        shape = value.shape,
+        stride = value.stride(),
+    )
+
+
+# key -> signed, as torchao's _new_buffer allocates them.
+_TORCHAO_MOMENTS = {"exp_avg": True, "exp_avg_sq": False, "max_exp_avg_sq": False}
+
+
+def _torchao_low_bit(optimizer):
+    module = type(optimizer).__module__ or ""
+    return module.startswith("torchao.optim") and callable(getattr(optimizer, "_new_buffer", None))
+
+
+def _requantize(inner, key, value, local):
+    """A float32 moment repacked as torchao allocates it; ones torchao keeps dense stay as they are."""
+    signed = _TORCHAO_MOMENTS.get(key)
+    if signed is None or type(value) is not torch.Tensor:
+        return value
+    like = torch.empty(value.shape, dtype = local.dtype, device = value.device)
+    buffer = inner._new_buffer(like, signed)
+    if type(buffer) is torch.Tensor:
+        return value
+    buffer.copy_(value)
+    return buffer
+
+
 def _normalize_entry(entry):
     """A parameter's optimizer state with bitsandbytes Adam keys / 8-bit codes turned into torch Adam's float32
     exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state)."""
@@ -282,6 +336,8 @@ def _normalize_entry(entry):
             continue
         if isinstance(value, dict):
             return None  # a nested state this does not know
+        if torch.is_tensor(value):
+            value = _dense(value)
         if key in _TORCH_ADAM_KEYS:
             if _is_dtensor(value):
                 value = value.float()
@@ -336,6 +392,7 @@ def _group_layout(
     inner,
     names,
     with_keys = False,
+    conflicts = None,
 ):
     """Collective: [(hyperparameters, [names in 1-GPU order], exact)] per optimizer group, over every rank (a
     pipeline stage holds only its own parameters); None if the ranks' optimizers have different group counts.
@@ -359,6 +416,16 @@ def _group_layout(
     out = []
     for gi in range(len(every[0])):
         hyper = next((x[gi][0] for x in every if x[gi][1]), every[0][gi][0])
+        if conflicts is not None:
+            # A merged 1-GPU group keeps one hyperparameter set, so stages with other values cannot join it.
+            for x in every:
+                if not x[gi][1]:
+                    continue
+                other = x[gi][0]
+                for k in sorted((set(hyper) | set(other)) - {"param_names"}):
+                    if k not in hyper or k not in other or not _same_value(hyper[k], other[k]):
+                        conflicts.append((gi, k, hyper.get(k), other.get(k), x[gi][1][0]))
+                        break
         lists = [x[gi][1] for x in every]
         if all(names_ == lists[0] for names_ in lists):
             out.append((hyper, list(lists[0]), True))
@@ -436,7 +503,7 @@ def portable_optimizer_state(model, optimizer):
         return None, why
     dist = _dist()
     inner = _inner(optimizer)
-    names = {id(p): n for n, p in model.named_parameters()}
+    names = {id(p): n for n, p in _named_parameters(model)}
     state, why = _local_state(optimizer)
     why = (
         None
@@ -445,21 +512,43 @@ def portable_optimizer_state(model, optimizer):
     )
     if why is not None:
         return None, why
-    groups = _group_layout(model, inner, names)
+    conflicts = []
+    groups = _group_layout(model, inner, names, conflicts = conflicts)
     if not _agree(groups is not None):
         return None, "the ranks' optimizers have different parameter group counts"
-    # Every rank: which keys each name has (tensor-shaped or not), so peers missing a state still enter the gather.
-    schema = {}
+    if conflicts:  # the same on every rank (all-gathered)
+        gi, key, first, other, name = conflicts[0]
+        return None, (
+            f"parameter group {gi}, which holds parameters with different hyperparameters on different ranks "
+            f"({key} = {first!r} vs {other!r} for {name})"
+        )
+    # Every rank: which keys each name has, so peers missing a state still enter the gather, and each expert
+    # shard's step (a rank steps its experts only when they get a gradient; one that never stepped is at 0).
+    schema, clocks = {}, {}
     for n, p in _trainables(model):
         entry = state.get(p)
         if entry is not None:
             schema[n] = {k: torch.is_tensor(v) and v.ndim > 0 for k, v in entry.items()}
-    every = _all_gather_object(schema)
-    union, owner = {}, {}
-    for rank, part in enumerate(every):
+            if _ep_layout(p) is not None and "step" in entry:
+                clocks[n] = float(entry["step"])
+        elif _ep_layout(p) is not None:
+            clocks[n] = 0.0
+    every = _all_gather_object((schema, clocks))
+    union, owner, steps_of = {}, {}, {}
+    for rank, (part, steps) in enumerate(every):
         for n, keys in part.items():
             union.setdefault(n, {}).update(keys)
             owner.setdefault(n, rank)
+        for n, step in steps.items():
+            steps_of.setdefault(n, set()).add(step)
+    # One 1-GPU step cannot carry shards that stepped apart (including 0 vs K: zero moments at step K misscale the
+    # first update): no rescaling of the moments keeps the next updates.
+    apart = sorted(n for n, seen in steps_of.items() if len(seen) > 1)
+    if apart:
+        return None, (
+            f"the expert parallel shards of {apart[0]} (Adam steps {sorted(steps_of[apart[0]])}), which stepped "
+            "apart"
+        )
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
     # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
@@ -663,11 +752,36 @@ def _regroup(groups, sizes, keys):
     return out if i == len(groups) else None
 
 
+def _saved_names(model, saved):
+    """Collective: the saved groups' param_names (torch named parameter groups) when every rank finds its
+    trainable parameters among them, each name once; else None."""
+    lists = [g.get("param_names") for g in saved]
+    lists = [[_clean_name(n) for n in x] if isinstance(x, list) else x for x in lists]
+    ok = bool(saved) and all(
+        isinstance(names_, list) and len(names_) == len(g.get("params") or [])
+        for names_, g in zip(lists, saved)
+    )
+    if ok:
+        flat = [n for names_ in lists for n in names_]
+        ok = len(set(flat)) == len(flat) and {n for n, _ in _trainables(model)} <= set(flat)
+    return lists if _agree(ok) else None
+
+
 def _named_from_positional(model, inner, state_dict):
     """Collective: a 1-GPU (int-keyed) optimizer state keyed by name, through the 1-GPU parameter order."""
-    names = {id(p): n for n, p in model.named_parameters()}
-    groups, keys = _group_layout(model, inner, names, with_keys = True)
     saved = state_dict.get("param_groups") or []
+    by_name = _saved_names(model, saved)
+    if by_name is not None:
+        # Exact in any parameter order; a split group's one-parameter parts pass the module-order check below.
+        name_of = {i: n for g, names_ in zip(saved, by_name) for i, n in zip(g["params"], names_)}
+        param_groups = [
+            {**{k: v for k, v in g.items() if k != "params"}, "params": list(names_)}
+            for g, names_ in zip(saved, by_name)
+        ]
+        state = {name_of[i]: e for i, e in (state_dict.get("state") or {}).items() if i in name_of}
+        return {"state": state, "param_groups": param_groups}
+    names = {id(p): n for n, p in _named_parameters(model)}
+    groups, keys = _group_layout(model, inner, names, with_keys = True)
     sizes = [len(g.get("params") or []) for g in saved]
     if groups is not None and [len(g[1]) for g in groups] != sizes:
         groups = _regroup(groups, sizes, keys)
@@ -740,7 +854,7 @@ def _host_dtensor(value, p, local):
     Cast here: a cast in the optimizer load would rewrap it on the host device."""
     from .tp_native import _dtensor_api
 
-    if local.is_floating_point() and value.is_floating_point():
+    if local.is_floating_point() and type(value) is torch.Tensor and value.is_floating_point():
         value = value.to(dtype = local.dtype)
     stub = torch.empty((), dtype = value.dtype, device = local.device).expand(value.shape)
     out = _dtensor_api()[0].from_local(
@@ -770,6 +884,19 @@ def _same_value(a, b):
         return a is b
 
 
+def _saved_hyper(live, saved):
+    """A saved scalar hyperparameter in the live group's type: torchao refuses a step once its tensor lr is a float."""
+    if isinstance(live, torch.Tensor) and live.numel() == 1:
+        if isinstance(saved, (int, float)) or (
+            isinstance(saved, torch.Tensor) and saved.numel() == 1
+        ):
+            return live.detach().clone().fill_(float(saved))
+        return saved
+    if isinstance(live, float) and isinstance(saved, torch.Tensor) and saved.numel() == 1:
+        return float(saved)
+    return saved
+
+
 def _check_merged_groups(group_names, group_of, first):
     if first is None:
         return
@@ -797,7 +924,14 @@ def _load_named(
     """Load a name-keyed, normalised optimizer state into `inner` (whole parameters, or this rank's slices)."""
     from .tp_native import _dtensor_api
 
-    names = {id(p): n for n, p in model.named_parameters()}
+    names = {id(p): n for n, p in _named_parameters(model)}
+    # A checkpoint written under torch.compile by an older Unsloth names parameters with `_orig_mod.`.
+    named = {
+        "state": {_clean_name(n): e for n, e in named["state"].items()},
+        "param_groups": [
+            {**g, "params": [_clean_name(n) for n in g["params"]]} for g in named["param_groups"]
+        ],
+    }
     group_of = {n: g for g in named["param_groups"] for n in g["params"]}
     bnb = _is_bnb(inner)
     if bnb and not _is_bnb_adam(inner):
@@ -825,6 +959,8 @@ def _load_named(
     # chunk, and an offloaded optimizer keeps it on the host. Moving every moment first would hold all of them
     # (8 bytes per parameter) on the device at once.
     host = bnb or callable(on_host)
+    # Else torchao low-bit Adam silently steps float32 moments.
+    quantized = _torchao_low_bit(inner)
     state, groups, index = {}, [], 0
     saved_index = {id(g): i for i, g in enumerate(named["param_groups"])}
     empty = [i for i, g in enumerate(named["param_groups"]) if not g["params"]]
@@ -839,7 +975,7 @@ def _load_named(
             saved_index[id(saved)] if saved is not None else (origin[-1] if origin else 0)
         )
         hyper = {
-            k: (saved[k] if saved is not None and k in saved else v)
+            k: (_saved_hyper(v, saved[k]) if saved is not None and k in saved else v)
             for k, v in group.items()
             if k != "params"
         }
@@ -858,6 +994,8 @@ def _load_named(
                 for key, value in entry.items():
                     if torch.is_tensor(value) and value.ndim > 0:
                         value = _to_local(f"{n} ({key})", value, smap, local)
+                        if quantized:
+                            value = _requantize(inner, key, value, local)
                         wrap = _is_dtensor(p) and not bnb
                         if wrap and host:
                             value = _host_dtensor(value, p, local)
@@ -1015,8 +1153,9 @@ def install_portable_resume(trainer):
 
         def load(state_dict, *a, **k):
             if _is_named(state_dict):
-                names = {n for n, _ in trainer.model.named_parameters()}
-                if names & {n for g in state_dict["param_groups"] for n in g["params"]}:
+                names = {n for n, _ in _named_parameters(trainer.model)}
+                saved = {_clean_name(n) for g in state_dict["param_groups"] for n in g["params"]}
+                if names & saved:
                     return _load_named(trainer.model, inner, state_dict)
             elif ep_dir:
                 raise RuntimeError(

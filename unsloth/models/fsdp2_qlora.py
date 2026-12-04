@@ -376,6 +376,7 @@ def nonfloat_frozen_unmanaged():
 
 # Attributes a frozen packed weight's gathered copy gets back ({} for a plain parameter, not None).
 PACKED_META = "_unsloth_fsdp2_packed_meta"
+PACKED_ORIGIN = "_unsloth_fsdp2_packed_origin"
 
 
 def _quant_meta(param):
@@ -898,7 +899,15 @@ def patch_fsdp2_params4bit():
             self._unsloth_quant_meta = meta
             self._unsloth_param_cls = type(param)
             self._unsloth_param_module = getattr(param, "module", None)
-            _attach_quant_meta(getattr(self, "sharded_param", None), meta)
+            sharded = getattr(self, "sharded_param", None)
+            _attach_quant_meta(sharded, meta)
+            if sharded is not None and meta is param.__dict__.get(PACKED_META):
+                # fsdp2_save rebuilds the gathered weight from this; that weight is a plain Parameter.
+                sharded.__dict__[PACKED_ORIGIN] = (
+                    type(param),
+                    meta,
+                    getattr(param, "module", None),
+                )
         if isinstance(absmax, ShardedAbsmax):
             self._unsloth_absmax = absmax
             absmax.fsdp_param = self

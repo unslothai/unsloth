@@ -60,6 +60,19 @@ MAX_BATCHED_GRAPHS = 2
 # Extra pool a batched graph may take, in MiB; unset = what the card has free beyond BATCH_GRAPH_MARGIN_MB.
 BATCH_GRAPH_POOL_ENV = "UNSLOTH_DIFFUSION_BATCH_GRAPH_POOL_MB"
 BATCH_GRAPH_MARGIN_MB = 1024
+
+
+def _refuse_race_recording(module: Any, what: str) -> None:
+    """The idle batch race never records or warms a graph: a request arriving then would wait for the recording."""
+    try:
+        from .diffusion_batch_idle_race import racing
+    except Exception:  # noqa: BLE001
+        return
+    if racing():
+        from .diffusion_batch_race import WouldRecord
+        raise WouldRecord(f"its step would {what} a CUDA graph of {type(module).__name__}")
+
+
 _BATCH_ROWS: "contextvars.ContextVar[Optional[tuple]]" = contextvars.ContextVar(
     "unsloth_graph_batch_rows", default = None
 )
@@ -649,6 +662,41 @@ def retired_pool_due() -> bool:
         return _RETIRED_POOLS[0] != _RETIRED_POOLS[1]
 
 
+EMPTY_CACHE_SYNC_ENV = "UNSLOTH_MULTIGPU_EMPTY_CACHE_SYNC"
+_OTHER_CARD_SYNCS = [0]
+
+
+def sync_other_cards(torch: Any = None, sync: Any = None) -> int:
+    """Sync other cards: expandable-segment empty_cache unmaps memory others may read (NVIDIA/Model-Optimizer#3499)."""
+    if (os.environ.get(EMPTY_CACHE_SYNC_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
+        return 0
+    torch = torch if torch is not None else _torch()
+    cuda = getattr(torch, "cuda", None)
+    try:
+        # check is_initialized first: current_device() would create a context
+        if cuda is None or not cuda.is_initialized():
+            return 0
+        count = int(cuda.device_count())
+        if count < 2:
+            return 0
+        current = cuda.current_device()
+    except Exception:  # noqa: BLE001 - a stub or a torch without device queries
+        return 0
+    synced = 0
+    for index in range(count):
+        if index != current and cuda.memory_reserved(index) > 0:
+            (sync or cuda.synchronize)(index)
+            synced += 1
+    _OTHER_CARD_SYNCS[0] += synced
+    return synced
+
+
+def empty_cache_synced(torch: Any = None) -> None:
+    torch = torch if torch is not None else _torch()
+    sync_other_cards(torch)
+    torch.cuda.empty_cache()
+
+
 def _retired_pools_seen() -> Optional[int]:
     """Retirement count a flush covers (None if none due); read before gc.collect frees them."""
     with _RETIRE_LOCK:
@@ -677,6 +725,7 @@ def _flush_retired_locked(seen: int) -> bool:
                     clear()
             empty = getattr(cuda, "empty_cache", None)
             if callable(empty):
+                sync_other_cards(torch)
                 empty()
     except Exception:  # noqa: BLE001 - not flushed: stays due, the cuBLAS clear with it
         if clear_cublas:
@@ -1757,12 +1806,20 @@ class GraphedForward:
             return "not enough free memory for a batched graph"
         return None
 
-    def drop_batched(self, size: Optional[int] = None) -> int:
-        """Drop the batched graphs (of ``size`` only, when given); the size-1 graphs stay. Returns how many. Their memory
-        goes back only from their own pool (the default): with ``BATCH_POOL_ENV=shared`` the size-1 graphs keep the one
-        pool alive and nothing returns to the card."""
+    def drop_batched(
+        self,
+        size: Optional[int] = None,
+        keys: Optional[Any] = None,
+    ) -> int:
+        """Drop the batched graphs (of ``size`` only, when given; only ``keys`` among them, when given); the size-1
+        graphs stay. Returns how many. Their memory goes back only from their own pool (the default): with
+        ``BATCH_POOL_ENV=shared`` the size-1 graphs keep the one pool alive and nothing returns to the card."""
         batched = getattr(self, "_batched", {})
-        keys = [k for k, v in batched.items() if size is None or v == int(size)]
+        keys = [
+            k
+            for k, v in batched.items()
+            if (size is None or v == int(size)) and (keys is None or k in keys)
+        ]
         gone = [getattr(self.cache.pop(k), "pool_token", None) for k in keys if k in self.cache]
         for k in keys:
             batched.pop(k, None)
@@ -2263,6 +2320,7 @@ class GraphedForward:
                 and self._real_warmup_ready(key, args, kwargs)
             ):
                 # Warm-up on statics-layout copies so recording meets no new compiled variant.
+                _refuse_race_recording(self.module, "warm up")
                 self._real_warm[key] = self._real_warm.get(key, 0) + 1
                 while len(self._real_warm) > 4 * self.max_graphs:
                     self._real_warm.pop(next(iter(self._real_warm)))
@@ -2312,6 +2370,7 @@ class GraphedForward:
                 return self._eager(eager_args, eager_kwargs)
             if self.plan is not None and self.stats["captures"] and key not in self._warmed:
                 # A new prompt length: this real step is the new shape's warm-up; the next one records.
+                _refuse_race_recording(self.module, "warm up")
                 self._warmed[key] = None
                 while len(self._warmed) > 4 * self.max_graphs:
                     self._warmed.pop(next(iter(self._warmed)))
@@ -2354,6 +2413,7 @@ class GraphedForward:
                             type(self.module).__name__,
                         )
                 return self._eager_as_recorded(eager_args, eager_kwargs)
+            _refuse_race_recording(self.module, "record")
             captured = None
             stream_before = _current_stream()
             try:

@@ -553,12 +553,23 @@ def fast_cross_entropy_loss(
     assert labels.shape == (batch, seq_len)
 
     device = logits.device
-    loss = Fast_CrossEntropyLoss.apply(
-        logits.reshape(batch * seq_len, d),
-        labels.reshape(-1),
-        logit_softcapping,
-        logit_scaling,
-    )
+    if device.type == "cpu":
+        # Triton cannot read host tensors; the global loss patch also reaches CPU-resident models.
+        x = logits.reshape(batch * seq_len, d).float()
+        if logit_scaling:
+            x = logit_scaling * x
+        if logit_softcapping:
+            x = logit_softcapping * torch.tanh(x / logit_softcapping)
+        loss = torch.nn.functional.cross_entropy(
+            x, labels.reshape(-1).long(), ignore_index = -100, reduction = "none"
+        )
+    else:
+        loss = Fast_CrossEntropyLoss.apply(
+            logits.reshape(batch * seq_len, d),
+            labels.reshape(-1),
+            logit_softcapping,
+            logit_scaling,
+        )
     if n_items is None:
         n_items = torch.count_nonzero(labels != -100)
     if torch.is_tensor(n_items):

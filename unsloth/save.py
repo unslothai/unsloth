@@ -57,7 +57,22 @@ import gc
 import contextvars
 import functools
 from transformers.models.llama.modeling_llama import logger
-from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+
+try:
+    from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+except ImportError:
+    # No Triton (macOS CPU): only merging LoRA into 4-bit weights needs these, so a LoRA-only export must not.
+    def _lazy_kernel(name):
+        def call(*args, **kwargs):
+            from . import kernels
+            return getattr(kernels, name)(*args, **kwargs)
+
+        call.__name__ = name
+        return call
+
+    fast_dequantize = _lazy_kernel("fast_dequantize")
+    QUANT_STATE = _lazy_kernel("QUANT_STATE")
+    get_lora_parameters_bias = _lazy_kernel("get_lora_parameters_bias")
 import subprocess
 import traceback
 import psutil
@@ -79,6 +94,7 @@ from .models._utils import (
     _refuse_model_parallel_export,
     _convert_torchao_model,
     _merged_torchao_config_for_peft_qat,
+    _finite_float8_zero_scales,
     _peft_merged_module_name,
     _peft_untied_lm_head,
     _strip_torchao_fake_quantization,
@@ -89,6 +105,7 @@ from .models._utils import (
 from .models.mistral_format import raise_if_merging_mistral_format_view
 from .models.inkling2 import (
     inkling2_lora_gguf_adapter,
+    inkling2_release_dtype,
     is_inkling2_config,
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
@@ -1783,6 +1800,17 @@ def unsloth_save_model(
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
     if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+        if not _inkling2_writer_saves(model):
+            return unsloth_generic_save(
+                model,
+                tokenizer,
+                save_directory,
+                save_method = save_method,
+                push_to_hub = push_to_hub,
+                token = token,
+                is_main_process = is_main_process,
+                private = private,
+            )
         # The Inkling 2 writer has no rank guard and fixed shard names: only the writing rank runs it.
         if not is_main_process:
             return
@@ -6143,6 +6171,15 @@ def _is_fsdp1(model):
         return False
 
 
+def _inkling2_writer_saves(model):
+    """Whether merged_16bit goes through `save_inkling2_merged_16bit`; packed GGUF has no checkpoint to reread."""
+    if not is_inkling2_config(getattr(model, "config", None)):
+        return False
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    return not is_gguf_packed_model(model)
+
+
 def _defer_to_main_process(is_main_process, model = None):
     """A non-main rank skips the export, except the FSDP2 writer (any rank of its mesh), which
     reaches it inside the gather that chose it, and an FSDP1 `model`, whose state dict every rank
@@ -6577,7 +6614,9 @@ def _live_base_config_dir(model):
         config["text_config"].pop("quantization_config", None)
     if not config.get("architectures"):
         config["architectures"] = [type(base).__name__]
-    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next", "qwen4_exp")):
+    if str(config.get("model_type", "")).startswith(
+        ("qwen3_5", "qwen3_next", "qwen4_exp", "qwen4_moe")
+    ):
         # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
         config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
     for part in (config, config.get("text_config")):
@@ -6842,6 +6881,8 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
     "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
+    "qwen4_exp_text": ("gate_proj", "up_proj", "down_proj"),
+    "qwen4_moe_text": ("gate_proj", "up_proj", "down_proj"),
     "lfm2_moe": ("w1", "w3", "w2"),
 }
 # gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write
@@ -7726,6 +7767,11 @@ def _refuse_unsaveable_text_core(model, save_method):
 
 def _cast_state_dict_16bit(model, state_dict, target_dtype):
     """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)."""
+    if is_inkling2_config(getattr(model, "config", None)):
+        return {
+            k: v.to(dtype = inkling2_release_dtype(k, target_dtype)) if v.is_floating_point() else v
+            for k, v in state_dict.items()
+        }
     names = set()
     for module in model.modules() if hasattr(model, "modules") else ():
         names.update(getattr(module, "_keep_in_fp32_modules_strict", None) or ())
@@ -8281,7 +8327,7 @@ def unsloth_generic_save(
             maximum_memory_usage = maximum_memory_usage,
             datasets = datasets,
         )
-    elif save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+    elif save_method == "merged_16bit" and _inkling2_writer_saves(model):
         # The generic merge cannot place Inkling 2's LoRA weights (own key names, NVFP4 / MXFP8 experts).
         # Its writer has no rank guard and fixed shard names: only the writing rank runs it.
         if is_main_process:
@@ -9274,6 +9320,8 @@ def _unsloth_save_torchao_with_given_config(
                     quantization_config = quantization_config,
                     **kwargs,
                 )
+            # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+            _finite_float8_zero_scales(quantized_model)
 
             # TorchAO does not support safe_serialization right now; 0.14.0 seems broken.
             safe_serialization = Version(importlib_version("torchao")) > Version("0.14.0")

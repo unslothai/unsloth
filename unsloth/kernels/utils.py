@@ -1665,8 +1665,10 @@ def _gemv_rows_cap(device):
 
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
+# gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
 _BNB_GEMM_4BIT_MAX_ROWS = 16
 _BNB_GEMM_4BIT_ARCHS = {(7, 5)}
+_BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151",)
 # sm75 has fp16 MMA only: bitsandbytes itself dequantizes bf16 batches of 8+ there.
 _BNB_GEMM_4BIT_DTYPES = (torch.float16,)
 # None = undecided; False lets fast_linear_forward skip the check.
@@ -1675,10 +1677,13 @@ _BNB_GEMM_4BIT_DEVICE = {}
 
 
 def _bnb_gemm_4bit_arch_ok(device):
-    return (
-        os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1"
-        or torch.cuda.get_device_capability(device) in _BNB_GEMM_4BIT_ARCHS
-    )
+    if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+        return True
+    if _is_rocm_torch(torch):
+        # ROCm reports gfx versions as capabilities (gfx1151 is (11, 5)): match the arch name instead.
+        arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
+        return arch in _BNB_GEMM_4BIT_ROCM_ARCHS
+    return torch.cuda.get_device_capability(device) in _BNB_GEMM_4BIT_ARCHS
 
 
 def _bnb_gemm_4bit_device_ok(device):
@@ -1699,12 +1704,11 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
     if _is_compiling() or torch.is_grad_enabled():
         return False
     if _BNB_GEMM_4BIT is None:
-        if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+        if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1" or _is_rocm_torch(torch):
             _BNB_GEMM_4BIT_DTYPES = (torch.float16, torch.bfloat16)
         try:
             _BNB_GEMM_4BIT = (
                 bnb is not None
-                and not _is_rocm_torch(torch)
                 and os.environ.get("UNSLOTH_BNB_GEMM_4BIT") != "0"
                 and hasattr(torch.ops.bitsandbytes, "gemm_4bit")
                 and any(_bnb_gemm_4bit_arch_ok(i) for i in range(torch.cuda.device_count()))

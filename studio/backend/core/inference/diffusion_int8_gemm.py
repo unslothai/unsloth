@@ -20,6 +20,7 @@ from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_GEMM"
 INT8_GEMM_CONVROT_ENV = "UNSLOTH_DIFFUSION_INT8_GEMM_CONVROT"
@@ -594,14 +595,77 @@ def tma_tile_for(index: Any, m: int) -> Optional[tuple]:
     return None if m < _SHAPE_MIN_M else tile
 
 
+_SM100_CARDS: set = set()
+
+
+def _sm100_gemm(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
+    from . import diffusion_int8_sm100 as sm100
+    try:
+        return sm100.gemm(a, w, xs, ws, bias)
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            raise
+        _SM100_CARDS.discard(a.device.index)
+        return None
+
+
+def _sm100_route(
+    index: int,
+    transformer: Any,
+    logger: Any = None,
+) -> bool:
+    """Arm or disarm card ``index`` for sm_100; runs the probes, so call outside any trace."""
+    from . import diffusion_convrot_quant as cq
+    from . import diffusion_int8_sm100 as sm100
+
+    try:
+        import torch
+        wanted = sm100.wanted(torch.cuda.get_device_capability(index))
+        ok = wanted and sm100.family_ok(transformer) and sm100.gemm_ok(index)
+    except Exception:  # noqa: BLE001
+        wanted = ok = False
+    if ok:
+        _SM100_CARDS.add(index)
+    else:
+        _SM100_CARDS.discard(index)
+        cq.sm100_disarm(index)
+    if logger is not None and wanted:
+        logger.info(
+            "diffusion.int8_gemm: sm_100 int8 kernels %s on cuda:%d (%s)",
+            "armed" if ok else "not used",
+            index,
+            type(transformer).__name__,
+        )
+    return ok
+
+
+_IDLE_RACING: list = []
+
+
+def _idle_batch_racing() -> bool:
+    """Idle-race renders queue no CUTLASS row race: a request arriving would wait on it, then re-record CUDA graphs."""
+    if not _IDLE_RACING:
+        try:
+            from .diffusion_batch_idle_race import racing
+        except Exception:  # noqa: BLE001
+            racing = lambda: False  # noqa: E731
+        _IDLE_RACING.append(racing)
+    return bool(_IDLE_RACING[0]())
+
+
 def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     """Op body: race-won CUTLASS tile, else probed Triton tile, else the stock epilogue."""
     _CALLS[0] += 1
     a = a if a.stride(-1) == 1 else a.contiguous()
     index = a.device.index
-    if _CUT_DEFER_KEYS.get(index):
+    if index in _SM100_CARDS:
+        out = _sm100_gemm(a, w, xs, ws, bias)
+        if out is not None:
+            return out
+    notes = (_CUT_DEFER_KEYS.get(index) or _CUT_PLAN.get(index)) and not _idle_batch_racing()
+    if notes and _CUT_DEFER_KEYS.get(index):
         _defer_note_rows(index, a, w, xs, ws, bias)
-    if _CUT_PLAN.get(index):
+    if notes and _CUT_PLAN.get(index):
         if index in _CUT_LIVE_LATER:
             _live_race_later(
                 index, a, w, xs, ws, bias
@@ -787,7 +851,7 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
     import torch
 
     try:
-        busy = torch.cuda.is_current_stream_capturing() or torch.compiler.is_compiling()
+        busy = torch.cuda.is_current_stream_capturing() or _thread_compiling()
     except Exception:  # noqa: BLE001 - no CUDA runtime: nothing records a graph
         busy = False
     if busy:
@@ -844,7 +908,7 @@ def _live_row_race(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> N
     import torch
 
     try:
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
         import contextlib
         with torch.cuda.device(a.device) if a.is_cuda else contextlib.nullcontext():
@@ -1289,7 +1353,7 @@ def _cutlass_plan(
         cap = torch.cuda.get_device_capability(index)
         if not cutlass_wanted(cap) or torch.cuda.is_current_stream_capturing():
             return {}
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return {}
     except Exception:  # noqa: BLE001
         return {}
@@ -1549,7 +1613,7 @@ def _plan_or_defer(
             and cut.mode() == "auto"
             and cut.family(torch.cuda.get_device_capability(index)) == 80
             and cutlass_wanted(torch.cuda.get_device_capability(index))
-            and not torch.compiler.is_compiling()
+            and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
         ):
             ready, missed = _cut_misses(index, recs)
@@ -3268,7 +3332,7 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
     if rec is None or _MARK not in d or "_diffusers_hook" in d or "_hf_hook" in d:
         return None
     fwd = d.get("forward")
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         if fwd is None or fwd is not d.get(_FWD):
             return None
     elif getattr(fwd, "__func__", None) is not _linear_forward:
@@ -3310,13 +3374,12 @@ def lora_split(module: Any) -> Optional[tuple]:
     ``lora_B(lora_A(dropout(x))) * scaling`` it adds to ``base_layer(x)`` (empty while its adapters are off).
     ``(module, ())`` for a layer that is not a LoRA wrapper; None for one this cannot reproduce op for op (merged, a
     variant such as DoRA, a hook or an override on the wrapper)."""
-    import torch
 
     d = module.__dict__
     base = d.get("_modules", {}).get("base_layer")
     if base is None or not isinstance(d.get("scaling"), dict):
         return module, ()
-    fwd = _PEFT_FWD[0] if _PEFT_FWD[1] or torch.compiler.is_compiling() else resolve_peft_forward()
+    fwd = _PEFT_FWD[0] if _PEFT_FWD[1] or _thread_compiling() else resolve_peft_forward()
     if fwd is None or _peft_original(type(module).forward) is not fwd or _hooked(module):
         return None
     if d.get("merged_adapters"):
@@ -3961,7 +4024,10 @@ def install(
         if not torch.cuda.is_available() or is_rocm_torch(torch):
             return 0
         cap = torch.cuda.get_device_capability(torch.cuda.current_device())
-        prebuilt = cutlass_wanted(cap)
+        from . import diffusion_int8_sm100 as _sm100
+
+        sm100 = _sm100.wanted(cap) and _sm100.family_ok(transformer)
+        prebuilt = cutlass_wanted(cap) or sm100
         if not prebuilt and (not _triton_version_ok() or _kernels() is None):
             return 0
         gemm, rotq = _gates(cap)
@@ -3972,6 +4038,11 @@ def install(
         return 0
     n = candidates(transformer, rotated_only = not gemm)
     if n:
+        if sm100:
+            # probe at load: the first forward's swap only reads the verdicts
+            index = torch.cuda.current_device()
+            if _sm100.gemm_ok(index):
+                _sm100.rotq_ok(index)
         run_on_first_call(transformer, "int8_gemm", lambda t: _finalize(t, logger, exact = exact))
     return n
 
@@ -4186,7 +4257,7 @@ def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     try:
         import torch
 
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
         try:
             capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
@@ -4291,11 +4362,20 @@ def _swap_on(
         if not recs:
             return 0
     rotated = any(r[1] is not None for _, r in recs)
-    _prewarm_probes(index, transformer, rotated, logger)
-    gemm = device_config(index) is not None
+    sm100 = not f16_card and _sm100_route(index, transformer, logger)
+    if sm100:
+        join_early_probe_prewarm(index)
+    else:
+        _prewarm_probes(index, transformer, rotated, logger)
+    gemm = device_config(index) is not None or sm100
     triton_gemm = gemm
     rotq = rotated and rotquant_device_config(index) is not None
-    if gemm and rotated and not rotq and index in _UNLISTED_CARDS:
+    if sm100 and rotated and not rotq:
+        # exact keeps bit-identical routes only: no sm_100 rotation
+        if not exact:
+            from .diffusion_convrot_quant import sm100_arm
+            rotq = sm100_arm(index)
+    elif gemm and rotated and not rotq and index in _UNLISTED_CARDS:
         # unlisted card: rotated Linears only with rotq_h16; else the stock fusions keep them, as on main
         rotq = _unlisted_rotated(index)
         if not rotq:
@@ -4436,7 +4516,9 @@ def _swap_on(
             (
                 ", ConvRot rotation fused into the act quant ("
                 + (
-                    "H16 x H16 kernel"
+                    "prebuilt sm_100 butterfly kernel"
+                    if _H16_DEVICE.get(index) == "sm100" and not exact
+                    else "H16 x H16 kernel"
                     if _H16_DEVICE.get(index) and not exact
                     else "dense rotation kernel"
                 )

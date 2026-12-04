@@ -156,6 +156,19 @@ def _owner_ref(W):
         return None
 
 
+def _same_owner(owner, W):
+    if owner is _owner(W):
+        return True
+    # A compiled backward passes the saved weight as Inductor's reinterpret_tensor (no _base, not a Parameter):
+    # the cached weight's alias if that Parameter still sits at this address with the same size.
+    return (
+        isinstance(owner, torch.nn.Parameter)
+        and not isinstance(_owner(W), torch.nn.Parameter)
+        and owner.data_ptr() == W.data_ptr()
+        and owner.numel() == W.numel()
+    )
+
+
 def _dead(entry):
     # A block swap slot's storage outlives its layers, so the owner must be checked too.
     return entry[0].expired() or entry[5] is None or entry[5]() is None
@@ -551,6 +564,24 @@ def _eligible(W, quant_state_dtype):
     )
 
 
+def _graph_pool_stream(index, stream):
+    """True on the device's cudagraph tree stream: its warmup allocates into the tree's private pool, which must
+    hold only graph outputs ("Detected N tensor(s) in the cudagraph pool not tracked as outputs")."""
+    trees = sys.modules.get("torch._inductor.cudagraph_trees")
+    if trees is None or stream is None:
+        return False
+    try:
+        manager = trees.get_manager(index, create_if_none_exists = False)
+        tree_stream = getattr(manager, "stream", None)
+        return tree_stream is not None and tree_stream.cuda_stream == stream
+    except Exception:
+        return False
+
+
+def on_graph_tree_stream(index):
+    return _graph_pool_stream(index, _raw_stream(index))
+
+
 def _lookup(
     W,
     absmax,
@@ -591,7 +622,7 @@ def _lookup(
             and entry[3] == _raw_stream(index)
             and not entry[0].expired()
             and entry[5] is not None
-            and entry[5]() is _owner(W)
+            and _same_owner(entry[5](), W)
         ):
             STATS["hits"] += 1
             dense = entry[4]
@@ -616,10 +647,14 @@ def _miss(
         entry = _CACHE.get(key)
         if entry is not None:
             owner = None if entry[5] is None else entry[5]()
-            if owner is not None and owner is not _owner(W):
+            if owner is not None and not _same_owner(owner, W):
                 _pop(key)
-                _SHARED.add(key)
-                STATS["shared"] += 1
+                if isinstance(_owner(W), torch.nn.Parameter):
+                    # Two live weights decode from one address: a block swap slot.
+                    _SHARED.add(key)
+                    STATS["shared"] += 1
+                else:
+                    STATS["stale"] += 1
                 entry = None
             elif (
                 entry[0].expired() or entry[1] != W._version or entry[2] != scales or owner is None
@@ -650,6 +685,9 @@ def _miss(
         ref = _storage_ref(W) if _cached_bytes(index) + need <= budget else None
         if ref is None:
             STATS["declined"] += 1
+            return decode(False)
+        if _graph_pool_stream(index, stream):
+            STATS["graph_pool"] += 1
             return decode(False)
         try:
             out = decode(True)
@@ -977,7 +1015,29 @@ def _gguf_dense_impl(packed, ggml_type, shape, dtype, inverse, rows):
     return _effective_weight(packed, ggml_type, shape, dtype, inverse, gguf_eager_ops())
 
 
+def _gguf_mm_setup(ctx, inputs, output):
+    x, packed, ggml_type, shape, inverse, bias, transposed = inputs
+    ctx.save_for_backward(packed, inverse)
+    ctx.ggml_type, ctx.shape, ctx.transposed = ggml_type, list(shape), transposed
+    ctx.bias_grad = bias is not None and bias.requires_grad
+
+
+def _gguf_mm_backward(ctx, grad):
+    # The packed base is frozen: dX decodes again, nothing 16-bit is saved.
+    packed, inverse = ctx.saved_tensors
+    grad_x = grad_bias = None
+    if ctx.needs_input_grad[0]:
+        grad_x = torch.ops.unsloth.gguf_cached_mm(
+            grad.contiguous(), packed, ctx.ggml_type, ctx.shape, inverse, None, not ctx.transposed
+        )
+    if ctx.bias_grad:
+        grad_bias = grad.sum(0)
+    return grad_x, None, None, None, None, grad_bias, None
+
+
 _HAS_GGUF_OPS = False
+# The ops take the ggml type as a SymInt and dX through autograd: a compiled block can run every type mix in one graph.
+GGUF_OPS_SYMBOLIC = False
 try:
     if hasattr(torch.ops.unsloth, "gguf_cached_mm") and hasattr(
         torch.ops.unsloth, "gguf_cached_dense"
@@ -986,12 +1046,12 @@ try:
     else:
         _GGUF_LIB = torch.library.Library("unsloth", "FRAGMENT")
         _GGUF_LIB.define(
-            "gguf_cached_mm(Tensor x, Tensor packed, int ggml_type, int[] shape, Tensor? inverse, Tensor? bias, "
-            "bool transposed) -> Tensor"
+            "gguf_cached_mm(Tensor x, Tensor packed, SymInt ggml_type, SymInt[] shape, Tensor? inverse, "
+            "Tensor? bias, bool transposed) -> Tensor"
         )
         _GGUF_LIB.define(
-            "gguf_cached_dense(Tensor packed, int ggml_type, int[] shape, ScalarType dtype, Tensor? inverse, "
-            "SymInt rows) -> Tensor"
+            "gguf_cached_dense(Tensor packed, SymInt ggml_type, SymInt[] shape, ScalarType dtype, "
+            "Tensor? inverse, SymInt rows) -> Tensor"
         )
         _GGUF_LIB.impl("gguf_cached_mm", _gguf_mm_impl, "CUDA")
         _GGUF_LIB.impl("gguf_cached_dense", _gguf_dense_impl, "CUDA")
@@ -1005,6 +1065,16 @@ try:
             return packed.new_empty((shape[0], shape[1]), dtype = dtype)
 
         _HAS_GGUF_OPS = True
+        try:
+            torch.library.register_autograd(
+                "unsloth::gguf_cached_mm",
+                _gguf_mm_backward,
+                setup_context = _gguf_mm_setup,
+                lib = _GGUF_LIB,
+            )
+            GGUF_OPS_SYMBOLIC = True
+        except Exception:
+            GGUF_OPS_SYMBOLIC = False
 except Exception:
     _HAS_GGUF_OPS = False
 

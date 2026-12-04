@@ -16,9 +16,13 @@ import torch  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_tp_native_oracle import tpn  # noqa: E402
-from test_tp_vocab_parallel_gloo import _build, _head  # noqa: E402
+from test_tp_vocab_parallel_gloo import _assert_grad_close, _build, _head  # noqa: E402
 
 _COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
+# MKL picks its GEMM kernels by CPU, so the reduction order (and the last ulps of each grad) differs between
+# a dev box and a CI runner. COMPATIBLE forces MKL's portable code path: running both makes a tolerance that
+# only holds for one machine's kernels fail here too, not only on the runner.
+_BLAS_MODES = ("", "COMPATIBLE")
 _N_ITEMS = (None, 0, "tensor")
 
 
@@ -116,7 +120,7 @@ def _worker(rank, world, port, tmp):
         os._exit(0)
 
 
-def _spawn(world):
+def _spawn(world, mkl_cbwr = ""):
     import tempfile
 
     from tests._rendezvous_port import free_port
@@ -125,8 +129,20 @@ def _spawn(world):
     port = free_port()
     with tempfile.TemporaryDirectory() as tmp:
         procs = [ctx.Process(target = _worker, args = (r, world, port, tmp)) for r in range(world)]
-        for p in procs:
-            p.start()
+        # Spawned ranks read MKL_CBWR when MKL first initialises, so it has to be in the env they start with.
+        previous = os.environ.get("MKL_CBWR")
+        if mkl_cbwr:
+            os.environ["MKL_CBWR"] = mkl_cbwr
+        else:
+            os.environ.pop("MKL_CBWR", None)
+        try:
+            for p in procs:
+                p.start()
+        finally:
+            if previous is None:
+                os.environ.pop("MKL_CBWR", None)
+            else:
+                os.environ["MKL_CBWR"] = previous
         for p in procs:
             p.join(600)
         codes = [p.exitcode for p in procs]
@@ -137,9 +153,9 @@ def _spawn(world):
         ]
 
 
-@pytest.fixture(scope = "module")
-def results():
-    return _spawn(2)
+@pytest.fixture(scope = "module", params = _BLAS_MODES, ids = lambda m: m or "native")
+def results(request):
+    return _spawn(2, request.param)
 
 
 @pytest.mark.parametrize("compact", ["1", "0"])
@@ -153,6 +169,8 @@ def test_zero_n_items_matches_one_process(results, compact, labels, n_items):
         torch.testing.assert_close(torch.tensor(loss), torch.tensor(ref_loss), rtol = 1e-5, atol = 1e-6)
         for name, ref in ref_grads.items():
             assert torch.isfinite(grads[name]).all(), name
-            torch.testing.assert_close(grads[name], ref, rtol = 1e-4, atol = 1e-6, msg = name)
+            # n_items 0 divides by 1, so these grads are sums over every label: a fixed 1e-6 floor failed on
+            # CI's MKL path for near-zero entries of a lora_A grad peaking at 5.1 (off by 4.4e-5).
+            _assert_grad_close(grads[name], ref, name)
         if labels == "masked":
             assert loss == 0.0 and not any(g.any() for g in grads.values())

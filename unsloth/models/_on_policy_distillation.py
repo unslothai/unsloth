@@ -87,6 +87,19 @@ def _adapter_off(student):
         student._unsloth_adapter_off_depth = 0
 
 
+@contextlib.contextmanager
+def _dropout_off(dropouts):
+    # Dropout only: the model's training flag also picks Unsloth's padding-free and checkpointing paths.
+    live = [m for m in dropouts if m.training]
+    for m in live:
+        m.training = False
+    try:
+        yield
+    finally:
+        for m in live:
+            m.training = True
+
+
 def _base_module(module):
     original = getattr(module, "original_module", None)
     return original if isinstance(original, torch.nn.Module) else module
@@ -97,7 +110,7 @@ class AdapterOffTeacher(torch.nn.Module):
 
     It owns no parameters or submodules, so accelerate's ``prepare_model``, ``.eval()`` and ``.to()`` leave the student
     alone; attribute reads (``config``, ``base_model``, ``get_output_embeddings``, ...) go to the student's causal LM,
-    the object TRL reaches through a PEFT model. Every call runs under ``torch.no_grad()`` with the adapter off."""
+    the object TRL reaches through a PEFT model."""
 
     _unsloth_adapter_off_teacher = True
 
@@ -107,6 +120,19 @@ class AdapterOffTeacher(torch.nn.Module):
         inner = getattr(getattr(peft, "base_model", None), "model", None) or peft
         object.__setattr__(self, "_unsloth_student", peft)
         object.__setattr__(self, "_unsloth_adapter_off_student_model", inner)
+
+    def _dropouts(self):
+        cached = self.__dict__.get("_unsloth_dropouts")
+        if cached is None:
+            cached = tuple(
+                m
+                for name, m in self._unsloth_student.named_modules()
+                if isinstance(m, torch.nn.modules.dropout._DropoutNd)
+                and m.p > 0
+                and ".lora_dropout." not in f".{name}."
+            )
+            object.__setattr__(self, "_unsloth_dropouts", cached)
+        return cached
 
     def __getattr__(self, name):
         try:
@@ -118,7 +144,11 @@ class AdapterOffTeacher(torch.nn.Module):
             return getattr(inner, name)
 
     def __call__(self, *args, **kwargs):
-        with torch.no_grad(), _adapter_off(self._unsloth_student):
+        with (
+            torch.no_grad(),
+            _adapter_off(self._unsloth_student),
+            _dropout_off(self._dropouts()),
+        ):
             return super().__call__(*args, **kwargs)
 
     def forward(self, *args, **kwargs):
@@ -134,7 +164,11 @@ class AdapterOffTeacher(torch.nn.Module):
 
     def generate(self, *args, **kwargs):
         # GKD seq_kd samples targets from the teacher: the base model's, so with the adapter off as well.
-        with torch.no_grad(), _adapter_off(self._unsloth_student):
+        with (
+            torch.no_grad(),
+            _adapter_off(self._unsloth_student),
+            _dropout_off(self._dropouts()),
+        ):
             return self._unsloth_student.generate(*args, **kwargs)
 
     def __repr__(self):
@@ -581,6 +615,8 @@ def score_completion_logps(
     # Completion token j sits at P + j - left_pad after the roll, so the logit predicting it is one column earlier.
     pos = (P - 1 - left_pad).unsqueeze(1) + torch.arange(C, device = input_ids.device).unsqueeze(0)
     pos = pos.clamp(min = 0)
+    # Rows are right padded after the roll, so each chunk's forward stops at its longest row (causal: context unchanged).
+    spans = (att * torch.arange(1, L + 1, device = att.device)).amax(dim = 1).clamp(min = 1).tolist()
     ids, att, pos = ids.to(device), att.to(device), pos.to(device)
     head = None
     get_head = getattr(model, "get_output_embeddings", None)
@@ -589,7 +625,7 @@ def score_completion_logps(
     vocab = getattr(getattr(head, "weight", None), "shape", (None,))[0]
     # Only the columns from each chunk's earliest predicting position on reach the head (logits_to_keep), so the
     # teacher's logits memory and head FLOPs scale with the completion, not the prompt. The chunk size stays sized by
-    # the full length: the decoder still runs over every position, and more rows per chunk would raise its peak.
+    # the full length, so a chunk's peak never exceeds a full-width one's even when its rows are all long.
     if rows_per_chunk is None:
         rows_per_chunk = _rows_per_chunk(L, vocab or 1 << 17)
     pass_keep = True
@@ -611,29 +647,36 @@ def score_completion_logps(
                 continue
             start = chunk * rows_per_chunk
             rows = slice(start, start + rows_per_chunk)
-            keep = L - int(pos[rows].min())
-            kwargs = {"logits_to_keep": keep} if pass_keep and keep < L else {}
+            span = int(max(spans[rows]))
+            chunk_pos = pos[rows].clamp(max = span - 1)
+            keep = span - int(chunk_pos.min())
+            kwargs = {"logits_to_keep": keep} if pass_keep and keep < span else {}
             with autocast:
                 try:
                     outputs = model(
-                        input_ids = ids[rows], attention_mask = att[rows], use_cache = False, **kwargs
+                        input_ids = ids[rows, :span],
+                        attention_mask = att[rows, :span],
+                        use_cache = False,
+                        **kwargs,
                     )
                 except TypeError as error:
                     # A forward without logits_to_keep (custom or pre-4.50 model): score the full width.
                     if not kwargs or "logits_to_keep" not in str(error):
                         raise
                     pass_keep = False
-                    outputs = model(input_ids = ids[rows], attention_mask = att[rows], use_cache = False)
+                    outputs = model(
+                        input_ids = ids[rows, :span], attention_mask = att[rows, :span], use_cache = False
+                    )
             logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
             if route is not None and _returns_hidden_states(model, logits, route[0]):
                 del outputs
                 width = logits.shape[1]
-                if width != L and width != keep:
+                if width != span and width != keep:
                     raise RuntimeError(
-                        f"Unsloth: distillation scoring asked for the last {keep} of {L} hidden-state columns, but "
+                        f"Unsloth: distillation scoring asked for the last {keep} of {span} hidden-state columns, but "
                         f"the forward returned {width}."
                     )
-                index = (pos[rows] - (L - width)).to(logits.device)
+                index = (chunk_pos - (span - width)).to(logits.device)
                 hidden = logits.gather(1, index.unsqueeze(-1).expand(-1, -1, logits.shape[-1]))
                 del logits
                 targets = completion_ids[rows].to(hidden.device)
@@ -699,15 +742,15 @@ def score_completion_logps(
                     f"Unsloth: distillation scoring expected logits over {vocab} tokens, but the forward "
                     f"returned a last dimension of {logits.shape[-1]}."
                 )
-            # A forward that accepts but ignores logits_to_keep returns all L columns: index from the real width.
+            # A forward ignoring logits_to_keep returns all span columns: index from the real width.
             width = logits.shape[1]
-            if width != L and width != keep:
+            if width != span and width != keep:
                 raise RuntimeError(
-                    f"Unsloth: distillation scoring asked for the last {keep} of {L} logit columns, but the forward "
+                    f"Unsloth: distillation scoring asked for the last {keep} of {span} logit columns, but the forward "
                     f"returned {width}."
                 )
             del outputs
-            index = (pos[rows] - (L - width)).to(logits.device)
+            index = (chunk_pos - (span - width)).to(logits.device)
             targets = completion_ids[rows].to(logits.device)
             n_rows, V = index.shape[0], logits.shape[-1]
             step = columns_per_chunk or _columns_per_chunk(n_rows, V)
