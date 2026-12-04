@@ -196,6 +196,103 @@ def test_every_launch_gpu_holds_its_compute_reserve():
     assert held * 4096 <= small_card_mib * 1024 * 1024 < (held + 256) * 4096
 
 
+def _spilled_hybrid_launch(
+    tmp_path,
+    identifier,
+    *,
+    spilled = True,
+    **load_kwargs,
+):
+    tmp_path.mkdir(exist_ok = True)
+    backend, gguf = placement._hybrid_mtp_backend(tmp_path, partial_offload = spilled)
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+
+    backend._read_gguf_metadata = read_qwen4exp
+    caps = {**backend.probe_server_capabilities(), "supports_fit_target": True}
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    cmd = placement._launch_auto_spec(backend, gguf, model_identifier = identifier, **load_kwargs)[
+        "cmd"
+    ]
+    return backend, cmd
+
+
+def _flag(cmd, name):
+    return cmd[len(cmd) - 1 - cmd[::-1].index(name) + 1] if name in cmd else None
+
+
+def test_a_spilled_qwen4_keeps_embedded_mtp_at_one_drafted_token(tmp_path):
+    backend, cmd = _spilled_hybrid_launch(tmp_path / "q", "unsloth/Qwen4-GGUF")
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+    assert _flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_MOE_MTP_DRAFT_N_MAX)
+    assert backend.spec_fallback_reason is None
+    # The depth is Studio's pick, not a requested one, so an unchanged reload still matches.
+    assert backend._spec_draft_n_max is None
+
+    flash, flash_cmd = _spilled_hybrid_launch(tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF")
+    assert _flag(flash_cmd, "--spec-type") == "none", flash_cmd
+    assert flash.spec_fallback_reason == "mtp_partial_offload"
+    # The kept head's draft context grows past what the fitter measures: that much more stays free.
+    assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
+        lc._SPILLED_MOE_MTP_SCRATCH_MIB
+    )
+
+
+def test_a_spilled_qwen4_drops_mtp_after_the_no_vram_recovery(tmp_path, monkeypatch):
+    # OOM recovery sets drafter_no_vram and drops the MTP overhead from the fit: MTP must stay off.
+    orig = lc.LlamaCppBackend._build_speculative_flags
+
+    def forced(self, *args, **kwargs):
+        kwargs["drafter_no_vram"] = True
+        return orig(self, *args, **kwargs)
+
+    monkeypatch.setattr(lc.LlamaCppBackend, "_build_speculative_flags", forced)
+    _backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF")
+    assert _flag(cmd, "--spec-type") != "draft-mtp", cmd
+
+
+def test_a_resident_qwen4_keeps_its_default_depth(tmp_path):
+    _backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF", spilled = False)
+    assert cmd[cmd.index("--fit") + 1] == "off", cmd
+    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+    assert _flag(cmd, "--spec-draft-n-max") == str(lc._QWEN4_MTP_DRAFT_N_MAX)
+
+
+@pytest.mark.parametrize(
+    "load_kwargs, spec_type, n_max",
+    [
+        (dict(spec_draft_n_max = 3), "draft-mtp", "3"),
+        (dict(extra_args = ["--spec-draft-n-max", "2"]), "draft-mtp", "2"),
+        (dict(speculative_type = "off"), None, None),
+    ],
+)
+def test_a_user_choice_wins_over_the_spilled_qwen4_depth(tmp_path, load_kwargs, spec_type, n_max):
+    _backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF", **load_kwargs)
+    if spec_type is None:
+        assert "draft-mtp" not in cmd, cmd
+        return
+    assert _flag(cmd, "--spec-type") == spec_type, cmd
+    assert _flag(cmd, "--spec-draft-n-max") == n_max, cmd
+
+
+def test_the_spilled_qwen4_scratch_is_only_for_its_embedded_head():
+    b = LlamaCppBackend()
+    b._architecture = "qwen4exp"
+    b._model_identifier = "unsloth/Qwen4-GGUF"
+    b._nextn_predict_layers = 1
+    scratch = lc._SPILLED_MOE_MTP_SCRATCH_MIB
+    assert b._spilled_mtp_scratch_mib("m.gguf", "auto", None, None) == scratch
+    assert b._spilled_mtp_scratch_mib("m.gguf", "off", None, None) == 0
+    assert b._spilled_mtp_scratch_mib("m.gguf", "auto", "draft.gguf", None) == 0
+    assert b._spilled_mtp_scratch_mib("m.gguf", "auto", None, ["--spec-type", "none"]) == 0
+    b._model_identifier = "unsloth/Qwen3.8-Flash-Next-GGUF"
+    assert b._spilled_mtp_scratch_mib("m.gguf", "auto", None, None) == 0
+
+
 def _last_value(cmd, name):
     return cmd[len(cmd) - 1 - cmd[::-1].index(name) + 1] if name in cmd else None
 

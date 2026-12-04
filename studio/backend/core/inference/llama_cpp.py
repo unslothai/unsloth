@@ -8059,6 +8059,11 @@ def _moe_resident_expert_share(
 # Qwen4 takes the cache whenever routed experts spill, below the band too. Other qwen4exp models (Flash-Next)
 # keep the band, so the model is told apart by name: a model id, path or GGUF general.name starting "Qwen4-".
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
+# Draft depth for the same models when their experts spill: one drafted token gains, two lose.
+_SPILLED_MOE_MTP_DRAFT_N_MAX = 1
+# Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
+# kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
+_SPILLED_MOE_MTP_SCRATCH_MIB = 480
 _MOE_CACHE_ANY_SPILL_NAME_RE = re.compile(r"(?:^|[^a-z0-9.])qwen4-", re.IGNORECASE)
 
 
@@ -19707,6 +19712,25 @@ class LlamaCppBackend:
         )
         return any(_MOE_CACHE_ANY_SPILL_NAME_RE.search(str(n)) for n in names if n)
 
+    def _spilled_mtp_scratch_mib(
+        self,
+        model_path: Optional[str],
+        spec_mode: Optional[str],
+        mtp_draft_path: Optional[str],
+        extra_args: Optional[Sequence[str]],
+    ) -> int:
+        """Device memory beyond the fitter's projection for the embedded MTP head a spilled Qwen4 keeps
+        (_build_speculative_flags); 0 for every other load."""
+        if (
+            spec_mode not in ("auto", "mtp")
+            or not getattr(self, "_nextn_predict_layers", None)
+            or mtp_draft_path
+            or _extra_args_set_spec_type(extra_args)
+            or not self._moe_cache_on_any_spill(model_path)
+        ):
+            return 0
+        return _SPILLED_MOE_MTP_SCRATCH_MIB
+
     def _spilled_moe_context(
         self,
         model_path: Optional[str],
@@ -28787,6 +28811,7 @@ class LlamaCppBackend:
                                 _swa_full: bool = swa_full,
                                 _kv_unified: bool = planned_kv_unified,
                                 _n_ubatch: Optional[int] = _effective_ubatch,
+                                _scratch: int = 0,
                             ) -> int:
                                 # Applied here so every gate prices the draft micro-batch.
                                 _n_ubatch = (
@@ -28815,7 +28840,7 @@ class LlamaCppBackend:
                                     # Read at call time: defaults go stale on a downgrade.
                                     flash_attn = planned_flash_attn,
                                 )
-                                return v if v is not None else 0
+                                return (v if v is not None else 0) + _scratch
 
                     def _mtp_bytes(
                         ctx: int,
@@ -30197,6 +30222,23 @@ class LlamaCppBackend:
                                         use_fit = False
                                         break
                                     else:
+                                        _spill_scratch_mib = (
+                                            self._spilled_mtp_scratch_mib(
+                                                model_path, _spec_canon, mtp_draft_path, extra_args
+                                            )
+                                            if mtp_overhead_fn is not None and _spec_canon == "auto"
+                                            else 0
+                                        )
+                                        if _spill_scratch_mib:
+                                            # A spilled Qwen4 keeps MTP (_build_speculative_flags): price its draft
+                                            # context's scratch, at one drafted token unless the user named a depth.
+                                            if spec_draft_n_max is None and _extra_n_max is None:
+                                                _mtp_eff_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
+                                            mtp_overhead_fn = functools.partial(
+                                                mtp_overhead_fn,
+                                                _n = _mtp_eff_n_max,
+                                                _scratch = _spill_scratch_mib * 1024 * 1024,
+                                            )
                                         # Still spilling: experts offload first, so the chat floor wastes the card.
                                         _moe_ctx = self._spilled_moe_context(
                                             model_path,
@@ -32855,6 +32897,8 @@ class LlamaCppBackend:
                         self._slot_save_binary = None
                 # llama.cpp's fitter sizes only the load-time compute reserve; Inkling 2's banded
                 # buffer regrows past it after the first prompt, so keep that growth free too.
+                _regrowth_mib = 0
+                _regrowth_of = ("Inkling 2", "compute buffer's")
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
                     _regrowth_mib = self._inkling2_fit_regrowth_mib(
                         # No -c: the fitter picks the context, from the --fit-ctx floor up.
@@ -32865,24 +32909,29 @@ class LlamaCppBackend:
                         n_parallel = n_parallel,
                         n_ctx_max = None if effective_ctx > 0 else self._context_length,
                     )
-                    if _regrowth_mib:
-                        # Added to the emitted margin; a delta under 512 MiB must not eat it.
-                        _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
-                            _VRAM_FLOOR_RESERVE_MIB if auto_fit else _LLAMA_FIT_TARGET_DEFAULT_MIB
-                        )
-                        _fit_target_delta_mib = (
-                            max(_min_delta, _fit_target_delta_mib) + _regrowth_mib
-                        )
-                        if _fit_target_delta_by_idx:
-                            _fit_target_delta_by_idx = {
-                                _idx: max(_min_delta, _delta) + _regrowth_mib
-                                for _idx, _delta in _fit_target_delta_by_idx.items()
-                            }
-                        logger.info(
-                            "Inkling 2 --fit on: keeping %d MiB more free per device for the "
-                            "compute buffer's post-prompt growth.",
-                            _regrowth_mib,
-                        )
+                elif _placed_by_fitter:
+                    _regrowth_mib = self._spilled_mtp_scratch_mib(
+                        model_path, _spec_canon, mtp_draft_path, extra_args
+                    )
+                    _regrowth_of = ("Qwen4 MTP", "draft context's")
+                if _regrowth_mib:
+                    # Added to the emitted margin; a delta under 512 MiB must not eat it.
+                    _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
+                        _VRAM_FLOOR_RESERVE_MIB if auto_fit else _LLAMA_FIT_TARGET_DEFAULT_MIB
+                    )
+                    _fit_target_delta_mib = max(_min_delta, _fit_target_delta_mib) + _regrowth_mib
+                    if _fit_target_delta_by_idx:
+                        _fit_target_delta_by_idx = {
+                            _idx: max(_min_delta, _delta) + _regrowth_mib
+                            for _idx, _delta in _fit_target_delta_by_idx.items()
+                        }
+                    logger.info(
+                        "%s --fit on: keeping %d MiB more free per device for the "
+                        "%s post-prompt growth.",
+                        _regrowth_of[0],
+                        _regrowth_mib,
+                        _regrowth_of[1],
+                    )
                 _integrity_args = (
                     n_parallel,
                     use_fit,
@@ -33157,6 +33206,7 @@ class LlamaCppBackend:
                             ),
                         )
                     ),
+                    embedded_mtp_spill_keeps = self._moe_cache_on_any_spill(model_path),
                     draft_device = _draft_device,
                 )
                 # Restore the requested spec view, or the spec-mode compare never matches.
@@ -37416,6 +37466,7 @@ class LlamaCppBackend:
         dflash_fit_sized: bool = True,
         drafter_no_vram: bool = False,
         embedded_mtp_partial_offload: bool = False,
+        embedded_mtp_spill_keeps: bool = False,
         draft_device: Optional[str] = None,
         mtp_drafter_unloadable: bool = False,
         eagle3_draft_path: Optional[str] = None,
@@ -37551,12 +37602,17 @@ class LlamaCppBackend:
         else:
             self._spec_drafter_kind = "mtp"
 
+        # Depth a spilled Qwen4 drafts at when nothing names one; not recorded as a requested depth.
+        spill_draft_n_max: Optional[int] = None
+
         def _resolved_draft_n_max() -> int:
             # Like DSpark, the sidecar borrows target token_embd/output, so llama.cpp cannot size its ~1.5 GB.
             if spec_draft_n_max is not None:
                 n = int(spec_draft_n_max)
                 self._spec_draft_n_max = n
                 return n
+            if spill_draft_n_max is not None:
+                return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
             return _mtp_default_draft_n_max(
@@ -37809,6 +37865,22 @@ class LlamaCppBackend:
             return flags
 
         # No vision gate (DFlash measured with mmproj); MLA with no sidecar gets its own reason, not VRAM.
+        if (
+            embedded_mtp_partial_offload
+            and embedded_mtp_spill_keeps
+            and caps.get("mtp_token")
+            and not drafter_no_vram
+        ):
+            # Qwen4 spills routed experts only, so its rollback state stays small and one drafted token
+            # still pays; deeper drafts lose to the extra expert reads on the host.
+            spill_draft_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
+            logger.info(
+                "Auto: keeping embedded MTP at --spec-draft-n-max %d while the routed experts "
+                "spill to host RAM.",
+                _resolved_draft_n_max(),
+            )
+            _emit_mtp(chain_ngram = False)
+            return flags
         if embedded_mtp_partial_offload and caps.get("mtp_token"):
             logger.info(
                 "Auto: embedded MTP is disabled because the Hybrid Mamba target "
