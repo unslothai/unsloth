@@ -5079,13 +5079,144 @@ class _UnslothVllmFrozenSync:
         return True
 
 
-@torch.no_grad()
+_UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
+
+
+def _unsloth_vllm_checkpoint_reverter(model):
+    """transformers >= 5 renames some checkpoint weights on load (Mixtral's block_sparse_moe -> mlp,
+    EXAONE's transformer.h -> model.layers, Gemma 4 Unified's vision_embedder -> embed_vision, ...).
+    vLLM loads and maps checkpoint names, so it refuses or misses these runtime names. Returns
+    (base model, reversed renamings, reversed converters), or None when no name changes (transformers 4)."""
+    base = model
+    get_base_model = getattr(base, "get_base_model", None)
+    if callable(get_base_model):
+        base = get_base_model()
+    base = getattr(base, "_orig_mod", base)
+    if not isinstance(base, torch.nn.Module):
+        return None
+    cached = base.__dict__.get("_unsloth_vllm_checkpoint_reverter")
+    conversions = base.__dict__.get("_weight_conversions")
+    if cached is not None and cached[0] is conversions:
+        return cached[1]
+    reverter = None
+    try:
+        from transformers.core_model_loading import WeightConverter, WeightRenaming
+
+        if conversions is None:
+            # Not built by from_pretrained: transformers' own save path uses the default mapping.
+            from transformers.conversion_mapping import get_model_conversion_mapping
+            conversions = get_model_conversion_mapping(base, add_legacy = False)
+            conversions = [c for c in conversions if type(c).__name__ != "PrefixChange"]
+        reverse = []
+        # Reversed in reverse order, as transformers' revert_weight_conversion does.
+        for conversion in list(conversions or ())[::-1]:
+            try:
+                reverse.append(conversion.reverse_transform())
+            except Exception:
+                # Quantizer transforms do not reverse and do not rename.
+                continue
+        renamings = [c for c in reverse if isinstance(c, WeightRenaming)]
+        converters = [c for c in reverse if isinstance(c, WeightConverter)]
+        if renamings:
+            reverter = (base, renamings, converters)
+            if all(
+                _unsloth_vllm_checkpoint_name(reverter, name) == name
+                for name, _ in base.named_parameters()
+            ):
+                reverter = None
+    except Exception:
+        reverter = None
+    base.__dict__["_unsloth_vllm_checkpoint_reverter"] = (
+        base.__dict__.get("_weight_conversions"),
+        reverter,
+    )
+    return reverter
+
+
+def _unsloth_vllm_checkpoint_name(reverter, name):
+    for renaming in reverter[1]:
+        name = renaming.rename_source_key(name)[0]
+    return name
+
+
+def _unsloth_vllm_checkpoint_names(
+    model,
+    items,
+    hold_copies = False,
+):
+    """Map (runtime name, tensor, param) to checkpoint names. A weight transformers fused or split on
+    load (Mixtral's experts) under a renamed module goes back through transformers' own
+    revert_weight_conversion, so vLLM gets the checkpoint layout it loads. hold_copies: the
+    tensors are only valid until the next item (ZeRO-3 / FSDP gathers, in-place PEFT merges)."""
+    reverter = _unsloth_vllm_checkpoint_reverter(model)
+    if reverter is None:
+        yield from items
+        return
+    base, _, converters = reverter
+    from transformers.core_model_loading import revert_weight_conversion
+
+    def revert(group):
+        try:
+            with torch.no_grad():
+                reverted = revert_weight_conversion(base, {k: v[0] for k, v in group.items()})
+        except Exception:
+            # Unreversible here: send as is, which vLLM refuses loudly rather than skipping silently.
+            for name, (tensor, param) in group.items():
+                yield name, tensor, param
+            return
+        for name, tensor in reverted.items():
+            yield name, tensor, None
+
+    # Weights a reversed converter joins (several runtime tensors -> one checkpoint tensor) wait
+    # for the rest of their layer; the rest are reverted one at a time.
+    pending, pending_group = {}, None
+    for name, tensor, param in items:
+        group = _UNSLOTH_VLLM_LAYER_GROUP.match(name)
+        group = group.group(1) if group is not None else name.rpartition(".")[0]
+        if pending and group != pending_group:
+            yield from revert(pending)
+            pending = {}
+        checkpoint_name = _unsloth_vllm_checkpoint_name(reverter, name)
+        converter = None
+        if checkpoint_name != name:
+            converter = next(
+                (
+                    c
+                    for c in converters
+                    for key in (name, checkpoint_name)
+                    if c.rename_source_key(key)[1] is not None
+                ),
+                None,
+            )
+        if converter is None:
+            yield checkpoint_name, tensor, param
+        elif len(converter.source_patterns) == 1:
+            yield from revert({name: (tensor, param)})
+        else:
+            pending[name] = (tensor.detach().clone() if hold_copies else tensor, param)
+            pending_group = group
+    if pending:
+        yield from revert(pending)
+
+
 def _unsloth_vllm_iter_peft_merged(
     model,
     fix_name = None,
     keep_packed = None,
 ):
-    """Yield (vLLM name, merged tensor, live param), computed out of place so frozen base weights keep their bytes."""
+    """Yield (vLLM name, merged tensor, live param) under the checkpoint names vLLM loads."""
+    yield from _unsloth_vllm_checkpoint_names(
+        model, _unsloth_vllm_iter_runtime(model, fix_name, keep_packed)
+    )
+
+
+@torch.no_grad()
+def _unsloth_vllm_iter_runtime(
+    model,
+    fix_name = None,
+    keep_packed = None,
+):
+    """Yield (runtime name, merged tensor, live param), computed out of place so frozen base weights keep their bytes."""
     # Plain LoRA: W + sum of deltas in fp32, rounded once. Anything else: PEFT's merge on a copy.
     plain = _unsloth_vllm_plain_lora(model)
     lora_of = {}
@@ -5381,7 +5512,10 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
                 )
             if _unsloth_vllm_generation_refuses_quantized(self, original):
                 return
-            yield from original(self)
+            pairs = ((name, tensor, None) for name, tensor in original(self))
+            model = getattr(self, "model", None)
+            for name, tensor, _ in _unsloth_vllm_checkpoint_names(model, pairs, hold_copies = True):
+                yield name, tensor
             return
         self._unsloth_vllm_out_of_place_syncs = (
             getattr(self, "_unsloth_vllm_out_of_place_syncs", 0) + 1
