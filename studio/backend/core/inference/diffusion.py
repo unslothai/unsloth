@@ -18399,9 +18399,8 @@ class DiffusionBackend:
                                 state.pipe, reference_need, guard_target.torch_device
                             )
                             if short is not None:
-                                te_yield_mib = (
-                                    0  # read after the yield: it already counts the encoder
-                                )
+                                # read after the yield: it already counts the encoder
+                                te_yield_mib = 0
                             # never looser than the activation guard below
                             if short is not None and short < extra_mib:
                                 fits = image_activation_verdict(

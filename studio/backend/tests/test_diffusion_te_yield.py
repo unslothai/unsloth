@@ -231,7 +231,7 @@ def test_generate_hands_yielded_groups_to_the_background_and_takes_them_back_at_
     assert guard < early < src.index("if extra_mib > 0 and guard_reference_pixels > 0:", guard)
     # what it freed counts toward the request's own release (unless the live shortfall, read after it, set that)
     credit = src.index("extra_mib = max(0, int(extra_mib) - te_yield_mib)", early)
-    assert src.index("te_yield_mib = 0  # read after the yield", early) < credit
+    assert src.index("# read after the yield", early) < credit
     assert credit < src.index(
         "restore_resident = release_resident_groups(state.pipe, extra_mib, logger)", early
     )
