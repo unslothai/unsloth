@@ -19,7 +19,10 @@ def _flux3():
     if cls is None:
         pytest.skip("diffusers has no Flux3Transformer2DModel")
     if cb._forward_sha(cls) not in cb._FLUX3_FORWARD_SHA and cls not in cb._PATCHED:
-        pytest.skip("diffusers Flux3 forward differs from the one the cache mirrors")
+        # A drift turns the cache off for every FLUX.3 render: fail (see test_diffusion_digest_gates), never skip.
+        pytest.fail(
+            f"diffusers Flux3 forward differs from the one the cache mirrors ({cb._forward_sha(cls)})"
+        )
     return cls
 
 

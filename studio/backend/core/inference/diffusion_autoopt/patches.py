@@ -276,6 +276,7 @@ def install_stage(
     specs that ran (a declined-by-gate spec is absent). Never raises: a failing spec logs its warning, records
     ``failed`` and the next spec runs."""
     results: dict[str, Any] = {}
+    _audit_digest_gates(ctx.logger, audit)
     off = str(ctx.speed_mode or "").strip().lower() == "off"
     for spec in specs(stage):
         if ctx.backend not in spec.backends:
@@ -312,6 +313,22 @@ def install_stage(
         else:
             _record(audit, spec.name, "declined", "not applicable or fingerprint mismatch")
     return results
+
+
+def _audit_digest_gates(logger: Any, audit: Any) -> None:
+    """Before any spec patches a slot: a digest-gated fast path whose diffusers source drifted warns once and is
+    recorded as declined (``digest:<path>``), so a dependency bump cannot turn it off silently."""
+    try:
+        from .. import diffusion_digest_gates as gates
+        gates.audit_loaded(logger)
+        for row in (gates.status() or {}).get("drifted", ()) if audit is not None else ():
+            audit.record(
+                f"digest:{row['path']}",
+                "declined",
+                f"{row['object']} source changed ({row['got']})",
+            )
+    except Exception:  # noqa: BLE001 - visibility only
+        pass
 
 
 def _engaged(result: Any) -> bool:

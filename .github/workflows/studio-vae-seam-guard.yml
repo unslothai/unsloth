@@ -18,6 +18,7 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   push:
     branches: [main]
@@ -32,6 +33,7 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   workflow_dispatch:
 
@@ -77,6 +79,14 @@ jobs:
       - name: Tiling rule coverage and whole-map decode
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_vae_tiling_general.py tests/test_diffusion_vae_full_map.py -q -rxXs --tb=short --timeout=600
+
+      # Backend CI has no diffusers: every digest-gated fast path is checked against the installed build here, and a
+      # drift fails naming the paths (the env turns a missing diffusers into a failure, not a skip).
+      - name: Digest-gated fast paths match the pinned diffusers
+        working-directory: studio/backend
+        env:
+          UNSLOTH_DIGEST_GATES_REQUIRE: '1'
+        run: python -m pytest tests/test_diffusion_digest_gates.py -q -rxXs --tb=short --timeout=900
 
       # Backend CI has no diffusers, so the auto-optimizer parity fixture is checked here.
       - name: Diffusion auto-optimizer parity
