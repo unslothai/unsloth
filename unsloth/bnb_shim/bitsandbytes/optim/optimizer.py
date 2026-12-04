@@ -474,8 +474,7 @@ def _overlapping(params):
 
 
 def _state_ids(st):
-    # identity and address: Tensor.set_ (and load paths that swap storage in place) keeps the object but moves the
-    # memory a plan's pointer table still names
+    # address too: Tensor.set_ / `.data =` keep the object but move the memory the plan points at
     return tuple(
         (id(t), t.data_ptr() if torch.is_tensor(t) else None)
         for t in (st.get(k) for k in ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2"))

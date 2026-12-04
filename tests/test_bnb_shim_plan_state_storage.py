@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The stand-in's multi-tensor plan holds raw addresses of each weight's optimizer state. A state tensor whose storage
-was swapped in place (Tensor.set_, keeping the Python object) must not reuse the plan: the launch would update the
-old memory. CPU, fresh interpreter that loads the installer by path."""
+"""A state tensor whose storage moved in place (same object) must not reuse the multi-tensor plan's pointers."""
 
 import os
 import subprocess
