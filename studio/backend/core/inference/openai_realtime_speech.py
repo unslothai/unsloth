@@ -147,6 +147,9 @@ async def create_openai_realtime_speech(
         pcm = await _synthesize_pcm(text, voice, speed, instructions, headers, timeout)
     except asyncio.TimeoutError as exc:
         raise httpx.ReadTimeout("OpenAI Realtime speech timed out.") from exc
+    except ImportError as exc:
+        # e.g. a SOCKS proxy in the environment without python-socks installed.
+        raise httpx.ConnectError(f"OpenAI Realtime speech is unavailable: {exc}") from exc
     except InvalidStatus as exc:
         status = exc.response.status_code
         raise httpx.ConnectError(

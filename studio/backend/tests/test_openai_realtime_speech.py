@@ -128,6 +128,11 @@ def test_realtime_speech_uses_requested_settings_and_returns_a_complete_wav(sock
             "malformed speech event",
         ),
         ([ConnectionClosedOK(None, None)], httpx.ConnectError, "connection closed"),
+        (
+            [ImportError("connecting through a SOCKS proxy requires python-socks")],
+            httpx.ConnectError,
+            "python-socks",
+        ),
         ([], httpx.ReadTimeout, "timed out"),
     ],
 )
