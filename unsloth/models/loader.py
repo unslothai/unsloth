@@ -571,14 +571,23 @@ def _refuse_network_share_adapter_base(model_name, peft_config):
         )
 
 
-def _refuse_network_share_raw_adapter_base(model_name, **hub_kwargs):
-    """transformers loads the base a Hub repo's raw adapter_config.json names, even when PEFT cannot parse it."""
+def _refuse_network_share_raw_adapter_base(
+    model_name,
+    local_dir = None,
+    **kwargs,
+):
+    """Check the base a Hub repo's raw adapter_config.json names; transformers loads it even when PEFT cannot parse it."""
     if os.path.isdir(model_name):
         return
     try:
         import json
         from transformers.utils import find_adapter_config_file
-        with open(find_adapter_config_file(model_name, **hub_kwargs), encoding = "utf-8") as file:
+
+        if local_dir is not None:
+            config_file = os.path.join(local_dir, "adapter_config.json")
+        else:
+            config_file = find_adapter_config_file(model_name, **kwargs)
+        with open(config_file, encoding = "utf-8") as file:
             base = json.load(file).get("base_model_name_or_path")
     except Exception:
         # No adapter_config.json or not JSON: transformers swaps in no base either.
@@ -1960,7 +1969,8 @@ class FastLanguageModel(FastLlamaModel):
         else:
             # The snapshot the config probe pinned, which the weight load reuses.
             _refuse_network_share_raw_adapter_base(
-                model_name,
+                modelscope_repo_id or model_name,
+                local_dir = modelscope_dir,
                 token = token,
                 revision = _resolved_revision(model_name, base_revision, token, local_files_only),
                 local_files_only = local_files_only,
@@ -2884,6 +2894,9 @@ class FastModel(FastBaseModel):
 
         # Text-diffusion slow-path dispatch, factored so the normal route and the legacy-config fallback share one call site.
         def _dispatch_diffusion():
+            # FastDiffusionModel skips its check for a ModelScope download (a local folder).
+            if modelscope_repo_id is not None:
+                _refuse_network_share_raw_adapter_base(modelscope_repo_id, modelscope_dir)
             if fp8_lora is not None:
                 raise NotImplementedError(
                     f"Unsloth: float8_training = {fp8_lora!r} (fp8 LoRA) is not supported for text-diffusion "
@@ -3035,7 +3048,8 @@ class FastModel(FastBaseModel):
             _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
         else:
             _refuse_network_share_raw_adapter_base(
-                model_name,
+                modelscope_repo_id or model_name,
+                local_dir = modelscope_dir,
                 token = token,
                 revision = _resolved_revision(model_name, base_revision, token, local_files_only),
                 local_files_only = local_files_only,
