@@ -129,6 +129,23 @@ def test_adamw_group_exp_avg_sq_keeps_decaying(sr):
     assert abs(rounded - ref) / ref < 0.01
 
 
+@pytest.mark.parametrize("kind", ["muon"])
+def test_cpu_route_keeps_exp_avg_sq_decaying(sr, kind):
+    # zoo's CPU step (when unsloth_zoo is importable) rounds bfloat16 moments to nearest, which froze exp_avg_sq:
+    # Muon's AdamW group keeps float32 moments there (else the float32 copy rounds them stochastically).
+    p = torch.nn.Parameter(torch.full((96, 16), 0.05, dtype = torch.bfloat16))
+    if kind == "adamw":
+        opt = torch.optim.AdamW([p], lr = 5e-5, weight_decay = 0.0)
+    else:
+        opt = M.UnslothMuon([{"params": [p], "use_muon": False}], lr = 5e-5, weight_decay = 0.0)
+    sr.enable_bf16_stochastic_rounding(opt, verbose = False)
+    for step in range(300):
+        p.grad = torch.full_like(p, 1.0 if step == 0 else 0.0)
+        opt.step()
+    v = opt.state[p]["exp_avg_sq"].float().mean().item()
+    assert abs(v - 1e-3 * 0.999**299) / v < 0.01, (v, opt.__dict__)
+
+
 def test_resume_draws_what_an_uninterrupted_run_draws(sr):
     full, _ = _train(sr, "sr", steps = 8)
     params = _weights(torch.bfloat16)
