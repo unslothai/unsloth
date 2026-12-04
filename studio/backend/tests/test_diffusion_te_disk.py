@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import types
 
 import pytest
@@ -567,3 +568,26 @@ def test_own_shards_without_their_index_read_the_twin(tiny, _hub_cache):
     }
     base = _snapshot(_hub_cache, "o/Base", files)
     assert twins.dense_twin_folder(str(base), "text_encoder") is not None
+
+
+@pytest.mark.parametrize(
+    "class_spec",
+    [
+        ("os", "system"),
+        ("subprocess", "Popen"),
+        ("transformers", "logging"),
+        ("diffusers", "__version__"),
+    ],
+)
+def test_a_twin_loads_only_a_transformers_or_diffusers_model_class(
+    tmp_path, monkeypatch, class_spec
+):
+    # Stand-ins: some CPU shards install neither library.
+    for name, attr in (("transformers", "logging"), ("diffusers", "__version__")):
+        fake = types.ModuleType(name)
+        setattr(fake, attr, types.SimpleNamespace() if attr == "logging" else "0")
+        monkeypatch.setitem(sys.modules, name, fake)
+    with pytest.raises(ValueError):
+        twins.load_twin_component(
+            str(tmp_path), "text_encoder", config_dir = None, class_spec = class_spec, dtype = None
+        )
