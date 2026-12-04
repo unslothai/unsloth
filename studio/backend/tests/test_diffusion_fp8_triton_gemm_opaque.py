@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The compiled fp8 GEMM on cards without row-wise _scaled_mm is an opaque custom op: the kernel launches at run time
-with Triton's own specialization (as in eager), and a launch that cannot run takes the tensorwise GEMM inside it."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -86,8 +83,6 @@ def _operands(
 
 
 def test_compiled_route_is_an_opaque_custom_op():
-    # A triton_op is inlined by Inductor, which compiles the kernel with its own static alignment / stride analysis:
-    # on the Windows sm_12x wheels that build ran at about half the speed of the same kernel launched by Triton.
     op = _op()
     assert str(op._schema) == SCHEMA
     from torch._library import triton as lib_triton
@@ -127,8 +122,6 @@ def test_op_runs_the_tuned_kernel_with_the_column_major_weight(monkeypatch):
 
 @pytest.mark.parametrize("acc_fp32,fast", [(True, False), (True, True), (False, False)])
 def test_op_falls_back_to_the_tensorwise_gemm_when_the_kernel_declines(monkeypatch, acc_fp32, fast):
-    # Untuned shape inside a CUDA graph capture, an autotune OOM, a failed launch: eager_gemm returns None, and the op
-    # runs what the dispatcher runs there (tensorwise GEMM at unit scale + the fp32 row / column epilogue).
     _op()
     calls = []
     monkeypatch.setattr(torch, "_scaled_mm", rf._fake_scaled_mm(False, calls))
@@ -142,7 +135,6 @@ def test_op_falls_back_to_the_tensorwise_gemm_when_the_kernel_declines(monkeypat
 
 
 def test_compiled_graph_calls_the_op_at_run_time(monkeypatch):
-    # No graph break, and the kernel decision is made when the graph runs (real tensors), not at trace time.
     op = _op()
     seen = []
 

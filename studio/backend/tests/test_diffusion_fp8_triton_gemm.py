@@ -481,7 +481,6 @@ def test_kernel_matches_the_reference_under_the_triton_interpreter(tmp_path):
 
 
 def test_traced_op_registers_and_traces_with_fake_tensors():
-    # An opaque custom op with a real schema whose fake run gives the right shape / dtype.
     if not tg.available() or not hasattr(torch.library, "custom_op"):
         pytest.skip(reason = "the op needs Triton and torch.library.custom_op (torch >= 2.4)")
     from torch.fx.experimental.proxy_tensor import make_fx

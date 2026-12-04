@@ -7,8 +7,7 @@ Epilogue = ``_scale_epilogue``'s fp32 ops in the same order, each ``mul.rn.f32``
 nearest, denormals kept, never contracted to an FMA), rounded once to the output dtype. The accumulator is not cuBLAS's:
 a request kind (output dtype x fast / precise accumulate) takes the kernel only where its error vs fp64 is within
 1.05x of the tensorwise path it replaces, or under a floor far below the output rounding (``verify_accuracy``).
-sm_89 is eager only (up to 1.24x slower than the compiled fallback); sm_12x compiled graphs call it through an opaque
-custom op that launches it at run time. ``=0`` keeps the fallback. Triton >= 3.2."""
+sm_89 is eager only (up to 1.24x slower than the compiled fallback)."""
 
 from __future__ import annotations
 
@@ -228,7 +227,6 @@ def card_paths(cap: Any) -> tuple:
 
 
 def source_digest() -> str:
-    """Short sha256 of this file: torch's FX / AOT caches key the compiled route's op by name, not by its source."""
     try:
         with open(__file__, "rb") as fh:
             return hashlib.sha256(fh.read()).hexdigest()[:12]
@@ -455,7 +453,6 @@ def _tensorwise(
     fast_accum: bool,
     acc_fp32: bool,
 ) -> Any:
-    """The dispatcher's tensorwise route: ``_scaled_mm`` at unit scale, then the fp32 row / column epilogue."""
     import torch
     from .diffusion_fp8_unit_scale import _scale_epilogue
 
@@ -492,10 +489,7 @@ def _run_op(
 
 
 def _build_op() -> Any:
-    """``unsloth_studio::fp8_rowwise_gemm_rt``, opaque to Inductor: the kernel launches at run time through
-    ``eager_gemm`` (Triton's own specialization and autotune cache, as eager), the tensorwise route where it declines.
-    A ``triton_op`` would be inlined and compiled from Inductor's static view of the operands, which ran at about half
-    the eager kernel's speed on the Windows sm_12x wheels."""
+    """Opaque to Inductor: a ``triton_op`` is inlined and ran at about half the eager speed on Windows sm_12x."""
     if _STATE["op"] is not None or _STATE["op_error"] is not None:
         return _STATE["op"]
     try:
@@ -517,7 +511,7 @@ def _build_op() -> Any:
             return a.new_empty((a.shape[0], w.shape[0]), dtype = output_dtype)
 
         _STATE["op"] = torch.ops.unsloth_studio.fp8_rowwise_gemm_rt.default
-    except Exception as exc:  # noqa: BLE001 - torch < 2.4 (no custom_op) or a re-registration: compiled keeps the fallback
+    except Exception as exc:  # noqa: BLE001
         _STATE["op_error"] = f"{type(exc).__name__}: {exc}"[:2000]
     return _STATE["op"]
 
@@ -536,9 +530,6 @@ def traced_gemm(
     fast_accum: bool = False,
     acc_fp32: bool = True,
 ) -> Any:
-    """The fused GEMM inside a Dynamo / AOTAutograd trace: the opaque op (no graph break). At run time it takes the
-    autotuned kernel per row bucket, or the tensorwise route of this accumulate mode / accumulator where the kernel
-    declines (an untuned shape inside a CUDA graph capture, an autotune OOM, a failed launch)."""
     return _STATE["op"](
         a, a_scale, b.t(), b_scale, bias, output_dtype, bool(fast_accum), bool(acc_fp32)
     )
