@@ -172,3 +172,11 @@ def test_transformers_inkling2_head_matches_its_logits():
     padded = model.get_output_embeddings().weight.shape[0] > UNPADDED
     assert _unsloth_grpo_head_hooked(model) is padded
     assert (_unsloth_gkd_dense_head(model) is None) is padded
+
+
+def test_generated_trainers_carry_the_padded_head_helper():
+    """Generated trainers see only the sources in RL_PRE_ITEMS: each one that calls the helper must define it."""
+    for trainer, items in rl_replacements.RL_PRE_ITEMS.items():
+        source = "\n".join(item for item in items if isinstance(item, str))
+        if "_unsloth_head_vocab_padded(" in source:
+            assert "def _unsloth_head_vocab_padded(" in source, trainer
