@@ -26,8 +26,7 @@ _RCP15 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(15.0, dty
 _SYMMETRIC_BOUNDS = {4: (-8, 7), 8: (-128, 127)}
 
 
-# fp32 1 / ((qmax - qmin) / 2) per bit width, computed at import: a tensor -> float inside a traced wrapper is a
-# graph break (and fails fullgraph).
+# Computed at import: a tensor -> float inside a traced wrapper is a graph break (and fails fullgraph).
 _SYMMETRIC_RCP = {
     bits: float(
         torch.tensor(1.0, dtype = torch.float32)

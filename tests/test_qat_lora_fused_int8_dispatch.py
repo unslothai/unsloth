@@ -75,7 +75,6 @@ def test_int8_recipes_take_the_fused_residual(scheme, group, monkeypatch):
 
 
 def test_symmetric_reciprocal_traces_in_one_graph():
-    # The int4 / int8 wrappers read this constant while torch.compile traces them: no tensor -> float there.
     from unsloth.kernels import qat_int4
 
     def f(x):
