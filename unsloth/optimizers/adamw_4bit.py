@@ -525,8 +525,12 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
     original = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
     original = getattr(original, "__func__", original)
-    if getattr(original, "_unsloth_adamw_4bit", False):
-        return
+    seen, fn = set(), original
+    while fn is not None and id(fn) not in seen:
+        seen.add(id(fn))
+        if getattr(fn, "_unsloth_adamw_4bit", False):
+            return
+        fn = getattr(fn, "__wrapped__", None)
 
     def get_optimizer_cls_and_kwargs(args, *other, **kwargs):
         if is_adamw_4bit_marked(args):

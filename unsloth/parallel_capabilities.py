@@ -2267,6 +2267,8 @@ def _optimizer_name(args, optimizer = None):
     optim_args = str(getattr(args, "optim_args", None) or "").replace(" ", "")
     if optim == "adamw_torch" and ",unsloth_adamw_4bit=" in f",{optim_args}":
         return "adamw_4bit_unsloth"
+    if optim in ("adamw_torch", "adamw_torch_fused") and ",unsloth_muon=" in f",{optim_args}":
+        return "muon"
     return optim
 
 
