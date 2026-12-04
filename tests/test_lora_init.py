@@ -421,3 +421,37 @@ def test_untrained_residual_init_merges_back_to_the_original_weight(layer):
     with lora_relative_to_original_base(model):
         delta = module.get_delta_weight("default")
     torch.testing.assert_close(delta, torch.zeros_like(delta), atol = 1e-4, rtol = 0)
+
+
+_TF32_PROBE = r"""
+import importlib.util, sys, torch
+spec = importlib.util.spec_from_file_location("lora_init_probe", sys.argv[1])
+li = importlib.util.module_from_spec(spec); spec.loader.exec_module(li)
+m = torch.backends.cuda.matmul
+if sys.argv[2] == "new":
+    torch.backends.fp32_precision = "tf32"  # what transformers 5 TrainingArguments(tf32=True) sets on torch >= 2.9
+    with li._tf32(False):
+        assert m.fp32_precision == "ieee"
+    assert m.fp32_precision == "tf32"
+else:
+    m.allow_tf32 = True
+    with li._tf32(False):
+        assert m.allow_tf32 is False
+    assert m.allow_tf32 is True
+li.randomized_svd(torch.randn(64, 32), 4)
+print("OK")
+"""
+
+
+@pytest.mark.parametrize("api", ["new", "legacy"])
+def test_tf32_scope_works_after_either_tf32_api(api):
+    import subprocess
+    import sys
+
+    if api == "new" and not hasattr(torch.backends, "fp32_precision"):
+        pytest.skip("torch without the fp32_precision API")
+    path = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "lora_init.py"
+    out = subprocess.run(
+        [sys.executable, "-c", _TF32_PROBE, str(path), api], capture_output = True, text = True
+    )
+    assert out.returncode == 0 and "OK" in out.stdout, out.stderr[-2000:]

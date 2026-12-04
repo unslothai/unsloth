@@ -311,19 +311,22 @@ def _no_matmul_tf32(device: Any) -> Iterator[None]:
     import torch
 
     matmul = getattr(getattr(torch.backends, "cuda", None), "matmul", None)
-    if (
-        getattr(device, "type", None) != "cuda"
-        or matmul is None
-        or not hasattr(matmul, "allow_tf32")
-    ):
+    if getattr(device, "type", None) != "cuda" or matmul is None:
         yield
         return
-    before = bool(matmul.allow_tf32)
-    matmul.allow_tf32 = False
+    # torch >= 2.9 refuses to mix its TF32 APIs (allow_tf32 vs fp32_precision): toggle whichever one is live.
+    try:
+        name, before, off = "allow_tf32", matmul.allow_tf32, False
+    except RuntimeError:
+        name, before, off = "fp32_precision", matmul.fp32_precision, "ieee"
+    except AttributeError:
+        yield
+        return
+    setattr(matmul, name, off)
     try:
         yield
     finally:
-        matmul.allow_tf32 = before
+        setattr(matmul, name, before)
 
 
 def _float32_features(model: Any, original: Any) -> Any:

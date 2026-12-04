@@ -19,13 +19,18 @@ _FLOATS = (torch.float32, torch.float16, torch.bfloat16)
 
 @contextlib.contextmanager
 def _tf32(enabled):
+    # torch >= 2.9 refuses to mix its TF32 APIs: once fp32_precision was set (transformers 5 TrainingArguments(tf32=True)
+    # does), reading allow_tf32 raises, and once allow_tf32 was set, writing fp32_precision raises. Use whichever is live.
     flags = torch.backends.cuda.matmul
-    old = flags.allow_tf32
-    flags.allow_tf32 = enabled
+    try:
+        name, old, value = "allow_tf32", flags.allow_tf32, enabled
+    except RuntimeError:
+        name, old, value = "fp32_precision", flags.fp32_precision, "tf32" if enabled else "ieee"
+    setattr(flags, name, value)
     try:
         yield
     finally:
-        flags.allow_tf32 = old
+        setattr(flags, name, old)
 
 
 _EPS32 = torch.finfo(torch.float32).eps / 2  # unit roundoff u

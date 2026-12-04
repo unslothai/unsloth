@@ -161,12 +161,17 @@ def quantize_convrot_int8_weight(weight: Any, group_size: int) -> tuple[Any, Any
         )
     h = build_convrot_hadamard(group_size, device = weight.device, dtype = torch.float32)
     blocks = weight.float().reshape(out_features, in_features // group_size, group_size)
-    tf32 = torch.backends.cuda.matmul.allow_tf32
-    torch.backends.cuda.matmul.allow_tf32 = False
+    matmul = torch.backends.cuda.matmul
+    # torch >= 2.9 refuses to mix its TF32 APIs (allow_tf32 vs fp32_precision): toggle whichever one is live.
+    try:
+        name, tf32, off = "allow_tf32", matmul.allow_tf32, False
+    except RuntimeError:
+        name, tf32, off = "fp32_precision", matmul.fp32_precision, "ieee"
+    setattr(matmul, name, off)
     try:
         rotated = (blocks @ h.T).reshape(out_features, in_features)
     finally:
-        torch.backends.cuda.matmul.allow_tf32 = tf32
+        setattr(matmul, name, tf32)
     del blocks
     scale = (rotated.abs().amax(dim = -1, keepdim = True) / 127.0).clamp(min = 1e-30)
     codes = rotated.div_(scale).round_().clamp_(-128.0, 127.0).to(torch.int8)

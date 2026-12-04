@@ -273,8 +273,13 @@ def _apply(
     import torch
 
     # No TF32: the same weights must merge to the same codes before and after a speed profile engages.
-    tf32 = torch.backends.cuda.matmul.allow_tf32
-    torch.backends.cuda.matmul.allow_tf32 = False
+    matmul = torch.backends.cuda.matmul
+    # torch >= 2.9 refuses to mix its TF32 APIs (allow_tf32 vs fp32_precision): toggle whichever one is live.
+    try:
+        name, tf32, off = "allow_tf32", matmul.allow_tf32, False
+    except RuntimeError:
+        name, tf32, off = "fp32_precision", matmul.fp32_precision, "ieee"
+    setattr(matmul, name, off)
     try:
         with torch.no_grad():
             for index, entry in enumerate(layers):
@@ -291,7 +296,7 @@ def _apply(
                 _requant_(module, kind, entry.group, w, seed = index)
                 del w
     finally:
-        torch.backends.cuda.matmul.allow_tf32 = tf32
+        setattr(matmul, name, tf32)
 
 
 def _restore(layers: list, only: Optional[set] = None) -> None:
