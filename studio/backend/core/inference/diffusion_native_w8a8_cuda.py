@@ -87,7 +87,7 @@ def eager_ready(index: Any) -> bool:
             return False
         import torch
 
-        if torch.cuda.is_current_stream_capturing():
+        if _capturing(index):
             return False
         # A first-use probe never runs under inference_mode (its cached Hadamard would be an inference tensor).
         with torch.inference_mode(False):
@@ -105,12 +105,29 @@ def eager_shape_warm(key: tuple) -> bool:
     seen = _STATE.setdefault("eager_seen", set())
     if key in seen:
         return True
-    import torch
-
-    if torch.cuda.is_current_stream_capturing():
+    if _capturing(key[0]):
         return False
     seen.add(key)
     return True
+
+
+def _capturing(index: Any) -> bool:
+    """Capture state of the operand card's current stream (the launches run under ``torch.cuda.device(index)``)."""
+    import torch
+
+    if not torch.cuda.is_available() or index == torch.cuda.current_device():
+        return torch.cuda.is_current_stream_capturing()
+    with torch.cuda.device(index):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def eager_traced() -> bool:
+    """jit.trace, make_fx / fake tensors or a function mode: none of them sees a raw kernel launch."""
+    import torch
+
+    from .diffusion_fp8_row_quant import _modes
+
+    return bool(torch.jit.is_tracing()) or _modes()
 
 
 def eager_note(index: Any, gemm_on: bool) -> None:
@@ -618,6 +635,8 @@ def _gemm_launch(
     tokens: int = 1,
     act: int = 0,
 ) -> Any:
+    import torch
+
     from . import diffusion_int8_gemm as g8
 
     _STATE["gemm_calls"] = _STATE.get("gemm_calls", 0) + 1
@@ -631,6 +650,7 @@ def _gemm_launch(
         and wq.stride(-1) == 1
         and g8._aligned(xq, wq)
         and xq.shape[0] >= g8._MIN_ROWS
+        and (bias is None or bias.stride(-1) == 1)  # the kernel reads bias[col] unstrided
         and (not res or _STATE["res"].get(index))
         and (not act or _STATE["act"].get(index))
     ):
@@ -654,6 +674,8 @@ def _gemm_launch(
             if act:
                 _STATE["act_calls"] = _STATE.get("act_calls", 0) + 1
             return g8._launch(xq, wq, xs, ws, bias, cfg, native = True, act = act)
+        except torch.cuda.OutOfMemoryError:
+            raise  # an unchunked reference retry would need more, and the card's verdict stands
         except Exception as exc:  # noqa: BLE001 - this card keeps cuBLAS from here on
             _STATE["gemm"][index] = False
             _log().warning(
@@ -779,7 +801,9 @@ def _gemm_probe(index: int) -> Optional[str]:
     if cfg is None:
         return "no fused-dequant GEMM tile on this card (int8 GEMM gate)"
     _STATE["gemm_cfg"][index] = cfg
-    _STATE["gemm"][index] = True  # _gemm_tile reads it; reset by the caller on a miss
+    # _gemm_tile reads it; reset by the caller on a miss. Uncompiled forwards wait for the verdict (``gemm_probing``).
+    _STATE.setdefault("gemm_probing", set()).add(index)
+    _STATE["gemm"][index] = True
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(9)
     cases = []
@@ -899,6 +923,7 @@ def prepare_gemm(index: int) -> bool:
         except Exception as exc:  # noqa: BLE001
             why = f"{type(exc).__name__}: {str(exc)[:200]}"
         _STATE["gemm"][index] = why is None
+        _STATE.get("gemm_probing", set()).discard(index)
         if why is None:
             _STATE["gemm_op"] = _gemm_op()
             if fold_enabled("residual") and _gemm_res_op() is not None and _res_probe(index):

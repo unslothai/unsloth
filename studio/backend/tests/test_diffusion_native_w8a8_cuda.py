@@ -729,10 +729,13 @@ def test_a_later_load_with_the_switch_off_does_not_inherit_the_route(cr, monkeyp
 
 @pytest.fixture
 def eager_cr(cr, monkeypatch):
+    import torch
+
     monkeypatch.delenv("UNSLOTH_NATIVE_INT8_EAGER", raising = False)
     for key in ("eager_seen", "eager_declined", "eager_logged"):
         cr._STATE.pop(key, None)
-    yield cr
+    with torch.no_grad():  # Studio's pipelines; the test Linears keep a trainable bias
+        yield cr
     for key in ("eager_seen", "eager_declined", "eager_logged"):
         cr._STATE.pop(key, None)
 
@@ -782,8 +785,83 @@ def test_eager_gate(eager_cr, monkeypatch):
     monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a: True)
     assert not m._cuda_eager_on(_fake_x())
     monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a: False)
+    trained = _linear()
+    trained.bias.requires_grad_(True)
+    with torch.enable_grad():
+        assert not trained._cuda_eager_on(_fake_x())
+    with torch.no_grad():
+        assert trained._cuda_eager_on(_fake_x())
+    monkeypatch.setattr(cr, "eager_traced", lambda: True)
+    assert not m._cuda_eager_on(_fake_x())
+    monkeypatch.setattr(cr, "eager_traced", lambda: False)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     assert not m._cuda_eager_on(_fake_x())
+
+
+def test_eager_traced_sees_dispatch_and_function_modes():
+    import torch
+    from torch.overrides import TorchFunctionMode
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from core.inference import diffusion_native_w8a8_cuda as cr
+
+    assert not cr.eager_traced()
+    with TorchFunctionMode():
+        assert cr.eager_traced()
+    with TorchDispatchMode():
+        assert cr.eager_traced()
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode():
+        assert cr.eager_traced()
+
+
+def test_eager_gemm_waits_for_the_probe_verdict(eager_cr):
+    cr = eager_cr
+    m = _linear()
+    cr._STATE["gemm"] = {0: True}
+    assert m._eager_gemm_on(0)
+    cr._STATE["gemm_probing"] = {0}
+    assert not m._eager_gemm_on(0)
+    cr._STATE["gemm_probing"] = set()
+
+
+def _armed_gemm(cr, monkeypatch, launch):
+    from core.inference import diffusion_int8_gemm as g8
+
+    monkeypatch.setattr(cr, "_gemm_tile", lambda *a: (128, 128, 64, 8, 4, 3))
+    monkeypatch.setattr(g8, "_aligned", lambda *a: True)
+    monkeypatch.setattr(g8, "_launch", launch)
+    cr._STATE["gemm"] = {None: True}
+
+
+def test_gemm_launch_reraises_oom_and_keeps_the_verdict(cr, monkeypatch):
+    import torch
+
+    def oom(*a, **kw):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    _armed_gemm(cr, monkeypatch, oom)
+    m = _linear()
+    xq, xs = cr.reference(_x(), 256)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        cr._gemm_launch(xq, m.weight_q, xs, m.weight_scale.view(torch.float32), m.bias)
+    assert cr._STATE["gemm"][None] is True
+
+
+def test_gemm_launch_keeps_a_strided_bias_off_the_kernel(cr, monkeypatch):
+    import torch
+
+    launched = []
+    _armed_gemm(cr, monkeypatch, lambda *a, **kw: launched.append(1))
+    m = _linear()
+    xq, xs = cr.reference(_x(), 256)
+    ws = m.weight_scale.view(torch.float32)
+    strided = torch.arange(192, dtype = torch.bfloat16)[::2]
+    out = cr._gemm_launch(xq, m.weight_q, xs, ws, strided)
+    assert not launched and torch.equal(out, cr.reference_gemm(xq, m.weight_q, xs, ws, strided))
+    cr._gemm_launch(xq, m.weight_q, xs, ws, strided.contiguous())
+    assert launched
 
 
 def test_eager_defers_to_the_compiled_rows_without_the_fused_gemm(eager_cr, monkeypatch):
@@ -807,7 +885,7 @@ def test_eager_defers_to_the_compiled_rows_without_the_fused_gemm(eager_cr, monk
     cr._STATE["gemm"] = {0: True}
     m._cuda_gemm_load = False
     assert not m._cuda_eager_on(_fake_x())
-    odd = _linear(o = 100)
+    odd = _linear(o = 104)  # passes the int_mm % 8 gate, not the GEMM's % 16
     odd._cuda_gemm_load = True
     assert not odd._cuda_eager_on(_fake_x())
 

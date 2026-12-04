@@ -831,8 +831,12 @@ def native_linear_class():
                 and cuda_rotq.shape_ok(self.in_features, self.rot_group)
             ):
                 return False
-            # autocast would recast the stock rotation matmul; the kernels always rotate and return bf16
-            if (x.requires_grad and torch.is_grad_enabled()) or _autocast_on(x):
+            # raw launches carry no autograd edge (input or trainable bias) and no autocast dtype, and tracers miss them
+            if torch.is_grad_enabled() and (
+                x.requires_grad or (self.bias is not None and self.bias.requires_grad)
+            ):
+                return False
+            if _autocast_on(x) or cuda_rotq.eager_traced():
                 return False
             rows = x.numel() // max(1, self.in_features)
             index = x.device.index
@@ -852,6 +856,7 @@ def native_linear_class():
             return (
                 getattr(self, "_cuda_gemm_load", True)
                 and bool(cuda_rotq._STATE["gemm"].get(index))
+                and index not in cuda_rotq._STATE.get("gemm_probing", ())
                 and cuda_rotq.gemm_shape_ok(self.in_features, self.out_features)
             )
 
