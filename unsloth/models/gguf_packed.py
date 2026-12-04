@@ -775,13 +775,15 @@ class UnslothGGUFLinear(nn.Linear):
         """The quant state kernels.utils pairs with `weight_packed` (see `_packed_base`)."""
         state = self.__dict__.get("_unsloth_packed_state")
         packed = self._parameters["weight_packed"]
+        cls = GgufInt8PackedState if _gguf_int8_wanted(self) else GgufPackedState
         if (
             state is None
+            or type(state) is not cls
             or state.packed is not packed
             or state.dtype != self.compute_dtype
             or state.input_permutation is not self.input_permutation
         ):
-            state = self.__dict__["_unsloth_packed_state"] = GgufPackedState(self)
+            state = self.__dict__["_unsloth_packed_state"] = cls(self)
         return state
 
     def reset_parameters(self):
@@ -883,6 +885,141 @@ class GgufPackedState:
         if out is not None and out.shape == y.shape:
             return out.copy_(y)
         return y
+
+
+# UNSLOTH_GGUF_LORA_INT8=1: LoRA on a packed GGUF base runs the frozen base GEMMs (forward and input gradient) on
+# the rotated int8 kernels of kernels/int8_lora.py. Each layer's weight is decoded once and requantized to int8 on
+# its GPU (+1 byte per weight next to the packed blocks); calls under the int8 row floor, other dtypes, permuted
+# inputs and traced code keep the packed path.
+_GGUF_LORA_INT8 = os.environ.get("UNSLOTH_GGUF_LORA_INT8", "0").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
+
+def _gguf_int8_wanted(module):
+    if not _GGUF_LORA_INT8:
+        return False
+    ok = module.__dict__.get("_unsloth_gguf_int8_ok")
+    if ok is None:
+        ok = module.__dict__["_unsloth_gguf_int8_ok"] = _gguf_int8_refusal(module) is None
+    return ok
+
+
+def _gguf_int8_refusal(module):
+    try:
+        from ..kernels import int8_lora as _i8
+    except Exception as exc:
+        return f"int8 kernels unavailable: {exc}"
+    packed = module._parameters.get("weight_packed")
+    if packed is None or packed.dim() != 2 or not packed.is_cuda:
+        return "weight not on a CUDA device"
+    if module.input_permutation is not None:
+        return "permuted input"
+    out_features, in_features = module.shape
+    if in_features % _i8.GROUP or out_features < _i8.GROUP:
+        return f"{out_features} x {in_features} does not tile the int8 kernels"
+    if max(in_features, out_features) > _i8._INT32_SAFE_REDUCE:
+        return "reduction wider than the int32-safe width"
+    return _i8.int8_lora_supported(packed.device)
+
+
+class GgufInt8PackedState(GgufPackedState):
+    """GgufPackedState whose frozen base GEMMs run as rotated int8 (UNSLOTH_GGUF_LORA_INT8=1). Same interface as
+    kernels.int8_lora.Int8LoRABaseState (`_unsloth_fp8_dgrad`: the fused LoRA kernels call lora_first / dgrad /
+    dgrad_accum); anything the int8 kernels do not take falls back to the packed path."""
+
+    _unsloth_fp8_dgrad = True
+
+    def __init__(self, module):
+        super().__init__(module)
+        self.wq = self.ws = None
+
+    def _codes(self):
+        if self.wq is None:
+            from ..kernels import int8_lora as _i8
+            with torch.inference_mode(False), torch.no_grad():
+                w = self.module.dequantize_weight(self.dtype)
+                self.wq, self.ws = _i8.quantize_weight(w)
+                del w
+        return self.wq, self.ws
+
+    def _int8(self, X):
+        from ..kernels import int8_lora as _i8
+        return (
+            not _compiling()
+            and X.dtype in (torch.bfloat16, torch.float16)
+            and X.is_cuda
+            and X.numel() // max(X.shape[-1], 1) >= _i8._MIN_ROWS
+        )
+
+    def matmul(
+        self,
+        X,
+        W,
+        out = None,
+    ):
+        if not self._int8(X):
+            return super().matmul(X, W, out = out)
+        from ..kernels import int8_lora as _i8
+
+        shape = X.shape
+        X2 = X.reshape(-1, shape[-1])
+        wq, ws = self._codes()
+        if W is not None and _is_transposed(W):
+            y = _i8.int8_lora_dgrad(X2, wq, ws, None, None)
+        else:
+            y = _i8.int8_lora_fwd(X2, wq, ws)
+        y = y.view(*shape[:-1], y.shape[-1])
+        return y if out is None else out.copy_(y)
+
+    def lora_first(
+        self,
+        X,
+        W,
+        XA,
+        Bt,
+        alpha,
+        out = None,
+    ):
+        delta = X.new_empty((X.shape[0], Bt.shape[1]))
+        delta.addmm_(XA, Bt, alpha = alpha, beta = 0)
+        if self._int8(X):
+            from ..kernels import int8_lora as _i8
+            wq, ws = self._codes()
+            if W is not None and _is_transposed(W):
+                result = _i8.int8_lora_dgrad(X, wq, ws, None, delta)
+            else:
+                result = _i8.int8_lora_fwd(X, wq, ws, delta)
+        else:
+            result = delta.add_(super().matmul(X, W))
+        return result if out is None else out.copy_(result)
+
+    def dgrad_accum(self, dY, W, delta):
+        if self._int8(dY):
+            from ..kernels import int8_lora as _i8
+            wq, ws = self._codes()
+            return _i8.int8_lora_dgrad(dY, wq, ws, None, delta)
+        return delta.add_(super().matmul(dY, W.t()))
+
+    def dgrad(
+        self,
+        dY,
+        W = None,
+    ):
+        shape = dY.shape
+        dY2 = dY.reshape(-1, shape[-1])
+        if W is None:
+            W = self.packed
+        if self._int8(dY2):
+            from ..kernels import int8_lora as _i8
+            wq, ws = self._codes()
+            result = _i8.int8_lora_dgrad(dY2, wq, ws, None, None)
+        else:
+            result = super().matmul(dY2, W.t())
+        return result.view(*shape[:-1], result.shape[-1])
 
 
 # ----------------------------------------------------------------------------------------------------------
