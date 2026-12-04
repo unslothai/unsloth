@@ -1731,6 +1731,24 @@ def test_a_passed_vulkan_device_naming_the_priced_card_is_still_gated(tmp_path):
     assert backend.spec_fallback_reason == "drafter_moe_spill"
 
 
+def test_a_micro_batch_above_the_priced_context_leaves_the_sidecar_alone(tmp_path):
+    """Auto context prices the spill at 8192, where llama.cpp caps a 32768 micro-batch."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    backend._context_length = 131072
+
+    result = _launch_auto_8k(
+        backend,
+        gguf,
+        n_ctx = 0,
+        dspark_draft_path = str(sidecar),
+        extra_args = ["--batch-size", "32768", "--ubatch-size", "32768"],
+    )
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
 def test_a_spill_that_fewer_slots_remove_keeps_the_sidecar(tmp_path):
     """Slot KV, not weights, is what spills: the slot pass puts the target on the 24 GB card."""
     gb = 1024**3

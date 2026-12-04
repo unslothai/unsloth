@@ -30193,6 +30193,9 @@ class LlamaCppBackend:
                             _draft_bytes = _mtp_bytes(_ctx)
                             if _mtp_kv_unsized or _draft_bytes <= 0:
                                 return None
+                            # llama.cpp caps the micro-batch at the context; this prices it uncapped.
+                            if _effective_ubatch and _effective_ubatch > _ctx:
+                                return None
                             _np_override = _extra_args_n_parallel(extra_args, {})
                             try:
                                 # A user --fit / --fit-target is resolved only at launch.
