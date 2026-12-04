@@ -2685,6 +2685,17 @@ const childWithClass = (
   return null;
 };
 
+// A walk over the composer form's few children; a `:scope >` query in the dock is banned (composer-dock-column-lookup.test.ts).
+const childWithSlot = (
+  parent: Element | null | undefined,
+  slot: string,
+): Element | null => {
+  for (let child = parent?.firstElementChild ?? null; child; child = child.nextElementSibling) {
+    if (child.getAttribute("data-slot") === slot) return child;
+  }
+  return null;
+};
+
 const ThreadComposerDock: FC<{
   disabled?: boolean;
   threadId?: string | null;
@@ -2760,9 +2771,7 @@ const ThreadComposerDock: FC<{
         ? null
         : dock.querySelector<HTMLElement>(".unsloth-composer-surface");
       // The queue can sit between the status row and the input surface.
-      const statusRow = surface?.parentElement?.querySelector(
-        ':scope > [data-slot="composer-tool-status"]',
-      );
+      const statusRow = childWithSlot(surface?.parentElement, "composer-tool-status");
       const statusTop = statusRow?.getBoundingClientRect().top ?? null;
       viewport.toggleAttribute("data-tool-status-overlay", statusTop !== null);
       if (!surface) {
