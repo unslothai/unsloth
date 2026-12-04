@@ -417,7 +417,10 @@ def _has_marker(args):
 def is_adamw_4bit_marked(args):
     """The optim_args token counts while optim is still the placeholder, so a later optim change wins."""
     optim = getattr(args, "optim", None)
-    return str(getattr(optim, "value", optim)).strip().lower() == _PLACEHOLDER and _has_marker(args)
+    optim = str(getattr(optim, "value", optim)).strip().lower()
+    # CPU backend: unsloth_zoo re-normalizes the placeholder to adamw_torch_fused (SFTTrainer legacy kwargs).
+    cpu_fused = optim == "adamw_torch_fused" and getattr(args, "use_cpu", False) is True
+    return (optim == _PLACEHOLDER or cpu_fused) and _has_marker(args)
 
 
 def _strip_marker(optim_args):
