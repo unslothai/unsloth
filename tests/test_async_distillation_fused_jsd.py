@@ -474,7 +474,6 @@ def test_patch_is_called_from_patch_trl_async_distillation():
 
 
 def test_enclosing_fullgraph_compile_runs_trls_loop(tmp_path, zoo_kernel):
-    # The eligibility checks read tensor values; inside torch.compile the loss must stay one graph, as TRL's is.
     stock = _trl_copy(tmp_path, "fake_trl_stock")
     fused, head = _patched(tmp_path, zoo_kernel)
     case = _inputs(seed = 7, head_grad = True)

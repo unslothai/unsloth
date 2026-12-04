@@ -17,7 +17,7 @@ import torch
 __all__ = ["patch_async_distill_fused_jsd", "ASYNC_DISTILL_FUSED_JSD_CALLS"]
 
 ASYNC_DISTILL_FUSED_JSD_CALLS = {"fused": 0, "stock": 0}
-# Store formatted reasons, not exceptions: a traceback keeps its frames' tensors alive.
+# Store reason strings, not exceptions: a traceback keeps frame tensors alive.
 _FAILED = []
 
 # Digests of the TRL 1.14.2-1.19.0 loss bodies that the fused path re-implements.
@@ -295,7 +295,7 @@ def patch_async_distill_fused_jsd(module, log = None):
             teacher_id_idx,
             num_teachers,
         )
-        # Under torch.compile, skip the fused path: its checks read tensor values and break the one-graph trace.
+        # Under torch.compile, fused checks read tensor values and break the one-graph trace.
         kernel = None if torch.compiler.is_compiling() else _kernel()
         if _fused_ok(
             kernel,
