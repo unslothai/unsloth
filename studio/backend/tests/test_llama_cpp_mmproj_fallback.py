@@ -47,6 +47,11 @@ _OOM_OUT = (
     "device 0: cudaMalloc failed: out of memory"
 )
 _BAD_ARCH_OUT = "llama_model_load: error loading model: unknown model architecture: 'qwen_image'"
+# #21397: a llama.cpp older than Qwen4 refuses its pre-tokenizer before the projector loads.
+_BAD_PRETOKENIZER_OUT = (
+    "llama_model_load: error loading model: error loading model vocabulary: "
+    "unknown pre-tokenizer type: 'qwen4'"
+)
 _PORT_OUT = "srv start: failed to bind: address already in use"
 _MISSING_OUT = "error: failed to open GGUF file: no such file or directory"
 _HEALTHY_VISION_OUT = (
@@ -513,6 +518,8 @@ class TestNonProjectorDiagnostic:
         [
             _OOM_OUT,
             _BAD_ARCH_OUT,
+            _BAD_PRETOKENIZER_OUT,
+            "error loading model vocabulary: unknown tokenizer: 'mmbert'",
             "ggml_backend_cuda_buffer_type_alloc: failed to allocate buffer",
             "split_mode_tensor not implemented for this architecture",
         ],
@@ -568,6 +575,11 @@ class TestRetryContract:
 
     def test_signal_crash_with_bad_arch_does_not_drop_vision(self):
         should_retry = _detect(_BAD_ARCH_OUT) or (_signal_crash(-6) and not _nonproj(_BAD_ARCH_OUT))
+        assert should_retry is False
+
+    def test_signal_crash_with_an_unknown_pre_tokenizer_does_not_drop_vision(self):
+        out = _BAD_PRETOKENIZER_OUT
+        should_retry = _detect(out) or (_signal_crash(-6) and not _nonproj(out))
         assert should_retry is False
 
     def test_clean_nonzero_exit_with_mmproj_does_not_retry(self):
