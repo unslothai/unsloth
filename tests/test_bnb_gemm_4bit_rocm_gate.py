@@ -105,6 +105,9 @@ def _rule(
     env = None,
 ):
     _device(monkeypatch, False, None, capability)
+    props = types.SimpleNamespace(gcnArchName = None, memory_clock_rate = 6251000, memory_bus_width = 192)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: props)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     if env is not None:
         monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
@@ -196,6 +199,7 @@ def test_rows_dtype_and_bitsandbytes_choice(monkeypatch, rule, rows, dtype, pick
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16,))
     monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
     monkeypatch.setattr(U, "_bnb_gemm_4bit_device_rule", lambda device: rule)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X: False)
     asked = []
     monkeypatch.setattr(U, "_bnb_picks_fused", lambda X, q, r: asked.append(r) or picks)
     W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
@@ -236,3 +240,103 @@ def test_bitsandbytes_without_a_choice_function_dequantizes(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "bitsandbytes.backends.cuda.ops", None)
     assert not U._bnb_picks_fused(_X(8, 4096, torch.bfloat16), _state(1024, 4096), 8)
+
+
+def test_declined_inputs_stop_before_any_pointer(monkeypatch):
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X: True)
+    x = _X(8, 4096, torch.float16)
+
+    def no_pointer():
+        raise RuntimeError("Cannot access data pointer of Tensor")
+
+    x.data_ptr = no_pointer
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = no_pointer)
+    with torch.no_grad():
+        assert not U._bnb_gemm_4bit_ok(x, W, _state(1024, 4096))
+
+
+def test_forward_ad_is_declined():
+    import torch.autograd.forward_ad as fwAD
+
+    x = torch.randn(2, 4)
+    assert not U._shim_rows_declined(x)
+    with fwAD.dual_level():
+        assert U._shim_rows_declined(x)
+
+
+def test_memory_clock_read_on_the_asked_device(monkeypatch):
+    # memory_clock_rate reads the current device: switch only to a GPU that already has a CUDA context.
+    current = [0]
+    contexts = {0: True, 1: True, 2: False}
+    clocks = {0: 6251000, 1: 10501000, 2: 6251000}
+    entered = []
+
+    class _Dev(torch.cuda.device):
+        def __enter__(self):
+            entered.append(self.idx)
+            self.prev, current[0] = current[0], self.idx
+
+        def __exit__(self, *a):
+            current[0] = self.prev
+
+    class _Props:
+        memory_bus_width = 192
+
+        @property
+        def memory_clock_rate(self):
+            return clocks[current[0]]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    monkeypatch.setattr(torch._C, "_cuda_hasPrimaryContext", lambda i: contexts[i])
+    monkeypatch.setattr(torch.cuda, "device", _Dev)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: _Props())
+    for first in (0, 1):
+        current[0] = first
+        assert round(U._memory_gbs(torch.device("cuda", 0))) == 300
+        assert round(U._memory_gbs(1)) == 504
+        assert U._memory_gbs(2) is None
+        assert current[0] == first
+    assert 2 not in entered
+
+
+def test_bitsandbytes_choice_is_cached_per_device(monkeypatch):
+    import sys
+
+    calls = []
+    fake = types.SimpleNamespace(
+        _gemm_4bit_use_custom_fn = lambda idx, dtype, M, N, K: calls.append(idx) or idx == 1
+    )
+    mods = {
+        "bitsandbytes": types.ModuleType("bitsandbytes"),
+        "bitsandbytes.backends": types.ModuleType("bitsandbytes.backends"),
+        "bitsandbytes.backends.cuda": types.ModuleType("bitsandbytes.backends.cuda"),
+    }
+    mods["bitsandbytes.backends.cuda"].ops = fake
+    mods["bitsandbytes.backends.cuda.ops"] = fake
+    for k, v in mods.items():
+        monkeypatch.setitem(sys.modules, k, v)
+    q = _state(4096, 4096)
+    x0, x1 = _X(32, 4096, torch.bfloat16), _X(32, 4096, torch.bfloat16)
+    x1.device = torch.device("cuda", 1)
+    assert not U._bnb_picks_fused(x0, q, 32)
+    assert U._bnb_picks_fused(x1, q, 32)
+    assert not U._bnb_picks_fused(x0, q, 32)
+    assert calls == [0, 1]
+
+
+@pytest.mark.parametrize(
+    "clock_khz, rule", [(6251000, (64, True, False)), (10501000, (16, True, False))]
+)
+def test_forced_on_keeps_16_rows_on_fast_sm89(monkeypatch, clock_khz, rule):
+    _device(monkeypatch, False, None, (8, 9))
+    props = types.SimpleNamespace(
+        gcnArchName = None, memory_clock_rate = clock_khz, memory_bus_width = 192
+    )
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: props)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", "1")
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == rule
