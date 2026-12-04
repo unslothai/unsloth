@@ -35,6 +35,8 @@ _TEXT_DEFAULTS = {
 _VISION_TYPES = ("qwen4_moe", "qwen4_moe_vision")
 _LM_MODULE = "mlx_lm.models.qwen4_moe"
 _EXPERT_RE = re.compile(r"^(.*\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight$")
+# Outside the language model (vision tower, MTP head): the layout checks skip them and conversions pass them through.
+_PASSTHROUGH_PREFIXES = ("vision_tower.", "model.visual.", "mtp.")
 
 
 def _normalize_text_config(text_config: dict) -> dict:
@@ -58,12 +60,16 @@ def _normalize_text_config(text_config: dict) -> dict:
     return text_config
 
 
+def _trunk_keys(weights):
+    return (k for k in weights if not k.startswith(_PASSTHROUGH_PREFIXES))
+
+
 def _is_raw_flat_hf_checkpoint(weights) -> bool:
     has_flat = any(k.startswith("model.layers.") for k in weights)
     has_nested = any(k.startswith(("model.language_model.", "language_model.")) for k in weights)
     hf_only = any(
         ".mlp.experts." in k or ".ngram_embedding.shard_" in k or ".block_inject_weight." in k
-        for k in weights
+        for k in _trunk_keys(weights)
     )
     return has_flat and not has_nested and hf_only
 
@@ -296,7 +302,6 @@ _LM_FOLDED_NORMS = (
     "norm_conv.weight",
 )
 _NGRAM_CONSTANTS = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
-_VISION_PREFIXES = ("vision_tower.", "model.visual.")
 
 
 def _is_mlx_lm_layout(weights) -> bool:
@@ -304,7 +309,7 @@ def _is_mlx_lm_layout(weights) -> bool:
     return (
         any(k.startswith("model.layers.") for k in weights)
         and not any(k.startswith(("language_model.", "model.language_model.")) for k in weights)
-        and not any(".block_inject_weight." in k for k in weights)
+        and not any(".block_inject_weight." in k for k in _trunk_keys(weights))
     )
 
 
@@ -317,8 +322,8 @@ def _from_mlx_lm_layout(model, weights):
 
     out, derived = {}, []
     for k, v in weights.items():
-        if k.startswith(_VISION_PREFIXES):
-            # Not in mlx-lm's layout; mlx-vlm maps vision keys itself.
+        if k.startswith(_PASSTHROUGH_PREFIXES):
+            # Not in mlx-lm's layout; mlx-vlm maps or drops these itself.
             out[k] = v
             continue
         if k.endswith(_LM_FOLDED_NORMS):
