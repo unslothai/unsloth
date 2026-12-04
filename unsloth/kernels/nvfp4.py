@@ -826,6 +826,11 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
     if X2.stride(-1) != 1:
         X2 = X2.contiguous()
     M = X2.shape[0]
+    key = (
+        M,
+        packed,
+        scale,
+    )  # before _scale_args views an e4m3 scale as bytes: _gemv_ok sees the e4m3 dtype
     scale, e4m3 = _scale_args(scale)
     ROWS, BN, BK, warps = _gemv_config(M, X.device)
     Y = torch.empty((M, N), dtype = X.dtype, device = X.device)
@@ -849,7 +854,7 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
         # Triton compile / resource errors raise before launch: keep main's route for this device, dtype and tile.
         # A driver out-of-memory (a RuntimeError from Triton's launcher) is transient: fall back, but only this call.
         if "out of memory" not in str(error).lower():
-            _GEMV_BROKEN.add(_gemv_key(X2, M, packed, scale))
+            _GEMV_BROKEN.add(_gemv_key(X2, *key))
         print(f"Unsloth: NVFP4 decode GEMV failed ({error!r}); using the previous route.")
         return None
     _GEMV_CALLS["fwd"] += 1
@@ -1105,7 +1110,7 @@ class NVFP4Linear_matmul(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output):
         packed, scale, global_scale = ctx.saved_tensors
-        if grad_output.is_neg():
+        if not torch.compiler.is_compiling() and grad_output.is_neg():
             grad_output = grad_output.resolve_neg()
         grad_X = None
         if ctx.needs_input_grad[0]:
@@ -1127,6 +1132,7 @@ def nvfp4_linear(
 ):
     # The kernels read storage: a negative view (neg bit, unit stride; _neg_view, conj().imag) is materialized
     # first. is_neg() costs ~0.15 us, resolve_neg() on every call ~0.4 us.
-    if X.is_neg():
+    # Dynamo cannot trace is_neg() (and Inductor reads graph inputs by storage anyway): eager only.
+    if not torch.compiler.is_compiling() and X.is_neg():
         X = X.resolve_neg()
     return NVFP4Linear_matmul.apply(X, packed, scale, global_scale, bias)
