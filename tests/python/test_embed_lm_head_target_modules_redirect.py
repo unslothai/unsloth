@@ -9,7 +9,6 @@ from real_accelerator import (
     accelerator_module,
     has_real_cuda_or_xpu,
 )  # tests/_shared, on sys.path via tests/conftest.py
-import torch
 
 
 def _shared_setup_1():

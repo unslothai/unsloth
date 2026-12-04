@@ -5,7 +5,7 @@ import os
 import types
 
 import pytest
-from real_accelerator import has_real_cuda_or_xpu
+from real_accelerator import has_real_cuda, has_real_cuda_or_xpu
 
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")

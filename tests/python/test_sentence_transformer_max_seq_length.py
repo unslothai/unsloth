@@ -2,7 +2,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 
 import pytest
-import torch
 
 from real_accelerator import has_real_accelerator, has_real_cuda_or_xpu
 
