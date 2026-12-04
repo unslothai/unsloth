@@ -647,7 +647,16 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                     and not tg.card_failed(index)
                 ):
-                    return tg.traced_gemm(a_data, a_scale, b_data, b_scale, bias, output_dtype)
+                    return tg.traced_gemm(
+                        a_data,
+                        a_scale,
+                        b_data,
+                        b_scale,
+                        bias,
+                        output_dtype,
+                        fast_accum = bool(use_fast_accum),
+                        acc_fp32 = index in fp32_acc,
+                    )
             else:
                 if index in pending["eager"] or index in pending["accuracy"]:
                     retry_pending(index, a_data.device)

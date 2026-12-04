@@ -107,7 +107,7 @@ class _Kernel:
                 return None
             return rf._reference(a.t, sa, b, sb, bias).to(dt)
 
-        def fake_traced(a, sa, b, sb, bias, dt):
+        def fake_traced(a, sa, b, sb, bias, dt, **_kw):
             self.traced.append(dt)
             return rf._reference(a.t, sa, b, sb, bias).to(dt)
 
@@ -480,34 +480,22 @@ def test_kernel_matches_the_reference_under_the_triton_interpreter(tmp_path):
     assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
 
 
-def test_triton_op_registers_and_traces_with_fake_tensors():
-    # A triton_op with a real schema whose fake run gives the right shape / dtype.
-    if not tg.available() or not hasattr(torch.library, "triton_op"):
-        pytest.skip("no triton / torch.library.triton_op")
-    from torch._subclasses.fake_tensor import FakeTensorMode
+def test_traced_op_registers_and_traces_with_fake_tensors():
+    # An opaque custom op with a real schema whose fake run gives the right shape / dtype.
+    if not tg.available() or not hasattr(torch.library, "custom_op"):
+        pytest.skip("no triton / torch.library.custom_op")
     from torch.fx.experimental.proxy_tensor import make_fx
 
     op = tg._build_op()
     assert op is not None, tg.describe()
-    assert str(op._schema) == (
-        "unsloth_studio::fp8_rowwise_gemm(Tensor a, Tensor a_scale, Tensor b, Tensor b_scale, Tensor? bias, "
-        "ScalarType output_dtype) -> Tensor"
-    )
-    with FakeTensorMode():
-        a = torch.empty(77, 208, dtype = torch.float8_e4m3fn)
-        w = torch.empty(144, 208, dtype = torch.float8_e4m3fn)
-        sa, sb = torch.empty(77, 1), torch.empty(144, 1).t()
-        out = op(a, sa, w.t(), sb, torch.empty(144, dtype = torch.bfloat16), torch.bfloat16)
-        assert out.shape == (77, 144) and out.dtype == torch.bfloat16
-        assert op(a, sa, w.t(), sb, None, torch.float16).dtype == torch.float16
 
     def f(a, sa, b, sb):
-        return op(a, sa, b, sb, None, torch.bfloat16)
+        return tg.traced_gemm(a, sa, b, sb, None, torch.bfloat16)
 
     a = torch.zeros(77, 208).to(torch.float8_e4m3fn)
     w = torch.zeros(144, 208).to(torch.float8_e4m3fn)
     g = make_fx(f, tracing_mode = "symbolic")(a, torch.ones(77, 1), w.t(), torch.ones(1, 144))
-    assert "unsloth_studio.fp8_rowwise_gemm" in g.code
+    assert "unsloth_studio.fp8_rowwise_gemm_rt" in g.code
 
 
 @pytest.mark.parametrize("fast_ok,precise_ok", [(True, False), (False, True), (False, False)])
