@@ -469,6 +469,15 @@ def _compiling():
         return False
 
 
+def _shared_eligible(module):
+    """Whether this Linear could run the shared ops (_set_type_tag's test, without stamping anything)."""
+    packed = module._parameters.get("weight_packed")
+    if packed is None or packed.dim() != 2 or not packed.is_contiguous():
+        return False
+    ops = _shared_graph_ops()
+    return ops is not None and (ops.types is None or int(module.ggml_type) in ops.types)
+
+
 def _set_type_tag(module):
     packed = module._parameters.get("weight_packed")
     ggml_type = module.ggml_type
@@ -518,6 +527,10 @@ def choose_shared_graph(
         shared = len(mixes) > _SHARED_GRAPH_MIXES or _GRAPHS_PER_MIX * len(mixes) > budget
     else:
         shared = _SHARED_GRAPH_MODE == "on"
+    # Shared only if some Linear can run the shared ops (none can on UNSLOTH_GGUF_KERNELS=reference or an older
+    # zoo): else Dynamo still compiles one graph per mix, so neither claim it nor relax the parameter guards.
+    if shared and not any(_shared_eligible(m) for ms in linears.values() for m in ms):
+        shared = False
     for layer in layers:
         layer.__dict__["_unsloth_gguf_shared_graph"] = shared
         for module in linears[id(layer)]:
