@@ -266,6 +266,39 @@ def test_skip_list_still_applies(monkeypatch):
     assert not getattr(Skip.forward, M._MARK, False)
 
 
+@pytest.mark.parametrize("forced", [False, True])
+def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
+    # Qwen4-35B-A3B: the compiled block fails Unsloth checkpoint recompute; eager unless UNSLOTH_BLOCK_COMPILE=1.
+    M = _load()
+    monkeypatch.setattr(torch, "compile", _fake_compile([]))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    if forced:
+        monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE", "1")
+    Qwen4 = _layer_class("Qwen4MoeTextDecoderLayer")
+    Other = _layer_class("Qwen3NextDecoderLayer")
+    text = _Embed()
+    text.layers = torch.nn.ModuleList([Qwen4(), Qwen4(), Other()])
+    wrapped = M.patch_block_compile(text)
+    out = capsys.readouterr().out
+    if forced:
+        assert wrapped == ["Qwen4MoeTextDecoderLayer", "Qwen3NextDecoderLayer"]
+        assert "is not block compiled" not in out
+    else:
+        assert wrapped == ["Qwen3NextDecoderLayer"]
+        assert not getattr(Qwen4.forward, M._MARK, False)
+        assert out.count("Qwen4MoeTextDecoderLayer is not block compiled") == 1
+        assert M._class_stats("Qwen4MoeTextDecoderLayer")["skipped"] == 2
+
+
+def test_qwen4_moe_gate_names_the_transformers_class():
+    # Guards a rename upstream: the gate keys on the class name only.
+    modeling = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    M = _load()
+    assert M._SKIP_UNLESS_FORCED == {"Qwen4MoeTextDecoderLayer"}
+    assert hasattr(modeling, "Qwen4MoeTextDecoderLayer")
+
+
 def test_cache_limit_covers_every_layer_kind(monkeypatch):
     M = _load()
     config = torch._dynamo.config
