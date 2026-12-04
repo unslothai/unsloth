@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compiled or eager, per denoiser input shape, from timed calls a load runs anyway; persisted per card.
-
-The CUDA graph layer times a resident compiled denoiser's eager steps (the renders a background compile leaves eager)
-and its compiled steps (replays, or the compiled call when nothing replays) at the same input shape. A shape goes eager
-only where eager measured faster than compiled by more than ``MARGIN`` (a tie keeps today's compiled path); it then
-runs eager from the next render on. A verdict is stored in the Studio cache keyed by torch / driver / card / source, so the next load on this
-card starts from it: an eager shape then never records a graph. UNSLOTH_DIFFUSION_COMPILE_VERDICT=0 disables."""
+"""Compiled-or-eager verdict per denoiser call shape, from timed calls a load runs anyway; persisted per card."""
 
 from __future__ import annotations
 
@@ -21,17 +15,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 ENV = "UNSLOTH_DIFFUSION_COMPILE_VERDICT"
-# 0 keeps verdicts in memory only (nothing read or written).
 CACHE_ENV = "UNSLOTH_DIFFUSION_COMPILE_VERDICT_CACHE"
 _FILE_NAME = "diffusion_compile_verdict.json"
 _FORMAT = 1
 _MAX_ENTRIES = 32
 _MAX_SHAPES = 64
-# Eager must beat compiled by more than this (best timed call of each) to replace it: a tie keeps today's compiled
-# path. Wider than the A/A band of a whole step (base vs base steady: 0.1-0.2% on A100 and RTX PRO 6000) and of
-# min-of-N CUDA-event timings of one call (FLUX.2 klein-base: 171.5 vs 171.3 ms).
+# Eager must win by more than this (a tie stays compiled), above the A/A noise (0.1-0.2% on A100 and RTX PRO 6000).
 MARGIN = 0.01
-# Timed calls per side before a verdict; the first eager call of a shape is never timed (lazy init, autotune).
 EAGER_SAMPLES = 3
 COMPILED_SAMPLES = 3
 # Edits to these change what either side runs.
@@ -45,7 +35,6 @@ _SOURCES = (
 
 _LOCK = threading.Lock()
 _SOURCE_DIGEST: Optional[str] = None
-# fingerprint key -> {module signature: {shape: record}}, read once per process.
 _TABLES: dict = {}
 
 
@@ -62,7 +51,6 @@ def cache_enabled() -> bool:
 
 
 def keep_compiled(eager_ms: float, compiled_ms: float) -> bool:
-    """False only when the eager call beat the compiled one by more than MARGIN (a tie stays compiled)."""
     return not eager_ms < compiled_ms * (1.0 - MARGIN)
 
 
@@ -90,13 +78,11 @@ def _version(dist: str) -> Optional[str]:
 
 
 def module_signature(module: Any) -> Optional[str]:
-    """What the timings depend on beyond the card: the class and its source, the weights' sizes and dtypes, the
-    attention route and the compile options. None when unreadable (never persisted)."""
     try:
         cls = type(module)
         try:
             source = Path(inspect.getsourcefile(cls) or "").read_bytes()
-        except Exception:  # noqa: BLE001 - no source file: the class name and weights still key it
+        except Exception:  # noqa: BLE001 - no source file: keyed by name and weights
             source = b""
         count = numel = 0
         dtypes: set = set()
@@ -128,7 +114,7 @@ def _cache_file() -> Optional[Path]:
     try:
         from utils.paths.storage_roots import cache_root
         return Path(cache_root()) / _FILE_NAME
-    except Exception:  # noqa: BLE001 - no resolvable root: in memory only
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -155,13 +141,12 @@ def _fp_key(fp: dict) -> str:
 def _read_all(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding = "utf-8"))
-    except Exception:  # noqa: BLE001 - absent / torn / unreadable reads as empty
+    except Exception:  # noqa: BLE001
         return {}
     return data if isinstance(data, dict) else {}
 
 
 def _table(card: str, signature: str) -> Optional[dict]:
-    """This card + environment's shape table for ``signature`` (a live dict, read from disk once), or None."""
     fp = _fingerprint(card)
     if fp is None:
         return None
@@ -184,7 +169,6 @@ def _table(card: str, signature: str) -> Optional[dict]:
 
 
 def lookup(card: str, signature: Optional[str], shape: str) -> Optional[dict]:
-    """The persisted verdict for this shape, or None."""
     if not cache_enabled() or signature is None:
         return None
     table = _table(card, signature)
@@ -195,7 +179,6 @@ def lookup(card: str, signature: Optional[str], shape: str) -> Optional[dict]:
 
 
 def store(card: str, signature: Optional[str], shape: str, record: dict) -> bool:
-    """Persist one verdict. Best-effort: never raises, returns whether it was written."""
     if not cache_enabled() or signature is None:
         return False
     fp = _fingerprint(card)
@@ -229,7 +212,7 @@ def store(card: str, signature: Optional[str], shape: str, record: dict) -> bool
             tmp.write_text(json.dumps(data, sort_keys = True, default = str), encoding = "utf-8")
             os.replace(tmp, path)
             return True
-        except Exception:  # noqa: BLE001 - a cache write never fails a render
+        except Exception:  # noqa: BLE001
             try:
                 if tmp is not None:
                     tmp.unlink()
@@ -239,7 +222,6 @@ def store(card: str, signature: Optional[str], shape: str, record: dict) -> bool
 
 
 def card_of(module: Any) -> Optional[str]:
-    """The CUDA card ``module``'s first weight sits on (``cuda:N``), else None."""
     try:
         for p in module.parameters():
             device = p.device

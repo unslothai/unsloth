@@ -1560,8 +1560,6 @@ class GraphedForward:
         # Offloaded only, per graph key: seen count, eager/graph spans, verdict ('' kept, else drop reason).
         self._judge: dict = {}
         self._dropped: set = set()  # keys that run eager for the load
-        # Resident compiled denoiser, per caller call key: timed eager / compiled calls and the compiled-or-eager
-        # verdict (diffusion_compile_verdict). An "eager" key runs eager and records nothing.
         self._cverdict: dict = {}
         self._slower: Optional[str] = None
         # Per-block fallback for the calls this graph leaves eager: its arming callable and the handle it returned.
@@ -1864,7 +1862,6 @@ class GraphedForward:
         self._real_warm.clear()  # new weights may compile a new variant: its first real steps warm it again
         self._real_warm_closed.clear()
         for state in getattr(self, "_cverdict", {}).values():
-            # New weights: timings so far may not hold; a decided shape keeps its verdict.
             state["graph_keys"].clear()
             if state["verdict"] is None:
                 state["eager"].clear()
@@ -2024,8 +2021,6 @@ class GraphedForward:
                         self._release()
 
     def _verdict_applies(self) -> bool:
-        """A resident denoiser whose blocks run compiled code (guarded, no compile failure): each call shape gets a
-        compiled-or-eager verdict. A whole-module compile (GraphedCompiledCall) has no eager route here."""
         if getattr(self, "placement", None) is not None or isinstance(self, GraphedCompiledCall):
             return False
         guard = getattr(self.module, "_unsloth_compile_guard", None)
@@ -2034,13 +2029,11 @@ class GraphedForward:
         return _cverdict.enabled()
 
     def _verdict_state(self, args: tuple, kwargs: dict) -> Optional[dict]:
-        """This call shape's verdict state (made on first sight, from the persisted verdict when there is one), or
-        None when no verdict applies."""
         if not self._verdict_applies():
             return None
         try:
             key = graph_key((args, kwargs))
-        except Exception:  # noqa: BLE001 - an unkeyable call keeps today's path
+        except Exception:  # noqa: BLE001
             return None
         if _uncapturable(key) or _has_float(key):
             return None
@@ -2081,14 +2074,13 @@ class GraphedForward:
         return state
 
     def _verdict_timed(self, state: dict, side: str, args: tuple, kwargs: dict) -> Any:
-        """One call that replays nothing, timed (CUDA events, never waited on) as this shape's ``side`` ('eager' or
-        'compiled') while its verdict is open. A shape's first call on each side is never timed."""
+        """Times one replay-less call of an open side (events never waited on; a side's first call is untimed)."""
         samples = state[side]
         want = _cverdict.EAGER_SAMPLES if side == "eager" else _cverdict.COMPILED_SAMPLES
         if state["verdict"] is not None or len(samples) >= want:
             return self._eager(args, kwargs)
         state[side + "_seen"] += 1
-        # A timed side runs exactly that side: never the eager route an undecided shape may take from its latent.
+        # inherit=False: run this side itself, not the eager route inherited from the latent.
         if state[side + "_seen"] == 1:
             return self._eager(args, kwargs, inherit = False)
         start = end = None
@@ -2105,7 +2097,6 @@ class GraphedForward:
         return out
 
     def _verdict_eager(self, args: tuple, kwargs: dict) -> Any:
-        """A shape whose verdict is eager: the step a pending background compile runs (compiled blocks routed eager)."""
         return self._eager(args, kwargs)
 
     def _plain_call(
@@ -2114,8 +2105,6 @@ class GraphedForward:
         kwargs: dict,
         forced: bool = False,
     ) -> Any:
-        """A call that replays nothing: under a pending compile (``forced``) it is the eager side of its shape's
-        verdict; else the compiled side, unless the verdict already sends the shape eager."""
         state = self._verdict_state(args, kwargs)
         if state is None:
             return self._eager(args, kwargs)
@@ -2126,8 +2115,7 @@ class GraphedForward:
         return self._verdict_timed(state, "compiled", args, kwargs)
 
     def _judge_compile(self) -> None:
-        """Between renders: decide each shape with enough finished timings on both sides, persist it, and drop the
-        graphs of a shape that goes eager. Never waits on the device for a timing."""
+        """Between renders: decide shapes whose timings have all finished; never waits on the device for a timing."""
         table = getattr(self, "_cverdict", None)
         if not table:
             return
@@ -2144,10 +2132,10 @@ class GraphedForward:
                 if not safe or not all(end.query() for _, end in spans):
                     continue
                 try:
-                    # Best of each: a stall on a shared card in either window cannot tip the verdict alone.
+                    # Best of each: one stall on a shared card cannot tip the verdict.
                     eager = min(s.elapsed_time(e) for s, e in state["eager"])
                     compiled = min(s.elapsed_time(e) for s, e in state["compiled"])
-                except Exception:  # noqa: BLE001 - unreadable timings keep today's path
+                except Exception:  # noqa: BLE001
                     state.update(verdict = "compiled", source = "unreadable", eager = [], compiled = [])
                     continue
                 keep = _cverdict.keep_compiled(eager, compiled)
@@ -2182,7 +2170,7 @@ class GraphedForward:
                 )
 
     def _drop_for_eager(self, key: Any, state: dict) -> None:
-        """Free the graphs only an eager-verdict shape replayed (under hold_off_capture; the next call runs eager)."""
+        """Free only the graphs this eager-verdict shape replayed (caller holds hold_off_capture)."""
         table = getattr(self, "_cverdict", {})
         shared: set = set()
         for other_key, other in table.items():
@@ -2266,17 +2254,14 @@ class GraphedForward:
     ) -> Any:
         self.stats["eager_calls"] += 1
         if inherit and self._verdict_says_eager(args, kwargs):
-            # Every unrecorded path (``return_dict``, step cache, a cap hit, ...) lands here: the plain call is the
-            # compiled one, so an eager-verdict shape takes the eager route here too, not only in ``__call__``.
+            # Every unrecorded path (return_dict, step cache, cap hit) lands here: the plain call is the compiled one.
             self.stats["compile_eager"] = self.stats.get("compile_eager", 0) + 1
             with _bg_force_eager():
                 return self.orig(*args, **kwargs)
         return self.orig(*args, **kwargs)
 
     def _verdict_says_eager(self, args: tuple, kwargs: dict) -> bool:
-        """This call's shape has an eager verdict (lookup only; never starts a verdict). A shape with no timings of its
-        own (a prompt length first seen after the first render: never recorded, never timed eager) takes the verdict
-        of the timed shapes at the same image latent, when every decided one of them says eager."""
+        """Lookup only. An untimed shape takes its image latent's eager verdict when every decided shape there is eager."""
         table = self.__dict__.get("_cverdict")
         if not table or _bg_eager_forced():
             return False
@@ -2285,10 +2270,10 @@ class GraphedForward:
             if state is not None and (
                 state["verdict"] is not None or state["eager_seen"] or state["eager"]
             ):
-                # its own verdict, or a shape whose eager side is being timed: today's path until it is decided
+                # Own verdict, or its eager side is being timed: today's path until decided.
                 return state["verdict"] == "eager"
             image = _image_scope(args, kwargs)
-        except Exception:  # noqa: BLE001 - an unkeyable call keeps today's path
+        except Exception:  # noqa: BLE001
             return False
         if image is None:
             return False
@@ -2441,7 +2426,6 @@ class GraphedForward:
             self.stats["streamed_eager"] = self.stats.get("streamed_eager", 0) + 1
             return self._eager(args, kwargs)
 
-        # A shape measured faster eager than compiled runs eager and records nothing.
         vstate = self._verdict_state(args, kwargs) if self.placement is None else None
         if vstate is not None and vstate["verdict"] == "eager":
             return self._verdict_eager(args, kwargs)
@@ -2775,7 +2759,7 @@ class GraphedForward:
                     start.record()
         vstart = None
         if vstate is not None and vstate["verdict"] is None:
-            # The compiled side of this shape's verdict: the replay as a render runs it, copies and clones included.
+            # Compiled side: the replay as a render runs it, copies and clones included.
             vstate["graph_keys"].add(key)
             if len(vstate["compiled"]) < _cverdict.COMPILED_SAMPLES:
                 with hold_off_capture() as safe:
@@ -3878,12 +3862,11 @@ def note_render_steps(handles: Any, steps: Any) -> None:
 
 
 def _judge_compile(handle: Any) -> None:
-    """At a render boundary: settle the compiled-or-eager verdicts whose timings are in (never mid-render)."""
     judge = getattr(handle, "_judge_compile", None)
     if callable(judge):
         try:
             judge()
-        except Exception as exc:  # noqa: BLE001 - optimisation only: the shape keeps today's path
+        except Exception as exc:  # noqa: BLE001
             _warn(getattr(handle, "logger", None), "compile verdict", exc)
 
 
@@ -4010,7 +3993,6 @@ def stats(handles: Any) -> dict:
         # Offloaded only: the measured eager step and replay the speed check judged (ms), once judged.
         "eager_ms": None,
         "replay_ms": None,
-        # Resident compiled: calls a shape's eager verdict ran eager, and the decided verdicts.
         "compile_eager": 0,
         "compile_verdicts": [],
     }
