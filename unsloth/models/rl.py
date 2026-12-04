@@ -6536,6 +6536,7 @@ def _async_grpo_gguf_merged_sync(
     if getattr(trainer, "_lora_sync", False):
         return
     from .rl_replacements import (
+        _unsloth_vllm_checkpoint_reverter,
         _unsloth_vllm_gguf_experts,
         _unsloth_vllm_gguf_modules,
         _unsloth_vllm_iter_peft_merged,
@@ -6554,13 +6555,18 @@ def _async_grpo_gguf_merged_sync(
             f"with {offloaded} into vLLM: those weights are not on the device between forwards. Keep every "
             "layer on the GPU, or train a LoRA adapter with a LoRA-enabled vLLM server."
         )
-    if not packed:
-        return
     state = getattr(getattr(trainer, "accelerator", None), "state", None)
     deepspeed_plugin = getattr(state, "deepspeed_plugin", None)
-    if getattr(trainer, "is_fsdp_enabled", False) or (
+    sharded = getattr(trainer, "is_fsdp_enabled", False) or (
         deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3
-    ):
+    )
+    if not packed:
+        # transformers 5 renames / fuses some checkpoints' weights at load (Mixtral's per-expert w1 / w3 / w2 become
+        # gate_up_proj / down_proj stacks). TRL's walk streams those runtime names and shapes, which vLLM's loader
+        # does not know; send the checkpoint names and layout, as the sync trainers do. Sharded runs keep TRL's walk.
+        if sharded or _unsloth_vllm_checkpoint_reverter(model) is None:
+            return
+    elif sharded:
         raise RuntimeError(
             f"Unsloth: {trainer_name} cannot sync a packed GGUF base into vLLM under FSDP or "
             "DeepSpeed ZeRO-3. Train on one process, or serve the adapter with a LoRA-enabled server."
@@ -6578,6 +6584,8 @@ def _async_grpo_gguf_merged_sync(
     transfer = getattr(trainer, "weight_transfer", None)
     info = getattr(transfer, "_weight_update_info", None)
     if transfer is not None and not isinstance(info, dict):
+        if not packed:
+            return
         raise RuntimeError(
             f"Unsloth: this TRL's {trainer_name} weight manifest is not recognised, so a packed GGUF "
             "base cannot be synced into vLLM. Serve the adapter with a LoRA-enabled vLLM server."
