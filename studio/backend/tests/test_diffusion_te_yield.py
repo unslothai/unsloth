@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1(-Turbo) at 16 GiB keeps ~3.4 GB of its text encoder resident for text-to-image; an edit yields it.
-
-The yield must cost the edit nothing over a load that streams the encoder: the resident groups keep a pinned host copy
-(no copy back from the card at the edit), and they come back between requests on a background thread, a chunk per turn
-of the generation lock, never on a request's path."""
-
 from __future__ import annotations
 
 import pathlib
@@ -53,7 +47,6 @@ class _Pipe:
 
 @pytest.fixture
 def te(monkeypatch):
-    """A pipe whose text encoder has four 128 MiB resident groups."""
     groups = [_Group(128 << 20) for _ in range(4)]
     encoder = torch.nn.Linear(1, 1)
     encoder._unsloth_resident_room = 512
@@ -99,7 +92,6 @@ def test_the_release_records_what_yielded(te):
     ((module, ids),) = restore.parts
     assert module is te.encoder and len(ids) == 3
     assert [g._unsloth_resident for g in te.groups] == [True, False, False, False]
-    # no host copy was dropped, so nothing was copied back from the card
     assert all(g.cpu_param_dict for g in te.groups)
 
 
@@ -116,7 +108,6 @@ def test_yielded_groups_come_back_between_requests_a_chunk_at_a_time(te, monkeyp
     job = getattr(te.pipe, dm._BG_RESTORE_ATTR)
     _wait(job)
     assert all(g._unsloth_resident for g in te.groups)
-    # one group per turn of the lock
     assert [len(r) for r in te.repinned] == [1, 1, 1, 1]
     assert dm.take_background_restore(te.pipe) is None
 
@@ -133,7 +124,6 @@ def test_a_waiting_request_keeps_them_streamed_and_takes_over_what_is_left(te):
         left = dm.take_background_restore(te.pipe)
     assert left is not None and left.encoders_only is True
     assert sum(len(ids) for _m, ids in left.parts) == 4
-    # the request hands them back at its end
     busy.clear()
     assert dm.restore_in_background(te.pipe, left, lock = lock, busy = busy.is_set)
     _wait(getattr(te.pipe, dm._BG_RESTORE_ATTR))
@@ -174,8 +164,7 @@ def test_a_chained_restore_keeps_both_parts(te):
 
 
 def test_a_yielding_encoder_keeps_a_pinned_host_copy_of_its_resident_groups(monkeypatch):
-    """The host copy an edit streams the group from is pinned at load (as a streamed encoder's is), not dropped and
-    rebuilt from the card at the edit (that copy back cost the edit ~1 s on an L4)."""
+    """Yielding groups keep a pinned host copy: a drop and copy-back from the card cost an edit ~1 s on an L4."""
     monkeypatch.delenv(dm.RESIDENT_HOST_DROP_ENV, raising = False)
     pinned = []
 
@@ -222,14 +211,10 @@ def test_generate_hands_yielded_groups_to_the_background_and_takes_them_back_at_
         < end
         < src.index("elif not defer_resident_restore(state.pipe, restore_resident):")
     )
-    # the yield streams every resident encoder group, so the request sees the card a streaming load would
     at = src.index('reason = "a request the guard would refuse beside them"')
     assert "int(residency.resident_mib())\n" in src[at - 600 : at]
-    # an edit streams every yielding encoder group before the guard prices it (the VAE-park branch then decides as
-    # on a streaming load, instead of releasing the step graph's memory)
     early = src.index('reason = "an edit (the encoder yields to it)"')
     assert guard < early < src.index("if extra_mib > 0 and guard_reference_pixels > 0:", guard)
-    # what it freed counts toward the request's own release (unless the live shortfall, read after it, set that)
     credit = src.index("extra_mib = max(0, int(extra_mib) - te_yield_mib)", early)
     assert src.index("# read after the yield", early) < credit
     assert credit < src.index(
@@ -248,7 +233,6 @@ def test_a_lend_pauses_the_re_pin_and_the_next_request_takes_what_is_left(te):
         dm.pause_background_restore(te.pipe)
     busy.clear()
     _wait(job)
-    # another load counts on that room: nothing came back
     assert te.repinned == [] and not any(g._unsloth_resident for g in te.groups)
     with lock:
         left = dm.take_background_restore(te.pipe)
@@ -286,7 +270,7 @@ def test_the_re_pin_pauses_when_another_consumer_takes_the_room(te, monkeypatch)
         te.repinned.append(len(only))
         free[0] -= 128
         if len(te.repinned) == 2:
-            free[0] -= 2048  # another model loads beside it
+            free[0] -= 2048
         return 128
 
     monkeypatch.setattr(dm, "_keep_groups_resident", keep)

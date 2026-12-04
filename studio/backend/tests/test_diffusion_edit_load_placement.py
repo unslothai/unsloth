@@ -200,8 +200,6 @@ def test_a_streaming_tier_load_is_untouched(q21):
 
 
 def test_the_encoders_give_way_down_to_none(q21, monkeypatch):
-    """16 GiB, flat room only (wide cover off): the 1489 MiB resident encoder cannot cover the 1792 MiB edit, so the
-    whole encoder streams instead."""
     monkeypatch.setenv(dm.EDIT_WIDE_TE_COVER_ENV, "0")
     plan = _refine(q21, _plan(13407, 16376))
     assert _room(13407) == 1489 < 4096 - 2304
@@ -213,9 +211,7 @@ def test_the_encoders_give_way_down_to_none(q21, monkeypatch):
 
 
 def test_the_free_memory_room_covers_the_edit_so_text_to_image_keeps_the_encoder(q21, monkeypatch):
-    """Tester R12, Qwen-Image-2.1(-Turbo) at 16 GiB: the flat room (1489 MiB) cannot cover the edit, but the encoder
-    groups the free-memory room keeps resident can; the guard releases those first, so nothing is cut for text-to-image
-    and every text-to-image render streams ~4 GB less of the encoder."""
+    """Tester R12 (Qwen-Image-2.1, 16 GiB): the flat room cannot cover the edit, the free-room encoder groups can."""
     monkeypatch.delenv(dm.EDIT_WIDE_TE_COVER_ENV, raising = False)
     budget, total = 13407, 16376
     plan = _plan(budget, total)
@@ -224,12 +220,9 @@ def test_the_free_memory_room_covers_the_edit_so_text_to_image_keeps_the_encoder
     plan = _refine(q21, plan)
     assert plan.estimates["measured_reference_te_cut_mib"] == 0
     assert plan.resident_text_encoder_mib == wide
-    # the edit yields those groups (background re-pin, pinned host copies): marked for the pinner and the guard
     assert plan.estimates.get("te_yields_to_edit") is True
     assert plan.resident_transformer_mib in (None, 6922)
-    # the first edit's release fits inside the resident encoder: the transformer is never hooked
     assert 0 < _edit_extra(q21, plan) <= plan.resident_text_encoder_mib
-    # an unreadable / untrusted free reading keeps today's cut
     monkeypatch.setattr(dm, "_free_reading_untrusted", lambda: True)
     assert _refine(q21, _plan(budget, total)).estimates["measured_reference_te_cut_mib"] == 1489
 

@@ -5664,8 +5664,6 @@ class DiffusionBackend:
                 pass
 
     def _te_restore_busy(self) -> bool:
-        """A request waits or is about to launch, a load runs, or a model transition is in flight (a running request
-        holds ``_generate_lock``, which the background re-pin takes per chunk)."""
         if (
             self._loading is not None
             or getattr(self, "_prelaunch", None)
@@ -17651,7 +17649,6 @@ class DiffusionBackend:
             restore_vae: Optional[Callable[[], None]] = None
             restore_vae_park: Optional[Callable[[], None]] = None
             restore_resident: Optional[Callable[[], None]] = None
-            # Encoder groups an earlier edit yielded that the background re-pin had not brought back yet.
             te_bg_left: Optional[Callable[[], None]] = None
             bg = None
             # Kicked from the finally below: an offloaded denoiser's placement (restore_resident) must be back first.
@@ -18303,8 +18300,6 @@ class DiffusionBackend:
                         guard_capture_gen = cuda_graph.capture_generation(_peak_device_index(state))
                     # groups an earlier oversized request streamed out stay out when this one streams them all too
                     carried_restore, extra_mib = take_deferred_restore(state.pipe, extra_mib)
-                    # still streamed after an edit: this request streams them (as without residency), then they
-                    # go back to the background re-pin with whatever it yields itself
                     te_bg_left = take_background_restore(state.pipe)
                     te_yield_mib = 0
                     if (
@@ -18316,9 +18311,7 @@ class DiffusionBackend:
                         )
                         and te_yields_to_edit(state.pipe)
                     ):
-                        # An edit on a load whose encoder groups are resident only because they can yield: stream
-                        # every one first, so the guard below decides on the card a streaming load holds (it parks
-                        # the idle VAE there, rather than releasing the step graph's memory)
+                        # Stream all yielding groups first: the guard then prices the card a streaming load holds.
                         te_yield = release_resident_groups(
                             state.pipe,
                             resident_group_mib(state.pipe),
@@ -18422,7 +18415,6 @@ class DiffusionBackend:
                                     else:
                                         extra_mib = 0
                     if te_yield_mib:
-                        # what the yielded encoder freed counts toward the request's release
                         extra_mib = max(0, int(extra_mib) - te_yield_mib)
                     if (
                         extra_mib > 0
@@ -18469,9 +18461,7 @@ class DiffusionBackend:
                             )
                     residency = te_residency.of(state.pipe)
                     if residency is not None and residency.resident_mib() > 0:
-                        # Encoder groups held resident for text-to-image (an edit-capable load sized on the free
-                        # room) yield before the guard refuses: they have pinned host copies, so this costs only
-                        # their stream this render, never the transformer.
+                        # Encoder groups yield before a refusal: their pinned host copies make that cost only a stream.
                         pre = image_activation_verdict(
                             **{k: v for k, v in _guard_kwargs().items() if k != "logger"}
                         )
@@ -18485,8 +18475,7 @@ class DiffusionBackend:
                             if te_short > 0:
                                 te_restore = release_resident_groups(
                                     state.pipe,
-                                    # every resident encoder group: the request then sees the card as a load
-                                    # that streams the encoder would (no captured graph released for it)
+                                    # yielding: all resident groups go, as in a streaming load (no graph released)
                                     int(residency.resident_mib())
                                     if te_yields_to_edit(state.pipe)
                                     else te_short,
@@ -19296,7 +19285,7 @@ class DiffusionBackend:
                             busy = self._te_restore_busy,
                             logger = logger,
                         ):
-                            pass  # yielded encoder groups come back between requests, off the request path
+                            pass
                         elif not defer_resident_restore(state.pipe, restore_resident):
                             restore_resident()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming

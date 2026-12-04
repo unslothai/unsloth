@@ -4568,13 +4568,9 @@ STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
 TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
-# =0: an edit-capable group load sizes the reference's encoder release on the flat room only (streams every encoder
-# layer for text-to-image when that room cannot cover an edit, even if the wider free-memory room could).
 EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
-# Set on the pipe and its text encoders when that wider room is what kept encoder groups resident: an edit streams
-# them again (host copies kept pinned, so that costs no copy back) and they return off the request path.
+# Set when the wider room kept encoder groups resident: an edit streams them, and they return off the request path.
 TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"
-# "0": re-pin the yielded encoder groups at the end of the edit, on the request path (as before).
 TE_BACKGROUND_RESTORE_ENV = "UNSLOTH_DIFFUSION_TE_BACKGROUND_RESTORE"
 
 
@@ -4584,7 +4580,7 @@ def _mark_te_yields(pipe: Any, yields: bool) -> None:
         for name, module in (getattr(pipe, "components", {}) or {}).items():
             if str(name).startswith("text_encoder") and module is not None:
                 setattr(module, TE_YIELDS_ATTR, bool(yields))
-    except Exception:  # noqa: BLE001 - unmarked: the load behaves as before
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -5600,8 +5596,7 @@ def _refine_plan_from_loaded_weights(
                     0, int(room) + int(headroom) - int(basis) - int(dit_room) - int(te_room)
                 )
                 short = max(0, int(reference[1]) - int(basis) - spare)
-                # The encoder groups the free-memory room keeps resident (below) are released first by an edit's
-                # guard too: when they cover the reference, text-to-image keeps them instead of streaming every layer.
+                # An edit's guard releases free-room encoder groups first, so they count toward covering the reference.
                 cover = int(te_room)
                 if dense_mib is None and short > cover and not _env_off(EDIT_WIDE_TE_COVER_ENV):
                     cover = max(
@@ -6150,7 +6145,6 @@ def release_resident_groups(
                 reason,
             )
         restore.released_mib = (int(need_mib) * 1024 * 1024 - left) >> 20  # take_deferred_restore
-        # For restore_in_background: what to pin back, and whether only text encoders yielded.
         restore.parts = [(module, frozenset(by_module.get(module, ()))) for module in released]
         restore.encoders_only = all(_is_text_encoder_module(pipe, m) for m in released)
         return restore
@@ -6196,10 +6190,8 @@ def chained_restore(first: Callable[[], None], second: Callable[[], None]) -> Ca
 _BG_RESTORE_ATTR = "_unsloth_background_te_restore"
 # Groups re-pinned per turn of the generation lock, so a request arriving meanwhile waits at most one chunk's copy.
 _BG_RESTORE_CHUNK_MIB = 256
-# Quiet time after a request before the first chunk: back-to-back requests keep streaming as without residency.
 _BG_RESTORE_QUIET_S = 0.25
 _BG_RESTORE_POLL_S = 0.02
-# Free memory lost since the first chunk beyond what the re-pin itself took: another consumer is on the card.
 _BG_RESTORE_DRIFT_MIB = 256
 
 
@@ -6210,8 +6202,6 @@ def _bg_restore_free_mib(device: Any) -> Optional[int]:
 
 
 class _BackgroundRestore:
-    """Re-pins yielded encoder groups between requests, a chunk at a time under the generation lock."""
-
     def __init__(
         self, pipe: Any, parts: list, lock: Any, busy: Callable[[], bool], logger: Any
     ) -> None:
@@ -6230,7 +6220,7 @@ class _BackgroundRestore:
             import torch
             if torch.cuda.is_available():
                 self.cuda_index = torch.cuda.current_device()
-        except Exception:  # noqa: BLE001 - no CUDA: nothing to select
+        except Exception:  # noqa: BLE001
             self.cuda_index = None
         self.restored_mib = 0
         self.free_at_start: Optional[int] = None
@@ -6241,14 +6231,12 @@ class _BackgroundRestore:
         return [(module, ids) for module, ids in self.pending if ids]
 
     def _chunk(self) -> bool:
-        """Re-pin up to one chunk; False when nothing is left."""
         import torch
 
         left = self._left()
         if not left:
             return False
         if not self.flushed:
-            # The yielding request's activation blocks go back first, so the groups land where the load put them.
             self.flushed = True
             device = getattr(left[0][0], "_unsloth_resident_device", None)
             if device is not None and torch.device(device).type == "cuda":
@@ -6282,7 +6270,6 @@ class _BackgroundRestore:
                 free + self.restored_mib < self.free_at_start - _BG_RESTORE_DRIFT_MIB
                 or free - chunk_mib < _DECODE_SLACK_MIB
             ):
-                # the next request takes what is left (take_background_restore) and hands it back at its end
                 self.stop.set()
                 if self.logger is not None:
                     self.logger.info(
@@ -6333,13 +6320,12 @@ class _BackgroundRestore:
                     "diffusion.memory: re-pinned %d MiB of yielded text-encoder groups between requests",
                     self.restored_mib,
                 )
-        except Exception as exc:  # noqa: BLE001 - the groups keep streaming, as without residency
+        except Exception as exc:  # noqa: BLE001
             if self.logger is not None:
                 self.logger.warning("diffusion.memory: background re-residency stopped: %s", exc)
             self.pending = []
 
     def leftover(self) -> Optional[Callable[[], None]]:
-        """What is still streamed, as a restore callable with ``parts`` (None when everything is back)."""
         left = [(module, frozenset(ids)) for module, ids in self._left()]
         if not left:
             return None
@@ -6372,8 +6358,7 @@ def restore_in_background(
     busy: Callable[[], bool],
     logger: Any = None,
 ) -> bool:
-    """Hand ``restore`` (yielded encoder groups of a ``te_yields_to_edit`` pipe) to a thread that re-pins them once
-    no request runs or waits, a chunk per turn of ``lock``. True when handed off; False: the caller restores now."""
+    """Hand ``restore`` to the background re-pin: False means the caller restores it now."""
     if (
         restore is None
         or not background_restore_enabled()
@@ -6388,7 +6373,7 @@ def restore_in_background(
             return False
         setattr(pipe, _BG_RESTORE_ATTR, job)
         job.thread.start()
-    except Exception:  # noqa: BLE001 - unhanded: restore now
+    except Exception:  # noqa: BLE001
         return False
     return True
 
@@ -6403,13 +6388,11 @@ def take_background_restore(pipe: Any) -> Optional[Callable[[], None]]:
     except Exception:  # noqa: BLE001
         pass
     job.stop.set()
-    # A chunk runs only under the lock the caller holds, so none is in flight.
     return job.leftover()
 
 
 def pause_background_restore(pipe: Any) -> None:
-    """Stop ``pipe``'s background re-pin (generation lock held) for a lend: another load counts on the room the
-    streamed groups left. The next request's ``take_background_restore`` takes what is left."""
+    """Stop ``pipe``'s background re-pin (generation lock held) so a lend's other load gets the room."""
     job = getattr(pipe, _BG_RESTORE_ATTR, None)
     if job is not None:
         job.stop.set()
