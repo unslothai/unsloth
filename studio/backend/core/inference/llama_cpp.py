@@ -25983,7 +25983,7 @@ class LlamaCppBackend:
     def _output_has_nonprojector_diagnostic(output: str) -> bool:
         """Output naming a real non-projector cause, like OOM, must surface instead of a text-only retry."""
         text = (output or "").lower()
-        return any(
+        return bool(_UNKNOWN_TOKENIZER_RE.search(text)) or any(
             m in text
             for m in (
                 "out of memory",
