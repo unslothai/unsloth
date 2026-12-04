@@ -1693,17 +1693,23 @@ def test_listing_many_projects_reads_the_saved_locations_once(client, monkeypatc
 
 
 @pytest.fixture(autouse = True)
-def _temp_folders_are_ordinary(monkeypatch):
-    # macOS tmp lives under /private/var, which the real path checks refuse
+def _temp_folders_are_ordinary(monkeypatch, tmp_path_factory):
+    # Only pytest's own temp folders are exempt (macOS keeps them under /private/var, every OS under
+    # its temp folder); every other path keeps the real verdict on every OS, C:\Windows included.
+    base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
     monkeypatch.setattr(
         _scan_folders,
         "is_denied_system_path",
-        lambda path: path.startswith(("/etc", "/private/etc", "/usr")),
+        lambda path: False if _scan_folders.is_within_any(path, [base]) else _REAL_DENIED(path),
     )
     monkeypatch.setattr(
         library,
         "_scratch_and_system_folders",
-        lambda: [f for f in _REAL_SCRATCH() if f.startswith(("/usr", "/opt", "/Applications"))],
+        lambda: [
+            f
+            for f in _REAL_SCRATCH()
+            if not _scan_folders.is_within_any(base, [os.path.realpath(f)])
+        ],
     )
 
 
