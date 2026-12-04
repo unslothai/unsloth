@@ -314,6 +314,40 @@ def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
     return None
 
 
+def gguf_run_base(folder: str | os.PathLike) -> Optional[dict]:
+    """``{"repo", "filename", "quant"}`` of the GGUF a run's adapter folder was trained on, read from its files
+    (`unsloth_gguf_file`, the adapter's GGUF record, else the LoRA GGUF record); None for a run not trained on a
+    GGUF. Path only: the base GGUF need not still exist. ``repo`` is None for a GGUF outside the HF cache."""
+    from utils.models.model_config import _quant_token_with_bpw
+
+    folder = Path(folder)
+
+    def _read(name: str) -> dict:
+        try:
+            value = json.loads((folder / name).read_text(encoding = "utf-8-sig"))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    record = _read(GGUF_LORA_RECORD)
+    for base in (
+        _read("adapter_config.json").get("unsloth_gguf_file"),
+        _read("unsloth_gguf.json").get("gguf_file"),
+        record.get("base_gguf"),
+    ):
+        if isinstance(base, str) and base.lower().endswith(".gguf"):
+            break
+    else:
+        return None
+    origin = hf_cache_origin(base)
+    if origin:
+        repo, filename = origin["repo"], origin["filename"]
+    else:
+        repo = record.get("base_repo") if isinstance(record.get("base_repo"), str) else None
+        filename = base.replace("\\", "/").rsplit("/", 1)[-1]
+    return {"repo": repo, "filename": filename, "quant": _quant_token_with_bpw(filename)}
+
+
 def name_lora_gguf_after_base(lora_gguf: str | os.PathLike, base_gguf: str, outtype: str) -> Path:
     """Rename `<folder>-lora-<type>.gguf` (the converter names it after the base's folder, a Hub snapshot hash for a
     cached GGUF) to `<base GGUF stem>-lora-<type>.gguf`, unless that name is taken. Returns the final path."""

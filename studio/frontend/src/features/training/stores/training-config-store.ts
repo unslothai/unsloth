@@ -704,6 +704,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
               maxPositionEmbeddings:
                 modelDetails.max_position_embeddings ?? null,
+              trainingGguf: modelDetails.training_gguf_file
+                ? {
+                    model: modelName,
+                    file: modelDetails.training_gguf_file,
+                    quant: modelDetails.training_gguf_quant ?? null,
+                  }
+                : null,
             });
             if (restoreStreaming) {
               trainingDatasetCacheRejections.reset(get().dataset);

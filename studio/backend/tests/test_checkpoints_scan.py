@@ -553,3 +553,44 @@ def test_checkpoint_loss_cache_ignores_recently_written_files(tmp_path, monkeypa
     checkpoints_module._read_checkpoint_loss(checkpoint_dir)
 
     assert len(calls) == 2
+
+
+def test_scan_checkpoints_names_the_gguf_a_gguf_run_trained_on(tmp_path, monkeypatch):
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    snapshot = tmp_path / "hub" / "models--unsloth--Qwen3.5-0.8B-GGUF" / "snapshots" / ("a" * 40)
+    run_dir = outputs_dir / "unsloth_Qwen3.5-0.8B-GGUF_1796402279"
+    run_dir.mkdir()
+    (run_dir / "adapter_config.json").write_text(
+        json.dumps(
+            {
+                "base_model_name_or_path": str(snapshot),
+                "peft_type": "LORA",
+                "r": 16,
+                "unsloth_gguf_file": str(snapshot / "Qwen3.5-0.8B-Q4_K_M.gguf"),
+            }
+        )
+    )
+    split = tmp_path / "hub" / "models--unsloth--Qwen4-GGUF" / "snapshots" / ("b" * 40)
+    checkpoint = outputs_dir / "split_run" / "checkpoint-5"
+    checkpoint.mkdir(parents = True)
+    (checkpoint / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
+    (checkpoint / "unsloth_gguf.json").write_text(
+        json.dumps({"gguf_file": str(split / "UD-IQ1_S" / "Qwen4-UD-IQ1_S-00001-of-00002.gguf")})
+    )
+    plain = outputs_dir / "plain_run"
+    plain.mkdir()
+    (plain / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
+
+    found = {name: meta for name, _, meta in checkpoints_module.scan_checkpoints(str(outputs_dir))}
+
+    assert found["unsloth_Qwen3.5-0.8B-GGUF_1796402279"]["gguf_base"] == {
+        "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+        "filename": "Qwen3.5-0.8B-Q4_K_M.gguf",
+        "quant": "Q4_K_M",
+    }
+    assert found["split_run"]["gguf_base"] == {
+        "repo": "unsloth/Qwen4-GGUF",
+        "filename": "UD-IQ1_S/Qwen4-UD-IQ1_S-00001-of-00002.gguf",
+        "quant": "UD-IQ1_S",
+    }
+    assert "gguf_base" not in found["plain_run"]
