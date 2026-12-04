@@ -4745,7 +4745,7 @@ export const th = {
       memory: "หน่วยความจำ",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "อัลกอริทึมการปรับให้เหมาะสม รุ่น 8 บิตช่วยลดการใช้หน่วยความจำ แนะนำให้ใช้แบบ Fused สำหรับโมเดลวิชัน",
+        "อัลกอริทึมการปรับให้เหมาะสม รุ่น 8 บิตช่วยลดการใช้หน่วยความจำ แนะนำให้ใช้แบบ Fused สำหรับโมเดลวิชัน Lion และ AdEMAMix มักต้องใช้อัตราการเรียนรู้ต่ำกว่า AdamW",
       optimizerTooltipMlx:
         "อัลกอริทึมการปรับให้เหมาะสม ค่าเริ่มต้นคือ AdamW ส่วน Lion ใช้หน่วยความจำน้อยกว่าแต่มักต้องใช้อัตราการเรียนรู้ที่ต่ำกว่า",
       lrScheduler: "ตัวจัดกำหนดการ LR",
@@ -4754,10 +4754,17 @@ export const th = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "Linear",

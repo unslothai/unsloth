@@ -4930,7 +4930,7 @@ export const fa = {
       memory: "حافظه",
       optimizer: "بهینه‌ساز",
       optimizerTooltip:
-        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود.",
+        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود. Lion و AdEMAMix معمولاً به نرخ یادگیری کمتری نسبت به AdamW نیاز دارند.",
       optimizerTooltipMlx:
         "الگوریتم بهینه‌سازی. AdamW پیش‌فرض است. Lion حافظهٔ کمتری مصرف می‌کند اما معمولاً به نرخ یادگیری کمتری نیاز دارد.",
       lrScheduler: "زمان‌بند نرخ یادگیری",
@@ -4939,10 +4939,17 @@ export const fa = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "خطی",
