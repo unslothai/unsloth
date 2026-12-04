@@ -6816,6 +6816,18 @@ def _unsloth_grpo_returns_hidden_states(model, tensor, lm_head):
     return _unsloth_grpo_hidden_states_signal(model) is not False
 
 
+def _unsloth_head_vocab_padded(model, weight):
+    """The forward keeps only the first ``unpadded_vocab_size`` logits of a head padded past them (Inkling, and
+    Inkling 2 on transformers 5.23): a scorer reading ``weight`` directly would also normalize over the padding rows."""
+    if not isinstance(weight, torch.Tensor) or weight.dim() != 2:
+        return False
+    for config in _unsloth_text_configs(_unsloth_get_model_config(model)):
+        unpadded = getattr(config, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return True
+    return False
+
+
 def _unsloth_grpo_head_hooked(model):
     """True when GRPO must score real logits from the head's own call: hidden-states scorers read ``lm_head.weight``
     and bypass its hooks / patched ``forward``, and on a PEFT LoRA head ``.weight`` is the base weight alone. Unsloth,
@@ -6834,6 +6846,8 @@ def _unsloth_grpo_head_hooked(model):
         and weight.shape[0] == weight.shape[1]
     ):
         return False
+    if _unsloth_head_vocab_padded(model, weight):
+        return True
     from torch.nn.modules import module as _module
 
     if (
@@ -8222,6 +8236,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_text_configs))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_get_final_logit_softcapping))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_resolve_logit_scales))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_returns_hidden_states))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_head_vocab_padded))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_head_hooked))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_forward_returns_hidden_states))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_hidden_states_signal))
@@ -9630,6 +9645,8 @@ def _unsloth_gkd_dense_head(model):
     if bias is not None and (bias.dim() != 1 or bias.shape[0] != weight.shape[0]):
         return None
     if weight.is_meta or (bias is not None and bias.is_meta):
+        return None
+    if _unsloth_head_vocab_padded(model, weight):
         return None
     return head
 

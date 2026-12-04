@@ -173,6 +173,12 @@ def _output_head(trainer, model):
     weight = getattr(head, "weight", None)
     if not isinstance(weight, torch.Tensor) or weight.dim() != 2:
         return None, None
+    # A head padded past unpadded_vocab_size (Inkling): the forward drops the padding logits, the kernel would not.
+    config = getattr(unwrapped, "config", None)
+    for holder in (config, getattr(config, "text_config", None)):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return None, None
     if weight.dtype not in _FLOAT_HEAD_DTYPES or hasattr(weight, "quant_state"):
         return None, None
     if type(weight).__name__ == "DTensor":
