@@ -7970,6 +7970,309 @@ def test_connect_pi_no_launch(fake_studio, tmp_path, monkeypatch):
     assert not (user_agent_dir / "models.json").exists()
 
 
+def _pi_user_logins(user_agent_dir: Path) -> None:
+    (user_agent_dir / "extensions").mkdir()
+    (user_agent_dir / "extensions" / "mine.ts").write_text("export default () => {};\n")
+    (user_agent_dir / "auth.json").write_text(
+        json.dumps(
+            {
+                "openrouter": {"type": "api_key", "key": "sk-or-secret"},
+                "anthropic": {"type": "oauth", "refresh": "rt-secret"},
+            }
+        )
+    )
+    (user_agent_dir / "models-store.json").write_text('{"openrouter": {"models": ["or-new"]}}')
+    (user_agent_dir / "models.json").write_text(
+        """{
+  // my summarizer
+  "providers": {
+    "summarizer": {"baseUrl": "http://127.0.0.1:9/v1", "api": "openai-completions", "apiKey": "sk-sum-secret", "models": [{"id": "sum-1"}],},
+    "unsloth": {"baseUrl": "http://stale/v1", "apiKey": "stale"},
+  },
+}
+"""
+    )
+
+
+def _pi_session(tmp_path) -> Path:
+    agent_dir = tmp_path / "session" / ".pi" / "agent"
+    start.write_pi_config(BASE, "sk-unsloth-abc", MODEL, agent_dir / "models.json")
+    return agent_dir
+
+
+def _pi_providers(agent_dir: Path) -> dict:
+    return json.loads((agent_dir / "models.json").read_text())["providers"]
+
+
+def test_pi_keeps_user_logins_out_by_default(fake_studio, tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/pi")
+    command = _capture_launch(monkeypatch, ["pi"])["command"]
+    assert command[1:] == ["--provider", "unsloth", "--model", MODEL["id"]]
+
+    result = CliRunner().invoke(start.start_app, ["pi", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    agent_dir = tmp_path / "agents" / "pi" / ".pi" / "agent"
+    assert list(_pi_providers(agent_dir)) == ["unsloth"]
+    for name in (*start._PI_USER_PROVIDER_FILES, start._PI_USER_PROVIDERS_MANIFEST):
+        assert not os.path.lexists(agent_dir / name)
+
+
+def test_pi_share_providers_reaches_the_launched_session(fake_studio, tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/pi")
+    seen = {}
+    real = start.write_pi_user_providers
+
+    def spy(agent_dir, share):
+        real(agent_dir, share)
+        seen["providers"] = _pi_providers(agent_dir)
+        seen["auth"] = json.loads((agent_dir / "auth.json").read_text())
+
+    monkeypatch.setattr(start, "write_pi_user_providers", spy)
+    captured = _capture_launch(monkeypatch, ["pi", "--share-providers"])
+    assert sorted(seen["providers"]) == ["summarizer", "unsloth"]
+    assert seen["providers"]["unsloth"]["apiKey"] == "sk-unsloth-feedfacefeedface"
+    assert seen["auth"]["openrouter"]["key"] == "sk-or-secret"
+    # The throwaway session is gone; the user's own files are not.
+    assert not Path(captured["env"]["PI_CODING_AGENT_DIR"]).exists()
+    assert json.loads((user_agent_dir / "auth.json").read_text())["anthropic"]["refresh"]
+    assert "stale" in (user_agent_dir / "models.json").read_text()
+
+    result = CliRunner().invoke(start.start_app, ["pi", "--share-providers", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "summarizer" in _pi_providers(tmp_path / "agents" / "pi" / ".pi" / "agent")
+
+
+def test_continue_replays_pi_share_providers(fake_studio, tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/pi")
+    _capture_launch(monkeypatch, ["pi", "--persist", "--share-providers"])
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert "summarizer" in _pi_providers(Path(resumed["env"]["PI_CODING_AGENT_DIR"]))
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "asserts POSIX symlinks")
+def test_write_pi_user_providers_links_logins_and_merges_providers(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert capsys.readouterr().err == ""
+
+    for name in start._PI_USER_PROVIDER_FILES:
+        assert (agent_dir / name).is_symlink()
+        assert (agent_dir / name).resolve() == (user_agent_dir / name).resolve()
+    providers = _pi_providers(agent_dir)
+    assert providers["summarizer"]["apiKey"] == "sk-sum-secret"
+    assert providers["unsloth"] == {
+        "api": "openai-completions",
+        "baseUrl": f"{BASE}/v1",
+        "apiKey": "sk-unsloth-abc",
+        "models": [{"id": MODEL["id"], "contextWindow": 131072, "maxTokens": 32000}],
+    }
+    assert json.loads((agent_dir / start._PI_USER_PROVIDERS_MANIFEST).read_text()) == {
+        "files": {name: {"mode": "symlink"} for name in start._PI_USER_PROVIDER_FILES},
+        "providers": ["summarizer"],
+    }
+    if os.name != "nt":
+        assert (agent_dir / "models.json").stat().st_mode & 0o077 == 0
+    # A login made inside the session is the user's own login.
+    (agent_dir / "auth.json").write_text('{"google": {"type": "api_key", "key": "g"}}')
+    assert json.loads((user_agent_dir / "auth.json").read_text()) == {
+        "google": {"type": "api_key", "key": "g"}
+    }
+    shutil.rmtree(agent_dir.parent.parent)
+    assert (user_agent_dir / "auth.json").is_file() and (user_agent_dir / "models.json").is_file()
+
+
+def test_write_pi_user_providers_refreshes_and_undoes_a_persisted_session(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    start.write_pi_user_providers(agent_dir, True)
+    config = json.loads((agent_dir / "models.json").read_text())
+    config["providers"]["session-only"] = {"baseUrl": "http://s/v1"}
+    (agent_dir / "models.json").write_text(json.dumps(config))
+    (user_agent_dir / "models.json").write_text(
+        json.dumps({"providers": {"replacement": {"baseUrl": "http://r/v1"}}})
+    )
+    (user_agent_dir / "models-store.json").unlink()
+
+    start.write_pi_config(BASE, "sk-unsloth-new", MODEL, agent_dir / "models.json")
+    start.write_pi_user_providers(agent_dir, True)
+
+    providers = _pi_providers(agent_dir)
+    assert sorted(providers) == ["replacement", "session-only", "unsloth"]
+    assert providers["unsloth"]["apiKey"] == "sk-unsloth-new"
+    assert not os.path.lexists(agent_dir / "models-store.json")
+    assert json.loads((agent_dir / "auth.json").read_text())["openrouter"]
+
+    start.write_pi_user_providers(agent_dir, False)
+
+    assert sorted(_pi_providers(agent_dir)) == ["session-only", "unsloth"]
+    for name in (*start._PI_USER_PROVIDER_FILES, start._PI_USER_PROVIDERS_MANIFEST):
+        assert not os.path.lexists(agent_dir / name)
+    assert json.loads((user_agent_dir / "auth.json").read_text())["openrouter"]
+
+
+def test_write_pi_user_providers_replaces_the_placeholder_pi_leaves(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    for name in start._PI_USER_PROVIDER_FILES:
+        (agent_dir / name).write_text("{}")
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert json.loads((agent_dir / "auth.json").read_text())["anthropic"]["refresh"] == "rt-secret"
+    assert json.loads((agent_dir / "models-store.json").read_text())["openrouter"]
+
+
+def test_write_pi_user_providers_falls_back_to_a_hard_link(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+
+    def no_symlink(
+        self,
+        target,
+        target_is_directory = False,
+    ):
+        raise OSError("symlink privilege not held")
+
+    monkeypatch.setattr(Path, "symlink_to", no_symlink)
+    start.write_pi_user_providers(agent_dir, True)
+
+    manifest = json.loads((agent_dir / start._PI_USER_PROVIDERS_MANIFEST).read_text())
+    assert manifest["files"]["auth.json"] == {"mode": "hardlink"}
+    assert not (agent_dir / "auth.json").is_symlink()
+    assert os.path.samefile(agent_dir / "auth.json", user_agent_dir / "auth.json")
+    # Pi rewrites the file in place, so the refreshed login lands in the user's file too.
+    with open(agent_dir / "auth.json", "w") as handle:
+        handle.write('{"anthropic": {"type": "oauth", "refresh": "rt-rotated"}}')
+    assert "rt-rotated" in (user_agent_dir / "auth.json").read_text()
+
+    start.write_pi_user_providers(agent_dir, False)
+    assert not (agent_dir / "auth.json").exists()
+    assert "rt-rotated" in (user_agent_dir / "auth.json").read_text()
+
+
+def test_write_pi_user_providers_copies_only_keys_when_nothing_links(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    monkeypatch.setattr(start, "_link_pi_user_file", lambda source, target: None)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    warned = capsys.readouterr().err
+    assert "aren't shared: anthropic." in warned and "secret" not in warned
+    assert json.loads((agent_dir / "auth.json").read_text()) == {
+        "openrouter": {"type": "api_key", "key": "sk-or-secret"}
+    }
+    assert json.loads((agent_dir / "models-store.json").read_text())["openrouter"]
+    if os.name != "nt":
+        assert (agent_dir / "auth.json").stat().st_mode & 0o077 == 0
+
+    # A login made in the session survives the refresh and the undo; the copies do not.
+    auth = json.loads((agent_dir / "auth.json").read_text())
+    auth["google"] = {"type": "api_key", "key": "g"}
+    (agent_dir / "auth.json").write_text(json.dumps(auth))
+    (user_agent_dir / "auth.json").write_text(
+        json.dumps({"groq": {"type": "api_key", "key": "sk-groq"}})
+    )
+    start.write_pi_user_providers(agent_dir, True)
+    assert capsys.readouterr().err == ""
+    assert sorted(json.loads((agent_dir / "auth.json").read_text())) == ["google", "groq"]
+    start.write_pi_user_providers(agent_dir, False)
+    assert json.loads((agent_dir / "auth.json").read_text()) == {
+        "google": {"type": "api_key", "key": "g"}
+    }
+    assert json.loads((user_agent_dir / "auth.json").read_text()) == {
+        "groq": {"type": "api_key", "key": "sk-groq"}
+    }
+
+
+def test_write_pi_user_providers_keeps_logins_made_in_the_session(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    (agent_dir / "auth.json").write_text('{"openrouter": {"type": "api_key", "key": "session"}}')
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert not (agent_dir / "auth.json").is_symlink()
+    assert json.loads((agent_dir / "auth.json").read_text()) == {
+        "openrouter": {"type": "api_key", "key": "session"}
+    }
+    assert "aren't shared: anthropic." in capsys.readouterr().err
+    assert "sk-or-secret" in (user_agent_dir / "auth.json").read_text()
+
+
+def test_write_pi_user_providers_never_leaves_a_dangling_link(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    agent_dir = _pi_session(tmp_path)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert list(_pi_providers(agent_dir)) == ["unsloth"]
+    for name in (*start._PI_USER_PROVIDER_FILES, start._PI_USER_PROVIDERS_MANIFEST):
+        assert not os.path.lexists(agent_dir / name)
+    assert list(user_agent_dir.iterdir()) == []
+
+
+def test_write_pi_user_providers_reports_files_it_cannot_parse(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    (user_agent_dir / "models.json").write_text("{not json")
+    agent_dir = _pi_session(tmp_path)
+    (agent_dir / "auth.json").write_text("[broken")
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    warned = capsys.readouterr().err.replace("\n", "")
+    assert f"couldn't parse {agent_dir / 'auth.json'}" in warned
+    assert f"couldn't parse {user_agent_dir / 'models.json'}" in warned
+    assert (agent_dir / "auth.json").read_text() == "[broken"
+    assert (user_agent_dir / "models.json").read_text() == "{not json"
+    assert list(_pi_providers(agent_dir)) == ["unsloth"]
+
+
+def test_write_pi_user_providers_uses_inherited_agent_dir(tmp_path, monkeypatch):
+    _pi_user_agent_dir(tmp_path, monkeypatch)
+    configured = tmp_path / "custom-pi"
+    configured.mkdir()
+    _pi_user_logins(configured)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(configured))
+    agent_dir = _pi_session(tmp_path)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert "summarizer" in _pi_providers(agent_dir)
+    assert os.path.samefile(agent_dir / "auth.json", configured / "auth.json")
+
+
+def test_write_pi_user_providers_skips_a_windows_pi_under_wsl(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    start.write_pi_user_providers(agent_dir, True)
+    assert "summarizer" in _pi_providers(agent_dir)
+
+    monkeypatch.setattr(start, "_wsl_windows_executable", lambda _: "/mnt/c/npm/pi.cmd")
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert "WSL" in capsys.readouterr().err
+    assert list(_pi_providers(agent_dir)) == ["unsloth"]
+    assert not os.path.lexists(agent_dir / "auth.json")
+
+
 @pytest.mark.skipif(shutil.which("git") is None, reason = "needs git")
 def test_pi_shell_commands_keep_the_user_git_identity(fake_studio, tmp_path, monkeypatch):
     user_home = _pi_user_agent_dir(tmp_path, monkeypatch).parent.parent
