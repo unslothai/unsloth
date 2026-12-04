@@ -409,6 +409,11 @@ def _group_nbytes(group: Any) -> int:
     return int(total)
 
 
+def _kept_noop(*_a: Any, **_k: Any) -> None:
+    """A kept group's onload / offload while a phase holds it on the device: nothing to copy or release."""
+    return None
+
+
 class GroupPrefetcher:
     """``ready``: group id -> CUDA event of its queued copy (None once waited on); a group is on the device exactly
     while its id is in ``ready``."""
@@ -606,6 +611,9 @@ class GroupPrefetcher:
         carried = getattr(self, "carried", None)
         if carried:
             carried.discard(gid)
+        if gid in getattr(self, "keep_wanted", ()) and self._keep(group):
+            self._fill()
+            return
         if gid in self.ready and self._keeps_for_next(gid):
             # the next forward runs it first: re-uploading the same weights would only wait on the copy
             self.__dict__.setdefault("carried", set()).add(gid)
@@ -756,6 +764,86 @@ class GroupPrefetcher:
         carried.clear()
         self.stats["carried_dropped"] = self.stats.get("carried_dropped", 0) + n
         return n
+
+    def keep_through_phase(self, gids: Sequence[int]) -> int:
+        """Keep these streamed groups on the device after their next run, until ``release_kept``: a phase (one
+        denoise) that runs them again copies each once instead of once per forward. Outside a forward, never under a
+        slot ring or a capture (their copies land in shared slots / graph pools). Returns how many are armed."""
+        if (
+            getattr(self, "active", False)
+            or getattr(self, "slot_of", None)
+            or getattr(self, "capturing", False)
+        ):
+            return 0
+        wanted = {gid for gid in gids if gid in self.by_id and self.owns(self.by_id[gid])}
+        self.keep_wanted = wanted
+        return len(wanted)
+
+    def _keep(self, group: Any) -> bool:
+        """Retain ``group`` (just run, its copy waited on) on the device: it leaves the window and the forward
+        order like a group made resident, so later forwards neither copy nor wait for it."""
+        gid = id(group)
+        self.keep_wanted.discard(gid)
+        if (
+            gid not in self.ready
+            or self.ready[gid] is not None
+            or getattr(self, "capturing", False)
+        ):
+            return False
+        if getattr(self, "slot_of", None):
+            return False
+        self.ready.pop(gid)
+        self.inflight_bytes -= self.nbytes.get(gid, 0)
+        kept = self.__dict__.setdefault("kept", {})
+        kept[gid] = (group.__dict__.get("onload_"), group.__dict__.get("offload_"))
+        group.onload_ = _kept_noop
+        group.offload_ = _kept_noop
+        if gid in self.order:
+            at = self.order.index(gid)
+            del self.order[at]
+            if at < self.pos:
+                self.pos -= 1
+        self.seen = [g for g in self.seen if g != gid]
+        self.stats["phase_kept"] = self.stats.get("phase_kept", 0) + 1
+        return True
+
+    def kept_bytes(self) -> int:
+        return sum(self.nbytes.get(gid, 0) for gid in getattr(self, "kept", {}) or {})
+
+    def release_kept(self) -> int:
+        """Send every kept group back to its host copy (between forwards) and put it back in the forward order at
+        its list position. Returns how many were released."""
+        self.keep_wanted = set()
+        kept = getattr(self, "kept", None)
+        if not kept:
+            return 0
+        import torch
+
+        if getattr(self, "active", False):
+            self.end()
+        done = torch.cuda.Event()
+        done.record(self._compute())
+        for gid, (onload_, offload_) in list(kept.items()):
+            group = self.by_id.get(gid)
+            if group is None:
+                continue
+            for name, fn in (("onload_", onload_), ("offload_", offload_)):
+                if fn is None:
+                    group.__dict__.pop(name, None)
+                else:
+                    setattr(group, name, fn)
+            # the copy stream reuses the freed blocks only after the compute that read them
+            group.stream.wait_event(done)
+            type(group).offload_(group)
+        released = len(kept)
+        position = {id(g): i for i, g in enumerate(self.groups)}
+        if self.order and all(gid in position for gid in self.order):
+            merged = set(self.order) | set(kept)
+            if [position[g] for g in self.order] == sorted(position[g] for g in self.order):
+                self.order = sorted(merged, key = position.__getitem__)
+        kept.clear()
+        self.stats["phase_released"] = self.stats.get("phase_released", 0) + released
+        return released
 
     def _holds_slot(self, group: Any) -> bool:
         where = self.slot_of.get(id(group))
@@ -1524,6 +1612,22 @@ class PrefetchedListStreamer:
         self.streamed = 0
         return out
 
+    def keep_for_phase(self, count: int) -> int:
+        """Keep ``count`` streamed members (spaced through the list) on the device after their next run, until
+        ``release_phase``. Returns how many are armed."""
+        pf = self.prefetcher
+        count = max(0, min(len(self.groups), int(count)))
+        if pf is None or not count:
+            return 0
+        groups = list(self.groups)
+        return pf.keep_through_phase(
+            [id(groups[i]) for i in spread_stream_indices(len(groups), count)]
+        )
+
+    def release_phase(self) -> int:
+        pf = self.prefetcher
+        return pf.release_kept() if pf is not None else 0
+
     def _unhook(self, offload: bool) -> dict:
         for handle in self.handles:
             handle.remove()
@@ -1531,6 +1635,8 @@ class PrefetchedListStreamer:
         pf = self.prefetcher
         if pf is not None and getattr(pf, "active", False):
             pf.end()
+        if pf is not None and getattr(pf, "kept", None):
+            pf.release_kept()  # kept members go back to their host copies with the rest
         if offload and pf is not None and callable(getattr(pf, "drop_carried", None)):
             pf.drop_carried()  # a copy carried into the next forward goes back with the rest
         out = {}
