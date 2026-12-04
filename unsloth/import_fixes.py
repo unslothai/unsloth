@@ -24,6 +24,7 @@ from importlib.metadata import version as importlib_version
 from importlib.metadata import PackageNotFoundError
 from packaging.version import Version as TrueVersion
 import re
+import bisect
 import json
 import logging
 import textwrap
@@ -6392,6 +6393,234 @@ def patch_unsafe_trainer_rng_load():
     _unsloth_safe_load_rng_state._unsloth_safe_rng_load = True
     Trainer._load_rng_state = _unsloth_safe_load_rng_state
     logger.info("Unsloth: Hardened Trainer._load_rng_state rng loading (CVE-2026-1839).")
+
+
+def _checkpoint_tensor_index(checkpoint_dir):
+    single = os.path.join(checkpoint_dir, "model.safetensors")
+    index = os.path.join(checkpoint_dir, "model.safetensors.index.json")
+    if os.path.isfile(single):
+        from safetensors import safe_open
+        with safe_open(single, framework = "pt") as f:
+            return {k: single for k in f.keys()}
+    if os.path.isfile(index):
+        with open(index, "r", encoding = "utf-8") as f:
+            weight_map = json.load(f).get("weight_map") or {}
+        return {k: os.path.join(checkpoint_dir, v) for k, v in weight_map.items()}
+    return None
+
+
+def _group_of_state_dict_key(key):
+    # Conversions never fuse or split across numbered blocks, so each block reverts as one group.
+    parts = key.split(".")
+    for i, part in enumerate(parts):
+        if part.isdigit():
+            return ".".join(parts[: i + 1])
+    return ""
+
+
+def restore_converted_checkpoint_weights(model, checkpoint_dir):
+    import torch
+
+    try:
+        from transformers import core_model_loading, modeling_utils
+    except Exception:
+        return []
+    revert = getattr(modeling_utils, "revert_weight_conversion", None) or getattr(
+        core_model_loading, "revert_weight_conversion", None
+    )
+    if revert is None or not hasattr(model, "config"):
+        return []
+    files = _checkpoint_tensor_index(checkpoint_dir)
+    if not files:
+        return []
+    targets = dict(model.named_parameters(remove_duplicate = False))
+    targets.update(dict(model.named_buffers(remove_duplicate = False)))
+    state_keys = list(model.state_dict().keys())
+    unexpected = set(files) - set(state_keys)
+    missing = [k for k in state_keys if k not in files and k in targets]
+    if not unexpected or not missing:
+        return []
+
+    groups = {}
+    for key in missing:
+        groups.setdefault(_group_of_state_dict_key(key), []).append(key)
+
+    from safetensors import safe_open
+
+    handles = {}
+    restored = []
+    try:
+        for group_keys in groups.values():
+            sizes = [targets[key].numel() for key in group_keys]
+            id_dtype = torch.int32 if sum(sizes) < 2**31 else torch.int64
+            starts, ids, total = [], {}, 0
+            for key, n in zip(group_keys, sizes):
+                starts.append(total)
+                ids[key] = torch.arange(total, total + n, dtype = id_dtype).view(targets[key].shape)
+                total += n
+            try:
+                reverted = revert(model, ids)
+            except Exception as e:
+                logger.info(
+                    f"Unsloth: resume could not map {group_keys[:2]} to the checkpoint ({e})"
+                )
+                continue
+            starts_t = torch.tensor(starts, dtype = id_dtype)
+            values, covered = {}, {}
+            for saved_key, where in reverted.items():
+                if saved_key not in unexpected or not torch.is_tensor(where):
+                    continue
+                if where.dtype != id_dtype:
+                    continue
+                path = files[saved_key]
+                if path not in handles:
+                    handles[path] = safe_open(path, framework = "pt")
+                saved = handles[path].get_tensor(saved_key)
+                if tuple(saved.shape) != tuple(where.shape):
+                    continue
+                where = where.reshape(-1)
+                saved = saved.reshape(-1)
+                if not where.numel():
+                    continue
+                lo, hi = (int(x) for x in torch.aminmax(where))
+                if lo < 0 or hi >= total:
+                    continue
+                first = bisect.bisect_right(starts, lo) - 1
+                if first == bisect.bisect_right(starts, hi) - 1:
+                    parts = [(first, slice(None))]
+                else:
+                    owner = torch.searchsorted(starts_t, where, right = True) - 1
+                    present = torch.bincount(owner, minlength = len(starts)).nonzero()
+                    parts = [(j, owner == j) for j in present.view(-1).tolist()]
+                for j, sel in parts:
+                    key = group_keys[j]
+                    local = (where[sel] - starts[j]).long()
+                    if key not in values:
+                        values[key] = torch.empty(targets[key].numel(), dtype = saved.dtype)
+                        covered[key] = torch.zeros(targets[key].numel(), dtype = torch.bool)
+                    values[key][local] = saved[sel].to(values[key].dtype)
+                    covered[key][local] = True
+            with torch.no_grad():
+                for key, value in values.items():
+                    if not bool(covered[key].all()):
+                        continue
+                    target = targets[key]
+                    target.copy_(
+                        value.view(target.shape).to(device = target.device, dtype = target.dtype)
+                    )
+                    restored.append(key)
+    finally:
+        handles.clear()
+    return restored
+
+
+def patch_trainer_resume_converted_weights():
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers import core_model_loading
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    if not hasattr(core_model_loading, "revert_weight_conversion"):
+        return
+    load_from_checkpoint = getattr(Trainer, "_load_from_checkpoint", None)
+    load_best_model = getattr(Trainer, "_load_best_model", None)
+    if load_from_checkpoint is None or getattr(
+        load_from_checkpoint, "_unsloth_converted_resume", False
+    ):
+        return
+
+    def _plain_model(trainer, model):
+        if getattr(trainer, "is_deepspeed_enabled", False) or getattr(
+            trainer, "is_fsdp_enabled", False
+        ):
+            return None
+        model = trainer.model if model is None else model
+        while hasattr(model, "module") and not hasattr(model, "config"):
+            model = model.module
+        if hasattr(model, "peft_config") or not hasattr(model, "state_dict"):
+            return None
+        return model
+
+    def _run(trainer, original, checkpoint_dir, model, call):
+        target = _plain_model(trainer, model) if checkpoint_dir else None
+        restored = []
+        if target is not None and os.path.isdir(checkpoint_dir):
+            try:
+                restored = restore_converted_checkpoint_weights(target, checkpoint_dir)
+            except Exception as e:
+                logger.warning(
+                    f"Unsloth: could not restore converted weights from {checkpoint_dir} ({e})"
+                )
+                restored = []
+        if not restored:
+            return call()
+        import types as _types
+
+        restored_set = set(restored)
+        files = _checkpoint_tensor_index(checkpoint_dir) or {}
+        keys = set(target.state_dict().keys())
+        consumed = {k for k in files if k not in keys}
+        issue = trainer._issue_warnings_after_load
+
+        def _issue_warnings_after_load(self, load_result):
+            try:
+                load_result = load_result._replace(
+                    missing_keys = [k for k in load_result.missing_keys if k not in restored_set],
+                    unexpected_keys = [k for k in load_result.unexpected_keys if k not in consumed],
+                )
+            except Exception:
+                pass
+            return issue(load_result)
+
+        trainer._issue_warnings_after_load = _types.MethodType(_issue_warnings_after_load, trainer)
+        try:
+            out = call()
+        finally:
+            trainer.__dict__.pop("_issue_warnings_after_load", None)
+        logger.info(
+            f"Unsloth: restored {len(restored)} tensors that {checkpoint_dir} stores in the original "
+            "(converted) layout, which transformers' Trainer does not load by name."
+        )
+        return out
+
+    @functools.wraps(load_from_checkpoint)
+    def _load_from_checkpoint(
+        self,
+        resume_from_checkpoint,
+        model = None,
+        *args,
+        **kwargs,
+    ):
+        return _run(
+            self,
+            load_from_checkpoint,
+            resume_from_checkpoint,
+            model,
+            lambda: load_from_checkpoint(self, resume_from_checkpoint, model, *args, **kwargs),
+        )
+
+    _load_from_checkpoint._unsloth_converted_resume = True
+    Trainer._load_from_checkpoint = _load_from_checkpoint
+
+    if load_best_model is not None and not getattr(
+        load_best_model, "_unsloth_converted_resume", False
+    ):
+
+        @functools.wraps(load_best_model)
+        def _load_best_model(self, *args, **kwargs):
+            checkpoint_dir = getattr(getattr(self, "state", None), "best_model_checkpoint", None)
+            return _run(
+                self,
+                load_best_model,
+                checkpoint_dir,
+                None,
+                lambda: load_best_model(self, *args, **kwargs),
+            )
+
+        _load_best_model._unsloth_converted_resume = True
+        Trainer._load_best_model = _load_best_model
 
 
 def patch_bitsandbytes_paged_optimizer_resume():
