@@ -32,8 +32,7 @@ def _env_tristate(name):
 
 
 def _float8_stored_bytes(p):
-    """Codes + scales of a torchao Float8Tensor (load_in_fp8), whose element_size() is the high-precision
-    dtype's (2x its real bytes); None for any other tensor."""
+    """Codes + scales bytes of a torchao Float8Tensor (its element_size() is 2x the real bytes); else None."""
     local = getattr(p, "_local_tensor", p)
     qdata = getattr(local, "qdata", None)
     if (
@@ -62,7 +61,6 @@ def _param_bytes(params, dtype = None):
         if stored is not None:
             total += stored
             continue
-        # bitsandbytes Params4bit keeps its packed storage: count what is really resident.
         size = dtype.itemsize if dtype is not None and p.is_floating_point() else p.element_size()
         total += p.numel() * size
     return total

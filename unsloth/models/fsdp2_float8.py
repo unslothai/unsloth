@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Frozen load_in_fp8 weights (torchao Float8Tensor) sharded by native FSDP2.
-
-torchao's Float8Tensor lacks the ops fully_shard needs (aten.new_zeros, a block-safe dim-0 split) and an
-FSDP2 all-gather extension. ShardableFloat8Tensor adds both: dim-0 split / slice / new_zeros / copy_ keep
-each scale block's rows together, and the all-gather sends codes as bytes plus scales, rebuilding a
-bitwise-identical Float8Tensor subclass (Unsloth's fp8 kernels check isinstance).
-
-Eligible: frozen, 2D / 3D, scale of the same rank whose dim 0 tiles the weight's, and dim 0 a multiple
-of world x rows per scale block. Everything else stays replicated."""
+"""Float8Tensor subclass FSDP2 can shard: adds block-safe dim-0 splits and an all-gather hook torchao lacks."""
 
 import torch
 
@@ -32,7 +24,6 @@ def float8_tensor_class():
 
 
 def _rows_per_scale(qdata, scale):
-    """Rows of dim 0 that share one scale row; None when the scale does not tile dim 0."""
     if not isinstance(scale, torch.Tensor) or scale.dim() != qdata.dim() or qdata.dim() == 0:
         return None
     rows, srows = qdata.shape[0], scale.shape[0]
@@ -80,7 +71,6 @@ _CLASS = [None]
 
 
 def shardable_float8_class():
-    """The Float8Tensor subclass fully_shard can shard (None without torchao's Float8Tensor)."""
     if _CLASS[0] is not None:
         return _CLASS[0]
     base = float8_tensor_class()
@@ -157,12 +147,10 @@ def shardable_float8_class():
     def _view(cls, func, args, kwargs):
         self, size = args[0], list(args[1])
         if size == [-1] or (len(size) == 1 and size[0] == self.numel()):
-            # FSDP2 keeps a flat handle on the padded shard (_sharded_param_data); with all-gather
-            # extensions it never reads it. Same codes / scales, flat outer shape.
+            # FSDP2's flat handle on the padded shard: with all-gather extensions it is never read.
             return _make(cls, self.qdata.view(-1), self.scale, _attrs(self), self.dtype)
         if len(size) == self.dim() and all(a == b or a == -1 for a, b in zip(size, self.shape)):
-            # Same shape (DTensor.to_local's view_as): an alias. torchao 0.15's view recomputes the scale shape
-            # from a block_size it shortened.
+            # torchao 0.15's view recomputes the scale shape from a shortened block_size: alias instead.
             return _make(cls, self.qdata, self.scale, _attrs(self), self.dtype)
         return NotImplemented
 
@@ -183,8 +171,6 @@ def shardable_float8_class():
     }
 
     class ShardableFloat8Tensor(base):
-        """A Float8Tensor fully_shard can shard and gather (see the module docstring)."""
-
         @classmethod
         def __torch_dispatch__(
             cls,
@@ -209,7 +195,7 @@ def shardable_float8_class():
             module = None,
             mp_policy = None,
         ):
-            # Codes as bytes: gloo has no float8, and a group mixing dtypes gathers as uint8 anyway.
+            # Codes as bytes: gloo has no float8 dtype.
             return (self.qdata.contiguous().view(torch.uint8), self.scale.contiguous()), (
                 self.qdata.dtype,
                 _attrs(self),
@@ -247,7 +233,6 @@ def is_shardable_float8(t):
 
 
 def float8_shard_problem(param, world):
-    """None when FSDP2 can shard this frozen Float8Tensor over `world` ranks; else why not."""
     if shardable_float8_class() is None:
         return "torchao has no Float8Tensor"
     base = float8_tensor_class()
@@ -272,8 +257,6 @@ def float8_shard_problem(param, world):
 
 
 def make_float8_shardable(model, params):
-    """Rebind each frozen Float8Tensor in `params` as a ShardableFloat8Tensor (same codes / scales, no copy).
-    Returns {id(old): new} for the parameters rebound."""
     cls = shardable_float8_class()
     if cls is None or not params:
         return {}
@@ -301,8 +284,6 @@ def make_float8_shardable(model, params):
 
 
 def gather_full_float8(param, DTensor):
-    """The whole weight of a sharded ShardableFloat8Tensor DTensor, as a plain torchao Float8Tensor
-    (what one GPU holds and saves): codes and scales gathered separately, codes as bytes."""
     local = param.to_local()
     mesh, placements = param.device_mesh, param.placements
     device = local.qdata.device

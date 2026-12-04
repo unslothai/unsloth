@@ -1,21 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fsdp2_float8.ShardableFloat8Tensor under plain fully_shard, gloo world of 2, CPU only.
-
-Per-row (load_in_fp8 = True), 128 x 128 block scaled (load_in_fp8 = "block", FP8 checkpoints) and 3D
-per-expert weights: each rank holds half the codes and half the scale rows, every unshard gives back the
-loaded codes and scales bitwise (also on the second step, when FSDP2 reuses its all-gather buffers), the
-linear output equals the unsharded weight's, and a save gather returns a plain Float8Tensor. A split that
-would cut a scale block is refused, and such weights stay replicated."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import datetime  # noqa: E402
 import importlib.util  # noqa: E402

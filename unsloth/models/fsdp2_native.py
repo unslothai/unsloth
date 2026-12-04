@@ -881,8 +881,7 @@ def _gguf_packed_shard_by_capacity(
     off_device = (),
     extra = (),
 ):
-    """All or none, sharded everywhere if any rank would not fit. Returns (to shard, decided on).
-    `extra`: frozen load_in_fp8 Float8Tensors that fsdp2_float8 can shard, decided together with GGUF."""
+    """All or none (sharded everywhere if any rank would not fit); load_in_fp8 `extra` is decided with GGUF."""
     from .fsdp2_perf import _device_free_bytes, _resident_bytes
 
     gguf = _shardable_packed_params(model, _gguf_packed_codes(model) & set(candidates), units)
@@ -2181,7 +2180,6 @@ def _float8_stored_bytes(p):
 
 
 def _shard_world(mesh):
-    """Ranks a unit's parameters are sharded over (the last mesh dim under HSDP)."""
     try:
         return mesh.size(mesh.ndim - 1) if getattr(mesh, "ndim", 1) > 1 else mesh.size()
     except Exception:
@@ -2189,8 +2187,7 @@ def _shard_world(mesh):
 
 
 def _shardable_float8_tensors(model, fp8, units, world):
-    """Frozen load_in_fp8 Float8Tensors fsdp2_float8 can shard evenly over `world` ranks, inside units that
-    reshard after forward (a unit that stays gathered would only add the all-gather)."""
+    """Shardable float8 params in resharding units; a unit kept gathered would only add the all-gather."""
     fp8 = [p for p in fp8 if _is_torchao_float8_weight(p)]
     if not fp8 or world <= 1:
         return set()
@@ -2840,7 +2837,6 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         if shard_packed is not False and not layout.replicate_frozen and not layout.root_only:
             # Frozen FP8 weights are packed codes too (their float8 scales ride along).
             fp8 = {p for p in float8 if not p.requires_grad}
-            # load_in_fp8's torchao Float8Tensor: sharded through its own all-gather hooks (fsdp2_float8).
             torchao_fp8 = _shardable_float8_tensors(
                 model, fp8, units + list(extra_units), _shard_world(mesh)
             ) - set(config.ignored_params or ())

@@ -159,8 +159,6 @@ def _fsdp_sharded_case(
     rank,
     variant = None,
 ):
-    """UNSLOTH_FSDP2_SHARD_PACKED=1 on the sharded layout: each rank keeps half of every FP8 weight's
-    codes and scales, the gathered weights are bitwise the loaded ones and train like one process."""
     from torch.distributed.tensor import DTensor
     import importlib
 
@@ -177,7 +175,6 @@ def _fsdp_sharded_case(
         param_dtype = torch.float32,
         shard_frozen = True,
         ignored_params = {kept} if ignore_one else None,
-        # Shard(1) on FP8 weights: unsupported by ShardableFloat8Tensor, so they stay replicated.
         shard_placement_fn = _shard1_on_float8 if variant == "shard1" else None,
     )
     model = native.shard_model(model, cfg)
@@ -405,17 +402,13 @@ def test_fsdp2_shards_float8tensor_when_asked_and_matches_one_process(variant):
             assert r["grad_diff"] < 1e-5, (rank, r)
             continue
         if variant == "ignore_one":
-            # A weight in FSDP2Config.ignored_params stays replicated.
             assert r["kept_replicated"], (rank, r)
             assert r["fp8_sharded"] == r["fp8_total"] - 1 > 0, (rank, r)
             assert r["grad_diff"] < 1e-5, (rank, r)
             continue
         assert r["fp8_sharded"] == r["fp8_total"] > 0, (rank, r)
-        assert 2 * r["codes_local"] == r["codes_total"], (rank, r)  # half of every weight per rank
-        assert r["bitwise"] == r["fp8_total"], (
-            rank,
-            r,
-        )  # gathered back code for code, scale for scale
+        assert 2 * r["codes_local"] == r["codes_total"], (rank, r)
+        assert r["bitwise"] == r["fp8_total"], (rank, r)
         assert r["grad_diff"] < 1e-5, (rank, r)
 
 

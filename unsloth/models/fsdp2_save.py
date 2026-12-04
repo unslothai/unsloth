@@ -484,7 +484,6 @@ def _gather_full(param, DTensor):
     """Full tensor on all ranks; packed 4-bit bytes travel as uint8 so NaN patterns survive."""
     local = param.to_local()
     if type(local).__name__ == "ShardableFloat8Tensor":
-        # Sharded load_in_fp8 weight: codes and scales gathered apart, a plain Float8Tensor as on one GPU.
         from .fsdp2_float8 import gather_full_float8
         return gather_full_float8(param, DTensor)
     mesh_type = param.device_mesh.device_type
