@@ -1983,8 +1983,13 @@ def _shard_table(path):
     return metadata, entries, pos
 
 
-def _record_gguf_base(model, path):
-    """Remember which GGUF file the packed weights came from: a LoRA trained on them names it when exported."""
+def _record_gguf_base(
+    model,
+    path,
+    fused_rows = None,
+):
+    """Remember which GGUF file the packed weights came from: a LoRA trained on them names it when exported. Its
+    fused tensors ({name: [rows of each half]}) too: the exported LoRA must target them by the fused name."""
     import re
 
     if not path:
@@ -1995,6 +2000,8 @@ def _record_gguf_base(model, path):
             "file": os.path.basename(os.fspath(path)),
             "size": sum(os.path.getsize(shard) for shard in shards),
         }
+        if fused_rows:
+            identity["fused"] = {name: list(rows) for name, rows in fused_rows.items()}
         # A Hub download is a symlink to blobs/<sha256 of the file>: its identity at no cost. Never hash it here.
         real = os.path.realpath(os.fspath(path)).replace("\\", "/")
         blob = real.rsplit("/", 1)[-1]
@@ -2056,14 +2063,19 @@ def stamp_lora_gguf_base(
         os.replace(tmp, path)
         return True
     except Exception as error:
-        print(
-            f"Unsloth: could not record the base GGUF in the LoRA GGUF's metadata ({type(error).__name__}: {error})."
-        )
         if tmp is not None:
             try:
                 os.remove(tmp)
             except OSError:
                 pass
+        if identity.get("fused"):
+            raise RuntimeError(
+                f"Unsloth: {identity['file']} stores fused tensors (attn_qkv_gate, ssm_beta_alpha, ...), so its LoRA "
+                f"must target them by those names, and rewriting the LoRA GGUF failed ({type(error).__name__}: {error})."
+            ) from error
+        print(
+            f"Unsloth: could not record the base GGUF in the LoRA GGUF's metadata ({type(error).__name__}: {error})."
+        )
         return False
 
 
@@ -2097,21 +2109,93 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
         writer.add_string("adapter.unsloth.base_gguf.sha256", identity["sha256"])
     if repo is not None:
         writer.add_string("adapter.unsloth.base_gguf.repo", repo)
-    for tensor in reader.tensors:
-        writer.add_tensor_info(
-            tensor.name,
-            tensor.data.shape,
-            tensor.data.dtype,
-            tensor.data.nbytes,
-            tensor.tensor_type,
-        )
+    tensors = _lora_tensors_on_fused_base(reader, identity.get("fused"), gguf)
+    for name, data, kind in tensors:
+        writer.add_tensor_info(name, data.shape, data.dtype, data.nbytes, kind)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_ti_data_to_file()
-    for tensor in reader.tensors:
+    for _, data, _ in tensors:
         # Bytes as stored: the writer swaps non-byte arrays to its order, so a big-endian file would swap twice.
-        writer.write_tensor_data(tensor.data.reshape(-1).view("uint8"))
+        writer.write_tensor_data(data.reshape(-1).view("uint8"))
     writer.close()
+
+
+def _lora_tensors_on_fused_base(reader, fused, gguf):
+    """The LoRA GGUF's tensors as (name, data, type). The converter writes a LoRA for each half of a tensor the base
+    GGUF stores fused (attn_qkv_gate = [attn_qkv | attn_gate], ssm_beta_alpha, hc_*_down_inject), and llama.cpp
+    refuses a LoRA tensor the base does not have. Each such pair becomes one LoRA on the fused tensor: A = [A1; A2],
+    B = blockdiag(B1, B2), each B rescaled from llama.cpp's alpha / r_i to alpha / (r1 + r2), so the delta is exactly
+    the halves' deltas stacked (a half without a LoRA adds zero rows)."""
+    import numpy as np
+
+    out = [(t.name, t.data, t.tensor_type) for t in reader.tensors]
+    if not fused:
+        return out
+    by_name = {t.name: t for t in reader.tensors}
+    field = reader.fields.get("adapter.lora.alpha")
+    alpha = float(_gguf_field_value(field, gguf)) if field is not None else 0.0
+    merged = {}  # the first half tensor's name -> the fused tensors written in its place
+    dropped = set()
+    for fused_name, rows in fused.items():
+        index, leaf = _block_leaf(fused_name)
+        split = _FUSED_ROW_SPLITS.get(leaf)
+        if split is None or len(rows) != 2:
+            continue
+        halves = []
+        for half, half_rows in zip(split[:2], rows):
+            stem = f"blk.{index}.{half.partition('.')[0]}"
+            a, b = by_name.get(stem + ".weight.lora_a"), by_name.get(stem + ".weight.lora_b")
+            if a is None and b is None:
+                halves.append((None, None, half_rows))
+                continue
+            if a is None or b is None:
+                raise ValueError(f"{stem}.weight has only one of lora_a / lora_b")
+            factor_a = gguf.quants.dequantize(a.data, a.tensor_type).astype(np.float32)
+            factor_b = gguf.quants.dequantize(b.data, b.tensor_type).astype(np.float32)
+            if factor_b.shape[0] != half_rows or factor_a.shape[0] != factor_b.shape[1]:
+                raise ValueError(
+                    f"{stem}.weight LoRA {factor_b.shape} x {factor_a.shape} does not fit {half_rows} rows of {fused_name}"
+                )
+            halves.append((factor_a, factor_b, half_rows, a, b))
+        present = [h for h in halves if h[0] is not None]
+        if not present:
+            continue
+        rank = sum(h[0].shape[0] for h in present)
+        factor_a = np.concatenate([h[0] for h in present], axis = 0)
+        factor_b = np.zeros((sum(h[2] for h in halves), rank), dtype = np.float32)
+        row = column = 0
+        for h in halves:
+            if h[0] is not None:
+                r = h[0].shape[0]
+                factor_b[row : row + h[2], column : column + r] = h[1] * (
+                    rank / r if alpha else 1.0
+                )
+                column += r
+            row += h[2]
+        stem = fused_name[: -len(".weight")]
+        first = present[0]
+        merged[first[3].name] = [
+            (f"{stem}.weight.lora_a",) + _lora_gguf_array(factor_a, first[3].tensor_type, gguf),
+            (f"{stem}.weight.lora_b",) + _lora_gguf_array(factor_b, first[4].tensor_type, gguf),
+        ]
+        dropped.update(t.name for h in present for t in h[3:])
+    tensors = []
+    for entry in out:
+        if entry[0] in merged:
+            tensors += merged[entry[0]]
+        elif entry[0] not in dropped:
+            tensors.append(entry)
+    return tensors
+
+
+def _lora_gguf_array(array, kind, gguf):
+    """(data, type) for a LoRA factor in the converter's type, f16 when its rows are not whole blocks of that type."""
+    try:
+        return gguf.quants.quantize(array, kind), kind
+    except Exception:
+        kind = gguf.GGMLQuantizationType.F16
+        return gguf.quants.quantize(array, kind), kind
 
 
 def lora_gguf_base_note(identity):
@@ -3149,9 +3233,14 @@ def _gguf_packed_patches():
                 # Fused attn_qkv_gate / ssm_beta_alpha (current llama.cpp converters) read as the unfused pair: row
                 # slices of the same bytes in the same shard.
                 header = _split_fused_gguf_tensors(header)
+                fused_rows = {}
                 for info in header.tensors:
                     if info.name not in owners:
-                        owners[info.name] = owners[_fused_source_name(info.name)]
+                        source = _fused_source_name(info.name)
+                        owners[info.name] = owners[source]
+                        if source.endswith(".weight"):
+                            fused_rows.setdefault(source, []).append(int(info.shape[0]))
+                self._unsloth_fused_rows = fused_rows
                 scales = _weight_scale_tensors(header)
                 if scales:
                     drop = {info.name for info in scales.values()}
@@ -3204,7 +3293,11 @@ def _gguf_packed_patches():
             _apply_weight_scales(self, model)
             model = saved_after(self, model, **kwargs)
             convert_gguf_packed_model(model, self.dtype)
-            _record_gguf_base(model, getattr(getattr(self, "header", None), "path", None))
+            _record_gguf_base(
+                model,
+                getattr(getattr(self, "header", None), "path", None),
+                getattr(self, "_unsloth_fused_rows", None),
+            )
             return model
 
         def update_dtype(self, dtype):
