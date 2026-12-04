@@ -478,6 +478,35 @@ def _local_path_can_chat(path: str | Path, base_model: Optional[str] = None) -> 
 LOCAL_DELETE_SOURCES = frozenset({"models_dir", "lmstudio", "custom", "ollama", "hermes", "omlx"})
 
 
+def _nested_training_gguf(folder: Path) -> Optional[str]:
+    """The GGUF a training start picks in a folder that keeps its quants in subfolders (UD-IQ1_S/...-00001-of-00002.gguf):
+    the same ranking as the HF cache lookup the start uses, over this folder only."""
+    from utils.models.model_config import (
+        _extract_quant_label,
+        _is_big_endian_gguf_path,
+        _is_imatrix_path,
+        _is_mmproj,
+        _is_mtp_drafter,
+        _iter_gguf_files,
+        _pick_best_gguf,
+        detect_gguf_model,
+    )
+
+    names = []
+    for f in _iter_gguf_files(folder, recursive = True):
+        rel = f.relative_to(folder).as_posix()
+        if (
+            _is_mmproj(f.name)
+            or _is_mtp_drafter(rel)
+            or _is_imatrix_path(f.name)
+            or _is_big_endian_gguf_path(rel, _extract_quant_label(rel))
+        ):
+            continue
+        names.append(rel)
+    best = _pick_best_gguf(names) if names else None
+    return detect_gguf_model(str(folder / best), model_root = str(folder)) if best else None
+
+
 def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
     from utils.models.gguf_training import gguf_training_block_reason
     from utils.models.model_config import detect_gguf_model
@@ -487,6 +516,8 @@ def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
         path = Path(gguf_path)
         # The row's own folder is the root: no custom-folder registry lookup while listing.
         found = str(path) if path.is_file() else detect_gguf_model(str(path), model_root = str(path))
+        if not found and path.is_dir():
+            found = _nested_training_gguf(path)
         # Never open a cloud placeholder: reading its header recalls the whole file.
         if not found or not file_contents_available_locally(found):
             return "This GGUF could not be read."
