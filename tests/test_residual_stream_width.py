@@ -104,3 +104,45 @@ def test_pp_stage_width_uses_the_same_helper():
     text = _Text(model_type = "qwen4_moe_text", hidden_size = 2048, hc_count = 4)
     model = _Model(text)
     assert pp_native._stage_width(model, 2048) == residual_stream_width(text, 2048) == 8192
+
+
+@pytest.mark.parametrize("model_type", ["deepseek_v41", "deepseek_v41_text"])
+def test_deepseek_v41_carries_hc_mult_streams(model_type):
+    # DeepSeek-V4.1 layers take and return [batch, seq, hc_mult, hidden]; it names the count hc_mult.
+    text = types.SimpleNamespace(model_type = model_type, hidden_size = 4096, hc_mult = 4)
+    assert residual_stream_width(text) == 4096 * 4
+    assert residual_stream_width(text, hidden = 256) == 256 * 4
+    # hc_count means nothing to DeepSeek-V4.1, hc_mult nothing to Qwen4
+    assert (
+        residual_stream_width(
+            types.SimpleNamespace(model_type = model_type, hidden_size = 64, hc_count = 4)
+        )
+        == 64
+    )
+    assert (
+        residual_stream_width(
+            types.SimpleNamespace(model_type = "qwen4_moe_text", hidden_size = 64, hc_mult = 4)
+        )
+        == 64
+    )
+
+
+def test_deepseek_v41_native_config_and_layer_width():
+    import os
+
+    if not os.path.exists(
+        os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "unsloth",
+            "models",
+            "deepseek_v41",
+        )
+    ):
+        pytest.skip("this tree has no native DeepSeek-V4.1")
+    try:
+        from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
+    except Exception as e:  # transformers without the pieces the native config imports
+        pytest.skip(f"native DeepSeek-V4.1 config unavailable: {e}")
+    text = DeepseekV41TextConfig()
+    assert text.hc_mult > 1
+    assert residual_stream_width(text) == text.hidden_size * text.hc_mult
