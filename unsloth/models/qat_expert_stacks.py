@@ -158,39 +158,31 @@ def expert_stack_weight_fake_quantizer(base_config):
     return quantizer
 
 
-class _Int4ExportValue(torch.autograd.Function):
-    """Forward: the int4 export's values (scale and zero point rounded to the weight dtype, as the dense merged path
-    does); backward: torchao's own fake quantizer gradient, recomputed."""
+def _int4_export_values(w, group_size):
+    # _qat_lora_merged._int4_export_numerics: torchao's integer codes, scale and zero point rounded to w.dtype.
+    grouped = w.to(torch.float32).view(w.shape[0], -1, group_size)
+    max_val = torch.amax(grouped, dim = -1, keepdim = True)
+    min_val = torch.amin(grouped, dim = -1, keepdim = True)
+    scale = torch.clamp(max_val - min_val, min = 1e-6) / 15
+    zero_point = min_val + scale * 8
+    codes = torch.round((grouped - min_val) / scale).clamp(0, 15) - 8
+    out = codes * _round_to(scale, w.dtype) + _round_to(zero_point, w.dtype)
+    return out.view(w.shape).to(w.dtype)
 
-    @staticmethod
-    def forward(ctx, weight, quantizer):
-        ctx.save_for_backward(weight)
-        ctx.quantizer = quantizer
-        # _qat_lora_merged._int4_export_numerics: the same integer codes, scale and zero point in the weight dtype.
-        group_size = quantizer.config.group_size
-        grouped = weight.to(torch.float32).view(weight.shape[0], -1, group_size)
-        max_val = torch.amax(grouped, dim = -1, keepdim = True)
-        min_val = torch.amin(grouped, dim = -1, keepdim = True)
-        scale = torch.clamp(max_val - min_val, min = 1e-6) / 15
-        zero_point = min_val + scale * 8
-        codes = torch.round((grouped - min_val) / scale).clamp(0, 15) - 8
-        out = codes * scale.to(weight.dtype).to(torch.float32) + zero_point.to(weight.dtype).to(
-            torch.float32
-        )
-        return out.view(weight.shape).to(weight.dtype)
 
-    @staticmethod
-    def backward(ctx, grad):
-        (weight,) = ctx.saved_tensors
-        with torch.enable_grad():
-            w = weight.detach().requires_grad_()
-            out = ctx.quantizer._bf16_activations_forward(w)
-        return torch.autograd.grad(out, w, grad)[0], None
+def _round_to(x, dtype):
+    """fp32 x rounded to dtype, kept fp32. Inductor drops a .to(bf16).to(fp32) pair unless emulate_precision_casts,
+    so bf16 rounds to nearest even on the bits."""
+    if dtype != torch.bfloat16:
+        return x.to(dtype).to(torch.float32)
+    b = x.view(torch.int32)
+    b = (b + (0x7FFF + ((b >> 16) & 1))) & -65536
+    return b.view(torch.float32)
 
 
 def _int4_export_value(quantizer):
-    """torchao's int4 (bf16 activation) fake quantizer dequantizes with fp32 scales; the exported checkpoint rounds
-    them to bf16, so about a third of the weights trained one rounding step from what exports. Match the export."""
+    """torchao's int4 (bf16 activation) fake quantizer dequantizes with fp32 scales, the export with bf16 ones
+    (about a third of bf16 weights one rounding step apart): forward the export's values, keep torchao's gradient."""
     import types
 
     config = getattr(quantizer, "config", None)
@@ -205,7 +197,13 @@ def _int4_export_value(quantizer):
     def forward(self, w):
         if not getattr(self, "enabled", True):
             return w
-        return _Int4ExportValue.apply(w, self)
+        if not (torch.is_grad_enabled() and w.requires_grad):
+            return _int4_export_values(w, self.config.group_size)
+        # Traceable (no autograd.grad in a backward): torchao's graph carries the gradient.
+        ref = self._bf16_activations_forward(w)
+        with torch.no_grad():
+            value = _int4_export_values(w, self.config.group_size)
+        return _STE.apply(ref, value)
 
     quantizer.forward = types.MethodType(forward, quantizer)
 

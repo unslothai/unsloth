@@ -123,7 +123,7 @@ def test_int4_expert_stack_trains_on_the_export_values():
     # The int4 export stores the group scale and zero point in bf16; torchao's fake quantizer keeps them fp32, about a
     # third of the bf16 weights one rounding step off. The stack quantizer must match the export, like the dense path.
     if "int4" not in CONFIGS:
-        pytest.skip("no Int4WeightOnlyConfig")
+        pytest.skip(reason = "this torchao has no Int4WeightOnlyConfig")
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
     from torchao.quantization.qat.fake_quantize_config import _infer_fake_quantize_configs
 
@@ -151,3 +151,27 @@ def test_int4_expert_stack_trains_on_the_export_values():
     w2 = stack.detach().requires_grad_()
     (want,) = torch.autograd.grad(ref(w2.reshape(-1, 256)).view(4, 64, 256), w2, g)
     assert torch.equal(dw, want)
+
+
+def test_int4_expert_stack_export_values_compile():
+    # Inductor drops a .to(bf16).to(fp32) pair (emulate_precision_casts off), which would train on torchao's values.
+    if "int4" not in CONFIGS:
+        pytest.skip(reason = "this torchao has no Int4WeightOnlyConfig")
+    from torch._dynamo.utils import counters
+
+    torch.manual_seed(0)
+    stack = (torch.randn(2, 32, 256) * 0.05).to(torch.bfloat16).requires_grad_()
+    q = _quantizer("int4")
+    want = qes.fake_quantize_expert_stack(stack, q)
+    (want_grad,) = torch.autograd.grad(want.float().square().sum(), stack)
+    for backend in ("aot_eager", "inductor"):
+        torch._dynamo.reset()
+        counters.clear()
+        fn = torch.compile(lambda w: qes.fake_quantize_expert_stack(w, q), backend = backend)
+        got = fn(stack)
+        assert not counters["graph_break"], dict(counters["graph_break"])
+        assert torch.equal(got, want), backend
+        if backend == "aot_eager":
+            (grad,) = torch.autograd.grad(got.float().square().sum(), stack)
+            assert torch.equal(grad, want_grad)
+    torch._dynamo.reset()
