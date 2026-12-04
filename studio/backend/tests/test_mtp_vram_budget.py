@@ -1170,20 +1170,28 @@ class TestGdnReplayRollbackCopies:
         _pin_build(monkeypatch, 12969)
         assert b._target_keeps_rollback_copies() is True
 
-    def test_reserve_drops_two_states_per_slot_on_a_replay_build(self, monkeypatch):
+    def test_replay_build_trades_rollback_copies_for_pending_columns(self, monkeypatch):
         b = _qwen4_35b_a3b_backend()
-        _pin_build(monkeypatch, 12969)
         state = b._rollback_state_bytes(1)
         kw = dict(spec_draft_n_max = 2, n_ubatch = 512, flash_attn = True)
+        _pin_build(monkeypatch, 12675)
+        kept = {n: b._estimate_mtp_overhead_bytes(104192, n_parallel = n, **kw) for n in (1, 4)}
+        _pin_build(monkeypatch, 12969)
         for slots in (1, 4):
-            kept = b._estimate_mtp_overhead_bytes(104192, n_parallel = slots, **kw)
-            replay = b._estimate_mtp_overhead_bytes(
-                104192,
-                n_parallel = slots,
-                target_rollback = b._target_keeps_rollback_copies(),
-                **kw,
-            )
-            assert kept - replay == 2 * slots * state
+            replay = b._estimate_mtp_overhead_bytes(104192, n_parallel = slots, **kw)
+            pending = b._rs_replay_pending_bytes(slots, 2)
+            assert kept[slots] - replay == 2 * slots * state - pending
+        # Replay R is 5.62 MiB against 2.81 MiB without it: 30 layers x 8192 channels x 3 pending x f32.
+        assert b._rs_replay_pending_bytes(1, 2) / MIB == pytest.approx(5.625 - 2.8125)
+
+    def test_replay_pending_columns_scale_with_draft_depth(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        per_column = 30 * 8192 * 4
+        for n_max in (1, 2, 6):
+            assert b._target_spec_state_bytes(1, n_max) == per_column * (n_max + 1)
+        assert b._target_spec_state_bytes(1, 0) == 0
+
         # Target KV + RS as allocated: 2035.00 + 508.75 + 68.13 MiB.
         main = b._estimate_kv_cache_bytes(104192, "f16", n_ubatch = 512, flash_attn = True)
         assert main / MIB == pytest.approx(2035.00 + 508.75 + 68.13, rel = 0.01)
