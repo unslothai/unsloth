@@ -2248,7 +2248,6 @@ def _gguf_arch_and_tensor_names(gguf, path):
 
 
 def fuse_hf_lora_gguf_halves(path, model):
-    """Merge the per-half LoRAs onto fused tensor names (llama.cpp refuses the halves); returns the fused LoRA count."""
     if os.environ.get("UNSLOTH_LORA_GGUF_FUSE", "1") == "0":
         return 0
     import gguf

@@ -7227,7 +7227,7 @@ def _unsloth_save_lora_gguf(
             from .models.gguf_packed import lora_gguf_base_note, stamp_lora_gguf_base
             stamp_lora_gguf_base(partial_gguf, base_gguf, base_model_id)
         else:
-            # Core installs lack the gguf package: read the file with the converter's own gguf-py.
+            # Core installs lack gguf: read with the converter's own gguf-py.
             try:
                 from .models.gguf_packed import fuse_hf_lora_gguf_halves
                 with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
