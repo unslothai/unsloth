@@ -6533,6 +6533,35 @@ def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) ->
     return half if half >= _CTX_HALVE_FLOOR else None
 
 
+# llama.cpp's last line before its first graph runs on the GPU.
+_WARMUP_MARKER = "warming up the model with an empty run"
+# A Vulkan warmup crash may also be a kernel bug no context fixes: two halvings at most.
+_CTX_WARMUP_HALVE_MAX = 2
+
+
+def _halved_ctx_after_vulkan_warmup_crash(
+    cmd: Sequence[str], output: str, hard_crash: bool, is_memory_failure
+) -> Optional[int]:
+    """Half of the launched -c when a Vulkan child hard-crashed in the warmup run (#21380).
+
+    The context and compute buffers were already allocated, so this is not the OOM the rung
+    above handles: on Windows AMD iGPUs a very large cache makes the warmup dispatch long
+    enough to lose the device, which kills the child with an NTSTATUS code and no message.
+    None when there is no -c, the child never reached warmup, the tail names a memory
+    failure (the OOM rung's case), or half drops below the floor."""
+    if "-c" not in cmd or not hard_crash:
+        return None
+    at = output.rfind(_WARMUP_MARKER)
+    if at < 0 or is_memory_failure(output[at:]):
+        return None
+    try:
+        ctx = int(cmd[list(cmd).index("-c") + 1])
+    except (IndexError, ValueError):
+        return None
+    half = (ctx // 2) // 256 * 256
+    return half if half >= _CTX_HALVE_FLOOR else None
+
+
 def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
     """Last occurrence wins across both spellings; --no-mmproj-offload keeps the projector in host RAM."""
     if not extra_args:
