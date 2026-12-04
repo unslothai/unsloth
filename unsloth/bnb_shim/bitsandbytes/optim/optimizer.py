@@ -894,6 +894,7 @@ class Optimizer2State(Optimizer8bit):
             if not state[key].is_contiguous():
                 state[key] = _flat_state(state[key], p)
         config = self.get_config(gindex, pindex, group)
+        _refuse_unsupported(config)
         _check_dtypes(self.optimizer_name, p, grad)
         if self.optimizer_name == "ademamix":
             state["step"] += 1
@@ -1119,6 +1120,7 @@ class Optimizer1State(Optimizer8bit):
         if not state["state1"].is_contiguous():
             state["state1"] = _flat_state(state["state1"], p)
         config = self.get_config(gindex, pindex, group)
+        _refuse_unsupported(config)
         _check_dtypes(self.optimizer_name, p, grad)
         state["step"] += 1
         step = state["step"]
@@ -1148,6 +1150,16 @@ class Optimizer1State(Optimizer8bit):
             )  # fmt: skip
         else:
             lion_32bit_torch(p, grad, state["state1"], step, lr, beta1, beta2, weight_decay)
+
+
+def _refuse_unsupported(config):
+    """The constructors refuse max_unorm / skip_zeros; a per-parameter GlobalOptimManager override reaches update_step
+    instead, before any weight or state changes: refuse it there too rather than silently ignore it."""
+    if config.get("max_unorm", 0.0) > 0.0 or config.get("skip_zeros", False):
+        raise ValueError(
+            "Unsloth: max_unorm and skip_zeros need the bitsandbytes package; the stand-in "
+            "supports max_unorm=0.0, skip_zeros=False (also as a per-parameter override)."
+        )
 
 
 _NOTICED = set()
