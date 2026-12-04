@@ -5919,7 +5919,7 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
-_QWEN4_MTP_DRAFT_N_MAX = 1
+_QWEN4_MTP_DRAFT_N_MAX = 2
 
 
 def _is_qwen4_family(
@@ -5944,9 +5944,9 @@ def _mtp_default_draft_n_max(
     model_names: Iterable[Optional[str]] = (),
     header_names: Iterable[Optional[str]] = (),
 ) -> int:
-    """MTP draft depth when nothing names one: 2 on GPU, 3 on CPU, but Qwen4 drafts 1 everywhere. On RTX 5090,
-    M5 Max and RTX Spark, depth 1 was the fastest or tied: depth 3 lifts Qwen4 prose only 1.04-1.05x vs
-    1.20-1.22x at 1 (code 1.27-1.35x vs 1.28-1.30x), since later drafted tokens are rarely accepted."""
+    """MTP draft depth when nothing names one: 2 on GPU, 3 on CPU, but Qwen4 drafts 2 everywhere. Measured on
+    Qwen4, depth 2 beat 1 on Apple Silicon code (1.40x vs 1.33x) and datacenter GPU chat (216-219 vs 195-196
+    tok/s), while depths 3 and 4 were slower than 2 on every device tested."""
     if _is_qwen4_family(model_names, header_names):
         return _QWEN4_MTP_DRAFT_N_MAX
     return 2 if has_gpu else 3

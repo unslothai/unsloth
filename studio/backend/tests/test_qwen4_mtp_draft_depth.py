@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 drafts a fixed MTP depth on GPU and CPU alike when nothing names one. It is identified by its
+"""Qwen4 drafts MTP depth 2 on GPU and CPU alike (CPU was 3) when nothing names one. It is identified by its
 sampling-defaults family (id / repo / path) or a GGUF general.name starting with Qwen4, never by the qwen4exp
 architecture alone, which Qwen3.8-Flash-Next shares; that model and other families keep 2 on GPU / 3 on CPU.
 A user depth still wins. The launch argv, the load pricing and the memory estimate use the same default."""
@@ -46,8 +46,8 @@ FLASH_NEXT_IDS = [
 ]
 
 
-def test_qwen4_depth_is_one_or_two():
-    assert QWEN4_N in (1, 2)
+def test_qwen4_depth_is_two():
+    assert QWEN4_N == 2
 
 
 @pytest.mark.parametrize("has_gpu", [True, False])
