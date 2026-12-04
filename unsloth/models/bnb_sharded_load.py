@@ -13,9 +13,25 @@ import torch
 __all__ = [
     "bnb4_quantization",
     "is_linear4bit",
+    "meta_load_kwargs",
     "quantized_weights",
     "prequantized_skeleton",
 ]
+
+
+def meta_load_kwargs(kwargs):
+    """from_pretrained kwargs for a skeleton built on meta: hub kernels off. transformers 5.25+ turns
+    `use_kernels` on by default whenever the `kernels` package is installed, and kernelize refuses a model on
+    device 'meta'. transformers before 4.53 has no use_kernels (it would reach the model's __init__)."""
+    try:
+        import transformers
+        from packaging.version import Version
+        if Version(transformers.__version__) < Version("4.53.0"):
+            return dict(kwargs)
+    except Exception:
+        return dict(kwargs)
+    return dict(kwargs, use_kernels = False)
+
 
 _STAT_SUFFIXES = (
     "absmax",
@@ -198,6 +214,7 @@ def prequantized_skeleton(original, cls, name, args, kwargs, config, state_dict)
             "low_cpu_mem_usage",
         )
     }
+    kwargs = meta_load_kwargs(kwargs)
     with torch.random.fork_rng(devices = []), _no_missing_key_init():
         loaded = original(
             cls, None, *args, config = config, state_dict = state_dict, device_map = "meta", **kwargs
