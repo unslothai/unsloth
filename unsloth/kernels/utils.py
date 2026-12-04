@@ -1705,15 +1705,16 @@ def _memory_gbs(device):
     try:
         props = torch.cuda.get_device_properties(device)
         bus_bits = int(props.memory_bus_width)
-        # memory_clock_rate reads the current device (torch 2.10-2.14): swap lazily; torch.cuda.device creates contexts.
-        swap = torch.cuda.is_available()
-        if swap:
-            prev = torch.cuda._maybe_exchange_device(torch.cuda._get_device_index(device))
-        try:
+        index = torch.cuda._get_device_index(device, optional = True)
+        # memory_clock_rate reads the current device (torch 2.10-2.14). Switching to a GPU without a CUDA
+        # context would create one there (and torch's lazy switch back leaves that GPU current): unknown instead.
+        if not torch.cuda.is_available() or torch.cuda.current_device() == index:
             clock_khz = int(props.memory_clock_rate)
-        finally:
-            if swap:
-                torch.cuda._maybe_exchange_device(prev)
+        elif torch._C._cuda_hasPrimaryContext(index):
+            with torch.cuda.device(index):
+                clock_khz = int(props.memory_clock_rate)
+        else:
+            return None
     except Exception:
         return None
     if clock_khz <= 0 or bus_bits <= 0:
