@@ -78,7 +78,6 @@ import {
   type ReactElement,
   type ReactNode,
   memo,
-  useCallback,
   useDeferredValue,
   useEffect,
   useMemo,
@@ -1048,27 +1047,7 @@ export function ApiMonitorPage(): ReactElement {
   const serverUrl = usePlatformStore((s) => s.serverUrl);
   const cloudflareUrl = usePlatformStore((s) => s.cloudflareUrl);
   const lanUrls = usePlatformStore((s) => s.lanUrls);
-  const [configRequest, setConfigRequest] =
-    useState<ModelConfigHandoffRequest | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  const openFailedModelConfig = useCallback(
-    (request: ModelConfigHandoffRequest) => {
-      if (!mountedRef.current) {
-        return;
-      }
-      setConfigRequest(request);
-    },
-    [],
-  );
-  const runtime = useChatModelRuntime({
-    onOpenModelConfig: openFailedModelConfig,
-  });
+  const runtime = useChatModelRuntime();
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
   const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
   const loadedIsMlx = useChatRuntimeStore((s) => s.loadedIsMlx);
@@ -1096,6 +1075,8 @@ export function ApiMonitorPage(): ReactElement {
     residencyKey,
   });
   const [unloadError, setUnloadError] = useState<string | null>(null);
+  const [configRequest, setConfigRequest] =
+    useState<ModelConfigHandoffRequest | null>(null);
   const canEditSettings =
     !modelLoading && !unloading && residentHasRunSettings(resident);
 

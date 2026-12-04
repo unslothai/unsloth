@@ -33,6 +33,8 @@ import {
 import { isNpuModelId } from "@/features/npu/api";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import { persistReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
+import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import {
   loadedContextFields,
   type MlxKvQuant,
@@ -2938,20 +2940,11 @@ type ToolStatusEntry = {
 
 export type LoadedModelSummary = { id: string; quant?: string | null; checkpoint?: string };
 
-export interface FailedModelLoadTarget {
-  modelId: string;
-  loadId?: string | null;
-  displayName?: string | null;
-  ggufVariant: string | null;
-  isGguf: boolean;
-  isLora: boolean;
-  isDiffusion: boolean;
-  source: "hub" | "lora" | "exported" | "local";
-  isDownloaded: boolean;
-  nativePathToken?: string | null;
-  nativePathExpiresAtMs?: number | null;
-  error: string;
-}
+export type FailedModelLoad = {
+  id: string;
+  displayName?: string;
+  meta: ModelSelectorChangeMeta;
+};
 
 type ChatRuntimeStore = {
   settingsHydrated: boolean;
@@ -2978,8 +2971,8 @@ type ChatRuntimeStore = {
   modelsError: string | null;
   // Set only when a LOAD fails, so attach gates can tell it from "no model picked".
   lastModelLoadError: string | null;
-  /** Last local model whose load failed; lets Run settings expose Context Length pre-load for OOM recovery. */
-  failedModelLoad: FailedModelLoadTarget | null;
+  // Last local load that failed, so Run settings can edit its settings with nothing loaded.
+  failedModelLoad: FailedModelLoad | null;
   activeGgufVariant: string | null;
   /** Resident per status, not the picker; undefined until first read to avoid a flash. */
   residentCheckpoint: string | null | undefined;
@@ -3286,7 +3279,7 @@ type ChatRuntimeStore = {
   setHfToken: (token: string) => void;
   setModelsError: (error: string | null) => void;
   setLastModelLoadError: (error: string | null) => void;
-  setFailedModelLoad: (target: FailedModelLoadTarget | null) => void;
+  setFailedModelLoad: (failed: FailedModelLoad | null) => void;
   setCheckpoint: (
     modelId: string,
     ggufVariant?: string | null,

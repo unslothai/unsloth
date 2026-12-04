@@ -11,16 +11,15 @@ import {
   type ExternalConnectionRef,
   type ExternalModelOption,
   type LoraModelOption,
-  type ModelConfigHandoffRequest,
   type ModelOption,
   type ModelSelectorChangeMeta,
   type PerModelConfig,
   isServedByMlx,
   loadedContextFields,
   modelConfigHandoffForDestination,
-  requestModelConfigHandoff,
   resolveInitialConfig,
   resolveResidentInitialConfig,
+  SidebarFailedLoadConfig,
   SidebarModelConfig,
   ModelInfo,
   hubRepoIdFor,
@@ -3226,25 +3225,6 @@ export function ChatPage({
   const modelOperationInProgress = useChatRuntimeStore(
     (state) => state.modelLoading,
   );
-  const activePageRef = useRef(active);
-  activePageRef.current = active;
-  const searchRef = useRef(search);
-  searchRef.current = search;
-  const openFailedModelConfig = useCallback(
-    (request: ModelConfigHandoffRequest) => {
-      requestModelConfigHandoff(request);
-      if (activePageRef.current && !searchRef.current.compare) {
-        return;
-      }
-      const nextSearch = searchRef.current.compare
-        ? (viewBeforeCompareRef.current ?? lastNonCompareViewRef.current ?? {})
-        : { ...searchRef.current, compare: undefined };
-      void Promise.resolve(
-        navigate({ to: "/chat", search: nextSearch }),
-      ).catch(() => clearModelConfigHandoff(request.requestId));
-    },
-    [navigate],
-  );
   const {
     refresh,
     cancelLoadingForReplacement,
@@ -3261,7 +3241,7 @@ export function ChatPage({
     loadingModel,
     loadProgress,
     loadToastDismissed,
-  } = useChatModelRuntime({ onOpenModelConfig: openFailedModelConfig });
+  } = useChatModelRuntime();
   const prevConnectionsEnabledRef = useRef(connectionsEnabled);
   useEffect(() => {
     const turnedOff = prevConnectionsEnabledRef.current && !connectionsEnabled;
@@ -4607,32 +4587,18 @@ export function ChatPage({
     ],
   );
   const handleLoadFailedModel = useCallback(
-    (config: PerModelConfig) => {
+    (config: PerModelConfig, isDiffusion?: boolean) => {
       if (!failedModelLoad) return;
-      const nativeToken = failedModelLoad.nativePathToken ?? null;
-      const nativeExpiry = failedModelLoad.nativePathExpiresAtMs ?? null;
-      if (nativeToken && nativeExpiry != null && Date.now() >= nativeExpiry) {
-        toast.error("This local model file's access has expired.", {
-          description: "Re-select the model file to reload it.",
-        });
-        return;
-      }
-      handleCheckpointChange(failedModelLoad.modelId, {
-        source: failedModelLoad.source,
-        isLora: failedModelLoad.isLora,
-        loadId: failedModelLoad.loadId ?? undefined,
-        ggufVariant: failedModelLoad.ggufVariant ?? undefined,
-        nativePathToken: nativeToken ?? undefined,
-        nativePathExpiresAtMs: nativeExpiry,
-        isGguf: failedModelLoad.isGguf,
-        isDiffusion: failedModelLoad.isDiffusion,
-        isDownloaded: failedModelLoad.isDownloaded,
+      handleModelPickerChange(failedModelLoad.id, {
+        ...failedModelLoad.meta,
         config,
+        isDiffusion,
         forceReload: true,
       });
     },
-    [failedModelLoad, handleCheckpointChange],
+    [failedModelLoad, handleModelPickerChange],
   );
+  const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -5555,43 +5521,34 @@ export function ChatPage({
       </div>
 
       <ChatSettingsPanel
-        open={active && modelConfigRequest === null && settingsOpen}
+        open={runSettingsOpen}
         onOpenChange={(open) => {
           setSettingsOpen(open);
         }}
         modelConfig={
-          view.mode !== "compare" && !modelLoading ? (
-            activeModelConfig ? (
-              <SidebarModelConfig
-                modelId={inferenceCheckpoint}
-                ggufVariant={activeGgufVariant ?? null}
-                isGguf={activeModelIsGguf}
-                isLora={activeModelIsLora}
-                isDiffusion={activeModelIsDiffusion}
-                nativeContextLength={nativeContextLength}
-                loadedContextLength={loadedContextLength}
-                loadedConfig={activeModelConfig}
-                onReload={handleReloadActiveModel}
-              />
-            ) : failedModelLoad && !isExternalModelId(failedModelLoad.modelId) ? (
-              <SidebarModelConfig
-                modelId={failedModelLoad.modelId}
-                loadId={failedModelLoad.loadId ?? null}
-                displayName={failedModelLoad.displayName ?? null}
-                ggufVariant={failedModelLoad.ggufVariant}
-                isGguf={failedModelLoad.isGguf}
-                isLora={failedModelLoad.isLora}
-                isDiffusion={failedModelLoad.isDiffusion}
-                source={failedModelLoad.source}
-                isDownloaded={failedModelLoad.isDownloaded}
-                nativePathToken={failedModelLoad.nativePathToken ?? null}
-                nativeContextLength={null}
-                loadedContextLength={null}
-                loadedConfig={null}
-                failedLoadNotice={true}
-                onReload={handleLoadFailedModel}
-              />
-            ) : null
+          view.mode !== "compare" && activeModelConfig && !modelLoading ? (
+            <SidebarModelConfig
+              modelId={inferenceCheckpoint}
+              ggufVariant={activeGgufVariant ?? null}
+              isGguf={activeModelIsGguf}
+              isLora={activeModelIsLora}
+              isDiffusion={activeModelIsDiffusion}
+              nativeContextLength={nativeContextLength}
+              loadedContextLength={loadedContextLength}
+              loadedConfig={activeModelConfig}
+              onReload={handleReloadActiveModel}
+            />
+          ) : view.mode !== "compare" &&
+            runSettingsOpen &&
+            failedModelLoad &&
+            !modelLoading &&
+            !isExternalModel ? (
+            <SidebarFailedLoadConfig
+              id={failedModelLoad.id}
+              displayName={failedModelLoad.displayName}
+              meta={failedModelLoad.meta}
+              onLoad={handleLoadFailedModel}
+            />
           ) : null
         }
         modelInfo={

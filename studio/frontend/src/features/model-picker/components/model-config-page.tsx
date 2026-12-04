@@ -3108,10 +3108,8 @@ export function ModelConfigPage({
   const autoOpenForMlxFastVerify = servedByMlx && initialMlxFastVerify;
   const autoOpenForMlxOffload = servedByMlx && initialMlxOffload;
   const autoOpenForNpuFlm = targetIsNpu && initialNpuFlm;
-  // Opened to change an advanced field: show its section for this visit, leaving the saved switch alone.
-  const [revealForFocus, setRevealForFocus] = useState(
-    focusField === "advanced" || focusField === "parallelSlots",
-  );
+  // Opened to change one field: show its section for this visit, leaving the saved switch alone.
+  const [revealForFocus, setRevealForFocus] = useState(focusField != null);
   const onManagedEngine = ggufOnManagedEngine(
     target.isGguf,
     configState.engine,
@@ -3135,20 +3133,6 @@ export function ModelConfigPage({
   const maxSeqLengthInputRef = useRef<NumericValueInputHandle>(null);
   const gpuLayersInputRef = useRef<NumericValueInputHandle>(null);
   const moeLayersInputRef = useRef<NumericValueInputHandle>(null);
-  useEffect(() => {
-    if (focusField !== "contextLength") {
-      return;
-    }
-    // Next frame: the popover moves focus to itself after its children mount.
-    const frame = requestAnimationFrame(() => {
-      if (target.isGguf) {
-        contextInputRef.current?.focus();
-      } else {
-        maxSeqLengthInputRef.current?.focus();
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [focusField, target.isGguf]);
   const nativePathToken =
     target.meta.nativePathToken ??
     (isActiveModel ? activeNativePathToken : null);
