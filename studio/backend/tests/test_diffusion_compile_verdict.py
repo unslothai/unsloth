@@ -8,6 +8,7 @@ A fake clock stands in for the GPU: an eager forward costs ``eager_ms``, a compi
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -372,3 +373,30 @@ def test_a_new_prompt_length_takes_the_verdict_of_its_image_latent(stub, image_r
     assert set(module.paths) == {
         path
     }  # another latent records its own graph (warm-ups, capture): never eager
+
+
+def test_an_undecided_shape_times_the_real_compiled_step(stub):
+    """A shape that inherits its latent's eager route must still time the compiled step on its compiled side: timing the
+    inherited eager step there measured a tie (A100 Z-Image: 288.1 vs 287.7 ms) and gave those prompt lengths a
+    compiled verdict, sending them back to the slower compiled step."""
+    module, handle = _load(stub, 294.0, 337.0)
+    handle.length_varies = True
+    _render(handle, 9, pending = True)
+    _render(handle, 9)
+    assert [s["verdict"] for s in handle._cverdict.values()] == ["eager"]
+
+    def dict_steps(n, pending = False):
+        cg.note_render_steps([handle], n)
+        ctx = bgc.force_eager() if pending else contextlib.nullcontext()
+        with ctx:
+            for _ in range(n):
+                handle(_t((1, 16)), timestep = _t((1,)), return_dict = True)
+        cg.seal_lengths([handle])
+
+    dict_steps(
+        4
+    )  # a second shape's compiled timings come first: the compiled step, not the inherited eager one
+    dict_steps(4, pending = True)  # then its eager timings (a forced-eager render)
+    dict_steps(1)  # the boundary that judges it
+    verdicts = sorted((s["verdict"], s["compiled_ms"]) for s in handle._cverdict.values())
+    assert verdicts == [("eager", 337.0), ("eager", 337.0)]

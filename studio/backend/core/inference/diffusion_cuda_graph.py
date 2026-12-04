@@ -2088,14 +2088,15 @@ class GraphedForward:
         if state["verdict"] is not None or len(samples) >= want:
             return self._eager(args, kwargs)
         state[side + "_seen"] += 1
+        # A timed side runs exactly that side: never the eager route an undecided shape may take from its latent.
         if state[side + "_seen"] == 1:
-            return self._eager(args, kwargs)
+            return self._eager(args, kwargs, inherit = False)
         start = end = None
         with hold_off_capture() as safe:
             if safe:
                 start, end = _timing_events()
                 start.record()
-        out = self._eager(args, kwargs)
+        out = self._eager(args, kwargs, inherit = False)
         if start is not None:
             with hold_off_capture() as safe:
                 if safe:
@@ -2257,9 +2258,14 @@ class GraphedForward:
     def _placed_step(self, **step: Any) -> Any:
         return self.placed(self.orig, step)
 
-    def _eager(self, args: tuple, kwargs: dict) -> Any:
+    def _eager(
+        self,
+        args: tuple,
+        kwargs: dict,
+        inherit: bool = True,
+    ) -> Any:
         self.stats["eager_calls"] += 1
-        if self._verdict_says_eager(args, kwargs):
+        if inherit and self._verdict_says_eager(args, kwargs):
             # Every unrecorded path (``return_dict``, step cache, a cap hit, ...) lands here: the plain call is the
             # compiled one, so an eager-verdict shape takes the eager route here too, not only in ``__call__``.
             self.stats["compile_eager"] = self.stats.get("compile_eager", 0) + 1
