@@ -4466,6 +4466,21 @@ def _cast_fp8_dequantize_to_model_dtype(op_cls):
     if convert is None or getattr(convert, "_unsloth_model_dtype", False):
         return
 
+    def _target_dtype(model, name, layer):
+        try:
+            return model.get_parameter(name).dtype
+        except Exception:
+            pass
+        # A converter chain (fused MoE experts) keys its output by source pattern; the chain fills `layer`.
+        # Unscaled tensors there pass through in the checkpoint dtype: a float32 load kept bf16 experts.
+        if not layer:
+            return None
+        try:
+            target = model.get_parameter(layer).dtype
+        except Exception:
+            return None
+        return target if target.itemsize >= 2 else None
+
     @functools.wraps(convert)
     def cast_convert(self, input_dict, *args, **kwargs):
         import torch
@@ -4474,17 +4489,19 @@ def _cast_fp8_dequantize_to_model_dtype(op_cls):
         model = kwargs.get("model")
         if model is None or not isinstance(out, dict):
             return out
+        layer = kwargs.get("full_layer_name")
         for name, value in out.items():
-            tensor = value[0] if isinstance(value, list) and value else value
-            if not isinstance(tensor, torch.Tensor) or not tensor.is_floating_point():
+            tensors = value if isinstance(value, list) else [value]
+            if not tensors or not all(
+                isinstance(t, torch.Tensor) and t.is_floating_point() for t in tensors
+            ):
                 continue
-            try:
-                target = model.get_parameter(name).dtype
-            except Exception:
+            target = _target_dtype(model, name, layer)
+            if target is None or not target.is_floating_point:
                 continue
-            if target.is_floating_point and target != tensor.dtype:
-                tensor = tensor.to(target)
-                out[name] = [tensor] if isinstance(value, list) else tensor
+            if any(t.dtype != target for t in tensors):
+                tensors = [t if t.dtype == target else t.to(target) for t in tensors]
+                out[name] = tensors if isinstance(value, list) else tensors[0]
         return out
 
     cast_convert._unsloth_model_dtype = True
