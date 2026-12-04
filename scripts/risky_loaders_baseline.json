@@ -75,6 +75,22 @@
       "reason": "Iterates the fixed _UNREGISTERED_BLOCK_METADATA table of diffusers block classes."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_digest_gates.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "710692eca72a4492",
+      "count": 1,
+      "reason": "Imports a diffusers module named in the fixed GATES table."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_digest_gates.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "795e2d24db6ccf80",
+      "count": 1,
+      "reason": "Imports a Studio gating module named in the fixed GATES table (under core.inference)."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_flux2_rope.py",
       "rule": "dynamic-import",
       "sink": "import_module",
