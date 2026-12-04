@@ -7226,6 +7226,22 @@ def _unsloth_save_lora_gguf(
         if base_gguf:
             from .models.gguf_packed import lora_gguf_base_note, stamp_lora_gguf_base
             stamp_lora_gguf_base(partial_gguf, base_gguf, base_model_id)
+        else:
+            # Trained on the Hugging Face weights: target the fused tensors llama.cpp's converter writes.
+            try:
+                from .models.gguf_packed import fuse_hf_lora_gguf_halves
+                fused = fuse_hf_lora_gguf_halves(partial_gguf, model)
+            except Exception as error:
+                fused = 0
+                print(
+                    "Unsloth: could not merge the LoRA halves of fused GGUF tensors "
+                    f"({type(error).__name__}: {error}); llama.cpp may refuse this LoRA on a fused base GGUF."
+                )
+            if fused:
+                print(
+                    f"Unsloth: {fused} LoRA pairs target the fused GGUF tensors (attn_qkv_gate, ssm_beta_alpha, "
+                    "hc_*_down_inject) current llama.cpp converters write. UNSLOTH_LORA_GGUF_FUSE=0 keeps them split."
+                )
         _place_gguf_output(partial_gguf, out_gguf)
         if base_gguf:
             print(lora_gguf_base_note(base_gguf))
