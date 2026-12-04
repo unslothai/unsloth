@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Grouped multi-LoRA MoE runs the experts' own gate epilogue (transformers' ``_apply_gate``).
-
-DeepSeek V4, Step 3.7 and Bailing hybrid experts clamp gate and up before act_fn(gate) * up. The grouped
-parity probe samples four rows per adapter, which stay below the clamp, so a plain act_fn(gate) * up passed
-the probe and then gave unclamped outputs and gradients on every later row that crossed it.
-"""
+"""Grouped multi-LoRA MoE must run the experts' own clamped ``_apply_gate`` (probe rows stay below the clamp)."""
 
 from __future__ import annotations
 
@@ -28,7 +23,6 @@ DEVICE = torch.device("cuda" if has_real_cuda() else "cpu")
 
 
 def _dtype():
-    """float32 where the grouped GEMM takes it (CPU, sm90+), else bfloat16 / float16 through Zoo's Triton route."""
     for dtype in (torch.float32, torch.bfloat16, torch.float16):
         if DEVICE.type == "cuda" and dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
             continue
@@ -149,7 +143,6 @@ def _run(experts, hidden, index, weights):
 
 
 def _oracle(experts, hidden, index, weights, ids):
-    """float64, route by route, with each token's adapter folded into the expert weights."""
     base = experts.base_layer
     out = torch.zeros(hidden.shape, dtype = torch.float64)
     for t in range(T):
@@ -178,7 +171,6 @@ def test_grouped_clamps_like_a_float64_oracle(monkeypatch):
     out, _ = _run(experts, hidden, index, weights)
     assert experts.mode == "grouped"
     want = _oracle(experts, hidden.cpu(), index.cpu(), weights.cpu(), ids)
-    # Without the clamp the saturated rows reach hundreds; with it every output stays small.
     assert want.abs().max() < 10
     torch.testing.assert_close(out.cpu().double(), want, **_tol(dtype))
 
@@ -192,15 +184,13 @@ def test_grouped_matches_one_adapter_at_a_time(monkeypatch, model_type):
     experts = _wrapped(base, ids)
     hidden, index, weights = _inputs(dtype)
     out, grads = _run(experts, hidden, index, weights)
-    # Zoo runs Step 3.7 experts through its own backend under CUDA (the class carries _unsloth_own_apply_gate),
-    # which keeps them one adapter at a time; otherwise the grouped path must engage and clamp.
+    # Zoo flags its own Step 3.7 backend (_unsloth_own_apply_gate), which stays one adapter at a time.
     own_gate = getattr(type(base), "_unsloth_own_apply_gate", False)
     assert experts.mode == ("stash" if own_gate else "grouped")
     monkeypatch.setenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", "0")
     experts.mode = experts.peft_mode = None
     ref, ref_grads = _run(experts, hidden, index, weights)
     assert experts.mode != "grouped"
-    # The clamp keeps every output small; without it the saturated rows reach hundreds.
     assert ref.abs().max() < 10
     torch.testing.assert_close(out, ref, **_tol(dtype))
     for got, want in zip(grads, ref_grads):

@@ -1016,12 +1016,10 @@ def _grouped_disabled() -> bool:
 
 
 def _expert_gate(base, gate_up: torch.Tensor) -> torch.Tensor:
-    """The experts' own epilogue on the concatenated gate_up rows: transformers' ``_apply_gate`` when the class
-    defines one (DeepSeek V4, Step 3.7 and Bailing hybrid clamp gate and up before act_fn(gate) * up), else
-    act_fn(gate) * up. The parity probe samples a few rows, which rarely reach a clamp."""
-    apply_gate = getattr(type(base), "_apply_gate", None)
+    # The class's own epilogue (DeepSeek V4 / Step 3.7 / Bailing clamp); the parity probe rarely hits a clamp.
+    apply_gate = getattr(base, "_apply_gate", None)
     if callable(apply_gate):
-        return apply_gate(base, gate_up)
+        return apply_gate(gate_up)
     gate, up = gate_up.chunk(2, dim = -1)
     return base.act_fn(gate) * up
 
