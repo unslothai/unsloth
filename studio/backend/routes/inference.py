@@ -23449,7 +23449,6 @@ async def check_transformers_upgrade_route(
     if requires_trust_remote_code and transformers_upgrade is not None:
         try:
             from utils.transformers_version import _load_config_json, config_maps_custom_config
-
             configs = await asyncio.to_thread(
                 _offline_guarded,
                 targets,

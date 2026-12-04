@@ -817,7 +817,13 @@ class TestInstallLatestTransformers:
 
 
 class TestCompatPlan:
-    def _patch_env(self, monkeypatch, requires, installed, package_requires = None):
+    def _patch_env(
+        self,
+        monkeypatch,
+        requires,
+        installed,
+        package_requires = None,
+    ):
         monkeypatch.setattr(tl, "_fetch_requires_dist", lambda v: requires)
         package_requires = package_requires or {}
         monkeypatch.setattr(
@@ -915,7 +921,12 @@ class TestCompatPlan:
         "pyyaml": "6.0.3",
     }
 
-    def _patch_5_26(self, monkeypatch, env = None, package_requires = None):
+    def _patch_5_26(
+        self,
+        monkeypatch,
+        env = None,
+        package_requires = None,
+    ):
         self._patch_env(
             monkeypatch,
             self._REQUIRES_5_26,
@@ -955,7 +966,9 @@ class TestCompatPlan:
         monkeypatch.setattr(
             tl,
             "_fetch_package_requires",
-            lambda name, v: None if name == "kernels" else self._PACKAGE_REQUIRES_5_26.get(name, []),
+            lambda name, v: None
+            if name == "kernels"
+            else self._PACKAGE_REQUIRES_5_26.get(name, []),
         )
         extras, blockers = tl.compat_plan("5.26.0")
         assert len(blockers) == 1 and blockers[0].startswith("kernels<0.20,>=0.19.1 (")
