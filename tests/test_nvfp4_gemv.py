@@ -27,7 +27,7 @@ def live_env(N, monkeypatch):
     # nvfp4 reads its flags once per process; these tests flip them between calls.
     monkeypatch.setattr(N, "_fused_env", N._read_fused_env)
     monkeypatch.setattr(N, "_GEMV_ENV", None)
-    monkeypatch.setattr(N, "_GEMV_BROKEN", False)
+    monkeypatch.setattr(N, "_GEMV_BROKEN", set())
     monkeypatch.delenv("UNSLOTH_NVFP4_FUSED", raising = False)
     monkeypatch.delenv("UNSLOTH_NVFP4_FUSED_MAX_ROWS", raising = False)
     monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", "8")
@@ -256,3 +256,55 @@ def test_config_table_is_consistent(N):
         assert rows == sorted(rows) and rows[-1] >= N._GEMV_ROW_CAP.get(capability, 0)
         for _, (R, BN, BK, warps) in buckets:
             assert R in (1, 2, 4, 8) and BK % 16 == 0 and warps in (2, 4, 8)
+
+
+@pytest.mark.parametrize("dtype", _dtypes())
+@pytest.mark.parametrize("M", [1, 2, 4])
+def test_negative_view_reads_its_logical_values(N, live_env, monkeypatch, dtype, M):
+    # -x as a view (neg bit, unit stride): the raw launch must not read the un-negated storage.
+    packed, scale, gs = _random_nvfp4(64, 256, seed = M)
+    base = torch.randn(M, 256, device = "cuda", dtype = dtype)
+    X = torch._neg_view(base)
+    assert X.is_neg() and X.stride(-1) == 1
+    Y = _gemv(N, X, packed, scale, gs)
+    want = _gemv(N, -base, packed, scale, gs)
+    assert torch.equal(Y, want)
+    assert torch.equal(N._nvfp4_matmul_fwd(X, packed, scale, gs), want)
+    D = _dense(N, X.resolve_neg(), packed, scale, gs, monkeypatch, live_env)
+    assert (Y.float() - D.float()).abs().max() <= 0.02 * D.float().abs().max()
+    # Backward reads grad the same way.
+    G = torch._neg_view(torch.randn(M, 64, device = "cuda", dtype = dtype))
+    assert torch.equal(
+        N._nvfp4_matmul_bwd(G, packed, scale, gs),
+        N._nvfp4_matmul_bwd(G.resolve_neg(), packed, scale, gs),
+    )
+
+
+def test_bf16_on_pre_sm80_never_takes_the_gemv(N):
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X = torch.randn(2, 256, device = "cuda", dtype = torch.bfloat16)
+    assert N._gemv_ok(X, packed, scale, gs) == (torch.cuda.get_device_capability() >= (8, 0))
+
+
+def test_failed_launch_keeps_the_gemv_for_other_dtypes_and_tiles(N, live_env, monkeypatch):
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X1 = torch.randn(1, 256, device = "cuda", dtype = torch.float16)
+    X8 = torch.randn(8, 256, device = "cuda", dtype = torch.float16)
+    real = N._nvfp4_gemv_rows_kernel
+
+    class BrokenOnce:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                raise RuntimeError("out of resources")
+
+            return launch
+
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", BrokenOnce())
+    N._nvfp4_matmul_fwd(X8, packed, scale, gs)
+    assert N._GEMV_BROKEN == {N._gemv_key(X8, 8)}
+    assert not N._gemv_ok(X8, packed, scale, gs)
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", real)
+    if N._gemv_key(X1, 1) != N._gemv_key(X8, 8):  # another tile of the same dtype still runs
+        _gemv(N, X1, packed, scale, gs)
+    if torch.cuda.get_device_capability() >= (8, 0):  # and so does the other dtype
+        _gemv(N, X8.bfloat16(), packed, scale, gs)

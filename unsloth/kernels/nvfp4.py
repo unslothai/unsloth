@@ -718,7 +718,13 @@ _GEMV_MAX_ROWS = 8
 # Rows up to which the GEMV beat main's route on Qwen3-1.7B / 8B layer shapes; unlisted GPUs keep their route.
 _GEMV_ROW_CAP = {(7, 5): 8, (8, 0): 2, (8, 9): 2, (12, 0): 2}
 _GEMV_ENV = None
-_GEMV_BROKEN = False
+# (device index, dtype, tile config) whose launch failed: that combination keeps main's route; other dtypes, devices
+# and tiles keep the GEMV.
+_GEMV_BROKEN = set()
+
+
+def _gemv_key(X, M):
+    return (X.get_device(), X.dtype, _gemv_config(M, X.device))
 
 
 def _gemv_env():
@@ -736,7 +742,10 @@ def _gemv_env():
 
 
 def _gemv_ok(X, packed, scale, global_scale):
-    if _GEMV_BROKEN or _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
+    if _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
+        return False
+    # The GEMV's bf16 conversions need sm80 (Triton cannot assemble them for T4), as on the fused route.
+    if X.dtype == torch.bfloat16 and _device_capability(X.get_device()) < (8, 0):
         return False
     mode, fused_rows = _fused_env()
     if mode in _FUSED_OFF or mode in _FUSED_FORCE:
@@ -754,6 +763,8 @@ def _gemv_ok(X, packed, scale, global_scale):
         if _GEMV_OLD_TRITON:
             cap = min(cap, _GEMV_OLD_TRITON_MAX_ROWS)
     if not (0 < rows <= cap):
+        return False
+    if _GEMV_BROKEN and _gemv_key(X, rows) in _GEMV_BROKEN:
         return False
     return (
         packed.device == X.device
@@ -797,7 +808,7 @@ def _gemv_config(M, device):
 def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
     K = X.shape[-1]
     N = packed.shape[0]
-    X2 = X.reshape(-1, K)
+    X2 = X.reshape(-1, K).resolve_neg()
     if X2.stride(-1) != 1:
         X2 = X2.contiguous()
     M = X2.shape[0]
@@ -821,9 +832,8 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
     except Exception as error:
         if type(error).__module__.startswith("torch._dynamo"):
             raise
-        # Triton compile / resource errors raise before launch: disable the route and keep main's.
-        global _GEMV_BROKEN
-        _GEMV_BROKEN = True
+        # Triton compile / resource errors raise before launch: keep main's route for this device, dtype and tile.
+        _GEMV_BROKEN.add(_gemv_key(X2, M))
         print(f"Unsloth: NVFP4 decode GEMV failed ({error!r}); using the previous route.")
         return None
     _GEMV_CALLS["fwd"] += 1
@@ -1012,6 +1022,8 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
 def _nvfp4_matmul_fwd(
     X: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
+    # The raw launches read storage through strides: a negative view (-x) must be materialized first.
+    X = X.resolve_neg()
     if _FLASHINFER is not False:
         Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
         if Y is not None:
@@ -1034,6 +1046,7 @@ def _nvfp4_matmul_fwd(
 def _nvfp4_matmul_bwd(
     grad: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
+    grad = grad.resolve_neg()
     # create_graph: the raw launch has no autograd history, so differentiate through the dense matmul.
     if not (grad.requires_grad and torch.is_grad_enabled()) and _fused_ok(
         grad, packed, scale, global_scale, packed.shape[0], dx = True
