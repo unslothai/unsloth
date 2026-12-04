@@ -587,14 +587,23 @@ def _is_geforce(index) -> bool:
 
 
 def _single_cuda_device(model):
-    """The one CUDA device holding every parameter (embeddings and norms too, not only Linears), else None."""
+    """The one CUDA device holding every Linear and GPU parameter, else None; host-offloaded embeddings may stay."""
     device_map = getattr(model, "hf_device_map", None)
-    if isinstance(device_map, dict) and len({str(v) for v in device_map.values()}) > 1:
-        return None
+    if isinstance(device_map, dict):
+        gpus = {str(v) for v in device_map.values() if str(v) not in ("cpu", "disk", "meta")}
+        if len(gpus) > 1:
+            return None
+    linears = {
+        id(m.weight)
+        for m in model.modules()
+        if isinstance(m, torch.nn.Linear) and m.weight is not None
+    }
     device = None
     for param in model.parameters():
         if param.device.type != "cuda":
-            return None
+            if id(param) in linears:
+                return None
+            continue
         if device is None:
             device = param.device
         elif param.device != device:
@@ -603,7 +612,7 @@ def _single_cuda_device(model):
 
 
 def _host_ram_available():
-    """Bytes this process can still allocate on the host: cgroup limits and Windows commit headroom included."""
+    """Host bytes this process can still allocate (cgroup limit, Windows commit headroom)."""
     try:
         from unsloth_zoo.memory_budget import host_memory_bytes
         return int(host_memory_bytes()[1])
@@ -620,8 +629,7 @@ def _cuda_free_bytes(index):
 
 
 def _int8_attach_peak_bytes(model):
-    """VRAM one Linear's conversion holds beside its still resident 16-bit master: int8 codes [N, K] plus the fp32
-    cast, rotated copy and rounding temporaries of a 4096-row chunk (int8_lora.quantize_weight)."""
+    """Largest Linear's quantize_weight peak beside its resident master: int8 codes plus 4 fp32 chunk temporaries."""
     head = None
     try:
         head = model.get_output_embeddings()
@@ -722,8 +730,7 @@ def int8_lora_auto_reason(
     need = _linear_master_bytes(model) + _INT8_LORA_AUTO_HOST_MARGIN
     if available < need:
         return f"{available / 2**30:.1f} GiB free host RAM, the 16-bit masters need {need / 2**30:.1f} GiB"
-    # Each Linear quantizes before its master leaves the GPU: that transient must fit, or setup would OOM where
-    # the 16-bit LoRA trains.
+    # Each Linear quantizes before its master leaves the GPU: setup must not OOM where 16-bit LoRA trains.
     try:
         free_vram = _cuda_free_bytes(index)
     except Exception:

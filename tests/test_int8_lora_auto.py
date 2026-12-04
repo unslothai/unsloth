@@ -252,15 +252,27 @@ def test_split_placements_are_not_one_device():
 
     with FakeTensorMode():
         model = torch.nn.Sequential(
+            torch.nn.Embedding(8, 8, device = "cuda:0"),
+            torch.nn.Linear(8, 8, device = "cuda:1", dtype = torch.bfloat16),
+        )
+        host_embedding = torch.nn.Sequential(
             torch.nn.Embedding(8, 8), torch.nn.Linear(8, 8, device = "cuda:1", dtype = torch.bfloat16)
+        )
+        host_linear = torch.nn.Sequential(
+            torch.nn.Embedding(8, 8, device = "cuda:1"), torch.nn.Linear(8, 8, dtype = torch.bfloat16)
         )
         same = torch.nn.Sequential(
             torch.nn.Embedding(8, 8, device = "cuda:1"),
             torch.nn.Linear(8, 8, device = "cuda:1", dtype = torch.bfloat16),
         )
     assert _REAL_SINGLE_CUDA_DEVICE(model) is None
+    # offload_embedding moves the input embedding to host RAM before this runs: still one GPU.
+    assert _REAL_SINGLE_CUDA_DEVICE(host_embedding) == torch.device("cuda", 1)
+    assert _REAL_SINGLE_CUDA_DEVICE(host_linear) is None
     assert _REAL_SINGLE_CUDA_DEVICE(same) == torch.device("cuda", 1)
     same.hf_device_map = {"0": 1, "1": "cpu"}
+    assert _REAL_SINGLE_CUDA_DEVICE(same) == torch.device("cuda", 1)
+    same.hf_device_map = {"0": 1, "1": 0}
     assert _REAL_SINGLE_CUDA_DEVICE(same) is None
 
 
