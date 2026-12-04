@@ -449,7 +449,7 @@ export function useRagDocuments(
     };
   }, [workScopeId]);
 
-  // A KB upload has no row until it lands: count it until a list read after it publishes.
+  // A KB upload has no row until it lands: count it until a list read after it publishes or retries run out.
   const [kbUploads, setKbUploads] = useState(0);
   const kbScopeId = scope?.type === "kb" ? scope.kbId : null;
   useEffect(() => {
@@ -464,13 +464,19 @@ export function useRagDocuments(
         return;
       const ticket = ++latest;
       if (knowledgeBaseUploadCount(kbScopeId) > 0) return read();
-      while (live && ticket === latest) {
+      for (let attempt = 0; attempt < REFRESH_RETRIES; attempt += 1) {
         const requestId = refreshSeq.current + 1;
         const ok = await refresh({ quiet: true, silentErrors: true });
         if (!live || ticket !== latest) return;
-        if (ok && refreshSeq.current === requestId) return read();
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (
+          (ok && refreshSeq.current === requestId) ||
+          attempt === REFRESH_RETRIES - 1
+        )
+          break;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+        if (!live || ticket !== latest) return;
       }
+      read();
     };
     window.addEventListener(KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT, onChanged);
     return () => {

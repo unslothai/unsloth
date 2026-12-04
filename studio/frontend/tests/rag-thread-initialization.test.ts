@@ -34,7 +34,6 @@ function harness(
     storedIds?: string[];
     row?: AnnouncedRow;
     ragSource?: { type: "thread" } | { type: "kb"; kbId: string };
-    indexing?: (scope: { type: string; kbId?: string } | null) => boolean;
   } = {},
 ) {
   let initialized = options.initialized ?? false;
@@ -56,7 +55,6 @@ function harness(
   let threadReads = 0;
   const announce: Array<(detail: { thread?: AnnouncedRow }) => void> = [];
   const scopes: unknown[] = [];
-  const indexingReports: boolean[] = [];
   const itemId = options.itemId ?? ID;
   const storedIds = new Set(options.storedIds ?? []);
   const state = {
@@ -113,10 +111,7 @@ function harness(
     getState: () => nativeState,
   });
   const { ThreadDocumentsBar } = loadWithStubs<{
-    ThreadDocumentsBar: (props: {
-      threadId: string | null;
-      onIndexingChange?: (active: boolean) => void;
-    }) => StubElement;
+    ThreadDocumentsBar: (props: { threadId: string | null }) => StubElement;
   }>(
     new URL(
       "../src/features/rag/components/thread-documents-bar.tsx",
@@ -280,9 +275,7 @@ function harness(
           ...(scopes.push(scope), {}),
           documents: [],
           uploading: false,
-          hasIndexing:
-            options.indexing?.(scope as { type: string; kbId?: string } | null) ??
-            false,
+          hasIndexing: false,
           loading: false,
           upload: async (_files: unknown, resolve: () => Promise<Scope>) => {
             try {
@@ -300,7 +293,6 @@ function harness(
     cursor = 0;
     tree = ThreadDocumentsBar({
       threadId: options.propId === undefined ? ID : options.propId,
-      onIndexingChange: (active) => indexingReports.push(active),
     });
     effects.splice(0).forEach((effect) => {
       const cleanup = (effect as () => unknown)();
@@ -318,7 +310,6 @@ function harness(
     uploads,
     errors,
     toasts,
-    indexingReports,
     dismissed,
     adopted,
     unmount() {
@@ -618,18 +609,4 @@ test("leaving the chat dismisses a drop's offer, whose Add could no longer open 
   assert.deepEqual(app.dismissed, []);
   app.unmount();
   assert.deepEqual(app.dismissed, [0]);
-});
-
-test("the selected knowledge base indexing holds the send; another knowledge base does not", async () => {
-  const kbX = (scope: { type: string; kbId?: string } | null) =>
-    scope?.type === "kb" && scope.kbId === "kb-x";
-  const selected = harness({ ragSource: { type: "kb", kbId: "kb-x" }, indexing: kbX });
-  selected.render();
-  await flush();
-  assert.equal(selected.indexingReports.at(-1), true);
-
-  const other = harness({ ragSource: { type: "kb", kbId: "kb-y" }, indexing: kbX });
-  other.render();
-  await flush();
-  assert.equal(other.indexingReports.at(-1), false);
 });

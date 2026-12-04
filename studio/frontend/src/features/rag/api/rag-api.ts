@@ -213,13 +213,12 @@ export function uploadKnowledgeBaseDocument(
   ocr?: boolean,
   caption?: boolean,
 ): Promise<DocumentUploadResult> {
-  noteKnowledgeBaseUpload(kbId, 1);
   return ragUpload(
     `/knowledge-bases/${encodeURIComponent(kbId)}/documents`,
     file,
     ocr,
     caption,
-  ).finally(() => noteKnowledgeBaseUpload(kbId, -1));
+  );
 }
 
 export async function listThreadDocuments(
