@@ -364,16 +364,21 @@ def engine_problem(binary: str) -> Optional[str]:
     problem: Optional[str] = None
     # Not a clean-exit probe: old builds print their help and exit 1.
     if not sd_cpp_binary_identifies(binary):
+        # A timeout looks the same as a loader failure here, so only sd_cpp_binary_identifies' own memo keeps it.
+        decisive = False
         problem = (
             f"The stable-diffusion.cpp server at {binary} does not start on this machine (often a CUDA runtime "
             "it was not built for). Set up Restyle again, or point SD_SERVER_PATH at a build that runs here."
         )
-    elif sd_cpp_accelerator_device_verdict(binary) is False:
-        problem = (
-            f"The stable-diffusion.cpp server at {binary} is a CPU-only build, and Restyle needs a GPU build. "
-            "Set up Restyle again, or point SD_SERVER_PATH at a GPU build."
-        )
-    if key is not None:
+    else:
+        verdict = sd_cpp_accelerator_device_verdict(binary)
+        decisive = verdict is not None
+        if verdict is False:
+            problem = (
+                f"The stable-diffusion.cpp server at {binary} is a CPU-only build, and Restyle needs a GPU build. "
+                "Set up Restyle again, or point SD_SERVER_PATH at a GPU build."
+            )
+    if key is not None and decisive:
         _ENGINE_PROBE_CACHE[key] = problem
     return problem
 

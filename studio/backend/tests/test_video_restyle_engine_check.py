@@ -105,3 +105,14 @@ def test_old_build_that_exits_1_on_help_still_counts_as_starting(server, monkeyp
     )
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda binary, *args: _CUDA_LISTING)
     assert vr.engine_problem(str(server)) is None
+
+
+@pytest.mark.parametrize("runs, listing", [(False, ""), (True, "no tabs here")])
+def test_indeterminate_probe_is_asked_again(server, monkeypatch, runs, listing):
+    calls: list = []
+    _probe(monkeypatch, runs = runs, listing = listing, calls = calls)
+    vr.engine_problem(str(server))
+    first = len(calls)
+    vr.engine_problem(str(server))
+    assert len(calls) == 2 * first
+
