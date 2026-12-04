@@ -45,7 +45,11 @@ CUDA error: an illegal memory access was encountered
 #5  0x00007f in ggml_abort () from libggml-base.so.1"""
 
 
-def _replay(tmp_path, outcomes):
+def _replay(
+    tmp_path,
+    outcomes,
+    envs = None,
+):
     """Each spawn takes the next (exit code, output) from ``outcomes``; past the end, healthy."""
     backend, gguf = placement._backend_non_vulkan(tmp_path, memory = [(0, 24_000, 24_576)])
     mmproj = placement._write_gguf(tmp_path / "mmproj.gguf", architecture = "clip")
@@ -56,6 +60,8 @@ def _replay(tmp_path, outcomes):
         if not cmd or str(cmd[0]) != "/fake/llama-server":
             return placement._REAL_POPEN(cmd, **kwargs)
         spawned.append(list(cmd))
+        if envs is not None:
+            envs.append(dict(kwargs.get("env") or {}))
         rc, out = outcomes[len(spawned) - 1] if len(spawned) <= len(outcomes) else (None, "")
         return type(
             "Process",
@@ -125,3 +131,15 @@ def test_a_failed_flash_attention_off_retry_hands_it_back(tmp_path):
 def test_the_projector_oom_reads_as_out_of_memory():
     assert LlamaCppBackend._is_gpu_memory_start_failure(PROJECTOR_OOM_ABORT)
     assert not LlamaCppBackend._is_gpu_memory_start_failure(FLASH_KERNEL_ABORT)
+
+
+def test_the_hand_back_restores_the_env_the_flash_attention_off_rung_dropped(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_V", "q8_0")
+    envs = []
+    spawned = _replay(
+        tmp_path, [(-6, FLASH_KERNEL_ABORT), (1, COMPUTE_OOM), (1, COMPUTE_OOM)], envs = envs
+    )
+    assert len(spawned) >= 3, spawned
+    assert envs[0].get("LLAMA_ARG_CACHE_TYPE_V") == "q8_0", envs[0]
+    assert "LLAMA_ARG_CACHE_TYPE_V" not in envs[1], envs[1]
+    assert all(e.get("LLAMA_ARG_CACHE_TYPE_V") == "q8_0" for e in envs[2:]), envs[2:]

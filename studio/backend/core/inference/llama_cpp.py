@@ -6371,6 +6371,14 @@ def _spec_start_failure(output: str) -> tuple[str, str]:
 _COMPUTE_BUFFER_ALLOC_FAILED_RE = re.compile(
     r"failed to allocate compute (?:pp )?buffers", re.IGNORECASE
 )
+# Env the FA-off rung may pop (_drop_env_flash_attn, _drop_env_quantized_v_cache).
+_FLASH_OFF_ENV_KEYS = (
+    "LLAMA_ARG_FLASH_ATTN",
+    "LLAMA_ARG_CACHE_TYPE_K",
+    "LLAMA_ARG_CACHE_TYPE_V",
+    "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K",
+    "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V",
+)
 # Frames and log prefixes of the vision projector loader (libmtmd / clip).
 _PROJECTOR_LOAD_RE = re.compile(r"\bmtmd_|\bclip_|clip\.cpp|clip_model_loader", re.IGNORECASE)
 
@@ -37030,6 +37038,8 @@ class LlamaCppBackend:
                         else None
                     )
                     _pre_flash_cmd = list(_last_spawn_cmd)
+                    # The FA-off rung pops these; a hand-back restores them with the argv.
+                    _pre_flash_env = {k: env[k] for k in _FLASH_OFF_ENV_KEYS if k in env}
                     if _fa_cmd is not None:
                         logger.warning(
                             "llama-server hard-crashed at startup (exit %s) with "
@@ -37074,6 +37084,7 @@ class LlamaCppBackend:
                             )
                             cmd = _pre_flash_cmd
                             _last_spawn_cmd = list(_pre_flash_cmd)
+                            env.update(_pre_flash_env)
                             _flash_attn_known_off = False
 
                 # MTP from Unsloth's spec flags or the user's (extra_args
