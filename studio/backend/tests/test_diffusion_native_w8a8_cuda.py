@@ -973,3 +973,41 @@ def test_uncompiled_forward_takes_the_eager_route_ahead_of_the_compiled_rows(eag
     monkeypatch.setattr(type(m), "_cuda_eager_on", lambda self, x: True)
     stock = m._forward_int_mm(m._rotate(x))
     assert torch.equal(m(x), stock) and not fused
+
+
+def test_eager_route_ready_needs_both_kernels_and_the_switch(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(cr, "_capturing", lambda index: False)
+    probed = {"rotq": True}
+
+    def fake_prepare(device = None):
+        if probed["rotq"]:
+            cr._STATE["tiles"][device.index] = ((64, 256, 4, 2), ())
+        return probed["rotq"]
+
+    monkeypatch.setattr(cr, "prepare", fake_prepare)
+    monkeypatch.setitem(cr._STATE, "gemm_op", object())
+    cr._STATE["tiles"], cr._STATE["gemm"] = {}, {0: True}
+    assert cr.eager_route_ready(0)
+    for env in ("UNSLOTH_NATIVE_INT8_GEMM", "UNSLOTH_NATIVE_INT8_ROTQ"):
+        monkeypatch.setenv(
+            env, "0"
+        )  # cached verdicts stay True; the switch set afterwards still wins
+        assert not cr.eager_route_ready(0)
+        monkeypatch.delenv(env)
+    assert cr.eager_route_ready(0)
+    cr._STATE["gemm"] = {0: False}  # rotation + quant only: AUTO keeps bf16
+    assert not cr.eager_route_ready(0)
+    cr._STATE["gemm"] = {0: True}
+    probed["rotq"] = False
+    cr._STATE["tiles"] = {}
+    assert not cr.eager_route_ready(0)
+    probed["rotq"] = True
+    monkeypatch.setenv("UNSLOTH_NATIVE_INT8_EAGER", "0")
+    assert not cr.eager_route_ready(0)
+    monkeypatch.delenv("UNSLOTH_NATIVE_INT8_EAGER")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert not cr.eager_route_ready(0)

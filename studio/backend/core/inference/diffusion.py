@@ -3569,24 +3569,6 @@ def _defer_tiling_to_decode(
     return restore_all
 
 
-def _chain_restores(
-    first: Optional[Callable[[], None]], then: Optional[Callable[[], None]]
-) -> Optional[Callable[[], None]]:
-    """One restore running ``first`` (the later release) and then ``then``; None when both are None."""
-    if first is None:
-        return then
-    if then is None:
-        return first
-
-    def restore() -> None:
-        try:
-            first()
-        finally:
-            then()
-
-    return restore
-
-
 def _tile_for_verdict(
     pipe: Any,
     verdict: Any,
@@ -4157,6 +4139,7 @@ def _edit_vae_park_credit(
 def _chain_restores(
     first: Optional[Callable[[], None]], second: Optional[Callable[[], None]]
 ) -> Optional[Callable[[], None]]:
+    """One restore running ``first`` (the later release) and then ``second``; None when both are None."""
     if first is None:
         return second
     if second is None:
@@ -4943,6 +4926,62 @@ def _auto_quant_eager_reason(
     if prequant_path and local_prequant_path_ready(prequant_path):
         return None
     return reason
+
+
+# (family, NVIDIA capability) pairs where AUTO's streamed uncompiled int8 was measured faster than streamed bf16 and
+# within the image AUTO INT8 bar (LPIPS <= 0.10 vs bf16, diffusion_families). Other pairs keep bf16 until measured.
+_AUTO_STREAMED_EAGER_INT8 = frozenset(
+    {
+        ("flux.3-klein", (8, 9)),
+        ("qwen-image-2.1", (8, 9)),
+    }
+)
+
+
+def _auto_streamed_eager_int8_reason(
+    target: Any, fam: Any, memory_mode: Optional[str], speed_mode: Optional[str]
+) -> Optional[str]:
+    """Why AUTO takes native int8 W8A8 for a Low VRAM load this process cannot compile, or None (bf16, as before).
+    Only where both eager kernels probe bit-exact on the card; a compiling process keeps its own AUTO pick."""
+    if normalize_memory_mode(memory_mode) != MEMORY_MODE_LOW_VRAM:
+        return None
+    if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
+        SPEED_DEFAULT,
+        SPEED_MAX,
+    ):
+        return None
+    if getattr(target, "device", None) != "cuda" or getattr(target, "backend", "cuda") != "cuda":
+        return None
+    try:
+        import torch
+
+        if getattr(target, "dtype", None) != torch.bfloat16:
+            return None
+        cap = _auto_bf16_capability(target)
+        if (
+            str(getattr(fam, "name", None) or ""),
+            tuple(cap or ()),
+        ) not in _AUTO_STREAMED_EAGER_INT8:
+            return None
+        if compile_eligible(target, is_gguf = False, family = fam, probe = False):
+            return None
+        if (
+            native_quant_scheme(target, TQ_INT8, family = getattr(fam, "name", None), offload = True)
+            != TQ_INT8
+        ):
+            return None
+        from .diffusion_native_quant import int8_rotation_group
+        from .diffusion_native_w8a8_cuda import eager_route_ready
+
+        # the build must make rotated W8A8 layers: weight-only or unrotated int8 never takes the eager route
+        if not native_int8_act(target) or int8_rotation_group() <= 0:
+            return None
+
+        if not eager_route_ready(getattr(target, "ordinal", None)):
+            return None
+    except Exception:  # noqa: BLE001 - unanswerable keeps bf16
+        return None
+    return "Low VRAM streams the denoiser and this process cannot compile; the uncompiled int8 W8A8 route is faster here"
 
 
 def _uninstall_fused_dit_patches() -> None:
@@ -11155,6 +11194,22 @@ class DiffusionBackend:
                         rdna_auto_w8a8,
                     )
                     transformer_quant = TQ_INT8
+                auto_stream_int8 = (
+                    _auto_streamed_eager_int8_reason(target, fam, memory_mode, speed_mode)
+                    if rdna_auto_w8a8 is None
+                    and transformer_quant == TQ_AUTO
+                    and kind == "pipeline"
+                    and pipeline_seed_scheme is None
+                    and not _has_active_lora(loras)
+                    else None
+                )
+                if auto_stream_int8 is not None:
+                    logger.info(
+                        "diffusion.transformer_quant: auto picks native int8 W8A8 (%s; UNSLOTH_NATIVE_INT8_EAGER=0 "
+                        "keeps bf16)",
+                        auto_stream_int8,
+                    )
+                    transformer_quant = TQ_INT8
                 # An explicit int8 request compiles from render 1 when the denoiser stays resident; W8A8 only where the
                 # family's AUTO or explicit table measured it faster (weight-only int8 elsewhere).
                 rdna_explicit_int8 = (
@@ -11185,7 +11240,7 @@ class DiffusionBackend:
                 native_offload_scheme = (
                     native_quant_scheme(
                         target,
-                        transformer_quant_pinned,
+                        TQ_INT8 if auto_stream_int8 is not None else transformer_quant_pinned,
                         family = getattr(fam, "name", None),
                         offload = True,
                     )

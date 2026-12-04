@@ -6124,7 +6124,7 @@ def release_resident_groups(
                         continue
                     # Recorded before demoting: a release that fails part way is still re-pinned by ``restore``.
                     streamed.add(id(member))
-                    by_module.setdefault(module, set()).add(id(member))
+                    by_module.setdefault(id(module), set()).add(id(member))
                     _release_group(member)
                     _release_group_range(module, member)
                     left -= int(getattr(member, "_unsloth_resident_bytes", 0))
@@ -6145,7 +6145,7 @@ def release_resident_groups(
                 reason,
             )
         restore.released_mib = (int(need_mib) * 1024 * 1024 - left) >> 20  # take_deferred_restore
-        restore.parts = [(module, frozenset(by_module.get(module, ()))) for module in released]
+        restore.parts = [(module, frozenset(by_module.get(id(module), ()))) for module in released]
         restore.encoders_only = all(_is_text_encoder_module(pipe, m) for m in released)
         return restore
     except Exception as exc:  # noqa: BLE001 - the guard still refuses what cannot fit
