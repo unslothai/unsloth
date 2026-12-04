@@ -343,6 +343,11 @@ _QWEN4_UNDER_OTHER = dict(
     path = r"C:\models\comparisons\Qwen4-test-Q4-00001-of-00002.gguf",
     header = None,
 )
+_QWEN4_CACHED_SHARD = dict(
+    identifier = "/home/u/.cache/huggingface/hub/models--unsloth--Qwen4-GGUF/snapshots/abc/UD-Q4/Q-00001-of-00002.gguf",
+    path = "/home/u/.cache/huggingface/hub/models--unsloth--Qwen4-GGUF/snapshots/abc/UD-Q4/Q-00001-of-00002.gguf",
+    header = None,
+)
 _QWEN4_RENAMED = dict(
     identifier = "/data/misc/model-final.gguf",
     path = "/data/misc/model-final.gguf",
@@ -352,8 +357,18 @@ _QWEN4_RENAMED = dict(
 
 @pytest.mark.parametrize(
     "case, expected",
-    [(_FLASH_UNDER_QWEN4, False), (_QWEN4_UNDER_OTHER, True), (_QWEN4_RENAMED, True)],
-    ids = ["flash_next_in_a_qwen4_folder", "qwen4_in_another_folder", "qwen4_renamed"],
+    [
+        (_FLASH_UNDER_QWEN4, False),
+        (_QWEN4_UNDER_OTHER, True),
+        (_QWEN4_CACHED_SHARD, True),
+        (_QWEN4_RENAMED, True),
+    ],
+    ids = [
+        "flash_next_in_a_qwen4_folder",
+        "qwen4_in_another_folder",
+        "qwen4_shard_in_its_hub_cache",
+        "qwen4_renamed",
+    ],
 )
 def test_every_qwen4_rule_reads_the_model_name_not_its_folders(case, expected):
     b = LlamaCppBackend()

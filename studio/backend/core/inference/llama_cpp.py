@@ -5968,29 +5968,31 @@ _QWEN4_MTP_DRAFT_N_MAX = 2
 _HF_CACHE_REPO_RE = re.compile(r"models--[^/\\]+--([^/\\]+)")
 
 
-def _model_name_tail(name: str) -> str:
-    """The part of a model id or path that names the model: a local file's name, a Hub id's repo (variant
-    dropped), or the repo of a Hub-cache folder. Parent folders never count: a Flash-Next file under a
-    folder called Qwen4-comparisons is not Qwen4."""
+def _model_name_tails(name: str) -> List[str]:
+    """The parts of a model id or path that name the model: a local file's name, a Hub id's repo (variant
+    dropped), and the repo a Hub-cache path caches (a split file there may be named only by its shard).
+    Other parent folders never count: a Flash-Next file under a folder called Qwen4-comparisons is not Qwen4."""
     text = str(name).strip().rstrip("/\\")
     # "org/repo:variant", but not a Windows drive letter.
     text = re.sub(r"(?<=..):[^:/\\]*$", "", text)
     tail = re.split(r"[/\\]", text)[-1]
     cache_repo = _HF_CACHE_REPO_RE.search(text)
-    if cache_repo and not tail.lower().endswith(".gguf"):
-        return cache_repo.group(1)
-    return tail
+    if not cache_repo:
+        return [tail]
+    if tail.lower().endswith(".gguf"):
+        return [tail, cache_repo.group(1)]
+    return [cache_repo.group(1)]
 
 
 def _is_qwen4_family(
     model_names: Iterable[Optional[str]] = (), header_names: Iterable[Optional[str]] = ()
 ) -> bool:
-    """Qwen4 by the sampling-defaults family of its id / repo / file name (_model_name_tail), or a GGUF
+    """Qwen4 by the sampling-defaults family of its id / repo / file name (_model_name_tails), or a GGUF
     general.name / basename starting with Qwen4; never by architecture, which other models share. Any name of
     another family vetoes it. Every Qwen4-only rule goes through this."""
     from utils.inference.inference_config import get_inference_family
 
-    model_names = [_model_name_tail(n) for n in model_names if n]
+    model_names = [t for n in model_names if n for t in _model_name_tails(n)]
     header_names = [str(n) for n in header_names if n]
     families = {get_inference_family(n) for n in model_names + header_names} - {None}
     if families - {"qwen4"}:
