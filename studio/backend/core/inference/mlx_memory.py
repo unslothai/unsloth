@@ -496,6 +496,9 @@ def _unread_vision_bytes(model_dir: str, config: dict) -> int:
 def _builds_on_mlx_vlm(config: dict) -> bool:
     """Whether mlx-vlm builds the weights: on a vision route, or for a text model unsloth_zoo builds
     there because mlx-lm cannot; that one is still served as text."""
+    from core.inference.mlx_model_support import install_mlx_model_aliases
+
+    install_mlx_model_aliases()
     if _loads_as_vision(config):
         return True
     try:
