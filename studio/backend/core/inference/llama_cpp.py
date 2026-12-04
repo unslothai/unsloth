@@ -4485,6 +4485,134 @@ def _windows_host_commit_headroom_mib() -> Optional[int]:
     return _windows_commit_headroom_mib()
 
 
+class _WindowsPagefile(NamedTuple):
+    """Page file setup read before a load. ``mode`` is "system" when Windows sizes any page file,
+    "custom" for set sizes only, "none" with no page file; ``growth_mib`` is commit the page files
+    can still add on demand (up to their maximum and the free disk) without a settings change."""
+
+    mode: str
+    growth_mib: int
+
+
+_MEMORY_MANAGEMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
+
+
+def _parse_paging_files(lines: Iterable[str]) -> list[tuple[str, Optional[int]]]:
+    """(path, maximum MiB) per PagingFiles entry; maximum None when Windows sizes the file.
+
+    Entries read "C:\\pagefile.sys 4096 8192" (initial and maximum MiB, a custom size),
+    "C:\\pagefile.sys 0 0" or a bare path (system managed size on that drive) and
+    "?:\\pagefile.sys" (Windows manages every page file, AutomaticManagedPagefile = True)."""
+    entries = []
+    for raw in lines or ():
+        line = str(raw or "").strip()
+        if not line:
+            continue
+        parts = line.rsplit(None, 2)
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            path, maximum = parts[0], int(parts[2])
+            entries.append((path, maximum if maximum > 0 else None))
+        else:
+            entries.append((line, None))
+    return entries
+
+
+def _windows_total_ram_mib() -> int:
+    """Installed RAM in MiB from GlobalMemoryStatusEx; 0 when unreadable."""
+    try:
+        from ctypes import wintypes
+
+        class _MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD)] + [
+                (name, ctypes.c_ulonglong)
+                for name in (
+                    "ullTotalPhys",
+                    "ullAvailPhys",
+                    "ullTotalPageFile",
+                    "ullAvailPageFile",
+                    "ullTotalVirtual",
+                    "ullAvailVirtual",
+                    "ullAvailExtendedVirtual",
+                )
+            ]
+
+        status = _MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(status)
+        if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status)):
+            return 0
+        return int(status.ullTotalPhys) // (1024 * 1024)
+    except Exception:  # noqa: BLE001 -- unknown RAM: credit no system managed growth
+        return 0
+
+
+def _windows_pagefile_disk(path: str, drive: str) -> Optional[tuple[int, int, int]]:
+    """(page file size, volume size, volume free) in MiB; None when unreadable. os.stat sizes the
+    locked page file (CPython falls back to FindFirstFileW on a sharing violation)."""
+    try:
+        current = os.stat(path).st_size
+        disk = shutil.disk_usage(drive + "\\")
+    except OSError:
+        return None
+    mib = 1024 * 1024
+    return current // mib, disk.total // mib, disk.free // mib
+
+
+def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
+    """Reads the page file setup from the registry; None off Windows or when unreadable, so the
+    caller keeps the plain commit headroom. A system managed page file grows when commit nears the
+    limit, up to 3 x RAM or 4 GB (whichever is larger), capped at the volume size / 8; a custom one
+    grows up to its maximum size. Growth also needs that much free space on the drive."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ntpath
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _MEMORY_MANAGEMENT_KEY) as key:
+            try:
+                lines, _kind = winreg.QueryValueEx(key, "PagingFiles")
+            except FileNotFoundError:
+                lines = []
+            try:
+                automatic = bool(winreg.QueryValueEx(key, "AutomaticManagedPagefile")[0])
+            except (FileNotFoundError, OSError):
+                automatic = False
+        if isinstance(lines, str):
+            lines = [lines]
+        entries = _parse_paging_files(lines)
+        if automatic and not entries:
+            entries = [("?:\\pagefile.sys", None)]
+        if not entries:
+            return _WindowsPagefile("none", 0)
+        ram_mib = _windows_total_ram_mib()
+        system_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\")
+        managed = False
+        growth = 0
+        for path, maximum in entries:
+            if maximum is None:
+                managed = True
+            if path.startswith("?:"):
+                path = system_drive + path[2:]
+            drive = ntpath.splitdrive(path)[0]
+            if not drive:
+                continue
+            sized = _windows_pagefile_disk(path, drive)
+            if sized is None:
+                continue  # unsized file or drive: credit it no growth
+            current, disk_total, disk_free = sized
+            if maximum is None:
+                if not ram_mib:
+                    continue
+                maximum = min(max(3 * ram_mib, 4096), disk_total // 8)
+            # Keep 1 GB of the drive free, as Windows does when growing for a crash dump.
+            room = disk_free - 1024
+            growth += max(0, min(maximum - current, room))
+        return _WindowsPagefile("system" if managed else "custom", growth)
+    except Exception as e:  # noqa: BLE001 -- an unreadable registry keeps today's behaviour
+        logger.debug("Could not read the Windows page file setup: %s", e)
+        return None
+
+
 def _windows_private_memory(pid: int) -> Optional[tuple[int, int]]:
     """(PrivateUsage, PrivateWorkingSetSize) in bytes; None when unreadable (needs Windows 10 1809+).
     psutil's uss and wset both count mmap'd GGUF pages, which would hide untouched commit."""
@@ -17442,25 +17570,22 @@ class LlamaCppBackend:
             return min(cpu_layers, allocating) / allocating
         return layer_share
 
-    def _windows_host_commit_refusal(
+    def _windows_launch_commit_bytes(
         self,
         cmd: Iterable[str],
         reachable_gpus: Iterable[tuple],
         env: Optional[Mapping[str, str]] = None,
         *,
         child_has_no_gpu: bool = False,
-        avail_mib: Optional[int] = None,
         auto_unmapped: bool = False,
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
-        commit_headroom_mib = None,
-    ) -> Optional[str]:
-        """Pre-launch check on Windows only: private host bytes (weights that spill past free VRAM
-        when the load mode copies them, plus the KV cache share held in host RAM) against
-        min(available RAM, commit headroom). Memory-mapped weights are file-backed and charge no
-        commit, so a mapped spill stays the advisory's business. Never raises."""
-        if sys.platform != "win32":
-            return None
+        price_gpu: bool = False,
+    ) -> Optional[tuple[int, int]]:
+        """(private host bytes, GPU bytes) the launch will commit on Windows, read from the argv
+        the child gets; None when the launch is not priced here (unified or integrated GPUs, RPC,
+        an unread GPU probe or GGUF, or an unreadable input). GPU bytes are priced only with
+        ``price_gpu``."""
         try:
             argv = [str(a) for a in cmd or ()]
             _env = os.environ if env is None else env
@@ -17559,12 +17684,15 @@ class LlamaCppBackend:
             ):
                 # A layer split keeps the KV of the layers left on the CPU in host RAM.
                 kv_on_host = max(kv_on_host, spill / resident)
-            if kv_on_host and n_ctx > 0:
+            price_gpu = price_gpu and bool(gpus) and not child_has_no_gpu
+            parallel_raw = _extra_args_device(argv, frozenset({"-np", "--parallel"}))
+            if parallel_raw is None:
+                parallel_raw = str(_env.get("LLAMA_ARG_N_PARALLEL") or "")
+            n_parallel = max(1, int(parallel_raw) if parallel_raw.strip().isdigit() else 1)
+            private_before_kv = private
+            kv = 0
+            if (kv_on_host or price_gpu) and n_ctx > 0:
                 k_type, v_type = _effective_main_cache_types(argv, _env)
-                parallel_raw = _extra_args_device(argv, frozenset({"-np", "--parallel"}))
-                if parallel_raw is None:
-                    parallel_raw = str(_env.get("LLAMA_ARG_N_PARALLEL") or "")
-                n_parallel = max(1, int(parallel_raw) if parallel_raw.strip().isdigit() else 1)
                 # Every cache knob the child resolves from argv and the environment.
                 shape = dict(
                     n_parallel = n_parallel,
@@ -17618,6 +17746,76 @@ class LlamaCppBackend:
                     else:
                         kv_on_host = self._windows_host_kv_share(kv_on_host, n_layers, n_ctx, shape)
                 private += int(kv * kv_on_host)
+            if not price_gpu:
+                return private, 0
+            # GPU side, which WDDM backs with system commit: the weights that fit, the KV cache the
+            # host does not keep, and the compute buffers, never more than the cards can hold
+            # beside the margin a running fitter keeps free on each.
+            kv_gpu = max(0, kv - (private - private_before_kv))
+            compute = 0
+            try:
+                n_ubatch = _extra_args_n_ubatch(argv, _env, n_ctx) if n_ctx > 0 else None
+                compute = int(
+                    self._estimate_compute_buffer_bytes(
+                        n_ubatch = n_ubatch, n_parallel = n_parallel, per_device_tensor = False
+                    )
+                    or 0
+                )
+                if n_ctx > 0:
+                    compute += len(gpus) * int(
+                        self._compute_buffer_ctx_bytes(
+                            n_ctx,
+                            n_ubatch,
+                            _effective_main_cache_types(argv, _env)[0],
+                            layer_split = len(gpus) > 1,
+                            flash_attn = _flash_attn_enabled_from_args(argv, env = _env),
+                            n_parallel = n_parallel,
+                            swa_full = _swa_full_from_args_or_env(argv, _env),
+                        )
+                        or 0
+                    )
+            except Exception:  # noqa: BLE001 -- unknown dims: price weights and KV only
+                pass
+            margin_mib = 0.0
+            if fit_is_effectively_on(argv, _env):
+                margin_mib = fit_target_margin_in(argv, _env) or _LLAMA_FIT_TARGET_DEFAULT_MIB
+            cap = sum(max(0.0, row[1] - margin_mib) for row in gpus) * 1024 * 1024
+            gpu = int(min(cap, free_vram_bytes + kv_gpu + compute))
+            return private, max(0, gpu)
+        except Exception as e:  # noqa: BLE001 -- unreadable inputs price nothing
+            logger.debug("Windows launch commit pricing skipped: %s", e)
+            return None
+
+    def _windows_host_commit_refusal(
+        self,
+        cmd: Iterable[str],
+        reachable_gpus: Iterable[tuple],
+        env: Optional[Mapping[str, str]] = None,
+        *,
+        child_has_no_gpu: bool = False,
+        avail_mib: Optional[int] = None,
+        auto_unmapped: bool = False,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
+        commit_headroom_mib = None,
+    ) -> Optional[str]:
+        """Pre-launch check on Windows only: private host bytes (weights that spill past free VRAM
+        when the load mode copies them, plus the KV cache share held in host RAM) against
+        min(available RAM, commit headroom). Memory-mapped weights are file-backed and charge no
+        commit, so a mapped spill stays the advisory's business. Never raises."""
+        if sys.platform != "win32":
+            return None
+        try:
+            priced = self._windows_launch_commit_bytes(
+                cmd,
+                reachable_gpus,
+                env,
+                child_has_no_gpu = child_has_no_gpu,
+                auto_unmapped = auto_unmapped,
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
+            )
+            private = priced[0] if priced else 0
             if private <= 0:
                 return None
             if avail_mib is None:
@@ -18564,29 +18762,153 @@ class LlamaCppBackend:
             f"Auto.{kv_hint}"
         )
 
+    _GPU_COMMIT_SETTINGS_PATH = (
+        "System > About > Advanced system settings > Performance > Advanced > Virtual memory"
+    )
+
     @staticmethod
     def _gpu_commit_headroom_message(
-        untouched_mib: int, headroom_mib: Optional[int]
+        untouched_mib: int,
+        headroom_mib: Optional[int],
+        *,
+        advise: bool = True,
     ) -> Optional[str]:
-        """Advisory for commit Windows reserves for GPU memory; None while there is room."""
+        """Advisory for commit Windows reserves for GPU memory; None while there is room. Without
+        ``advise`` only the measurement is given, for a load already warned before launch."""
         if headroom_mib is None or untouched_mib < _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB:
             return None
         if headroom_mib >= _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB:
             return None
         held_gib = untouched_mib / 1024
+        if not advise:
+            return (
+                f"Measured after the load: llama-server holds about {held_gib:.1f} GiB of commit "
+                f"it never uses in RAM, and {headroom_mib / 1024:.1f} GiB of commit is left on "
+                f"this system."
+            )
         return (
             f"On Windows the GPU driver reserves system commit for the model's GPU memory: "
             f"llama-server holds about {held_gib:.1f} GiB of commit it never uses in RAM, and "
             f"only {headroom_mib / 1024:.1f} GiB of commit is left on this system. Studio cannot "
             f"release it, and when the commit limit runs out other apps can fail to start or "
             f"crash. Let Windows manage the page file size, or raise it by at least "
-            f"{math.ceil(held_gib)} GiB, under System > About > Advanced system settings > "
-            f"Performance > Advanced > Virtual memory."
+            f"{math.ceil(held_gib)} GiB, under {LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH}."
         )
 
     @staticmethod
-    def _windows_gpu_commit_notice(pid: Optional[int], binary: Optional[str]) -> Optional[str]:
-        """Measures a loaded GPU child on Windows; never raises, since it only adds a notice."""
+    def _gpu_commit_prelaunch_message(
+        gpu_mib: int,
+        private_mib: int,
+        headroom_mib: Optional[int],
+        pagefile: Optional[_WindowsPagefile] = None,
+    ) -> Optional[str]:
+        """Pre-launch twin of ``_gpu_commit_headroom_message``: the commit a load will take (GPU
+        bytes the driver backs with commit, plus private host bytes) against the commit headroom
+        now. Page file growth a system managed or custom size can still make counts as room, so a
+        page file Windows can grow far enough gets no warning. None while there is room, when the
+        headroom is unknown, or when the GPU share is too small to blame."""
+        if headroom_mib is None or gpu_mib < _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB:
+            return None
+        need_mib = gpu_mib + max(0, private_mib)
+        left_mib = headroom_mib - need_mib
+        growth_mib = max(0, pagefile.growth_mib) if pagefile else 0
+        if left_mib + growth_mib >= _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB:
+            return None
+        short_gib = max(
+            1, math.ceil((_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB - left_mib - growth_mib) / 1024)
+        )
+        host = (
+            f" and about {private_mib / 1024:.1f} GiB in system RAM" if private_mib >= 512 else ""
+        )
+        text = (
+            f"On Windows the GPU driver reserves system commit for the model's GPU memory. This "
+            f"load puts about {gpu_mib / 1024:.1f} GiB on the GPU{host}, and only "
+            f"{headroom_mib / 1024:.1f} GiB of commit is free on this system, so about "
+            f"{max(0, left_mib) / 1024:.1f} GiB would be left once it loads. Loading anyway, but "
+            f"when the commit limit runs out other apps can fail to start or crash."
+        )
+        where = LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH
+        if pagefile is not None and pagefile.mode == "system":
+            return (
+                f"{text} Windows manages the page file size here, but it can grow by only about "
+                f"{growth_mib / 1024:.1f} GiB more. Close other apps before loading, free space "
+                f"on the drive that holds the page file, or set a custom page file size at least "
+                f"{short_gib} GiB larger under {where}."
+            )
+        return (
+            f"{text} Let Windows manage the page file size, or raise it by at least "
+            f"{short_gib} GiB, under {where}."
+        )
+
+    def _windows_gpu_commit_prelaunch_notice(
+        self,
+        cmd: Iterable[str],
+        reachable_gpus: Iterable[tuple],
+        env: Optional[Mapping[str, str]] = None,
+        *,
+        binary: Optional[str] = None,
+        child_has_no_gpu: bool = False,
+        auto_unmapped: bool = False,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
+        commit_headroom_mib: Optional[int] = None,
+    ) -> Optional[str]:
+        """Warns before a discrete GPU load on Windows when the commit the driver reserves for its
+        GPU memory (#16015) would leave the system nearly out of commit; the load still goes
+        ahead. Integrated and unified GPUs, CPU-only children and builds without a CUDA, HIP or
+        Vulkan backend are skipped, as in the post-load notice. Never raises."""
+        if sys.platform != "win32" or child_has_no_gpu:
+            return None
+        try:
+            if not self._installed_ggml_backends(binary) & {"cuda", "hip", "vulkan"}:
+                return None
+            priced = self._windows_launch_commit_bytes(
+                cmd,
+                reachable_gpus,
+                env,
+                child_has_no_gpu = child_has_no_gpu,
+                auto_unmapped = auto_unmapped,
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
+                price_gpu = True,
+            )
+            if not priced:
+                return None
+            private_mib, gpu_mib = (int(v) // (1024 * 1024) for v in priced)
+            if commit_headroom_mib is None:
+                commit_headroom_mib = _windows_host_commit_headroom_mib()
+            if commit_headroom_mib is None:
+                return None
+            left_mib = commit_headroom_mib - gpu_mib - private_mib
+            pagefile = (
+                _windows_pagefile_state()
+                if left_mib < _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
+                else None
+            )
+            logger.info(
+                "Windows GPU commit pre-check: about %d MiB on the GPU, %d MiB private host, "
+                "%d MiB commit headroom, page file %s",
+                gpu_mib,
+                private_mib,
+                commit_headroom_mib,
+                f"{pagefile.mode} (+{pagefile.growth_mib} MiB growable)"
+                if pagefile
+                else "not read",
+            )
+            return self._gpu_commit_prelaunch_message(
+                gpu_mib, private_mib, commit_headroom_mib, pagefile
+            )
+        except Exception as e:  # noqa: BLE001 -- a failed estimate must not fail the load
+            logger.debug("Windows GPU commit pre-check skipped: %s", e)
+            return None
+
+    @staticmethod
+    def _windows_gpu_commit_measurement(
+        pid: Optional[int], binary: Optional[str]
+    ) -> Optional[tuple[int, Optional[int]]]:
+        """(commit the GPU child holds but never touched, commit headroom) in MiB on Windows; None
+        when not measured (not Windows, no child, a CPU-only build or an unreadable process).
+        Never raises."""
         if sys.platform != "win32" or not pid:
             return None
         try:
@@ -18598,12 +18920,63 @@ class LlamaCppBackend:
             if counters is None:
                 return None
             untouched_mib = max(0, counters[0] - counters[1]) // (1024 * 1024)
-            return LlamaCppBackend._gpu_commit_headroom_message(
-                untouched_mib, _windows_commit_headroom_mib()
-            )
+            return untouched_mib, _windows_commit_headroom_mib()
         except Exception as e:  # noqa: BLE001 - a failed probe must not fail the load
             logger.debug("GPU commit headroom check failed: %s", e)
             return None
+
+    @staticmethod
+    def _windows_gpu_commit_notice(
+        pid: Optional[int],
+        binary: Optional[str],
+        *,
+        advise: bool = True,
+    ) -> Optional[str]:
+        """Measures a loaded GPU child on Windows; never raises, since it only adds a notice."""
+        measured = LlamaCppBackend._windows_gpu_commit_measurement(pid, binary)
+        if measured is None:
+            return None
+        return LlamaCppBackend._gpu_commit_headroom_message(*measured, advise = advise)
+
+    def _settle_gpu_commit_notices(
+        self, prelaunch: Optional[str], pid: Optional[int], binary: Optional[str]
+    ) -> None:
+        """After a healthy GPU load: the measurement is the ground truth. A pre-launch warning that
+        still stands keeps its advice and gains only the measured numbers; one the measurement
+        clears (the estimate ran high, or a system managed page file grew) is withdrawn; with no
+        pre-launch warning the measured notice carries the advice itself."""
+        standing = bool(prelaunch) and prelaunch in (self._last_load_warning or "")
+        measured = self._windows_gpu_commit_measurement(pid, binary)
+        if measured is None:
+            return
+        notice = self._gpu_commit_headroom_message(*measured, advise = not standing)
+        if standing and not notice and measured[1] is not None:
+            self._withdraw_load_warning_note(prelaunch)
+            logger.info(
+                "Withdrew the pre-launch GPU commit warning: after the load llama-server holds "
+                "%d MiB of untouched commit and %d MiB of commit is left.",
+                measured[0],
+                measured[1],
+            )
+            return
+        if notice:
+            if self._last_load_warning:
+                logger.warning(notice)
+                self._amend_load_warning(" " + notice)
+            else:
+                self._record_load_warning(notice)
+
+    def _withdraw_load_warning_note(self, note: Optional[str]) -> None:
+        """Removes a note appended to (or recorded as) the load notice; the rest stays."""
+        current = self._last_load_warning
+        if not note or not current or note not in current:
+            return
+        remaining = (
+            current.replace(" " + note, "", 1)
+            if (" " + note) in current
+            else current.replace(note, "", 1)
+        )
+        self._last_load_warning = remaining.strip() or None
 
     # Skip the wait when the last kill is older than this; the driver has already reclaimed it.
     _VRAM_SETTLE_WINDOW_S: float = 15.0
@@ -34718,6 +35091,26 @@ class LlamaCppBackend:
                         raise GpuMemoryShortError(_win_commit_msg, host = True)
                     raise RuntimeError(_win_commit_msg)
 
+                # Windows: the driver backs the GPU memory with commit too, which the refusal above
+                # leaves out. Warn before the spawn when that would leave the system nearly out of
+                # commit; the load goes ahead and the post-load measurement checks it.
+                _gpu_commit_prelaunch = self._windows_gpu_commit_prelaunch_notice(
+                    cmd,
+                    _reachable_gpus,
+                    env,
+                    binary = binary,
+                    child_has_no_gpu = _child_has_no_gpu,
+                    auto_unmapped = _launch_auto_unmapped,
+                    shared_gpu_ids = _shared_gpu_ids,
+                    integrated_gpu_ids = _vulkan_igpu_ids,
+                )
+                if _gpu_commit_prelaunch:
+                    if self._last_load_warning:
+                        logger.warning(_gpu_commit_prelaunch)
+                        self._amend_load_warning(" " + _gpu_commit_prelaunch)
+                    else:
+                        self._record_load_warning(_gpu_commit_prelaunch)
+
                 # Captured before any text-only fallback strips it from cmd.
                 launched_with_mmproj = "--mmproj" in cmd
 
@@ -37223,6 +37616,8 @@ class LlamaCppBackend:
                             )
 
                 if _restored_cpu_reprice is not None:
+                    # The CPU replay holds no GPU memory, so the GPU commit warning no longer applies.
+                    self._withdraw_load_warning_note(_gpu_commit_prelaunch)
                     # Micro-batch uses the LAUNCHED slot count: the drafter drop and non-MTP retry hand slots back later.
                     self._reprice_after_cpu_only_fallback(
                         host_msg = _host_ram_msg,
@@ -37236,14 +37631,10 @@ class LlamaCppBackend:
                         ),
                     )
                 elif not intent.cpu_fallback:
-                    _gpu_commit_notice = self._windows_gpu_commit_notice(
-                        getattr(self._process, "pid", None), binary
+                    # Advice once per load, and the measurement wins over the estimate.
+                    self._settle_gpu_commit_notices(
+                        _gpu_commit_prelaunch, getattr(self._process, "pid", None), binary
                     )
-                    if _gpu_commit_notice:
-                        if self._last_load_warning:
-                            self._amend_load_warning(" " + _gpu_commit_notice)
-                        else:
-                            self._record_load_warning(_gpu_commit_notice)
                 if not self._publish_healthy():
                     # Teardown began after the 200; publishing would report a model that is gone.
                     _cleanup_cancelled_load("App shut down as the load was completing")
