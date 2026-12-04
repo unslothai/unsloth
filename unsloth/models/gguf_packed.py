@@ -1946,13 +1946,14 @@ def gguf_split_paths(path):
 
 
 def _fetch_hub_snapshot_shards(missing):
-    """Shards still missing after fetching them into the Hub snapshot the first shard came from. A repo id load
-    downloads only `gguf_file` (the first shard): the rest are absent from a fresh cache, or from a new revision's
-    snapshot when the repo changed after an earlier download."""
+    """Fetches missing shards into their Hub snapshot (same repo, revision, cache); returns those still missing.
+    A repo id load downloads only `gguf_file`, the first shard."""
     import re
 
-    first = os.path.abspath(os.fspath(missing[0])).replace("\\", "/")
-    found = re.match(r"^(.*)/models--([^/]+)--([^/]+)/snapshots/([^/]+)/(.+)$", first)
+    found = re.match(
+        r"^(.*)/models--([^/]+)--([^/]+)/snapshots/([^/]+)/(.+)$",
+        os.path.abspath(os.fspath(missing[0])).replace("\\", "/"),
+    )
     if found is None:
         return missing
     cache_dir, owner, name, revision, _ = found.groups()
@@ -1961,12 +1962,17 @@ def _fetch_hub_snapshot_shards(missing):
         from huggingface_hub.constants import HF_HUB_OFFLINE
     except Exception:
         return missing
-    if HF_HUB_OFFLINE or os.environ.get("HF_HUB_OFFLINE", "0").lower() in ("1", "true", "yes"):
+    if HF_HUB_OFFLINE or os.environ.get("HF_HUB_OFFLINE", "0").lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
         return missing
     snapshot = f"{cache_dir}/models--{owner}--{name}/snapshots/{revision}/"
     print(
-        f"Unsloth: fetching the other {len(missing)} shard(s) of the split GGUF "
-        f"{os.path.basename(first)} from {owner}/{name}."
+        f"Unsloth: fetching {len(missing)} missing shard(s) of a split GGUF from {owner}/{name}: "
+        f"{', '.join(os.path.basename(os.fspath(p)) for p in missing[:3])}."
     )
     still = []
     for path in missing:
