@@ -329,3 +329,30 @@ def test_auto_context_shrinks_to_keep_the_qwen4_mtp_head(
         assert "draft-mtp" not in cmd, cmd
         assert _last_value(cmd, "-c") == "8192", cmd
         assert backend.spec_fallback_reason == "drafter_no_vram"
+
+
+def test_the_spilled_qwen4_residency_floor():
+    floor = lc._SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
+    assert lc._spill_mtp_below_floor(floor / 2)
+    assert not lc._spill_mtp_below_floor(floor)
+    assert not lc._spill_mtp_below_floor(None)  # unpriced: keep the head
+
+
+@pytest.mark.parametrize("below, kept", [(True, False), (False, True)])
+def test_a_spilled_qwen4_keeps_mtp_only_above_the_residency_floor(
+    tmp_path, monkeypatch, below, kept
+):
+    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share: below)
+    backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF")
+    flash, flash_cmd = _spilled_hybrid_launch(tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF")
+    assert _flag(flash_cmd, "--spec-type") == "none", flash_cmd
+    if kept:
+        assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+        assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
+            lc._SPILLED_MOE_MTP_SCRATCH_MIB
+        )
+    else:
+        # Too few experts on the GPU: MTP stands down and its scratch is not kept free.
+        assert _flag(cmd, "--spec-type") == "none", cmd
+        assert backend.spec_fallback_reason == "mtp_partial_offload"
+        assert _flag(cmd, "--fit-target") == _flag(flash_cmd, "--fit-target"), cmd
