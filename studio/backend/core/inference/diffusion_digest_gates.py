@@ -517,7 +517,7 @@ def _patched(obj: Any) -> bool:
 
 
 def check(gate: Gate, owner: Any = None) -> dict:
-    """One gate against the imported diffusers: status ``ok`` / ``drift`` / ``absent`` / ``patched``."""
+    """One gate against the imported diffusers: status ``ok`` / ``drift`` / ``absent`` / ``patched`` / ``unavailable``."""
     want = accepted(gate)
     row = {
         "path": gate.path,
@@ -527,6 +527,11 @@ def check(gate: Gate, owner: Any = None) -> dict:
     if owner is None:
         try:
             owner = importlib.import_module(gate.owner)
+        except ModuleNotFoundError as exc:
+            # A missing optional dependency (transformers for the modular pipelines) says nothing about diffusers.
+            if not (exc.name or "").startswith("diffusers"):
+                return {**row, "status": "unavailable", "got": f"needs {exc.name}"}
+            return {**row, "status": "absent", "got": None}
         except Exception:  # noqa: BLE001 - a diffusers without this family
             return {**row, "status": "absent", "got": None}
     obj = _resolve(owner, gate.target)

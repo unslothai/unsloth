@@ -133,7 +133,7 @@ def test_installed_diffusers_matches_every_digest_gate():
             )
         elif row["status"] == "absent" and installed >= _version_tuple(since):
             bad.append(f"{row['path']}: {row['object']} missing (gated since diffusers {since})")
-        elif row["status"] not in ("ok", "absent"):
+        elif row["status"] not in ("ok", "absent", "unavailable"):
             bad.append(f"{row['path']}: {row['object']} {row['status']} {row.get('got')}")
     assert not bad, (
         f"diffusers {result['version']}: {len(bad)} digest-gated fast path(s) would silently keep the stock code:\n  "
@@ -185,6 +185,24 @@ def test_a_drifted_gate_warns_once_and_shows_in_status(fake_owner, caplog):
     status = dg.status()
     assert status["fast_paths_off"] == ["test.fast_path"] and status["checked"] == 1
     assert status["drifted"][0]["got"] == "0123456789abcdef"
+
+
+def test_a_missing_optional_dependency_is_not_drift_or_absence(monkeypatch):
+    gate = dg.Gate(
+        "test.dep",
+        "diffusion_qwenimage21",
+        "_FINGERPRINTS[forward]",
+        _FAKE_OWNER,
+        "Model.forward",
+        "sha16",
+    )
+
+    def fail(name, *a, **k):
+        raise ModuleNotFoundError("No module named 'transformers'", name = "transformers")
+
+    monkeypatch.setattr(dg.importlib, "import_module", fail)
+    monkeypatch.setattr(dg, "accepted", lambda g: frozenset({"7c1fd48f75efbe41"}))
+    assert dg.check(gate)["status"] == "unavailable"
 
 
 def test_an_unimported_family_is_not_imported_or_reported(fake_owner, monkeypatch):
