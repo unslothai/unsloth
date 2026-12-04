@@ -242,6 +242,19 @@ def test_a_spilled_qwen4_keeps_embedded_mtp_at_one_drafted_token(tmp_path):
     )
 
 
+def test_a_spilled_qwen4_drops_mtp_after_the_no_vram_recovery(tmp_path, monkeypatch):
+    # OOM recovery sets drafter_no_vram and drops the MTP overhead from the fit: MTP must stay off.
+    orig = lc.LlamaCppBackend._build_speculative_flags
+
+    def forced(self, *args, **kwargs):
+        kwargs["drafter_no_vram"] = True
+        return orig(self, *args, **kwargs)
+
+    monkeypatch.setattr(lc.LlamaCppBackend, "_build_speculative_flags", forced)
+    _backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF")
+    assert _flag(cmd, "--spec-type") != "draft-mtp", cmd
+
+
 def test_a_resident_qwen4_keeps_its_default_depth(tmp_path):
     _backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF", spilled = False)
     assert cmd[cmd.index("--fit") + 1] == "off", cmd
