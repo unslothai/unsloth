@@ -1873,6 +1873,13 @@ class FastLanguageModel(FastLlamaModel):
             autoconfig_error = str(error)
             autoconfig_exc = error
             if "architecture" in autoconfig_error:
+                if "qwen4_moe" in autoconfig_error:
+                    raise ImportError(
+                        f"Unsloth: Your transformers version of {transformers_version} does not support Qwen4 MoE (Qwen4-35B-A3B).\n"
+                        f"The minimum required version is 5.26.0.\n"
+                        f'Try `pip install --upgrade "transformers>=5.26.0"`\n'
+                        f"to obtain the latest transformers build, then restart this session."
+                    )
                 if "qwen3_5" in autoconfig_error:
                     raise ImportError(
                         f"Unsloth: Your transformers version of {transformers_version} does not support Qwen3.5.\n"
@@ -2956,6 +2963,13 @@ class FastModel(FastBaseModel):
             if "diffusion_gemma" in autoconfig_error and is_diffusion_model_type("diffusion_gemma"):
                 return _dispatch_diffusion()
             if "architecture" in autoconfig_error:
+                if "qwen4_moe" in autoconfig_error:
+                    raise ImportError(
+                        f"Unsloth: Your transformers version of {transformers_version} does not support Qwen4 MoE (Qwen4-35B-A3B).\n"
+                        f"The minimum required version is 5.26.0.\n"
+                        f'Try `pip install --upgrade "transformers>=5.26.0"`\n'
+                        f"to obtain the latest transformers build, then restart this session."
+                    )
                 if "qwen3_5" in autoconfig_error:
                     raise ImportError(
                         f"Unsloth: Your transformers version of {transformers_version} does not support Qwen3.5.\n"
