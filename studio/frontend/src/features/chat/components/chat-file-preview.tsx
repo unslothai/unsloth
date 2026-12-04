@@ -4,7 +4,6 @@
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { Button } from "@/components/ui/button";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
-import { cn } from "@/lib/utils";
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -19,9 +18,8 @@ import {
 } from "../lib/chat-file-preview-source";
 import type { ChatFile } from "../lib/chat-files";
 
-function PreviewImage({ file }: { file: ChatFile }) {
+function PreviewImage({ file, source }: { file: ChatFile; source: string }) {
   const t = useT();
-  const source = chatFilePreviewSource(file);
   const inlineSource = file.sandbox ? null : source;
   const inlineTooLarge = useMemo(
     () =>
@@ -39,9 +37,7 @@ function PreviewImage({ file }: { file: ChatFile }) {
   const src = state.status === "loaded" ? state.url : inlineSource;
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   let message: TranslationKey | undefined;
-  if (!source) {
-    message = "library.preview.noPreview";
-  } else if (tooLarge || (state.status === "failed" && state.tooLarge)) {
+  if (tooLarge || (state.status === "failed" && state.tooLarge)) {
     message = "library.preview.tooLargeToPreview";
   } else if (state.status === "failed" || (src !== null && failedSrc === src)) {
     message = "imageViewer.failed";
@@ -86,6 +82,9 @@ export function ChatFilePreview({
 }) {
   const t = useT();
   const locale = useLocale();
+  const source = chatFilePreviewSource(file);
+  if (source === null) return null;
+
   return (
     <section aria-label={file.name} className="flex min-w-0 flex-col gap-1 p-1">
       <div className="flex items-center gap-2 ps-2">
@@ -111,13 +110,9 @@ export function ChatFilePreview({
         // A rewrite keeps the id and URL; the new messageId remounts it to fetch again.
         key={JSON.stringify([file.id, file.messageId])}
         file={file}
+        source={source}
       />
-      <div
-        className={cn(
-          "flex items-center justify-center gap-2",
-          index < 0 && "invisible",
-        )}
-      >
+      <div className="flex items-center justify-center gap-2">
         <Button
           type="button"
           variant="ghost"

@@ -97,17 +97,15 @@ test("new inventories only build file groups and rows while the popover content 
   assert.ok(inspect.mock.callCount() > 0);
 });
 
-test("a non-image in the preview panel shows its own name and an empty state without fetching a file", () => {
+test("selecting a non-image renders no preview and skips the image loader", () => {
   const { ChatFilePreview } = loadWithStubs<typeof Preview>(
     new URL("chat-file-preview.tsx", components),
     {
       ...common,
       "@/components/ui/button": { Button: "button" },
       "@/components/assistant-ui/use-sandbox-image": {
-        useSandboxImage: (url: string | null) => {
-          assert.equal(url, null);
-          return { ref: null, state: { status: "idle" } };
-        },
+        useSandboxImage: () =>
+          assert.fail("unexpected image loader for a non-image"),
       },
       "../image-normalize": { MAX_CHAT_IMAGE_BYTES },
       "../lib/chat-file-preview-source": previewSource,
@@ -126,8 +124,5 @@ test("a non-image in the preview panel shows its own name and an empty state wit
       onClose: noop,
     }),
   );
-  assert.match(html, /aria-label="file-1.txt"/);
-  assert.match(html, /library.preview.noPreview/);
-  assert.match(html, /aria-label="imageViewer.close"/);
-  assert.doesNotMatch(html, /<img\b/);
+  assert.equal(html, "");
 });

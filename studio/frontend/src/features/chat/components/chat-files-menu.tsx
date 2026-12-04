@@ -186,12 +186,12 @@ function ChatFileRow({
   file: ChatFile;
   active: boolean;
   onJump: (messageId: string) => void;
-  onPreview: (file: ChatFile) => void;
-  onHover: (file: ChatFile) => void;
+  onPreview: (id: string | null) => void;
+  onHover: (id: string | null) => void;
   cancelHover: () => void;
 }) {
   const t = useT();
-  const previewable = chatFilePreviewSource(file) !== null;
+  const imageId = chatFilePreviewSource(file) !== null ? file.id : null;
   const save = () =>
     saveChatFile(file).catch((error) => {
       if (!isDownloadCancelled(error)) {
@@ -210,13 +210,13 @@ function ChatFileRow({
           event.pointerType === "mouse" &&
           (event.movementX !== 0 || event.movementY !== 0)
         ) {
-          onHover(file);
+          onHover(imageId);
         }
       }}
       onPointerLeave={cancelHover}
       onFocus={(event) => {
         if (event.target.matches(":focus-visible")) {
-          onPreview(file);
+          onPreview(imageId);
         }
       }}
     >
@@ -236,10 +236,10 @@ function ChatFileRow({
           {file.name}
         </span>
       </button>
-      {previewable && (
+      {imageId !== null && (
         <button
           type="button"
-          onClick={() => onPreview(file)}
+          onClick={() => onPreview(imageId)}
           className="hidden size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-background focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none [@media(any-pointer:coarse)]:flex"
           aria-label={t("chatFiles.preview", { name: file.name })}
         >
@@ -300,19 +300,16 @@ function ChatFilesContents({
     () => groupChatFiles(files, query, newestFirst),
     [files, query, newestFirst],
   );
-  const visibleFiles = useMemo(
-    () => groups.flatMap((group) => group.files),
-    [groups],
-  );
   const images = useMemo(
-    () => visibleFiles.filter((file) => chatFilePreviewSource(file) !== null),
-    [visibleFiles],
+    () =>
+      groups.flatMap((group) =>
+        group.files.filter((file) => chatFilePreviewSource(file) !== null),
+      ),
+    [groups],
   );
   const index =
     previewId === null ? -1 : images.findIndex((file) => file.id === previewId);
-  const preview =
-    images[index] ??
-    (previewId && visibleFiles.find((file) => file.id === previewId));
+  const preview = images[index];
 
   const cancelHover = () => clearTimeout(hoverTimer.current);
   // Stop pending mouse input as soon as dismissal starts, including outside clicks.
@@ -333,35 +330,30 @@ function ChatFilesContents({
     openedByHover.current = false;
     setPreviewId(id);
   };
-  const focusFile = (file: ChatFile) => {
-    if (preview || chatFilePreviewSource(file) !== null) {
-      selectPreview(file.id);
+  const closePreview = () => {
+    if (preview && previewPanel.current?.contains(document.activeElement)) {
+      fileRow(list.current, preview.id)?.focus({ preventScroll: true });
     }
+    selectPreview(null);
   };
-  const hover = (file: ChatFile) => {
+  const hover = (id: string | null) => {
     cancelHover();
-    if (
-      !open ||
-      file.id === previewId ||
-      (!preview && chatFilePreviewSource(file) === null)
-    ) {
+    if (!open || id === previewId) {
       return;
     }
     hoverTimer.current = setTimeout(() => {
-      openedByHover.current = true;
-      setPreviewId(file.id);
+      if (id === null) {
+        closePreview();
+      } else {
+        openedByHover.current = true;
+        setPreviewId(id);
+      }
     }, 250);
   };
   const stepPreview = (delta: number) => {
     const next = images[index + delta];
     if (!next) return;
     selectPreview(next.id);
-  };
-  const closePreview = () => {
-    if (preview && previewPanel.current?.contains(document.activeElement)) {
-      fileRow(list.current, preview.id)?.focus();
-    }
-    selectPreview(null);
   };
   useImperativeHandle(escapeHandler, () => (event) => {
     cancelHover();
@@ -525,9 +517,9 @@ function ChatFilesContents({
                     <ChatFileRow
                       key={file.id}
                       file={file}
-                      active={index >= 0 && file.id === previewId}
+                      active={file.id === preview?.id}
                       onJump={onJump}
-                      onPreview={focusFile}
+                      onPreview={selectPreview}
                       onHover={hover}
                       cancelHover={cancelHover}
                     />
