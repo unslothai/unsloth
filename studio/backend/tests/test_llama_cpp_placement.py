@@ -1684,6 +1684,22 @@ def test_an_rpc_device_leaves_the_sidecar_alone(tmp_path, monkeypatch, extra_arg
     assert backend.spec_fallback_reason is None
 
 
+def test_mixed_k_and_v_cache_types_leave_the_sidecar_alone(tmp_path):
+    """The KV estimate prices both axes at the heavier type, which is no upper bound on the share."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+
+    result = _launch_auto_8k(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        extra_args = ["--cache-type-k", "f16", "--cache-type-v", "q4_0"],
+    )
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
 def test_a_spill_that_fewer_slots_remove_keeps_the_sidecar(tmp_path):
     """Slot KV, not weights, is what spills: the slot pass puts the target on the 24 GB card."""
     gb = 1024**3

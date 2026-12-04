@@ -30217,6 +30217,8 @@ class LlamaCppBackend:
                                     [gpus[0][0]], _detected_gpus, _shared_gpu_ids
                                 )
                                 or smart_offload_enabled(_env)
+                                # The KV estimate prices a mixed pair at its heavier type.
+                                or _planned_cache_pair[0] != _planned_cache_pair[1]
                                 or (_np_override is not None and _np_override != n_parallel)
                                 or _pass_through_overrides_placement(
                                     extra_args,
