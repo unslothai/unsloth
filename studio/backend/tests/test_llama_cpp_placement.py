@@ -1450,6 +1450,8 @@ def _spilled_moe_backend(
     backend._select_gpus = lambda *args, **kwargs: (None, True)
     backend._select_gpus_split_aware = lambda *args, **kwargs: (None, True)
     backend._estimate_kv_cache_bytes = lambda *args, **kwargs: int(kv_gb * gb)
+    # A discrete card on any host: a Mac's GPU is unified memory, which the check leaves alone.
+    backend._discrete_gpu_for_expert_spill = lambda *args, **kwargs: True
 
     def read_metadata(_path):
         backend._n_layers = 24
