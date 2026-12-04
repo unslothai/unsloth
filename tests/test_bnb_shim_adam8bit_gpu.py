@@ -691,7 +691,8 @@ for multi in ("0", "1"):
     step = lr * g / (g.abs() + 1e-8)  # Adam's bias-corrected first step
     out[f"8bit_multi{multi}"] = (p8.detach() - (p0 * (1 - lr * wd) - step)).abs().max().item()
 # engagement: the Triton kernels of each route compiled (UNSLOTH_BNB_SHIM_TRITON=0 leaves them empty)
-variants = lambda k: sum(len(c[0]) for c in k.device_caches.values())
+variants = lambda k: (sum(len(c[0]) for c in k.device_caches.values()) if hasattr(k, "device_caches")
+                      else sum(len(c) for c in k.cache.values()))  # Triton <= 3.2: JITFunction.cache
 out["engaged"] = {k.__name__ if hasattr(k, "__name__") else str(i): variants(k) for i, k in enumerate(
     (K._adam32bit_kernel, K._adam8bit_blockwise_kernel, K._adam32bit_multi_kernel, K._adam8bit_multi_kernel))}
 print("OUT " + json.dumps(out))

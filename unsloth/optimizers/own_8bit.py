@@ -59,6 +59,8 @@ def _installed_decay_order(device):
     update = _native_32bit()
     if update is None:
         return "unknown"
+    if _tracing():
+        return "retry"
     try:
         with torch.cuda.device(device):
             if torch.cuda.is_current_stream_capturing():
@@ -67,11 +69,27 @@ def _installed_decay_order(device):
             p, g = torch.ones(1, **f32), torch.ones(1, **f32)
             s1, s2 = torch.zeros(1, **f32), torch.zeros(1, **f32)
             update("adam", g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5)
-            return "after" if p.item() > 0.3125 else "first"
+            value = p.item()
     except torch.cuda.OutOfMemoryError:
         return "retry"
     except Exception:
-        return "unknown"
+        return "retry" if _tracing() else "unknown"
+    if abs(value - 0.375) < 1e-3:
+        return "after"
+    if abs(value - 0.25) < 1e-3:
+        return "first"
+    return "unknown"  # neither order (NaN, inf, an unchanged weight): never route
+
+
+def _tracing():
+    """torch.compile / FakeTensorMode: the probe's tensors would not run, so its result means nothing yet."""
+    if torch.compiler.is_compiling():
+        return True
+    try:
+        from torch._guards import detect_fake_mode
+        return detect_fake_mode() is not None
+    except Exception:
+        return False
 
 
 def match_installed_decay_order(device):

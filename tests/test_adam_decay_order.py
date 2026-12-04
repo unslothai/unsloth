@@ -210,6 +210,31 @@ def test_unknown_order_never_routes(monkeypatch):
     assert own._DECAY_ORDER == ["unknown"] and os.environ.get(ENV) is None
 
 
+def test_fake_tensor_trace_retries_instead_of_caching(monkeypatch):
+    # a first call under FakeTensorMode (torch.compile tracing) must not decide the order for the process
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    own = _own_8bit(monkeypatch)
+    own._ORIGINAL_32BIT[:] = [_bnb_32bit(True)]
+    with FakeTensorMode():
+        assert own.match_installed_decay_order(torch.device("cpu")) is False
+    assert own._DECAY_ORDER == []
+    assert own.match_installed_decay_order(torch.device("cpu")) is True
+    assert own._DECAY_ORDER == ["after"]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), 1.0, 0.3125])
+def test_a_probe_result_of_neither_order_never_routes(monkeypatch, value):
+    own = _own_8bit(monkeypatch)
+
+    def odd(optimizer_name, g, p, *args, **kwargs):
+        p.fill_(value)
+
+    own._ORIGINAL_32BIT[:] = [odd]
+    assert own.match_installed_decay_order(torch.device("cpu")) is False
+    assert own._DECAY_ORDER == ["unknown"] and os.environ.get(ENV) is None
+
+
 def test_explicit_env_wins_over_the_probe(monkeypatch):
     own = _own_8bit(monkeypatch)
     monkeypatch.setenv(ENV, "0")
