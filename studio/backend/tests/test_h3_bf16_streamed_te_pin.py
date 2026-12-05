@@ -145,13 +145,35 @@ def test_unpin_returns_the_denoiser_to_the_rotation():
     assert calls == [("to", "cpu"), ("disable",), ("enable", "cuda", "40GB")]
 
 
-def test_streamed_conditioner_tier_keeps_the_eager_tier_of_the_rotation_it_replaces():
+def test_resident_bf16_denoiser_compiles_by_default(monkeypatch):
+    from core.inference import video as vid
+
+    monkeypatch.delenv(vid.H3_DENSE_COMPILE_ENV, raising = False)
+    assert vid._h3_dense_compile_held() is False
+    for value in ("1", "on", "true", ""):
+        monkeypatch.setenv(vid.H3_DENSE_COMPILE_ENV, value)
+        assert vid._h3_dense_compile_held() is False
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false", "no", " OFF "])
+def test_opt_out_keeps_the_resident_bf16_denoiser_eager(monkeypatch, value):
+    from core.inference import video as vid
+    monkeypatch.setenv(vid.H3_DENSE_COMPILE_ENV, value)
+    assert vid._h3_dense_compile_held() is True
+
+
+def test_streamed_conditioner_tier_compiles_unless_opted_out():
     from core.inference import video as vid
 
     src = inspect.getsource(vid.VideoBackend)
     start = src.index("pin_plan = _h3_dense_pin_plan(")
-    held = src.index("dense_compile_held = bool(denoiser_pinned)", start)
-    assert held < src.index("video.h3_denoiser_placement: %.1f GB free is under", start)
+    rotation_log = src.index("video.h3_denoiser_placement: %.1f GB free is under", start)
+    held = src.index(
+        "dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held()", start
+    )
+    assert held < rotation_log
+    # The only hold left in the dense branch is the opt-out: no unconditional eager pin for the streamed tier.
+    assert "dense_compile_held = bool(denoiser_pinned)\n" not in src[start:rotation_log]
     gate = src.index("if effective_speed in (SPEED_DEFAULT, SPEED_MAX) and dense_compile_held:")
     assert src.index("effective_speed = SPEED_EAGER", gate) < src.index(
         "snapshot_backend_flags()", gate
