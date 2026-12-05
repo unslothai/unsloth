@@ -3488,7 +3488,9 @@ def _check_rl_config(self, kind: str) -> None:
     args = self.args
     if kind == "dpo_trainer":
         for name in ("padding_free", "precompute_ref_log_probs", "generate_during_eval"):
-            if getattr(args, name, False):
+            # The trainer's padding_free: TRL >= 1.0 resets it to False and trains padded (#20698).
+            source = self if name == "padding_free" else args
+            if getattr(source, name, getattr(args, name, False)):
                 raise NotImplementedError(
                     f"Unsloth: DPO context parallelism does not support {name} = True."
                 )
