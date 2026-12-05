@@ -40955,6 +40955,9 @@ class LlamaCppBackend:
                             return
                         unload_epoch = self._unload_epoch
                         dropped_draft = self._mtp_draft_path or self._mtp_draft_suppressed_path
+                        if graphs_dir is not None:
+                            # Else the identical intent is adopted as already loaded and nothing respawns.
+                            self._healthy = False
                     if graphs_dir is not None:
                         # Same plan, MTP kept; a second crash finds the variable set and drops MTP.
                         self._hip_graphs_off_dirs.add(graphs_dir)

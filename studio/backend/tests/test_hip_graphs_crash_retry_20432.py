@@ -66,6 +66,7 @@ def _armed(proc, env):
     b._mtp_runtime_fallback_active = True
     b._process = proc
     b._process_env = (proc, env)
+    b._healthy = True
     b._last_load_intent = GgufLoadIntent(
         model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
         speculative_type = "auto",
@@ -159,6 +160,8 @@ def test_first_hip_graph_crash_keeps_mtp_and_turns_graphs_off(hip_build, monkeyp
     intent = _recover(b, monkeypatch)
     assert intent.speculative_type == "auto"
     assert b._spec_fallback_reason != "runtime_error"
+    # The same intent must not be adopted as the dead server's state.
+    assert not b.is_loaded
     assert b._hip_graphs_off_dirs == {LlamaCppBackend._hip_graph_crash_dir(b._process, {})}
 
 
