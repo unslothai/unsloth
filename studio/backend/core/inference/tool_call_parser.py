@@ -198,16 +198,12 @@ NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 _ENDS_WITH_QUESTION = re.compile(r"[?？][^\w?？.!。！]*\Z")
 
 
-def ends_with_question(text: str) -> bool:
-    return _ENDS_WITH_QUESTION.search(text.strip()) is not None
-
-
 def is_short_intent_without_action(text: str) -> bool:
     stripped = text.strip()
     return (
         0 < len(stripped) < REPROMPT_MAX_CHARS
         # A nudge would answer the question for the user, and the model takes it as a yes (#21660).
-        and not ends_with_question(stripped)
+        and _ENDS_WITH_QUESTION.search(stripped) is None
         and INTENT_SIGNAL.search(stripped) is not None
     )
 
