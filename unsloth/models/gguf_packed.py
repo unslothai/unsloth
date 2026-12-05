@@ -1057,9 +1057,23 @@ def _packed_version(packed):
 _GGUF_INT8_MARKED = weakref.WeakSet()
 
 
+# Set while generate() / an RL rollout runs inside training: for_training follows right after, so the codes stay
+# (decode rows are under the int8 row floor and run packed) instead of being rebuilt after every rollout.
+_KEEP_GGUF_INT8_CODES = contextvars.ContextVar("unsloth_keep_gguf_int8_codes", default = False)
+
+
+@contextlib.contextmanager
+def keep_gguf_int8_codes(keep = True):
+    token = _KEEP_GGUF_INT8_CODES.set(bool(keep))
+    try:
+        yield
+    finally:
+        _KEEP_GGUF_INT8_CODES.reset(token)
+
+
 def drop_gguf_int8_codes(model):
     """Free the int8 codes and eligibility (decode runs packed; for_training prepares again)."""
-    if not _GGUF_INT8_MARKED:
+    if not _GGUF_INT8_MARKED or _KEEP_GGUF_INT8_CODES.get():
         return
     for module in model.modules():
         if (
@@ -1087,6 +1101,9 @@ def _gguf_int8_refusal(module):
         return "weight not on a CUDA device"
     if module.input_permutation is not None:
         return "permuted input"
+    if module.shape[0] != getattr(module, "out_features", module.shape[0]):
+        # An FSDP2 sharded load keeps this rank's rows; the gathered weight is what the kernels see.
+        return "rank-local shard of the weight"
     out_features, in_features = module.shape
     # out_features % 8: the sm_75 path runs cuBLAS torch._int_mm, which needs N % 8 == 0.
     if in_features % _i8.GROUP or out_features < _i8.GROUP or out_features % 8:
@@ -1114,7 +1131,11 @@ def prepare_gguf_int8(model):
     """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes); skipped, with a
     message, when the codes do not fit. Returns the layer count."""
     enabled, auto = _gguf_int8_live_mode()
-    if not enabled or model is None:
+    if model is None:
+        return 0
+    if not enabled:
+        # UNSLOTH_GGUF_LORA_INT8=0 set after an earlier preparation: free the codes it made.
+        drop_gguf_int8_codes(model)
         return 0
     try:
         from .float8_training import _block_swapped_modules
@@ -1125,11 +1146,15 @@ def prepare_gguf_int8(model):
     bases = []
     for module in model.modules():
         base = module._modules.get("base_layer")
-        if (
-            not isinstance(base, UnslothGGUFLinear)
-            or base.__dict__.get("_unsloth_gguf_int8_ok") is not None
+        if not isinstance(base, UnslothGGUFLinear):
+            continue
+        decided = base.__dict__.get("_unsloth_gguf_int8_ok")
+        # A refusal made by the automatic rule is decided again when UNSLOTH_GGUF_LORA_INT8=1 forces it.
+        if decided is not None and not (
+            decided is False and not auto and base.__dict__.get("_unsloth_gguf_int8_auto_refused")
         ):
             continue
+        base.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
         # Block-swapped weights leave the GPU between uses; the codes would stay.
         ok = (
             id(base) not in swapped
@@ -1149,6 +1174,7 @@ def prepare_gguf_int8(model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False
+                base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
         bases = measured
         if not bases:
             return 0
@@ -1172,6 +1198,8 @@ def prepare_gguf_int8(model):
                     f"{margin / 2**30:.0f} GiB left to train ({have} free): the packed GGUF base stays as is "
                     "(UNSLOTH_GGUF_LORA_INT8=1 forces it)."
                 )
+                for base in bases:
+                    base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
             else:
                 print(
                     f"Unsloth: UNSLOTH_GGUF_LORA_INT8=1 needs {nbytes / 2**30:.1f} GiB more on {device} for the "
