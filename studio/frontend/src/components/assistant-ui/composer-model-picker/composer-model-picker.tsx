@@ -3930,7 +3930,7 @@ export function ComposerModelPicker({
             exportType: "gguf",
             ggufVariant: variant.quant,
           });
-          await repinExportedGgufAfterDelete(row.id);
+          await repinExportedGgufAfterDelete(row.id, variant.quant);
         },
         onDeleted: () =>
           source?.onModelsChange({ id: row.id, ggufVariant: variant.quant }),

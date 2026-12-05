@@ -1559,12 +1559,12 @@ test("deleting an exported GGUF quant moves its favorite to a surviving file, in
   );
   assert.match(
     picker,
-    /ggufVariant: variant\.quant,\s*\}\);\s*await repinExportedGgufAfterDelete\(row\.id\);/,
+    /ggufVariant: variant\.quant,\s*\}\);\s*await repinExportedGgufAfterDelete\(row\.id, variant\.quant\);/,
   );
   const header = readSrc(
     "features/model-picker/components/model-selector/pickers.tsx",
   );
-  assert.match(header, /await repinExportedGgufAfterDelete\(adapter\.id\);/);
+  assert.match(header, /await repinExportedGgufAfterDelete\(adapter\.id, quant\);/);
 });
 
 test("an open on-device quant list asks the Hub for updates, as the header picker's expanded row did", () => {
