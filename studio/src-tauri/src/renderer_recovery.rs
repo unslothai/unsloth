@@ -11,6 +11,13 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
+/// The manual reload chord, for the log line a user reads when the automatic reloads stop.
+const RELOAD_CHORD: &str = if cfg!(target_os = "macos") {
+    "Cmd+Shift+R"
+} else {
+    "Ctrl+Shift+R"
+};
+
 /// A page that dies on every load would otherwise reload forever.
 const MAX_RELOADS: usize = 3;
 const RELOAD_WINDOW: Duration = Duration::from_secs(60);
@@ -41,7 +48,6 @@ impl RendererRecovery {
         Recovery::Reload
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     fn reset(&self) {
         self.0
             .lock()
@@ -61,7 +67,7 @@ pub fn renderer_terminated(app: &tauri::AppHandle, detail: &str) {
             reload_main_window(app);
         }
         Recovery::GiveUp => warn!(
-            "Renderer process ended ({detail}) after {MAX_RELOADS} reloads in {}s; not reloading again. Ctrl+Shift+R reloads the window",
+            "Renderer process ended ({detail}) after {MAX_RELOADS} reloads in {}s; not reloading again. {RELOAD_CHORD} reloads the window",
             RELOAD_WINDOW.as_secs()
         ),
     }
@@ -159,22 +165,52 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Ctrl+Shift+R needs nothing here: setup_windows_browser_guards leaves WebView2's own reload on.
+/// WebView2 reloads on Ctrl+Shift+R by itself (setup_windows_browser_guards leaves that on); the
+/// key is only watched here so that a manual reload clears the reload limit as on Linux and macOS.
 #[cfg(windows)]
 pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Controller, COREWEBVIEW2_PROCESS_FAILED_KIND,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     };
-    use webview2_com::ProcessFailedEventHandler;
+    use webview2_com::{AcceleratorKeyPressedEventHandler, ProcessFailedEventHandler};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_MENU, VK_R, VK_SHIFT,
+    };
 
     let window = app.get_webview_window("main").ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "main window not found")
     })?;
     let handle = app.handle().clone();
+    let reload_handle = app.handle().clone();
     window.with_webview(move |webview| unsafe {
         // The explicit type makes dependency version mismatches fail here.
         let controller: ICoreWebView2Controller = webview.controller();
+        // Never marked handled: WebView2 still performs the reload.
+        let reload_key_handler =
+            AcceleratorKeyPressedEventHandler::create(Box::new(move |_, event_args| {
+                let Some(event_args) = event_args else {
+                    return Ok(());
+                };
+                let mut virtual_key = 0;
+                event_args.VirtualKey(&mut virtual_key)?;
+                let control_down = GetKeyState(i32::from(VK_CONTROL)) < 0;
+                let shift_down = GetKeyState(i32::from(VK_SHIFT)) < 0;
+                // AltGr reports as Ctrl+Alt.
+                let alt_down = GetKeyState(i32::from(VK_MENU)) < 0;
+                if virtual_key == u32::from(VK_R) && control_down && shift_down && !alt_down {
+                    if let Some(state) = reload_handle.try_state::<RendererRecovery>() {
+                        state.reset();
+                    }
+                }
+                Ok(())
+            }));
+        let mut reload_key_token = 0;
+        if let Err(error) =
+            controller.add_AcceleratorKeyPressed(&reload_key_handler, &mut reload_key_token)
+        {
+            warn!("Could not watch the Windows WebView for manual reloads: {error}");
+        }
         let core_webview = match controller.CoreWebView2() {
             Ok(core_webview) => core_webview,
             Err(error) => {
