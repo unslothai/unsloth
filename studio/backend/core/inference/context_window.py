@@ -980,11 +980,7 @@ def fit_rolling_context(
         initial_tokens = count_tokens(fitted)
         current_tokens = initial_tokens
 
-    if (
-        sticky_dropped > 0
-        and not sticky_replay_attempted
-        and initial_tokens > prompt_target
-    ):
+    if sticky_dropped > 0 and not sticky_replay_attempted and initial_tokens > prompt_target:
         candidate, dropped = truncate_oldest_messages(
             fitted,
             1.0,
