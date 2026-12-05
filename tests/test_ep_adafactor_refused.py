@@ -50,3 +50,44 @@ def test_why_an_expert_split_changes_adafactor_updates():
     whole = step(full, grad)
     split = torch.cat([step(full[:2], grad[:2]), step(full[2:], grad[2:])])
     assert ((whole - split).norm() / whole.norm()).item() > 1e-4
+
+
+def test_per_expert_lists_keep_adafactor():
+    # Per-expert lists keep each expert's tensors whole on its rank: nothing to refuse.
+    caps.check(_query(ep = 2, optim = "adafactor", expert_lora = True, ep_stacks = False), cells = False)
+    caps.check(_query(ep = 2, optim = "adafactor", mode = "full", ep_stacks = False), cells = False)
+
+
+def test_ep_stacks_reads_the_shard_tags():
+    from unsloth.models import ep_native
+    from unsloth.models.ep_expert_lists import LIST
+
+    def model(tag):
+        m = torch.nn.Linear(2, 2)
+        m.__dict__[ep_native._EP] = object()
+        setattr(m.weight, ep_native._EP, tag)
+        return m
+
+    assert caps._ep_stacks(model((LIST, 4, 2)), 2) is False
+    assert caps._ep_stacks(model((0, 1, 2, 4, 4, 2)), 2) is True
+    assert caps._ep_stacks(model(("4bit", 4, 2)), 2) is True
+    assert caps._ep_stacks(None, 2) is True
+
+
+def test_ep_stacks_reads_an_unsharded_model():
+    import transformers
+    from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+
+    config = Qwen3MoeConfig(
+        vocab_size = 64,
+        hidden_size = 16,
+        intermediate_size = 32,
+        moe_intermediate_size = 8,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        num_experts = 4,
+        num_experts_per_tok = 2,
+    )
+    stacked = int(transformers.__version__.split(".")[0]) >= 5  # 4.x: per-expert ModuleList
+    assert caps._ep_stacks(Qwen3MoeForCausalLM(config), 2) is stacked
