@@ -1165,15 +1165,20 @@ def _activation_bytes(model, seq, batch):
 
 
 def _loop_layer_ids(model):
-    """Decoder layers a looped model (a text config with loop_config.num_passes > 1, as Inkling-2) runs again."""
+    """Decoder layers a looped model (Inkling-2-Mini) runs again: transformers' flat loop_num_passes /
+    loop_layer_index_start / loop_layer_index_end, or a loop_config with num_passes / core_start / core_end."""
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     loop = getattr(text, "loop_config", None)
     if isinstance(loop, dict):
         passes, start, end = loop.get("num_passes", 1), loop.get("core_start"), loop.get("core_end")
-    else:
+    elif loop is not None:
         passes = getattr(loop, "num_passes", 1)
         start, end = getattr(loop, "core_start", None), getattr(loop, "core_end", None)
+    else:
+        passes = getattr(text, "loop_num_passes", 1)
+        start = getattr(text, "loop_layer_index_start", None)
+        end = getattr(text, "loop_layer_index_end", None)
     try:
         if int(passes or 1) <= 1 or start is None or end is None:
             return set()
