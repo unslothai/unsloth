@@ -504,13 +504,11 @@ class UnslothMuon(torch.optim.Optimizer):
                 ):
                     state[key] = value.to(state[key].device, copy = True)
         for i, p in zip(saved_ids, params):
-            # torch casts every state tensor to the weight dtype: put the int8 codes and float32 absmax back.
             saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
             for key in _Q8_KEYS:
                 value = saved.get(key)
                 if torch.is_tensor(value) and torch.is_tensor(state.get(key)):
-                    # Through torch's state policy (state offload keeps what it returns on the host), with a
-                    # stand-in of the saved dtype so the codes stay int8 and the scales float32.
+                    # Via torch's state policy (offload may move it); a saved-dtype stand-in keeps codes int8.
                     policy = torch.optim.Optimizer._process_value_according_to_param_policy
                     stand_in = torch.empty(0, dtype = value.dtype, device = p.device)
                     out = policy(stand_in, value.clone(), i, state_dict["param_groups"], key)
@@ -578,7 +576,6 @@ class UnslothMuon(torch.optim.Optimizer):
         adjust_lr_fn = group["adjust_lr_fn"]
 
         fp16_acc = self.ns_fp16_accumulate
-        # 8-bit momentum entries are (codes, absmax, seed, block) tuples: check their tensors.
         held = [t for b in bufs for t in b[:2]] if eight else bufs
         if not self.batched or not _foreach_ok(params + grads + held):
             self._ns_group([], [])
@@ -891,12 +888,10 @@ def _q8_momentum(optimizer, state, p):
         codes, absmax = q8_state(grad)
         full = state.pop("momentum_buffer", None)
         if torch.is_tensor(full) and full.shape == grad.shape:
-            # Resuming a full-precision momentum: round it once to nearest.
             q8_quantize_(codes, absmax, full.to(grad.device))
         state["momentum_q"], state["momentum_absmax"] = codes, absmax
     step = state["momentum_8bit_step"] = int(state.get("momentum_8bit_step", 0)) + 1
     if "momentum_8bit_index" not in state:
-        # Kept in the state (and the checkpoint): a resumed run draws the same rounding noise per weight.
         positions = [id(q) for group in optimizer.param_groups for q in group["params"]]
         state["momentum_8bit_index"] = (
             positions.index(id(p)) if id(p) in positions else len(positions)
@@ -1029,7 +1024,6 @@ def _foreach_ok(tensors):
 
 
 MUON_NAME = "muon"
-# Muon with 8-bit momentum: optim = "muon" plus optim_args momentum_8bit=true once translated.
 MUON_8BIT_NAME = "muon_8bit"
 _MUON_PLACEHOLDER = "adamw_torch"
 _MUON_MARKER = "unsloth_muon"

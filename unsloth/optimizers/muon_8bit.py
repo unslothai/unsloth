@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""8-bit Muon momentum: int8 codes with one float32 absmax per 256 values of each matrix, updated with
-stochastic rounding so the stored momentum stays unbiased. Blocks never straddle two matrices of an expert
-stack, so a stack split across Newton-Schulz chunks updates whole blocks."""
+"""8-bit Muon momentum: int8 codes, one float32 absmax per 256 values; blocks never span two matrices."""
 
 import os
 
@@ -30,7 +28,6 @@ def _matrices(t):
 
 
 def q8_state(like):
-    """Zero codes and absmax for a 2-D matrix or 3-D stack of matrices shaped like `like`."""
     k = _matrices(like)
     n = like[0].numel() if like.ndim == 3 else like.numel()
     codes = torch.zeros(like.shape, dtype = torch.int8, device = like.device)
@@ -64,7 +61,6 @@ def q8_quantize_(
     values,
     generator = None,
 ):
-    """Store float values (shaped like codes) into codes / absmax; stochastic rounding with a generator."""
     k = absmax.shape[0]
     n = codes.numel() // k
     blocks = _blocked(values.to(torch.float32), k, n, absmax.shape[1])
@@ -104,8 +100,7 @@ if triton is not None:
         scale = tl.where(amax > 0, 127.0 / amax, 0.0)
         x = m * scale
         if SR:
-            # The weight's block index goes into the 64-bit Philox seed (a 32-bit offset would wrap on large
-            # expert stacks); a stack split across chunks draws the same numbers.
+            # Global block index in the 64-bit seed: a 32-bit offset would wrap on large expert stacks.
             key = SEED.to(tl.int64) + (OFFSET + pid).to(tl.int64) * 0x9E3779B1
             x = tl.floor(x + tl.rand(key, tl.arange(0, BLOCK)))
         else:
@@ -161,7 +156,7 @@ def _generator(device, seed):
     return g
 
 
-_FALLBACK_BLOCKS = 4096  # torch route: 1M values per pass bounds its float32 temporaries
+_FALLBACK_BLOCKS = 4096
 
 
 def _torch_update(grad, codes, absmax, beta, nesterov, gen, out):
@@ -209,8 +204,6 @@ def q8_update(
     out = None,
     block_offset = 0,
 ):
-    """momentum <- lerp(momentum, grad, 1 - beta) in 8 bits. Writes the Newton-Schulz input (the Nesterov
-    update or the stored momentum) into `out` when given, else returns it as float32."""
     if grad.is_cuda and torch.cuda.is_current_stream_capturing():
         # The seed is a launch argument: a replayed graph would draw the same rounding every step.
         raise RuntimeError("Unsloth: Muon 8-bit momentum cannot run inside a CUDA graph capture.")

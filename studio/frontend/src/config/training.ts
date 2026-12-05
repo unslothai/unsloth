@@ -115,7 +115,6 @@ export const OPTIMIZER_OPTIONS: ReadonlyArray<{
   { value: "ademamix_8bit", label: "AdEMAMix 8-bit" },
   { value: "paged_ademamix_8bit", label: "Paged AdEMAMix 8-bit" },
   { value: "muon", label: "Muon" },
-  // Muon with 8-bit blockwise momentum (optim = "muon", optim_args = "momentum_8bit=true").
   { value: "muon_8bit", label: "Muon 8-bit" },
 ];
 

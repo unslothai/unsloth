@@ -15,7 +15,6 @@ _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
 
 
 def _load():
-    # A private package so muon.py's relative import of muon_8bit resolves to this tree.
     name = "_muon8_pkg"
     if name not in sys.modules:
         pkg = types.ModuleType(name)
@@ -74,7 +73,6 @@ def test_quantize_error_is_within_one_level_and_unbiased(device):
     assert ((deq - x).abs() <= step * 0.5 + 1e-7).all()
     assert codes.dtype == torch.int8 and absmax.dtype == torch.float32
     del near
-    # Stochastic rounding: error under one level, mean over draws converges to x.
     total = torch.zeros_like(x)
     draws = 400
     for i in range(draws):
@@ -104,7 +102,6 @@ def test_8bit_momentum_tracks_full_precision(device, batched):
         assert st["momentum_q"].dtype == torch.int8 and st["momentum_q"].shape == q.shape
         mom = Q8.q8_dequantize(st["momentum_q"], st["momentum_absmax"])
         assert float((mom - full).norm() / full.norm()) < 0.02
-        # Newton-Schulz output is a direction: the weights move almost the same.
         assert float((p - q).detach().norm() / p.detach().norm()) < 0.01
 
 
@@ -184,14 +181,12 @@ def test_kernel_matches_torch_route_and_split_stacks(monkeypatch):
         out = torch.empty_like(grad)
         Q8.q8_update(grad, codes, absmax, 0.95, True, 1234, out = out)
         assert Q8._kernel_ok(grad.device)
-        # torch route: the same math on CPU
         c_cpu, a_cpu = c2.cpu(), a2.cpu()
         cpu_out = Q8.q8_update(grad.cpu(), c_cpu, a_cpu, 0.95, True, 1234)
         if sr == "0":
             assert (codes.cpu().int() - c_cpu.int()).abs().max() <= 1
             assert torch.allclose(absmax.cpu(), a_cpu, rtol = 1e-6, atol = 0)
             assert torch.allclose(out.cpu(), cpu_out, rtol = 0, atol = float(absmax.max()) / 127 + 1e-6)
-        # Split into two pieces with block offsets: the same draws as one call.
         c3, a3 = c2.clone(), a2.clone()
         codes_one, absmax_one = c2.clone(), a2.clone()
         Q8.q8_update(grad, codes_one, absmax_one, 0.95, True, 77, out = torch.empty_like(grad))
@@ -273,7 +268,7 @@ def test_state_pricing_counts_8bit_momentum():
     S = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(S)
     model = _Tiny()
-    model.proj.weight.data = torch.randn(3, 300)  # 900 values: 4 blocks of 256
+    model.proj.weight.data = torch.randn(3, 300)
     full = S.state_bytes_fn("muon", model, options = {"adamw_param_ids": set()})
     eight = S.state_bytes_fn(
         "muon", model, options = {"adamw_param_ids": set(), "momentum_8bit": True}
@@ -322,7 +317,6 @@ def test_resume_places_8bit_state_through_the_state_policy(monkeypatch):
     kept = {id(t) for _, t in seen}
     for p in resumed:
         st = opt2.state[p]
-        # The tensors the optimizer keeps are the ones the policy (state offload) returned.
         assert id(st["momentum_q"]) in kept and st["momentum_q"].dtype == torch.int8
         assert id(st["momentum_absmax"]) in kept and st["momentum_absmax"].dtype == torch.float32
 
@@ -365,7 +359,7 @@ def test_capture_is_refused():
     grad = torch.randn(4, 300, device = "cuda")
     codes, absmax = Q8.q8_state(grad)
     out = torch.empty_like(grad)
-    Q8.q8_update(grad, codes, absmax, 0.95, True, 1, out = out)  # compile + probe outside the capture
+    Q8.q8_update(grad, codes, absmax, 0.95, True, 1, out = out)
     graph = torch.cuda.CUDAGraph()
     with pytest.raises(RuntimeError, match = "CUDA graph"):
         with torch.cuda.graph(graph):

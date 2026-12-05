@@ -134,7 +134,6 @@ def state_bytes_fn(
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
                 if eight_bit:
-                    # int8 codes plus one float32 absmax per 256 values of each matrix.
                     matrices = shape[0] if len(shape) == 3 else 1
                     per = n // max(1, matrices)
                     return n + 4 * matrices * (-(-per // 256))
