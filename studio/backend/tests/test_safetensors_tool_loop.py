@@ -3417,6 +3417,34 @@ class TestGGUFSafetensorsHealingParity:
             assert not shared_re.search(plain), f"wrongly fired on {plain!r}"
             assert not shared_fn(plain), f"helper wrongly fired on {plain!r}"
 
+    def test_a_turn_closing_on_a_question_to_the_user_is_not_a_plan(self):
+        """#21660: the intent words are there, but the turn hands control back."""
+        from core.inference.tool_call_parser import (
+            INTENT_SIGNAL as shared_re,
+            is_short_intent_without_action as shared_fn,
+        )
+
+        for asking in (
+            "I'll add the labels to every stack. Want me to go ahead?",
+            "I'll add the labels to every stack.\n\nGreen light? \U0001f6a6",
+            "Let me know the domains and I'll wire them up. Shall I proceed?",
+            "I will restart the container next. OK to continue?**",
+            'I\'ll apply the fix. Sound good?"',
+            "I'll update the compose file. Should I?)",
+            "I'll edit it now, ok？",
+            "I'll edit the stacks. Proceed?   \n",
+        ):
+            assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
+            assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
+
+        # a question earlier in the turn is not the hand-off; the plan after it is the last word
+        for plan in (
+            "Should I search? I'll search the web now.",
+            "What does the doc say? Let me check.",
+            "Ready? Let me run the numbers.",
+        ):
+            assert shared_fn(plan), f"missed the plan in {plan!r}"
+
     def test_max_reprompts_equal_on_both_backends(self):
         from core.inference.llama_cpp import _MAX_REPROMPTS as gguf_cap
         from core.inference.safetensors_agentic import MAX_ACT_REPROMPTS as sf_cap
