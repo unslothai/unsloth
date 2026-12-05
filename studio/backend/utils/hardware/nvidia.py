@@ -376,8 +376,8 @@ def get_visible_gpu_utilization(
         "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
     )
     try:
-        # .max, not .current: an idle GPU downshifts its link (a T4 reads Gen1 at rest).
-        extended_fields = query_fields + ",memory.free,pcie.link.width.max,pcie.link.gen.max"
+        # Use max link gen, not current: the current gen downshifts at idle.
+        extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
         for fields in (extended_fields, query_fields):
             result = gpu_query.run_nvidia_smi(
                 [
