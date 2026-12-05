@@ -1202,6 +1202,10 @@ export function acceptOffer(b: Board, s: RivalsState, id: number): ActResult {
   return r.ok ? r : { ...r, state: rest };
 }
 
+/** The day the panel shows: endTurn moves on to the next day before it ends the game, so a finished game shows its last played day. */
+export const dayOf = (s: RivalsState): number =>
+  s.over ? Math.max(1, s.turn - 1) : s.turn;
+
 export const declineOffer = (s: RivalsState, id: number): RivalsState => ({
   ...s,
   offers: s.offers.filter((x) => x.id !== id),

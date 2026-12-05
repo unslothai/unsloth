@@ -479,10 +479,13 @@ test("the game ends: domination or the last day", () => {
   }
   s = R.endTurn(SPEC, B, { ...s, plots }, {});
   assert.equal(s.over?.winner, "ash");
+  assert.equal(R.dayOf(fresh()), 1);
+  assert.equal(R.dayOf(s), 1, "a game won on day 1 still shows day 1");
   const short: Spec = { ...SPEC, rivals: { ...RIVALS, max_turns: 5 } };
   let t = R.initialRivals(short, MAP, B);
   for (let i = 0; i < 6; i++) t = R.endTurn(short, B, t, {});
   assert.ok(t.over && /after 5 days/.test(t.over.reason));
+  assert.equal(R.dayOf(t), 5, "the header stops at the last day, not day 6 of 5");
   assert.equal(R.endTurn(short, B, t, {}), t, "nothing moves after the end");
 });
 

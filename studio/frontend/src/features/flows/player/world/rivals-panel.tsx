@@ -23,6 +23,7 @@ import {
   act,
   blocked,
   boardOf,
+  dayOf,
   declineOffer,
   describe,
   diplomacyRequest,
@@ -270,7 +271,7 @@ export function RivalsPanel({
           className="text-white/60 text-xs tabular-nums"
           data-testid="rivals-day"
         >
-          Day {s.turn} / {spec.rivals?.max_turns ?? 30}
+          Day {dayOf(s)} / {spec.rivals?.max_turns ?? 30}
         </span>
         {open ? (
           <ChevronUpIcon className="size-4" />
