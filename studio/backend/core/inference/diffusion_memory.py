@@ -6418,6 +6418,8 @@ def pause_background_restore(pipe: Any) -> None:
     job = getattr(pipe, _BG_RESTORE_ATTR, None)
     if job is not None:
         job.stop.set()
+    # a held restore's idle re-pin too: what it left re-pins at the next guard
+    _stop_idle_restore(pipe)
 
 
 def _drop_background_restore(pipe: Any, timeout: Optional[float]) -> None:
@@ -6478,16 +6480,22 @@ def defer_resident_restore(
 _IDLE_RESTORE_ATTR = "_unsloth_idle_deferred_restore"
 
 
-def _stop_idle_restore(pipe: Any) -> None:
-    """Stop a held restore's idle re-pin (the caller holds the generation lock, so no chunk is in flight)."""
+def _stop_idle_restore(pipe: Any, timeout: Optional[float] = None) -> int:
+    """Stop a held restore's idle re-pin (the caller holds the generation lock, so no chunk is in flight); MiB it
+    re-pinned. ``timeout`` (teardown): also drop its modules and join its thread."""
     job = getattr(pipe, _IDLE_RESTORE_ATTR, None)
     if job is None:
-        return
+        return 0
     job.stop.set()
     try:
         setattr(pipe, _IDLE_RESTORE_ATTR, None)
     except Exception:  # noqa: BLE001
         pass
+    if timeout is not None:
+        job.pending = []
+        if job.thread.is_alive():
+            job.thread.join(timeout)
+    return int(getattr(job, "restored_mib", 0) or 0)
 
 
 # A held restore carries on while the next request's own release is at least this close to what it streamed out.
@@ -6514,7 +6522,7 @@ def take_deferred_restore(pipe: Any, extra_mib: int) -> tuple[Optional[Callable[
     A request releasing about as much as a held restore streamed out (or more) keeps those groups streamed and
     releases only the rest; any other request (one the placement was sized for, or a much smaller release) pins them
     back first."""
-    _stop_idle_restore(pipe)
+    repinned = _stop_idle_restore(pipe)
     extra = int(extra_mib or 0)
     if extra > 0 and _phase_placement(pipe):
         extra = max(0, extra - _unused_room_mib(pipe))
@@ -6525,7 +6533,8 @@ def take_deferred_restore(pipe: Any, extra_mib: int) -> tuple[Optional[Callable[
         setattr(pipe, DEFERRED_RESTORE_ATTR, None)
     except Exception:  # noqa: BLE001
         pass
-    streamed = int(getattr(held, "released_mib", 0) or 0)
+    # groups the idle re-pin already brought back are resident again: not streamed for this request
+    streamed = max(0, int(getattr(held, "released_mib", 0) or 0) - repinned)
     if extra > 0 and extra + _DEFER_TOLERANCE_MIB >= streamed:
         return held, max(0, extra - streamed)
     held()
@@ -8665,6 +8674,10 @@ class _BackgroundHostCopy:
         """Copy ``group`` (tied partners included) to one pinned slab and install it; False to stop the job."""
         members = [group, *(getattr(group, "_unsloth_tied_groups", None) or [])]
         members = [m for m in members if getattr(m, _HOST_DROPPED_ATTR, None)]
+        if not members or not getattr(group, "_unsloth_resident", False):
+            return (
+                True  # a release streamed it (and rebuilt its copy) since it was picked: next group
+            )
         keys: dict = {}
         for member in members:
             for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
@@ -9863,7 +9876,7 @@ def defer_late_expert_pins(
 def stop_background_pins(pipe: Any, timeout: Optional[float] = 30.0) -> None:
     _drop_background_restore(pipe, timeout)
     drop_host_copy_build(pipe, timeout)
-    _stop_idle_restore(pipe)
+    _stop_idle_restore(pipe, timeout)
     for pinner in list(getattr(pipe, _PENDING_PINS_ATTR, None) or ()):
         try:
             pinner.stop(timeout)

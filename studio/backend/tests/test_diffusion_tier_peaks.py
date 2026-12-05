@@ -324,7 +324,8 @@ def test_an_engaged_per_block_fallback_keys_its_own_graph_mode(store, live, monk
 
 def test_a_release_of_resident_encoder_groups_only_is_not_held(live, monkeypatch):
     """Text encoders never run inside the denoiser's CUDA graphs: a capture over an encoder-only release holds
-    nothing, so the encoder comes back for the next request; only the part reaching the denoiser is held."""
+    nothing, so the encoder comes back for the next request; one reaching the denoiser is held whole (the next
+    release streams encoders first)."""
     import types as _t
 
     graphs = {"live": 0, "gen": 0}
@@ -338,4 +339,4 @@ def test_a_release_of_resident_encoder_groups_only_is_not_held(live, monkeypatch
     assert dif._hold_captured_release(state, 0) == 0
     graphs["gen"] = 2  # a release past the encoders also streamed 2000 MiB of denoiser blocks
     dif._note_captured_release(state, 17535, 1)
-    assert dif._hold_captured_release(state, 0) == 2000
+    assert dif._hold_captured_release(state, 0) == 17535

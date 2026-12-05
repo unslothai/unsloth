@@ -416,3 +416,59 @@ def test_a_request_mid_group_drops_the_device_refs_and_the_group_restarts(monkey
     live = torch.arange(3 << 18, dtype = torch.float32)
     hosts = job._copy_into({1: live}, {1: 0}, slab)
     assert torch.equal(hosts[1], live)
+
+
+class _IdleJob:
+    def __init__(self, restored_mib = 0):
+        import threading
+
+        self.stop = threading.Event()
+        self.pending = ["module"]
+        self.restored_mib = restored_mib
+        self.joined = []
+        self.thread = types.SimpleNamespace(
+            is_alive = lambda: True, join = lambda timeout = None: self.joined.append(timeout)
+        )
+
+
+def test_groups_the_idle_re_pin_brought_back_are_not_counted_as_streamed():
+    """A held 15535 MiB restore whose idle re-pin brought 10000 MiB back: a request releasing 15400 MiB must not
+    carry it as if all 15535 MiB were still streamed (it would release nothing and run beside the re-pinned groups)."""
+    calls = []
+
+    def held():
+        calls.append(1)
+
+    held.released_mib = 15535
+    pipe = types.SimpleNamespace()
+    setattr(pipe, dm.DEFERRED_RESTORE_ATTR, held)
+    job = _IdleJob(restored_mib = 10000)
+    setattr(pipe, dm._IDLE_RESTORE_ATTR, job)
+    carried, extra = dm.take_deferred_restore(pipe, 15400)
+    assert job.stop.is_set() and carried is held and extra == 15400 - 5535 and calls == []
+
+
+def test_a_lend_and_the_teardown_stop_the_idle_re_pin():
+    pipe = types.SimpleNamespace()
+    job = _IdleJob()
+    setattr(pipe, dm._IDLE_RESTORE_ATTR, job)
+    dm.pause_background_restore(pipe)
+    assert job.stop.is_set() and getattr(pipe, dm._IDLE_RESTORE_ATTR) is None and job.joined == []
+    job = _IdleJob()
+    setattr(pipe, dm._IDLE_RESTORE_ATTR, job)
+    dm.stop_background_pins(pipe, timeout = 5.0)
+    assert job.stop.is_set() and job.pending == [] and job.joined == [5.0]
+
+
+def test_a_group_released_after_it_was_picked_is_skipped_not_fatal(monkeypatch):
+    import threading
+
+    groups = [_Res(200), _Res(200)]
+    pipe, copied = _copy_pipe(monkeypatch, groups)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10_000)
+    job = _job(pipe, threading.Lock())
+    picked = job._next_group()
+    picked._unsloth_resident = False  # a release won the race between the pick and the copy
+    setattr(picked, dm._HOST_DROPPED_ATTR, None)
+    assert job._copy_group(picked) and copied == []
+    assert job._next_group() is groups[1] and job._copy_group(groups[1]) and len(copied) == 1

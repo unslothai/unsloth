@@ -4209,13 +4209,14 @@ def _note_captured_release(state: Any, extra_mib: int, generation_before: Option
         return
     try:
         if cuda_graph.capture_generation(_peak_device_index(state)) > generation_before:
-            # encoder groups stream first and never run inside a denoiser graph: hold only what reached the denoiser
+            # an encoder-only release never reaches a denoiser graph: hold nothing. Past the encoders, hold it whole:
+            # the next release streams encoders first, so only the whole amount reaches the same denoiser blocks.
             encoders = sum(
                 int(getattr(module, "_unsloth_resident_room", 0) or 0)
                 for name, module in (getattr(pipe, "components", {}) or {}).items()
                 if str(name).startswith("text_encoder")
             )
-            pipe._unsloth_captured_release_mib = int(max(0, int(extra_mib) - encoders))
+            pipe._unsloth_captured_release_mib = int(extra_mib) if int(extra_mib) > encoders else 0
     except Exception:  # noqa: BLE001
         pass
 
