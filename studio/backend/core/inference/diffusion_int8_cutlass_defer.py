@@ -389,7 +389,11 @@ def _check_holds() -> bool:
     return not any(len(v) >= _CHECK_RENDERS for v in _CHECK["t"].values())
 
 
-def _check_end(busy: Optional[Callable[[], bool]], timed: bool = True) -> Optional[tuple]:
+def _check_end(
+    busy: Optional[Callable[[], bool]],
+    timed: bool = True,
+    variant: Any = None,
+) -> Optional[tuple]:
     """Caller holds ``_COND``, outermost render end: time it; returns (fns, keep, triton_s, cutlass_s) once decided."""
     if not _CHECK["on"]:
         return None
@@ -410,6 +414,8 @@ def _check_end(busy: Optional[Callable[[], bool]], timed: bool = True) -> Option
         _CHECK["t"].clear()
     if key is None or t0 is None or skip or busy_now or not timed:
         return None
+    if variant is not None:
+        key = (key, variant)  # what the render did beyond its kind (prompts it had to encode)
     side = _CHECK[_CHECK["phase"]]
     side.setdefault(key, []).append(time.perf_counter() - t0)
     if _CHECK["phase"] == "t":
@@ -675,15 +681,20 @@ def request_refresh() -> None:
             _STATE["refresh"] = True
 
 
-def render_end(busy: Optional[Callable[[], bool]] = None, timed: bool = True) -> None:
+def render_end(
+    busy: Optional[Callable[[], bool]] = None,
+    timed: bool = True,
+    variant: Any = None,
+) -> None:
     """A render ended: the race may start once idle (``idle_seconds``), or now if ``_starved``. ``timed=False``: it
-    was cancelled or failed, no sample for the render check."""
+    was cancelled or failed, no sample for the render check; ``variant``: compared only with renders of the same
+    one."""
     drained = None
     hooks: list = []
     checked = None
     with _COND:
         if _STATE["active"] <= 1:
-            checked = _check_end(busy, timed)
+            checked = _check_end(busy, timed, variant)
             if (
                 _CHECK["on"]
                 and _STATE["staged"]

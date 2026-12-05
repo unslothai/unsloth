@@ -795,3 +795,22 @@ def test_a_layer_split_render_verdict_reaches_every_card(monkeypatch):
         assert defer.verify(lambda keep, t_s, c_s, card = card: got[card].append(keep))
     _kernel_client(10, 0.06, 0.09)
     assert got == {0: [False], 1: [False]}, got
+
+
+def test_renders_that_encoded_prompts_are_compared_only_with_each_other(monkeypatch):
+    """Prompt-cache hits on the Triton side and misses (the text encoder runs inside the render) on the winners must
+    not make faster winners lose: each side is compared per encode count."""
+    verdicts = _checked_race(monkeypatch)
+    on_cutlass, on_winners = False, 0
+    for r in range(14):
+        refresh = defer.render_begin(key = "1024x1024x4")
+        if refresh:
+            on_cutlass = not on_cutlass
+        on_winners += on_cutlass
+        miss = (
+            on_cutlass and on_winners <= 3
+        )  # the first renders on the winners all encode new prompts
+        time.sleep((0.06 if on_cutlass else 0.09) + (0.1 if miss else 0.0))
+        defer.render_end(variant = 1 if miss else 0)
+        time.sleep(0.01)
+    assert verdicts and all(v[0] is True for v in verdicts), verdicts

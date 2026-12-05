@@ -7423,6 +7423,7 @@ class DiffusionBackend:
         with CUDA graphs, whose re-record is what switches kernels)."""
         batch_idle_race.render_begin()
         completed = False  # a cancelled or failed render is no timing sample
+        encodes = prompt_cache.encode_count()
         try:
             state = self._state
             graphs = bool(getattr(state, "cuda_graphs", ())) if state is not None else False
@@ -7444,7 +7445,12 @@ class DiffusionBackend:
             completed = not (cancel is not None and cancel.is_set())
         finally:
             try:
-                int8_defer.render_end(busy = self._bg_compile_running, timed = completed)
+                int8_defer.render_end(
+                    busy = self._bg_compile_running,
+                    timed = completed,
+                    # a prompt-cache miss encodes inside the render: compared only with renders that encoded alike
+                    variant = prompt_cache.encode_count() - encodes,
+                )
             finally:
                 batch_idle_race.render_end()
 
