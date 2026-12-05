@@ -1,0 +1,531 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""MiniMax-H3-Image int8 on ROCm RDNA (``diffusion_minimax_h3_image_rdna``): the hosted INT8-ConvRot DiT read with
+plain safetensors as native W8A8 Linears, the scheme / refusal answers on ROCm (Linux and the Windows torchao stub),
+Auto on a measured RDNA card, the kill switches, and NVIDIA / CPU untouched. CPU only: the card, the ROCm build and the
+RDNA kernel probe are faked, the DiT is the tiny H3-Image one and the hosted file is written here in the hosted layout
+(curve AdaLN, ConvRot codes, float32 row scales, zero points)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[1]
+for p in (_BACKEND, Path(__file__).resolve().parent):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("diffusers")
+pytest.importorskip("transformers")
+pytest.importorskip("accelerate")
+pytest.importorskip("safetensors")
+
+from core.inference import diffusion_minimax_h3_image as h3i  # noqa: E402
+from core.inference import diffusion_minimax_h3_image_rdna as R  # noqa: E402
+from core.inference import diffusion_native_w8a8_rdna as rdna  # noqa: E402
+from core.inference import diffusion_prequant as prequant  # noqa: E402
+from core.inference import rocm_bf16  # noqa: E402
+
+GROUP = 16
+REPO = "MiniMaxAI/MiniMax-H3-Image"
+KILL_ENVS = (
+    R.H3_IMAGE_RDNA_ENV,
+    R.H3_IMAGE_RDNA_AUTO_ENV,
+    "UNSLOTH_NATIVE_INT8_ACT",
+    rdna.RDNA_TRITON_ENV,
+    "UNSLOTH_ROCM_IMAGE_HOSTED_INT8",
+    "UNSLOTH_DIFFUSION_INT8_CONVROT",
+    h3i.QUANT_CONDITIONING_ENV,
+)
+
+
+@pytest.fixture(autouse = True)
+def _env(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_SOURCE_RESIZE", "0")
+    for env in KILL_ENVS:
+        monkeypatch.delenv(env, raising = False)
+
+
+def _fake_rocm(
+    monkeypatch,
+    arch = "gfx1151",
+    probe = True,
+    calls = None,
+):
+    """A ROCm build with one card of ``arch`` whose RDNA kernel probe answers ``probe``."""
+    import core._torchao_stub as stub
+
+    monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda torch_, ordinal: arch)
+    # ROCm reports the gfx version through the capability API
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev = None: (11, 5))
+
+    def prepare(device = None):
+        if calls is not None:
+            calls.append(device)
+        return probe
+
+    monkeypatch.setattr(rdna, "prepare", prepare)
+
+
+def _fake_nvidia(monkeypatch, cap = (8, 9)):
+    import core._torchao_stub as stub
+
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: False)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev = None: cap)
+    monkeypatch.setattr(rdna, "prepare", lambda device = None: pytest.fail("RDNA probe on NVIDIA"))
+
+
+def _stub_torchao(monkeypatch, stubbed):
+    from core.inference import diffusion_precision
+    monkeypatch.setattr(diffusion_precision, "torchao_quantize_importable", lambda: not stubbed)
+
+
+# ── reason + kill switches ──
+
+
+def test_the_reason_on_a_measured_rdna_card(monkeypatch):
+    calls = []
+    _fake_rocm(monkeypatch, calls = calls)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) == R.RDNA_H3_IMAGE_W8A8_REASON
+    assert R.rdna_h3_image_w8a8_reason("cuda", None) == R.RDNA_H3_IMAGE_W8A8_REASON
+    # the probe runs on the load's own card
+    assert calls and torch.device(calls[0]) == torch.device("cuda:0")
+
+
+@pytest.mark.parametrize(
+    "env, value",
+    [
+        (R.H3_IMAGE_RDNA_ENV, "0"),
+        ("UNSLOTH_NATIVE_INT8_ACT", "0"),
+        (rdna.RDNA_TRITON_ENV, "0"),
+        ("UNSLOTH_ROCM_IMAGE_HOSTED_INT8", "0"),
+        ("UNSLOTH_DIFFUSION_INT8_CONVROT", "0"),
+    ],
+)
+def test_every_kill_switch_drops_the_reason_before_the_probe(monkeypatch, env, value):
+    calls = []
+    _fake_rocm(monkeypatch, calls = calls)
+    monkeypatch.setenv(env, value)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942", ""])
+def test_unmeasured_archs_keep_the_old_answer(monkeypatch, arch):
+    _fake_rocm(monkeypatch, arch = arch)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+
+
+def test_a_failed_kernel_probe_an_fp16_load_or_a_cpu_target_has_no_reason(monkeypatch):
+    _fake_rocm(monkeypatch, probe = False)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+    _fake_rocm(monkeypatch)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.float16) is None
+    assert R.rdna_h3_image_w8a8_reason("cpu", torch.bfloat16) is None
+
+
+def test_nvidia_never_probes_the_rdna_kernels(monkeypatch):
+    _fake_nvidia(monkeypatch)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+
+
+def test_a_raising_probe_reads_as_no_reason(monkeypatch):
+    _fake_rocm(monkeypatch)
+
+    def boom(device = None):
+        raise RuntimeError("probe died")
+
+    monkeypatch.setattr(rdna, "prepare", boom)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+
+
+# ── scheme answers ──
+
+
+def test_explicit_int8_on_a_windows_rocm_card_needs_no_torchao(monkeypatch):
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, True)
+    assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = 100.0) == (
+        "int8",
+        "int8 requested",
+    )
+    assert h3i.explicit_scheme_refusal("int8", "cuda") is None
+    # fp8 and Auto still need torchao there
+    assert h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 100.0)[0] is None
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 100.0, hosted_int8 = True)[0] is None
+    assert h3i.explicit_scheme_refusal("fp8", "cuda") is not None
+
+
+def test_the_torchao_stub_keeps_refusing_int8_without_the_rdna_route(monkeypatch):
+    _fake_rocm(monkeypatch, probe = False)
+    _stub_torchao(monkeypatch, True)
+    assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = 100.0)[0] is None
+    assert "torchao" in h3i.explicit_scheme_refusal("int8", "cuda")
+
+
+def test_auto_on_a_measured_rdna_card_takes_the_hosted_int8_file(monkeypatch):
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, False)
+    got, why = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)
+    assert got == "int8" and why == R.RDNA_H3_IMAGE_AUTO_REASON
+    # no reachable hosted file (a LoRA, a local folder, offline without it): the fit-based bf16 pick
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0)[0] is None
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "0")
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
+    monkeypatch.delenv(R.H3_IMAGE_RDNA_AUTO_ENV)
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_ENV, "0")
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
+
+
+def test_auto_follows_the_measured_flag(monkeypatch):
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, False)
+    monkeypatch.setattr(R, "RDNA_H3_IMAGE_AUTO_MEASURED", False)
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] == "int8"
+
+
+def test_auto_on_an_unmeasured_rocm_card_keeps_the_fit_pick(monkeypatch):
+    _fake_rocm(monkeypatch, arch = "gfx1100")
+    _stub_torchao(monkeypatch, False)
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 16.0, hosted_int8 = True)[0] == "int8"
+
+
+@pytest.mark.parametrize("cap", [(7, 5), (8, 0), (8, 9), (12, 0)])
+def test_nvidia_answers_are_unchanged(monkeypatch, cap):
+    pytest.importorskip("torchao")
+    _fake_nvidia(monkeypatch, cap)
+    _stub_torchao(monkeypatch, False)
+    for hosted in (False, True):
+        auto = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 95.0, hosted_int8 = hosted)
+        assert auto == h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 95.0)
+        assert auto[0] == "int8" and "RDNA" not in auto[1]
+    assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = 95.0) == ("int8", "int8 requested")
+
+
+def test_nvidia_with_the_stub_still_refuses_int8(monkeypatch):
+    _fake_nvidia(monkeypatch)
+    _stub_torchao(monkeypatch, True)
+    assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = 95.0)[0] is None
+    assert "torchao" in h3i.explicit_scheme_refusal("int8", "cuda")
+
+
+def test_the_download_plan_takes_the_hosted_file_on_a_measured_rdna_card(monkeypatch):
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, False)
+    monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (120.0, 120.0))
+    assert h3i.planned_dit_scheme(None, "cuda") == "int8"
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "0")
+    assert h3i.planned_dit_scheme(None, "cuda") is None
+
+
+# ── the hosted file read as native W8A8 Linears ──
+
+
+def _hadamard(group):
+    from core.inference.diffusion_convrot import build_convrot_hadamard
+    return build_convrot_hadamard(group, device = "cpu", dtype = torch.float32)
+
+
+def _quantised_fqns(model):
+    return sorted(
+        n
+        for n, m in model.named_modules()
+        if isinstance(m, torch.nn.Linear)
+        and n.startswith(("context_embedder", "token_refiner.", "transformer_blocks."))
+        and "adaln_proj" not in n
+    )
+
+
+def _write_hosted(
+    path,
+    base,
+    *,
+    group = GROUP,
+    family = None,
+    zero = 0,
+    seed = 0,
+):
+    """The tiny DiT as the hosted INT8-ConvRot file: codes in the rotated basis, float32 [out, 1] scales, zero
+    points, curve AdaLN, float32 embedders / heads, bf16 elsewhere, Studio's unsloth_metadata."""
+    import _minimax_h3_image_tiny as tiny
+    from safetensors.torch import save_file
+
+    from core.inference.diffusion_convrot import (
+        CONVROT_KIND,
+        ROTATION_FQNS_KEY,
+        ROTATION_GROUP_KEY,
+        ROTATION_KEY,
+    )
+
+    meta = {
+        "base_model_id": base,
+        "family": family or h3i.H3_IMAGE_FAMILY_NAME,
+        "scheme": "int8",
+        "quant_backend": "torchao",
+        "component": "transformer",
+        "adaln_form": "curve",
+        "curve_dim": 8,
+        "curve_grid": 17,
+        "adaln_out_dtype": "bfloat16",
+        "torch_dtype": "bfloat16",
+        ROTATION_KEY: CONVROT_KIND,
+        ROTATION_GROUP_KEY: group,
+    }
+    cfg = h3i.transformer_config_from_native(tiny.TINY_TRANSFORMER_NATIVE)
+    torch.manual_seed(seed)
+    model = h3i.transformer_class()(**cfg).eval()
+    h3i.h3_image_prepare_prequant_model()(model, meta)
+    tiny.randomize(model, seed)
+    with torch.no_grad():
+        model.time_embedder.table.normal_(0, 1.0)
+    fp32 = ("proj_in.", "time_embedder.", "pdd_proj_out.", "norm_out.linear.")
+    state = {}
+    for k, v in model.state_dict().items():
+        keep32 = k.startswith(fp32) or ".adaln_proj.linear." in k
+        state[k] = v.detach().to(torch.float32 if keep32 else torch.bfloat16).contiguous()
+    modules = dict(model.named_modules())
+    rotated, ref = [], {}
+    h = _hadamard(group)
+    for fqn in _quantised_fqns(model):
+        w = state.pop(fqn + ".weight").float()
+        out_f, in_f = w.shape
+        if in_f % group == 0:
+            w = (w.reshape(out_f, -1, group) @ h.T).reshape(out_f, -1)
+            rotated.append(fqn)
+        scale = w.abs().amax(dim = 1, keepdim = True).clamp(min = 1e-12) / 127.0
+        codes = (w / scale).round().clamp(-127, 127).to(torch.int8)
+        state[fqn + "._weight_qdata"] = codes.contiguous()
+        state[fqn + "._weight_scale"] = scale.to(torch.float32).contiguous()
+        state[fqn + "._weight_zero_point"] = torch.full((out_f, 1), zero, dtype = torch.int8)
+        ref[fqn] = (codes, scale.reshape(-1), modules[fqn].bias)
+    meta[ROTATION_FQNS_KEY] = rotated
+    save_file(state, str(path), metadata = {"unsloth_metadata": json.dumps(meta)})
+    return ref, rotated
+
+
+@pytest.fixture
+def release(tmp_path):
+    import _minimax_h3_image_tiny as tiny
+
+    root = tmp_path / "release"
+    tiny.make_tiny_release(root)
+    return root
+
+
+def _read(
+    monkeypatch,
+    root,
+    path,
+    base = None,
+):
+    monkeypatch.setattr(R, "_resolve_hosted_path", lambda *a, **k: str(path))
+    monkeypatch.setattr(
+        prequant,
+        "_load_transformer_config",
+        lambda cls, *a, **k: cls.load_config(str(root), subfolder = "transformer"),
+    )
+    return R.load_h3_image_rdna_transformer(
+        base or str(root),
+        device = "cpu",
+        hf_token = None,
+        cache_dir = None,
+        local_files_only = True,
+    )
+
+
+def test_the_hosted_file_reads_as_native_w8a8_blocks_and_a_dense_conditioning_path(
+    monkeypatch, release, tmp_path
+):
+    from core.inference.diffusion_convrot import is_rotated_linear
+
+    path = tmp_path / "MiniMax-H3-Image-INT8-ConvRot.safetensors"
+    ref, rotated = _write_hosted(path, str(release))
+    monkeypatch.setattr("core.inference.diffusion_convrot.DEFAULT_CONVROT_GROUPSIZE", GROUP)
+    model = _read(monkeypatch, release, path)
+    assert model is not None
+    assert model._unsloth_runtime_quant == "int8" and model._unsloth_prequant_path == str(path)
+    modules = dict(model.named_modules())
+    blocks = [f for f in ref if f.startswith("transformer_blocks.")]
+    conditioning = [f for f in ref if not f.startswith("transformer_blocks.")]
+    assert blocks and conditioning and rotated
+    for fqn in blocks:
+        m = modules[fqn]
+        codes, scale, _bias = ref[fqn]
+        assert type(m).__name__ == "NativeWeightOnlyLinear"
+        assert m.act_int8 and m.rot_group == (GROUP if fqn in rotated else 0)
+        # the stored codes and float32 scales, unchanged (nothing quantised at load)
+        assert torch.equal(m.weight_q, codes)
+        assert torch.equal(m.weight_scale.view(torch.float32), scale)
+    for fqn in conditioning:
+        m = modules[fqn]
+        codes, scale, _bias = ref[fqn]
+        assert isinstance(m, torch.nn.Linear) and m.weight.dtype == torch.bfloat16
+        assert is_rotated_linear(m) == (fqn in rotated)
+        want = (codes.float() * scale[:, None]).to(torch.bfloat16)
+        assert torch.equal(m.weight, want)
+    # what the file keeps dense keeps its stored precision
+    assert model.proj_in.weight.dtype == torch.float32
+    assert model.transformer_blocks[0].adaln_proj.linear.weight.dtype == torch.float32
+    assert model.transformer_blocks[0].norm1.weight.dtype == torch.bfloat16
+    assert not any(t.device.type == "meta" for t in (*model.parameters(), *model.buffers()))
+
+
+def test_a_native_block_linear_computes_the_rotated_dequantised_product(
+    monkeypatch, release, tmp_path
+):
+    path = tmp_path / "MiniMax-H3-Image-INT8-ConvRot.safetensors"
+    ref, rotated = _write_hosted(path, str(release))
+    monkeypatch.setattr("core.inference.diffusion_convrot.DEFAULT_CONVROT_GROUPSIZE", GROUP)
+    model = _read(monkeypatch, release, path)
+    fqn = next(f for f in rotated if f.startswith("transformer_blocks."))
+    m = model.get_submodule(fqn)
+    codes, scale, _bias = ref[fqn]
+    x = torch.randn(7, m.in_features, generator = torch.Generator().manual_seed(3)).to(torch.bfloat16)
+    from core.inference.diffusion_convrot import rotate_convrot_activation
+
+    xr = rotate_convrot_activation(x.float(), _hadamard(GROUP), GROUP)
+    want = xr @ (codes.float() * scale[:, None]).T
+    got = m(x).float()
+    assert torch.allclose(got, want, rtol = 2e-2, atol = 2e-2)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["family", "group", "base", "zero_point", "kill"],
+)
+def test_a_file_that_is_not_the_build_is_refused(monkeypatch, release, tmp_path, case):
+    path = tmp_path / "MiniMax-H3-Image-INT8-ConvRot.safetensors"
+    _write_hosted(
+        path,
+        "someone/H3-finetune" if case == "base" else str(release),
+        family = "minimax-h3" if case == "family" else None,
+        zero = 1 if case == "zero_point" else 0,
+    )
+    if case != "group":
+        monkeypatch.setattr("core.inference.diffusion_convrot.DEFAULT_CONVROT_GROUPSIZE", GROUP)
+    if case == "kill":
+        # the reader itself is reached only through the reason; an unreadable file stays None
+        path.write_bytes(b"not a safetensors file")
+    assert _read(monkeypatch, release, path) is None
+
+
+def test_no_reachable_hosted_file_reads_nothing(monkeypatch, release):
+    monkeypatch.setattr(R, "_resolve_hosted_path", lambda *a, **k: None)
+    assert (
+        R.load_h3_image_rdna_transformer(
+            str(release), device = "cpu", hf_token = None, cache_dir = None, local_files_only = True
+        )
+        is None
+    )
+
+
+# ── the pipeline load takes it ──
+
+
+def _pipeline(
+    monkeypatch,
+    release,
+    tmp_path,
+    *,
+    reason,
+    torchao = True,
+    quant = "int8",
+    torchao_loads = None,
+):
+    import _minimax_h3_image_tiny as tiny
+
+    te = tiny.make_text_encoder(tiny.make_tokenizer_and_processor(tmp_path / "tok")[0])
+    path = tmp_path / "MiniMax-H3-Image-INT8-ConvRot.safetensors"
+    _write_hosted(path, REPO)
+    monkeypatch.setattr("core.inference.diffusion_convrot.DEFAULT_CONVROT_GROUPSIZE", GROUP)
+    monkeypatch.setattr(R, "_resolve_hosted_path", lambda *a, **k: str(path))
+    monkeypatch.setattr(
+        prequant,
+        "_load_transformer_config",
+        lambda cls, *a, **k: cls.load_config(str(release), subfolder = "transformer"),
+    )
+    monkeypatch.setattr(h3i, "_hub_files", lambda *a, **k: release)
+    monkeypatch.setattr(h3i, "_hosted_int8_reachable", lambda *a, **k: True)
+    monkeypatch.setattr(h3i, "_rdna_reason", lambda device, dtype = None: reason)
+    monkeypatch.setattr(
+        h3i,
+        "resolve_dit_scheme",
+        lambda req, **k: ("int8", "int8 requested") if req == "int8" else (None, "bf16"),
+    )
+    _stub_torchao(monkeypatch, not torchao)
+    torchao_loads = [] if torchao_loads is None else torchao_loads
+    monkeypatch.setattr(
+        h3i,
+        "load_hosted_prequant_transformer",
+        lambda *a, **k: torchao_loads.append(1),
+    )
+    pipe = h3i.load_minimax_h3_image_pipeline(
+        REPO, device = "cpu", text_encoder = te, transformer_quant = quant
+    )
+    return pipe, torchao_loads
+
+
+def test_the_pipeline_load_reads_the_hosted_file_natively_and_renders(
+    monkeypatch, release, tmp_path
+):
+    pipe, torchao_loads = _pipeline(
+        monkeypatch, release, tmp_path, reason = R.RDNA_H3_IMAGE_W8A8_REASON
+    )
+    report = pipe._unsloth_h3_report.as_dict()
+    assert report["layout"] == "hosted_native_w8a8_rdna" and report["transformer_quant"] == "int8"
+    assert R.RDNA_H3_IMAGE_W8A8_REASON in report["transformer_quant_reason"]
+    assert torchao_loads == []
+    natives = [
+        m for m in pipe.transformer.modules() if type(m).__name__ == "NativeWeightOnlyLinear"
+    ]
+    assert natives and not any(
+        type(m).__name__ == "H3ImageRowPad" for m in pipe.transformer.modules()
+    )
+    image = pipe(
+        prompt = "a red fox", width = 64, height = 64, num_inference_steps = 2, output_type = "pt"
+    ).images
+    assert torch.isfinite(image).all()
+
+
+def test_without_the_reason_the_pipeline_keeps_the_torchao_hosted_load(
+    monkeypatch, release, tmp_path
+):
+    monkeypatch.setattr(
+        R, "load_h3_image_rdna_transformer", lambda *a, **k: pytest.fail("RDNA read")
+    )
+
+    def dense(*a, **k):
+        raise RuntimeError("dense shards")
+
+    # the stand-in torchao loader returns nothing, so the load moves on to the dense shards (stopped here)
+    monkeypatch.setattr(h3i, "load_h3_image_transformer", dense)
+    torchao_loads: list = []
+    with pytest.raises(RuntimeError, match = "dense shards"):
+        _pipeline(monkeypatch, release, tmp_path, reason = None, torchao_loads = torchao_loads)
+    assert torchao_loads == [1]
+
+
+def test_a_stub_torchao_load_whose_hosted_read_fails_says_so(monkeypatch, release, tmp_path):
+    monkeypatch.setattr(R, "load_h3_image_rdna_transformer", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match = "no torchao"):
+        _pipeline(
+            monkeypatch,
+            release,
+            tmp_path,
+            reason = R.RDNA_H3_IMAGE_W8A8_REASON,
+            torchao = False,
+        )

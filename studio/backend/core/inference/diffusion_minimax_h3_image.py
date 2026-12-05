@@ -4224,9 +4224,11 @@ def resolve_dit_scheme(
     te_gb: Optional[float] = None,
     inflight: int = 1,
     measured_bf16: bool = True,
+    hosted_int8: bool = False,
 ) -> tuple[Optional[str], str]:
     """(scheme or None for bf16, reason). Auto on NVIDIA: int8 beats bf16 even where bf16 fits (RTX PRO 6000 2048px,
-    2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick."""
+    2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick, except an RDNA card that reads the
+    hosted INT8-ConvRot DiT as native W8A8 (``hosted_int8``: the load can take that file; measured on gfx1151)."""
     import torch
 
     req = (requested or "auto").strip().lower()
@@ -4241,6 +4243,9 @@ def resolve_dit_scheme(
 
     # Not a bare import: on Windows ROCm torchao is Studio's stub, which imports but cannot quantize.
     if not torchao_quantize_importable():
+        # an RDNA card reads the hosted INT8-ConvRot DiT without torchao (diffusion_minimax_h3_image_rdna)
+        if req == "int8" and _rdna_reason(dev) is not None:
+            return "int8", "int8 requested"
         return None, "torchao unavailable: bf16"
     if req == "fp8":
         cap = torch.cuda.get_device_capability(dev)
@@ -4260,6 +4265,11 @@ def resolve_dit_scheme(
     )
 
     cap = tuple(torch.cuda.get_device_capability(dev))
+    if torch_is_rocm() and hosted_int8:
+        from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_reason
+        rdna_auto = rdna_h3_image_auto_reason(dev)
+        if rdna_auto is not None:
+            return "int8", rdna_auto
     if torch_is_rocm() or cap < (7, 5):
         # ROCm reports gfx versions through the capability API, and pre-Turing cards have no int8 tensor cores: no
         # measurement covers either, so they keep the fit-based choice (bf16 only when it fits, else int8).
@@ -4276,6 +4286,46 @@ def resolve_dit_scheme(
         return None, f"auto: no int8 or fp8 rung on compute capability {cap[0]}.{cap[1]}, bf16"
     label = "int8 ConvRot" if order[0] == "int8" else order[0]
     return order[0], f"auto: {label} (auto order int8, fp8, bf16)"
+
+
+def _rdna_auto_reason_text() -> str:
+    from .diffusion_minimax_h3_image_rdna import RDNA_H3_IMAGE_AUTO_REASON
+    return RDNA_H3_IMAGE_AUTO_REASON
+
+
+def _hosted_int8_reachable(
+    repo_id: str, hf_token: Optional[str], cache_dir: Optional[str], local_files_only: bool
+) -> bool:
+    """Whether the family's hosted int8 DiT can be read (cache first, then one Hub lookup). Never raises."""
+    try:
+        from .diffusion_families import (
+            detect_family,
+            family_prequant_filename,
+            family_prequant_repo,
+        )
+
+        fam = detect_family(repo_id) or detect_family("", override = H3_IMAGE_FAMILY_NAME)
+        if fam is None:
+            return False
+        repo = family_prequant_repo(fam, "int8", repo_id)
+        if not repo:
+            return False
+        from huggingface_hub.constants import HF_HUB_OFFLINE
+
+        return hosted_prequant_available(
+            repo,
+            family_prequant_filename(fam, "int8"),
+            hf_token = hf_token,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only or bool(HF_HUB_OFFLINE),
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rdna_reason(device: Any, dtype: Any = None) -> Optional[str]:
+    from .diffusion_minimax_h3_image_rdna import rdna_h3_image_w8a8_reason
+    return rdna_h3_image_w8a8_reason(device, dtype)
 
 
 _INT8_RATE_PROBES: dict = {}
@@ -4379,12 +4429,14 @@ def explicit_scheme_refusal(scheme: str, device: Any) -> Optional[str]:
         return (
             f"MiniMax-H3-Image runs {' or '.join(QUANT_SCHEMES)} transformer weights, not {scheme}"
         )
-    if not torchao_quantize_importable():
+    dev = torch.device(device)
+    if not torchao_quantize_importable() and not (
+        scheme == "int8" and _rdna_reason(dev) is not None
+    ):
         return (
             "torchao is not importable on this install, and MiniMax-H3-Image's int8 and fp8 weights "
             "need it"
         )
-    dev = torch.device(device)
     if scheme == "fp8" and dev.type == "cuda" and torch.cuda.is_available():
         cap = tuple(torch.cuda.get_device_capability(dev))
         if cap < (8, 9):
@@ -4444,6 +4496,8 @@ def planned_dit_scheme(
         host_gb = host,
         te_gb = te_gb_for(h3_image_te_scheme(text_encoder_quant)),
         inflight = stream_inflight() if dev.type == "cuda" else 1,
+        # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves
+        hosted_int8 = True,
     )[0]
 
 
@@ -6574,7 +6628,11 @@ def load_minimax_h3_image_pipeline(
         inflight = inflight,
         measured_bf16 = not (hosted_reachable and (local_files_only or HF_HUB_OFFLINE))
         or dense_dit_cached(root),
+        hosted_int8 = hosted_reachable
+        and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
     )
+    # The hosted INT8-ConvRot DiT as native W8A8 Linears on the RDNA Triton kernels (ROCm), else None.
+    rdna_reason = _rdna_reason(device, dtype) if scheme == "int8" and hosted_reachable else None
     table = adaln_table_enabled()
     h2d, block_tops = link_measurements(device, scheme) if device.type == "cuda" else (None, None)
     plan_args = {
@@ -6593,6 +6651,17 @@ def load_minimax_h3_image_pipeline(
         te_gb = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder),
         **plan_args,
     )
+    if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
+        # the native Linears hold their codes as buffers, which the DiT streamers do not move
+        rdna_reason = None
+        if scheme_reason == _rdna_auto_reason_text():
+            te_gb_now = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
+            scheme, scheme_reason = _auto_scheme_by_fit(
+                vram, plan_width, plan_height, host, te_gb_now, inflight
+            )
+            plan_args["dit_gb"] = dit_gb_for(scheme, table)
+            plan_args["h2d_gib_s"], plan_args["block_tops"] = link_measurements(device, scheme)
+            plan = plan_placement(te_gb = te_gb_now, **plan_args)
     logger.info(
         "diffusion.minimax_h3_image: dit=%s (%s) te=%s placement=%s reasons=%s",
         scheme or "bf16",
@@ -6626,17 +6695,37 @@ def load_minimax_h3_image_pipeline(
         and not loras
     ):
         _announce_dit(scheme)
-        transformer = load_hosted_prequant_transformer(
-            scheme,
-            base = repo_id,
-            device = device,
-            dtype = dtype,
-            hf_token = hf_token,
-            cache_dir = cache_dir,
-            local_files_only = local_files_only,
-            keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
-        )
-        if transformer is not None:
+        if rdna_reason is not None:
+            from .diffusion_minimax_h3_image_rdna import load_h3_image_rdna_transformer
+            transformer = load_h3_image_rdna_transformer(
+                repo_id,
+                device = device,
+                hf_token = hf_token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                logger = logger,
+            )
+            if transformer is not None:
+                follow_compute_dtype(transformer, dtype)
+                if rdna_reason not in scheme_reason:
+                    scheme_reason = f"{scheme_reason}; {rdna_reason}"
+                stats = {
+                    "layout": "hosted_native_w8a8_rdna",
+                    "quantized_linears": 0,
+                    "bytes_read": 0,
+                }
+        if transformer is None:
+            transformer = load_hosted_prequant_transformer(
+                scheme,
+                base = repo_id,
+                device = device,
+                dtype = dtype,
+                hf_token = hf_token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
+            )
+        if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
             for block in transformer.transformer_blocks:
                 wrap_row_multiple(block, QUANT_LINEAR_SUFFIXES)
             densified = densify_conditioning_path(transformer, dtype)
@@ -6651,6 +6740,14 @@ def load_minimax_h3_image_pipeline(
                 "bytes_read": 0,
                 "dense_conditioning_linears": densified,
             }
+    if transformer is None and scheme in QUANT_SCHEMES:
+        from .diffusion_precision import torchao_quantize_importable
+        if not torchao_quantize_importable():
+            # Windows ROCm: only the RDNA route above reads int8 without torchao
+            raise RuntimeError(
+                "MiniMax-H3-Image: the hosted int8 DiT could not be read for the RDNA int8 kernels, and this "
+                "install has no torchao to quantize the release with. Load it as bf16 instead."
+            )
     if transformer is None:
         _announce_dit(None)
         root = _hub_files(repo_id, H3_IMAGE_DENSE_DIT_PATTERNS, **hub)
@@ -6858,7 +6955,8 @@ def load_minimax_h3_image_pipeline(
         plan = plan,
         classes = classes_source(),
         layout = stats.get("layout", "native"),
-        table = table and stats.get("layout") not in ("supplied", "hosted_prequant"),
+        table = table
+        and stats.get("layout") not in ("supplied", "hosted_prequant", "hosted_native_w8a8_rdna"),
         load_s = time.perf_counter() - t0,
         quantized_linears = int(stats.get("quantized_linears", 0)),
         bytes_read = int(stats.get("bytes_read", 0)),
