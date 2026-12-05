@@ -1223,7 +1223,13 @@ QWEN4_35B_NAMED = {
 _TWO_DGPUS_AND_AN_APU = [(0, 32_473, 32_624), (1, 32_473, 32_624), (2, 35_926, 0)]
 
 
-def _qwen4_beside_an_apu(tmp_path, monkeypatch, *, size = QWEN4_35B_TOTAL, **kwargs):
+def _qwen4_beside_an_apu(
+    tmp_path,
+    monkeypatch,
+    *,
+    size = QWEN4_35B_TOTAL,
+    **kwargs,
+):
     monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {2}))
     monkeypatch.setattr(
         LlamaCppBackend, "_resolve_visible_physical_ids", staticmethod(lambda: [0, 1, 2])
