@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto --split-mode tensor: a dense model on a matching idle pair of NVIDIA cards (Linux CUDA)
-launches a tensor split; every other host, model or user placement keeps today's launch."""
-
 from __future__ import annotations
 
 import sys
@@ -59,7 +56,6 @@ def test_a_dense_model_on_a_matching_idle_pair_is_split_by_tensor():
     [
         (dict(env = {"UNSLOTH_AUTO_TENSOR_SPLIT": "0"}), "UNSLOTH_AUTO_TENSOR_SPLIT=0"),
         (dict(platform = "win32"), "not Linux"),
-        # 2x R9700 on ROCm lost 30-46% prompt speed under a tensor split.
         (dict(backends = {"hip", "cpu"}), "not a CUDA build"),
         (dict(backends = {"vulkan", "cpu"}), "not a CUDA build"),
         (dict(help_lists_tensor = False), "no --split-mode tensor"),
@@ -153,7 +149,6 @@ def test_a_dense_load_on_two_idle_t4s_launches_a_tensor_split(tmp_path, monkeypa
     backend, cmd = _two_t4_launch(tmp_path, monkeypatch)
     assert _split_mode(cmd) == "tensor"
     assert backend._auto_tensor_parallel is True
-    # A model this small fits one card; Auto still spreads a dense model over both.
     assert backend._test_launch_env.get("CUDA_VISIBLE_DEVICES") in (None, "0,1")
 
 
@@ -163,7 +158,6 @@ def test_the_kill_switch_keeps_the_layer_launch(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(sys, "platform", "linux")
     backend, gguf = _backend_non_vulkan(tmp_path, memory = _PAIR)
-    # A CUDA build would ask torch for device properties; this test host has no GPU to answer.
     monkeypatch.setattr(LlamaCppBackend, "_cuda_device_info", staticmethod(lambda *a, **k: None))
     monkeypatch.setattr(_nvidia, "cuda_device_info_or_torch", lambda *a, **k: None)
     backend._installed_ggml_backends = lambda _binary = None: frozenset({"cuda", "cpu"})
@@ -175,7 +169,6 @@ def test_the_kill_switch_keeps_the_layer_launch(tmp_path, monkeypatch):
 
 def test_a_rocm_build_on_the_same_pair_keeps_the_layer_launch(tmp_path, monkeypatch):
     backend, gguf = _backend_non_vulkan(tmp_path, memory = _PAIR)
-    # A CUDA build would ask torch for device properties; this test host has no GPU to answer.
     monkeypatch.setattr(LlamaCppBackend, "_cuda_device_info", staticmethod(lambda *a, **k: None))
     monkeypatch.setattr(_nvidia, "cuda_device_info_or_torch", lambda *a, **k: None)
     for name in ("UNSLOTH_AUTO_TENSOR_SPLIT", "CUDA_VISIBLE_DEVICES", "LLAMA_ARG_SPLIT_MODE"):
@@ -194,7 +187,6 @@ def test_a_moe_on_the_same_pair_keeps_the_layer_launch(tmp_path, monkeypatch):
 
 
 def _failing_tensor_load(backend, gguf, *, marker):
-    """Load once; every tensor launch dies (with ``marker`` on stdout) and a layer launch is healthy."""
     import subprocess
     from unittest.mock import patch
 
@@ -223,7 +215,7 @@ def _failing_tensor_load(backend, gguf, *, marker):
         )()
 
     backend._wait_for_health = lambda timeout, **_kw: not state.get("dead")
-    # Relaunching after the killed server would wait on a live VRAM probe this host cannot answer.
+    # A relaunch would wait on a VRAM probe this host cannot answer.
     backend._wait_for_vram_settle = lambda *_a, **_kw: None
     with patch.object(subprocess, "Popen", side_effect = fake_popen):
         loaded = backend.load_model(
@@ -243,11 +235,9 @@ def test_a_failed_auto_tensor_launch_loads_with_a_layer_split(tmp_path, monkeypa
     assert _split_mode(cmd) == "tensor"
     backend._kill_process()
     gguf = tmp_path / "model.gguf"
-    # The route only falls back from a requested tensor split, so Auto must not fail the load.
     loaded, modes = _failing_tensor_load(backend, gguf, marker = marker)
     assert loaded is True and modes[0] == "tensor" and modes[-1] != "tensor"
     assert backend._auto_tensor_parallel is False
-    # Latched: the next load goes straight to today's launch.
     loaded, modes = _failing_tensor_load(backend, gguf, marker = marker)
     assert loaded is True and "tensor" not in modes
 
@@ -260,7 +250,5 @@ from test_tensor_parallel import _loaded_backend, _target_state  # noqa: E402
 def test_an_identical_repeat_reuses_an_auto_tensor_server(auto):
     backend = _loaded_backend(True)
     backend._auto_tensor_parallel = auto
-    # Requested without the toggle: Auto's own tensor server is reused, a requested one is not.
     assert _target_state(backend, False) is auto
-    # Turning the toggle on matches either.
     assert _target_state(backend, True) is True

@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto ``--split-mode tensor`` for a dense model on a matching idle pair of NVIDIA cards.
-
-A layer split runs the cards one after the other, so in decode each is idle about half the
-time; a tensor split runs both on every layer. Kaggle 2x T4 (b12966, no NCCL), decode tok/s:
-Qwen3.8-27B UD-Q4_K_XL across both cards 13.99 -> 19.22 with MTP 2 (+37%), 11.66 -> 12.50
-without; UD-IQ3_XXS that fits one card 12.15 on one -> 24.03 across both (+98%). A MoE gained
-only 5.6% (Qwen4-35B-A3B) and 2x R9700 on ROCm lost 30-46% prefill, so only dense models on
-Linux CUDA builds are switched. ``UNSLOTH_AUTO_TENSOR_SPLIT=0`` turns it off.
-"""
+"""Auto tensor split for dense models on Linux CUDA; MoE gained just 5.6%, ROCm lost 30-46% prefill."""
 
 from __future__ import annotations
 
@@ -25,7 +17,6 @@ from core.inference.llama_server_args import (
 )
 
 AUTO_TENSOR_SPLIT_ENV = "UNSLOTH_AUTO_TENSOR_SPLIT"
-# Any user placement in the extras keeps today's launch.
 _USER_PLACEMENT_FLAGS = (
     frozenset(
         {
@@ -61,7 +52,6 @@ _USER_PLACEMENT_ENV = (
     "LLAMA_ARG_RPC",
     "CUDA_VISIBLE_DEVICES",
 )
-# A pair is "matching" with the same name and totals within 2%, "idle" with 80% free and <= 10% busy.
 _MAX_TOTAL_SKEW = 0.02
 _MIN_FREE_SHARE = 0.80
 _MAX_UTILIZATION_PCT = 10.0
@@ -93,8 +83,7 @@ def auto_tensor_split_reason(
     refused: bool = False,
     smi_rows: Callable[[], Optional[Sequence[Mapping[str, object]]]],
 ) -> Optional[str]:
-    """None when Auto should launch a tensor split, else why not. ``smi_rows`` (index, name,
-    total_mib, util_pct per card) is only called once every cheaper condition holds."""
+    """None to launch a tensor split, else why not; ``smi_rows`` is called only after cheaper checks."""
     if _switch_off(env):
         return f"{AUTO_TENSOR_SPLIT_ENV}=0"
     if not platform.startswith("linux"):
@@ -136,7 +125,6 @@ def auto_tensor_split_reason(
 
 
 def nvidia_smi_rows() -> Optional[list[dict[str, object]]]:
-    """index, name, total_mib, util_pct for every NVIDIA card; None when nvidia-smi cannot answer."""
     from utils.hardware import gpu_query
     from utils.hardware.nvidia import _nvidia_smi_executable
 

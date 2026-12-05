@@ -4220,8 +4220,7 @@ def _with_gguf_load_marker(load: Callable):
 
 
 def _retry_failed_auto_tensor_split(load: Callable):
-    """Auto's own tensor split is no request, so the route never falls back from it: a failed
-    launch is latched and loaded again with today's placement."""
+    """Auto's tensor split is no request, so its failure is latched and retried as a layer split."""
 
     @functools.wraps(load)
     def wrapped(
@@ -9903,7 +9902,7 @@ class LlamaCppBackend:
         self._cache_type_kv: Optional[str] = None
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
-        # Set when Auto chose --split-mode tensor (auto_tensor_split); the request itself did not ask for it.
+        # Set when Auto, not the request, chose --split-mode tensor.
         self._auto_tensor_parallel: bool = False
         self._auto_tensor_launch_key: Optional[tuple] = None
         # GPU memory strategy applied on the active load ("auto"/"manual").
@@ -19612,7 +19611,6 @@ class LlamaCppBackend:
     # allow-list is per architecture and per build, so an update re-asks.
     _tensor_split_unsupported_archs: set[tuple[str, int, str]] = set()
 
-    # (binary key, model) whose automatic tensor launch failed: Auto keeps the layer split for it.
     _auto_tensor_split_failed: set[tuple[Optional[tuple[str, int]], str]] = set()
 
     # Warned binary dirs: the env is rebuilt per launch and probe, so warn once per binary.
@@ -29053,7 +29051,6 @@ class LlamaCppBackend:
                     # GPUs the model runs on, captured before manual mode empties gpus; bool()
                     # drives GPU-aware speculative defaults, the list feeds the CPU-fallback check.
                     _detected_gpus = list(gpus)
-                    # Auto: a dense model on a matching idle pair of NVIDIA cards runs both on every layer.
                     _auto_tp_reason = auto_tensor_split_reason(
                         platform = sys.platform,
                         backends = self._installed_ggml_backends(binary),
@@ -34522,7 +34519,6 @@ class LlamaCppBackend:
                     # > 1 only when a tensor request was downgraded but kept multi-GPU.
                     self._layer_preserves_tensor_intent = _layer_min_gpus > 1
                     if _auto_tp_dropped:
-                        # Auto's own tensor pick is no request: a repeat must not reload for it.
                         self._layer_preserves_tensor_intent = False
 
                 # Speculative decoding; see _build_speculative_flags for mode resolution.
