@@ -237,18 +237,20 @@ def test_a_reasoning_moe_drops_slots_before_the_raise_cuts_its_context(
     assert backend._requested_n_parallel == 4
 
 
-def test_a_raise_that_cannot_keep_the_floor_takes_one_slot(
+def test_a_smaller_or_no_raise_keeps_the_floor_before_slots_drop(
     tmp_path, _moe_cache_host, _raise_caps_the_context
 ):
+    # Four slots keep the floor without the capping raise: the slots stay, the raise gives way.
     (tmp_path / "plain").mkdir()
     (tmp_path / "reasoning").mkdir()
     _, plain = _spilled(tmp_path / "plain", reasoning = False, per_slot_gib = 0.5)
     _, result = _spilled(tmp_path / "reasoning", per_slot_gib = 0.5)
     assert placement._launched(plain, "--parallel") == "4"
-    assert placement._launched(result, "--parallel") in ("2", "1")
-    ctx = int(placement._launched(result, "-c"))
-    slots = int(placement._launched(result, "--parallel"))
-    assert ctx // slots >= int(placement._launched(plain, "-c")) // 4
+    assert placement._ubatch_values(plain["cmd"]) == ["2048"]
+    assert int(placement._launched(plain, "-c")) // 4 < lc._REASONING_SLOT_CTX_FLOOR
+    assert placement._launched(result, "--parallel") == "4", result["cmd"]
+    assert int(placement._launched(result, "-c")) // 4 >= lc._REASONING_SLOT_CTX_FLOOR
+    assert placement._ubatch_values(result["cmd"]) != ["2048"]
 
 
 @pytest.mark.parametrize("moe", [True, False], ids = ["moe", "dense"])
@@ -286,3 +288,56 @@ def test_a_resident_reasoning_model_keeps_its_slots(tmp_path):
     backend.probe_server_capabilities = lambda _binary = None: caps
     result = placement._launch_default_slots(backend, gguf)
     assert placement._launched(result, "--parallel") == "4", result["cmd"]
+
+
+def _plan(result):
+    cmd = result["cmd"]
+    return (
+        placement._launched(result, "--parallel"),
+        placement._launched(result, "-c"),
+        placement._ubatch_values(cmd),
+    )
+
+
+@pytest.mark.parametrize("per_slot_gib", [1.0, 3.0], ids = ["two_slots", "one_slot"])
+def test_a_user_set_count_gets_the_plan_the_default_cut_lands_on(
+    tmp_path, _moe_cache_host, _raise_caps_the_context, per_slot_gib
+):
+    (tmp_path / "default").mkdir()
+    (tmp_path / "user").mkdir()
+    _, cut = _spilled(tmp_path / "default", per_slot_gib = per_slot_gib)
+    slots = int(placement._launched(cut, "--parallel"))
+    assert slots < 4
+    # The same load with that count set by the user.
+    backend, user = _spilled_at(tmp_path / "user", slots, per_slot_gib = per_slot_gib)
+    assert _plan(user) == _plan(cut), (user["cmd"], cut["cmd"])
+
+
+@pytest.mark.parametrize("reasoning", [True, False])
+def test_the_raise_never_caps_a_reasoning_context_under_the_floor(
+    tmp_path, _moe_cache_host, _raise_caps_the_context, reasoning
+):
+    # User-set four slots: the slots stay, so the raise gives way instead of the context.
+    _, result = _spilled(tmp_path, reasoning = reasoning, from_default = False)
+    slots, ctx, ubatch = _plan(result)
+    assert slots == "4"
+    if reasoning:
+        assert int(ctx) // 4 >= lc._REASONING_SLOT_CTX_FLOOR or ubatch == [], result["cmd"]
+    else:
+        # As before: the full raise with the context capped under it.
+        assert ubatch == ["2048"] and int(ctx) // 4 < lc._REASONING_SLOT_CTX_FLOOR
+
+
+def _spilled_at(tmp_path, slots, **kwargs):
+    """``_spilled`` with ``slots`` set by the user."""
+    orig = placement._launch
+
+    def launch(backend, gguf, **load_kwargs):
+        load_kwargs.update(n_parallel = slots, n_parallel_from_default = False)
+        return orig(backend, gguf, **load_kwargs)
+
+    placement._launch = launch
+    try:
+        return _spilled(tmp_path, **kwargs)
+    finally:
+        placement._launch = orig
