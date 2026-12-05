@@ -268,7 +268,6 @@ def test_skip_list_still_applies(monkeypatch):
 
 @pytest.mark.parametrize("forced", [False, True])
 def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
-    # The gate is generic; Qwen4 left it once its MoE placement reached the guards (_mark_outside_block).
     M = _load()
     monkeypatch.setattr(M, "_SKIP_UNLESS_FORCED", {"Qwen4MoeTextDecoderLayer"})
     monkeypatch.setattr(torch, "compile", _fake_compile([]))
