@@ -299,3 +299,13 @@ def test_writer_estimate_counts_replicated_stacks_and_bake_workspace():
         fsdp2_save._qat_bake_extra_bytes(model)
         == stack + fsdp2_save._QAT_BAKE_WORKSPACE_FP4 * stack
     )
+    # Host RAM check: a CPU-resident replicated stack bakes on the host; nothing does without CPU offload.
+    assert (
+        fsdp2_save._qat_bake_extra_bytes(model, host_offload = True)
+        == stack + fsdp2_save._QAT_BAKE_WORKSPACE_FP4 * stack
+    )
+    model.experts.w = torch.nn.Parameter(
+        torch.zeros(4, 16, 32, dtype = torch.bfloat16, device = "meta")
+    )
+    assert fsdp2_save._qat_bake_extra_bytes(model, host_offload = True) == 0
+    assert fsdp2_save._qat_bake_extra_bytes(model, host_offload = False) == 0

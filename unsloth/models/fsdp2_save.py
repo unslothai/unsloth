@@ -1022,9 +1022,11 @@ def _qat_bake_workspace(quantizer):
     return _QAT_BAKE_WORKSPACE_FP4 if name.startswith(("NVFP4", "MX")) else _QAT_BAKE_WORKSPACE
 
 
-def _qat_bake_extra_bytes(model):
+def _qat_bake_extra_bytes(model, host_offload = None):
     """Bytes a torchao export's MoE QAT bake allocates beyond the gathered weights: baked copies of
-    replicated (not sharded, so not gathered) expert stacks, plus the largest stack's bake workspace."""
+    replicated (not sharded, so not gathered) expert stacks, plus the largest stack's bake workspace.
+    With `host_offload` (the gather's `offload_to_cpu`), only what is allocated in host RAM: the bake
+    runs where each stack sits."""
     try:
         from .qat_expert_stacks import _HOOKS
     except Exception:
@@ -1040,9 +1042,14 @@ def _qat_bake_extra_bytes(model):
             if param is None or id(param) in seen:
                 continue
             seen.add(id(param))
+            sharded = _is_dtensor_param(param)
+            if host_offload is not None and not (
+                bool(host_offload) if sharded else param.device.type == "cpu"
+            ):
+                continue
             size = param.numel() * param.element_size()
             workspace = max(workspace, _qat_bake_workspace(quantizer) * size)
-            if not _is_dtensor_param(param):
+            if not sharded:
                 replicated += size
     return replicated + workspace
 
@@ -1276,7 +1283,9 @@ def fsdp2_export_on_writer(
                 _accelerator_convert_bytes(
                     need,
                     _qat_baked_stack_bytes(model) if isinstance(model, torch.nn.Module) else 0,
-                    _qat_bake_extra_bytes(model) if isinstance(model, torch.nn.Module) else 0,
+                    _qat_bake_extra_bytes(model, offload_to_cpu)
+                    if isinstance(model, torch.nn.Module)
+                    else 0,
                 ),
                 "gathered weights and their converted copy",
             )
