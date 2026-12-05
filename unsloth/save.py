@@ -1419,6 +1419,23 @@ _INTERNAL_MTP_SAVE = contextvars.ContextVar("unsloth_internal_mtp_save", default
 
 
 @contextmanager
+def _dtensor_state_dict_outside_inference_mode(model):
+    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather, so save with it off."""
+    sharded = False
+    if torch.is_inference_mode_enabled() and isinstance(model, torch.nn.Module):
+        try:
+            from torch.distributed.tensor import DTensor
+        except Exception:
+            DTensor = None
+        sharded = DTensor is not None and any(isinstance(p, DTensor) for p in model.parameters())
+    if not sharded:
+        yield
+        return
+    with torch.inference_mode(False), torch.no_grad():
+        yield
+
+
+@contextmanager
 def _internal_mtp_save():
     token = _INTERNAL_MTP_SAVE.set(True)
     try:
@@ -1980,7 +1997,7 @@ def unsloth_save_model(
         if save_method == "lora":
             save_pretrained_settings["selected_adapters"] = None
 
-        with _internal_mtp_save():
+        with _internal_mtp_save(), _dtensor_state_dict_outside_inference_mode(model):
             model.save_pretrained(**save_pretrained_settings)
         if save_method == "lora":
             _save_mtp_head_beside_adapter(model, save_pretrained_settings["save_directory"])
@@ -5294,6 +5311,16 @@ def _model_basename(name_or_path, default = "model") -> str:
     if not isinstance(text, str) or not text.strip():
         return default
 
+    # HF cache snapshot (models--org--repo/snapshots/<commit>, e.g. a model trained on a cached GGUF): name it after the repo.
+    parts = text.replace("\\", "/").rstrip("/").split("/")
+    if len(parts) >= 3 and parts[-2] == "snapshots" and parts[-3].startswith("models--"):
+        commit = parts[-1].lower()
+        repo = parts[-3][len("models--") :].split("--", 1)[-1]
+        if len(commit) == 40 and all(c in "0123456789abcdef" for c in commit) and repo:
+            if repo.lower().endswith("-gguf") and len(repo) > len("-gguf"):
+                repo = repo[: -len("-gguf")]
+            return repo
+
     # A real directory wins: a POSIX directory name may legally contain a backslash.
     try:
         if os.path.isdir(text):
@@ -7226,9 +7253,44 @@ def _unsloth_save_lora_gguf(
         if base_gguf:
             from .models.gguf_packed import lora_gguf_base_note, stamp_lora_gguf_base
             stamp_lora_gguf_base(partial_gguf, base_gguf, base_model_id)
+        else:
+            # Core installs lack gguf: read with the converter's own gguf-py.
+            try:
+                from .models.gguf_packed import fuse_hf_lora_gguf_halves
+                with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
+                    fused = fuse_hf_lora_gguf_halves(partial_gguf, model)
+            except Exception as error:
+                fused = 0
+                print(
+                    "Unsloth: could not merge the LoRA halves of fused GGUF tensors "
+                    f"({type(error).__name__}: {error}); llama.cpp may refuse this LoRA on a fused base GGUF."
+                )
+            if fused:
+                print(
+                    f"Unsloth: {fused} LoRA pairs target the fused GGUF tensors (attn_qkv_gate, ssm_beta_alpha, "
+                    "hc_*_down_inject) current llama.cpp converters write. UNSLOTH_LORA_GGUF_FUSE=0 keeps them split."
+                )
         _place_gguf_output(partial_gguf, out_gguf)
         if base_gguf:
             print(lora_gguf_base_note(base_gguf))
+        else:
+            # One file can't load split (Hub) and fused (newer llama.cpp) Qwen3.5 GDN names: write a sibling.
+            try:
+                from .models.gguf_packed import fuse_hf_lora_gguf_halves, fused_lora_gguf_sibling
+                with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
+                    sibling = fuse_hf_lora_gguf_halves(out_gguf, model, sibling = True)
+            except Exception as error:
+                sibling = 0
+                print(
+                    "Unsloth: could not write the fused-name LoRA GGUF "
+                    f"({type(error).__name__}: {error}); llama.cpp may refuse this LoRA on a fused base GGUF."
+                )
+            if sibling:
+                print(
+                    f"Unsloth: '{out_gguf}' targets base GGUFs with split GDN projections (attn_qkv / attn_gate, "
+                    f"ssm_beta / ssm_alpha). For a base converted by llama.cpp from 2026-11-12 on, which fuses them, "
+                    f"use '{fused_lora_gguf_sibling(out_gguf)}'."
+                )
 
         if not push_to_hub:
             print(f"Unsloth: Done. Saved LoRA GGUF to '{out_gguf}'")

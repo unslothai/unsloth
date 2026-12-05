@@ -4966,7 +4966,7 @@ export const cs = {
       memory: "Paměť",
       optimizer: "Optimalizátor",
       optimizerTooltip:
-        "Optimalizační algoritmus. 8bitové varianty snižují využití paměti. Pro modely zpracovávající obraz se doporučuje varianta Fused.",
+        "Optimalizační algoritmus. 8bitové varianty snižují využití paměti. Pro modely zpracovávající obraz se doporučuje varianta Fused. Lion a AdEMAMix obvykle potřebují nižší rychlost učení než AdamW.",
       optimizerTooltipMlx:
         "Optimalizační algoritmus. Výchozí je AdamW. Lion využívá méně paměti, ale obvykle potřebuje nižší rychlost učení.",
       lrScheduler: "Plánovač LR",
@@ -4975,10 +4975,18 @@ export const cs = {
       optimizerOptions: {
         adamw8bit: "AdamW 8bit",
         pagedAdamw8bit: "Paged AdamW 8bit",
-        adamwBnb8bit: "AdamW BNB 8bit",
+        adamwBnb8bit: "AdamW 8bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4bit (Unsloth)",
+        lion8bit: "Lion 8bit",
+        pagedLion8bit: "Paged Lion 8bit",
+        ademamix8bit: "AdEMAMix 8bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineární",
@@ -5015,6 +5023,9 @@ export const cs = {
         "Uchovává vrstvy dekodéru v systémové RAM a každou z nich přesune do GPU těsně před jejím spuštěním, takže i model větší než vaše VRAM lze trénovat s LoRA. Režim Automaticky odloží co nejméně vrstev, aby se model vešel; zadaný počet odloží přesně tolik vrstev. Vyžaduje gradient checkpointing.",
       offloadOff: "Vypnuto",
       offloadAuto: "Automaticky",
+      ggufInt8Base: "Základ GGUF v int8",
+      ggufInt8BaseTooltip: "LoRA nad souborem GGUF: zmrazené základní váhy běží v int8 pro rychlejší trénink. Zabírá zhruba 1 bajt VRAM navíc na váhu. Auto ho zapne tam, kde bylo naměřeno zrychlení a kopie se vejde do volné VRAM.",
+      ggufInt8On: "Zapnuto",
       offloadCount: "Počet",
       offloadVramBudget: "Rozpočet VRAM (GiB)",
       offloadVramBudgetTooltip:

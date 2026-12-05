@@ -10,6 +10,22 @@ from pathlib import Path
 import pytest
 
 transformers = pytest.importorskip("transformers")
+# Resolved at collection: under xdist, other files stub or purge transformers modules, and a later lazy
+# `from transformers import AutoTokenizer` then fails ("Could not import module 'AutoTokenizer'").
+_REAL_AUTO_TOKENIZER = transformers.AutoTokenizer
+_REAL_FAST_TOKENIZER = transformers.PreTrainedTokenizerFast
+
+
+@pytest.fixture(autouse = True)
+def _real_transformers(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr(transformers, "AutoTokenizer", _REAL_AUTO_TOKENIZER, raising = False)
+    monkeypatch.setattr(
+        transformers, "PreTrainedTokenizerFast", _REAL_FAST_TOKENIZER, raising = False
+    )
+
 
 TRAINER = Path(__file__).resolve().parents[1] / "core" / "training" / "trainer.py"
 TEMPLATE = (
@@ -71,6 +87,7 @@ def _loader():
     for node in ast.parse(source).body:
         if isinstance(node, ast.FunctionDef) and node.name in (
             "_with_compat_chat_template",
+            "_tokenizer_import_error",
             "_load_root_or_compat_tokenizer",
             "_load_adapter_aware_tokenizer",
         ):
@@ -141,3 +158,85 @@ def _hub_like_repo(tmp_path):
         json.dumps({"eos_token": "<|im_end|>"}), encoding = "utf-8"
     )
     return repo
+
+
+def _loader_with_logger(records):
+    source = TRAINER.read_text(encoding = "utf-8")
+
+    class _Logger:
+        def warning(self, msg, *args):
+            records.append(msg % args)
+
+    ns = {"os": os, "logger": _Logger()}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef) and node.name in (
+            "_with_compat_chat_template",
+            "_tokenizer_import_error",
+            "_load_root_or_compat_tokenizer",
+        ):
+            exec(ast.get_source_segment(source, node), ns)
+    return ns["_load_root_or_compat_tokenizer"]
+
+
+def _remote_tokenizer(repo, body):
+    (repo / "tokenization_qwen4.py").write_text(body, encoding = "utf-8")
+
+
+def test_remote_code_tokenizer_that_cannot_import_takes_tokenizer_compat(tmp_path):
+    _skip_below_5()
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer(
+        repo,
+        "class Qwen4Tokenizer:\n    def init_xgrammar(self):\n        import xgrammar_not_installed_here\n",
+    )
+    records = []
+    loaded = _loader_with_logger(records)(str(repo), None, trust_remote_code = True)
+    assert loaded.convert_tokens_to_ids("hi") == 2
+    assert loaded.chat_template == TEMPLATE
+    assert len(records) == 1 and "xgrammar_not_installed_here" in records[0]
+
+
+def test_remote_code_tokenizer_that_imports_keeps_its_own_error(tmp_path):
+    _skip_below_5()
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer(repo, "import os\n")
+    records = []
+    with pytest.raises(Exception) as excinfo:
+        _loader_with_logger(records)(str(repo), None, trust_remote_code = True)
+    assert "packages that were not found" not in str(excinfo.value)
+    assert records == []
+
+
+def test_a_missing_compat_folder_reraises_the_root_error_alone(tmp_path):
+    _skip_below_5()
+    repo = _hub_like_repo(tmp_path)
+    import shutil
+
+    shutil.rmtree(repo / "tokenizer-compat")
+    with pytest.raises(Exception) as excinfo:
+        _loader_with_logger([])(str(repo), None, trust_remote_code = False)
+    assert excinfo.value.__suppress_context__ is True
+
+
+def test_unsloth_import_check_catches_a_reworded_import_error(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    _skip_below_5()
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer(repo, "import os\n")
+    vision = types.ModuleType("unsloth.models.vision")
+    vision._remote_tokenizer_import_error = lambda name, **kwargs: ImportError(
+        "needs xgrammar_reworded"
+    )
+    for name, module in (
+        ("unsloth", types.ModuleType("unsloth")),
+        ("unsloth.models", types.ModuleType("unsloth.models")),
+        ("unsloth.models.vision", vision),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+    records = []
+    loaded = _loader_with_logger(records)(str(repo), None, trust_remote_code = True)
+    assert loaded.convert_tokens_to_ids("hi") == 2
+    assert len(records) == 1 and "xgrammar_reworded" in records[0]
+    assert "chat encoding code are not in use" in records[0]

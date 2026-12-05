@@ -75,6 +75,22 @@
       "reason": "Iterates the fixed _UNREGISTERED_BLOCK_METADATA table of diffusers block classes."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_digest_gates.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "710692eca72a4492",
+      "count": 1,
+      "reason": "Imports a diffusers module named in the fixed GATES table."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_digest_gates.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "795e2d24db6ccf80",
+      "count": 1,
+      "reason": "Imports a Studio gating module named in the fixed GATES table (under core.inference)."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_flux2_rope.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -731,6 +747,14 @@
       "reason": "Imports the laya copy vendored in this repository at a fixed path (studio/backend/vendor/laya/__init__.py); never a downloaded or user-supplied file."
     },
     {
+      "file": "unsloth/models/_layer_major_ga.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "be603db04b5469ca",
+      "count": 1,
+      "reason": "Standalone fallback when loaded by path (tests): loads Unsloth's own sibling _residual_width.py beside this file, path built from __file__; no caller input selects it."
+    },
+    {
       "file": "unsloth/models/_utils.py",
       "rule": "dynamic-import",
       "sink": "get_class_from_dynamic_module",
@@ -819,6 +843,14 @@
       "reason": "Standalone import fallbacks load only unsloth/kernels/fp8_lora.py and unsloth/models/_float8_weight_cache.py beside this shipped module, from __file__; no model metadata or caller input selects the module name or path."
     },
     {
+      "file": "unsloth/models/fsdp2_perf.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "60c1028e3bd12c35",
+      "count": 1,
+      "reason": "Standalone fallback (module loaded by path without its package): loads Unsloth's own unsloth/optimizers/state_size.py, path built from __file__; no model metadata or caller input selects the path."
+    },
+    {
       "file": "unsloth/models/loader.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -841,6 +873,22 @@
       "digest": "da770f64b1008f75",
       "count": 1,
       "reason": "mapper.py from unsloth main is parsed as data with ast (tables and literal strings only), never imported or executed."
+    },
+    {
+      "file": "unsloth/models/portable_resume.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "2ad0b8ad4014da72",
+      "count": 1,
+      "reason": "Fallback when unsloth.optimizers cannot be imported: loads the shipped sibling optimizers/adamw_4bit.py under a literal module name, path built from __file__, to dequantize AdamW4bit state on resume."
+    },
+    {
+      "file": "unsloth/models/rl.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "59e72c01edb14c86",
+      "count": 1,
+      "reason": "Imports the fixed TRL tree-router modules listed in _ASYNC_GRPO_TRL_TREE_ROUTERS; no caller input selects the name."
     },
     {
       "file": "unsloth/models/rl.py",
@@ -907,6 +955,22 @@
       "reason": "Reached only after the trust_remote_code gate in _resolve_module_class raises for an untrusted non sentence_transformers class."
     },
     {
+      "file": "unsloth/optimizers/auto_fit.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "273cc807cafcffb1",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the sibling state_size.py beside this shipped file, path built from __file__."
+    },
+    {
+      "file": "unsloth/optimizers/bf16_stochastic_rounding.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "0debdf89a999329f",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the sibling own_8bit.py beside this shipped file under a literal module name, path built from __file__."
+    },
+    {
       "file": "unsloth/optimizers/flash_adamw.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -921,6 +985,22 @@
       "digest": "4f2935f5fc1da26f",
       "count": 1,
       "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/optimizers/state_size.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "858f53818db32158",
+      "count": 1,
+      "reason": "_sibling(name) imports unsloth.optimizers.<name>; every caller passes a written-out literal (muon, adamw_4bit), never input-derived."
+    },
+    {
+      "file": "unsloth/optimizers/state_size.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "7832215072c000fe",
+      "count": 1,
+      "reason": "Standalone fallback of _sibling: loads unsloth/optimizers/<name>.py beside this file from __file__, for the written-out names muon and adamw_4bit only."
     },
     {
       "file": "unsloth/save.py",

@@ -4948,7 +4948,7 @@ export const tr = {
       memory: "Bellek",
       optimizer: "Optimize Edici",
       optimizerTooltip:
-        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir.",
+        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir. Lion ve AdEMAMix genellikle AdamW'den daha düşük bir öğrenme oranı gerektirir.",
       optimizerTooltipMlx:
         "Optimizasyon algoritması. Varsayılan AdamW'dir. Lion daha az bellek kullanır ancak genellikle daha düşük bir öğrenme oranı gerektirir.",
       lrScheduler: "Öğrenme Oranı Zamanlayıcısı",
@@ -4957,10 +4957,18 @@ export const tr = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Doğrusal",
@@ -4999,6 +5007,9 @@ export const tr = {
         "Kod çözücü katmanlarını sistem RAM'inde tutar ve her birini çalışmadan hemen önce GPU'ya aktarır; böylece VRAM'inizden büyük bir model LoRA ile eğitilebilir. Otomatik seçeneği sığacak kadar az katman boşaltır; bir sayı girilirse tam olarak o kadar katman boşaltılır. Gradyan kontrol noktası oluşturmayı gerektirir.",
       offloadOff: "Kapalı",
       offloadAuto: "Otomatik",
+      ggufInt8Base: "GGUF int8 tabanı",
+      ggufInt8BaseTooltip: "GGUF dosyasında LoRA: dondurulmuş taban ağırlıkları daha hızlı eğitim için int8 olarak çalışır. Ağırlık başına yaklaşık 1 bayt ek VRAM kullanır. Otomatik, daha hızlı ölçüldüğü ve kopyanın boş VRAM'e sığdığı yerde açar.",
+      ggufInt8On: "Açık",
       offloadCount: "Sayı",
       offloadVramBudget: "VRAM bütçesi (GiB)",
       offloadVramBudgetTooltip:

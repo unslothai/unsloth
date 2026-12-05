@@ -2184,7 +2184,7 @@ def _gpu_present_but_unusable_message(
 
 
 def export_capability() -> dict:
-    """Whether model export can run here, with a torch-aware reason when it cannot. Export runs through Unsloth, which hard-requires an accelerator (it calls ``torch.cuda`` at import and has no CPU path), so it is supported iff ``get_device() in {CUDA, XPU, MLX}``. The reason distinguishes a --no-torch install from a bare-CPU host. Safe to call without torch. Returns {export_supported, export_unsupported_reason, export_unsupported_message, torchao_export_supported}; the last is False where the installed torchao is below 0.15 (transformers refuses it) or, on Windows ROCm, not loadable; the portable FP8/INT8 formats are then hidden."""
+    """Whether model export can run here, with a torch-aware reason when it cannot. Export runs through Unsloth, which hard-requires an accelerator (it calls ``torch.cuda`` at import and has no CPU path), so it is supported iff ``get_device() in {CUDA, XPU, MLX}``. The reason distinguishes a --no-torch install from a bare-CPU host. Safe to call without torch. Returns {export_supported, export_unsupported_reason, export_unsupported_message, torchao_export_supported, adapter_export_supported}; adapter_export_supported is also True where training runs on the CPU backend; torchao_export_supported is False where the installed torchao is below 0.15 (transformers refuses it) or, on Windows ROCm, not loadable; the portable FP8/INT8 formats are then hidden."""
     device = get_device()
     # get_device() ran detect_hardware(), so IS_ROCM (hip field OR "rocm" tag) is settled.
     _windows_rocm = sys.platform == "win32" and IS_ROCM
@@ -2200,8 +2200,10 @@ def export_capability() -> dict:
             "export_unsupported_reason": None,
             "export_unsupported_message": None,
             "torchao_export_supported": torchao_export_supported,
+            "adapter_export_supported": True,
         }
     verdict = current_chat_only_verdict()
+    adapter_export_supported = False
     # No accelerator: name the blocker. Detection failure first, since the branches below all describe a measured host, so a broken probe would tell a GPU box to install PyTorch.
     if verdict[0] == "detection_failed":
         reason = "detection_failed"
@@ -2247,6 +2249,15 @@ def export_capability() -> dict:
             "PyTorch is not installed. Model export requires PyTorch with a supported accelerator "
             "(NVIDIA, AMD, or Intel GPU) or Apple Silicon (MLX). Install PyTorch to enable export."
         )
+    elif trains_on_cpu(verdict[0]):
+        # The CPU backend writes LoRA adapters (safetensors, GGUF LoRA); merging and quantizing need an accelerator.
+        reason = "no_accelerator"
+        adapter_export_supported = True
+        message = (
+            "No GPU was found, so only LoRA adapters export on this host: LoRA Only, or GGUF with the LoRA "
+            "adapter target for llama.cpp. Merged and full-model GGUF exports need an NVIDIA, AMD, or Intel GPU, "
+            "or Apple Silicon (MLX)."
+        )
     else:
         reason = "no_accelerator"
         message = (
@@ -2259,6 +2270,7 @@ def export_capability() -> dict:
         "export_unsupported_reason": reason,
         "export_unsupported_message": message,
         "torchao_export_supported": torchao_export_supported,
+        "adapter_export_supported": adapter_export_supported,
     }
 
 
@@ -6828,6 +6840,7 @@ def estimate_required_model_memory_gb(
         TrainingVramConfig,
         extract_arch_config,
         estimate_training_vram,
+        frozen_table_params,
         compute_total_params,
         compute_optimizer_bytes,
         compute_gradient_bytes,
@@ -6894,7 +6907,11 @@ def estimate_required_model_memory_gb(
         breakdown = estimate_training_vram(arch, vram_config)
         # extract_arch_config only sees text_config; add the vision/audio tower bytes the text-arch fp16 total misses.
         arch_fp16_bytes = compute_total_params(arch) * 2
-        extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes)
+        # Host/disk-resident, not GPU weights.
+        table_bytes = frozen_table_params(config, full_finetuning = training_method == "full") * 2
+        if table_bytes:
+            metadata["frozen_table_gb"] = round(table_bytes / (1024**3), 2)
+        extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes - table_bytes)
         if extra_bytes > 0:
             breakdown.model_weights += extra_bytes
             if training_method == "full":

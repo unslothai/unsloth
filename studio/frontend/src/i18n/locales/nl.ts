@@ -4998,7 +4998,7 @@ export const nl = {
       memory: "Geheugen",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "Optimalisatiealgoritme. 8-bit varianten verminderen het geheugengebruik. Fused wordt aanbevolen voor visiemodellen.",
+        "Optimalisatiealgoritme. 8-bit varianten verminderen het geheugengebruik. Fused wordt aanbevolen voor visiemodellen. Lion en AdEMAMix hebben meestal een lagere learning rate nodig dan AdamW.",
       optimizerTooltipMlx:
         "Optimalisatiealgoritme. AdamW is de standaard. Lion gebruikt minder geheugen, maar heeft meestal een lagere leersnelheid nodig.",
       lrScheduler: "LR-scheduler",
@@ -5007,10 +5007,18 @@ export const nl = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineair",
@@ -5048,6 +5056,9 @@ export const nl = {
         "Houd decoderlagen in het systeem-RAM en stream elke laag naar de GPU vlak voordat die wordt uitgevoerd, zodat een model dat groter is dan je VRAM met LoRA kan trainen. Automatisch besteedt zo weinig mogelijk lagen uit; een aantal besteedt precies zoveel lagen uit. Vereist gradient checkpointing.",
       offloadOff: "Uit",
       offloadAuto: "Automatisch",
+      ggufInt8Base: "GGUF-int8-basis",
+      ggufInt8BaseTooltip: "LoRA op een GGUF-bestand: de bevroren basisgewichten draaien als int8 voor snellere training. Gebruikt ongeveer 1 byte extra VRAM per gewicht. Auto zet het aan waar het sneller is gemeten en de kopie in het vrije VRAM past.",
+      ggufInt8On: "Aan",
       offloadCount: "Aantal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip:

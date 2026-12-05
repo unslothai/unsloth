@@ -4636,7 +4636,7 @@ export const ar = {
       memory: "الذاكرة",
       optimizer: "المُحسِّن",
       optimizerTooltip:
-        "خوارزمية التحسين. تقلّل الخيارات ذات 8 بت استهلاك الذاكرة. يُنصح بخيار Fused لنماذج الرؤية.",
+        "خوارزمية التحسين. تقلّل الخيارات ذات 8 بت استهلاك الذاكرة. يُنصح بخيار Fused لنماذج الرؤية. عادةً ما يحتاج Lion وAdEMAMix إلى معدل تعلّم أقل من AdamW.",
       optimizerTooltipMlx:
         "خوارزمية التحسين. AdamW هو الخيار الافتراضي. يستخدم Lion ذاكرة أقل، لكنه يحتاج عادةً إلى معدل تعلم أقل.",
       lrScheduler: "مُجدوِل معدل التعلم",
@@ -4645,10 +4645,18 @@ export const ar = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "خطي",
@@ -4684,6 +4692,9 @@ export const ar = {
       offloadLayersTooltip: "يُبقي طبقات فك الترميز في ذاكرة النظام وينقل كل طبقة إلى وحدة معالجة الرسومات قبل تشغيلها مباشرة، فيمكن تدريب نموذج أكبر من ذاكرة الفيديو باستخدام LoRA. الوضع التلقائي ينقل إلى ذاكرة النظام أقل عدد من الطبقات يكفي لملاءمة النموذج، والعدد المحدد ينقل هذا العدد بالضبط. يتطلب نقاط التحقق للتدرج.",
       offloadOff: "إيقاف",
       offloadAuto: "تلقائي",
+      ggufInt8Base: "قاعدة GGUF بدقة int8",
+      ggufInt8BaseTooltip: "LoRA على ملف GGUF: تعمل أوزان القاعدة المجمّدة بدقة int8 لتدريب أسرع. تستهلك نحو 1 بايت إضافي من VRAM لكل وزن. الوضع التلقائي يشغّلها حيث قيست أسرع وحيث تتسع النسخة في VRAM الحرة.",
+      ggufInt8On: "تشغيل",
       offloadCount: "عدد",
       offloadVramBudget: "حد ذاكرة الفيديو (GiB)",
       offloadVramBudgetTooltip: "أقصى ذاكرة فيديو يستخدمها هذا التدريب. الوضع التلقائي يفرّغ طبقات كافية للبقاء تحته، ويمكن لتدريبين مشاركة بطاقة واحدة بأخذ كل منهما جزءًا. اتركه فارغًا لاستخدام البطاقة كاملة.",

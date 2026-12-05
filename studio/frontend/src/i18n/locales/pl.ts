@@ -4998,7 +4998,7 @@ export const pl = {
       memory: "Pamięć",
       optimizer: "Optymalizator",
       optimizerTooltip:
-        "Algorytm optymalizacji. Warianty 8-bitowe zmniejszają zużycie pamięci. Wariant Fused jest zalecany dla modeli wizyjnych.",
+        "Algorytm optymalizacji. Warianty 8-bitowe zmniejszają zużycie pamięci. Wariant Fused jest zalecany dla modeli wizyjnych. Lion i AdEMAMix zwykle wymagają niższego współczynnika uczenia niż AdamW.",
       optimizerTooltipMlx:
         "Algorytm optymalizacji. Domyślny jest AdamW. Lion zużywa mniej pamięci, ale zwykle wymaga niższego współczynnika uczenia.",
       lrScheduler: "Harmonogram LR",
@@ -5007,10 +5007,18 @@ export const pl = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Liniowy",
@@ -5047,6 +5055,9 @@ export const pl = {
         "Przechowuj warstwy dekodera w systemowej pamięci RAM i przesyłaj każdą do GPU tuż przed jej uruchomieniem, aby model większy niż VRAM mógł trenować z LoRA. Tryb automatyczny odciąża tylko tyle warstw, ile trzeba, aby model się zmieścił; podana liczba odciąża dokładnie tyle warstw. Wymaga punktów kontrolnych gradientu.",
       offloadOff: "Wyłączone",
       offloadAuto: "Automatycznie",
+      ggufInt8Base: "Baza int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA na pliku GGUF: zamrożone wagi bazowe działają w int8, co przyspiesza trening. Zajmuje około 1 bajta dodatkowego VRAM na wagę. Auto włącza to tam, gdzie zmierzono przyspieszenie, a kopia mieści się w wolnym VRAM.",
+      ggufInt8On: "Wł.",
       offloadCount: "Liczba",
       offloadVramBudget: "Budżet VRAM (GiB)",
       offloadVramBudgetTooltip:

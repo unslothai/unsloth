@@ -153,7 +153,59 @@ def expert_stack_weight_fake_quantizer(base_config):
         return None
     if type(weight_config).__name__ in ("NVFP4FakeQuantizeConfig", "MXFakeQuantizeConfig"):
         return weight_config
-    return FakeQuantizerBase.from_config(weight_config)
+    quantizer = FakeQuantizerBase.from_config(weight_config)
+    _int4_export_value(quantizer)
+    return quantizer
+
+
+def _int4_export_values(w, group_size):
+    # _qat_lora_merged._int4_export_numerics: torchao's integer codes, scale and zero point rounded to w.dtype.
+    grouped = w.to(torch.float32).view(w.shape[0], -1, group_size)
+    max_val = torch.amax(grouped, dim = -1, keepdim = True)
+    min_val = torch.amin(grouped, dim = -1, keepdim = True)
+    scale = torch.clamp(max_val - min_val, min = 1e-6) / 15
+    zero_point = min_val + scale * 8
+    codes = torch.round((grouped - min_val) / scale).clamp(0, 15) - 8
+    out = codes * _round_to(scale, w.dtype) + _round_to(zero_point, w.dtype)
+    return out.view(w.shape).to(w.dtype)
+
+
+def _round_to(x, dtype):
+    """fp32 x rounded to dtype, kept fp32. Inductor drops a .to(bf16).to(fp32) pair unless emulate_precision_casts,
+    so bf16 rounds to nearest even on the bits."""
+    if dtype != torch.bfloat16:
+        return x.to(dtype).to(torch.float32)
+    b = x.view(torch.int32)
+    b = (b + (0x7FFF + ((b >> 16) & 1))) & -65536
+    return b.view(torch.float32)
+
+
+def _int4_export_value(quantizer):
+    """torchao's int4 (bf16 activation) fake quantizer dequantizes with fp32 scales, the export with bf16 ones
+    (about a third of bf16 weights one rounding step apart): forward the export's values, keep torchao's gradient."""
+    import types
+
+    config = getattr(quantizer, "config", None)
+    if not (
+        type(quantizer).__name__ == "Int4WeightFakeQuantizer"
+        and getattr(config, "activation_dtype", None) == torch.bfloat16
+        and isinstance(getattr(config, "group_size", None), int)
+        and hasattr(quantizer, "_bf16_activations_forward")
+    ):
+        return
+
+    def forward(self, w):
+        if not getattr(self, "enabled", True):
+            return w
+        if not (torch.is_grad_enabled() and w.requires_grad):
+            return _int4_export_values(w, self.config.group_size)
+        # Traceable (no autograd.grad in a backward): torchao's graph carries the gradient.
+        ref = self._bf16_activations_forward(w)
+        with torch.no_grad():
+            value = _int4_export_values(w, self.config.group_size)
+        return _STE.apply(ref, value)
+
+    quantizer.forward = types.MethodType(forward, quantizer)
 
 
 class ExpertStackFakeQuantize(torch.nn.Module):
@@ -589,6 +641,19 @@ def raise_if_export_cannot_use_trained_stacks(model):
         )
 
 
+try:
+    from torch.distributed.tensor import DTensor as _DTensor
+except Exception:
+    _DTensor = None
+
+# Set by fsdp2_save._module_tree_kept: bake_trainable_expert_stacks swaps in baked copies instead of writing in place.
+_BAKE_OUT_OF_PLACE = []
+
+
+def _is_dtensor(t):
+    return _DTensor is not None and isinstance(t, _DTensor)
+
+
 def _install_hooks(owner, attr, quantizer, transposed):
     """Per forward: reads of `owner.<attr>` inside the forward return the fake-quantized stack (straight-through
     gradient to the parameter). The parameter itself stays in `_parameters`, so state dicts, optimizers and
@@ -603,7 +668,8 @@ def _install_hooks(owner, attr, quantizer, transposed):
     def pre(module, args):
         for name, (q, t) in module.__dict__[_HOOKS].items():
             p = module._parameters.get(name)
-            if p is not None:
+            # Shadowing a DTensor stack breaks the local matmul; tp_native._expert_locals quantizes its experts.
+            if p is not None and not _is_dtensor(p):
                 module.__dict__[name] = _quantize_stack(p, q, t)
 
     def post(module, args, output):
@@ -801,7 +867,15 @@ def bake_trainable_expert_stacks(model):
             if p is None:
                 continue
             with torch.no_grad():
-                p.data.copy_(_quantize_stack(p.detach(), q, t))
+                baked_value = _quantize_stack(p.detach(), q, t)
+                if _BAKE_OUT_OF_PLACE:
+                    # FSDP2 writer export: the live parameter may be the rank's own replicated or aliased storage;
+                    # put the baked copy in the slot, the caller puts the original back.
+                    owner._parameters[name] = torch.nn.Parameter(
+                        baked_value, requires_grad = p.requires_grad
+                    )
+                else:
+                    p.data.copy_(baked_value)
             baked += 1
         plan.clear()  # the forward hooks read this plan: empty = no-ops
     return baked

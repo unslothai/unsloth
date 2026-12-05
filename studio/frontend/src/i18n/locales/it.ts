@@ -4692,7 +4692,7 @@ export const it = {
       memory: "Memoria",
       optimizer: "Ottimizzatore",
       optimizerTooltip:
-        "Algoritmo di ottimizzazione. Le varianti a 8 bit riducono il consumo di memoria. La variante fused è consigliata per i modelli di visione.",
+        "Algoritmo di ottimizzazione. Le varianti a 8 bit riducono il consumo di memoria. La variante fused è consigliata per i modelli di visione. Lion e AdEMAMix di solito richiedono un learning rate più basso di AdamW.",
       optimizerTooltipMlx:
         "Algoritmo di ottimizzazione. AdamW è il predefinito. Lion usa meno memoria ma di solito richiede un tasso di apprendimento più basso.",
       lrScheduler: "Pianificazione del tasso di apprendimento",
@@ -4701,10 +4701,18 @@ export const it = {
       optimizerOptions: {
         adamw8bit: "AdamW 8 bit",
         pagedAdamw8bit: "Paged AdamW 8 bit",
-        adamwBnb8bit: "AdamW BNB 8 bit",
+        adamwBnb8bit: "AdamW 8 bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32 bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8 bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4 bit (Unsloth)",
+        lion8bit: "Lion 8 bit",
+        pagedLion8bit: "Paged Lion 8 bit",
+        ademamix8bit: "AdEMAMix 8 bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8 bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineare",
@@ -4740,6 +4748,9 @@ export const it = {
       offloadLayersTooltip: "Mantiene i livelli del decoder nella RAM di sistema e trasferisce ciascuno alla GPU subito prima dell'esecuzione, così un modello più grande della tua VRAM si addestra con LoRA. Auto ne scarica il minimo necessario; un numero ne scarica esattamente quanti. Richiede il gradient checkpointing.",
       offloadOff: "Disattivato",
       offloadAuto: "Auto",
+      ggufInt8Base: "Base int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA su un file GGUF: i pesi base congelati vengono eseguiti in int8 per un addestramento più veloce. Usa circa 1 byte di VRAM in più per peso. Auto lo attiva dove è stato misurato più veloce e la copia entra nella VRAM libera.",
+      ggufInt8On: "Attivo",
       offloadCount: "Numero",
       offloadVramBudget: "Budget VRAM (GiB)",
       offloadVramBudgetTooltip: "La VRAM massima che questo addestramento può usare. Auto scarica abbastanza livelli per restare sotto, e due addestramenti possono condividere una scheda. Vuoto usa tutta la scheda.",

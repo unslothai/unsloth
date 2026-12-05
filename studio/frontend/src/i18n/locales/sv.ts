@@ -4830,7 +4830,7 @@ export const sv = {
       memory: "Minne",
       optimizer: "Optimerare",
       optimizerTooltip:
-        "Optimeringsalgoritm. 8-bitarsvarianter minskar minnesanvändningen. Fused rekommenderas för bildmodeller.",
+        "Optimeringsalgoritm. 8-bitarsvarianter minskar minnesanvändningen. Fused rekommenderas för bildmodeller. Lion och AdEMAMix behöver oftast en lägre inlärningshastighet än AdamW.",
       optimizerTooltipMlx:
         "Optimeringsalgoritm. AdamW är standard. Lion använder mindre minne men behöver vanligen lägre inlärningshastighet.",
       lrScheduler: "LR-schemaläggare",
@@ -4839,10 +4839,18 @@ export const sv = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linjär",
@@ -4877,6 +4885,9 @@ export const sv = {
       offloadLayersTooltip: "Håll avkodarlager i systemminnet och strömma vart och ett till GPU:n precis innan det körs, så att en modell som är större än ditt VRAM kan tränas med LoRA. Auto avlastar så få som behövs; ett antal avlastar exakt så många. Kräver gradient checkpointing.",
       offloadOff: "Av",
       offloadAuto: "Auto",
+      ggufInt8Base: "GGUF int8-bas",
+      ggufInt8BaseTooltip: "LoRA på en GGUF-fil: de frysta basvikterna körs som int8 för snabbare träning. Använder ungefär 1 byte extra VRAM per vikt. Auto slår på det där det har uppmätts snabbare och kopian får plats i ledigt VRAM.",
+      ggufInt8On: "På",
       offloadCount: "Antal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip: "Det mesta VRAM den här körningen får använda. Auto avlastar tillräckligt många lager för att hålla sig under det, och två körningar kan dela ett kort genom att ta varsin del. Tomt använder hela kortet.",
