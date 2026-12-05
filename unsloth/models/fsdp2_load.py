@@ -652,13 +652,23 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
     set_param = getattr(loading, "set_param_for_module", None)
     if not callable(set_param):
         return original(cls, name, *args, **kwargs)
+    import threading
+
     world, rank = mesh.size(), mesh.get_local_rank()
     ranks = mesh.mesh.tolist()
     counts = {"kept_bytes": 0, "loaded_bytes": 0, "whole_bytes": 0, "sharded_tensors": 0}
-    experts = [False]
+    experts, scaled = [False], [False]
+    # The setter is process wide: cut only this load's model (this thread, this class, the first one set).
+    thread, owner = threading.get_ident(), []
 
     def set_and_chunk(model, target_name, param_value, *rest, **more):
         set_param(model, target_name, param_value, *rest, **more)
+        if threading.get_ident() != thread or not isinstance(model, cls):
+            return
+        if not owner:
+            owner.append(model)
+        if model is not owner[0]:
+            return
         module_path, _, pname = target_name.rpartition(".")
         try:
             module = model.get_submodule(module_path) if module_path else model
@@ -670,6 +680,7 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
         nbytes = p.numel() * p.element_size()
         counts["loaded_bytes"] += nbytes
         quantizer = rest[1] if len(rest) > 1 else more.get("hf_quantizer")
+        scaled[0] = scaled[0] or bool(getattr(quantizer, "_unsloth_weight_scales", None))
         if not _gguf_chunk_target(model, module_path, module, pname, p, quantizer):
             counts["whole_bytes"] += nbytes
             return
@@ -717,6 +728,11 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
     model.__dict__[_STATS] = {"world": world, "rank": rank, "gguf_packed": True, **counts}
     if live and experts[0]:
         _guard_expert_lora_shape()
+    if scaled[0] and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
+        print(
+            "Unsloth: this GGUF has weight scales, which are folded into whole weights after the load, so native "
+            "FSDP2 loads it in full on every rank (and shards it afterwards)."
+        )
     if live and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
         whole = counts["loaded_bytes"]
         print(

@@ -4942,14 +4942,8 @@ def _is_gguf_packed_load(kwargs):
     return bool(getattr(kwargs.get("quantization_config"), "_unsloth_gguf_packed", False))
 
 
-_GGUF_HUB_KWARGS = (
-    "subfolder",
-    "revision",
-    "cache_dir",
-    "token",
-    "local_files_only",
-    "force_download",
-)
+# The size probe resolves the cached file only (force_download is left to transformers' own fetch).
+_GGUF_HUB_KWARGS = ("subfolder", "revision", "cache_dir", "token", "local_files_only")
 
 
 def _gguf_file_bytes(name, kwargs):
@@ -4982,6 +4976,13 @@ def _gguf_chunked_load(original, cls, name, args, kwargs, state):
     if mesh.ndim != 1 or mesh.size() <= 1:
         return None
     if state.get("auto") and forced not in ("1", "true", "yes", "on"):
+        try:
+            from .fsdp2_native import FSDP2Config
+            offload = FSDP2Config.from_env().cpu_offload
+        except Exception:
+            offload = False
+        if offload:
+            return None  # shard_model's CPU offload takes whole parameters, not loaded chunks
         device = _load_device(kwargs.get("device_map"), mesh)
         if not _whole_load_exceeds_device(
             name, kwargs, mesh, device, nbytes = _gguf_file_bytes(name, kwargs)
