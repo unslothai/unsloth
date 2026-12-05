@@ -1775,6 +1775,67 @@ def test_cpu_backend_restart_happens_once_per_load(monkeypatch):
     assert len(servers) == 2
 
 
+def _on_physical_mac(monkeypatch):
+    import core.inference.sd_cpp_args as sd_cpp_args
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: False)
+    monkeypatch.setattr(sd_cpp_args, "_metal_te_cpu_latched", False, raising = False)
+    monkeypatch.setattr("sys.platform", "darwin")
+    # The fake server takes no Metal VAE kwarg; that default is not what these tests check.
+    monkeypatch.setattr(bk, "_family_metal_vae_conv_direct", lambda _fam: False)
+    return sd_cpp_args
+
+
+def test_a_mac_abort_first_moves_only_the_text_encoder_to_the_cpu(monkeypatch):
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "mps")
+    sd_cpp_args = _on_physical_mac(monkeypatch)
+    assert sd_cpp_args.metal_text_encoder_flags() == []
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+
+    out = b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 3)
+
+    assert len(out["images"]) == 1
+    assert len(servers) == 2 and servers[0].stopped is True
+    assert not servers[1].started.get("extra_args")
+    assert b._cpu_backend_forced is False
+    assert sd_cpp_args.metal_text_encoder_flags() == ["--clip-on-cpu"]
+
+    servers[1].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 3)
+    assert len(servers) == 3
+    assert servers[2].started["extra_args"] == ["--backend", "cpu"]
+    assert b._cpu_backend_forced is True
+
+
+def test_the_text_encoder_restart_keeps_a_vram_budget_the_load_already_needed(monkeypatch):
+    from dataclasses import replace
+
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "mps")
+    _on_physical_mac(monkeypatch)
+    b._state = replace(b._state, vram_budget = "6")
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 3)
+    assert len(servers) == 2
+    assert servers[1].started["extra_args"] == ["--max-vram", "6"]
+
+
+def test_a_mac_abort_with_the_encoder_switched_off_goes_straight_to_the_cpu_backend(monkeypatch):
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "mps")
+    _on_physical_mac(monkeypatch)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "0")
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 3)
+    assert len(servers) == 2
+    assert servers[1].started["extra_args"] == ["--backend", "cpu"]
+
+
 def test_server_death_without_the_abort_signature_is_not_retried(monkeypatch):
     b = SdCppDiffusionBackend()
     servers: list = []

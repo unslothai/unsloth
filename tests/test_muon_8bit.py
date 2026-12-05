@@ -470,7 +470,7 @@ def test_resume_honours_a_load_pre_hook_and_keeps_unmapped_state():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None,
+    not has_real_cuda() or torch.version.hip is not None,
     reason = "CUDA graphs on NVIDIA GPUs",
 )
 def test_8bit_momentum_never_builds_a_cuda_graph(monkeypatch):

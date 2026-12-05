@@ -268,8 +268,9 @@ def test_an_unsupported_draft_cache_dtype_is_dropped_not_launched():
     assert "Q8_0".strip().lower() in llama_cpp._VALID_KV_CACHE_TYPES
     assert "fp16" not in llama_cpp._VALID_KV_CACHE_TYPES
     source = inspect.getsource(llama_cpp.LlamaCppBackend.load_model)
-    assert "_draft_cache_type not in _VALID_KV_CACHE_TYPES" in source
+    assert "spec_draft_cache_type.strip().lower() not in _VALID_KV_CACHE_TYPES" in source
     assert "Ignoring unsupported draft KV cache type" in source
+    assert llama_cpp._draft_cache_type_to_emit("fp16", "q4_0", [], {}) is None
 
 
 def _loaded_backend() -> LlamaCppBackend:

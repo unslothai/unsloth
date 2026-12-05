@@ -6089,6 +6089,7 @@ class DiffusionBackend:
         local_files_only: bool = False,
         text_encoder_files: Optional[Sequence[str]] = None,
         gguf_filename: Optional[str] = None,
+        has_lora: bool = False,
     ) -> None:
         """Explicit precision only: RuntimeError (409) for host-level impossibilities; auto is never refused; the route calls this before taking the GPU."""
         from .diffusion_nvfp4_flag import refuse_disabled_nvfp4
@@ -6121,6 +6122,7 @@ class DiffusionBackend:
                 speed_mode = speed_mode,
                 base_repo = repo_id if model_kind == "pipeline" else base_repo,
                 local_files_only = local_files_only,
+                has_lora = has_lora,
                 supplied_text_encoders = self._planned_supplied_text_encoders(
                     fam,
                     repo_id,
@@ -6180,6 +6182,7 @@ class DiffusionBackend:
         base_repo: Optional[str] = None,
         local_files_only: bool = False,
         supplied_text_encoders: tuple[str, ...] = (),
+        has_lora: bool = False,
     ) -> None:
         """The body of ``assert_precision_available``, run with the selected card current."""
         if pinned is not None and pinned != TQ_AUTO:
@@ -6198,7 +6201,9 @@ class DiffusionBackend:
             elif family_name == MINIMAX_H3_IMAGE_FAMILY_NAME and model_kind == "pipeline":
                 # Own loader, no torch.compile: the torchao gates below do not apply.
                 from .diffusion_minimax_h3_image import explicit_scheme_refusal
-                reason = explicit_scheme_refusal(pinned, target.device)
+                reason = explicit_scheme_refusal(
+                    pinned, target.device, repo_id = base_repo, has_lora = has_lora
+                )
             elif getattr(fam, "denoiser_attr", "transformer") != "transformer":
                 # Refuse from the family table, before eviction and download.
                 reason = (
@@ -7348,6 +7353,7 @@ class DiffusionBackend:
             local_files_only = local_files_only,
             text_encoder_files = text_encoder_files,
             gguf_filename = gguf_filename,
+            has_lora = _has_active_lora(loras),
         )
 
         with self._lock, self._load_cancel_lock:

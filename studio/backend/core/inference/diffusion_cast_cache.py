@@ -262,8 +262,10 @@ def candidates(
     base_repo: Optional[str] = None,
     logger: Any = None,
     narrow: bool = False,
+    budget: bool = True,
 ) -> list:
-    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises."""
+    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises.
+    ``budget=False``: every such component, including those ``_fit_budget`` leaves out (they convert in host RAM)."""
     if not enabled() or not source:
         return []
     out: list = []
@@ -347,7 +349,7 @@ def candidates(
     except Exception as exc:  # noqa: BLE001
         _log(logger, "warning", f"candidates skipped ({type(exc).__name__}: {str(exc)[:200]})")
         return []
-    return _fit_budget(out, logger)
+    return _fit_budget(out, logger) if budget else out
 
 
 def cached_components(cands: list) -> list:

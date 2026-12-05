@@ -540,6 +540,14 @@ def _probe(device: Any) -> Optional[str]:
     return None
 
 
+def _probe_oom(torch: Any, exc: BaseException) -> bool:
+    try:
+        from . import diffusion_rdna_int8_tile_race as race
+        return isinstance(exc, torch.cuda.OutOfMemoryError) or bool(race._is_oom(torch, exc))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def prepare(device: Any = None) -> bool:
     if rdna_triton_disabled():
         return False
@@ -574,6 +582,9 @@ def prepare(device: Any = None) -> bool:
                     why = _probe(key)
             except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
                 why = f"{type(exc).__name__}: {exc}"
+                if _probe_oom(torch, exc):
+                    # a full card is transient: the next call probes again
+                    return False
         devices[key] = why
         if why is None:
             ops = _ops()

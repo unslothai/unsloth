@@ -7,6 +7,7 @@ import os
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
@@ -17,7 +18,7 @@ M = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(M)
 
 _skip = pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None,
+    not has_real_cuda() or torch.version.hip is not None,
     reason = "CUDA graphs on NVIDIA GPUs",
 )
 
@@ -183,7 +184,8 @@ def test_graph_recaptures_after_state_reload_and_bumps_versions(monkeypatch):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
-    torch.cuda.device_count() < 2 or torch.version.hip is not None, reason = "two NVIDIA GPUs"
+    not has_real_cuda() or torch.cuda.device_count() < 2 or torch.version.hip is not None,
+    reason = "two NVIDIA GPUs",
 )
 def test_group_over_two_devices_stays_eager(monkeypatch):
     shapes = _lora_shapes(1)
@@ -218,3 +220,220 @@ def test_cpu_never_builds_a_graph(monkeypatch):
         monkeypatch, _lora_shapes(1), torch.float32, True, device = "cpu", steps = 3
     )
     assert captured == 0 and not opt.__dict__.get("_muon_graphs")
+
+
+def test_capture_guard_asks_the_operands_device():
+    # The caller captures on cuda:1 with cuda:0 selected: the guard must not admit a plan for cuda:1.
+    import contextlib
+    from types import SimpleNamespace
+    from unittest import mock
+
+    state = {"current": torch.device("cuda:0")}
+    captured = torch.device("cuda:1")
+    tensor = SimpleNamespace(
+        device = captured, dtype = torch.float32, shape = (16, 64), data_ptr = lambda: 17
+    )
+    opt = SimpleNamespace(
+        batched = True, distributed_ns = False, ns_dtype = torch.float32, ns_fp16_accumulate = False
+    )
+    group = {
+        "weight_decay": 0.0,
+        "ns_coefficients": (3.4445, -4.7750, 2.0315),
+        "ns_steps": 5,
+        "eps": 1e-7,
+    }
+
+    @contextlib.contextmanager
+    def select(device):
+        previous, state["current"] = state["current"], torch.device(device)
+        try:
+            yield
+        finally:
+            state["current"] = previous
+
+    with (
+        mock.patch.object(torch.cuda, "device", select),
+        mock.patch.object(
+            torch.cuda, "is_current_stream_capturing", lambda: state["current"] == captured
+        ),
+        mock.patch.object(M, "_graph_enabled", return_value = True),
+        mock.patch.object(M, "_foreach_ok", return_value = True),
+    ):
+        assert not M.UnslothMuon._graph_step(opt, group, [tensor], [tensor], [tensor], 0.01)
+    assert not opt.__dict__.get("_muon_graphs")
+
+
+def test_compiled_step_has_no_setdefault_breaks(monkeypatch):
+    # torch 2.4 Dynamo graph-breaks on dict.setdefault in the chunk layout (later versions trace it).
+    import sys
+
+    monkeypatch.setitem(sys.modules, M.__name__, M)
+    torch._dynamo.reset()
+    torch._dynamo.utils.counters.clear()
+    model = torch.nn.Sequential(
+        torch.nn.Linear(8, 4, bias = False), torch.nn.Linear(4, 8, bias = False)
+    )
+    opt = M.UnslothMuon(model.parameters(), lr = 0.02, weight_decay = 0.1)
+    step = torch.compile(opt.step, backend = "aot_eager")
+    for n in (4, 8):
+        model(torch.randn(n, 8)).square().mean().backward()
+        step()
+        opt.zero_grad(set_to_none = True)
+    breaks = dict(torch._dynamo.utils.counters["graph_break"])
+    assert not [k for k in breaks if "setdefault" in k], breaks
+
+
+def _arms(shape, **kw):
+    g = torch.Generator().manual_seed(173)
+    initial = torch.randn(shape, generator = g).to("cuda")
+    params = [torch.nn.Parameter(initial.clone()) for _ in range(2)]
+    opts = [M.UnslothMuon([p], lr = 0.012, weight_decay = 0, **kw) for p in params]
+    return params, opts, g
+
+
+def _step_arms(
+    monkeypatch,
+    params,
+    opts,
+    g,
+    step,
+    context = None,
+):
+    import contextlib
+    grad = torch.randn(params[0].shape, generator = g).to("cuda")
+    for enabled, (p, opt) in enumerate(zip(params, opts)):
+        monkeypatch.setenv("UNSLOTH_MUON_CUDA_GRAPH", str(enabled))
+        p.grad = grad.clone()
+        opt.param_groups[0]["lr"] = 0.012 / (1 + step)
+        with context() if context is not None else contextlib.nullcontext():
+            opt.step()
+
+
+def _plan(opt):
+    (plan,) = opt.__dict__["_muon_graphs"].values()
+    return plan
+
+
+def _same(params, opts):
+    torch.cuda.synchronize()
+    assert torch.equal(*params)
+    assert torch.equal(*(o.state[p]["momentum_buffer"] for p, o in zip(params, opts)))
+
+
+@needs_cuda
+def test_cublas_workspace_clear_recaptures(monkeypatch):
+    params, opts, g = _arms((640, 4096))
+    for step in range(3):
+        _step_arms(monkeypatch, params, opts, g, step)
+    first = _plan(opts[1])
+    assert first.graph is True
+    _same(params, opts)
+    # Inductor's CUDA graph trees free the cuBLAS workspaces around each recording.
+    torch._C._cuda_clearCublasWorkspaces()
+    torch.cuda.empty_cache()
+    junk = [torch.full((1 << 22,), float("nan"), device = "cuda") for _ in range(16)]
+    for step in range(3, 6):
+        _step_arms(monkeypatch, params, opts, g, step)
+    assert _plan(opts[1]) is not first and _plan(opts[1]).graph is True
+    assert all(torch.isnan(j).all() for j in junk)
+    _same(params, opts)
+
+
+@needs_cuda
+def test_capture_end_failure_restores_the_stream(monkeypatch):
+    params, opts, g = _arms((16, 64))
+    _step_arms(monkeypatch, params, opts, g, 0)
+    before = torch.cuda.current_stream()
+    real = torch.cuda.CUDAGraph.capture_end
+    hits = []
+
+    def fail(graph):
+        real(graph)
+        hits.append(True)
+        raise RuntimeError("injected capture_end error")
+
+    monkeypatch.setattr(torch.cuda.CUDAGraph, "capture_end", fail)
+    try:
+        _step_arms(monkeypatch, params, opts, g, 1)
+        restored = torch.cuda.current_stream() == before
+    finally:
+        torch.cuda.set_stream(before)
+    assert hits and restored
+    _same(params, opts)
+
+
+@needs_cuda
+def test_capture_oom_releases_the_plan(monkeypatch):
+    params, opts, g = _arms((16, 64))
+    _step_arms(monkeypatch, params, opts, g, 0)
+    before = torch.cuda.current_stream()
+
+    def oom(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("injected")
+
+    monkeypatch.setattr(M.torch.cuda, "graph", oom)
+    monkeypatch.setenv("UNSLOTH_MUON_CUDA_GRAPH", "1")
+    params[1].grad = torch.randn_like(params[1])
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        opts[1].step()
+    plan = _plan(opts[1])
+    assert plan.failed and plan.buffer is None and plan.segments is None
+    assert torch.cuda.current_stream() == before
+
+
+@needs_cuda
+def test_autocast_steps_match_eager(monkeypatch):
+    params, opts, g = _arms((32, 256), ns_dtype = torch.float32)
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    for step in range(5):
+        context = (lambda: torch.autocast("cuda", dtype = dtype)) if step >= 3 else None
+        _step_arms(monkeypatch, params, opts, g, step, context)
+    _same(params, opts)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2 or torch.version.hip is not None, reason = "two NVIDIA GPUs"
+)
+def test_step_inside_a_capture_on_another_device(monkeypatch):
+    g = torch.Generator().manual_seed(5)
+    initial = torch.randn((16, 64), generator = g).to("cuda:1")
+    params = [torch.nn.Parameter(initial.clone()) for _ in range(2)]
+    opts = [M.UnslothMuon([p], lr = 0.012, weight_decay = 0) for p in params]
+    grad = torch.randn((16, 64), generator = g).to("cuda:1")
+    for enabled, (p, opt) in enumerate(zip(params, opts)):
+        monkeypatch.setenv("UNSLOTH_MUON_CUDA_GRAPH", str(enabled))
+        p.grad = grad.clone()
+        opt.step()
+    grad = torch.randn((16, 64), generator = g).to("cuda:1")
+    for enabled, (p, opt) in enumerate(zip(params, opts)):
+        monkeypatch.setenv("UNSLOTH_MUON_CUDA_GRAPH", str(enabled))
+        p.grad = grad.clone()
+        with torch.cuda.device(1):
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                with torch.cuda.device(0):
+                    opt.step()
+            graph.replay()
+        torch.cuda.synchronize(1)
+    assert torch.equal(*params)
+
+
+def test_workspace_clear_bumps_every_loaded_copy(monkeypatch):
+    # The package's copy is often imported before this one (by path): a clear must reach both.
+    calls = []
+    monkeypatch.setattr(
+        torch._C, "_cuda_clearCublasWorkspaces", lambda: calls.append(1), raising = False
+    )
+    copies = []
+    for name in ("first", "second"):
+        spec = importlib.util.spec_from_file_location(
+            f"unsloth.optimizers.muon_copy_{name}", _spec.origin
+        )
+        copy_ = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(copy_)
+        copies.append(copy_)
+    before = [c._WORKSPACE_EPOCH for c in copies]
+    torch._C._cuda_clearCublasWorkspaces()
+    assert calls == [1]
+    assert [c._WORKSPACE_EPOCH for c in copies] == [b + 1 for b in before]

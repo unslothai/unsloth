@@ -662,10 +662,11 @@ def _on_rank0(
         _ACTIVE.append(what)
         payload = ("error", "rank 0 did not finish")
         kept = _keep_tree(model)
-        from .qat_expert_stacks import _BAKE_OUT_OF_PLACE
+        from .qat_expert_stacks import bake_out_of_place
 
         # A torchao export bakes MoE QAT stacks: into copies, since a replicated stack is rank 0's live weight.
-        _BAKE_OUT_OF_PLACE.append(True)
+        bake_scope = bake_out_of_place()
+        bake_scope.__enter__()
         try:
             result = call()
             payload = ("ok", result)
@@ -674,7 +675,7 @@ def _on_rank0(
             payload = ("error", f"{type(exc).__name__}: {exc}")
             raise
         finally:
-            _BAKE_OUT_OF_PLACE.pop()
+            bake_scope.__exit__(None, None, None)
             _restore_tree(kept)
             _ACTIVE.pop()
             _publish(key, payload)
