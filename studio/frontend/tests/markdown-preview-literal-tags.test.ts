@@ -15,6 +15,8 @@ import { createCodePlugin } from "../src/components/assistant-ui/code-plugin.ts"
 import * as mermaidPlugin from "../src/components/assistant-ui/mermaid-plugin.ts";
 import * as inertComponents from "../src/components/markdown/inert-components.ts";
 import type * as MarkdownPreviewModule from "../src/components/markdown/markdown-preview.tsx";
+import * as escapedInlineMath from "../src/lib/escaped-inline-math.ts";
+import * as latex from "../src/lib/latex.ts";
 import * as markdownDataImages from "../src/lib/markdown-data-images.ts";
 import * as markdownPlugins from "../src/lib/markdown-plugins.ts";
 import * as safeMarkdownUrl from "../src/lib/safe-markdown-url.ts";
@@ -70,11 +72,15 @@ const { ComposerDraftPreview } = loadWithStubs<
   ),
   {
     ...shared,
+    "@streamdown/math": streamdownMath,
+    "katex/dist/katex.min.css": {},
     "@/features/chat": {
       useChatPreferencesStore: (select: (state: object) => unknown) =>
         select({ plainTextComposer: false }),
     },
     "@/i18n": { useT: () => (key: string) => key },
+    "@/lib/escaped-inline-math": escapedInlineMath,
+    "@/lib/latex": latex,
     "./markdown-table": markdownTable,
   },
 );
