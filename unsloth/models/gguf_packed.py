@@ -794,11 +794,24 @@ class UnslothGGUFLinear(nn.Linear):
             dtype = fn(torch.empty(0, dtype = self.compute_dtype)).dtype
         except Exception:
             dtype = self.compute_dtype
+        device = self._parameters["weight_packed"].device
         result = super()._apply(fn, *args, **kwargs)
         if dtype.is_floating_point:
             self.compute_dtype = dtype
+        if self._parameters["weight_packed"].device != device:
+            # int8 codes (UNSLOTH_GGUF_LORA_INT8) and their eligibility follow the packed weight's device.
+            self.__dict__.pop("_unsloth_gguf_int8_codes", None)
+            self.__dict__.pop("_unsloth_gguf_int8_ok", None)
         # Moved tensors lose their dynamic-dim marks.
         _mark_type_dims(self)
+        return result
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        had_codes = self.__dict__.pop("_unsloth_gguf_int8_codes", None) is not None
+        result = super()._load_from_state_dict(*args, **kwargs)
+        if had_codes and _gguf_int8_wanted(self):
+            # Compiled layers only read prepared codes: requantize the reloaded weight now, in eager code.
+            self.mxfp4_quant_state()._codes()
         return result
 
     def extra_repr(self):
@@ -919,7 +932,8 @@ def _gguf_int8_refusal(module):
     if module.input_permutation is not None:
         return "permuted input"
     out_features, in_features = module.shape
-    if in_features % _i8.GROUP or out_features < _i8.GROUP:
+    # out_features % 8: the sm_75 path runs cuBLAS torch._int_mm, which needs N % 8 == 0.
+    if in_features % _i8.GROUP or out_features < _i8.GROUP or out_features % 8:
         return f"{out_features} x {in_features} does not tile the int8 kernels"
     if max(in_features, out_features) > _i8._INT32_SAFE_REDUCE:
         return "reduction wider than the int32-safe width"
@@ -929,6 +943,11 @@ def _gguf_int8_refusal(module):
 def _int8_kernels():
     from ..kernels import int8_lora
     return int8_lora
+
+
+def _int8_kernels_utils():
+    from ..kernels import utils
+    return utils
 
 
 # Free GPU memory kept beyond the int8 codes when preparing them.
@@ -951,33 +970,52 @@ def prepare_gguf_int8(model):
             bases.append(base)
     if not bases:
         return 0
-    need = {}
+    need, peak = {}, {}
     for base in bases:
         out_features, in_features = base.shape
         device = base._parameters["weight_packed"].device
+        # Kept: int8 codes + fp32 row scales. Transient while quantizing the largest layer: its 16-bit decode
+        # plus quantize_weight's fp32 row chunks (copy, rotation and rounding, 4096 rows each).
         need[device] = need.get(device, 0) + out_features * (in_features + 4)
+        transient = in_features * (2 * out_features + 12 * min(out_features, 4096))
+        peak[device] = max(peak.get(device, 0), transient)
     for device, nbytes in need.items():
         try:
             free = torch.cuda.mem_get_info(device)[0]
         except Exception:
             free = None
-        if free is None or free < nbytes + _GGUF_INT8_VRAM_MARGIN:
+        if free is None or free < nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN:
             have = "unknown" if free is None else f"{free / 2**30:.1f} GiB"
             print(
                 f"Unsloth: UNSLOTH_GGUF_LORA_INT8=1 needs {nbytes / 2**30:.1f} GiB more on {device} for the int8 "
                 f"codes ({have} free): the packed GGUF base stays as is."
             )
-            for base in bases:
-                base.__dict__["_unsloth_gguf_int8_ok"] = False
-                base.__dict__.pop("_unsloth_packed_state", None)
+            _drop_gguf_int8(bases)
             return 0
-    for base in bases:
-        base.mxfp4_quant_state()._codes()
+    try:
+        for base in bases:
+            base.mxfp4_quant_state()._codes()
+    except torch.cuda.OutOfMemoryError:
+        _drop_gguf_int8(bases)
+        torch.cuda.empty_cache()
+        print(
+            "Unsloth: UNSLOTH_GGUF_LORA_INT8=1 ran out of GPU memory quantizing the packed GGUF base: it stays "
+            "as is."
+        )
+        return 0
     total = sum(need.values())
     print(
         f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB)."
     )
     return len(bases)
+
+
+def _drop_gguf_int8(bases):
+    """Turn the int8 base off on these layers and free any codes already made."""
+    for base in bases:
+        base.__dict__["_unsloth_gguf_int8_ok"] = False
+        base.__dict__.pop("_unsloth_gguf_int8_codes", None)
+        base.__dict__.pop("_unsloth_packed_state", None)
 
 
 class GgufInt8PackedState(GgufPackedState):
@@ -991,23 +1029,37 @@ class GgufInt8PackedState(GgufPackedState):
         """(wq, ws) of the layer's weight, quantized once (prepare_gguf_int8 or the first eager call); None in
         traced code before that."""
         codes = self.module.__dict__.get("_unsloth_gguf_int8_codes")
-        if codes is None or codes[0] is not self.packed:
-            if _compiling():
-                return None
+        packed = self.packed
+        if _compiling():
+            # Traced code only reads codes made in eager code (a reload or device move replaces / drops them).
+            return None if codes is None or codes[0] is not packed else (codes[2], codes[3])
+        if (
+            codes is None
+            or codes[0] is not packed
+            or codes[1] != packed._version
+            or codes[2].device != packed.device
+        ):
+            self.module.__dict__.pop("_unsloth_gguf_int8_codes", None)
             with torch.inference_mode(False), torch.no_grad():
                 w = self.module.dequantize_weight(self.dtype)
                 wq, ws = _int8_kernels().quantize_weight(w)
                 del w
-            codes = self.module.__dict__["_unsloth_gguf_int8_codes"] = (self.packed, wq, ws)
-        return codes[1], codes[2]
+            codes = (packed, packed._version, wq, ws)
+            self.module.__dict__["_unsloth_gguf_int8_codes"] = codes
+        return codes[2], codes[3]
 
     def _int8(self, X):
-        return (
+        if not (
             X.dtype in (torch.bfloat16, torch.float16)
             and X.is_cuda
             and X.numel() // max(X.shape[-1], 1) >= _int8_kernels()._MIN_ROWS
-            and self._codes() is not None
-        )
+        ):
+            return False
+        # make_fx / FakeTensor / vmap / forward AD keep the dispatched packed path (the int8 kernels read raw
+        # pointers); Dynamo traces the int8 custom ops instead.
+        if not _compiling() and _int8_kernels_utils()._shim_rows_declined(X):
+            return False
+        return self._codes() is not None
 
     def matmul(
         self,
