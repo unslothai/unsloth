@@ -172,8 +172,7 @@ def test_merged_stack_state_deepcopies():
 
 
 def test_writer_export_scope_does_not_reach_a_standalone_bake_on_another_thread(monkeypatch):
-    # An FSDP2 / TP writer export bakes into copies; a standalone bake of another model running on another
-    # thread meanwhile must still bake in place, so its optimizer keeps updating the live parameter.
+    # Another thread's bake must stay in place so its optimizer keeps updating the live parameter.
     import threading
 
     _fake_quantize(monkeypatch)
@@ -224,8 +223,7 @@ def test_writer_export_scope_bakes_into_copies_on_its_own_thread(monkeypatch):
 
 
 def test_torchao_export_estimate_counts_baked_expert_copies_in_full(monkeypatch, gloo_world):
-    # The writer keeps the gathered expert stacks for the restore and holds their baked 16-bit copies (no
-    # quantized form for 3-D stacks) through the export: those bytes count twice in full, the rest 1.5x.
+    # Baked expert stacks count twice in full, the rest 1.5x.
     import contextlib
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import Shard, distribute_tensor

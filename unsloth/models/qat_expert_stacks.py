@@ -651,9 +651,7 @@ except Exception:
 
 
 class _BakeOutOfPlace(threading.local):
-    """Set by the FSDP2 / TP / PP writer export (fsdp2_save._module_tree_kept, tp_replica._on_rank0):
-    bake_trainable_expert_stacks swaps in baked copies instead of writing in place. Per thread, so a writer
-    export never changes how a standalone bake of another model on another thread updates its weights."""
+    """Writer exports (fsdp2_save, tp_replica) bake into copies; per thread so other threads' bakes stay in place."""
 
     def __init__(self):
         self.depth = 0

@@ -1000,9 +1000,8 @@ def _host_available_bytes():
 
 def _accelerator_convert_bytes(gathered, baked = 0):
     # The gathered weights stay alive while the convert allocates their quantized copies (int8 of
-    # 16-bit weights is half their size, int4 a quarter), so both must fit at once. MoE QAT expert
-    # stacks (`baked` bytes of the gathered ones) are baked into full-size 16-bit copies while the
-    # originals are kept for the restore (`_module_tree_kept`), so they count twice in full.
+    # 16-bit weights is half their size, int4 a quarter), so both must fit at once. Baked MoE QAT
+    # stacks are full-size 16-bit copies beside the kept originals (`_module_tree_kept`).
     baked = min(max(baked, 0), gathered)
     return gathered + (gathered - baked) // 2 + baked
 
@@ -1026,7 +1025,7 @@ def _qat_baked_stack_bytes(model):
             continue
         for name in plan:
             param = module._parameters.get(name)
-            # Counted as `_gathered_host_bytes` counts them: only sharded parameters are gathered.
+            # Only sharded parameters are gathered (`_gathered_host_bytes`).
             if param is None or id(param) in seen or not _is_dtensor_param(param):
                 continue
             seen.add(id(param))
