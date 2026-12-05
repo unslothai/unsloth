@@ -1165,8 +1165,6 @@ def _activation_bytes(model, seq, batch):
 
 
 def _loop_layer_ids(model):
-    """Decoder layers a looped model (Inkling-2-Mini) runs again: transformers' flat loop_num_passes /
-    loop_layer_index_start / loop_layer_index_end, or a loop_config with num_passes / core_start / core_end."""
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     loop = getattr(text, "loop_config", None)

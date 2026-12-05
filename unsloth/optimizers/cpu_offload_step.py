@@ -1073,8 +1073,7 @@ _NOT_DECODER = ("vision", "visual", "audio", "mtp")
 
 
 def _shared_params(model):
-    """Weights that may get more than one gradient per backward: tied, in a module registered twice, or in a looped
-    model's loop layers (each pass's reentrant checkpoint accumulates its own gradient)."""
+    """Weights that may get several gradients per backward: tied, registered twice, or a loop layer (one per pass)."""
     if model is None:
         return set()
     seen = {}
