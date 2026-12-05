@@ -3,7 +3,8 @@
 
 """Symmetric ("half") Gram for Muon's Newton-Schulz: X X^T and b A + c A A computed on the upper triangle of output
 tiles only and mirrored, so about half the multiply-adds of the cuBLAS bmm / baddbmm path. Used by optimizers/muon.py
-only where it measured faster (see muon._HALF_GRAM_MIN_ROWS); error vs an fp64 oracle matches cuBLAS."""
+only where it measured faster (see muon._HALF_GRAM_MIN_ROWS); error vs an fp64 oracle matches cuBLAS. Plain CUDA
+tensors only, outside autograd, torch.compile and CUDA graph capture (muon._use_half_gram checks all of these)."""
 
 import torch
 import triton
@@ -23,7 +24,8 @@ _CONFIGS = [
 ]
 
 
-@triton.autotune(_CONFIGS, key = ["M", "K"])
+# Tuned per (rows, columns, batch, epilogue): a choice for one Gram is never reused for another.
+@triton.autotune(_CONFIGS, key = ["M", "K", "NB", "EPI"])
 @triton.jit
 def _syrk(
     X,
@@ -32,6 +34,7 @@ def _syrk(
     PAIRS,
     M,
     K,
+    NB,
     sxb,
     sxm,
     sxk,
@@ -43,19 +46,18 @@ def _syrk(
     scn,
     alpha,
     beta,
-    EPI: tl.constexpr,
-    BM: tl.constexpr,
-    BK: tl.constexpr,
+    EPI: tl.constexpr,  # compile-time: adds beta * Y to alpha * X X^T when True
+    BM: tl.constexpr,  # output tile side (autotuned), also the row block of X
+    BK: tl.constexpr,  # reduction block along the columns of X (autotuned)
 ):
     t = tl.program_id(0)
     b = tl.program_id(1)
     i = tl.load(PAIRS + 2 * t)
     j = tl.load(PAIRS + 2 * t + 1)
-    if (i + 1) * BM > M + BM - 1 or (j + 1) * BM > M + BM - 1:
-        return
-    rm = i * BM + tl.arange(0, BM)
-    rn = j * BM + tl.arange(0, BM)
-    rk = tl.arange(0, BK)
+    # 64-bit offsets: rows x stride can pass 2**31 on large matrices.
+    rm = (i * BM + tl.arange(0, BM)).to(tl.int64)
+    rn = (j * BM + tl.arange(0, BM)).to(tl.int64)
+    rk = tl.arange(0, BK).to(tl.int64)
     xb = X + b.to(tl.int64) * sxb
     acc = tl.zeros((BM, BM), dtype = tl.float32)
     for k0 in range(0, tl.cdiv(K, BK)):
@@ -87,67 +89,76 @@ def _syrk(
         tl.store(cb + rn[None, :] * scm + rm[:, None] * scn, out, mask = mask)
 
 
+_PAIRS = {}
+
+
+def _pairs_for(M, device):
+    """Upper-triangle tile pairs (i <= j), ordered by j then i over 64-row tiles: the first t (t + 1) / 2 entries
+    are exactly the pairs of any coarser tiling with t tiles, so one table serves every BM in _CONFIGS."""
+    key = (M, str(device))
+    table = _PAIRS.get(key)
+    if table is None:
+        tiles = triton.cdiv(M, 64)
+        pairs = [(i, j) for j in range(tiles) for i in range(j + 1)]
+        table = _PAIRS[key] = torch.tensor(pairs, dtype = torch.int32, device = device).flatten()
+    return table
+
+
 def sym_gram(
     X,
     Y = None,
     alpha = 1.0,
     beta = 0.0,
 ):
-    """X: (B, M, K) -> X @ X^T (B, M, M); with Y: alpha * X X^T + beta * Y."""
-    Bn, M, K = X.shape
-    C = torch.empty((Bn, M, M), dtype = X.dtype, device = X.device)
+    """X: (B, M, K) CUDA -> X @ X^T (B, M, M); with Y (B, M, M): alpha * X X^T + beta * Y. Launched on X's device."""
+    nb, M, K = X.shape
+    with torch.cuda.device(X.device):
+        C = torch.empty((nb, M, M), dtype = X.dtype, device = X.device)
+        Yt = Y if Y is not None else C
 
-    def grid(meta):
-        t = triton.cdiv(M, meta["BM"])
-        return (t * (t + 1) // 2, Bn)
+        def grid(meta):
+            tiles = triton.cdiv(M, meta["BM"])
+            return (tiles * (tiles + 1) // 2, nb)
 
-    Yt = Y if Y is not None else C
-    _syrk[grid](
-        X,
-        Yt,
-        C,
-        _pairs_for(M, X.device),
-        M,
-        K,
-        X.stride(0),
-        X.stride(1),
-        X.stride(2),
-        Yt.stride(0),
-        Yt.stride(1),
-        Yt.stride(2),
-        C.stride(0),
-        C.stride(1),
-        C.stride(2),
-        alpha,
-        beta,
-        EPI = Y is not None,
-    )
+        _syrk[grid](
+            X,
+            Yt,
+            C,
+            _pairs_for(M, X.device),
+            M,
+            K,
+            nb,
+            X.stride(0),
+            X.stride(1),
+            X.stride(2),
+            Yt.stride(0),
+            Yt.stride(1),
+            Yt.stride(2),
+            C.stride(0),
+            C.stride(1),
+            C.stride(2),
+            alpha,
+            beta,
+            EPI = Y is not None,
+            enable_fp_fusion = True,
+        )
     return C
 
 
-_PF = {}
-
-
-def _pairs_for(M, device):
-    # one table valid for every BM in CONFIGS: enumerate with the largest tile count (BM=64) in an order where the
-    # first t(t+1)/2 entries are exactly the pairs for any coarser tiling (i <= j < t sorted by j then i).
-    key = (M, str(device))
-    if key not in _PF:
-        T = triton.cdiv(M, 64)
-        p = []
-        for j in range(T):
-            for i in range(j + 1):
-                p.append((i, j))
-        _PF[key] = torch.tensor(p, dtype = torch.int32, device = device).flatten()
-    return _PF[key]
-
-
-def newton_schulz_sym(Y, ns_coefficients, ns_steps):
-    """Newton-Schulz on a normalized wide stack Y (B, m, n), m <= n, bfloat16: same iteration as the cuBLAS path."""
+def newton_schulz_sym(box, ns_coefficients, ns_steps):
+    """Newton-Schulz on the normalized wide stack in box[0] (B, m, n), m <= n, bfloat16: the iteration of the cuBLAS
+    path. Takes the stack out of box so the caller holds no copy. If the first Gram fails (Triton cannot compile or
+    launch here) the stack goes back into box and the error is raised before anything was overwritten."""
     a, b, c = ns_coefficients
-    Y = Y.contiguous()
-    for _ in range(ns_steps):
+    Y = box.pop().contiguous()
+    try:
         A = sym_gram(Y)
+    except Exception:
+        box.append(Y)
+        raise
+    for step in range(ns_steps):
+        if step:
+            A = sym_gram(Y)
         B = sym_gram(A, A, alpha = c, beta = b)
         del A
         Y = torch.baddbmm(Y, B, Y, beta = a)

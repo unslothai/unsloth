@@ -47,16 +47,18 @@ class _fp16_accumulation:
             torch.backends.cuda.matmul.allow_fp16_accumulation = self.restore
 
 
-# Symmetric ("half") Gram Newton-Schulz (optimizers/muon_half_gram.py): only on card classes where it measured faster
+# Symmetric ("half") Gram Newton-Schulz (optimizers/muon_half_gram.py): only on the cards where it measured faster
 # than cuBLAS, for bfloat16 matrices whose short side is at least the value here. Measured (bf16 NS5 wall, Triton vs
-# cuBLAS; Qwen3-1.7B full FT step): A100 sm80 2048x2048 1.48x, 2048x6144 1.11x, 1024x2048 0.47x, step +6.6%; L4 sm89
-# 2048x2048 1.38x, 2048x6144 1.10x, 1024x2048 0.81x, step +10.6%. Every other card (T4 has no bf16, Hopper / Blackwell
-# / consumer Ampere / ROCm unmeasured) keeps cuBLAS. UNSLOTH_MUON_HALF_GRAM=0 turns it off; =force uses it for every
-# bfloat16 CUDA matrix (tests, measuring a new card).
-_HALF_GRAM_MIN_ROWS = {(8, 0): 2048, (8, 9): 2048}
+# cuBLAS; Qwen3-1.7B full FT step, 3 interleaved runs each): A100 2048x2048 1.48x, 2048x6144 1.11x, 1024x2048 0.47x,
+# step +6.6% (A/A 0.5%); L4 2048x2048 1.38x, 2048x6144 1.10x, 1024x2048 0.81x, step +10.6% (A/A 4.5%). Matched by
+# card name: other cards of the same compute capability (A30, L40S, RTX 40, ...) are unmeasured and keep cuBLAS, as
+# do T4 (fp16 NS), Hopper, Blackwell and ROCm. UNSLOTH_MUON_HALF_GRAM=0 turns it off; =force uses it on any CUDA
+# card for a bfloat16 plain tensor (tests, measuring a new card).
+_HALF_GRAM_MIN_ROWS = (("A100", 2048), ("L4", 2048))
 _HALF_GRAM_ENV = "UNSLOTH_MUON_HALF_GRAM"
 _HALF_GRAM_CALLS = {"triton": 0}
 _HALF_GRAM_BROKEN = []
+_HALF_GRAM_ROWS_BY_DEVICE = {}
 
 
 def _half_gram_kernel():
@@ -82,27 +84,71 @@ def _half_gram_kernel():
     return muon_half_gram
 
 
+def _half_gram_rows(device):
+    """Smallest short side that takes the half-Gram on this card, or None (cuBLAS)."""
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    if index not in _HALF_GRAM_ROWS_BY_DEVICE:
+        words = torch.cuda.get_device_name(index).replace("-", " ").split()
+        _HALF_GRAM_ROWS_BY_DEVICE[index] = next(
+            (r for name, r in _HALF_GRAM_MIN_ROWS if name in words), None
+        )
+    return _HALF_GRAM_ROWS_BY_DEVICE[index]
+
+
+def _modes_active():
+    for name in ("_len_torch_function_stack", "_len_torch_dispatch_stack"):
+        length = getattr(torch._C, name, None)
+        if length is not None and length() > 0:
+            return True
+    return False
+
+
+def _on_cuda(Y):
+    return Y.device.type == "cuda"
+
+
+def _capturing(device):
+    with torch.cuda.device(device):
+        return torch.cuda.is_current_stream_capturing()
+
+
 def _use_half_gram(Y, dtype):
-    """Y: the (stack of) wide matrices about to be iterated (short side = Y.size(-2))."""
+    """Y: the (stack of) wide matrices about to be iterated (short side = Y.size(-2)). The checks that Dynamo
+    cannot trace come after _compiling(), so a compiled step never graph-breaks here."""
+    if dtype != torch.bfloat16 or _compiling():
+        return False
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
-    if mode in ("0", "false", "no", "off") or dtype != torch.bfloat16 or Y.dtype != torch.bfloat16:
+    if mode in ("0", "false", "no", "off"):
         return False
-    if Y.device.type != "cuda" or torch.version.hip is not None:
+    # Raw Triton reads data_ptr(): plain CUDA tensors only (no DTensor / FakeTensor / other subclasses, no active
+    # torch function or dispatch mode), and no autograd (the kernel's outputs carry no gradient).
+    if type(Y) is not torch.Tensor or Y.dtype != torch.bfloat16 or not _on_cuda(Y):
         return False
-    if torch.cuda.is_current_stream_capturing():
-        return False  # autotuning and the tile table cannot run inside a CUDA graph capture: cuBLAS there
+    if (
+        torch.version.hip is not None
+        or _modes_active()
+        or (torch.is_grad_enabled() and Y.requires_grad)
+    ):
+        return False
+    if _capturing(Y.device):
+        return False  # autotuning cannot run inside a CUDA graph capture: cuBLAS there
     if mode != "force":
-        rows = _HALF_GRAM_MIN_ROWS.get(torch.cuda.get_device_capability(Y.device))
+        rows = _half_gram_rows(Y.device)
         if rows is None or Y.size(-2) < rows:
             return False
     return _half_gram_kernel() is not None
 
 
-def _half_gram_ns(Y, ns_coefficients, ns_steps):
-    """Y (stack, wide, normalized) through the half-Gram iteration; None (cuBLAS) if the kernel failed."""
+def _half_gram_ns(box, ns_coefficients, ns_steps):
+    """box[0] (stack, wide, normalized) through the half-Gram iteration. None (cuBLAS, box[0] back as it was) if the
+    kernel cannot compile or launch here; that also turns it off for this process. Out of memory is not caught."""
     try:
-        out = _half_gram_kernel().newton_schulz_sym(Y, ns_coefficients, ns_steps)
+        out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
+    except torch.cuda.OutOfMemoryError:
+        raise
     except Exception as exc:
+        if not box:
+            raise  # failed after the first Gram: the input is gone, so no cuBLAS retry
         _HALF_GRAM_BROKEN.append(repr(exc))
         print(f"Unsloth: Muon half-Gram kernel failed ({exc!r}); using cuBLAS from now on.")
         return None
@@ -136,9 +182,12 @@ def _zeropower_2d(
             ortho_grad = ortho_grad.T
         ortho_grad.div_(ortho_grad.norm().clamp(min = eps))
         if _use_half_gram(ortho_grad, dtype):
-            out = _half_gram_ns(ortho_grad[None], ns_coefficients, ns_steps)
+            box = [ortho_grad[None]]
+            del ortho_grad
+            out = _half_gram_ns(box, ns_coefficients, ns_steps)
             if out is not None:
                 return out[0].T if tall else out[0]
+            ortho_grad = box.pop()[0]
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             gram_matrix = ortho_grad @ ortho_grad.T
@@ -188,9 +237,12 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
     if transpose:
         Y = Y.mT
     if _use_half_gram(Y, dtype):
-        out = _half_gram_ns(Y, ns_coefficients, ns_steps)
+        box = [Y]
+        del Y
+        out = _half_gram_ns(box, ns_coefficients, ns_steps)
         if out is not None:
             return out.mT if transpose else out
+        Y = box.pop()
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)

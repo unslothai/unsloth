@@ -25,60 +25,98 @@ def _load():
     return module
 
 
-class _Fake:
-    """Stands in for a CUDA bfloat16 tensor in the dispatch decision (CPU-only hosts)."""
+def _cuda_like(
+    monkeypatch,
+    M,
+    name = "NVIDIA A100-SXM4-40GB",
+    capturing = False,
+):
+    """CPU tensors stand in for CUDA ones in the dispatch decision (CPU-only hosts)."""
+    monkeypatch.setattr(M, "_on_cuda", lambda Y: True)
+    monkeypatch.setattr(M, "_capturing", lambda device: capturing)
+    monkeypatch.setattr(M, "_half_gram_kernel", lambda: object())
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: name)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.version, "hip", None)
+    M._HALF_GRAM_ROWS_BY_DEVICE.clear()
 
-    def __init__(
-        self,
-        rows,
-        dtype = torch.bfloat16,
-        device = "cuda",
-    ):
-        self.dtype, self.device, self.rows = dtype, torch.device(device), rows
 
-    def size(self, dim):
-        assert dim == -2
-        return self.rows
+def _wide(rows, dtype = torch.bfloat16):
+    return torch.empty(rows, rows + 8, dtype = dtype)
 
 
 @pytest.mark.parametrize(
-    "capability, rows, expected",
-    [((8, 0), 2048, True), ((8, 0), 4096, True), ((8, 0), 1024, False), ((8, 9), 2048, True), ((8, 9), 1024, False),
-     ((7, 5), 4096, False), ((8, 6), 4096, False), ((9, 0), 4096, False), ((10, 0), 4096, False), ((12, 0), 4096, False)],
+    "name, rows, expected",
+    [("NVIDIA A100-SXM4-40GB", 2048, True), ("NVIDIA A100 80GB PCIe", 4096, True), ("NVIDIA A100-SXM4-80GB", 1024, False),
+     ("NVIDIA L4", 2048, True), ("NVIDIA L4", 1024, False), ("NVIDIA L40S", 4096, False), ("NVIDIA A30", 4096, False),
+     ("NVIDIA GeForce RTX 4090", 4096, False), ("Tesla T4", 4096, False), ("NVIDIA H100 80GB HBM3", 4096, False),
+     ("NVIDIA B200", 4096, False), ("NVIDIA RTX PRO 6000 Blackwell Server Edition", 4096, False)],
 )  # fmt: skip
-def test_dispatch_follows_the_measured_table(monkeypatch, capability, rows, expected):
+def test_dispatch_follows_the_measured_table(monkeypatch, name, rows, expected):
     M = _load()
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
-    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
-    monkeypatch.setattr(torch.version, "hip", None)
-    monkeypatch.setattr(M, "_half_gram_kernel", lambda: object())
-    assert M._use_half_gram(_Fake(rows), torch.bfloat16) is expected
-    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")  # kill switch
-    assert M._use_half_gram(_Fake(rows), torch.bfloat16) is False
-    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")  # any card, any size
-    assert M._use_half_gram(_Fake(rows), torch.bfloat16) is True
+    _cuda_like(monkeypatch, M, name)
+    with torch.no_grad():
+        assert M._use_half_gram(_wide(rows), torch.bfloat16) is expected
+        monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")  # kill switch
+        assert M._use_half_gram(_wide(rows), torch.bfloat16) is False
+        monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")  # any card, any size
+        assert M._use_half_gram(_wide(rows), torch.bfloat16) is True
 
 
 def test_dispatch_keeps_cublas_off_its_ground(monkeypatch):
     M = _load()
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
-    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
-    monkeypatch.setattr(torch.version, "hip", None)
-    monkeypatch.setattr(M, "_half_gram_kernel", lambda: object())
-    assert M._use_half_gram(_Fake(4096), torch.bfloat16)
-    assert not M._use_half_gram(_Fake(4096, torch.float16), torch.float16)  # T4 / fp16 NS
-    assert not M._use_half_gram(_Fake(4096, torch.float32), torch.float32)
-    assert not M._use_half_gram(_Fake(4096, device = "cpu"), torch.bfloat16)
-    monkeypatch.setattr(torch.version, "hip", "7.0")
-    assert not M._use_half_gram(_Fake(4096), torch.bfloat16)  # ROCm unmeasured
-    monkeypatch.setattr(torch.version, "hip", None)
-    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
-    assert not M._use_half_gram(_Fake(4096), torch.bfloat16)  # inside a CUDA graph capture
-    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
-    monkeypatch.setattr(M, "_half_gram_kernel", lambda: None)  # no Triton
-    assert not M._use_half_gram(_Fake(4096), torch.bfloat16)
+    _cuda_like(monkeypatch, M)
+    Y = _wide(4096)
+    with torch.no_grad():
+        assert M._use_half_gram(Y, torch.bfloat16)
+        assert not M._use_half_gram(_wide(4096, torch.float16), torch.float16)  # T4 / fp16 NS
+        assert not M._use_half_gram(_wide(4096, torch.float32), torch.float32)
+        assert not M._use_half_gram(
+            torch.nn.Parameter(Y), torch.bfloat16
+        )  # a subclass (DTensor, FakeTensor, ...)
+        monkeypatch.setattr(M, "_compiling", lambda: True)  # inside torch.compile
+        assert not M._use_half_gram(Y, torch.bfloat16)
+        monkeypatch.setattr(M, "_compiling", lambda: False)
+
+        class Passthrough(torch.overrides.TorchFunctionMode):
+            def __torch_function__(
+                self,
+                func,
+                types,
+                args = (),
+                kwargs = None,
+            ):
+                return func(*args, **(kwargs or {}))
+
+        with Passthrough():  # an active torch function mode
+            assert not M._use_half_gram(Y, torch.bfloat16)
+        monkeypatch.setattr(torch.version, "hip", "7.0")  # ROCm: unmeasured
+        assert not M._use_half_gram(Y, torch.bfloat16)
+        monkeypatch.setattr(torch.version, "hip", None)
+        monkeypatch.setattr(M, "_capturing", lambda device: True)  # CUDA graph capture
+        assert not M._use_half_gram(Y, torch.bfloat16)
+        monkeypatch.setattr(M, "_capturing", lambda device: False)
+        monkeypatch.setattr(M, "_half_gram_kernel", lambda: None)  # no Triton
+        assert not M._use_half_gram(Y, torch.bfloat16)
+        monkeypatch.setattr(M, "_half_gram_kernel", lambda: object())
+    assert not M._use_half_gram(
+        Y.clone().requires_grad_(), torch.bfloat16
+    )  # autograd: the kernel has no backward
+
+
+def test_compiled_step_has_no_graph_break_from_the_dispatch(monkeypatch):
+    """Under torch.compile the dispatch answers from _compiling() first: no untraceable call, fullgraph holds."""
+    M = _load()
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+
+    def f(Y):
+        return Y * 2 if M._use_half_gram(Y, torch.bfloat16) else Y + 1
+
+    out = torch.compile(f, fullgraph = True, backend = "eager")(torch.ones(4, 4, dtype = torch.bfloat16))
+    assert torch.equal(out, torch.full((4, 4), 2.0, dtype = torch.bfloat16))
 
 
 def _ns64(X):
@@ -152,3 +190,32 @@ def test_graph_capture_uses_cublas(monkeypatch):
     graph.replay()
     torch.cuda.synchronize()
     assert torch.equal(out, eager)
+
+
+def test_kernel_failure_falls_back_with_the_input_and_oom_propagates(monkeypatch):
+    """A kernel that cannot compile or launch hands the input back (cuBLAS runs on it) and is not tried again;
+    out of memory is raised, not swallowed into a permanent fallback."""
+    M = _load()
+    X = torch.randn(1, 8, 16)
+
+    class Broken:
+        @staticmethod
+        def newton_schulz_sym(box, *a):
+            Y = box.pop()
+            box.append(Y)  # what muon_half_gram does when its first Gram fails
+            raise RuntimeError("no Triton backend")
+
+    class Oom:
+        @staticmethod
+        def newton_schulz_sym(box, *a):
+            raise torch.cuda.OutOfMemoryError("oom")
+
+    monkeypatch.setattr(M, "_HALF_GRAM_BROKEN", [])
+    monkeypatch.setattr(M, "_half_gram_kernel", lambda: Oom)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        M._half_gram_ns([X], (3.4445, -4.775, 2.0315), 5)
+    assert M._HALF_GRAM_BROKEN == []
+    monkeypatch.setattr(M, "_half_gram_kernel", lambda: Broken)
+    box = [X]
+    assert M._half_gram_ns(box, (3.4445, -4.775, 2.0315), 5) is None
+    assert box and box[0] is X and M._HALF_GRAM_BROKEN
