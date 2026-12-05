@@ -491,7 +491,15 @@ def wanted(model):
     if not _FULL_LAYERS:
         return False
     device = getattr(model, "device", None)
-    return getattr(device, "type", None) == _BACKEND.device_type and _plain_forward(model)
+    if getattr(device, "type", None) != _BACKEND.device_type:
+        return False
+    if (
+        G.ENABLED is None
+        and os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") != "1"
+        and G._fma_gguf_experts(model)
+    ):
+        return False
+    return _plain_forward(model)
 
 
 class _Shape:
