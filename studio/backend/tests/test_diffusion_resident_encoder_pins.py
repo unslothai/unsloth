@@ -472,3 +472,60 @@ def test_a_group_released_after_it_was_picked_is_skipped_not_fatal(monkeypatch):
     setattr(picked, dm._HOST_DROPPED_ATTR, None)
     assert job._copy_group(picked) and copied == []
     assert job._next_group() is groups[1] and job._copy_group(groups[1]) and len(copied) == 1
+
+
+def test_a_finished_copy_waiting_to_install_holds_no_device_refs(monkeypatch):
+    """A request that takes the lock after the last piece must still free the group's memory when it releases it."""
+    import gc
+    import threading
+    import weakref
+
+    live = torch.zeros(4)
+    live_ref = weakref.ref(live)
+    param = types.SimpleNamespace(data = live)
+    group = _Res(1)
+    group.param = param
+    setattr(group, dm._HOST_DROPPED_ATTR, [param])
+    pipe, _ = _copy_pipe(monkeypatch, [group])
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10_000)
+    monkeypatch.setattr(
+        type(live), "device", property(lambda self: types.SimpleNamespace(type = "cuda"))
+    )
+    lock = threading.Lock()
+    lock.acquire()  # the request holds the lock while the copy finishes
+    job = _job(pipe, lock)
+    seen = {}
+
+    def wait_quiet():
+        param.data = None  # the request's release moves the weights off the card
+        gc.collect()
+        seen["alive"] = live_ref() is not None
+        return False
+
+    monkeypatch.setattr(job, "_wait_quiet", wait_quiet)
+    del live
+    assert not job._copy_group(group)
+    assert seen == {"alive": False}
+
+
+def test_a_chained_restore_keeps_the_pinned_copy_marker_and_a_carry_counts_what_is_still_streamed():
+    first = lambda: None  # noqa: E731
+    second = lambda: None  # noqa: E731
+    first.copied_before, second.copied_before = True, True
+    assert dm.chained_restore(first, second).copied_before
+    second.copied_before = False
+    assert not dm.chained_restore(first, second).copied_before
+
+    def held():
+        pass
+
+    held.released_mib = 15000
+    pipe = types.SimpleNamespace()
+    setattr(pipe, dm.DEFERRED_RESTORE_ATTR, held)
+    setattr(pipe, dm._IDLE_RESTORE_ATTR, _IdleJob(restored_mib = 10000))
+    carried, extra = dm.take_deferred_restore(pipe, 5000)
+    assert carried is held and extra == 0 and held.released_mib == 5000
+    setattr(pipe, dm.DEFERRED_RESTORE_ATTR, held)
+    setattr(pipe, dm._IDLE_RESTORE_ATTR, _IdleJob(restored_mib = 5000))
+    carried, extra = dm.take_deferred_restore(pipe, 10000)
+    assert carried is held and extra == 10000

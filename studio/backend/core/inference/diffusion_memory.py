@@ -6209,6 +6209,9 @@ def chained_restore(first: Callable[[], None], second: Callable[[], None]) -> Ca
         restore.encoders_only = bool(getattr(first, "encoders_only", False)) and bool(
             getattr(second, "encoders_only", False)
         )
+    restore.copied_before = bool(getattr(first, "copied_before", False)) and bool(
+        getattr(second, "copied_before", False)
+    )
     return restore
 
 
@@ -6536,6 +6539,10 @@ def take_deferred_restore(pipe: Any, extra_mib: int) -> tuple[Optional[Callable[
     # groups the idle re-pin already brought back are resident again: not streamed for this request
     streamed = max(0, int(getattr(held, "released_mib", 0) or 0) - repinned)
     if extra > 0 and extra + _DEFER_TOLERANCE_MIB >= streamed:
+        try:
+            held.released_mib = streamed  # a later carry counts only what is still streamed
+        except Exception:  # noqa: BLE001
+            pass
         return held, max(0, extra - streamed)
     held()
     return None, extra
@@ -8675,9 +8682,8 @@ class _BackgroundHostCopy:
         members = [group, *(getattr(group, "_unsloth_tied_groups", None) or [])]
         members = [m for m in members if getattr(m, _HOST_DROPPED_ATTR, None)]
         if not members or not getattr(group, "_unsloth_resident", False):
-            return (
-                True  # a release streamed it (and rebuilt its copy) since it was picked: next group
-            )
+            # a release streamed it (and rebuilt its copy) since it was picked: next group
+            return True
         keys: dict = {}
         for member in members:
             for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
@@ -8716,6 +8722,9 @@ class _BackgroundHostCopy:
         hosts = self._copy_into(lives, offsets, slab)
         if hosts is _COPY_RETRY:
             return True
+        # synchronized: drop the device views before waiting on the lock, so a release meanwhile frees their memory
+        nbytes = sum(int(live.nbytes) for live in lives.values())
+        del lives, live
         self.stage = "install"
         # install atomically with respect to a render (which takes the lock before any release)
         while True:
@@ -8736,7 +8745,7 @@ class _BackgroundHostCopy:
                     cpu[t] = hosts[id(t)]
                 setattr(member, _HOST_DROPPED_ATTR, None)
                 setattr(member, _PINNED_COPY_ATTR, True)
-            self.copied += sum(int(live.nbytes) for live in lives.values())
+            self.copied += nbytes
         finally:
             self.lock.release()
         return True
