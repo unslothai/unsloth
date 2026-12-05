@@ -215,14 +215,15 @@ def _host_engine(m, zoo):
     e._zoo, e.slots, e.acc_dtype, e.seed = zoo, {}, None, 3407
     e._zoo_shim, e._cond, e._error = m._ZooOptimizer(), threading.Condition(), None
     e.moment_dtype = m._moment_dtype(zoo)
-    e.sr_native_updates = e.sr_eager_updates = e.updates = 0
+    e.sr_native_updates = e.sr_eager_updates = e.updates = e.lowmem_updates = 0
     return e
 
 
 @native_and_eager
 def test_variance_decays_on_the_host(monkeypatch, native):
-    """bfloat16 moments round to nearest: at beta2 = 0.999, 0.999 v is within half a spacing of v, so v never decays
-    and the update stays shrunk after a large gradient. float32 moments decay as AdamW's do."""
+    """Round to nearest froze bfloat16 moments: at beta2 = 0.999, 0.999 v is within half a spacing of v, so v never
+    decayed and the update stayed shrunk after a large gradient. float32 moments (zoo's step), and bfloat16 or 8-bit
+    moments (Unsloth's low-memory host step, stochastic rounding / blockwise absmax) all decay as AdamW's do."""
     zoo = _zoo()
     if not getattr(zoo, "FLOAT32_MOMENTS", False):
         pytest.skip(reason = "needs unsloth_zoo with FLOAT32_MOMENTS (unsloth-zoo PR 3114)")
@@ -230,20 +231,30 @@ def test_variance_decays_on_the_host(monkeypatch, native):
     _native_or_skip(native)
     m = _load()
     hp = dict(lr = 1e-6, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
-    for keep, expected in (("", 0.999**1000), ("bfloat16", 1.0)):
+    for keep, dtype in (("", torch.float32), ("bfloat16", torch.bfloat16), ("8bit", m.Q8)):
         monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", keep)
         e = _host_engine(m, zoo)
         s = e.slot(torch.randn(1 << 16, dtype = torch.bfloat16))
-        assert s.exp_avg.dtype == s.exp_avg_sq.dtype == (torch.bfloat16 if keep else torch.float32)
-        s.exp_avg_sq.fill_(1.0)
+        assert m._moment_dtype_of(s.exp_avg) == m._moment_dtype_of(s.exp_avg_sq) == dtype
+        m._load_moment(
+            s.exp_avg_sq, "exp_avg_sq", {"exp_avg_sq": torch.ones(1 << 16)}, s.master.shape
+        )
         nat, grad = m._native(), torch.zeros(1 << 16, dtype = torch.bfloat16)
         for _ in range(1000):
             e._step_grad(s, grad, hp, None, nat)
-        assert (e.sr_native_updates if native == "1" else e.sr_eager_updates) == 1000
-        assert abs(s.exp_avg_sq.float().mean().item() - expected) < 1e-3, (
-            keep,
-            s.exp_avg_sq.float().mean().item(),
+        counted = {
+            "": e.sr_native_updates if native == "1" else e.sr_eager_updates,
+            "bfloat16": e.lowmem_updates,
+            "8bit": e.lowmem_updates,
+        }[keep]
+        assert counted == 1000, keep
+        v = e.state_of(s)
+        v = (
+            m._q8_values(v["exp_avg_sq"], v["exp_avg_sq_absmax"], False)
+            if keep == "8bit"
+            else v["exp_avg_sq"].float()
         )
+        assert abs(v.mean().item() - 0.999**1000) < 2e-3, (keep, v.mean().item())
     # a bfloat16 checkpoint (older Unsloth) resumes into float32 moments
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "")
     e = _host_engine(m, zoo)
@@ -264,6 +275,22 @@ def test_variance_decays_on_the_host(monkeypatch, native):
     e.moment_dtype = torch.float32
     e.load_state(s, saved)
     assert s.exp_avg.dtype == s.exp_avg_sq.dtype == torch.float32 and bool((s.exp_avg == 0.5).all())
+    # 8-bit state round-trips through state_of / load_state, and loads into float32 moments
+    e.moment_dtype = m.Q8
+    s = e.slot(torch.randn(4096, dtype = torch.bfloat16), saved)
+    q = e.state_of(s)
+    assert q["exp_avg"].dtype == torch.uint8 and q["exp_avg_absmax"].dtype == torch.float32
+    s2 = e.slot(torch.randn(4096, dtype = torch.bfloat16))
+    e.load_state(s2, q)
+    assert torch.equal(s2.exp_avg[0], s.exp_avg[0]) and torch.equal(
+        s2.exp_avg_sq[1], s.exp_avg_sq[1]
+    )
+    e.moment_dtype = torch.float32
+    s3 = e.slot(torch.randn(4096, dtype = torch.bfloat16))
+    e.load_state(s3, q)
+    assert s3.exp_avg.dtype == torch.float32
+    assert torch.allclose(s3.exp_avg, torch.full((4096,), 0.5), rtol = 0.02)
+    assert torch.allclose(s3.exp_avg_sq, torch.full((4096,), 0.25), rtol = 0.02)
 
 
 def test_float32_moments_only_when_they_fit(monkeypatch):
@@ -275,10 +302,13 @@ def test_float32_moments_only_when_they_fit(monkeypatch):
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", raising = False)
     monkeypatch.setattr(m, "_host_available", lambda: 8 << 30)
     assert m._moment_dtype(Zoo(), 1 << 20) == torch.float32
-    assert m._moment_dtype(Zoo(), 1 << 30) == torch.bfloat16
-    assert m._moment_dtype(object(), 1 << 20) == torch.bfloat16
+    # Short host RAM (or a zoo without float32 moments): 8-bit blockwise moments, not round-to-nearest bfloat16.
+    assert m._moment_dtype(Zoo(), 1 << 30) == m.Q8
+    assert m._moment_dtype(object(), 1 << 20) == m.Q8
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "bf16")
     assert m._moment_dtype(Zoo(), 1 << 20) == torch.bfloat16
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "8bit")
+    assert m._moment_dtype(Zoo(), 1 << 20) == m.Q8
     monkeypatch.setattr(m, "_host_available", lambda: None)
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS")
     assert m._moment_dtype(Zoo(), 1 << 30) == torch.float32

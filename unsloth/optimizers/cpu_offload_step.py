@@ -146,19 +146,74 @@ def _zoo_sr():
     return sr
 
 
+# Moments as 8-bit blockwise codes (optimizers/cpu_adamw_lowmem.py): 2 bytes per element instead of 8.
+Q8 = torch.uint8
+
+
 def _moment_dtype(sr, numel = 0):
-    """float32 moments when zoo's step takes them (bfloat16 ones round to nearest, so at beta2 = 0.999 the variance
-    never decays), unless UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS=bfloat16 or numel weights would then not leave 4 GiB of
-    host RAM (pinned bfloat16 master and gradient plus two float32 moments: 12 bytes each)."""
-    keep = os.environ.get(_ENV + "_MOMENTS", "").strip().lower() in ("bfloat16", "bf16")
-    if keep or not getattr(sr, "FLOAT32_MOMENTS", False):
+    """float32 moments when zoo's step takes them, unless numel weights would then not leave 4 GiB of host RAM
+    (pinned bfloat16 master and gradient plus two float32 moments: 12 bytes each): then 8-bit blockwise moments
+    (6 bytes each), stepped by Unsloth's own host step. bfloat16 moments rounded to nearest never decay at
+    beta2 = 0.999, so UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS=bfloat16 rounds them stochastically on that step too;
+    =8bit forces the 8-bit moments, =float32 the float32 ones."""
+    asked = os.environ.get(_ENV + "_MOMENTS", "").strip().lower()
+    if asked in ("bfloat16", "bf16"):
         return torch.bfloat16
+    if asked in ("8bit", "int8", "uint8", "q8"):
+        return Q8
+    if not getattr(sr, "FLOAT32_MOMENTS", False):
+        return Q8
+    if asked in ("float32", "fp32"):
+        return torch.float32
     available = _host_available() if numel else None
-    return (
-        torch.float32
-        if available is None or numel * 12 + (4 << 30) <= available
-        else torch.bfloat16
-    )
+    return torch.float32 if available is None or numel * 12 + (4 << 30) <= available else Q8
+
+
+def _new_moment(shape, dtype):
+    if dtype == Q8:
+        from .cpu_adamw_lowmem import q8_state
+        return q8_state(math.prod(shape))
+    return _host_zeros(shape, dtype)
+
+
+def _moment_dtype_of(moment):
+    return Q8 if isinstance(moment, tuple) else moment.dtype
+
+
+def _zero_moment(moment):
+    for t in moment if isinstance(moment, tuple) else (moment,):
+        t.zero_()
+
+
+def _q8_values(codes, absmax, signed):
+    from .cpu_adamw_lowmem import q8_dequantize
+    return q8_dequantize(codes.reshape(-1), absmax.reshape(-1).float(), signed)
+
+
+def _load_moment(moment, key, state, shape):
+    """state[key] (float moments, or uint8 codes with state[key + "_absmax"]) into moment, converting formats."""
+    from .cpu_adamw_lowmem import q8_dequantize, q8_quantize
+
+    value = state.get(key)
+    if not torch.is_tensor(value):
+        return
+    signed = key == "exp_avg"
+    value = value.detach().reshape(-1)
+    absmax = state.get(key + "_absmax")
+    saved_q8 = value.dtype == torch.uint8 and torch.is_tensor(absmax)
+    if saved_q8:
+        absmax = absmax.detach().reshape(-1).float()
+    if isinstance(moment, tuple):
+        codes, scales = moment
+        if saved_q8:
+            codes.copy_(value)
+            scales.copy_(absmax)
+        else:
+            q8_quantize(value.float(), codes, scales, signed)
+        return
+    if saved_q8:
+        value = q8_dequantize(value, absmax, signed)
+    moment.copy_(value.reshape(shape))
 
 
 def _native():
@@ -455,6 +510,7 @@ class CpuStepEngine:
         self._zoo_shim = _ZooOptimizer()
         self.sr_native_updates = 0
         self.sr_eager_updates = 0
+        self.lowmem_updates = 0  # steps on 8-bit or bfloat16 moments (cpu_adamw_lowmem)
         self.master_resyncs = 0
         self.acc_dtype = None  # set by enable_accumulation()
         self._ring = None
@@ -501,8 +557,8 @@ class CpuStepEngine:
         s.master.copy_(p.detach())
         # Only a bfloat16 accumulator or the no-ring path reads s.grad: pinning one to drop it leaks host cache.
         s.grad = _pinned(p.shape, p.dtype) if self._own_grad_buffer() else None
-        s.exp_avg = _host_zeros(p.shape, self.moment_dtype)
-        s.exp_avg_sq = _host_zeros(p.shape, self.moment_dtype)
+        s.exp_avg = _new_moment(p.shape, self.moment_dtype)
+        s.exp_avg_sq = _new_moment(p.shape, self.moment_dtype)
         s.step = torch.zeros((), dtype = torch.float32, device = "cpu")
         s.coef = _pinned((1,), torch.float32)
         s.h2d_done = None
@@ -583,20 +639,18 @@ class CpuStepEngine:
 
     def reset_state(self, s):
         self._wait([s])
-        s.exp_avg.zero_()
-        s.exp_avg_sq.zero_()
+        _zero_moment(s.exp_avg)
+        _zero_moment(s.exp_avg_sq)
         s.step.zero_()
 
     def load_state(self, s, state):
         self._wait([s])
         # torch's own load_state_dict casts moments to the weight dtype: loading upcasts them to float32 again.
-        if s.exp_avg.dtype != self.moment_dtype:
-            s.exp_avg = _host_zeros(s.master.shape, self.moment_dtype)
-            s.exp_avg_sq = _host_zeros(s.master.shape, self.moment_dtype)
+        if _moment_dtype_of(s.exp_avg) != self.moment_dtype:
+            s.exp_avg = _new_moment(s.master.shape, self.moment_dtype)
+            s.exp_avg_sq = _new_moment(s.master.shape, self.moment_dtype)
         for key in _MOMENTS:
-            value = state.get(key)
-            if torch.is_tensor(value):
-                getattr(s, key).copy_(value.detach().reshape(s.master.shape))
+            _load_moment(getattr(s, key), key, state, s.master.shape)
         step = state.get("step")
         if step is not None:
             s.step.fill_(_float(step))
@@ -604,21 +658,29 @@ class CpuStepEngine:
     def state_of(self, s):
         """Live moments, like torch's state_dict (no second copy); _STATE_COPY=1 returns copies."""
         copy = os.environ.get(_ENV + "_STATE_COPY", "0").strip().lower() in _ON
-        return {
-            "step": s.step.clone(),
-            "exp_avg": s.exp_avg.clone() if copy else s.exp_avg,
-            "exp_avg_sq": s.exp_avg_sq.clone() if copy else s.exp_avg_sq,
-        }
+        out = {"step": s.step.clone()}
+        for key in _MOMENTS:
+            moment = getattr(s, key)
+            if isinstance(
+                moment, tuple
+            ):  # 8-bit: codes in the weight's shape, float32 absmax per 256
+                codes, absmax = moment
+                out[key] = (codes.clone() if copy else codes).view(s.master.shape)
+                out[key + "_absmax"] = absmax.clone() if copy else absmax
+            else:
+                out[key] = moment.clone() if copy else moment
+        return out
 
     def detach_state(self, s, state):
         """Copy moments aliasing s's own (its state_dict loaded back), which reset_state would zero first."""
-        own = {
-            getattr(s, key).untyped_storage().data_ptr()
-            for key in _MOMENTS
-            if torch.is_tensor(getattr(s, key, None))
-        }
-        out = dict(state)
+        own = set()
         for key in _MOMENTS:
+            moment = getattr(s, key, None)
+            for t in moment if isinstance(moment, tuple) else (moment,):
+                if torch.is_tensor(t):
+                    own.add(t.untyped_storage().data_ptr())
+        out = dict(state)
+        for key in _MOMENTS + tuple(k + "_absmax" for k in _MOMENTS):
             value = out.get(key)
             if torch.is_tensor(value) and value.untyped_storage().data_ptr() in own:
                 out[key] = value.clone()
@@ -1002,7 +1064,9 @@ class CpuStepEngine:
             amsgrad = False,
             maximize = False,
         )
-        if native is not None:
+        if isinstance(s.exp_avg, tuple) or s.exp_avg.dtype != torch.float32:
+            self.lowmem_updates = getattr(self, "lowmem_updates", 0) + 1
+        elif native is not None:
             self.sr_native_updates += 1
         else:
             self.sr_eager_updates += 1
@@ -1013,6 +1077,16 @@ class CpuStepEngine:
 
     def _sr_step(self, master, grad, exp_avg, exp_avg_sq, step, index, group, scale, native):
         sr = self._zoo
+        if isinstance(exp_avg, tuple) or exp_avg.dtype != torch.float32:
+            # 8-bit or bfloat16 moments: zoo's step would round bfloat16 moments to nearest (frozen variance).
+            from .cpu_adamw_lowmem import adamw_lowmem_step_
+
+            beta1, beta2 = group["betas"]
+            adamw_lowmem_step_(
+                master, grad, exp_avg, exp_avg_sq, step, index, float(group["lr"]), float(beta1),
+                float(beta2), float(group["eps"]), float(group["weight_decay"]), self.seed, scale,
+            )  # fmt: skip
+            return
         if native is not None:
             step.add_(1)
             native(
