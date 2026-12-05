@@ -43,6 +43,8 @@ import weakref
 import torch
 import torch.nn as nn
 
+from .fsdp2_load import _BYTE_GATHER_DTYPES
+
 __all__ = [
     "apply_expert_parallel",
     "expert_parallel_loading",
@@ -1542,6 +1544,9 @@ def _gather_expert(
 
     dim, groups, per, E, E_pad, ep = getattr(p, _EP)
     local = (p if value is None else value).detach().contiguous()
+    byte_dtype = local.dtype if local.dtype in _BYTE_GATHER_DTYPES else None
+    if byte_dtype is not None:
+        local = local.view(torch.uint8)
     if dst is None:
         parts = [torch.empty_like(local) for _ in range(ep)]
         dist.all_gather(parts, local, group = group)
@@ -1550,6 +1555,8 @@ def _gather_expert(
         dist.gather(local, parts, dst = dst, group = group)
         if parts is None:
             return None
+    if byte_dtype is not None:
+        parts = [t.view(byte_dtype) for t in parts]
     per_rank = E_pad // ep
     pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
     full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
