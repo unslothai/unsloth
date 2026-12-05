@@ -642,3 +642,33 @@ def test_a_cache_the_mmap_load_drops_is_never_priced(
         assert not placement._has_moe_cache(cmd), cmd
         assert placement._ubatch_values(cmd) in ([], ["512"]), cmd
         assert shares[-1] == pytest.approx(ref_share)
+
+
+@pytest.mark.parametrize("small_growth_fits", [True, False], ids = ["pins", "stays_mmap"])
+def test_qwen4_pins_only_together_with_the_expert_cache(
+    tmp_path, _moe_cache_host, monkeypatch, small_growth_fits
+):
+    # The default prompt cache makes pinning hold too much RAM; with the cache's own retry (table read
+    # lazily, smallest prompt cache) it fits, so the load is pinned for the cache and the prompt cache
+    # is capped to what keeps the pin within the safe share. Never pinned without the cache.
+    limit = 2 * GIB
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        return small_growth_fits and growth_bytes <= limit
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    if small_growth_fits:
+        assert placement._has_moe_cache(cmd), cmd
+        assert _flag(cmd, "--load-mode") == "none", cmd
+        cache_mib = int(_flag(cmd, "--cache-ram"))
+        assert 0 <= cache_mib * MIB + lc._LLAMA_SERVER_HOST_MIB * MIB <= limit, cmd
+    else:
+        assert not placement._has_moe_cache(cmd), cmd
+        assert _flag(cmd, "--load-mode") != "none", cmd
