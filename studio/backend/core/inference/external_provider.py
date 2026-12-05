@@ -814,10 +814,10 @@ def _apply_minimax_reasoning_controls(
     enable_thinking: Optional[bool],
     reasoning_effort: Optional[str],
 ) -> None:
-    """M3.1-Flash 400s on thinking off; M3 can disable it."""
+    """M4 and M3.1-Flash always reason. M3 can disable thinking."""
     body["reasoning_split"] = True
     normalized = model.strip().lower()
-    if normalized.startswith("minimax-m3.1"):
+    if normalized == "minimax-m4" or normalized.startswith("minimax-m3.1"):
         effort = (reasoning_effort or "").strip().lower()
         if effort in _MINIMAX_EFFORTS:
             body["reasoning_effort"] = effort
