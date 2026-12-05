@@ -8761,6 +8761,15 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
     }
 
 
+def _without_split_block(extra_args) -> list[str]:
+    """``extra_args`` as the caller wrote them, without the layer-split block the planner appended."""
+    try:
+        from core.inference.rpc_serving import strip_layer_split_extra_args
+        return strip_layer_split_extra_args(list(extra_args))
+    except Exception:
+        return list(extra_args)
+
+
 def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
     """Runtime state shared by load, dedupe, and status; duplicates echo active settings."""
     from core.inference.chat_template_helpers import tts_voice_options
@@ -8841,7 +8850,8 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
             else (
                 None
                 if getattr(llama_backend, "requested_extra_args", None) is None
-                else list(llama_backend.requested_extra_args)
+                # Without the split block the planner appended: a client sends this list back as its own.
+                else _without_split_block(llama_backend.requested_extra_args)
             )
         ),
     )

@@ -1267,7 +1267,28 @@ def strip_managed_block(extra: Sequence[str]) -> List[str]:
         n = len(block)
         if n and len(tokens) >= n and tokens[-n:] == block:
             return tokens[:-n]
+    # A client that edits the extras it read back can leave arguments after the block. Longest first:
+    # a block without its optional tail (--pipeline-groups, --mmproj-device) is a prefix of the one with it.
+    for block in sorted(reversed(_MANAGED_BLOCKS), key = len, reverse = True):
+        n = len(block)
+        for i in range(len(tokens) - n, -1, -1) if n else ():
+            if tokens[i : i + n] == block:
+                return tokens[:i] + tokens[i + n :]
     return tokens
+
+
+def without_managed_block(request: Any) -> Any:
+    """``request`` with a recorded split block taken out of its explicit extras: a client that sends
+    back the extras it read from the status must get a fresh plan, not the old block as its own."""
+    explicit = getattr(request, "llama_extra_args", None)
+    if not explicit:
+        return request
+    stripped = strip_managed_block(explicit)
+    if len(stripped) == len(explicit):
+        return request
+    from core.inference import rpc_serving as ss
+
+    return ss.request_with(request, {"llama_extra_args": stripped})
 
 
 def _remember_block(block: List[str]) -> None:
@@ -1497,6 +1518,7 @@ class ClusterServing:
         if self._passthrough:
             return request
         self.settle_internal_load()
+        request = without_managed_block(request)
         if n_parallel > 1 and not _kv_unified_supported(ss.llama_server_binary()):
             n_parallel = 1  # allow-slot-clamp: the loader runs one slot without it
         self._requested_model = (

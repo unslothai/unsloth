@@ -176,6 +176,21 @@ def test_status_publishes_the_running_pass_through_arguments(status_route):
     assert status.requested_llama_extra_args == ["--numa", "distribute"]
 
 
+def test_status_leaves_out_the_split_block_the_planner_appended(status_route):
+    # The client seeds its model settings from this list and sends it back: a block of ours in it
+    # would return as the caller's own --rpc placement.
+    from core.inference import cluster_serving
+
+    block = ["--rpc", "10.0.0.2:50052", "--device", "RPC0,CUDA0", "-sm", "layer"]
+    cluster_serving._remember_block(block)
+    try:
+        backend = _StatusBackend("org/A-GGUF")
+        backend.requested_extra_args = ["--numa", "distribute"] + block
+        assert status_route(backend).requested_llama_extra_args == ["--numa", "distribute"]
+    finally:
+        cluster_serving.reset_for_tests()
+
+
 def test_an_explicit_empty_list_is_not_a_missing_one(status_route):
     # A model run with no extras must roll back with none, not the failed load's args.
     backend = _StatusBackend("org/A-GGUF")

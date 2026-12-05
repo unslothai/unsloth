@@ -3672,3 +3672,54 @@ def test_the_split_is_sized_for_the_slot_count_that_launches(monkeypatch, extras
     monkeypatch.setattr(cs.ClusterServing, "_size", spy)
     run(ss.before_load(_request(llama_extra_args = extras), 2))
     assert seen == [sized]
+
+
+def test_our_own_block_sent_back_explicitly_is_replanned_not_read_as_the_callers(monkeypatch):
+    # A client that reads the served extras from the status and sends them back (the Studio UI seeds
+    # its model settings from them) must get a fresh plan, not the old block frozen as "the caller's".
+    _serve(monkeypatch)
+    block = list(cs.state().block)
+    assert block[0] == "--rpc"
+    echoed = _request(llama_extra_args = ["--seed", "1"] + block, max_seq_length = 8192)
+    out = run(ss.before_load(echoed, 4))
+    status = ss.status()
+    assert status["topology"] == "layer_split" and "caller supplied --rpc" not in status["reason"]
+    assert out.llama_extra_args[:2] == ["--seed", "1"]
+    assert out.llama_extra_args.count("--rpc") == 1
+    assert out.llama_extra_args[2:] == cs.state().block
+
+
+def test_our_block_is_recognised_with_arguments_typed_after_it(monkeypatch):
+    _serve(monkeypatch)
+    block = list(cs.state().block)
+    assert ss.strip_layer_split_extra_args(["--seed", "1"] + block + ["--numa", "numactl"]) == [
+        "--seed",
+        "1",
+        "--numa",
+        "numactl",
+    ]
+    out = run(ss.before_load(_request(llama_extra_args = block + ["--seed", "1"]), 4))
+    assert ss.status()["topology"] == "layer_split"
+    assert out.llama_extra_args == ["--seed", "1"] + cs.state().block
+    # A caller's own --rpc, which this module never recorded, stays theirs.
+    own = ["--rpc", "10.9.9.9:1", "--device", "RPC0"]
+    assert ss.strip_layer_split_extra_args(own) == own
+    # A later block that is a prefix of an earlier one must not leave the earlier one's tail behind.
+    longer = block + ["--mmproj-device", "CUDA0"]
+    cs._remember_block(longer)
+    cs._remember_block(block)
+    assert ss.strip_layer_split_extra_args(["--seed", "1"] + longer + ["--numa", "numactl"]) == [
+        "--seed",
+        "1",
+        "--numa",
+        "numactl",
+    ]
+
+
+def test_a_retiring_split_is_not_brought_back_by_the_extras_a_client_read(monkeypatch):
+    _serve(monkeypatch)
+    block = list(cs.state().block)
+    monkeypatch.delenv(cs.ENV_NODES, raising = False)
+    assert not ss.enabled()
+    out = run(ss.before_load(_request(llama_extra_args = ["--seed", "1"] + block), 4))
+    assert out.llama_extra_args == ["--seed", "1"] and out.force_reload is True

@@ -1337,6 +1337,9 @@ async def before_load(
             cancel_event = cancel_event,
         )
     cluster = cluster_serving._STATE
+    if cluster is not None and replacing:
+        # A split this module planned must not come back through extras a client read from the status.
+        request = cluster_serving.without_managed_block(request)
     if cluster is not None and (cluster.workers or cluster._backend is not None):
         # The cluster config went away: its workers retire once this load commits.
         cluster.retire_on_commit = not alongside
