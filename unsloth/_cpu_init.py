@@ -307,7 +307,9 @@ def _cpu_from_pretrained(
         lora_init.record_fast_pissa(model)
     # As the GPU loaders: transformers v5 can replace a byte-level pre-tokenizer, dropping every space and newline.
     tokenizer = _import_without_triton("tokenizer_utils")._repair_tokenizer_backend_from_json(
-        tokenizer, cache_dir = kwargs.get("cache_dir"), revision = kwargs.get("revision"),
+        tokenizer,
+        cache_dir = kwargs.get("cache_dir"),
+        revision = kwargs.get("revision"),
     )
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _report_cpu_memory("load", model)

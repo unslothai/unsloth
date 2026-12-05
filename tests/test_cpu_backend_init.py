@@ -394,15 +394,21 @@ def test_cpu_load_keeps_spaces_of_a_byte_level_tokenizer(tmp_path):
     tokenizer.decoder = decoders.ByteLevel()
     alphabet = pre_tokenizers.ByteLevel.alphabet()
     tokenizer.train_from_iterator(
-        [text] * 20, trainer = trainers.BpeTrainer(special_tokens = ["</s>"], initial_alphabet = alphabet),
+        [text] * 20,
+        trainer = trainers.BpeTrainer(special_tokens = ["</s>"], initial_alphabet = alphabet),
     )
     tokenizer.save(str(tmp_path / "tokenizer.json"))
     config = {"tokenizer_class": "LlamaTokenizerFast", "eos_token": "</s>", "pad_token": "</s>"}
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(config))
-    transformers.LlamaForCausalLM(transformers.LlamaConfig(
-        vocab_size = tokenizer.get_vocab_size(), hidden_size = 16, intermediate_size = 32, num_hidden_layers = 1,
-        num_attention_heads = 2,
-    )).save_pretrained(tmp_path)
+    transformers.LlamaForCausalLM(
+        transformers.LlamaConfig(
+            vocab_size = tokenizer.get_vocab_size(),
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+        )
+    ).save_pretrained(tmp_path)
 
     env = {
         k: v
@@ -419,7 +425,10 @@ def test_cpu_load_keeps_spaces_of_a_byte_level_tokenizer(tmp_path):
     )
     out = subprocess.run(
         [sys.executable, "-c", _BYTE_LEVEL_PROBE, str(tmp_path), text],
-        capture_output = True, text = True, env = env, timeout = 1200,
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 1200,
     )
     probe = next(
         (json.loads(line[6:]) for line in out.stdout.splitlines() if line.startswith("PROBE ")),
