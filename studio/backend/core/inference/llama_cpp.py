@@ -5594,6 +5594,8 @@ _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exce
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
+# Min drafter-free GPU expert share for Auto to keep a spilled Inkling 2 Mini's DSpark (54% lost, 71% won).
+_SIDECAR_SPILL_MIN_RESIDENT_SHARE = 0.65
 # 386 fix drops dense reserve; attn_inp_k_pos*/attn_inp_rel_shift* survive strip only from it.
 _INKLING2_BANDED_POS_RES = (
     re.compile(rb"attn_inp_k_pos_swa\x00"),
@@ -28505,6 +28507,7 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
+                _spec_dropped_moe_spill = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
                 # The default slot count before the small-card host-RAM cut, None if not cut.
@@ -30177,6 +30180,105 @@ class LlamaCppBackend:
                                 _probe_need / 1024,
                                 _probe_have / 1024,
                             )
+
+                        # Upper bound on the drafter-free expert share for a Studio-managed launch on one
+                        # discrete card. None (no decision) for pass-through llama-server flags or
+                        # LLAMA_ARG_* env: they can change any term priced here.
+                        def _sidecar_spill_expert_shares() -> Optional[tuple[float, float]]:
+                            from core.inference.offload_planner import smart_offload_enabled
+
+                            _ctx = (
+                                effective_ctx
+                                if explicit_ctx
+                                else min(_AUTO_OFFLOAD_CTX, effective_ctx)
+                            )
+                            _draft_bytes = _mtp_bytes(_ctx)
+                            if (
+                                _mtp_kv_unsized
+                                or _draft_bytes <= 0
+                                or extra_args
+                                or any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                                # llama.cpp caps the micro-batch at the context; this prices it uncapped.
+                                or (_effective_ubatch and _effective_ubatch > _ctx)
+                                or (gpu_memory_mode == "manual" and gpu_layers >= 0)
+                                # The whole selection, iGPUs included: a mixed pair is two devices.
+                                or len(gpus) != 1
+                                # Unified memory has no host-RAM experts to stream.
+                                or not self._discrete_gpu_for_expert_spill(
+                                    [gpus[0][0]], _detected_gpus, _shared_gpu_ids
+                                )
+                                or smart_offload_enabled(os.environ)
+                            ):
+                                return None
+                            _scan = self._gguf_tensor_scan(model_path)
+                            _expert_bytes = _scan[2] if _scan else 0
+                            # The launch only grows this margin and micro-batch later, so a drop here holds.
+                            _margin_mib = self._fit_target_margin_mib(
+                                auto_fit = gpu_memory_mode == "manual" and gpu_layers < 0,
+                                fit_target_delta_mib = _fit_target_delta_mib,
+                                supports_fit_target = bool(server_caps.get("supports_fit_target")),
+                            )
+                            _card = gpus[0][1] * 1024 * 1024
+                            _budget = max(0.0, gpus[0][1] - _margin_mib) * 1024 * 1024
+                            _shared = _kv_bytes(_ctx) + _cc_bytes(_ctx, 1) - _budget
+                            _without = _moe_resident_expert_share(
+                                _probe_base(False, 1) + _shared, _expert_bytes
+                            )
+                            _with = _moe_resident_expert_share(
+                                _probe_base(True, 1) + _shared + _draft_bytes, _expert_bytes
+                            )
+                            if _without is None or _with is None:
+                                return None
+                            # The slot pass after this can cut slots until the target fits the card.
+                            if n_parallel > 1:
+                                _one_ctx = (
+                                    effective_ctx
+                                    if explicit_ctx
+                                    else min(effective_ctx, _FIT_MIN_CTX)
+                                )
+                                _one_kv = self._estimate_kv_cache_bytes(
+                                    _one_ctx,
+                                    cache_type_kv,
+                                    n_parallel = 1,
+                                    swa_full = swa_full,
+                                    kv_unified = planned_kv_unified,
+                                    n_ubatch = _ubatch_for_slots(1),
+                                    flash_attn = planned_flash_attn,
+                                )
+                                if (
+                                    _probe_base(False, 1, 1) + _one_kv + _cc_bytes(_one_ctx, 1, 1)
+                                    <= _card
+                                ):
+                                    return None
+                            return _without, _with
+
+                        # Measured on Inkling 2 Mini only: loop keys in either GGUF layout, Small has none.
+                        if (
+                            not _target_fits_somewhere
+                            and _mtp_effective == "dspark"
+                            and getattr(self, "_architecture", None) in _INKLING2_ARCHS
+                            and getattr(self, "_loop_count", None)
+                            and self.n_moe_layers > 0
+                        ):
+                            _spill_shares = _sidecar_spill_expert_shares()
+                            if (
+                                _spill_shares is not None
+                                and _spill_shares[0] < _SIDECAR_SPILL_MIN_RESIDENT_SHARE
+                            ):
+                                _spec_dropped_no_vram = True
+                                _spec_dropped_moe_spill = True
+                                _mtp_will_engage = False
+                                mtp_overhead_fn = None
+                                _mtp_kv_unsized = False
+                                logger.warning(
+                                    "Speculative decoding: Auto turned DSpark off for this load. "
+                                    "The GPU holds about %d%% of the model's MoE experts (%d%% "
+                                    "with the drafter's VRAM taken), and with that many in "
+                                    "system RAM decoding is faster without a drafter. Select "
+                                    "DSpark in Settings to force it.",
+                                    int(_spill_shares[0] * 100),
+                                    int(_spill_shares[1] * 100),
+                                )
 
                     # Flat fallback only when the draft KV is unsized; an embedded head keeps its reserve.
                     _flat_mtp_engages = _mtp_will_engage and (
@@ -33961,6 +34063,7 @@ class LlamaCppBackend:
                     # Fallback says unopenable, not missing; DSpark/DFlash skip the drop.
                     mtp_drafter_unloadable = bool(_unloadable_mtp_draft_path),
                     drafter_no_vram = _spec_dropped_no_vram,
+                    drafter_moe_spill = _spec_dropped_moe_spill,
                     embedded_mtp_partial_offload = bool(
                         _spec_canon == "auto"
                         and self._nextn_predict_layers
@@ -38351,6 +38454,7 @@ class LlamaCppBackend:
         dflash_draft_path: Optional[str] = None,
         dflash_fit_sized: bool = True,
         drafter_no_vram: bool = False,
+        drafter_moe_spill: bool = False,
         embedded_mtp_partial_offload: bool = False,
         embedded_mtp_spill_keeps: bool = False,
         draft_device: Optional[str] = None,
@@ -38789,22 +38893,32 @@ class LlamaCppBackend:
         )
         if drafter_no_vram and _no_vram_drops_a_real_drafter:
             # The fit reserved nothing for the drafter, so emitting one would OOM.
-            self._spec_fallback_reason = "drafter_no_vram"
+            self._spec_fallback_reason = (
+                "drafter_moe_spill" if drafter_moe_spill else "drafter_no_vram"
+            )
+            _why = (
+                "the model's MoE experts spill to system RAM, where the drafter's VRAM "
+                "costs more experts than drafting wins back"
+                if drafter_moe_spill
+                else "the drafter does not fit in VRAM alongside the model at this context"
+            )
+            _force = "force it" if drafter_moe_spill else "force it at a smaller context"
             if caps.get("supports_ngram_mod"):
                 logger.info(
-                    "Auto: the drafter does not fit in VRAM alongside the model at this "
-                    "context, so it is dropped and ngram-mod (zero-VRAM) takes its "
-                    "place. Choose the drafter in the Speculative Decoding dropdown to "
-                    "force it at a smaller context."
+                    "Auto: %s, so it is dropped and ngram-mod (zero-VRAM) takes its "
+                    "place. Choose the drafter in the Speculative Decoding dropdown to %s.",
+                    _why,
+                    _force,
                 )
                 _emit_ngram_mod()
             else:
                 # ngram-mod is not in this build's enum and llama-server aborts on unknown values.
                 logger.info(
-                    "Auto: the drafter does not fit in VRAM alongside the model at this "
-                    "context, so speculative decoding is disabled (this llama-server "
+                    "Auto: %s, so speculative decoding is disabled (this llama-server "
                     "does not advertise ngram-mod). Choose the drafter in the "
-                    "Speculative Decoding dropdown to force it at a smaller context."
+                    "Speculative Decoding dropdown to %s.",
+                    _why,
+                    _force,
                 )
         elif dspark_draft_path and caps.get("supports_dspark"):
             # DFlash needs no opt-in unlike DSpark: its sidecar ships in the model repo; DSpark is tried first.
