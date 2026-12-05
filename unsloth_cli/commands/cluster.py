@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import signal
 import re
 import socket
@@ -25,9 +26,27 @@ def _say(message: str = "") -> None:
     typer.echo(message)
 
 
+_PROMPTS: List[Any] = []  # the threads prompt_in_background started
+
+
 def _fail(message: str) -> None:
     typer.secho(message, fg = typer.colors.RED, err = True)
+    _leave_unanswered_prompt(1)
     raise typer.Exit(code = 1)
+
+
+def _leave_unanswered_prompt(code: int) -> None:
+    """Exit at once when an approval prompt is still waiting for an answer.
+
+    Its thread sits in a read of the terminal and holds stdin's lock, which a normal exit waits
+    for: the command would stay until someone pressed Enter.
+    """
+    for thread in _PROMPTS:
+        thread.join(0.2)
+        if thread.is_alive():
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
 
 
 def _link(crypto: bool = False):
@@ -301,7 +320,9 @@ def prompt_in_background(fn: Any, *args: Any) -> Any:
         except RuntimeError:
             pass  # the command already finished
 
-    threading.Thread(target = work, name = "cluster-pair-approval", daemon = True).start()
+    thread = threading.Thread(target = work, name = "cluster-pair-approval", daemon = True)
+    _PROMPTS.append(thread)
+    thread.start()
     return future
 
 
