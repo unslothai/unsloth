@@ -2739,7 +2739,7 @@ def _empty_cache_outside_capture():
 
 def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlass_s: float) -> None:
     """``defer.verify``'s verdict: renders on the eager race's winners ran ``cutlass_s`` against ``triton_s`` on the
-    Triton kernel (fastest render of each side). Faster: kept, and the CUDA graphs record once more on them. Slower:
+    Triton kernel (fastest render of each side). Not slower: kept, and the CUDA graphs record once more on them. Slower:
     every CUTLASS entry of the plan goes back to the Triton kernel, the large-row ones stored as a step veto
     (``_step_apply`` re-applies it to a later load that serves those tiles)."""
     from . import diffusion_int8_cutlass_defer as defer

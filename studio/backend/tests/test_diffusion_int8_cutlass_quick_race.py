@@ -767,3 +767,31 @@ def test_a_cancelled_render_is_no_sample(monkeypatch):
         time.sleep(0.01)
     assert len(verdicts) == 1 and verdicts[0][0] is True, verdicts
     assert verdicts[0][1] > 0.08, verdicts
+
+
+def test_winners_that_tie_inside_the_render_are_kept(monkeypatch):
+    """A tie (or a Triton side that a fresh graph capture already ran on the winners) keeps them, as main does: only
+    clearly slower winners go back."""
+    verdicts: list = []
+    _eager_race(monkeypatch, verdicts)
+    _kernel_client(10, 0.06, 0.06)
+    assert len(verdicts) == 1 and verdicts[0][0] is True, verdicts
+
+
+def test_a_layer_split_render_verdict_reaches_every_card(monkeypatch):
+    """A layer split arms one check per card; one render runs on all of them, so each card gets its verdict."""
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "4")
+    got: dict = {0: [], 1: []}
+    for card in (0, 1):
+        defer.schedule(
+            card,
+            _units(2, 0.02, []),
+            None,
+            before = lambda: True,
+            after = lambda: None,
+            owner = "a",
+        )
+        assert defer.eager(card, "a")
+        assert defer.verify(lambda keep, t_s, c_s, card = card: got[card].append(keep))
+    _kernel_client(10, 0.06, 0.09)
+    assert got == {0: [False], 1: [False]}, got

@@ -361,15 +361,19 @@ def _check_clear() -> None:
 
 def verify(fn: Callable[[bool, float, float], Any]) -> bool:
     """Arm the render check of the eager race just scheduled: its winners are released only after ``_CHECK_RENDERS``
-    renders of one kind ran on the Triton kernel (at most ``_CHECK_HOLD_MAX`` renders past the race), and kept only
-    if ``_CHECK_RENDERS`` renders of that kind on them run faster. Per-shape timings (short or sustained) picked tiles
+    renders of one kind ran on the Triton kernel (at most ``_CHECK_HOLD_MAX`` renders past the race), and sent back
+    only if ``_CHECK_RENDERS`` renders of that kind on them run slower. Per-shape timings (short or sustained) picked tiles
     an RTX 4090 ran slower inside the render: FLUX.2 klein 4B INT8 0.615 s per image on Triton, 0.77-0.83 s on the
     quick race's winners, 0.715 s on the full race's. False with ``RENDER_CHECK_ENV=0``."""
     if not render_check_enabled():
         return False
     with _COND:
+        # a layer-split load arms one check per card: one render times them all, its verdict goes to each
+        if _CHECK["on"] and _CHECK["phase"] == "t" and not _CHECK["t"] and not _CHECK["c"]:
+            _CHECK["fn"].append(fn)
+            return True
         _check_clear()
-        _CHECK.update(on = True, fn = fn, phase = "t")
+        _CHECK.update(on = True, fn = [fn], phase = "t")
     return True
 
 
@@ -386,7 +390,7 @@ def _check_holds() -> bool:
 
 
 def _check_end(busy: Optional[Callable[[], bool]], timed: bool = True) -> Optional[tuple]:
-    """Caller holds ``_COND``, outermost render end: time it; returns (fn, keep, triton_s, cutlass_s) once decided."""
+    """Caller holds ``_COND``, outermost render end: time it; returns (fns, keep, triton_s, cutlass_s) once decided."""
     if not _CHECK["on"]:
         return None
     key, t0, skip = _CHECK["key"], _CHECK["t0"], _CHECK["skip"]
@@ -415,9 +419,10 @@ def _check_end(busy: Optional[Callable[[], bool]], timed: bool = True) -> Option
         return None
     # the faster render of each side: what slows one render (a compile, a stalled host) is not the kernel
     t_s, c_s = min(tri), min(cut_)
-    fn = _CHECK["fn"]
+    fns = _CHECK["fn"]
     _check_clear()
-    return fn, c_s < t_s * (1.0 - _CHECK_MARGIN), t_s, c_s
+    # only clearly slower winners go back: a tie (or a Triton side a fresh dispatch ran on them) keeps them, as main
+    return fns, c_s <= t_s * (1.0 + _CHECK_MARGIN), t_s, c_s
 
 
 def _first_wait_job() -> Optional[_Job]:
@@ -717,11 +722,12 @@ def render_end(busy: Optional[Callable[[], bool]] = None, timed: bool = True) ->
         _COND.notify_all()
     _log_drain(drained)
     if checked is not None:
-        fn, keep, t_s, c_s = checked
-        try:
-            fn(keep, t_s, c_s)
-        except Exception as exc:  # noqa: BLE001 - a hook never fails the render
-            _STATUS["error"] = f"{type(exc).__name__}: {exc}"
+        fns, keep, t_s, c_s = checked
+        for fn in fns:
+            try:
+                fn(keep, t_s, c_s)
+            except Exception as exc:  # noqa: BLE001 - a hook never fails the render
+                _STATUS["error"] = f"{type(exc).__name__}: {exc}"
 
 
 class _UnitStop:
