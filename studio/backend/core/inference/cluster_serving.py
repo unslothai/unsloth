@@ -1914,13 +1914,18 @@ class ClusterServing:
         from core.inference.llama_cpp import _pipeline_groups_slot_step
 
         caller_groups = _pipeline_groups_slot_step(flags, os.environ)
+        # An explicit 1 is the caller's too: the block comes after it and llama.cpp keeps the last.
+        caller_set_groups = caller_groups > 1 or bool(
+            ss._last_operand(flags, (ss.PIPELINE_GROUPS_FLAG,))
+            or (os.environ.get("LLAMA_ARG_PIPELINE_GROUPS") or "").strip()
+        )
         groups = caller_groups if caller_groups > 1 else 0
         await self._size_group_scratch(groups)
         plan, skipped, spec_off_single = plan_with(groups)
         if local_only and not (plan.topology == "single" and (plan.devices or plan.usable_bytes)):
             return None
         emit_groups = 0
-        if caller_groups > 1:
+        if caller_set_groups:
             self.pipeline_groups_reason = (
                 f"the caller set {ss.PIPELINE_GROUPS_FLAG} {caller_groups}"
             )

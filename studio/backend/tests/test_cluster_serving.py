@@ -3723,3 +3723,17 @@ def test_a_retiring_split_is_not_brought_back_by_the_extras_a_client_read(monkey
     assert not ss.enabled()
     out = run(ss.before_load(_request(llama_extra_args = ["--seed", "1"] + block), 4))
     assert out.llama_extra_args == ["--seed", "1"] and out.force_reload is True
+
+
+def test_a_callers_single_pipeline_group_is_kept_not_replaced(monkeypatch):
+    # An explicit 1 is a choice, not "unset": the block comes after it and llama.cpp keeps the last.
+    _groups_env(monkeypatch)
+    _, block, plan = _groups_load(48)
+    assert _groups_of(block) == 3  # the same load without the flag gets groups
+    out, block, plan = _groups_load(48, extra = ["--pipeline-groups", "1"])
+    assert plan.topology == "layer_split" and "--pipeline-groups" not in block
+    assert out.llama_extra_args.count("--pipeline-groups") == 1 and plan.pipeline_groups == 0
+    assert "the caller set" in cs.state().pipeline_groups_reason
+    monkeypatch.setenv("LLAMA_ARG_PIPELINE_GROUPS", "1")
+    _, block, plan = _groups_load(48)
+    assert plan.topology == "layer_split" and "--pipeline-groups" not in block
