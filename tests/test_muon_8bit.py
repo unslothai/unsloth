@@ -409,7 +409,7 @@ def test_state_offload_resume_keeps_8bit_state_on_the_host():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None,
+    not has_real_cuda() or torch.version.hip is not None,
     reason = "CUDA graphs on NVIDIA GPUs",
 )
 def test_8bit_momentum_never_builds_a_cuda_graph(monkeypatch):
