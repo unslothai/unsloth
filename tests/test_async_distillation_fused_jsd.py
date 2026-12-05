@@ -20,6 +20,7 @@ REAL = "trl.experimental.async_distillation.async_distillation_trainer"
 
 TRL_SOURCE = """import torch
 import torch.nn.functional as F
+import torch.utils.checkpoint  # noqa: F401  the TRL copy calls torch.utils.checkpoint.checkpoint
 
 def _add_tail_bucket(log_probs, valid_mask):
     log_sum = torch.logsumexp(log_probs, dim=-1, keepdim=True)
@@ -236,6 +237,7 @@ def _trl_copy(
     path.write_text(source, encoding = "utf-8")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # Dynamo imports a traced function's module by name
     spec.loader.exec_module(module)
     return module
 
@@ -470,3 +472,77 @@ def test_patch_is_called_from_patch_trl_async_distillation():
     assert body.index("patch_async_distill_fused_jsd(module") < body.index(
         "_patch_async_distill_head_matmul(module)"
     )
+
+
+@pytest.mark.parametrize(
+    "lengths",
+    [(70,), tuple(range(70, 80)), (70, 72, 260, 300, 70)],
+    ids = ["one", "one-chunk-sweep", "multi-chunk"],
+)
+def test_enclosing_compile_traces_the_chunk_loop_without_a_recompile_per_length(
+    tmp_path, zoo_kernel, lengths
+):
+    # A compiled call traces TRL's checkpointed chunks as one graph (fullgraph), guarding only the chunk count, so
+    # varying token counts reuse it. torch 2.12-2.14 fail tracing more than one chunk, so there a longer call stays a
+    # graph break running the fused loss eagerly.
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, zoo_kernel)
+    real = head._chunked_jsd_loss
+    multi = max(lengths) > 256
+    fullgraph = fused._TRACE_MULTI_CHUNK or not multi
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    torch._dynamo.reset()
+    head._chunked_jsd_loss = torch.compile(
+        real, fullgraph = fullgraph, dynamic = len(lengths) > 1, backend = backend
+    )
+    try:
+        for n in lengths:
+            case = _inputs(n = n, seed = n, head_grad = True)
+            want = _run(stock, case, torch.float32, beta = 0.5, tail = True, chunk = 256)
+            got = _run(head, case, torch.float32, beta = 0.5, tail = True, chunk = 256)
+            for a, b in zip((*got[0], got[1], got[2]), (*want[0], want[1], want[2])):
+                torch.testing.assert_close(a, b, rtol = 2e-5, atol = 2e-5)
+    finally:
+        head._chunked_jsd_loss = real
+        torch._dynamo.reset()
+    eager = 0 if fused._TRACE_MULTI_CHUNK else sum(n > 256 for n in lengths)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": eager, "stock": 0}
+    if fullgraph:
+        # one graph per chunk count (plus at most one static first compile), not one per length
+        assert len(graphs) <= len({(n + 255) // 256 for n in lengths}) + 1, len(graphs)
+
+
+def test_failed_fused_call_keeps_no_tensor_alive(tmp_path):
+    import gc
+    import weakref
+
+    held = []
+
+    def kernel(*args, **kwargs):
+        scratch = torch.ones(1024)
+        held.append(weakref.ref(scratch))
+        raise RuntimeError("injected kernel failure")
+
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, kernel)
+    fused._fp32_logits = lambda kernel, weight: True
+    case = _inputs(seed = 9)
+    got = _run(head, case, torch.float32, beta = 0.0, tail = True)
+    want = _run(stock, case, torch.float32, beta = 0.0, tail = True)
+    assert torch.equal(got[0][0], want[0][0])
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 0, "stock": 1}
+    assert fused._FAILED and all(isinstance(r, str) for r in fused._FAILED)
+    gc.collect()
+    assert held and held[0]() is None
+
+
+def test_fp32_head_switch_keeps_trls_loop(tmp_path, zoo_kernel, monkeypatch):
+    fused, head = _patched(tmp_path, zoo_kernel)
+    monkeypatch.setenv("UNSLOTH_ASYNC_DISTILL_FP32_HEAD", "1")
+    _run(head, _inputs(seed = 4), torch.float32, beta = 0.0, tail = True)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 0, "stock": 1}

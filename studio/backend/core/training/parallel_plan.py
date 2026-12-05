@@ -815,7 +815,40 @@ def _parse_spec(raw: str, world: int) -> dict:
     sizes["fsdp"] = bool(spec.get("fsdp")) or int(spec.get("dp_shard", 1) or 1) > 1
     sizes["cp_backend"] = spec.get("cp_backend")
     sizes["pp_schedule"] = spec.get("pp_schedule")
+    if (
+        sizes["pp"] > 1
+        and sizes["pp_schedule"] in _multi_stage_schedules()
+        and not spec.get("pp_microbatches")
+    ):
+        raise ParallelPlanError(
+            "parallel_bad_spec",
+            CUSTOM,
+            f"The {sizes['pp_schedule']} pipeline schedule needs a micro-batch count that divides the batch size, "
+            f'such as "{raw},pp_microbatches=2".',
+        )
     return sizes
+
+
+_EXPERT_LORA_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
+_MULTI_STAGE_PP_SCHEDULES = ("interleaved1f1b",)
+
+
+def _expert_lora(model: dict, request: dict) -> bool:
+    if not model.get("is_moe") or model.get("mode") == "full":
+        return False
+    targets = request.get("target_modules")
+    if isinstance(targets, str):
+        targets = [targets]
+    # Studio's trainer turns an empty list into its default targets (MLP included) and drops "all-linear" beside others.
+    if not targets or list(targets) == ["all-linear"]:
+        return True
+    # Core maps only bare leaf names onto the experts; a dotted path (mlp.shared_expert.down_proj) stays put.
+    return any(t in _EXPERT_LORA_TARGETS for t in targets)
+
+
+def _multi_stage_schedules() -> tuple:
+    env = _core_module("parallel_env")
+    return tuple(getattr(env, "_MULTI_STAGE_SCHEDULES", None) or _MULTI_STAGE_PP_SCHEDULES)
 
 
 def _core_check(
@@ -835,14 +868,13 @@ def _core_check(
     sm = _sm(gpus or []) if any(g.get("sm") is not None for g in gpus or []) else host.get("sm")
     ep = int(sizes.get("ep") or 1)
     ep_blocker = model.get("ep_blocker")
+    four_bit_lists = model.get("mode") == "qlora" or (
+        model.get("mode") != "full" and "bnb-4bit" in str(request.get("model_name") or "").lower()
+    )
     if ep_blocker is None and ep > 1 and callable(getattr(caps, "_ep_blocker", None)):
         # Only the model_type is known here: Core's table of families expert parallel cannot shard.
-        # A 4-bit load can change the experts layout (gpt-oss: per-expert Linear4bit lists).
         family = str(model.get("family") or "")
-        four_bit = model.get("mode") == "qlora" or (
-            model.get("mode") != "full"
-            and "bnb-4bit" in str(request.get("model_name") or "").lower()
-        )
+        four_bit = four_bit_lists
         try:
             ep_blocker = caps._ep_blocker(
                 family, ep, load_in_4bit = four_bit, experts = model.get("num_experts")
@@ -873,6 +905,11 @@ def _core_check(
         "optim": str(request.get("optim") or "").lower(),
         "cp_backend": cp_backend,
         "pp_schedule": sizes.get("pp_schedule"),
+        "expert_lora": _expert_lora(model, request),
+        "ep_stacks": not (
+            four_bit_lists
+            and str(model.get("family") or "") in getattr(caps, "_EP_EVEN_4BIT_FAMILIES", {})
+        ),
     }
     query = caps.Query(**{k: v for k, v in values.items() if k in fields and v is not None})
     try:
@@ -1146,6 +1183,13 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         if sizes and sizes.get("fsdp") and need is not None and chosen and not _fits(need, chosen):
             # Core keeps FSDP2 blocks gathered when the weights alone fit a card, ignoring optimizer state.
             env["UNSLOTH_FSDP2_LAYOUT"] = "sharded"
+        if (
+            sizes
+            and sizes.get("pp", 1) > 1
+            and sizes.get("pp_schedule") in _multi_stage_schedules()
+        ):
+            # A multi-stage schedule has no whole-model replica; Core refuses it unless told to drop the replica.
+            env["UNSLOTH_PP_KEEP_REPLICA"] = "0"
         if multi and sizes and sizes.get("fsdp") and model.get("is_moe"):
             warnings.append(
                 "FSDP2 trains mixture-of-experts models many times slower than DDP; use DDP when the model fits "

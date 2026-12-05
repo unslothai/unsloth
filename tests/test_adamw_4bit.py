@@ -607,3 +607,44 @@ def test_dense_moments_load_through_the_policy(monkeypatch):
     assert torch.equal(opt.state[q]["exp_avg"], dense["state"][1]["exp_avg"])
     assert opt.state[q]["exp_avg"].data_ptr() != dense["state"][1]["exp_avg"].data_ptr()
     assert int(opt.state[p]["step"]) == 1 and opt.state[p]["step"].dtype == torch.float32
+
+
+def _seed_parity_run(
+    device,
+    dtype,
+    plan,
+    offload_chunk_bytes = None,
+):
+    g = torch.Generator().manual_seed(0)
+    shapes = [(64, 256), (128, 256), (256, 128), (64, 512)]
+    weights = [(torch.randn(s, generator = g) * 0.02).to(dtype) for s in shapes]
+    grads = [[(torch.randn(s, generator = g) * 1e-3).to(dtype) for s in shapes] for _ in range(3)]
+    params = [torch.nn.Parameter(w.to(device)) for w in weights]
+    opt = A.AdamW4bit(params, lr = 1e-3, min_4bit_numel = 1)
+    if offload_chunk_bytes is not None:
+        from unsloth.optimizers.state_offload import offload_optimizer_state
+        assert offload_optimizer_state(opt, chunk_bytes = offload_chunk_bytes) is not None
+    for step in grads:
+        for present in plan:
+            for i, p in enumerate(params):
+                p.grad = step[i].to(device) if i in present else None
+            opt.step()
+    return [p.detach().cpu() for p in params]
+
+
+def test_seed_index_ignores_weights_without_a_gradient():
+    """Survey S26-14 regression: rounding seeds must count all weights, not just those with a gradient."""
+    full = _seed_parity_run("cpu", torch.bfloat16, [[0, 1, 2, 3]])
+    for plan in ([[0, 1], [2, 3]], [[0], [1, 2], [3]], [[3], [2], [1], [0]]):
+        split = _seed_parity_run("cpu", torch.bfloat16, plan)
+        assert all(torch.equal(a, b) for a, b in zip(full, split)), plan
+    skipped = _seed_parity_run("cpu", torch.bfloat16, [[0, 2, 3]])
+    assert torch.equal(skipped[1], _seed_parity_run("cpu", torch.bfloat16, [[]])[1])
+    assert all(torch.equal(full[i], skipped[i]) for i in (0, 2, 3))
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_state_offload_chunks_step_like_one_call():
+    full = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]])
+    chunked = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]], offload_chunk_bytes = 64 << 10)
+    assert all(torch.equal(a, b) for a, b in zip(full, chunked))

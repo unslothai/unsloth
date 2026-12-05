@@ -1231,6 +1231,10 @@ class MemoryPlan:
     # cannot take the whole-module offload a blind fallback would choose).
     fallback_plan: Optional["MemoryPlan"] = field(default = None, compare = False, repr = False)
     layer_split: Optional[Any] = None
+    # Group offload on the primary with these companions resident on ``parked_ordinal`` (diffusion_multigpu
+    # park_beside_stream): set when no split fits and the second card would otherwise sit idle.
+    parked_ordinal: Optional[int] = None
+    parked_components: Optional[tuple[str, ...]] = None
 
     @property
     def engages_offload(self) -> bool:
@@ -1252,6 +1256,14 @@ class MemoryPlan:
             "secondary_ordinal": self.secondary_ordinal,
             "secondary_components": (
                 list(self.secondary_components) if self.secondary_components is not None else None
+            ),
+            **(
+                {
+                    "parked_ordinal": self.parked_ordinal,
+                    "parked_components": list(self.parked_components or ()),
+                }
+                if self.parked_ordinal is not None
+                else {}
             ),
             **(
                 {"layer_split": self.layer_split.as_public_dict()}
@@ -6975,6 +6987,10 @@ def install_encode_release(
     surplus = int(whole) - max(int(encode_room), 0)
     if surplus <= 0:
         return 0
+    from .diffusion_multigpu import parked_components
+
+    if any(str(n).startswith("text_encoder") for n in parked_components(pipe)):
+        return 0  # the encoders run on another card: the denoiser keeps its room on this one
     try:
         import weakref
 
@@ -7689,6 +7705,9 @@ def apply_memory_plan(
         resident_te_mib = getattr(plan, "resident_text_encoder_mib", None)
         if resident_te_mib and group_kwargs["stream_text_encoders"]:
             group_kwargs["resident_text_encoder_mib"] = int(resident_te_mib)
+        parked_ordinal = getattr(plan, "parked_ordinal", None)
+        if parked_ordinal is not None and getattr(plan, "parked_components", None):
+            group_kwargs["parked"] = (int(parked_ordinal), tuple(plan.parked_components))
         _set_group_offload_failure(pipe, None)
         applied = _apply_group_offload(pipe, placement, logger, **group_kwargs)
         failure = getattr(pipe, _GROUP_OFFLOAD_FAILURE_ATTR, None)
@@ -9808,9 +9827,11 @@ def _apply_group_offload(
     resident_transformer_mib: Optional[int] = None,
     resident_text_encoder_mib: Optional[int] = None,
     denoiser: str = "transformer",
+    parked: Optional[tuple[int, tuple[str, ...]]] = None,
 ) -> bool:
     """Streams transformer blocks in groups; encoders stay resident unless stream_text_encoders is set; returns False on any failure, caller falls back.
-    ``denoiser="unet"`` streams leaf by leaf (UNet blocks are too coarse for groups)."""
+    ``denoiser="unet"`` streams leaf by leaf (UNet blocks are too coarse for groups). ``parked`` = (ordinal, names):
+    those components go resident on that card instead (diffusion_multigpu.park_beside_stream), never hooked here."""
     transformer = getattr(pipe, denoiser, None)
     if transformer is None:
         return False
@@ -9850,15 +9871,28 @@ def _apply_group_offload(
                 module = getattr(pipe, extra, None)
                 if isinstance(module, torch.nn.Module):
                     streamed[extra] = module
+        onload = torch.device(device)
+        parked_names: tuple[str, ...] = ()
+        if parked is not None:
+            from .diffusion_multigpu import park_beside_stream
+            parked_names = park_beside_stream(
+                pipe,
+                primary = onload,
+                secondary_ordinal = int(parked[0]),
+                names = tuple(n for n in parked[1] if n not in streamed),
+                logger = logger,
+            )
         # Encoders stream separately from DiTs, in their own dict so the resident placement loop skips them.
         streamed_encoders: dict[str, Any] = {}
         if stream_text_encoders:
             # Encoders run once before step 0, so stream them; match components by name prefix text_encoder.
             for name, comp in getattr(pipe, "components", {}).items():
-                if name.startswith("text_encoder") and isinstance(comp, torch.nn.Module):
+                if (
+                    name.startswith("text_encoder")
+                    and name not in parked_names
+                    and isinstance(comp, torch.nn.Module)
+                ):
                     streamed_encoders[name] = comp
-
-        onload = torch.device(device)
         # overlap H2D copies with compute; a stream makes diffusers pin, so not on an integrated GPU
         use_stream = onload.type == "cuda" and host_pinning_allowed(onload)
         gkwargs: dict[str, Any] = {
@@ -9972,7 +10006,9 @@ def _apply_group_offload(
             pipe, stream_transformer = stream_transformer, use_stream = use_stream
         )
         companions = {
-            n: m for n, m in companions.items() if n not in streamed and n not in streamed_encoders
+            n: m
+            for n, m in companions.items()
+            if n not in streamed and n not in streamed_encoders and n not in parked_names
         }
         companions_pinned = False
         if companions and "low_cpu_mem_usage" in _params:
@@ -9989,7 +10025,12 @@ def _apply_group_offload(
         # Place companions BEFORE group hooks: a companion OOM then leaves no hooks, and
         # diffusers rejects enable_model_cpu_offload once group hooks exist.
         for name, comp in getattr(pipe, "components", {}).items():
-            if name in streamed or name in streamed_encoders or name in companions:
+            if (
+                name in streamed
+                or name in streamed_encoders
+                or name in companions
+                or name in parked_names
+            ):
                 continue
             if isinstance(comp, torch.nn.Module):
                 comp.to(onload)
@@ -10169,6 +10210,9 @@ def _apply_group_offload(
                 module.to(onload)
         return True
     except Exception as exc:  # noqa: BLE001 - fall back to whole-module offload
+        if parked is not None:
+            from .diffusion_multigpu import unpark_components
+            unpark_components(pipe)  # every fallback below places the components on the primary
         # apply_group_offloading can raise after hooking part of a module, before ``installed`` counts it
         if not installed and any(
             id(comp) not in grouped_before and _has_offload_groups(comp)
