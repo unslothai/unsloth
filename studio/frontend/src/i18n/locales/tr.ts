@@ -4968,6 +4968,7 @@ export const tr = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Doğrusal",
@@ -5006,6 +5007,9 @@ export const tr = {
         "Kod çözücü katmanlarını sistem RAM'inde tutar ve her birini çalışmadan hemen önce GPU'ya aktarır; böylece VRAM'inizden büyük bir model LoRA ile eğitilebilir. Otomatik seçeneği sığacak kadar az katman boşaltır; bir sayı girilirse tam olarak o kadar katman boşaltılır. Gradyan kontrol noktası oluşturmayı gerektirir.",
       offloadOff: "Kapalı",
       offloadAuto: "Otomatik",
+      ggufInt8Base: "GGUF int8 tabanı",
+      ggufInt8BaseTooltip: "GGUF dosyasında LoRA: dondurulmuş taban ağırlıkları daha hızlı eğitim için int8 olarak çalışır. Ağırlık başına yaklaşık 1 bayt ek VRAM kullanır. Otomatik, daha hızlı ölçüldüğü ve kopyanın boş VRAM'e sığdığı yerde açar.",
+      ggufInt8On: "Açık",
       offloadCount: "Sayı",
       offloadVramBudget: "VRAM bütçesi (GiB)",
       offloadVramBudgetTooltip:

@@ -1215,6 +1215,54 @@ class _ZooOptimizer:
         self.grad_scale = None
 
 
+def _lowmem_module():
+    try:
+        from . import cpu_adamw_lowmem
+    except ImportError:  # loaded by path (tests): import the sibling file by path too
+        import importlib.util
+        import sys
+
+        name = "_unsloth_cpu_adamw_lowmem"
+        cpu_adamw_lowmem = sys.modules.get(name)
+        if cpu_adamw_lowmem is None:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpu_adamw_lowmem.py")
+            spec = importlib.util.spec_from_file_location(name, path)
+            cpu_adamw_lowmem = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cpu_adamw_lowmem)
+            sys.modules[name] = cpu_adamw_lowmem
+    return cpu_adamw_lowmem
+
+
+def _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed):
+    adamw_lowmem_step_ = _lowmem_module().adamw_lowmem_step_
+
+    beta1, beta2 = (_float(b) for b in group["betas"])
+    grad_scale = getattr(optimizer, "grad_scale", None)
+    for p, state, w, g in zip(cpu, states, weights, grads):
+        step = state["step"]
+        counter = (
+            step
+            if step.dtype == torch.float32
+            else torch.zeros((), dtype = torch.float32).fill_(step)
+        )
+        adamw_lowmem_step_(
+            w, g, _local(state["exp_avg"]), _local(state["exp_avg_sq"]), counter, _cpu_noise_index(optimizer, p),
+            _float(group["lr"]), beta1, beta2, _float(group["eps"]), _float(group.get("weight_decay", 0.0)), seed,
+            None if grad_scale is None else float(grad_scale),
+        )  # fmt: skip
+        if counter is not step:
+            step.fill_(counter)
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    if increment is not None:
+        for p in cpu:
+            for t in (p, _local(p)) if _is_dtensor(p) else (p,):
+                try:
+                    increment(t)
+                except Exception:
+                    pass
+    _count(optimizer, "_unsloth_sr_cpu_lowmem_weights", len(cpu))
+
+
 def _cpu_adamw_step(
     optimizer,
     group,
@@ -1256,6 +1304,15 @@ def _cpu_adamw_step(
         states.append(state)
     weights = [_local(p).detach() for p in cpu]
     grads = [_local(p.grad) for p in cpu]
+    if (
+        moment_dtype == torch.bfloat16
+        and not amsgrad
+        and not group.get("maximize", False)
+        and os.environ.get("UNSLOTH_CPU_SR_NEAREST_MOMENTS", "0") != "1"
+    ):
+        # zoo's step rounds bfloat16 moments to nearest and the variance never decays: step them in float32 tiles.
+        _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed)
+        return [p for p in params if id(p) not in {id(q) for q in cpu}]
     exp_avgs = [_local(s["exp_avg"]) for s in states]
     exp_avg_sqs = [_local(s["exp_avg_sq"]) for s in states]
     max_sqs = [_local(s["max_exp_avg_sq"]) for s in states] if amsgrad else []

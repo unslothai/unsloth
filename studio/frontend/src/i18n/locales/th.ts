@@ -4765,6 +4765,7 @@ export const th = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4799,6 +4800,9 @@ export const th = {
         "เก็บเลเยอร์ตัวถอดรหัสไว้ใน RAM ของระบบและสตรีมแต่ละเลเยอร์ไปยัง GPU ก่อนที่จะทำงาน เพื่อให้เทรนโมเดลที่ใหญ่กว่า VRAM ด้วย LoRA ได้ อัตโนมัติจะย้ายออกน้อยที่สุดเท่าที่พอดี ส่วนการระบุจำนวนจะย้ายออกตามจำนวนนั้นพอดี ต้องเปิด Gradient Checkpointing",
       offloadOff: "ปิด",
       offloadAuto: "อัตโนมัติ",
+      ggufInt8Base: "ฐาน GGUF แบบ int8",
+      ggufInt8BaseTooltip: "LoRA บนไฟล์ GGUF: น้ำหนักฐานที่ตรึงไว้จะทำงานเป็น int8 เพื่อให้เทรนเร็วขึ้น ใช้ VRAM เพิ่มประมาณ 1 ไบต์ต่อน้ำหนัก โหมดอัตโนมัติจะเปิดเมื่อวัดแล้วว่าเร็วกว่าและสำเนาพอดีกับ VRAM ที่ว่าง",
+      ggufInt8On: "เปิด",
       offloadCount: "จำนวน",
       offloadVramBudget: "งบ VRAM (GiB)",
       offloadVramBudgetTooltip:

@@ -657,6 +657,14 @@ class TrainingStartRequest(BaseModel):
         2,
         description = "Offloaded layers fetched ahead of the one running ('auto' = measured)",
     )
+    gguf_int8_base: Literal["auto", "on", "off"] = Field(
+        "auto",
+        description = (
+            "LoRA on a GGUF file: run the frozen base GEMMs on Unsloth's rotated int8 kernels "
+            "(UNSLOTH_GGUF_LORA_INT8). 'auto' leaves it to Unsloth (on where it was measured faster and "
+            "free VRAM covers the int8 copy of the weights), 'on' whenever the GPU can run it, 'off' never"
+        ),
+    )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
     use_loftq: bool = Field(False, description = "Use LoftQ")
     use_dora: bool = Field(False, description = "Use DoRA")

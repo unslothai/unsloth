@@ -123,7 +123,8 @@ WINDOWS_HIP_PREBUILT_GFX_TARGETS = frozenset(
 WINDOWS_ROCM_FAMILY_GFX_LABELS = frozenset({"gfx103x", "gfx110x", "gfx120x"})
 
 # Vulkan beats HIP on these APUs; an allowlist because CDNA ships no Vulkan ICD.
-VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151"})
+# gfx1152 / gfx1153 (Krackan Point): no ROCm bundle; a gfx1150 one under HSA_OVERRIDE gave wrong output.
+VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
 # No ROCm torch wheel and no linux-rocm bundle covers these, so a HIP source build has no
 # rocBLAS kernels for them. Mirrors install_python_stack._LINUX_UNCOVERED_AMD_GFX.
@@ -10713,6 +10714,7 @@ def route_backend_request(
                 resolved_host.has_rocm
                 and not routed_host.has_rocm
                 and _should_prefer_vulkan_for_amd_igpu(resolved_host)
+                and not _should_auto_vulkan_for_amd_windows(resolved_host, published_repo)
             )
             else None
         ),

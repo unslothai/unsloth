@@ -4681,6 +4681,7 @@ export const ru = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Линейный",
@@ -4715,6 +4716,9 @@ export const ru = {
       offloadLayersTooltip: "Хранить слои декодера в оперативной памяти и передавать каждый на GPU непосредственно перед выполнением, чтобы модель больше видеопамяти обучалась с LoRA. Авто выгружает минимум необходимого, число выгружает ровно столько. Требуется gradient checkpointing.",
       offloadOff: "Выкл",
       offloadAuto: "Авто",
+      ggufInt8Base: "База GGUF в int8",
+      ggufInt8BaseTooltip: "LoRA на файле GGUF: замороженные базовые веса работают в int8 для более быстрого обучения. Занимает примерно 1 байт дополнительной VRAM на вес. Auto включает это там, где измерено ускорение и копия помещается в свободную VRAM.",
+      ggufInt8On: "Вкл.",
       offloadCount: "Число",
       offloadVramBudget: "Бюджет видеопамяти (ГиБ)",
       offloadVramBudgetTooltip: "Максимум видеопамяти для этого обучения. Авто выгружает столько слоёв, чтобы уложиться, и два обучения могут делить одну карту. Пусто: вся карта.",

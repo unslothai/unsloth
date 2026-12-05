@@ -147,19 +147,105 @@ def _zoo_sr():
     return sr
 
 
+Q8 = torch.uint8
+
+
 def _moment_dtype(sr, numel = 0):
-    """float32 moments when zoo's step takes them (bfloat16 ones round to nearest, so at beta2 = 0.999 the variance
-    never decays), unless UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS=bfloat16 or numel weights would then not leave 4 GiB of
-    host RAM (pinned bfloat16 master and gradient plus two float32 moments: 12 bytes each)."""
-    keep = os.environ.get(_ENV + "_MOMENTS", "").strip().lower() in ("bfloat16", "bf16")
-    if keep or not getattr(sr, "FLOAT32_MOMENTS", False):
+    """float32 moments if zoo's step takes them and RAM allows (12 bytes per element), else 8-bit blockwise.
+    bfloat16 is opt-in only: round-to-nearest bfloat16 moments freeze at beta2 = 0.999."""
+    asked = os.environ.get(_ENV + "_MOMENTS", "").strip().lower()
+    if asked in ("bfloat16", "bf16"):
         return torch.bfloat16
+    if asked in ("8bit", "int8", "uint8", "q8"):
+        return Q8
+    if not getattr(sr, "FLOAT32_MOMENTS", False):
+        return Q8
+    if asked in ("float32", "fp32"):
+        return torch.float32
     available = _host_available() if numel else None
-    return (
-        torch.float32
-        if available is None or numel * 12 + (4 << 30) <= available
-        else torch.bfloat16
-    )
+    return torch.float32 if available is None or numel * 12 + (4 << 30) <= available else Q8
+
+
+def _new_moment(shape, dtype):
+    if dtype == Q8:
+        from .cpu_adamw_lowmem import BLOCK
+        numel = math.prod(shape)
+        return (
+            _host_zeros((numel,), torch.uint8),
+            _host_zeros((-(-numel // BLOCK),), torch.float32),
+        )
+    return _host_zeros(shape, dtype)
+
+
+def _moment_dtype_of(moment):
+    return Q8 if isinstance(moment, tuple) else moment.dtype
+
+
+def _zero_moment(moment):
+    for t in moment if isinstance(moment, tuple) else (moment,):
+        t.zero_()
+
+
+def _q8_absmax(absmax, numel = None):
+    """float32 absmax per 256 of a saved 8-bit moment (torch's load may have cast it to the weight dtype)."""
+    return absmax.detach().to("cpu").reshape(-1).float()
+
+
+def _q8_codes(codes):
+    codes = codes.detach().to("cpu").reshape(-1)
+    return codes.round().to(torch.uint8) if codes.is_floating_point() else codes.to(torch.uint8)
+
+
+def _q8_values(codes, absmax, signed):
+    from .cpu_adamw_lowmem import q8_dequantize
+    codes = _q8_codes(codes)
+    return q8_dequantize(codes, _q8_absmax(absmax, codes.numel()), signed)
+
+
+def float_moments(entry):
+    """8-bit moments as float32 moments, for loaders other than the CPU step (torch's load would cast the codes)."""
+    if not isinstance(entry, dict) or not any(k + "_absmax" in entry for k in _MOMENTS):
+        return entry
+    out = {k: v for k, v in entry.items() if k not in tuple(m + "_absmax" for m in _MOMENTS)}
+    for key in _MOMENTS:
+        codes, absmax = entry.get(key), entry.get(key + "_absmax")
+        if torch.is_tensor(codes) and torch.is_tensor(absmax):
+            out[key] = _q8_values(codes.detach(), absmax.detach(), key == "exp_avg").view(
+                codes.shape
+            )
+    return out
+
+
+def _load_moment(moment, key, state, shape):
+    from .cpu_adamw_lowmem import q8_dequantize, q8_quantize
+
+    value = state.get(key)
+    if not torch.is_tensor(value):
+        return
+    signed = key == "exp_avg"
+    absmax = state.get(key + "_absmax")
+    if torch.is_tensor(absmax):
+        codes = _q8_codes(value)
+        absmax = _q8_absmax(absmax, codes.numel())
+        if isinstance(moment, tuple):
+            moment[0].copy_(codes)
+            moment[1].copy_(absmax)
+            return
+    value = value.detach().to("cpu").reshape(-1)
+    if not isinstance(moment, tuple) and not torch.is_tensor(absmax):
+        moment.copy_(value.reshape(shape))
+        return
+    # Format change in step-sized tiles: whole-weight float32 scratch would defeat the low-RAM fallback.
+    from .cpu_adamw_lowmem import _TILE, BLOCK
+
+    flat = None if isinstance(moment, tuple) else moment.view(-1)
+    for start in range(0, value.numel(), _TILE):
+        end = min(value.numel(), start + _TILE)
+        b0, b1 = start // BLOCK, -(-end // BLOCK)
+        if flat is not None:
+            flat[start:end].copy_(q8_dequantize(codes[start:end], absmax[b0:b1], signed))
+        else:
+            q8_quantize(value[start:end].float(), moment[0][start:end], moment[1][b0:b1], signed)
 
 
 def _native():
@@ -456,6 +542,7 @@ class CpuStepEngine:
         self._zoo_shim = _ZooOptimizer()
         self.sr_native_updates = 0
         self.sr_eager_updates = 0
+        self.lowmem_updates = 0
         self.master_resyncs = 0
         self.acc_dtype = None  # set by enable_accumulation()
         self._ring = None
@@ -502,8 +589,8 @@ class CpuStepEngine:
         s.master.copy_(p.detach())
         # Only a bfloat16 accumulator or the no-ring path reads s.grad: pinning one to drop it leaks host cache.
         s.grad = _pinned(p.shape, p.dtype) if self._own_grad_buffer() else None
-        s.exp_avg = _host_zeros(p.shape, self.moment_dtype)
-        s.exp_avg_sq = _host_zeros(p.shape, self.moment_dtype)
+        s.exp_avg = _new_moment(p.shape, self.moment_dtype)
+        s.exp_avg_sq = _new_moment(p.shape, self.moment_dtype)
         s.step = torch.zeros((), dtype = torch.float32, device = "cpu")
         s.coef = _pinned((1,), torch.float32)
         s.h2d_done = None
@@ -584,20 +671,18 @@ class CpuStepEngine:
 
     def reset_state(self, s):
         self._wait([s])
-        s.exp_avg.zero_()
-        s.exp_avg_sq.zero_()
+        _zero_moment(s.exp_avg)
+        _zero_moment(s.exp_avg_sq)
         s.step.zero_()
 
     def load_state(self, s, state):
         self._wait([s])
         # torch's own load_state_dict casts moments to the weight dtype: loading upcasts them to float32 again.
-        if s.exp_avg.dtype != self.moment_dtype:
-            s.exp_avg = _host_zeros(s.master.shape, self.moment_dtype)
-            s.exp_avg_sq = _host_zeros(s.master.shape, self.moment_dtype)
+        if _moment_dtype_of(s.exp_avg) != self.moment_dtype:
+            s.exp_avg = _new_moment(s.master.shape, self.moment_dtype)
+            s.exp_avg_sq = _new_moment(s.master.shape, self.moment_dtype)
         for key in _MOMENTS:
-            value = state.get(key)
-            if torch.is_tensor(value):
-                getattr(s, key).copy_(value.detach().reshape(s.master.shape))
+            _load_moment(getattr(s, key), key, state, s.master.shape)
         step = state.get("step")
         if step is not None:
             s.step.fill_(_float(step))
@@ -605,21 +690,27 @@ class CpuStepEngine:
     def state_of(self, s):
         """Live moments, like torch's state_dict (no second copy); _STATE_COPY=1 returns copies."""
         copy = os.environ.get(_ENV + "_STATE_COPY", "0").strip().lower() in _ON
-        return {
-            "step": s.step.clone(),
-            "exp_avg": s.exp_avg.clone() if copy else s.exp_avg,
-            "exp_avg_sq": s.exp_avg_sq.clone() if copy else s.exp_avg_sq,
-        }
+        out = {"step": s.step.clone()}
+        for key in _MOMENTS:
+            moment = getattr(s, key)
+            if isinstance(moment, tuple):
+                codes, absmax = moment
+                out[key] = (codes.clone() if copy else codes).view(s.master.shape)
+                out[key + "_absmax"] = absmax.clone() if copy else absmax
+            else:
+                out[key] = moment.clone() if copy else moment
+        return out
 
     def detach_state(self, s, state):
         """Copy moments aliasing s's own (its state_dict loaded back), which reset_state would zero first."""
-        own = {
-            getattr(s, key).untyped_storage().data_ptr()
-            for key in _MOMENTS
-            if torch.is_tensor(getattr(s, key, None))
-        }
-        out = dict(state)
+        own = set()
         for key in _MOMENTS:
+            moment = getattr(s, key, None)
+            for t in moment if isinstance(moment, tuple) else (moment,):
+                if torch.is_tensor(t):
+                    own.add(t.untyped_storage().data_ptr())
+        out = dict(state)
+        for key in _MOMENTS + tuple(k + "_absmax" for k in _MOMENTS):
             value = out.get(key)
             if torch.is_tensor(value) and value.untyped_storage().data_ptr() in own:
                 out[key] = value.clone()
@@ -1003,7 +1094,9 @@ class CpuStepEngine:
             amsgrad = False,
             maximize = False,
         )
-        if native is not None:
+        if isinstance(s.exp_avg, tuple) or s.exp_avg.dtype != torch.float32:
+            self.lowmem_updates = getattr(self, "lowmem_updates", 0) + 1
+        elif native is not None:
             self.sr_native_updates += 1
         else:
             self.sr_eager_updates += 1
@@ -1014,6 +1107,15 @@ class CpuStepEngine:
 
     def _sr_step(self, master, grad, exp_avg, exp_avg_sq, step, index, group, scale, native):
         sr = self._zoo
+        if isinstance(exp_avg, tuple) or exp_avg.dtype != torch.float32:
+            from .cpu_adamw_lowmem import adamw_lowmem_step_
+
+            beta1, beta2 = group["betas"]
+            adamw_lowmem_step_(
+                master, grad, exp_avg, exp_avg_sq, step, index, float(group["lr"]), float(beta1),
+                float(beta2), float(group["eps"]), float(group["weight_decay"]), self.seed, scale,
+            )  # fmt: skip
+            return
         if native is not None:
             step.add_(1)
             native(
@@ -1295,6 +1397,8 @@ class CpuOptimizerStep:
         state = self.optimizer.state.get(p)
         if state:
             s = self.engine.slot(p)
+            # Load hooks restore 8-bit moments as saved; detach so this state_dict does not alias the slot.
+            state = self.engine.detach_state(s, state)
             self.engine.resync_master(p)
             self.engine.reset_state(s)
             self.engine.load_state(s, state)
@@ -1530,6 +1634,60 @@ class CpuOptimizerStep:
 
         self._override("state_dict", state_dict)
         self._override("load_state_dict", load_state_dict)
+        self._hook_stock_load()
+
+    def _hook_stock_load(self):
+        optimizer = self.optimizer
+        stash = {}
+
+        def pre(_optimizer, state_dict):
+            stash.clear()
+            state = state_dict.get("state")
+            if not isinstance(state, dict):
+                return None
+            kept = {}
+            for index, entry in state.items():
+                raw = {}
+                if isinstance(entry, dict):
+                    for key in _MOMENTS:
+                        if torch.is_tensor(entry.get(key + "_absmax")):
+                            raw[key] = entry[key]
+                            raw[key + "_absmax"] = entry[key + "_absmax"]
+                if raw:
+                    stash[index] = raw
+                    entry = {k: v for k, v in entry.items() if k not in raw}
+                kept[index] = entry
+            if not stash:
+                return None
+            stash["_saved"] = [i for g in state_dict.get("param_groups", []) for i in g["params"]]
+            return dict(state_dict, state = kept)
+
+        def post(_optimizer):
+            saved = stash.pop("_saved", None)
+            if saved is None:
+                return
+            params = [p for g in _optimizer.param_groups for p in g["params"]]
+            for index, raw in stash.items():
+                if index in saved:
+                    p = params[saved.index(index)]
+                    if id(p) not in self.owned:
+                        raw = {
+                            k: (
+                                v.to(dtype = p.dtype, device = p.device)
+                                if p.is_floating_point()
+                                else v.to(p.device)
+                            )
+                            for k, v in float_moments(raw).items()
+                        }
+                    _optimizer.state[p].update(raw)
+            stash.clear()
+
+        for register, hook in (
+            (getattr(optimizer, "register_load_state_dict_pre_hook", None), pre),
+            (getattr(optimizer, "register_load_state_dict_post_hook", None), post),
+        ):
+            if register is not None:
+                self._handles.append(register(hook))
 
     def _load(self, load, state_dict, *args, **kwargs):
         self.engine.wait_all()
@@ -1537,6 +1695,7 @@ class CpuOptimizerStep:
         mine = {ids[k]: k for k in self.owned if k in ids}
         state = dict(state_dict.get("state", {}))
         taken = {i: state.pop(i) for i in list(state) if i in mine}
+        state = {i: float_moments(v) for i, v in state.items()}
         result = load(dict(state_dict, state = state), *args, **kwargs)
         for key, p in self.owned.items():
             if adam_kind(self.optimizer, self._group(p)) != "adamw":

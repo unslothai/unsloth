@@ -875,6 +875,14 @@
       "reason": "mapper.py from unsloth main is parsed as data with ast (tables and literal strings only), never imported or executed."
     },
     {
+      "file": "unsloth/models/portable_resume.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "2ad0b8ad4014da72",
+      "count": 1,
+      "reason": "Fallback when unsloth.optimizers cannot be imported: loads the shipped sibling optimizers/adamw_4bit.py under a literal module name, path built from __file__, to dequantize AdamW4bit state on resume."
+    },
+    {
       "file": "unsloth/models/rl.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -961,6 +969,14 @@
       "digest": "0debdf89a999329f",
       "count": 1,
       "reason": "Standalone fallback when loaded without its package (tests): loads the sibling own_8bit.py beside this shipped file under a literal module name, path built from __file__."
+    },
+    {
+      "file": "unsloth/optimizers/bf16_stochastic_rounding.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "78b864cf6acb1555",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the shipped sibling cpu_adamw_lowmem.py under a literal module name, path built from __file__, for the low-RAM CPU AdamW step."
     },
     {
       "file": "unsloth/optimizers/flash_adamw.py",

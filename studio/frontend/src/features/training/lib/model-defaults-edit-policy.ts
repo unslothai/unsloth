@@ -30,6 +30,7 @@ export const MODEL_DEFAULT_STATE_KEYS = [
   "offloadVramGb",
   "offloadVramGbPerDevice",
   "prefetchDepth",
+  "ggufInt8Base",
   "visionImageSize",
   "enableWandb",
   "wandbProject",

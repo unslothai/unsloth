@@ -2430,6 +2430,7 @@ async def _admit_training_request(
         "offload_vram_gb": request.offload_vram_gb,
         "offload_vram_gb_per_device": request.offload_vram_gb_per_device,
         "prefetch_depth": request.prefetch_depth,
+        "gguf_int8_base": request.gguf_int8_base,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,

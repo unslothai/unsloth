@@ -222,6 +222,7 @@ def detect_host(max_age_s: float = 5.0) -> dict:
         "pins_gpu_ids": _mask_takes_gpu_ids(),
         "transformers": _transformers_version(),
         "torch": _torch_version(),
+        "host_available_gb": _host_available_gb(),
     }
     with _HOST_LOCK:
         _HOST_CACHE.update(at = time.monotonic(), value = host)
@@ -234,6 +235,14 @@ def _mask_takes_gpu_ids() -> bool:
         return bool(hw._get_parent_visible_gpu_spec().get("supports_explicit_gpu_ids", True))
     except Exception:  # noqa: BLE001 -- the same default as the /start check
         return True
+
+
+def _host_available_gb() -> Optional[float]:
+    try:
+        import psutil
+        return round(psutil.virtual_memory().available / (1024**3), 2)
+    except Exception:  # noqa: BLE001 -- unknown host RAM keeps a streamed DDP run off
+        return None
 
 
 def _torch_version() -> tuple:
@@ -308,6 +317,7 @@ def model_facts(
         "quant_method": None,
         "adapter": False,
         "safetensors": None,
+        "weights_gb": None,
     }
     try:
         required_gb, meta = hw.estimate_required_model_memory_gb(
@@ -325,6 +335,9 @@ def model_facts(
     except Exception:  # noqa: BLE001 -- an unestimable model plans without a size
         required_gb, meta = None, {}
     facts["required_gb"] = None if required_gb is None else round(float(required_gb), 2)
+    weights_gb = (meta.get("vram_breakdown") or {}).get("model_weights_gb")
+    if isinstance(weights_gb, (int, float)) and weights_gb > 0:
+        facts["weights_gb"] = float(weights_gb)
     for key, value in (meta.get("vram_breakdown") or {}).items():
         if key.startswith("min_per_gpu_") and value is not None:
             facts["per_gpu_gb"][int(key.rsplit("_", 1)[1])] = float(value)
@@ -654,10 +667,32 @@ def _single_process_feature(request: dict) -> Optional[str]:
     for key, label in _SINGLE_PROCESS_FEATURES:
         if request.get(key):
             return label
-    offload = request.get("offload_layers")
-    if offload not in (None, 0, "0", "", False):
-        return "Offload layers (block swap)"
     return None
+
+
+_OFFLOAD_LABEL = "Offload layers (block swap)"
+
+
+def _offload_layers(request: dict):
+    """The run's offload_layers ("auto" or a layer count), None when off."""
+    offload = request.get("offload_layers")
+    if offload in (None, 0, "0", "", False):
+        return None
+    if isinstance(offload, str) and offload.strip().isdigit():
+        return int(offload.strip())
+    return offload
+
+
+def _offload_refusal(mode: str, sizes: Optional[dict] = None) -> Optional[str]:
+    """Why `mode` cannot stream layers from host RAM: only DDP can (Core's RULES refuse FSDP2 / EP block swap)."""
+    if mode == DDP:
+        return None
+    if mode == CUSTOM and sizes is not None:
+        if not sizes.get("fsdp") and all(
+            int(sizes.get(a) or 1) == 1 for a in ("tp", "pp", "cp", "ep")
+        ):
+            return None
+    return f"{_OFFLOAD_LABEL} trains in one process or with DDP; use One GPU, Layer split or DDP."
 
 
 _BARE_FLAGS = ("fsdp", "fsdp2")
@@ -910,6 +945,7 @@ def _core_check(
             four_bit_lists
             and str(model.get("family") or "") in getattr(caps, "_EP_EVEN_4BIT_FAMILIES", {})
         ),
+        "block_swap": _offload_layers(request) is not None,
     }
     query = caps.Query(**{k: v for k, v in values.items() if k in fields and v is not None})
     try:
@@ -1033,6 +1069,12 @@ def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tupl
     return (ep, round(ep_need, 2)) if _fits(ep_need, gpus) else (None, None)
 
 
+# Core's parallel_auto streamed-DDP limits.
+_OFFLOAD_MAX_SHARE = 0.5
+_OFFLOAD_HOST_FACTOR = 1.5
+_OFFLOAD_HOST_RESERVE_GB = 4.0
+
+
 def _usable_gpus(host: dict, gpu_ids: Optional[list]) -> list:
     rows = list(host.get("gpus") or [])
     if not gpu_ids:
@@ -1058,6 +1100,7 @@ def _mode_rows(host: dict, model: Optional[dict], request: dict, gpus: list) -> 
     multi_reason = host.get("multi_process_reason")
     feature = _single_process_feature(request)
     min_per_rank = _ep_min_per_rank(model or {}, request)
+    offload = _offload_layers(request)
     for mode in MODES:
         reason = None
         if mode == LAYER_SPLIT and host.get("device") not in ("cuda", "rocm", "xpu"):
@@ -1073,6 +1116,8 @@ def _mode_rows(host: dict, model: Optional[dict], request: dict, gpus: list) -> 
                 )
             elif feature:
                 reason = f"{feature} train in one process; use One GPU or Layer split."
+            elif offload is not None and mode != CUSTOM and _offload_refusal(mode):
+                reason = _offload_refusal(mode)
             elif mode == EP and model is not None and not model.get("is_moe"):
                 reason = "Expert parallel needs a mixture-of-experts model."
         min_gpus = 1 if mode in (AUTO, SINGLE) else 2
@@ -1156,6 +1201,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
     notes: list = []  # host facts, shown muted; warnings are risks of this run
     feature = _single_process_feature(request)
     min_per_rank = _ep_min_per_rank(model, request)
+    offload = _offload_layers(request)
     multi_reason = host.get("multi_process_reason") or (
         f"{feature} train in one process." if feature else None
     )
@@ -1242,6 +1288,56 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             return _legacy("The model size could not be estimated, so Studio keeps one process.")
         world = len(gpus)
         largest = max(gpus, key = lambda g: (g["free_gb"], -g["index"]))
+        if offload is not None:
+            # Mirrors Core's parallel_auto._offload_plan; otherwise one process, as before.
+            ddp = bool(core.get(DDP)) and model.get("mode") != "full"
+            if ddp:
+                try:
+                    _core_check(
+                        _sizes_for(DDP, world), model, host, {**request, "parallel_mode": DDP}, gpus
+                    )
+                except ParallelPlanError:
+                    ddp = False
+            if ddp and _fits(need, gpus):
+                return _result(
+                    DDP,
+                    gpus,
+                    f"The model needs about {need:.1f} GB per GPU and every GPU has room, so each GPU trains a "
+                    "full copy (DDP), offloading layers only as you asked.",
+                    _spec_for(DDP, world, None),
+                )
+            # Core loads only dense / bitsandbytes layers to host (parallel_auto._checkpoint_block_swap_refusal).
+            streams = model.get("quant_method") in (None, "bitsandbytes") and not (
+                model.get("quant_method") == "bitsandbytes"
+                and "falcon_h1" in str(model.get("family") or "")
+            )
+            if ddp and streams and isinstance(offload, int) and not isinstance(offload, bool):
+                return _result(
+                    DDP,
+                    gpus,
+                    f"Offload layers keeps the same {offload} decoder layers in host RAM on every GPU, so each "
+                    "GPU trains a copy (DDP); FSDP2 cannot stream layers.",
+                    _spec_for(DDP, world, None),
+                )
+            if ddp and streams and not (host.get("pins_gpu_ids", True) and _fits(need, [largest])):
+                over = need - min(g["free_gb"] for g in gpus) * _FIT_MARGIN
+                weights = model.get("weights_gb")
+                ram = host.get("host_available_gb")
+                if (
+                    isinstance(weights, (int, float))
+                    and 0 < over <= _OFFLOAD_MAX_SHARE * weights
+                    and isinstance(ram, (int, float))
+                    and ram >= world * (_OFFLOAD_HOST_FACTOR * over + _OFFLOAD_HOST_RESERVE_GB)
+                ):
+                    return _result(
+                        DDP,
+                        gpus,
+                        f"The model needs about {need:.1f} GB, {_too_big(need, largest, host)}; each GPU "
+                        f"streams about {max(over, 0.1):.1f} GB of layers from host RAM and trains a copy (DDP with "
+                        "offload layers).",
+                        _spec_for(DDP, world, None),
+                    )
+            return _legacy(f"{_OFFLOAD_LABEL} keeps this run in one process.")
         # DDP first: it has no per-layer all-to-all (OLMoE-1B-7B, 2 GPUs: DDP 240 s, ep 570 s).
         if _fits(need, gpus) and core.get(DDP):
             try:
@@ -1389,6 +1485,13 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         if requested == CUSTOM
         else _sizes_for(requested, world, experts, min_per_rank)
     )
+    if offload is not None and _offload_refusal(requested, sizes):
+        raise ParallelPlanError(
+            "parallel_feature",
+            requested,
+            _offload_refusal(requested, sizes),
+            'parallel_mode "ddp", "single" or "layer_split"',
+        )
     if requested == CUSTOM:
         core = host.get("core") or {}
         for axis, mode in (("ep", EP), ("tp", TP), ("pp", PP), ("cp", CP)):
@@ -1409,7 +1512,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             f"{experts} routed experts: expert parallel over {sizes['ep']} GPUs ({experts // sizes['ep']} experts "
             f"each) x {world // sizes['ep']} replicas, so no GPU holds only padding experts."
         )
-    if requested == DDP and need is not None and not _fits(need, gpus):
+    if requested == DDP and need is not None and not _fits(need, gpus) and offload is None:
         warnings.append(
             f"The model needs about {need:.1f} GB per GPU, which may not fit; FSDP2 shards it."
         )

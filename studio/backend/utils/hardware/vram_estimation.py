@@ -58,6 +58,8 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, float] = {
     "paged_ademamix_8bit": 5,
     "sgd": 4,
     "muon": 4,
+    # Priced like muon: the flat rate also covers embeddings / lm_head, which still take AdamW's two moments.
+    "muon_8bit": 4,
 }
 
 # Multipliers are fractions of num_layers; LoRA frozen layers skip storage, ~1 in flight.
