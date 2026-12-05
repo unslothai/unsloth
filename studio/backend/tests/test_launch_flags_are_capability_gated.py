@@ -177,6 +177,35 @@ class TestASuccessfulProbeIsAuthoritative:
         assert caps["flash_attn_takes_value"] is False
 
 
+@pytest.mark.parametrize(
+    "help_text,returncode,standalone_fit,spec_default",
+    [
+        # ik_llama indents all options and exits 1 after printing its full help.
+        (
+            "usage: llama-server [options]\n  --fit     automatically fit tensors\nserver:\n",
+            1,
+            True,
+            False,
+        ),
+        (
+            "  --fit     automatically fit tensors\nserver:\n  --spec-default    use defaults",
+            1,
+            True,
+            True,
+        ),
+        ("-fit,  --fit [on|off]     auto fit\n--spec-default    use defaults", 0, False, True),
+        ("-fit,  --fit [on|off]     auto fit", 0, False, False),
+        ("partial output", 1, False, True),
+    ],
+)
+def test_fit_and_spec_default_dialects(
+    tmp_path, monkeypatch, help_text, returncode, standalone_fit, spec_default
+):
+    caps = probe(tmp_path, monkeypatch, help_text, returncode)
+    assert caps["standalone_fit"] is standalone_fit
+    assert caps["supports_spec_default"] is spec_default
+
+
 class TestFlashAttentionValueForm:
     """The value form is the part that actually breaks an older binary."""
 

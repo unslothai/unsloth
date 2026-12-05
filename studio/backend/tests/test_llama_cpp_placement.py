@@ -294,6 +294,32 @@ def test_vulkan_fit_and_mtp_drafter_follow_placement_owner(
     assert ("-dev=Vulkan0" in cmd) is user_device_survives
 
 
+@pytest.mark.parametrize(
+    "use_fit,extra_args,expected_fit",
+    [
+        (True, [], True),
+        (False, [], False),
+        (True, ["--fit", "off"], False),
+        (False, ["-fit", "on"], True),
+    ],
+)
+def test_standalone_fit_server_launch(tmp_path, use_fit, extra_args, expected_fit):
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 8000, 8000)])
+    backend._select_gpus = lambda *a, **kw: (None, True) if use_fit else ([0], False)
+    backend.probe_server_capabilities = lambda _binary = None: {
+        "standalone_fit": True,
+        "supports_spec_default": False,
+    }
+    cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
+    assert cmd.count("--fit") == int(expected_fit)
+    if expected_fit:
+        at = cmd.index("--fit") + 1
+        assert at == len(cmd) or cmd[at].startswith("-")
+    assert "-fit" not in cmd
+    assert "--spec-default" not in cmd
+    assert cmd[cmd.index("--flash-attn") + 1] == "on"
+
+
 @pytest.mark.parametrize("use_fit", [False, True])
 def test_dspark_composed_argv_respects_placement_fit_decision(tmp_path, use_fit):
     backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 24_000, 24_000)])
