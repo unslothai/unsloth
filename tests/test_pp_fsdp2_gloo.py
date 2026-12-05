@@ -30,6 +30,13 @@ ARCHS = {
     "qwen3": (QWEN3, {}),
     "gemma3": (GEMMA3, {"num_attention_heads": 4, "num_key_value_heads": 2}),
 }
+# A carried MoE family with its router aux loss off (Unsloth's GRPO default): pp x dp needs no carry.
+MOE_ARCHS = {
+    "qwen3_moe_aux_off": (
+        "trl-internal-testing/tiny-Qwen3MoeForCausalLM",
+        {"output_router_logits": False, "router_aux_loss_coef": 0.0},
+    ),
+}
 _LOCAL_CONFIG = False
 N_LAYERS = 6
 STEPS = 3
@@ -176,7 +183,7 @@ def _case_compose(
     from torch.distributed.device_mesh import init_device_mesh
 
     native = _native()
-    repo, overrides = ARCHS[arch]
+    repo, overrides = {**ARCHS, **MOE_ARCHS}[arch]
     names = tuple(dims)
     mesh = init_device_mesh("cpu", tuple(dims.values()), mesh_dim_names = names)
     dp = dims.get("dp", 1)
@@ -250,6 +257,13 @@ def _case_compose(
         opt.step()
         opt.zero_grad(set_to_none = True)
         losses.append(float(loss))
+    moe = {"ctx_moe": pp.ctx.moe is not None, "guarded": pp.ctx.uncarried_moe is not None}
+    if arch in MOE_ARCHS:
+        # Turned on after the split (TRL >= 1.x does): refused, as pp does not carry it on a dp x pp mesh.
+        inner = pp.ctx.uncarried_moe
+        inner.config.output_router_logits, inner.router_aux_loss_coef = True, 0.01
+        moe["refused"] = _raised(lambda: ppn._refuse_uncarried_router_aux(pp.ctx, {}))
+        inner.config.output_router_logits, inner.router_aux_loss_coef = False, 0.0
     pp.save_adapter(os.path.join(tmp, "pp"))
     dist.barrier()
     placements = {
@@ -272,6 +286,7 @@ def _case_compose(
         "stage_root_fsdp": isinstance(pp.module, FSDPModule),
         "placements": placements,
         "refusals": refusals,
+        "moe": moe,
         "stage": pp.stage_index,
         "saved_ref": load_file(os.path.join(tmp, "ref", "adapter_model.safetensors"))
         if rank == 0
@@ -565,6 +580,18 @@ def test_pp2_x_fsdp2_dp2_matches_one_process(arch):
         grad_rel = GRAD_ATOL_REL[arch],
         l2_rel = GRAD_L2_REL[arch],
     )
+
+
+def test_pp2_x_fsdp2_dp2_moe_with_aux_off_matches_one_process():
+    """A carried MoE family (Qwen3-MoE) with its router aux loss off used to be refused under pp x dp (the stage kept
+    its aux carry context). Split for pp x dp it now carries nothing, trains like one process, and refuses once the
+    aux loss is turned on after the split."""
+    dims = {"pp": 2, "dp": 2}
+    results = _spawn("compose", arch = "qwen3_moe_aux_off", dims = dims)
+    _check(results, dims)
+    for rank, res in enumerate(results):
+        assert res["moe"]["ctx_moe"] is False and res["moe"]["guarded"] is True, (rank, res["moe"])
+        assert "pp-only mesh" in (res["moe"]["refused"] or ""), (rank, res["moe"])
 
 
 def test_pp2_x_fsdp2_dp2_1f1b_sharded_layout_matches_one_process():

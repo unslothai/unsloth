@@ -1220,6 +1220,12 @@ def _refuse_uncarried_router_aux(ctx, kwargs):
         requested = getattr(ctx, "output_router_logits", None)
     if not _router_aux_off(inner, text, requested):
         what = f"output_router_logits is on with router_aux_loss_coef = {_router_aux_coef_of(inner, text)}"
+        if getattr(ctx, "uncarried_composed", False):
+            raise ValueError(
+                f"Unsloth: pipeline parallelism split {type(inner).__name__} (mixture-of-experts) for pp x dp / pp x "
+                f"tp with its router auxiliary loss off, but {what}: the loss is carried between stages on a "
+                "pp-only mesh only. Turn it off (router_aux_loss_coef = 0.0 in SFTConfig) or run pp alone."
+            )
         schedule = getattr(ctx, "uncarried_schedule", None)
         if schedule is not None:
             raise ValueError(
@@ -1881,6 +1887,9 @@ class _StageContext:
         self.uncarried_moe = None
         self.uncarried_schedule = (
             None  # an aux-off split on a schedule that does not carry the aux loss
+        )
+        self.uncarried_composed = (
+            False  # an aux-off split for pp x dp / pp x tp (carried on a pp-only mesh only)
         )
         self.ple = None
         self.ple_input = None
@@ -3655,9 +3664,11 @@ def apply_pipeline_parallel(
     parts = _find_parts(model)
     moe = _refuse_unsupported(model, parts, text_only = config.text_only)
     aux_off_route = False
+    # pp x dp / pp x tp: the aux loss is carried on a pp-only mesh only (the stage context refuses composing).
+    composed = dist.is_initialized() and pp != dist.get_world_size()
     if (
         moe is not None
-        and (schedule not in _PP_MOE_AUX_SCHEDULES or stages_per_rank != 1)
+        and (schedule not in _PP_MOE_AUX_SCHEDULES or stages_per_rank != 1 or composed)
         and _router_aux_off(parts.inner, _text_config(model))
     ):
         # Aux off: nothing to carry here; the stage forward refuses if it is turned on after the split.
@@ -3771,6 +3782,7 @@ def apply_pipeline_parallel(
             parts.inner if aux_off_route else _uncarried_moe_owner(model, parts)
         )
         pp_stage.ctx.uncarried_schedule = schedule if aux_off_route else None
+        pp_stage.ctx.uncarried_composed = bool(aux_off_route and composed)
     if moe is not None:
         # This stage's routers report their logits into the context while its forward runs.
         pp_stage.ctx.moe = moe

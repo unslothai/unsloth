@@ -264,12 +264,13 @@ RULES = (
     ),
     Rule(
         "pp x schedule",
-        "interleaved1f1b with data / tensor / context parallel",
+        "interleaved1f1b with sharded (FSDP2) data / tensor / context parallel",
         lambda q: q.pp > 1
         and q.pp_schedule == "interleaved1f1b"
-        and (q.dp > 1 or q.tp > 1 or q.cp > 1),
-        "interleaved1f1b is proven on a pp-only mesh",
-        "pp_schedule=1f1b, or run pp alone",
+        and ((q.dp > 1 and q.fsdp2) or q.tp > 1 or q.cp > 1),
+        "interleaved1f1b is proven on a pp-only mesh and with replicated (DDP-style) data parallel; an FSDP2 root "
+        "must be one stage's module",
+        "pp_schedule=1f1b, UNSLOTH_FSDP2=0 for the dp replicas, or run pp alone",
     ),
     # Kept: flex backward cannot run on CPU (no parity evidence) and generic would lose block sparsity. Inkling 2's
     # own flex (models/inkling2_flex.py) is the exception: its Ulysses path builds the mask over the whole sequence
