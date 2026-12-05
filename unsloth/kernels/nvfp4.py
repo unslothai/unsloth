@@ -772,12 +772,16 @@ def _gemv_env():
     return _GEMV_ENV
 
 
+_DECLINED = None  # (rows, weight) guards from .utils, which imports this module
+
+
 def _gemv_declined(X, packed, scale, global_scale):
-    from .utils import _shim_rows_declined
-    return _shim_rows_declined(X) or any(
-        type(t) is not torch.Tensor and type(t) is not torch.nn.Parameter
-        for t in (packed, scale, global_scale)
-    )
+    global _DECLINED
+    if _DECLINED is None:
+        from .utils import _shim_rows_declined, _shim_weight_declined
+        _DECLINED = (_shim_rows_declined, _shim_weight_declined)
+    rows, weight = _DECLINED
+    return rows(X) or weight(packed) or weight(scale) or weight(global_scale)
 
 
 def _gemv_ok(X, packed, scale, global_scale):
@@ -803,8 +807,7 @@ def _gemv_ok(X, packed, scale, global_scale):
             cap = min(cap, _GEMV_OLD_TRITON_MAX_ROWS)
     if not (0 < rows <= cap):
         return False
-    # The raw launch reads data pointers: fake / functional / proxy-traced tensors, forward AD and functorch take
-    # the dispatched route, and their launcher rejection is never remembered as a broken tile.
+    # Fake / traced / functorch tensors have no real pointer: a launch failure would be remembered as a broken tile.
     if _gemv_declined(X, packed, scale, global_scale):
         return False
     if _GEMV_BROKEN and _gemv_key(X, rows, packed, scale, global_scale) in _GEMV_BROKEN:

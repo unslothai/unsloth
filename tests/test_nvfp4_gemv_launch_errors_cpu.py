@@ -118,3 +118,23 @@ def test_spark_default_route_takes_the_gemv_to_8_rows(N, monkeypatch, rows, gemv
     except Exception as error:
         pytest.skip(f"fake CUDA tensors unavailable: {error!r}")
     assert N._gemv_ok(*operands) is gemv
+
+
+def test_declined_only_for_tensors_without_a_real_pointer(N):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    X, packed, scale, global_scale = (
+        torch.empty(2, 4),
+        torch.empty(4, 2),
+        torch.empty(4, 1),
+        torch.empty(1),
+    )
+    assert not N._gemv_declined(
+        X, torch.nn.Parameter(packed, requires_grad = False), scale, global_scale
+    )
+    with FakeTensorMode() as mode:
+        fake = mode.from_tensor(scale)
+    assert N._gemv_declined(X, packed, fake, global_scale)
+    assert torch.func.vmap(lambda g: torch.tensor(N._gemv_declined(X, packed, scale, g)))(
+        global_scale[None]
+    )
