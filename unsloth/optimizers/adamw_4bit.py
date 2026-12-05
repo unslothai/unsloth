@@ -187,6 +187,24 @@ def _step_4bit_torch(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqr
         p.copy_(work)
 
 
+_NATIVE_CPU_STEP = []
+
+
+def _native_cpu_step(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
+    """unsloth_zoo's fused C++ step, same results as _step_4bit_torch; False (torch path) when unavailable."""
+    if not _NATIVE_CPU_STEP:
+        try:
+            from unsloth_zoo.cpu.stochastic_rounding_native import native_adamw4bit_step
+        except Exception:
+            native_adamw4bit_step = None
+        _NATIVE_CPU_STEP.append(native_adamw4bit_step)
+    step = _NATIVE_CPU_STEP[0]
+    if step is None:
+        return False
+    cols = _cols(p) if "v_col" in st else 0
+    return step(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed, cols)
+
+
 def _step_32bit_torch(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
     gg = g.float()
     m.mul_(b1).add_(gg, alpha = 1.0 - b1)
@@ -325,6 +343,7 @@ class AdamW4bit(torch.optim.Optimizer):
         self._use_triton = os.environ.get("UNSLOTH_ADAMW_4BIT_TRITON", "1") != "0"
         self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
         self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
+        self.native_cpu_calls = 0  # engagement count
 
     def _quantized(
         self,
@@ -391,8 +410,12 @@ class AdamW4bit(torch.optim.Optimizer):
                 _step_32bit_torch(p, g, st["exp_avg"], st["exp_avg_sq"], b1, b2, eps, wd_factor,
                                   step_size, inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
             return
-        _step_4bit_torch(p, g, st, self._table_on(p.device), b1, b2, eps, wd_factor, step_size,
-                         inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
+        table, seed = self._table_on(p.device), self._seed(st["step"], index)
+        if p.device.type == "cpu" and _native_cpu_step(p, g, st, table, b1, b2, eps, wd_factor, step_size,
+                                                        inv_sqrt_bc2, seed):  # fmt: skip
+            self.native_cpu_calls += 1
+            return
+        _step_4bit_torch(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed)
 
     def _step_launch(self, items):
         from ..kernels.adamw_4bit import MultiTensorPlan4bit
