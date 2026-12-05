@@ -3368,7 +3368,7 @@ class InferenceOrchestrator:
                 # A plain turn carries no catalogue to read; the route answered for it.
                 tools_withheld = tool_loop and _memory_tool_withheld(thread_id, tools),
             )
-            sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
+            sticky, sticky_is_checkpoint, sticky_manual = (
                 _sticky_compaction_details(
                     thread_id,
                     request_branch,
@@ -3377,7 +3377,7 @@ class InferenceOrchestrator:
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 if replay_boundary
-                else (0, False, False, False)
+                else (0, False, False)
             )
             fit_kwargs = dict(
                 max_tokens = fit_max_tokens,
@@ -3390,7 +3390,6 @@ class InferenceOrchestrator:
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = sticky_is_checkpoint,
                 sticky_manual = sticky_manual,
-                sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = request_branch,
                 force_reset = force_reset,
                 **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
