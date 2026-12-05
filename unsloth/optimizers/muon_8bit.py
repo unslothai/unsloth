@@ -82,7 +82,10 @@ if triton is not None:
     @triton.jit(do_not_specialize = ["N", "NB", "SEED", "OFFSET"])
     def _q8_kernel(
         G, Q, S, X, N, NB, SEED, OFFSET, BETA, ONE_MINUS_BETA,
-        NESTEROV: tl.constexpr, WRITE_X: tl.constexpr, SR: tl.constexpr, BLOCK: tl.constexpr,
+        NESTEROV: tl.constexpr,  # compile-time: drops the lookahead branch when False
+        WRITE_X: tl.constexpr,  # compile-time: drops the update store when False
+        SR: tl.constexpr,  # compile-time: stochastic vs round-to-nearest rounding
+        BLOCK: tl.constexpr,  # tl.arange extent, one fixed value per process
     ):  # fmt: skip
         pid = tl.program_id(0)
         mat = pid // NB
@@ -139,6 +142,7 @@ def _kernel_ok(device):
                 _q8_kernel[(1,)](
                     g, q, s, x, 6, 1, 1 << 30, 0, 0.5, 0.5,
                     NESTEROV = True, WRITE_X = True, SR = False, BLOCK = BLOCK,
+                    enable_fp_fusion = True,
                 )  # fmt: skip
                 torch.cuda.synchronize(device)
             _OK[key] = bool(q.eq(127).all().item()) and abs(float(s[0, 0]) - 0.5) < 1e-6
@@ -225,6 +229,7 @@ def q8_update(
                 grad, codes, absmax, target, n, absmax.shape[1], seed & 0x7FFFFFFF, block_offset,
                 float(beta), float(1 - beta),
                 NESTEROV = bool(nesterov), WRITE_X = True, SR = sr, BLOCK = BLOCK,
+                enable_fp_fusion = True,
             )  # fmt: skip
         return target
     gen = _generator(grad.device, seed + block_offset * 0x632BE59BD9B4E019) if sr else None
