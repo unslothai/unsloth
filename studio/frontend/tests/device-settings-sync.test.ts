@@ -426,6 +426,21 @@ test("a field the account record lacks keeps this browser's value", async () => 
   assert.equal(chat.generationStatsUpdates, "realtime");
 });
 
+test("a choice the account record lacks is sent once, so other devices get it", async () => {
+  freshBrowser();
+  useChatPreferencesStore.setState({ generationStatsUpdates: "realtime" });
+  account = { ...empty, saved: true, chat: { sendShortcut: "mod-enter" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  useChatPreferencesStore.getState().setShowReplyTimes(true);
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { chat: { generationStatsUpdates: "realtime" } },
+    { chat: { showReplyTimes: true } },
+  ]);
+});
+
 test("a load that lands after this tab switched accounts applies nothing", async () => {
   freshBrowser();
   store.set(BROWSER_ACCOUNT_KEY, "account:u1:alice");

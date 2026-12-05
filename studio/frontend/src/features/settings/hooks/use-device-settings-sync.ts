@@ -268,11 +268,18 @@ export function startClientPreferencesSync(): () => void {
       }
       applying = false;
       for (const section of PENDING_SECTIONS) {
-        if (
-          remote[all[section].field] == null &&
-          !same(last[section], all[section].fallback)
-        )
-          touch(section);
+        const value = remote[all[section].field];
+        const local = last[section];
+        const fallback = all[section].fallback;
+        if (value == null) {
+          if (!same(local, fallback)) touch(section);
+        } else if (isPrefs(value) && isPrefs(local) && isPrefs(fallback)) {
+          // A choice the record lacks is sent once; a later edit sends only its own field.
+          const missing = Object.keys(local).filter(
+            (key) => value[key] == null && !same(local[key], fallback[key]),
+          );
+          if (missing.length > 0) touch(section, withStyle(missing, local));
+        }
       }
       if (PENDING_SECTIONS.some((section) => touched[section] !== false)) pushAll();
     })
