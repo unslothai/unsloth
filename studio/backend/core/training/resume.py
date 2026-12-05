@@ -255,7 +255,7 @@ def _has_model_state(path: Path) -> bool:
 _RANK_STATE_DIRS = ("unsloth_tp", "unsloth_ep")
 
 
-# Core writes the rank set beside the rank files once every rank wrote its own (tp_native.RANK_INVENTORY).
+# tp_native.RANK_INVENTORY
 _RANK_INVENTORY = "ranks.json"
 
 
@@ -286,7 +286,6 @@ def _has_rank_optimizer_state(path: Path) -> bool:
             world = inventory.get("world")
             if not isinstance(world, int) or isinstance(world, bool) or world < 1:
                 continue
-            # Every rank of the saving run, not just a contiguous prefix: a lost last rank fails the resume.
             expected = [f"rank{i:05d}.pt" for i in range(world)]
         else:
             expected = [f"rank{i:05d}.pt" for i in range(len(files))]
@@ -300,7 +299,7 @@ def _has_rank_optimizer_state(path: Path) -> bool:
 _DCP_OPTIMIZER_DIR = "optimizer_dcp"
 
 
-# Core lists every shard file and its size here before a complete copy is swapped in (fsdp2_native.DCP_INVENTORY).
+# fsdp2_native.DCP_INVENTORY
 _DCP_INVENTORY = "unsloth_dcp_files.json"
 
 

@@ -7176,8 +7176,7 @@ def _ckpt_path(directory, rank):
     return os.path.join(directory, _CKPT_DIR, f"rank{rank:05d}.pt")
 
 
-# Beside the rank files, written by rank 0 once every rank wrote its own: the rank set a resume needs, so a
-# checkpoint that lost a rank file (the last one included) reads as incomplete (Studio's resume check).
+# The rank set a resume needs: a checkpoint missing any listed rank file reads as incomplete (Studio's check).
 RANK_INVENTORY = "ranks.json"
 
 
@@ -7461,9 +7460,9 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
             _atomic_torch_save(scheduler.state_dict(), os.path.join(output_dir, SCHEDULER_NAME))
+        _write_rank_inventory(output_dir, _CKPT_DIR)
 
     _agree_write(write)
-    _write_rank_inventory(output_dir, _CKPT_DIR)
 
 
 _PORTABLE = object()  # _tp_resume_payload: resume from the 1-GPU adapter + optimizer.pt

@@ -1741,9 +1741,9 @@ def _save_rank_state(
         if scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
             tpn._atomic_torch_save(scheduler.state_dict(), os.path.join(directory, SCHEDULER_NAME))
+        tpn._write_rank_inventory(directory, _CKPT_DIR)
 
     tpn._agree_write(write)
-    tpn._write_rank_inventory(directory, _CKPT_DIR)
 
 
 class EPLayoutChanged(ValueError):

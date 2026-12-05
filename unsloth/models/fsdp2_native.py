@@ -5007,9 +5007,8 @@ def _fsync_parent(path):
         os.close(fd)
 
 
-# Written into a complete sharded optimizer copy before it is swapped in: every shard file and its size, so a
-# copy that later lost a shard reads as incomplete (Studio's resume check). torch.distributed.checkpoint
-# reads only `.metadata` and the shards it names, so the extra file is ignored on load.
+# Every shard file and its size, so a copy that lost or truncated one reads as incomplete (Studio's resume
+# check). dcp.load reads only `.metadata` and the shards it names.
 DCP_INVENTORY = "unsloth_dcp_files.json"
 
 
@@ -5017,8 +5016,6 @@ def _write_dcp_inventory(temp):
     import json
 
     path = os.path.join(temp, DCP_INVENTORY)
-    if os.path.exists(path):
-        return
     files = {}
     with os.scandir(temp) as entries:
         for entry in entries:
