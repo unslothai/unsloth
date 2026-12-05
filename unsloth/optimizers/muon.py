@@ -2,6 +2,7 @@
 
 import math
 import os
+import sys
 import zlib
 
 import torch
@@ -284,7 +285,11 @@ def _stack_bytes(device):
 def _chunk_layout(grads, ns_dtype):
     out, buckets = [], {}
     for i, g in enumerate(grads):
-        buckets.setdefault((g.device, tuple(g.shape[-2:])), []).append(i)
+        # Not dict.setdefault: torch 2.4 Dynamo graph-breaks on it.
+        bucket = (g.device, tuple(g.shape[-2:]))
+        if bucket not in buckets:
+            buckets[bucket] = []
+        buckets[bucket].append(i)
     for (device, (m, n)), members in buckets.items():
         dtype = _ns_dtype(device, ns_dtype)
         stack_dtype = torch.float32 if dtype == torch.float16 else dtype
@@ -867,7 +872,7 @@ class UnslothMuon(torch.optim.Optimizer):
             return False
         if self.__dict__.get("_unsloth_state_offloader") is not None or not _graph_enabled():
             return False
-        if torch.cuda.is_current_stream_capturing() or not _foreach_ok(params + grads + bufs):
+        if _capturing_on(device) or _cuda_autocast() or not _foreach_ok(params + grads + bufs):
             return False
         # float32 weights only: addcmul_ would round the 0-dim lr factor to a half-precision weight dtype.
         if any(t.device != device for t in grads) or any(p.dtype != torch.float32 for p in params):
@@ -884,6 +889,7 @@ class UnslothMuon(torch.optim.Optimizer):
             self.ns_dtype,
             self.ns_fp16_accumulate,
             _MAX_STACK_BYTES,
+            _WORKSPACE_EPOCH,
         )
         plans = self.__dict__.setdefault("_muon_graphs", {})
         ids = tuple(map(id, params))
@@ -1079,6 +1085,7 @@ _GRAPH_MAX_TOTAL_BYTES = 256 << 20
 _GRAPH_MAX_RETAINED_BYTES = 128 << 20
 _GRAPH_MAX_PLANS = 16
 _graph_warned = False
+_WORKSPACE_EPOCH = 0
 
 
 def _retained_bytes(plans):
@@ -1086,10 +1093,71 @@ def _retained_bytes(plans):
 
 
 def _drop_plan(plans, key):
+    global _WORKSPACE_EPOCH
     plan = plans.pop(key, None)
     if plan is not None and plan.graph is not None:
         # Its buffers may still be read by a replay queued on any stream: finish the device's work first.
         torch.cuda.synchronize(plan.buffer.device)
+        # torch >= 2.12 frees the capture stream's cuBLAS workspaces with the graph, maybe shared by another plan.
+        plan.segments = plan.buffer = None
+        _WORKSPACE_EPOCH += 1
+
+
+def _capturing_on(device):
+    # The query reads the current device's stream: ask the operands' device, not the caller's.
+    with torch.cuda.device(device):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def _cuda_autocast():
+    # A replay keeps the precision of its capture: step eagerly while autocast can change the matmuls.
+    try:
+        return torch.is_autocast_enabled("cuda")
+    except TypeError:
+        return torch.is_autocast_enabled()
+
+
+def _workspaces_cleared(*args, **kwargs):
+    global _WORKSPACE_EPOCH
+    _WORKSPACE_EPOCH += 1
+
+
+def _watch_cublas_workspaces():
+    # Inductor's CUDA graph trees free the cuBLAS workspaces a captured step reads by address: re-capture.
+    clear = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
+    if clear is None:
+        return
+    # One wrapper, a hook per loaded copy of this module (tests load it by path beside the package).
+    hooks = getattr(clear, "_unsloth_muon_hooks", None)
+    if hooks is None:
+        hooks = []
+
+        def cleared(*args, **kwargs):
+            for hook in hooks:
+                hook()
+            return clear(*args, **kwargs)
+
+        cleared._unsloth_muon_hooks = hooks
+        try:
+            torch._C._cuda_clearCublasWorkspaces = cleared
+        except Exception:
+            return
+    hooks.append(_workspaces_cleared)
+
+
+_watch_cublas_workspaces()
+
+
+def _capture_stream(plan, device):
+    # Claim through the decode graphs so destroying one of them never frees a live plan's stream workspaces.
+    decode = sys.modules.get("unsloth.models._decode_graphs")
+    if decode is not None and hasattr(decode, "capture_stream"):
+        try:
+            plan.claim = decode.StreamClaim()
+            return decode.capture_stream(plan.claim, device)
+        except Exception:
+            pass
+    return torch.cuda.Stream(device)
 
 
 def _graph_enabled():
@@ -1248,7 +1316,7 @@ class _GraphPlan:
         device = self.buffer.device
         current = torch.cuda.current_stream(device)
         pool = torch.cuda.graph_pool_handle()
-        side = torch.cuda.Stream(device)
+        side = _capture_stream(self, device)
         done = 0
         try:
             for seg in self.segments:
@@ -1268,8 +1336,13 @@ class _GraphPlan:
                 graph.replay()
                 done += 1
         except torch.cuda.OutOfMemoryError:
+            torch.cuda.set_stream(current)
+            self.failed = True
+            self.segments = self.buffer = None
             raise
         except Exception as exc:
+            # torch < 2.15 skips restoring the stream when capture_end raises inside torch.cuda.graph.
+            torch.cuda.set_stream(current)
             self.failed = True
             if not _graph_warned:
                 _graph_warned = True
