@@ -663,8 +663,7 @@ def _install_hooks(owner, attr, quantizer, transposed):
     def pre(module, args):
         for name, (q, t) in module.__dict__[_HOOKS].items():
             p = module._parameters.get(name)
-            # A tensor-parallel DTensor stack is fake quantized on its local experts inside the sharded forward
-            # (tp_native._expert_locals): shadowing it here would hand the DTensor to the local expert matmul.
+            # Shadowing a DTensor stack breaks the local matmul; tp_native._expert_locals quantizes its experts.
             if p is not None and not _is_dtensor(p):
                 module.__dict__[name] = _quantize_stack(p, q, t)
 

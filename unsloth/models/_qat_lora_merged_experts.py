@@ -435,7 +435,7 @@ class _MergedStack:
         self.quantizer = quantizer
         self.transposed = transposed
         self.key = None
-        self.installed = None  # weakref to the Parameter this stack last put in the slot
+        self.installed = None
 
     @property
     def master(self):

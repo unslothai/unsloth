@@ -2362,8 +2362,7 @@ def expert_shard_problem(
         b is not None for b in leaf._buffers.values()
     ):
         return "expert submodules / buffers"
-    # Merged QAT-LoRA keeps a full [E, ...] master per stack, as a buffer or (host master) in __dict__: either way
-    # it is not sliced by expert, so the stacks stay replicated.
+    # Merged QAT-LoRA masters are full [E, ...] tensors, not sliced by expert: the stacks stay replicated.
     if leaf.__dict__.get("_unsloth_qat_lora_merged_stacks"):
         return "merged QAT-LoRA expert masters"
     stacks = expert_stacks(leaf)
@@ -2557,8 +2556,7 @@ def _expert_locals(shard):
                 local = cached[1]
             owner._parameters[name] = local
             saved.append((owner, name, current))
-            # Full-finetuning QAT: fake quantize the local experts (per expert, so exact) where the pre-hook
-            # skipped the DTensor stack.
+            # Full-finetuning QAT: fake quantize local experts per expert (exact); the pre-hook skips DTensor stacks.
             hooks = owner.__dict__.get("_unsloth_qat_expert_hooks")
             if hooks and name in hooks:
                 from .qat_expert_stacks import _quantize_stack
