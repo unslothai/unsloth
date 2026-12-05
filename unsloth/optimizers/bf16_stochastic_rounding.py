@@ -1215,6 +1215,16 @@ class _ZooOptimizer:
         self.grad_scale = None
 
 
+def _bump_written_dtensors(optimizer, cpu):
+    """CPU steps write a DTensor's local shard in place, which leaves the DTensor's own version counter unchanged."""
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    for p in cpu:
+        if _is_dtensor(p):
+            if increment is not None:
+                increment(p)
+            _count(optimizer, "_unsloth_sr_dtensor_rounds")
+
+
 def _lowmem_module():
     try:
         from . import cpu_adamw_lowmem
@@ -1254,12 +1264,11 @@ def _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed):
             step.fill_(counter)
     increment = getattr(torch.autograd.graph, "increment_version", None)
     if increment is not None:
-        for p in cpu:
-            for t in (p, _local(p)) if _is_dtensor(p) else (p,):
-                try:
-                    increment(t)
-                except Exception:
-                    pass
+        for p in cpu:  # DTensor wrappers: _bump_written_dtensors
+            try:
+                increment(_local(p))
+            except Exception:
+                pass
     _count(optimizer, "_unsloth_sr_cpu_lowmem_weights", len(cpu))
 
 
@@ -1312,6 +1321,7 @@ def _cpu_adamw_step(
     ):
         # zoo's step rounds bfloat16 moments to nearest and the variance never decays: step them in float32 tiles.
         _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed)
+        _bump_written_dtensors(optimizer, cpu)
         return [p for p in params if id(p) not in {id(q) for q in cpu}]
     exp_avgs = [_local(s["exp_avg"]) for s in states]
     exp_avg_sqs = [_local(s["exp_avg_sq"]) for s in states]
@@ -1363,13 +1373,7 @@ def _cpu_adamw_step(
         finally:
             shim.state = {}
         _count(optimizer, "_unsloth_sr_cpu_eager_weights", len(cpu))
-    increment = getattr(torch.autograd.graph, "increment_version", None)
-    for p in cpu:
-        if _is_dtensor(p):
-            # The step wrote the local shard: bump the DTensor's own version counter.
-            if increment is not None:
-                increment(p)
-            _count(optimizer, "_unsloth_sr_dtensor_rounds")
+    _bump_written_dtensors(optimizer, cpu)
     done = {id(p) for p in cpu}
     return [p for p in params if id(p) not in done]
 
