@@ -318,3 +318,44 @@ def test_fused_kernels_keep_zoo_generation_scope_projections(monkeypatch):
     assert hc_fused._check_static_layout(module) is False
     down.__class__ = nn.QuantizedLinear
     assert hc_fused._check_static_layout(module) == mx.bfloat16
+
+
+@pytest.mark.parametrize("layout", ["vlm", "lm"])
+def test_zoo_norm_offset_replay_measures_no_shift(monkeypatch, tmp_path, layout):
+    """unsloth-zoo replays a loaded checkpoint's sanitize on probes whose 1-D floats are all 0, then all 1, to find
+    norm offsets a sanitizer adds (loader._restore_reapplied_offsets on load, the norm offsets an export subtracts).
+    On the all-ones probe the vendored centering check sees a ones-centered checkpoint and logs that it canonicalized
+    it ("median 1.0000"), but that output is the probe's: the measured offset is none, so zoo restores and subtracts
+    nothing and the served norms are the real sanitize's. An mlx-lm-layout source is never replayed on load (its keys
+    are not native); its measured shift is the mlx-lm fold sanitize undoes."""
+    import copy
+
+    import mlx.core as mx
+
+    utils = _zoo("unsloth_zoo.mlx.utils")
+    from mlx_vlm.utils import load_model
+
+    _serve(monkeypatch, False)
+    layer_types = ["linear_attention"] * 3 + ["indexed_attention"]
+    _save_tiny_mlx_vlm(tmp_path / "vlm", num_hidden_layers = 8, layer_types = layer_types * 2)
+    if layout == "lm":
+        _as_mlx_lm_layout(tmp_path / "vlm", tmp_path / "lm")
+    _serve(monkeypatch, True)
+    model = load_model(tmp_path / layout)
+    weights = dict(mx.load(str(tmp_path / layout / "model.safetensors")))
+    served = dict(tree_flatten(model.parameters()))
+    sanitized = copy.copy(model).sanitize(dict(weights))
+    anchor = "language_model.model.layers.0.attn_hyper_connection.hc_norm.weight"
+    np.testing.assert_array_equal(
+        np.array(sanitized[anchor].astype(mx.float32)), np.array(served[anchor].astype(mx.float32))
+    )
+    offsets = utils._mlx_measure_norm_offsets(
+        lambda probe: copy.copy(model).sanitize(probe), weights
+    )
+    if layout == "vlm":
+        # The load-time replay case: every key already native.
+        assert offsets == {}
+    else:
+        # mlx-lm stores each Qwen4ExpRMSNorm as 1 + weight, which sanitize unfolds: a real, measured shift.
+        assert offsets and set(offsets.values()) == {-1.0}
+        assert "language_model.model.layers.0.attn_hyper_connection.hc_norm.weight" in offsets
