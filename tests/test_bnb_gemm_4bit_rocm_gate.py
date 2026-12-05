@@ -474,7 +474,12 @@ def test_sm86_kill_switch_and_stand_in_stay_off(monkeypatch):
     ],
 )
 def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
-    ops = pytest.importorskip("bitsandbytes.backends.cuda.ops")
+    try:
+        import bitsandbytes.backends.cuda.ops as ops
+    except (ImportError, AttributeError) as exc:
+        # importorskip only catches ImportError: on a CPU-only torch this module raises AttributeError
+        # (torch._C has no _cuda_getCurrentRawStream) at import.
+        pytest.skip(f"bitsandbytes CUDA backend not importable here: {exc!r}")
     if not hasattr(ops, "_gpu_dispatch_props"):
         pytest.skip("bitsandbytes without the sm86 heuristic")
     monkeypatch.setattr(ops, "_gpu_dispatch_props", lambda index: (82, 8, 6))
