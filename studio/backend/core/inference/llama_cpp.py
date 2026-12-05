@@ -8237,8 +8237,6 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
-# Qwen4 UD-Q4_K_XL, 16 GB cards, 32K, one drafted token vs none: RTX 5060 Ti --fit +13%, RTX 4060 Ti
-# --fit +4% and with the expert cache +10%; 8 GB (share near 0.1) -11%.
 _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
 
 
@@ -20221,12 +20219,8 @@ class LlamaCppBackend:
         )
 
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
-        """Whether a spilled load gets the expert cache even where a plain pin is refused (pinned
-        only for the cache, else memory-mapped with it), pricing just the experts the fit leaves on
-        the CPU: Qwen4 (any spill) and gemma4, both measured. RTX 5060 Ti 16 GB, 29 GB RAM: the
-        --fit split decoded 43.5 (Qwen4) / 58.9 (gemma-4-26B), pinned with the expert cache 70.4 /
-        116.9; RTX 3060 12 GB: a memory-mapped gemma-4-26B split 4.4 to 6.9, pinned with the cache
-        56.5."""
+        """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
+        for the cache, else memory-mapped with it): Qwen4 and gemma4, the measured families."""
         if self._moe_cache_on_any_spill(model_path):
             return True
         arch = getattr(self, "_architecture", None)
@@ -28513,10 +28507,8 @@ class LlamaCppBackend:
                 _moe_cache_lazy_table = False
                 # The fit held the load without paging, but pinning it was refused (RAM share / growth).
                 _pin_refused = False
-                # The pinned-for-cache footprint, when Studio pins only for the expert cache.
                 _pin_for_cache_kwargs: Optional[dict] = None
                 _pin_cache_ram_cap = False
-                # The expert cache rides a memory-mapped load: pinning was refused, the page cache holds it all.
                 _moe_cache_on_mmap = False
                 _shared_gpus = frozenset()
                 _integrated_gpus = frozenset()
@@ -32975,10 +32967,8 @@ class LlamaCppBackend:
                     if _moe_cache_candidate:
                         # Frees no host RAM: experts and cache must fit pinned, counted once.
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
-                        # The fitted layers keep their experts on the GPU: the cache serves, and the host pins, only
-                        # the experts the fit left on the CPU (the shortfall), not every routed expert.
+                        # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
                         _moe_host_short = None
-                        # Measured families only: the other cache models' plans stay as measured.
                         if self._moe_pins_for_cache(model_path):
                             try:
                                 _moe_host_short = _fitter_vram_shortfall()
@@ -33072,7 +33062,6 @@ class LlamaCppBackend:
                                         _fit_load_mode_kwargs["model_size"]
                                         - _moe_host_expert_bytes,
                                     ),
-                                    # The table is read lazily: it leaves the pinned copy.
                                     "host_only_bytes": max(
                                         0,
                                         _fit_load_mode_kwargs["host_only_bytes"] - _moe_table_bytes,
@@ -33083,7 +33072,6 @@ class LlamaCppBackend:
                                     )
                                     + _moe_table_bytes,
                                 },
-                                # The prompt cache is sized afterwards to what is left.
                                 _cache_growth_floor,
                                 announce = False,
                             )
@@ -33121,9 +33109,7 @@ class LlamaCppBackend:
                             )
                             == self._FIT_LOAD_MODE
                         ):
-                            # Pinning is refused, but RAM holds the whole mapped load plus the server's
-                            # baseline, so the page cache does not thrash and the cache can still serve
-                            # the evicted experts from the mapping.
+                            # RAM holds the whole mapped load plus the server's baseline: no thrash.
                             _moe_cache_ram_ok = True
                             _moe_cache_lazy_table = False
                             _moe_cache_on_mmap = True
@@ -33140,8 +33126,7 @@ class LlamaCppBackend:
                                 _moe_host_expert_bytes / (1024**3),
                             )
                         elif _cache_mmap_left:
-                            # The cache rides only a pinned load; decided here, the micro-batch and the
-                            # spilled MTP floor below are priced as the launch will run.
+                            # Dropped here, not at launch, so the micro-batch and MTP floor below see it.
                             _moe_cache_ram_ok = _moe_cache_lazy_table = False
                             logger.info(
                                 "MoE cache: the load stays memory-mapped and the cache needs a "
@@ -33201,8 +33186,7 @@ class LlamaCppBackend:
                             + _ckpt_host_bytes,
                         )
                         if _pin_cache_ram_cap and _moe_cache_on_mmap:
-                            # The mapped load was admitted with the smallest prompt cache: grow it only
-                            # while RAM still holds the whole mapped load plus the growth.
+                            # Admitted at the smallest prompt cache: grow it while RAM holds the mapped load.
                             _map_state = (
                                 _cache_fit["kv_cache_bytes"]
                                 + _cache_fit["mtp_bytes"]
@@ -33238,8 +33222,7 @@ class LlamaCppBackend:
                                     _hi = _mid - 1
                             _planned_cache_ram = _lo if _lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
                         elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
-                            # The pin was admitted with the smallest prompt cache: grow it only while
-                            # the pinned weights plus the growth keep the safe share of RAM.
+                            # Admitted at the smallest prompt cache: grow it while the pin keeps its safe share.
                             _pin_state = (
                                 _cache_fit["kv_cache_bytes"]
                                 + _cache_fit["mtp_bytes"]
