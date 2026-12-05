@@ -1151,7 +1151,8 @@ def detect_vlm_dataset_structure(dataset):
         for col in column_names:
             if col == chat_col:
                 continue
-            if _keyword_in_column("image", col) or _keyword_in_column("img", col):
+            # `images` too: the word-boundary match does not read the plural as `image`.
+            if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img")):
                 image_col = col
                 break
         if image_col:
