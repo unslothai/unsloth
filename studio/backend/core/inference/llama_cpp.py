@@ -4219,6 +4219,42 @@ def _with_gguf_load_marker(load: Callable):
     return wrapped
 
 
+def _retry_failed_auto_tensor_split(load: Callable):
+    """Auto's own tensor split is no request, so the route never falls back from it: a failed
+    launch is latched and loaded again with today's placement."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        self._auto_tensor_launch_key = None
+        try:
+            loaded = load(self, intent, load_cancel_event = load_cancel_event)
+            error = None
+        except Exception as exc:
+            loaded, error = False, exc
+        key = self._auto_tensor_launch_key
+        cancelled = self._cancel_event.is_set() or bool(
+            load_cancel_event is not None and load_cancel_event.is_set()
+        )
+        if loaded or key is None or cancelled:
+            if error is not None:
+                raise error
+            return loaded
+        LlamaCppBackend._auto_tensor_split_failed.add(key)
+        logger.warning(
+            "Automatic --split-mode tensor failed for '%s' (%s); loading with a layer split.",
+            intent.model_identifier,
+            error or "llama-server did not start",
+        )
+        self._auto_tensor_launch_key = None
+        return load(self, intent, load_cancel_event = load_cancel_event)
+
+    return wrapped
+
+
 def _drafter_set_bytes(sizes: Mapping[str, int], name: str) -> int:
     """Total listed bytes of ``name``'s whole shard set (its own size when single)."""
     return (sizes.get(name, 0) or 0) + sum(
@@ -9869,6 +9905,7 @@ class LlamaCppBackend:
         self._tensor_parallel: bool = False
         # Set when Auto chose --split-mode tensor (auto_tensor_split); the request itself did not ask for it.
         self._auto_tensor_parallel: bool = False
+        self._auto_tensor_launch_key: Optional[tuple] = None
         # GPU memory strategy applied on the active load ("auto"/"manual").
         self._gpu_memory_mode: str = "auto"
         # Manual-mode load options (echoed back so the UI round-trips them).
@@ -19575,6 +19612,9 @@ class LlamaCppBackend:
     # allow-list is per architecture and per build, so an update re-asks.
     _tensor_split_unsupported_archs: set[tuple[str, int, str]] = set()
 
+    # (binary key, model) whose automatic tensor launch failed: Auto keeps the layer split for it.
+    _auto_tensor_split_failed: set[tuple[Optional[tuple[str, int]], str]] = set()
+
     # Warned binary dirs: the env is rebuilt per launch and probe, so warn once per binary.
     _missing_cuda_runtime_warned: set[str] = set()
 
@@ -27624,6 +27664,7 @@ class LlamaCppBackend:
     @_invalidates_gpu_memory("llama.cpp load")
     @_with_gguf_load_marker
     @holds_inference
+    @_retry_failed_auto_tensor_split
     def load_model(
         self,
         intent: GgufLoadIntent,
@@ -29027,6 +29068,15 @@ class LlamaCppBackend:
                         gpus = gpus,
                         total_by_idx = total_by_idx,
                         shared_gpus = _shared_gpus,
+                        refused = bool(
+                            _tp_arch_refused
+                            or self._tensor_split_aborts(
+                                binary, model_identifier, _planned_cache_pair
+                            )
+                            or self._tensor_quant_kv_unsupported_binary(binary, _planned_cache_pair)
+                            or (self._binary_key(binary), model_identifier)
+                            in LlamaCppBackend._auto_tensor_split_failed
+                        ),
                         smi_rows = nvidia_smi_rows,
                     )
                     if _auto_tp_reason is None:
@@ -29039,6 +29089,10 @@ class LlamaCppBackend:
                         tensor_parallel = True
                         planned_flash_attn = _replanned_flash_attn(tensor_parallel)
                         self._auto_tensor_parallel = True
+                        self._auto_tensor_launch_key = (
+                            self._binary_key(binary),
+                            model_identifier,
+                        )
                     _single_slot_card_mib = self._small_card_overflow_total_mib(
                         gpus,
                         total_by_idx,

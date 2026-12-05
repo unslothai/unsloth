@@ -74,6 +74,7 @@ def test_a_dense_model_on_a_matching_idle_pair_is_split_by_tensor():
         (dict(extra_args = ["-ngl", "40"]), "extra arguments or environment"),
         (dict(env = {"LLAMA_ARG_SPLIT_MODE": "layer"}), "extra arguments or environment"),
         (dict(env = {"CUDA_VISIBLE_DEVICES": "0,1"}), "extra arguments or environment"),
+        (dict(refused = True), "failed for this model"),
         (dict(n_moe_layers = 40), "MoE model"),
         (dict(gpus = [(0, 15000)], total_by_idx = {0: _T4}), "not a pair"),
         (
@@ -190,6 +191,65 @@ def test_a_moe_on_the_same_pair_keeps_the_layer_launch(tmp_path, monkeypatch):
     backend, cmd = _two_t4_launch(tmp_path, monkeypatch, moe = True)
     assert backend.n_moe_layers > 0
     assert _split_mode(cmd) != "tensor"
+
+
+def _failing_tensor_load(backend, gguf, *, marker):
+    """Load once; every tensor launch dies (with ``marker`` on stdout) and a layer launch is healthy."""
+    import subprocess
+    from unittest.mock import patch
+
+    from test_llama_cpp_placement import _REAL_POPEN, GgufLoadIntent
+
+    modes, state = [], {}
+
+    def fake_popen(cmd, **kwargs):
+        if not cmd or str(cmd[0]) != "/fake/llama-server":
+            return _REAL_POPEN(cmd, **kwargs)
+        dead = _split_mode(cmd) == "tensor"
+        modes.append(_split_mode(cmd))
+        state["dead"] = dead
+        return type(
+            "Process",
+            (),
+            {
+                "pid": 2**31 - 1,
+                "stdout": iter([marker + "\n"] if dead and marker else []),
+                "returncode": 1 if dead else None,
+                "poll": (lambda self: 1) if dead else (lambda self: None),
+                "terminate": lambda self: None,
+                "wait": lambda self, timeout = None: 0,
+                "kill": lambda self: None,
+            },
+        )()
+
+    backend._wait_for_health = lambda timeout, **_kw: not state.get("dead")
+    # Relaunching after the killed server would wait on a live VRAM probe this host cannot answer.
+    backend._wait_for_vram_settle = lambda *_a, **_kw: None
+    with patch.object(subprocess, "Popen", side_effect = fake_popen):
+        loaded = backend.load_model(
+            GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", n_ctx = 4096)
+        )
+    return loaded, modes
+
+
+@pytest.mark.parametrize(
+    "marker",
+    ["llama_model_load: error: split_mode_tensor not implemented for architecture 'llama'", ""],
+)
+def test_a_failed_auto_tensor_launch_loads_with_a_layer_split(tmp_path, monkeypatch, marker):
+    monkeypatch.setattr(LlamaCppBackend, "_auto_tensor_split_failed", set())
+    monkeypatch.setattr(LlamaCppBackend, "_tensor_split_unsupported_archs", set())
+    backend, cmd = _two_t4_launch(tmp_path, monkeypatch)
+    assert _split_mode(cmd) == "tensor"
+    backend._kill_process()
+    gguf = tmp_path / "model.gguf"
+    # The route only falls back from a requested tensor split, so Auto must not fail the load.
+    loaded, modes = _failing_tensor_load(backend, gguf, marker = marker)
+    assert loaded is True and modes[0] == "tensor" and modes[-1] != "tensor"
+    assert backend._auto_tensor_parallel is False
+    # Latched: the next load goes straight to today's launch.
+    loaded, modes = _failing_tensor_load(backend, gguf, marker = marker)
+    assert loaded is True and "tensor" not in modes
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))

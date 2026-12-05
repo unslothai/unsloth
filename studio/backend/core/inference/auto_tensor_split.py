@@ -90,6 +90,7 @@ def auto_tensor_split_reason(
     gpus: Sequence[tuple[int, int]],
     total_by_idx: Mapping[int, int],
     shared_gpus: Iterable[int],
+    refused: bool = False,
     smi_rows: Callable[[], Optional[Sequence[Mapping[str, object]]]],
 ) -> Optional[str]:
     """None when Auto should launch a tensor split, else why not. ``smi_rows`` (index, name,
@@ -107,6 +108,8 @@ def auto_tensor_split_reason(
         return "placement chosen by the user"
     if _extras_place(extra_args) or any(env.get(name) for name in _USER_PLACEMENT_ENV):
         return "placement set in the extra arguments or environment"
+    if refused:
+        return "a tensor split failed for this model on this build"
     if n_moe_layers > 0:
         return "MoE model"
     if len(gpus) != 2:
