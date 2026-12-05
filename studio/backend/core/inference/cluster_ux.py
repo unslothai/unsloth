@@ -68,10 +68,21 @@ def _split_plan(state: Any) -> Any:
     return plan
 
 
-def split_summary() -> Optional[str]:
-    """ "Split across this machine and ux-worker." for the served (or loading) split, else None."""
+def _bypasses_planning(request: Any) -> bool:
+    try:
+        from core.inference import cluster_serving
+        return request is not None and cluster_serving._passthrough_request(request)
+    except Exception:
+        return False
+
+
+def split_summary(request: Any = None) -> Optional[str]:
+    """ "Split across this machine and ux-worker." for the served (or loading) split, else None.
+
+    ``request`` is the load being answered: after_load has cleared the pass-through flag by then,
+    and an alongside load leaves the served split's plan in place without being on it."""
     state = _state()
-    if getattr(state, "_passthrough", False):
+    if getattr(state, "_passthrough", False) or _bypasses_planning(request):
         return None
     plan = _split_plan(state)
     if plan is None:
@@ -131,6 +142,10 @@ def dropped_worker_notice() -> Optional[str]:
     try:
         from core.inference import cluster_serving
         dropped = dict(cluster_serving.LINK_DROPPED)
+        if dropped and cluster_serving._paired_only():
+            # With the last worker removed no load refreshes the nodes, so its entry would stay.
+            paired = {p.name or p.node_id for p in cluster_serving._paired_workers()}
+            dropped = {name: why for name, why in dropped.items() if name in paired}
     except Exception:
         return None
     if not dropped:
