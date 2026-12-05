@@ -3090,11 +3090,14 @@ if FP8GroupedLinear is not None:
             ng, out_per, hidden = ctx.n_groups, ctx.out_per, ctx.x_shape[-1]
             # Forward dequantized to x's dtype and autocast then cast to mm_dtype: the same two roundings here, so
             # backward multiplies by exactly the forward's weight values (fp16 x under bf16 autocast and the reverse).
-            W = (
-                _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype)
-                .to(ctx.mm_dtype)
-                .view(ng, out_per, hidden)
-            )
+            # An fp32 first rounding is the dequant's own fp32 math: decode straight to mm_dtype, one buffer.
+            if ctx.dtype == torch.float32 or ctx.dtype == ctx.mm_dtype:
+                W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.mm_dtype)
+            else:
+                W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype).to(
+                    ctx.mm_dtype
+                )
+            W = W.view(ng, out_per, hidden)
             gy = grad_y.reshape(-1, ng, out_per).transpose(0, 1)
             grad_x = (
                 torch.bmm(gy.to(ctx.mm_dtype), W).transpose(0, 1).reshape(ctx.x_shape).to(ctx.dtype)
