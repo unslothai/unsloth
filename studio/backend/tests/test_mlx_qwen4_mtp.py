@@ -97,6 +97,9 @@ def packs(tmp_path_factory):
     env.setenv(Q.FUSED_ENV, "0")
     Q.patch_qwen4_moe()
     root = tmp_path_factory.mktemp("qwen4_mtp")
+    # The tiny packs draw random weights: seed them so the rigged greedy run is the same whatever ran before.
+    mx.random.seed(5)
+    np.random.seed(5)
     _save_tiny_mlx_vlm(root / "plain")
     _as_mlx_lm_layout(root / "plain", root / "lm")
     _save_tiny_mlx_vlm(root / "vlm")
