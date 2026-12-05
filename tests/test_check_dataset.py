@@ -443,7 +443,11 @@ class _RecordingTokenizer:
         self.name_or_path = inner.name_or_path
         self.add_special_tokens_calls = []
 
-    def __call__(self, texts, add_special_tokens = True):
+    def __call__(
+        self,
+        texts,
+        add_special_tokens = True,
+    ):
         self.add_special_tokens_calls.append(add_special_tokens)
         return self.inner(texts, add_special_tokens = add_special_tokens)
 
@@ -459,15 +463,15 @@ def _bos_recording_tokenizer(chat_template):
 
 
 def _sharegpt_row():
-    return {
-        "conversations": [{"from": "human", "value": "hi"}, {"from": "gpt", "value": "hello"}]
-    }
+    return {"conversations": [{"from": "human", "value": "hi"}, {"from": "gpt", "value": "hello"}]}
 
 
 def test_dict_chat_template_detects_bos_and_converts_sharegpt():
     template = "{{ bos_token }}" + TEMPLATE
     tok = _bos_recording_tokenizer({"default": template, "tool_use": "{{ bos_token }}tools"})
-    report = check_dataset([_sharegpt_row(), {"text": "hi"}], tok, max_seq_length = 8, response_part = "### Response:")
+    report = check_dataset(
+        [_sharegpt_row(), {"text": "hi"}], tok, max_seq_length = 8, response_part = "### Response:"
+    )
 
     assert report["malformed"] == 0
     assert len(report["lengths"]) == 2
@@ -477,7 +481,9 @@ def test_dict_chat_template_detects_bos_and_converts_sharegpt():
 def test_list_chat_template_detects_bos_and_converts_sharegpt():
     template = "{{ bos_token }}" + TEMPLATE
     tok = _bos_recording_tokenizer([{"name": "default", "template": template}])
-    report = check_dataset([_sharegpt_row(), {"text": "hi"}], tok, max_seq_length = 8, response_part = "### Response:")
+    report = check_dataset(
+        [_sharegpt_row(), {"text": "hi"}], tok, max_seq_length = 8, response_part = "### Response:"
+    )
 
     assert report["malformed"] == 0
     assert len(report["lengths"]) == 2
@@ -495,7 +501,9 @@ def test_processor_falls_back_to_inner_chat_template():
     inner.bos_token = "<s>"
     recording = _RecordingTokenizer(inner)
     processor = _InnerTemplateProcessor(recording)
-    report = check_dataset([{"text": "hi"}], processor, max_seq_length = 8, response_part = "### Response:")
+    report = check_dataset(
+        [{"text": "hi"}], processor, max_seq_length = 8, response_part = "### Response:"
+    )
 
     assert report["template"] != "none"
     assert len(report["lengths"]) == 1
