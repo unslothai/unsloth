@@ -151,6 +151,10 @@ def _fma_gguf_experts(model):
     """Packed GGUF experts on a GPU below sm80 with Triton 3.3+: captured, every grouped call takes the FMA tile
     kernel (no host read of routed counts), far slower than eager dequant + GEMM. Rescanned per call (placement moves)."""
     devices = set()
+    # unsloth_zoo's UNSLOTH_GGUF_PRE_SM80_FUSED=1 sends eager decode to the same fused grouped kernel too.
+    fused = os.environ.get("UNSLOTH_GGUF_PRE_SM80_FUSED", "0").strip().lower()
+    if fused not in ("0", "false", "no", "off"):
+        return False
     try:
         if not _triton_fma_below_sm80() or not any(
             torch.cuda.get_device_capability(i)[0] < 8 for i in range(torch.cuda.device_count())
