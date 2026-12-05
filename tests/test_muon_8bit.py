@@ -444,3 +444,30 @@ def test_resume_never_widens_the_int8_momentum(monkeypatch, dtype):
         assert opt2.state[q]["momentum_q"].dtype == torch.int8
         assert torch.equal(opt.state[p]["momentum_q"], opt2.state[q]["momentum_q"])
         assert torch.equal(opt.state[p]["momentum_absmax"], opt2.state[q]["momentum_absmax"])
+
+
+def test_resume_honours_a_load_pre_hook_and_keeps_unmapped_state():
+    # A pre-hook's replacement checkpoint is what gets restored (here: momentum cleared), and state that belongs to
+    # no parameter is carried through as torch does.
+    first = _params(torch.float32, "cpu")
+    opt = _opt(first, momentum_8bit = True)
+    for step in range(2):
+        _set_grads(first, step)
+        opt.step()
+    saved = copy.deepcopy(opt.state_dict())
+    saved["state"]["metadata"] = {"momentum_q": torch.tensor([13], dtype = torch.int8)}
+    resumed = [torch.nn.Parameter(p.detach().clone()) for p in first]
+    opt2 = _opt(resumed, momentum_8bit = True)
+
+    def clear(optimizer, state_dict):
+        state_dict = copy.deepcopy(state_dict)
+        for i, s in state_dict["state"].items():
+            if i != "metadata":
+                s.pop("momentum_q", None)
+                s.pop("momentum_absmax", None)
+        return state_dict
+
+    opt2.register_load_state_dict_pre_hook(clear)
+    opt2.load_state_dict(saved)
+    assert all("momentum_q" not in opt2.state[q] for q in resumed)
+    assert torch.equal(opt2.state["metadata"]["momentum_q"], torch.tensor([13], dtype = torch.int8))

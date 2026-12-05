@@ -484,15 +484,31 @@ class UnslothMuon(torch.optim.Optimizer):
 
     def _load(self, state_dict):
         routes = [group.get("use_muon", False) for group in self.param_groups]
-        saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
         # torch would cast the int8 momentum codes to the weight dtype first (2-4x their size for every parameter at
-        # once on resume): load them below instead.
+        # once on resume): load them below instead. Pre-hooks run first, as torch runs them, so a hook's replacement
+        # checkpoint is the one restored; then torch's load runs without them.
+        hooks = getattr(self, "_optimizer_load_state_dict_pre_hooks", None)
+        state_dict = state_dict.copy()
+        for hook in list((hooks or {}).values()):
+            result = hook(self, state_dict)
+            if result is not None:
+                state_dict = result
+        saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
+        ids = set(saved_ids)
         trimmed = dict(state_dict)
         trimmed["state"] = {
-            i: {k: v for k, v in s.items() if k not in _Q8_KEYS} if isinstance(s, dict) else s
+            i: {k: v for k, v in s.items() if k not in _Q8_KEYS}
+            if i in ids and isinstance(s, dict)
+            else s
             for i, s in state_dict["state"].items()
         }
-        super().load_state_dict(trimmed)
+        if hooks:
+            self._optimizer_load_state_dict_pre_hooks = type(hooks)()
+        try:
+            super().load_state_dict(trimmed)
+        finally:
+            if hooks:
+                self._optimizer_load_state_dict_pre_hooks = hooks
         # torch casts moments to the weight dtype; CPU SR weights take the saved float32 ones back (bf16 freezes).
         sr = self.__dict__.get("_unsloth_sr_muon")
         params = [p for group in self.param_groups for p in group["params"]]
