@@ -137,14 +137,46 @@ _DEFAULT_OK = _default_ok()
 _MEASURED_WEIGHTS = "_unsloth_decode_graph_measured_weights"
 
 
+_FMA_GGUF_EXPERTS = "_unsloth_decode_graph_fma_gguf_experts"
+
+
+def _fma_gguf_experts(model):
+    """A packed GGUF expert stack on a GPU below sm80. Captured, its grouped call cannot read the routed counts on
+    the host, so it runs the tile kernel, whose tl.dot is CUDA-core FMA there: T4, Qwen3-30B-A3B UD-IQ1_S, 64 new
+    tokens, batch 1 and 4: 35.2 s graphed vs 21.5 s eager (every grouped call 3.7-20 ms vs 0.8-3.4 ms eager)."""
+    d = getattr(model, "__dict__", None)
+    hit = d.get(_FMA_GGUF_EXPERTS) if d is not None else None
+    if hit is not None:
+        return hit
+    hit = False
+    try:
+        for param in model.parameters():
+            if (
+                getattr(param, "packed_format", None) == "gguf"
+                and param.dim() == 3
+                and param.is_cuda
+            ):
+                if torch.cuda.get_device_capability(param.device)[0] < 8:
+                    hit = True
+                break
+    except Exception:
+        hit = False
+    if d is not None:
+        d[_FMA_GGUF_EXPERTS] = hit
+    return hit
+
+
 def default_covers(model):
     """Whether graph decode chosen by the unset default was measured for this model. On ROCm (gfx1151) it was
     measured with 16-bit projection weights only, the ones the skinny decode linear takes: a 4-bit / 8-bit /
-    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. NVIDIA CUDA is unchanged."""
-    if ENABLED is not None or torch.version.hip is None:
+    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. On NVIDIA CUDA a packed GGUF MoE below
+    sm80 decodes eagerly too (_fma_gguf_experts)."""
+    if ENABLED is not None:
         return True
     if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") == "1":
         return True
+    if torch.version.hip is None:
+        return not _fma_gguf_experts(model)
     d = getattr(model, "__dict__", None)
     if d is None:
         return True
