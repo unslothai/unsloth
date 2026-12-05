@@ -875,6 +875,14 @@
       "reason": "mapper.py from unsloth main is parsed as data with ast (tables and literal strings only), never imported or executed."
     },
     {
+      "file": "unsloth/models/portable_resume.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "2ad0b8ad4014da72",
+      "count": 1,
+      "reason": "Fallback when unsloth.optimizers cannot be imported: loads the shipped sibling optimizers/adamw_4bit.py under a literal module name, path built from __file__, to dequantize AdamW4bit state on resume."
+    },
+    {
       "file": "unsloth/models/rl.py",
       "rule": "dynamic-import",
       "sink": "import_module",
