@@ -293,3 +293,12 @@ def test_ranks_that_agree_still_balance(ddp_env):
     rows, collator = _rows(), _VisionCollator()
     _fake_collective(ddp_env, lambda mine: mine)
     assert _rank_batches(rows, 0, collator)[1]
+
+
+def test_rank_digest_ignores_the_default_device(ddp_env):
+    _fake_collective(ddp_env, lambda mine: mine)
+    torch.set_default_device("meta")
+    try:
+        assert tb._ranks_agree([3, 1, 2], [1, 0, 1])
+    finally:
+        torch.set_default_device(None)

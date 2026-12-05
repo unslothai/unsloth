@@ -1068,7 +1068,8 @@ def _ranks_agree(lengths, label_counts):
         digest = hashlib.sha256()
         for values in (lengths, label_counts):
             if values is not None:
-                digest.update(torch.as_tensor(list(values), dtype = torch.int64).numpy().tobytes())
+                values = torch.as_tensor(list(values), dtype = torch.int64, device = "cpu")
+                digest.update(values.numpy().tobytes())
             digest.update(b"|")
         mine = (len(lengths), digest.hexdigest())
     everyone = [None] * dist.get_world_size()
