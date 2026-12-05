@@ -430,3 +430,24 @@ def test_cold_scan_keeps_a_context_free_sm89_card(monkeypatch):
         U._bnb_gemm_4bit_ok(torch.zeros(8, 1, 256), None, None)
     assert U._BNB_GEMM_4BIT is True
     assert not U._bnb_gemm_4bit_arch_ok(1)
+
+
+@pytest.mark.parametrize(
+    "name, ok",
+    [
+        ("NVIDIA GeForce RTX 3090", True),
+        ("NVIDIA GeForce RTX 3060", True),
+        ("NVIDIA A10", False),
+        ("NVIDIA RTX A6000", False),
+    ],
+)
+def test_sm86_geforce_only(monkeypatch, name, ok):
+    _device(monkeypatch, False, None, (8, 6))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+def test_sm86_rule_takes_16_bf16_rows_without_asking_bitsandbytes(monkeypatch):
+    _device(monkeypatch, False, None, (8, 6))
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == (16, True, False)

@@ -1681,9 +1681,15 @@ def _gemv_rows_cap(device):
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
 # gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
-# fuses (its dequantize fallback is slower than ours). Faster memory loses: sm120 at 1.8 TB/s decodes 6-12% slower.
+# fuses (its dequantize fallback is slower than ours). Faster memory loses: sm120 at 1.8 TB/s decodes 6-12% slower,
+# RTX 4090 is +4% at 8 rows and -7% at 16. sm86 GeForce (RTX 3090, Qwen3-4B 4-bit bf16 decode): 2 to 16 rows, bf16 too,
+# +28% at batch 8 and +24% at 16 with decode NLL unchanged; other sm86 cards (A10, A40, RTX A6000) are unmeasured.
 # Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice).
-_BNB_GEMM_4BIT_ARCH_RULES = {(7, 5): (16, False, False), (8, 9): (64, True, True)}
+_BNB_GEMM_4BIT_ARCH_RULES = {
+    (7, 5): (16, False, False),
+    (8, 6): (16, True, False),
+    (8, 9): (64, True, True),
+}
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
 # gfx1151 and UNSLOTH_BNB_GEMM_4BIT=1 elsewhere.
@@ -1714,7 +1720,16 @@ def _bnb_gemm_4bit_arch_ok(device, unknown = False):
         if gbs is None:
             return unknown
         return gbs <= _BNB_GEMM_4BIT_SM89_MAX_GBS
+    if cap == (8, 6):
+        return _is_geforce_device(device)
     return True
+
+
+def _is_geforce_device(device):
+    try:
+        return "GEFORCE" in torch.cuda.get_device_name(device).upper()
+    except Exception:
+        return False
 
 
 def _memory_gbs(device):
