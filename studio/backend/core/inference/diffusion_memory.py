@@ -3933,6 +3933,12 @@ _MEASURED_DENSE_BF16_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
     "flux.1": (3581, 23800),
     # Not seeded: FLUX.2-klein-4B's 2446 used a tiled decode; Qwen-Image-2.1's 5486 was recorded resident, unstreamed.
 }
+# Dense bf16 compiled tiers, 1024^2, encoders streamed: family -> ({tier: worst whole-render peak MiB}, largest DiT MiB
+# covered). Read only beside a resident transformer, to size the encoders kept there.
+_MEASURED_DENSE_BF16_TIER_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
+    # A100-SXM4-40GB, 25 steps, worst of one image and a request of four
+    "qwen-image-2.1": ({"default": 3212}, 13600),
+}
 
 
 # Small-host int8 DiT, eager, 1024^2: family -> (peak MiB above weights, DiT MiB covered); T4 fp16 4
@@ -3973,10 +3979,19 @@ def pipe_small_host_int8(pipe: Any) -> bool:
     )
 
 
-def dense_bf16_seeded(family: Optional[str]) -> bool:
-    return not _env_off(MEASURED_ACTIVATION_BF16_ENV) and (
-        str(family or "").lower() in _MEASURED_DENSE_BF16_EAGER_PEAK_MIB
-    )
+def dense_bf16_seeded(
+    family: Optional[str],
+    speed_mode: Optional[str] = None,
+    transformer_resident: bool = False,
+) -> bool:
+    """The eager table for any plan; the compiled-tier table for ``speed_mode`` only beside a resident transformer."""
+    if _env_off(MEASURED_ACTIVATION_BF16_ENV):
+        return False
+    name = str(family or "").lower()
+    if name in _MEASURED_DENSE_BF16_EAGER_PEAK_MIB:
+        return True
+    tiers = _MEASURED_DENSE_BF16_TIER_PEAK_MIB.get(name)
+    return bool(transformer_resident and tiers is not None and str(speed_mode or "") in tiers[0])
 
 
 def _dense_seed_mib(
@@ -3993,18 +4008,20 @@ def _dense_seed_mib(
     GiB DiT would then be kept partly resident, which ran slower per step than streaming it whole (3.8-4.4 vs 3.2-3.6
     s/step). ``tier_seeds``: the target is where the phase table was measured (NVIDIA with a sub-quadratic attention
     kernel, ``diffusion._measured_target``); elsewhere (math-only attention, ROCm) the tiers keep the flat estimate.
-    ``bf16``: the bf16 table, eager tier and ``tier_seeds`` targets only (all it was measured on)."""
+    ``bf16``: the bf16 tables (eager, or the compiled tier measured) on ``tier_seeds`` targets only (all they were
+    measured on)."""
     if bf16:
-        entry = _MEASURED_DENSE_BF16_EAGER_PEAK_MIB.get(family)
-        if (
-            entry is None
-            or not tier_seeds
-            or _env_off(MEASURED_ACTIVATION_BF16_ENV)
-            or speed_mode not in _MEASURED_DENSE_SPEED_MODES
-            or not 0 < dense_mib <= entry[1]
-        ):
+        if not tier_seeds or _env_off(MEASURED_ACTIVATION_BF16_ENV):
             return None
-        return entry[0]
+        if speed_mode in _MEASURED_DENSE_SPEED_MODES:
+            entry = _MEASURED_DENSE_BF16_EAGER_PEAK_MIB.get(family)
+            peak, cover = (entry[0], entry[1]) if entry is not None else (None, 0)
+        else:
+            tiers, cover = _MEASURED_DENSE_BF16_TIER_PEAK_MIB.get(family, ({}, 0))
+            peak = tiers.get(speed_mode)
+        if peak is None or not 0 < dense_mib <= cover:
+            return None
+        return peak
     entry = _MEASURED_DENSE_EAGER_PEAK_MIB.get(family)
     if entry is None or not 0 < dense_mib <= entry[1] * widen // 2:
         return None
@@ -5357,7 +5374,13 @@ def _refine_plan_from_loaded_weights(
             and compute_bytes is None
             and not packed
             and not fp8_stored
-            and dense_bf16_seeded(family)
+            and dense_bf16_seeded(
+                family,
+                speed_mode,
+                transformer_resident = policy == OFFLOAD_GROUP
+                and bool(getattr(plan, "stream_text_encoders", False))
+                and not bool(getattr(plan, "stream_transformer", True)),
+            )
             and _denoiser_is_dense_bf16(pipe)
             and bool(getattr(pipe, "_unsloth_dense_tier_seeds", False))
         )
