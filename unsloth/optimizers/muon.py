@@ -518,12 +518,12 @@ class UnslothMuon(torch.optim.Optimizer):
 
     def _load(self, state_dict):
         routes = [group.get("use_muon", False) for group in self.param_groups]
-        # torch would cast the int8 momentum codes to the weight dtype first (2-4x their size for every parameter at
-        # once on resume): load them below instead. Pre-hooks run first, as torch runs them, so a hook's replacement
-        # checkpoint is the one restored; then torch's load runs without them.
-        hooks = getattr(self, "_optimizer_load_state_dict_pre_hooks", None)
+        # torch would cast the int8 momentum codes to the weight dtype (2-4x their size for every parameter at once):
+        # they load below instead, so load hooks run here around torch's hookless load, post-hooks after the restore.
+        names = ("_optimizer_load_state_dict_pre_hooks", "_optimizer_load_state_dict_post_hooks")
+        hooks = {name: self.__dict__.get(name) for name in names}
         state_dict = state_dict.copy()
-        for hook in list((hooks or {}).values()):
+        for hook in list((hooks[names[0]] or {}).values()):
             result = hook(self, state_dict)
             if result is not None:
                 state_dict = result
@@ -536,13 +536,15 @@ class UnslothMuon(torch.optim.Optimizer):
             else s
             for i, s in state_dict["state"].items()
         }
-        if hooks:
-            self._optimizer_load_state_dict_pre_hooks = type(hooks)()
+        for name, found in hooks.items():
+            if found:
+                setattr(self, name, type(found)())
         try:
             super().load_state_dict(trimmed)
         finally:
-            if hooks:
-                self._optimizer_load_state_dict_pre_hooks = hooks
+            for name, found in hooks.items():
+                if found:
+                    setattr(self, name, found)
         # torch casts moments to the weight dtype; CPU SR weights take the saved float32 ones back (bf16 freezes).
         sr = self.__dict__.get("_unsloth_sr_muon")
         params = [p for group in self.param_groups for p in group["params"]]
@@ -578,6 +580,8 @@ class UnslothMuon(torch.optim.Optimizer):
             use_muon = bool(group.setdefault("use_muon", use_muon))
             for key, value in defaults[use_muon].items():
                 group.setdefault(key, value)
+        for hook in list((hooks[names[1]] or {}).values()):
+            hook(self)
 
     @torch.no_grad()
     def step(self, closure = None):

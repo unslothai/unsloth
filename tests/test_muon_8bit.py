@@ -488,3 +488,21 @@ def test_8bit_momentum_never_builds_a_cuda_graph(monkeypatch):
         opt.step()
     assert not opt.__dict__.get("_muon_graphs")
     assert all("momentum_q" in opt.state[p] for p in params)
+
+
+def test_load_post_hook_sees_the_restored_int8_momentum():
+    first = _params(torch.float32, "cpu")
+    opt = _opt(first, momentum_8bit = True)
+    _set_grads(first, 0)
+    opt.step()
+    resumed = [torch.nn.Parameter(p.detach().clone()) for p in first]
+    opt2 = _opt(resumed, momentum_8bit = True)
+    seen = []
+    opt2.register_load_state_dict_post_hook(
+        lambda o: seen.append([o.state[q].get("momentum_q") for q in resumed])
+    )
+    opt2.load_state_dict(copy.deepcopy(opt.state_dict()))
+    assert len(seen) == 1
+    for p, codes in zip(first, seen[0]):
+        assert codes is not None and codes.dtype == torch.int8
+        assert torch.equal(codes, opt.state[p]["momentum_q"])
