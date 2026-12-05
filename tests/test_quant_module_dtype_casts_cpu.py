@@ -287,3 +287,40 @@ def test_routed_fp8_layers_sharing_a_weight_still_share_it_after_a_move(monkeypa
         and model.lin.weight_scale is model.other.weight_scale
     )
     assert model.lin.weight is tag and model.lin.weight.dtype == torch.float8_e4m3fn
+
+
+def test_failed_move_leaves_every_quantization_tensor_untouched(monkeypatch):
+    from unsloth.models import loader_utils
+
+    model = _routed_ct_fp8(monkeypatch)
+    lin = model.lin
+    weight, scale = lin.weight.data, lin.weight_scale.data
+    calls = []
+
+    def fn(t):
+        calls.append(t.dtype)
+        if (
+            t.dtype == torch.float32 and t.numel()
+        ):  # the scale's real move fails after the weight's succeeded
+            raise RuntimeError("injected allocation failure")
+        return t.clone()
+
+    with pytest.raises(RuntimeError, match = "injected"):
+        loader_utils._apply_quant_keeping_storage_dtype(
+            {"weight": lin.weight, "weight_scale": lin.weight_scale}, fn
+        )
+    assert lin.weight.data.data_ptr() == weight.data_ptr()
+    assert lin.weight_scale.data.data_ptr() == scale.data_ptr()
+
+
+def test_nvfp4_merge_decodes_once(monkeypatch):
+    from unsloth.models import loader_utils
+
+    lin = _ct_nvfp4(1.0)
+    lin.half()
+    monkeypatch.setattr(
+        "compressed_tensors.compressors.decompress_module",
+        lambda module: pytest.fail("decoded a second time"),
+    )
+    loader_utils._dequantize_routed_linear_(lin)
+    assert lin.weight.dtype == torch.float16 and "weight_packed" not in lin._parameters

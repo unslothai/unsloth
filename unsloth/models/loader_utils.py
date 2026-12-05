@@ -3088,9 +3088,10 @@ def _route_compressed_tensors_fp8_to_unsloth(
     return converted
 
 
-def _apply_keeping_storage_dtype(param, fn):
+def _moved_keeping_storage_dtype(param, fn):
     """Module._apply's callback for a quantization tensor whose dtype must never change: a callback that keeps the
-    dtype (device moves with non_blocking, to_empty, share_memory) runs as is; a dtype cast only moves the device."""
+    dtype (device moves with non_blocking, to_empty, share_memory) runs as is; a dtype cast only moves the device.
+    Returns the new tensor, or None when nothing changes. Mutates nothing."""
     data = param.data  # each .data access is a new alias: compare against this one
     probe = fn(data.new_empty(0))
     if probe.dtype == param.dtype:
@@ -3098,15 +3099,29 @@ def _apply_keeping_storage_dtype(param, fn):
     elif probe.device != param.device:
         new = data.to(probe.device)
     else:
+        return None
+    return None if new is data else new
+
+
+def _commit_keeping_storage_dtype(param, new):
+    if new is None:
         return param
-    if new is data:
-        return param
-    if torch._has_compatible_shallow_copy_type(data, new):
+    if torch._has_compatible_shallow_copy_type(param.data, new):
         param.data = new  # in place like Module._apply: tied weights / scales stay shared
         return param
     moved = torch.nn.Parameter(new, requires_grad = False)
     moved.__dict__.update(param.__dict__)  # block_size and similar tags
     return moved
+
+
+def _apply_keeping_storage_dtype(param, fn):
+    return _commit_keeping_storage_dtype(param, _moved_keeping_storage_dtype(param, fn))
+
+
+def _apply_quant_keeping_storage_dtype(quant, fn):
+    """Every quantization tensor moved first, then committed: a failed move leaves all of them untouched."""
+    moved = {name: _moved_keeping_storage_dtype(param, fn) for name, param in quant.items()}
+    return {name: _commit_keeping_storage_dtype(quant[name], new) for name, new in moved.items()}
 
 
 def _unsloth_compressed_tensors_fp8_apply(
@@ -3124,9 +3139,7 @@ def _unsloth_compressed_tensors_fp8_apply(
     }
     try:
         type(self)._apply(self, fn, recurse)
-        quant.update(
-            {name: _apply_keeping_storage_dtype(param, fn) for name, param in quant.items()}
-        )
+        quant.update(_apply_quant_keeping_storage_dtype(quant, fn))
     finally:
         self._parameters.update(quant)
     dtype = getattr(self, "_unsloth_ct_compute_dtype", None)
@@ -3230,9 +3243,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
         try:
             super()._apply(fn, recurse)
             # Probed with an empty tensor: a scalar (0-d) global scale has no [:0] slice.
-            quant.update(
-                {name: _apply_keeping_storage_dtype(param, fn) for name, param in quant.items()}
-            )
+            quant.update(_apply_quant_keeping_storage_dtype(quant, fn))
         finally:
             # Registered back whatever failed above: a failed move never drops a quantization tensor.
             self._parameters.update(quant)
@@ -3255,9 +3266,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
         self.__dict__.pop("forward", None)
         self.__class__ = torch.nn.Linear
         self._unsloth_compressed_tensors_nvfp4 = False
-        _decompress_like_a_full_load(self)
-        if dense is not None:
-            self._parameters["weight"] = torch.nn.Parameter(dense, requires_grad = False)
+        _decompress_like_a_full_load(self, dense)
         return self
 
 
@@ -3270,15 +3279,19 @@ _CT_QUANT_PARAMS = (
 )
 
 
-def _decompress_like_a_full_load(module):
+def _decompress_like_a_full_load(module, dense = None):
     """compressed-tensors' own per-module decompress, then a plain dense layer. The config still says compressed
-    for the rest, so the layer joins its ignore list: save_pretrained then writes a checkpoint that reloads."""
+    for the rest, so the layer joins its ignore list: save_pretrained then writes a checkpoint that reloads.
+    `dense`: a weight already decoded by the caller, used instead of a second decode."""
     try:
         from compressed_tensors.compressors import decompress_module
     except ImportError:
         decompress_module = None  # compressed-tensors < 0.13
     with torch.inference_mode(False), torch.no_grad():
-        if decompress_module is not None:
+        if dense is not None:
+            module._parameters.pop("weight_packed", None)
+            module.weight = torch.nn.Parameter(dense, requires_grad = False)
+        elif decompress_module is not None:
             decompress_module(module)
         else:
             _dequantize_in_place_without_compressed_tensors(module)
