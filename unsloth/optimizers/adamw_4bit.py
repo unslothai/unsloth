@@ -191,9 +191,7 @@ _NATIVE_CPU_STEP = []
 
 
 def _native_cpu_step(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
-    """unsloth_zoo's fused C++ step for a CPU weight (built once where a C++ compiler exists): the same codes and
-    weights as _step_4bit_torch, about 60 passes over each chunk fewer. False when unavailable (older unsloth_zoo,
-    no compiler, UNSLOTH_CPU_ADAMW4BIT_NATIVE=0): the torch path runs."""
+    """unsloth_zoo's fused C++ step, same results as _step_4bit_torch; False (torch path) when unavailable."""
     if not _NATIVE_CPU_STEP:
         try:
             from unsloth_zoo.cpu.stochastic_rounding_native import native_adamw4bit_step
@@ -345,9 +343,7 @@ class AdamW4bit(torch.optim.Optimizer):
         self._use_triton = os.environ.get("UNSLOTH_ADAMW_4BIT_TRITON", "1") != "0"
         self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
         self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
-        self.native_cpu_calls = (
-            0  # weights stepped by unsloth_zoo's native CPU step (engagement count)
-        )
+        self.native_cpu_calls = 0  # engagement count
 
     def _quantized(
         self,

@@ -93,9 +93,7 @@ def _native_available():
 @pytest.mark.skipif(not _native_available(), reason = "unsloth_zoo native CPU step not built here")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_cpu_step_uses_the_native_step_and_matches_the_torch_path(monkeypatch, dtype):
-    """The native step's sqrt is correctly rounded and torch's vectorized one is not always (AVX-512), so the
-    two paths agree to within that rounding; unsloth_zoo's test checks bit equality against a correctly rounded
-    torch path."""
+    """torch's vectorized sqrt is not always correctly rounded (AVX-512); unsloth_zoo tests bit equality."""
     torch.manual_seed(0)
     w0 = torch.randn(256, 512).to(dtype)
     out = {}
