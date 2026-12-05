@@ -6692,6 +6692,11 @@ async def _select_request_tools(
             # The tools run on a worker thread and hand the render back to this loop.
             remember_server_loop(asyncio.get_running_loop())
             tools += media_tools
+    if tools_on and payload.enabled_tools is not None:
+        # Opt-in by name, so the default catalog and its prompt stay as they were (#21421).
+        from core.inference.context_usage_tool import CONTEXT_USAGE_TOOL, CONTEXT_USAGE_TOOL_NAME
+        if CONTEXT_USAGE_TOOL_NAME in payload.enabled_tools:
+            tools.append(CONTEXT_USAGE_TOOL)
     tools = [
         tool
         for tool in tools

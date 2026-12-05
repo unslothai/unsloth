@@ -105,6 +105,7 @@ from core.inference.tool_stream_exec import (
     search_images_kwargs,
     stream_tool_execution,
 )
+from core.inference.context_usage_tool import CONTEXT_USAGE_TOOL_NAME
 from core.inference.tools import (
     build_rag_autoinject,
     execute_tool,
@@ -441,17 +442,15 @@ class ToolLoopPolicy:
     website_policy: dict[str, Any] | None = None
 
 
-def _result_budget_tokens(
-    window: int,
-    max_tokens: int | None,
+def _spent_tokens(
     conversation: list[dict[str, Any]],
     tools: list[dict[str, Any]],
     turn: Any,
     calls: list[dict[str, Any]],
     tool_messages: list[dict[str, Any]],
-    call_index: int,
     sent_tools: list[dict[str, Any]] | None = None,
-) -> int:
+) -> tuple[int, int, bool]:
+    """(prompt tokens the next request carries, the unpriced results in it, whether the server counted the rest)."""
     usage = turn.usage or {}
     if _usage_int(usage, "prompt_tokens") > 0:
         # The server counted the prompt and this turn; only what the batch added since is unpriced.
@@ -481,6 +480,21 @@ def _result_budget_tokens(
             + held
             + estimate_messages_tokens_conservative(batch, dense_ascii = True)
         )
+    return spent, held, _usage_int(usage, "prompt_tokens") > 0
+
+
+def _result_budget_tokens(
+    window: int,
+    max_tokens: int | None,
+    conversation: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    turn: Any,
+    calls: list[dict[str, Any]],
+    tool_messages: list[dict[str, Any]],
+    call_index: int,
+    sent_tools: list[dict[str, Any]] | None = None,
+) -> int:
+    spent, held, _ = _spent_tokens(conversation, tools, turn, calls, tool_messages, sent_tools)
     # Uncounted results get two characters a budget token: fit the window even at one token each.
     room = min(
         tool_result_budget(window, max_tokens, spent),
@@ -2213,6 +2227,26 @@ async def _stream_with_studio_tools(
                         index,
                         sent_tools,
                     )
+                if (
+                    window
+                    and call.tool_name == CONTEXT_USAGE_TOOL_NAME
+                    and accepts_kwarg(execute_tool, "context_usage")
+                ):
+                    # The served window and the provider's own prompt count, as the result budget reads them.
+                    spent, _, counted = _spent_tokens(
+                        getattr(transport, "sent_messages", None) or conversation,
+                        controller.active_tools(include_deferred = True),
+                        turn,
+                        calls,
+                        tool_messages,
+                        sent_tools,
+                    )
+                    kwargs["context_usage"] = {
+                        "context_window": window,
+                        "tokens_used": spent,
+                        "exact": counted,
+                        "messages": len(conversation),
+                    }
                 if accepts_kwarg(execute_tool, "conversation_budget_tokens"):
                     try:
                         from core.rag import config as rag_config
