@@ -372,6 +372,14 @@ def test_fake_weight_is_declined():
     assert not U._shim_rows_declined(x, torch.empty(8, 1, dtype = torch.uint8))
     assert U._shim_rows_declined(x, w)
 
+    # bitsandbytes' Params4bit is a Parameter subclass with a real pointer
+    class _Params4bit(torch.nn.Parameter):
+        pass
+
+    real = _Params4bit(torch.empty(8, 1, dtype = torch.uint8), requires_grad = False)
+    assert not U._shim_rows_declined(x, real)
+    assert not U._shim_rows_declined(x, torch.nn.Parameter(torch.empty(8, 1), requires_grad = False))
+
 
 def test_gate_reads_no_pointer_under_a_function_mode_or_of_a_fake_weight(monkeypatch):
     from torch.overrides import TorchFunctionMode

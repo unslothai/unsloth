@@ -2051,14 +2051,18 @@ def _shim_rows_declined(X, W = None):
         or torch.jit.is_tracing()
         or type(X) is not torch_Tensor
         or (_functorch_wrapped is not None and _functorch_wrapped(X))
-        or (
-            W is not None
-            and (
-                type(W) is not torch_Tensor
-                or (_functorch_wrapped is not None and _functorch_wrapped(W))
-            )
-        )
+        or (W is not None and _shim_weight_declined(W))
     )
+
+
+def _shim_weight_declined(W):
+    """A weight whose pointer is not real: a fake tensor, another tensor subclass or a functorch wrapper. A plain
+    tensor or a Parameter (bitsandbytes' Params4bit) is real."""
+    if type(W) is not torch_Tensor and (
+        not isinstance(W, torch.nn.Parameter) or hasattr(W, "fake_mode")
+    ):
+        return True
+    return _functorch_wrapped is not None and _functorch_wrapped(W)
 
 
 def _add_bias(out, bias):
