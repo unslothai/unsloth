@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
-from hub.utils.host_paths import host_paths_visible, redact_host_paths
+from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
 
 router = APIRouter()
@@ -32,7 +32,8 @@ _loads_in_flight: dict[Optional[str], int] = {}
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
-    status does. The redactor keys on field names it knows, so map them through those and back."""
+    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args).
+    The redactor keys on field names it knows, so map them through those and back."""
     if host_paths_visible(via_api_key):
         return run
     config = run.get("config")
@@ -43,6 +44,14 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     )
     out = dict(run)
     out["model"] = ids["active_model"]
+    if isinstance(run.get("base"), list):
+        out["base"] = [
+            # Per token: the text redactor drops everything after a path, the other args too.
+            {**b, "value": " ".join(redact_paths_in_text(t) for t in b["value"].split(" "))}
+            if isinstance(b, dict) and isinstance(b.get("value"), str)
+            else b
+            for b in run["base"]
+        ]
     if isinstance(config, dict) and "tuneModel" in config:
         out["config"] = {**config, "tuneModel": ids["model_name"]}
     return out

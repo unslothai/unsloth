@@ -511,3 +511,21 @@ def test_capabilities_report_whether_the_build_takes_a_draft_cache_type(monkeypa
     assert caps(found = True, spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = None) is False
     # No binary to ask: unknown, not a reason to skip rows.
     assert caps(found = False) is None
+
+
+def test_api_key_callers_get_saved_settings_without_host_paths():
+    run = _run()
+    run["base"] = [
+        {"field": "cache_type_kv", "label": "KV Cache Dtype", "value": "q8_0"},
+        {
+            "field": "llama_extra_args",
+            "label": "Extra llama-server args",
+            "value": "--model-draft /home/someone/models/mtp-draft.gguf --threads 8",
+        },
+    ]
+    redacted = benchmarks_routes._redact_run(run, via_api_key = True)
+    assert redacted["base"][0]["value"] == "q8_0"
+    assert "/home/someone" not in redacted["base"][1]["value"]
+    assert "--threads 8" in redacted["base"][1]["value"]
+    # A session caller sees what it saved.
+    assert benchmarks_routes._redact_run(run, via_api_key = False)["base"] == run["base"]
