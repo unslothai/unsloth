@@ -839,6 +839,17 @@ def _ep_experts(shard, prior, hidden, index, weights):
         (y_back,) = _Exchange.apply(recv, send, group, y_got)
         y = tpn._rows_sum(tokens, token, y_back)
         return y.reshape(*shape[:-1], y.shape[-1])
+    if row.numel() == 0 and getattr(shard, "idle_skips_experts", False):
+        # Per-expert Parameter lists: no expert runs, so unrouted experts keep grad None as in one process (a zero
+        # row would give the first local expert a zero grad that AdamW's weight decay and momentum still apply).
+        # The zero output still depends on the received rows, so every rank runs the exchange backward.
+        shard.idle_skips = getattr(shard, "idle_skips", 0) + 1
+        y_got = got_x.new_zeros((got_x.shape[0], x.shape[-1])) + (
+            got_x[:0].sum() + got_w[:0].sum()
+        ).to(got_x.dtype)
+        (y_back,) = _Exchange.apply(recv, send, group, y_got)
+        y = tpn._rows_sum(tokens, token, y_back)
+        return y.reshape(*shape[:-1], y.shape[-1])
     if row.numel() == 0:
         # Nothing routed: zero row keeps expert grads defined; ranks run the exchange backward.
         xc = got_x.new_zeros((1, x.shape[-1])) + got_x[:0].sum()

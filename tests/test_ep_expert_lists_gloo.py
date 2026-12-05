@@ -534,6 +534,78 @@ def _case_fused_lists(
     }
 
 
+def _case_fused_lists_idle_rank(rank, world, tmp):
+    """Rank 1's experts (2, 3) are never routed. One process leaves their LoRA factors without a gradient, so
+    AdamW (weight decay on) skips them; expert parallel must too."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    _, tpn, epn = _modules()
+    lists = epn._lists()
+
+    def build():
+        model, why = _gpt_oss_linear_lists()
+        if model is None:
+            return None, why
+        with torch.no_grad():
+            for layer in model.base_model.model.model.layers:
+                layer.mlp.router.bias[2:] = -1e4  # experts 2 and 3 never reach the top 2
+        return model, None
+
+    def idle_factors(model):
+        return {
+            k: p.detach().clone()
+            for k, p in model.named_parameters()
+            if "lora_" in k and any(f"_projs.{e}." in k for e in (2, 3))
+        }
+
+    def step(model, rows, scale):
+        opt = torch.optim.AdamW(
+            [p for p in model.parameters() if p.requires_grad], lr = 1e-2, weight_decay = 0.1
+        )
+        for _ in range(3):
+            opt.zero_grad(set_to_none = True)
+            for ids, lab in rows:
+                (_sum_loss(model, ids, lab) * scale).backward()
+            opt.step()
+        return opt
+
+    ref, why = build()
+    if ref is None:
+        return {"skip": why}
+    rows = [_rows(128, r) for r in range(world)]
+    n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
+    before = idle_factors(ref)
+    step(ref, rows, 1 / n)
+    ref_moved = max(float((p - before[k]).abs().max()) for k, p in idle_factors(ref).items())
+
+    model, _ = build()
+    epn.ep_refuse_per_expert_lists(model)
+    epn.apply_expert_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    )
+    mine_before = idle_factors(model)
+    opt = step(model, [rows[rank]], 1 / n)
+    moved = max(
+        (float((p - mine_before[k]).abs().max()) for k, p in idle_factors(model).items()),
+        default = 0.0,
+    )
+    exchange = lists.list_blocks(model)[0].__dict__["_unsloth_tp_expert_shard"]
+    stepped = sum(
+        int(opt.state[p]["step"]) if p in opt.state else 0
+        for k, p in model.named_parameters()
+        if "lora_" in k and any(f"_projs.{e}." in k for e in (2, 3))
+    )
+    return {
+        "ref_moved": ref_moved,
+        "moved": moved,
+        "idle_held": len(idle_factors(model)),
+        "stepped": stepped,
+        "idle_skips": getattr(exchange, "idle_skips", None),
+        "range": (exchange.lo, exchange.hi),
+    }
+
+
 def _case_refuse_stacked_read(rank, world, tmp, repo):
     """A block forward that reads an expert's weights instead of calling it is refused on every rank."""
     from torch.distributed.device_mesh import init_device_mesh
@@ -870,6 +942,23 @@ def test_ep_expert_lists_generate_with_uneven_lengths_matches_one_process(family
 @pytest.mark.parametrize("gc", (False, True))
 def test_ep_gpt_oss_linear_lists_match_one_process(gc):
     _check(_spawn("_case_fused_lists", gc = gc), 2)
+
+
+def test_ep_idle_rank_leaves_unrouted_list_experts_untouched_by_adamw():
+    """An expert parallel rank whose experts get no tokens must not hand them zero grads (AdamW would still decay
+    and step them); one process gives them none."""
+    results = _spawn("_case_fused_lists_idle_rank")
+    assert all(r is not None and "error" not in r for r in results), results
+    if any("skip" in r for r in results):
+        pytest.skip(results[0]["skip"])
+    assert results[0]["ref_moved"] == 0.0  # one process: the unrouted experts' factors stay put
+    idle = results[1]
+    assert idle["range"] == (2, 4) and idle["idle_held"] > 0
+    assert idle["moved"] == 0.0, idle["moved"]
+    assert idle["stepped"] == 0, idle["stepped"]  # AdamW never saw a gradient for them
+    assert idle["idle_skips"] >= 1  # the idle path ran
+    for r in results:
+        assert r["moved"] == 0.0
 
 
 def test_ep_expert_lists_portable_resume_matches_one_process():
