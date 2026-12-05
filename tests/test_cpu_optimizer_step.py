@@ -221,9 +221,7 @@ def _host_engine(m, zoo):
 
 @native_and_eager
 def test_variance_decays_on_the_host(monkeypatch, native):
-    """Round to nearest froze bfloat16 moments: at beta2 = 0.999, 0.999 v is within half a spacing of v, so v never
-    decayed and the update stayed shrunk after a large gradient. float32 moments (zoo's step), and bfloat16 or 8-bit
-    moments (Unsloth's low-memory host step, stochastic rounding / blockwise absmax) all decay as AdamW's do."""
+    """Round to nearest froze bfloat16 moments (0.999 * v rounds to v); float32, bfloat16 and 8-bit must decay."""
     zoo = _zoo()
     if not getattr(zoo, "FLOAT32_MOMENTS", False):
         pytest.skip(reason = "needs unsloth_zoo with FLOAT32_MOMENTS (unsloth-zoo PR 3114)")
@@ -275,7 +273,6 @@ def test_variance_decays_on_the_host(monkeypatch, native):
     e.moment_dtype = torch.float32
     e.load_state(s, saved)
     assert s.exp_avg.dtype == s.exp_avg_sq.dtype == torch.float32 and bool((s.exp_avg == 0.5).all())
-    # 8-bit state round-trips through state_of / load_state, and loads into float32 moments
     e.moment_dtype = m.Q8
     s = e.slot(torch.randn(4096, dtype = torch.bfloat16), saved)
     q = e.state_of(s)
@@ -291,13 +288,11 @@ def test_variance_decays_on_the_host(monkeypatch, native):
     assert s3.exp_avg.dtype == torch.float32
     assert torch.allclose(s3.exp_avg, torch.full((4096,), 0.5), rtol = 0.02)
     assert torch.allclose(s3.exp_avg_sq, torch.full((4096,), 0.25), rtol = 0.02)
-    # A stock load casts the codes (and absmax) to the weight dtype: still read as codes, not as moments.
     cast = {k: v if k == "step" else v.to(torch.bfloat16) for k, v in q.items()}
     s4 = e.slot(torch.randn(4096, dtype = torch.bfloat16))
     e.load_state(s4, cast)
     assert torch.allclose(s4.exp_avg, torch.full((4096,), 0.5), rtol = 0.02)
     assert torch.allclose(s4.exp_avg_sq, torch.full((4096,), 0.25), rtol = 0.02)
-    # Loaders other than the CPU step get float32 moments and no absmax keys.
     f = m.float_moments(q)
     assert set(f) == {"step", "exp_avg", "exp_avg_sq"} and f["exp_avg"].dtype == torch.float32
     assert torch.allclose(f["exp_avg_sq"], torch.full((4096,), 0.25), rtol = 0.02)
@@ -313,7 +308,6 @@ def test_float32_moments_only_when_they_fit(monkeypatch):
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", raising = False)
     monkeypatch.setattr(m, "_host_available", lambda: 8 << 30)
     assert m._moment_dtype(Zoo(), 1 << 20) == torch.float32
-    # Short host RAM (or a zoo without float32 moments): 8-bit blockwise moments, not round-to-nearest bfloat16.
     assert m._moment_dtype(Zoo(), 1 << 30) == m.Q8
     assert m._moment_dtype(object(), 1 << 20) == m.Q8
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "bf16")
@@ -618,7 +612,6 @@ def test_resume_keeps_float32_moments_decaying(route):
 @pytest.mark.gpu
 @pytest.mark.parametrize("route", ["wrapped", "stock_first"])
 def test_resume_keeps_8bit_moments_decaying(monkeypatch, route):
-    """stock_first: torch's own load casts the uint8 codes and absmax to bfloat16; they are still read as codes."""
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "8bit")
     m = _load()
     model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 0.0)
@@ -1105,7 +1098,6 @@ def test_host_buffers_ignore_the_default_device():
 @pytest.mark.gpu
 @pytest.mark.parametrize("pin_state", ["0", "1"])
 def test_8bit_moments_are_host_state(monkeypatch, pin_state):
-    """8-bit codes and absmax: on the CPU under another default device, pinned only when the state is."""
     _zoo()
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "8bit")
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_PIN_STATE", pin_state)
@@ -1150,9 +1142,6 @@ def test_nonfinite_previous_norm_is_not_used():
 @pytest.mark.gpu
 @pytest.mark.parametrize("moments", ["", "8bit"])
 def test_stock_load_bypass_is_adopted(monkeypatch, moments):
-    """Portable resume loads state through torch's Optimizer.load_state_dict: the next step adopts it. torch casts
-    every state tensor to the weight's dtype and device; the wrapper's load hooks keep 8-bit codes and their
-    float32 absmax out of that cast, so they come back exactly."""
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", moments)
     m = _load()
     model, opt, wrapper, _ = _run_cpu_step(m, 2, clip = 0.0)
@@ -1166,7 +1155,7 @@ def test_stock_load_bypass_is_adopted(monkeypatch, moments):
     for s in wrapper.engine.slots.values():
         s.step.zero_()
     torch.optim.Optimizer.load_state_dict(opt, saved)
-    if moments:  # adopt now and compare before stepping
+    if moments:
         for p in wrapper.owned.values():
             wrapper._adopt(p)
         for k, s in wrapper.engine.slots.items():
@@ -2242,9 +2231,7 @@ def test_fraction_steps_the_rest_on_the_gpu_optimizer(monkeypatch):
 
 @pytest.mark.parametrize("dtype", ["bfloat16", "float16", "float8_e4m3fn"])
 def test_stock_load_keeps_8bit_moments_uncast(dtype):
-    """torch's Optimizer.load_state_dict casts every state tensor of a floating weight to the weight's dtype (fp8
-    would wreck codes above 16 and every float32 absmax). CpuOptimizerStep's load hooks take 8-bit moments out
-    before that cast and put them back as saved; other state still takes torch's path."""
+    """Stock load casts state to the weight dtype (fp8 cannot hold codes above 16): the hooks keep 8-bit moments."""
     if not hasattr(torch, dtype):
         pytest.skip(f"torch without {dtype}")
     m = _load()
@@ -2259,7 +2246,7 @@ def test_stock_load_keeps_8bit_moments_uncast(dtype):
     plain = torch.optim.AdamW([p])
     torch.optim.Optimizer.load_state_dict(plain, saved)
     cast = plain.state[p]["exp_avg_absmax"]
-    assert cast.dtype == p.dtype  # what the hooks protect against
+    assert cast.dtype == p.dtype
     opt = torch.optim.AdamW([p])
     fake = types.SimpleNamespace(optimizer = opt, _handles = [], owned = {id(p): p})
     m.CpuOptimizerStep._hook_stock_load(fake)
@@ -2269,7 +2256,6 @@ def test_stock_load_keeps_8bit_moments_uncast(dtype):
                       ("exp_avg_sq_absmax", absmax.flip(0))):  # fmt: skip
         assert st[key].dtype == want.dtype and torch.equal(st[key], want), key
     assert float(st["step"]) == 5.0
-    # A weight the CPU step does not own is stepped by torch: float moments in its dtype, no codes.
     fake.owned.clear()
     opt.state.clear()
     torch.optim.Optimizer.load_state_dict(opt, saved)

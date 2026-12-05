@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Host AdamW steps for bfloat16 weights whose moments cannot be float32 (low host RAM), in plain torch on CPU tiles.
-
-Round to nearest freezes bfloat16 moments: at beta2 = 0.999, exp_avg_sq * beta2 rounds back to itself, so the variance
-never decays. Two formats avoid that:
-- "bf16": bfloat16 moments written back with stochastic rounding (unbiased), 4 bytes per element.
-- "q8": 8-bit blockwise moments, 2 bytes per element (+ 8 bytes per 256): codes on the signed / unsigned dynamic map,
-  one float32 absmax per block of 256, recomputed every step; each element takes one of its two bracketing codes
-  stochastically, so it decays even while another element holds the block's absmax.
-The weight is written back with stochastic rounding. Work goes tile by tile (_TILE elements); full tiles run
-through torch.compile (fused C++ loops), the tail and any host without a working compiler run the same code eagerly. Noise is a counter hash of (seed, step, weight index, element): resumes and
-replicas draw alike, and torch's RNG is never touched."""
+"""Host AdamW for low-RAM bfloat16 moments, stochastically rounded; noise is a counter hash, not torch's RNG."""
 
 import math
 import os
@@ -28,7 +18,7 @@ __all__ = [
 ]
 
 BLOCK = 256
-_TILE = 1 << 20  # 4096 blocks per tile; the compiled tile fuses the float32 temporaries away
+_TILE = 1 << 20  # must be a multiple of BLOCK
 _MAPS = {}
 _MASK = 0x7FFFFFFFFFFFFFFF
 
@@ -66,14 +56,12 @@ def _map(signed):
     return entry
 
 
-_KEYS = (0x3F800000 >> 15) + 1  # |x| <= 1 by its top 17 float32 bits: 2**-8 relative buckets
+_KEYS = (0x3F800000 >> 15) + 1
 _LUTS = {}
 
 
 def _lut(signed):
-    """Nearest code without a binary search: the dynamic map's codes are at least 2**-8 apart relative to their
-    value, so a bucket of 2**-8 holds at most one midpoint. lut[bucket] = bucketize(bucket's smallest value), and
-    bucketize(x) = lut[bucket] + (x > midpoint[lut[bucket]]) for every x in the bucket (checked here)."""
+    """Nearest code by table: each 2**-8 bucket holds at most one midpoint (checked here)."""
     lut = _LUTS.get(signed)
     if lut is None:
         _, mid = _map(signed)
@@ -91,7 +79,6 @@ def _lut(signed):
 
 
 def _nearest_code(scaled, signed):
-    """torch.bucketize(scaled, midpoints) for scaled in [-1, 1] (unsigned: [0, 1]), by table lookup."""
     _, mid = _map(signed)
     key = (scaled.abs().view(torch.int32) >> 15).clamp(max = _KEYS - 1)
     if signed:
@@ -110,7 +97,6 @@ def _nearest_code(scaled, signed):
 
 
 def q8_state(numel):
-    """Zero moment: uint8 codes [numel] and float32 absmax [ceil(numel / 256)] (absmax 0 decodes to 0)."""
     return (
         torch.zeros(numel, dtype = torch.uint8, device = "cpu"),
         torch.zeros(-(-numel // BLOCK), dtype = torch.float32, device = "cpu"),
@@ -118,7 +104,6 @@ def q8_state(numel):
 
 
 def q8_dequantize(codes, absmax, signed):
-    """float32 values of codes (flat, length n) with absmax per 256 elements."""
     code, _ = _map(signed)
     n = codes.numel()
     out = code[codes.long()]
@@ -137,9 +122,7 @@ def q8_quantize(
     signed,
     noise = None,
 ):
-    """Write float32 x (flat) as codes, absmax per 256 (in place into codes / absmax). Nearest code, or with
-    noise (16 random bits per element) one of the two bracketing codes, unbiased: nearest rounding freezes a
-    value that decays by less than half a code step while another element holds its block's absmax."""
+    """Nearest code, or with noise one of the two bracketing codes (unbiased): quiet elements still decay."""
     code, mid = _map(signed)
     n = x.numel()
     blocks = -(-n // BLOCK)
@@ -156,15 +139,14 @@ def q8_quantize(
     amax = rows.abs().amax(1)
     absmax.copy_(amax)
     scaled = rows / torch.where(amax > 0, amax, torch.ones_like(amax))[:, None]
-    q = _nearest_code(scaled, signed)  # = torch.bucketize(scaled, mid): nearest code by midpoint
+    q = _nearest_code(scaled, signed)
     if noise is not None:
         lo = torch.where(code[q] > scaled, q - 1, q).clamp_(0, 254)
         low, high = code[lo], code[lo + 1]
         u = rows_of(noise).to(torch.float32) * (1.0 / 65536)
         q = lo + ((scaled - low) > u * (high - low)).to(lo.dtype)
     if not signed:
-        # A positive variance never becomes 0: next to a large one in its block, a kept momentum over eps alone
-        # moved the weight ~10**4 times float32 AdamW's step. The smallest code overstates it: a smaller step.
+        # A positive variance never codes as 0: a momentum over eps alone moved the weight ~10**4x float32's step.
         q = torch.where(scaled > 0, q.clamp(min = 1), q)
     elif noise is None:
         # Keep the sign: one code step toward it when the nearest code crossed zero.
@@ -174,7 +156,7 @@ def q8_quantize(
 
 
 def _hash16(base, idx):
-    """16 random bits (int32) per element: splitmix64 finalizer of base + idx (int64 tensors)."""
+    """16 random bits per element: splitmix64 finalizer of base + idx."""
     x = idx + base
     x = x ^ (x >> 31)
     x = x * 0x7FB5D329728EA185
@@ -185,7 +167,6 @@ def _hash16(base, idx):
 
 
 def _noise16(seed, step, index, start, n):
-    """16 random bits per element from a counter hash of (seed, step, weight index, element)."""
     return _hash16(
         torch.tensor(_base(seed, step, index), device = "cpu"),
         torch.arange(start, start + n, dtype = torch.int64, device = "cpu"),
@@ -217,8 +198,7 @@ def _round_into(dst, x, noise):
 
 
 def _tile_update(w, g, m, v, hp, base, offsets):
-    """AdamW on one tile in float32; returns the new float32 (weight, exp_avg, exp_avg_sq).
-    hp: float32 [grad_scale, 1 - beta1, beta2, 1 - beta2, sqrt(bias correction 2), eps, step size, decay]."""
+    """AdamW on one tile in float32. hp: grad_scale, 1-beta1, beta2, 1-beta2, sqrt(1-beta2^t), eps, step size, decay."""
     g = g.float() / hp[0]
     m = torch.lerp(m, g, hp[1])
     v = v * hp[2] + g * g * hp[3]
@@ -248,8 +228,6 @@ _COMPILED = {}
 
 
 def _compiled(fn):
-    """torch.compile'd tile (one fused C++ loop, ~10x eager) for full tiles; None once compiling failed or when
-    UNSLOTH_CPU_LOWMEM_COMPILE=0. The eager tile computes the same values."""
     if os.environ.get("UNSLOTH_CPU_LOWMEM_COMPILE", "1") == "0":
         return None
     entry = _COMPILED.get(fn)
@@ -267,7 +245,7 @@ def _run_tile(fn, full, *args):
     if compiled is not None:
         try:
             return compiled(*args)
-        except Exception as error:  # no C++ toolchain, old torch: eager from now on
+        except Exception as error:
             _COMPILED[fn] = None
             warnings.warn(
                 f"Unsloth: host AdamW tiles run eagerly (torch.compile failed: {error!r})",
@@ -292,9 +270,7 @@ def adamw_lowmem_step_(
     seed,
     grad_scale = None,
 ):
-    """One AdamW step of a contiguous bfloat16 CPU weight. exp_avg / exp_avg_sq: bfloat16 tensors (rounded
-    stochastically) or (codes, absmax) pairs from q8_state. step: float32 scalar tensor, incremented here.
-    grad_scale: gradients are divided by it (torch's fused AdamW convention)."""
+    """One AdamW step on a contiguous bfloat16 CPU weight; grad_scale divides grads (torch's fused AdamW convention)."""
     step.add_(1)
     t = float(step.item())
     hp = torch.tensor(

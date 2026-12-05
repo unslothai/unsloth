@@ -384,7 +384,7 @@ def _normalize_entry(entry, eps = 1e-8):
     if ("state1" in entry) != ("state2" in entry):
         return None
     if any(k + "_absmax" in entry for k in _TORCH_ADAM_KEYS.values()):
-        from ..optimizers.cpu_offload_step import float_moments  # the CPU step's 8-bit moments
+        from ..optimizers.cpu_offload_step import float_moments
         entry = float_moments(entry)
     if "m_codes" in entry and "v_codes" in entry:
         entry = _dense_4bit(entry, eps)

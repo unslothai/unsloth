@@ -26,8 +26,7 @@ STEPS = 3
 def _bf16_moments(monkeypatch):
     # Unsloth's route keeps bfloat16 moments; zoo #3187 defaults its own AdamW to float32 ones.
     monkeypatch.setenv("UNSLOTH_CPU_SR_BF16_MOMENTS", "1")
-    # These compare against zoo's step, which rounds bfloat16 moments to nearest; Unsloth's default steps them
-    # with stochastic rounding instead (test_bf16_moments_decay_on_the_cpu_route).
+    # Parity with zoo's step, which rounds bfloat16 moments to nearest.
     monkeypatch.setenv("UNSLOTH_CPU_SR_NEAREST_MOMENTS", "1")
 
 
@@ -164,10 +163,7 @@ def _train_nearest(amsgrad, maximize, weight_decay):
 
 @pytest.mark.parametrize("nearest", ["0", "1"])
 def test_bf16_moments_decay_on_the_cpu_route(monkeypatch, nearest):
-    """torch AdamW keeps bfloat16 moments for bfloat16 weights. zoo's CPU step rounds them to nearest, so at
-    beta2 = 0.999, 0.999 * v rounds back to v: exp_avg_sq never decays and updates stay shrunk after one large
-    gradient. Unsloth's route steps them in float32 and rounds them back stochastically, so v decays as float32's
-    does (UNSLOTH_CPU_SR_NEAREST_MOMENTS=1 keeps the frozen zoo step)."""
+    """Bfloat16 moments must decay on the CPU route; zoo's round-to-nearest step freezes them (nearest=1 uses it)."""
     _zoo()
     monkeypatch.setenv("UNSLOTH_CPU_SR_NEAREST_MOMENTS", nearest)
     monkeypatch.delenv("UNSLOTH_BF16_SR_FUSED", raising = False)
@@ -192,11 +188,10 @@ def test_bf16_moments_decay_on_the_cpu_route(monkeypatch, nearest):
     assert v.dtype == torch.bfloat16 and int(opt.state[p]["step"].item()) == steps
     lowmem = opt.__dict__.get("_unsloth_sr_cpu_lowmem_weights", 0)
     if nearest == "1":
-        assert lowmem == 0 and bool((v == 1).all())  # the freeze this route fixes
+        assert lowmem == 0 and bool((v == 1).all())
     else:
         assert lowmem == steps
         assert abs(v.float().mean().item() - 0.999**steps) < 2e-3, v.float().mean().item()
-    # One large gradient then small ones: the update recovers as float32 AdamW's does.
     q = torch.nn.Parameter(p.detach().float().clone())
     ref = torch.optim.AdamW([q], lr = 1e-3, weight_decay = 0.01)
     opt.param_groups[0]["lr"], opt.param_groups[0]["weight_decay"] = 1e-3, 0.01

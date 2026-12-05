@@ -147,16 +147,12 @@ def _zoo_sr():
     return sr
 
 
-# Moments as 8-bit blockwise codes (optimizers/cpu_adamw_lowmem.py): 2 bytes per element instead of 8.
 Q8 = torch.uint8
 
 
 def _moment_dtype(sr, numel = 0):
-    """float32 moments when zoo's step takes them, unless numel weights would then not leave 4 GiB of host RAM
-    (pinned bfloat16 master and gradient plus two float32 moments: 12 bytes each): then 8-bit blockwise moments
-    (6 bytes each), stepped by Unsloth's own host step. bfloat16 moments rounded to nearest never decay at
-    beta2 = 0.999, so UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS=bfloat16 rounds them stochastically on that step too;
-    =8bit forces the 8-bit moments, =float32 the float32 ones."""
+    """float32 moments if zoo's step takes them and RAM allows (12 bytes per element), else 8-bit blockwise.
+    bfloat16 is opt-in only: round-to-nearest bfloat16 moments freeze at beta2 = 0.999."""
     asked = os.environ.get(_ENV + "_MOMENTS", "").strip().lower()
     if asked in ("bfloat16", "bf16"):
         return torch.bfloat16
@@ -171,9 +167,7 @@ def _moment_dtype(sr, numel = 0):
 
 
 def _new_moment(shape, dtype):
-    if (
-        dtype == Q8
-    ):  # host-allocated like the other moments (CPU device, UNSLOTH_CPU_OPTIMIZER_STEP_PIN_STATE)
+    if dtype == Q8:
         from .cpu_adamw_lowmem import BLOCK
         numel = math.prod(shape)
         return (
@@ -193,8 +187,7 @@ def _zero_moment(moment):
 
 
 def _q8_absmax(absmax, numel = None):
-    """float32 absmax per 256 of a saved 8-bit moment (CpuOptimizerStep's load hooks keep it float32 through
-    torch's load_state_dict, which would cast it to the weight's dtype)."""
+    """float32 absmax per 256 of a saved 8-bit moment (torch's load may have cast it to the weight dtype)."""
     return absmax.detach().to("cpu").reshape(-1).float()
 
 
@@ -210,8 +203,7 @@ def _q8_values(codes, absmax, signed):
 
 
 def float_moments(entry):
-    """A saved entry with 8-bit moments as float32 moments, for any loader but the CPU step: torch's
-    load_state_dict casts the uint8 codes to the weight dtype and would step them as moments."""
+    """8-bit moments as float32 moments, for loaders other than the CPU step (torch's load would cast the codes)."""
     if not isinstance(entry, dict) or not any(k + "_absmax" in entry for k in _MOMENTS):
         return entry
     out = {k: v for k, v in entry.items() if k not in tuple(m + "_absmax" for m in _MOMENTS)}
@@ -225,8 +217,6 @@ def float_moments(entry):
 
 
 def _load_moment(moment, key, state, shape):
-    """state[key] (float moments, or 8-bit codes with state[key + "_absmax"]) into moment, converting formats.
-    torch's own load_state_dict moves state to the weight's device and casts it to the weight's dtype first."""
     from .cpu_adamw_lowmem import q8_dequantize, q8_quantize
 
     value = state.get(key)
@@ -552,7 +542,7 @@ class CpuStepEngine:
         self._zoo_shim = _ZooOptimizer()
         self.sr_native_updates = 0
         self.sr_eager_updates = 0
-        self.lowmem_updates = 0  # steps on 8-bit or bfloat16 moments (cpu_adamw_lowmem)
+        self.lowmem_updates = 0
         self.master_resyncs = 0
         self.acc_dtype = None  # set by enable_accumulation()
         self._ring = None
@@ -703,9 +693,7 @@ class CpuStepEngine:
         out = {"step": s.step.clone()}
         for key in _MOMENTS:
             moment = getattr(s, key)
-            if isinstance(
-                moment, tuple
-            ):  # 8-bit: codes in the weight's shape, float32 absmax per 256
+            if isinstance(moment, tuple):
                 codes, absmax = moment
                 out[key] = (codes.clone() if copy else codes).view(s.master.shape)
                 out[key + "_absmax"] = absmax.clone() if copy else absmax
@@ -1120,7 +1108,6 @@ class CpuStepEngine:
     def _sr_step(self, master, grad, exp_avg, exp_avg_sq, step, index, group, scale, native):
         sr = self._zoo
         if isinstance(exp_avg, tuple) or exp_avg.dtype != torch.float32:
-            # 8-bit or bfloat16 moments: zoo's step would round bfloat16 moments to nearest (frozen variance).
             from .cpu_adamw_lowmem import adamw_lowmem_step_
 
             beta1, beta2 = group["betas"]
@@ -1410,7 +1397,7 @@ class CpuOptimizerStep:
         state = self.optimizer.state.get(p)
         if state:
             s = self.engine.slot(p)
-            # The load hooks hand 8-bit moments back as saved: a state_dict of this run aliases the slot's own.
+            # Load hooks restore 8-bit moments as saved; detach so this state_dict does not alias the slot.
             state = self.engine.detach_state(s, state)
             self.engine.resync_master(p)
             self.engine.reset_state(s)
@@ -1650,10 +1637,6 @@ class CpuOptimizerStep:
         self._hook_stock_load()
 
     def _hook_stock_load(self):
-        """torch's own Optimizer.load_state_dict (portable resume, a direct class call) casts every state tensor of a
-        floating weight to the weight's dtype and device: 8-bit moments' uint8 codes and float32 absmax would come
-        back as bf16. A pre hook takes them out of the dict before that cast and the post hook puts them back on
-        the weight's state, as saved, where the next step adopts them."""
         optimizer = self.optimizer
         stash = {}
 
@@ -1688,7 +1671,6 @@ class CpuOptimizerStep:
                 if index in saved:
                     p = params[saved.index(index)]
                     if id(p) not in self.owned:
-                        # torch's AdamW steps this weight: float moments, cast as torch's own load would.
                         raw = {
                             k: (
                                 v.to(dtype = p.dtype, device = p.device)

@@ -1310,9 +1310,7 @@ def _cpu_adamw_step(
         and not group.get("maximize", False)
         and os.environ.get("UNSLOTH_CPU_SR_NEAREST_MOMENTS", "0") != "1"
     ):
-        # zoo's step rounds bfloat16 moments to nearest, so exp_avg_sq * beta2 rounds back to itself and the
-        # variance never decays: step them in float32 tiles and round them back stochastically instead.
-        # UNSLOTH_CPU_SR_NEAREST_MOMENTS=1 keeps zoo's step (bit for bit as before).
+        # zoo's step rounds bfloat16 moments to nearest and the variance never decays: step them in float32 tiles.
         _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed)
         return [p for p in params if id(p) not in {id(q) for q in cpu}]
     exp_avgs = [_local(s["exp_avg"]) for s in states]

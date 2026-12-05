@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth's host AdamW for bfloat16 weights whose moments are not float32 (cpu_adamw_lowmem.py): 8-bit blockwise
-or stochastically rounded bfloat16 moments that decay as float32 ones do (round to nearest froze them)."""
-
 import importlib.util
 import pathlib
 
@@ -86,8 +83,7 @@ def test_variance_decays_like_float32(monkeypatch, fmt):
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
 def test_q8_first_moment_reaches_both_endpoints(sign):
-    """A constant gradient holds its block's absmax: the stored first moment reaches it whatever its sign (without
-    a -1 code, a negative one shrank to -0.934)."""
+    """Both signs must reach the block absmax: without a -1 code, a negative one shrank to -0.934."""
     L = _load()
     n = L.BLOCK
     w = torch.zeros(n, dtype = torch.bfloat16)
@@ -100,8 +96,7 @@ def test_q8_first_moment_reaches_both_endpoints(sign):
 
 
 def test_q8_small_variance_is_never_zeroed():
-    """Gradients 1 and 1e-4 in one block: the small variance (1e-8 of the absmax) is under the smallest code. Stored
-    as 0 it left the momentum over eps alone, and a zero-gradient step moved the weight by 7.4 (float32: 6.7e-4)."""
+    """A tiny variance must not code as 0: then a zero-gradient step moved the weight by 7.4 (float32: 6.7e-4)."""
     L = _load()
     n = L.BLOCK
     g = torch.full((n,), 1e-4)
@@ -119,8 +114,7 @@ def test_q8_small_variance_is_never_zeroed():
 
 
 def test_quiet_q8_elements_decay_beside_an_active_one():
-    """One element per block keeps the absmax at 1.0: the others' 0.1% decay per step is under half a code step,
-    so nearest codes froze them (0.497 after 300 steps); bracketing codes chosen stochastically decay them."""
+    """Quiet elements beside a block's absmax must decay: nearest codes froze them at 0.497 after 300 steps."""
     L = _load()
     n, steps = 4 * L.BLOCK, 300
     w = torch.zeros(n, dtype = torch.bfloat16)
@@ -158,7 +152,6 @@ def test_tracks_float32_adamw(fmt):
     assert drift < 0.15 * moved, (drift, moved)
     v_ref = ref.state[q]["exp_avg_sq"]
     assert torch.allclose(_values(L, v, False).mean(), v_ref.mean(), rtol = 0.05)
-    # The same call again draws the same noise (resumes and replicas round alike).
     w2, (m2, v2), step2 = w0.clone(), _moments(L, fmt, n), torch.zeros(())
     g = torch.Generator().manual_seed(1)
     torch.randn(n, generator = g)
@@ -172,7 +165,6 @@ def test_tracks_float32_adamw(fmt):
 
 @pytest.mark.parametrize("fmt", ["q8", "bf16"])
 def test_compiled_tiles_match_eager(monkeypatch, fmt):
-    """Full tiles run through torch.compile; the tail and hosts without a compiler run the same code eagerly."""
     L = _load()
     monkeypatch.setattr(L, "_TILE", 4 * L.BLOCK)
     n = 3 * L._TILE + 300
@@ -195,9 +187,7 @@ def test_compiled_tiles_match_eager(monkeypatch, fmt):
     for a, b in zip(eager[1:], compiled[1:]):
         if fmt == "q8":
             assert torch.equal(a[0], b[0])
-            assert torch.allclose(
-                a[1], b[1], rtol = 1e-6, atol = 0
-            )  # absmax: float32 sums may differ by an ulp
+            assert torch.allclose(a[1], b[1], rtol = 1e-6, atol = 0)
         else:  # float32 lerp may differ by an ulp, which can flip a stochastic rounding
             diff = (a.float() - b.float()).abs()
             assert (diff > 0).float().mean().item() < 0.01
@@ -208,7 +198,6 @@ def test_compiled_tiles_match_eager(monkeypatch, fmt):
 
 @pytest.mark.parametrize("signed", [True, False])
 def test_nearest_code_table_matches_bucketize(signed):
-    """The 2**-8 bucket table gives torch.bucketize's code for every value, ties at the midpoints included."""
     L = _load()
     _, mid = L._map(signed)
     g = torch.Generator().manual_seed(0)
