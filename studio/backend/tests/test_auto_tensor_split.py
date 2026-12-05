@@ -1,0 +1,206 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Auto --split-mode tensor: a dense model on a matching idle pair of NVIDIA cards (Linux CUDA)
+launches a tensor split; every other host, model or user placement keeps today's launch."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_llama_cpp_placement import (  # noqa: E402
+    LlamaCppBackend,
+    _backend_non_vulkan,
+    _launch,
+    llama_cpp_module,
+)
+from core.inference.auto_tensor_split import auto_tensor_split_reason  # noqa: E402
+from utils.hardware import nvidia as _nvidia  # noqa: E402
+
+_T4 = 15360
+_PAIR = [(0, 15000, _T4), (1, 15000, _T4)]
+_ROWS = [
+    dict(index = 0, name = "Tesla T4", total_mib = _T4, util_pct = 0.0),
+    dict(index = 1, name = "Tesla T4", total_mib = _T4, util_pct = 0.0),
+]
+
+
+def _reason(**overrides):
+    kwargs = dict(
+        platform = "linux",
+        backends = {"cuda", "cpu"},
+        help_lists_tensor = True,
+        gpu_memory_mode = "auto",
+        tensor_parallel = False,
+        tensor_split = None,
+        gpu_ids = None,
+        extra_args = None,
+        env = {},
+        n_moe_layers = 0,
+        gpus = [(i, f) for i, f, _ in _PAIR],
+        total_by_idx = {i: t for i, _, t in _PAIR},
+        shared_gpus = (),
+        smi_rows = lambda: _ROWS,
+    )
+    kwargs.update(overrides)
+    return auto_tensor_split_reason(**kwargs)
+
+
+def test_a_dense_model_on_a_matching_idle_pair_is_split_by_tensor():
+    assert _reason() is None
+
+
+@pytest.mark.parametrize(
+    "overrides, why",
+    [
+        (dict(env = {"UNSLOTH_AUTO_TENSOR_SPLIT": "0"}), "UNSLOTH_AUTO_TENSOR_SPLIT=0"),
+        (dict(platform = "win32"), "not Linux"),
+        # 2x R9700 on ROCm lost 30-46% prompt speed under a tensor split.
+        (dict(backends = {"hip", "cpu"}), "not a CUDA build"),
+        (dict(backends = {"vulkan", "cpu"}), "not a CUDA build"),
+        (dict(help_lists_tensor = False), "no --split-mode tensor"),
+        (dict(gpu_memory_mode = "manual"), "placement chosen by the user"),
+        (dict(tensor_parallel = True), "placement chosen by the user"),
+        (dict(tensor_split = [1, 1]), "placement chosen by the user"),
+        (dict(gpu_ids = [0, 1]), "placement chosen by the user"),
+        (dict(extra_args = ["-sm", "layer"]), "extra arguments or environment"),
+        (dict(extra_args = ["--tensor-split=3,1"]), "extra arguments or environment"),
+        (dict(extra_args = ["--main-gpu", "1"]), "extra arguments or environment"),
+        (dict(extra_args = ["--device", "CUDA0"]), "extra arguments or environment"),
+        (dict(extra_args = ["-ngl", "40"]), "extra arguments or environment"),
+        (dict(env = {"LLAMA_ARG_SPLIT_MODE": "layer"}), "extra arguments or environment"),
+        (dict(env = {"CUDA_VISIBLE_DEVICES": "0,1"}), "extra arguments or environment"),
+        (dict(n_moe_layers = 40), "MoE model"),
+        (dict(gpus = [(0, 15000)], total_by_idx = {0: _T4}), "not a pair"),
+        (
+            dict(
+                gpus = [(0, 15000), (1, 15000), (2, 15000)],
+                total_by_idx = {0: _T4, 1: _T4, 2: _T4},
+            ),
+            "not a pair",
+        ),
+        (dict(shared_gpus = {1}), "another model"),
+        (dict(total_by_idx = {0: _T4, 1: 24576}), "differ in memory"),
+        (dict(gpus = [(0, 15000), (1, 9000)]), "busy"),
+        (
+            dict(smi_rows = lambda: [_ROWS[0], dict(_ROWS[1], name = "NVIDIA L4")]),
+            "different GPU models",
+        ),
+        (dict(smi_rows = lambda: [_ROWS[0], dict(_ROWS[1], util_pct = 55.0)]), "busy"),
+        (dict(smi_rows = lambda: None), "nvidia-smi did not answer"),
+    ],
+)
+def test_everything_else_keeps_todays_launch(overrides, why):
+    reason = _reason(**overrides)
+    assert reason is not None and why in reason
+
+
+def test_nvidia_smi_is_not_asked_unless_everything_else_holds():
+    calls = []
+    _reason(n_moe_layers = 40, smi_rows = lambda: calls.append(1) or _ROWS)
+    assert calls == []
+
+
+def _two_t4_launch(
+    tmp_path,
+    monkeypatch,
+    *,
+    moe = False,
+    **load_kwargs,
+):
+    for name in ("UNSLOTH_AUTO_TENSOR_SPLIT", "CUDA_VISIBLE_DEVICES", "LLAMA_ARG_SPLIT_MODE"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = _PAIR)
+    # A CUDA build would ask torch for device properties; this test host has no GPU to answer.
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_device_info", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(_nvidia, "cuda_device_info_or_torch", lambda *a, **k: None)
+    backend._installed_ggml_backends = lambda _binary = None: frozenset({"cuda", "cpu"})
+    real_probe = LlamaCppBackend.probe_server_capabilities.__func__
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(
+            lambda cls, binary = None: {
+                **real_probe(cls, binary),
+                "supports_split_mode_tensor": True,
+            }
+        ),
+    )
+    monkeypatch.setattr(llama_cpp_module, "nvidia_smi_rows", lambda: list(_ROWS), raising = False)
+    if moe:
+        backend._n_experts = 8
+        backend._n_layers = 40
+    load_kwargs.setdefault("n_ctx", 4096)
+    captured = _launch(backend, gguf, **load_kwargs)
+    backend._test_launch_env = captured["env"]
+    return backend, captured["cmd"]
+
+
+def _split_mode(cmd):
+    for flag in ("--split-mode", "-sm"):
+        if flag in cmd:
+            return cmd[cmd.index(flag) + 1]
+    return None
+
+
+def test_a_dense_load_on_two_idle_t4s_launches_a_tensor_split(tmp_path, monkeypatch):
+    backend, cmd = _two_t4_launch(tmp_path, monkeypatch)
+    assert _split_mode(cmd) == "tensor"
+    assert backend._auto_tensor_parallel is True
+    # A model this small fits one card; Auto still spreads a dense model over both.
+    assert backend._test_launch_env.get("CUDA_VISIBLE_DEVICES") in (None, "0,1")
+
+
+def test_the_kill_switch_keeps_the_layer_launch(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_AUTO_TENSOR_SPLIT", "0")
+    for name in ("CUDA_VISIBLE_DEVICES", "LLAMA_ARG_SPLIT_MODE"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = _PAIR)
+    # A CUDA build would ask torch for device properties; this test host has no GPU to answer.
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_device_info", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(_nvidia, "cuda_device_info_or_torch", lambda *a, **k: None)
+    backend._installed_ggml_backends = lambda _binary = None: frozenset({"cuda", "cpu"})
+    monkeypatch.setattr(llama_cpp_module, "nvidia_smi_rows", lambda: list(_ROWS), raising = False)
+    cmd = _launch(backend, gguf, n_ctx = 4096)["cmd"]
+    assert _split_mode(cmd) != "tensor"
+    assert backend._auto_tensor_parallel is False
+
+
+def test_a_rocm_build_on_the_same_pair_keeps_the_layer_launch(tmp_path, monkeypatch):
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = _PAIR)
+    # A CUDA build would ask torch for device properties; this test host has no GPU to answer.
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_device_info", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(_nvidia, "cuda_device_info_or_torch", lambda *a, **k: None)
+    for name in ("UNSLOTH_AUTO_TENSOR_SPLIT", "CUDA_VISIBLE_DEVICES", "LLAMA_ARG_SPLIT_MODE"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    backend._installed_ggml_backends = lambda _binary = None: frozenset({"hip", "cpu"})
+    monkeypatch.setattr(llama_cpp_module, "nvidia_smi_rows", lambda: list(_ROWS), raising = False)
+    cmd = _launch(backend, gguf, n_ctx = 4096)["cmd"]
+    assert _split_mode(cmd) != "tensor"
+
+
+def test_a_moe_on_the_same_pair_keeps_the_layer_launch(tmp_path, monkeypatch):
+    backend, cmd = _two_t4_launch(tmp_path, monkeypatch, moe = True)
+    assert backend.n_moe_layers > 0
+    assert _split_mode(cmd) != "tensor"
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_tensor_parallel import _loaded_backend, _target_state  # noqa: E402
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_an_identical_repeat_reuses_an_auto_tensor_server(auto):
+    backend = _loaded_backend(True)
+    backend._auto_tensor_parallel = auto
+    # Requested without the toggle: Auto's own tensor server is reused, a requested one is not.
+    assert _target_state(backend, False) is auto
+    # Turning the toggle on matches either.
+    assert _target_state(backend, True) is True

@@ -119,6 +119,11 @@ from hub.utils.hf_tokens import (
     hf_token_rejected_hint,
     is_rejected_credential_error,
 )
+from core.inference.auto_tensor_split import (
+    AUTO_TENSOR_SPLIT_ENV,
+    auto_tensor_split_reason,
+    nvidia_smi_rows,
+)
 from core.inference.llama_server_args import (
     _CACHE_RAM_FLAGS,
     _CACHE_TYPE_K_FLAGS,
@@ -9765,6 +9770,8 @@ class LlamaCppBackend:
         self._cache_type_kv: Optional[str] = None
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
+        # Set when Auto chose --split-mode tensor (auto_tensor_split); the request itself did not ask for it.
+        self._auto_tensor_parallel: bool = False
         # GPU memory strategy applied on the active load ("auto"/"manual").
         self._gpu_memory_mode: str = "auto"
         # Manual-mode load options (echoed back so the UI round-trips them).
@@ -11079,6 +11086,11 @@ class LlamaCppBackend:
                 return False
         elif not _tensor_parallel_matches_loaded(
             extra_args, intent.tensor_parallel, self._tensor_parallel
+        ) and not (
+            # Auto picked tensor for this same request; an identical repeat picks it again.
+            self._auto_tensor_parallel
+            and self._tensor_parallel
+            and not _effective_tensor_parallel(extra_args, intent.tensor_parallel)
         ):
             # Only a RECORDED drop excuses a live layer server against a tensor request.
             if not (self._arch_gate_dropped_tensor_parallel and not self._tensor_parallel):
@@ -11977,6 +11989,7 @@ class LlamaCppBackend:
                 "spec_draft_n_max_flag": None,
                 "spec_draft_n_max_default": None,
                 "supports_kv_unified": False,
+                "supports_split_mode_tensor": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -12054,6 +12067,7 @@ class LlamaCppBackend:
         spec_draft_n_max_flag: Optional[str] = None
         spec_draft_n_max_default: Optional[int] = None
         supports_kv_unified = False
+        supports_split_mode_tensor = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -12246,6 +12260,11 @@ class LlamaCppBackend:
                     spec_draft_n_max_default = int(_n_max_default.group(1))
 
             supports_kv_unified = _is_real("--kv-unified")
+            supports_split_mode_tensor = bool(
+                probe_ok
+                and _is_real("--split-mode")
+                and re.search(r"\btensor\b", (blocks.get("--split-mode") or "").lower())
+            )
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -12391,6 +12410,7 @@ class LlamaCppBackend:
             "spec_draft_n_max_flag": spec_draft_n_max_flag,
             "spec_draft_n_max_default": spec_draft_n_max_default,
             "supports_kv_unified": supports_kv_unified,
+            "supports_split_mode_tensor": supports_split_mode_tensor,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,
@@ -23508,6 +23528,7 @@ class LlamaCppBackend:
         self._spill_plan_flags = []
         # Diffusion is never tensor-parallel: clear prior TP state, since phase 1 only kills the process; else /status misreports TP and re-Apply reloads.
         self._tensor_parallel = False
+        self._auto_tensor_parallel = False
         # A diffusion runner holds VRAM; a leftover arch-gate flag would claim it does not, letting the arbiter run a competing workload into it.
         self._arch_gate_forced_cpu = False
         # Record devices the runner got (lowest selected GPU or the split); drop unused members of a
@@ -27004,6 +27025,7 @@ class LlamaCppBackend:
         self._n_cpu_moe = intent.n_cpu_moe
         self._tensor_split = intent.tensor_split
         self._tensor_parallel = intent.tensor_parallel
+        self._auto_tensor_parallel = False
         self._gpu_ids = intent.gpu_ids
         self._requested_gpu_ids = None
         self._layer_preserves_tensor_intent = False
@@ -28863,6 +28885,33 @@ class LlamaCppBackend:
                     # GPUs the model runs on, captured before manual mode empties gpus; bool()
                     # drives GPU-aware speculative defaults, the list feeds the CPU-fallback check.
                     _detected_gpus = list(gpus)
+                    # Auto: a dense model on a matching idle pair of NVIDIA cards runs both on every layer.
+                    _auto_tp_reason = auto_tensor_split_reason(
+                        platform = sys.platform,
+                        backends = self._installed_ggml_backends(binary),
+                        help_lists_tensor = bool(server_caps.get("supports_split_mode_tensor")),
+                        gpu_memory_mode = gpu_memory_mode,
+                        tensor_parallel = bool(tensor_parallel),
+                        tensor_split = tensor_split,
+                        gpu_ids = gpu_ids,
+                        extra_args = extra_args,
+                        env = os.environ,
+                        n_moe_layers = int(self.n_moe_layers or 0),
+                        gpus = gpus,
+                        total_by_idx = total_by_idx,
+                        shared_gpus = _shared_gpus,
+                        smi_rows = nvidia_smi_rows,
+                    )
+                    if _auto_tp_reason is None:
+                        logger.info(
+                            "Auto: --split-mode tensor across GPUs %s (dense model, matching "
+                            "idle pair); %s=0 keeps the layer split.",
+                            [idx for idx, _ in gpus],
+                            AUTO_TENSOR_SPLIT_ENV,
+                        )
+                        tensor_parallel = True
+                        planned_flash_attn = _replanned_flash_attn(tensor_parallel)
+                        self._auto_tensor_parallel = True
                     _single_slot_card_mib = self._small_card_overflow_total_mib(
                         gpus,
                         total_by_idx,
@@ -34109,9 +34158,13 @@ class LlamaCppBackend:
                         _emitted_tensor_split,
                     )
                 else:
+                    _auto_tp_dropped = self._auto_tensor_parallel
                     self._tensor_parallel = False
-                    # > 1 only when a tensor request was downgraded but kept multi-GPU.
-                    self._layer_preserves_tensor_intent = _layer_min_gpus > 1
+                    self._auto_tensor_parallel = False
+                    # > 1 only when a tensor request was downgraded but kept multi-GPU (Auto's own pick is no request).
+                    self._layer_preserves_tensor_intent = (
+                        _layer_min_gpus > 1 and not _auto_tp_dropped
+                    )
 
                 # Speculative decoding; see _build_speculative_flags for mode resolution.
                 _vulkan_pin_ids = gpu_indices if gpu_indices is not None else (gpu_ids or None)
@@ -35390,6 +35443,7 @@ class LlamaCppBackend:
                         if self._tensor_split:
                             self._arch_gate_dropped_tensor_split = tuple(self._tensor_split)
                         self._tensor_parallel = False
+                        self._auto_tensor_parallel = False
                         self._tensor_split = None
                     if _arch_gate_forced_cpu:
                         # Not gated on the argv strip: llama.cpp reads the LLAMA_ARG_* twins anyway,
@@ -35513,6 +35567,7 @@ class LlamaCppBackend:
                                 cmd = _no_tensor_mode
                             self._arch_gate_dropped_tensor_parallel = True
                             self._tensor_parallel = False
+                            self._auto_tensor_parallel = False
                             logger.info(
                                 "The arch gate leaves one GPU; dropped tensor "
                                 "parallelism, which needs at least two."
@@ -37364,6 +37419,7 @@ class LlamaCppBackend:
                                 cmd = _no_tensor_mode
                             self._arch_gate_dropped_tensor_parallel = True
                             self._tensor_parallel = False
+                            self._auto_tensor_parallel = False
                             logger.info(
                                 "Arch-crash retry leaves one GPU; dropped tensor "
                                 "parallelism, which needs at least two."
@@ -39467,6 +39523,7 @@ class LlamaCppBackend:
             self._gpu_ids = None
             self._requested_gpu_ids = None
             self._tensor_parallel = False
+            self._auto_tensor_parallel = False
             self._gpu_memory_mode = "auto"
             self._gpu_layers = -1
             self._n_cpu_moe = 0
