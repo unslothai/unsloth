@@ -17895,18 +17895,34 @@ class DiffusionBackend:
             ),
             self._int8_defer_render(
                 cancel,
+                # every input that changes a render's work; size taken from an image: not compared
                 kind = (
-                    stance_rows,
-                    width,
-                    height,
-                    steps,
-                    guidance,
-                    init_image is not None,
-                    strength if init_image is not None else None,
-                    mask_image is not None,
-                    bool(reference_images),
-                    upscale,
-                    _hires_pass is not None,
+                    None
+                    if width is None or height is None
+                    else (
+                        stance_rows,
+                        width,
+                        height,
+                        steps,
+                        guidance,
+                        init_image is not None,
+                        strength if init_image is not None else None,
+                        mask_image is not None,
+                        len(reference_images or ()),
+                        reference_resolution,
+                        workflow,
+                        localized_edit is not None,
+                        controlnet[0] if controlnet else None,
+                        upscale,
+                        upscale_model,
+                        _hires_pass is not None,
+                        tuple(tuple(x) for x in loras) if loras else None,
+                        sampler,
+                        cfg_interval_end,
+                        inpaint_only_masked,
+                        inpaint_padding,
+                        sd_controls is not None and sd_controls.requested(),
+                    )
                 ),
             ),
         ):
