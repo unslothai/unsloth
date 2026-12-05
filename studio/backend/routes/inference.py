@@ -21063,7 +21063,10 @@ def _npu_flm_args(request: LoadRequest, model, requested_ctx: Optional[int]) -> 
     prefill chunk to the context it resolves, which under Auto only the load knows."""
     from core.inference.npu_flm_args import NPU_FLM_FIELDS, build_flm_args
 
-    if all(getattr(request, field) is None for field in NPU_FLM_FIELDS):
+    # FastFlowLM settings: an ONNX Runtime GenAI model has no flm to pass them to.
+    if not getattr(model, "uses_flm", True) or all(
+        getattr(request, field) is None for field in NPU_FLM_FIELDS
+    ):
         return None
     try:
         return build_flm_args(
