@@ -26,7 +26,12 @@ class _Model(torch.nn.Module):
 
 def _clear_launcher_env(monkeypatch):
     # an ambient torchrun / accelerate launch must not send ordinary cases down the fixed-batch path
-    for name in ("WORLD_SIZE", "ACCELERATE_USE_DEEPSPEED", "ACCELERATE_USE_FSDP", "UNSLOTH_GLOBAL_BATCH_SIZE"):
+    for name in (
+        "WORLD_SIZE",
+        "ACCELERATE_USE_DEEPSPEED",
+        "ACCELERATE_USE_FSDP",
+        "UNSLOTH_GLOBAL_BATCH_SIZE",
+    ):
         monkeypatch.delenv(name, raising = False)
 
 
