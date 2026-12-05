@@ -212,6 +212,70 @@ def test_without_the_os_sandbox_every_block_stays(monkeypatch):
             )
 
 
+# The apostrophes in the Python string make the shell lexer see the period as a command (#21605).
+_PYTHON_PROSE = (
+    "print('''def f(x):\n"
+    '    """Map to renderer\'s image (pixels).\n'
+    "    Measuring image's pixels/\n"
+    "    return x''', 'tail')"
+)
+
+
+def test_reported_python_heredoc_scans_without_a_dot_command():
+    command = "python3 - <<'PY'\n" + _PYTHON_PROSE.replace("print(", "rep(") + "\nPY"
+    assert tools._find_blocked_commands(command, posix = True) == set()
+    assert tools._find_blocked_commands(". ./setup.sh", posix = True) == {"."}
+    assert tools._find_blocked_commands(command + "\n. ./setup.sh", posix = True) == {"."}
+    assert tools._find_blocked_commands(command + "\nsudo --version", posix = True) == {".", "sudo"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "terminal runs bash here")
+@pytest.mark.parametrize(
+    "header,closing", [("python3 - <<'PY'", "PY"), ('python3 <<-"END"', "\tEND\n")]
+)
+def test_python_heredoc_prose_runs_with_software_safeguards(header, closing):
+    command = f"{header}\n{_PYTHON_PROSE}\n{closing}"
+    assert tools._bash_exec(command, session_id = _SESSION, tool_execution_mode = "software") == (
+        "def f(x):\n"
+        '    """Map to renderer\'s image (pixels).\n'
+        "    Measuring image's pixels/\n"
+        "    return x tail\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        ". ./setup.sh",
+        "python3 - <<PY\n{}\nPY",
+        "bash <<'PY'\n{}\nPY",
+        "python3 - <<'PY'\n{}",
+        "python3 - <<'PY'\n{}\nPY\n. ./setup.sh",
+        "python3 - <<-'PY'\n{}\n\tPY\n. ./setup.sh\nPY",
+        "python3 - <<'PY' | cat\n{}\nPY",
+        "python3 - <<'PY'\n{}\ninvalid python syntax\nPY",
+        "python3 - <<'PY'\n# coding: unknown\n{}\nPY",
+    ],
+)
+def test_only_a_complete_standalone_quoted_python_heredoc_qualifies(template):
+    assert not tools._is_screened_python_heredoc(template.format(_PYTHON_PROSE))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "terminal runs bash here")
+def test_python_heredoc_rejection_is_honored_at_execution(monkeypatch):
+    seen = []
+
+    def reject(program):
+        seen.append(program)
+        return True
+
+    monkeypatch.setattr(tools, "_inline_python_is_high_risk", reject)
+    command = f"python3 - <<'PY'\n{_PYTHON_PROSE}\nPY"
+    result = tools._bash_exec(command, session_id = _SESSION, tool_execution_mode = "software")
+    assert result == "Blocked command(s) for safety: ."
+    assert _PYTHON_PROSE in seen
+
+
 @needs_os_sandbox
 def test_an_approved_call_that_stays_in_the_os_sandbox_is_contained():
     out = tools._bash_exec(
