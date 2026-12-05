@@ -292,3 +292,137 @@ def test_settle_probes_the_capture_card_not_the_current_one(monkeypatch):
     assert CG.settle_after_failed_capture(1) is None
     assert probed == [torch.device("cuda", 1)]
     assert synced and all(d == 1 for d in synced)
+
+
+def test_a_read_cannot_sync_on_a_failed_capture_before_it_is_ended(monkeypatch):
+    raw_open = threading.Event()
+    reader_ready = threading.Event()
+    events: list = []
+
+    class Stream:
+        def __init__(self, device = None):
+            self.device = device
+
+        def wait_stream(self, other):
+            pass
+
+        def synchronize(self):
+            pass
+
+    class DeviceTensor:
+        device = torch.device("cuda", 0)
+
+        def to(
+            self,
+            where,
+            non_blocking = False,
+        ):
+            return torch.ones(1)
+
+    class Graph:
+        def capture_end(self):
+            events.append(("capture_end", raw_open.is_set()))
+            raw_open.clear()
+
+        def reset(self):
+            pass
+
+    def synchronize(device = None):
+        if threading.current_thread() is worker:
+            events.append(("reader_sync", raw_open.is_set()))
+
+    def read():
+        reader_ready.set()
+        reader.tensor("weight")
+
+    worker = threading.Thread(target = read, daemon = True)
+    capture_stream = Stream()
+
+    @contextlib.contextmanager
+    def failed_recorder(
+        graph,
+        pool = None,
+        stream = None,
+    ):
+        raw_open.set()
+        worker.start()
+        assert reader_ready.wait(5)
+        time.sleep(0.2)  # the reader is now waiting on the capture exclusion
+        raise RuntimeError("Capture must end on the same stream it began on.")
+        yield
+
+    monkeypatch.setattr(torch.cuda, "Stream", Stream)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: capture_stream)
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Graph)
+    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: (0, 1))
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", raw_open.is_set)
+    monkeypatch.setattr(torch.cuda, "synchronize", synchronize)
+    monkeypatch.setattr(CG, "_capture_stream", lambda card: capture_stream)
+    monkeypatch.setattr(CG, "_graph_with_flush", failed_recorder)
+    monkeypatch.setattr(CG, "_abandon_capture_pool", lambda pool: False)
+    monkeypatch.setattr(CG, "_heal_generators", lambda: None)
+    monkeypatch.setattr(CG, "_retired_pools_seen", lambda: None)
+    monkeypatch.setattr(CG, "note_pool_retired", lambda: None)
+    monkeypatch.setattr(CG, "_FAILED_GRAPHS", [])
+    real_retire = CG.retire_failed_capture
+
+    def retire(*a, **k):
+        if (
+            CG._CAPTURE_DEPTH == 0
+        ):  # the exclusion is already gone: let the waiting reader run first
+            worker.join(2)
+        return real_retire(*a, **k)
+
+    monkeypatch.setattr(CG, "retire_failed_capture", retire)
+    monkeypatch.setattr(CC, "_offload_groups", lambda module: [])
+    monkeypatch.setattr(CC, "_hooked", lambda module: False)
+    monkeypatch.setattr(CC, "_resolve_ref", lambda module, name: DeviceTensor())
+    reader = CC._Reader(object(), lambda: None)
+    monkeypatch.setattr(reader, "_kept_copy", lambda ref, name: None)
+    denoiser = CG.GraphedForward(torch.nn.Identity(), warmup = 0)
+    with pytest.raises(RuntimeError, match = "Capture must end"):
+        denoiser._capture((), {})
+    worker.join(5)
+    assert not worker.is_alive()
+    assert events == [("capture_end", True), ("reader_sync", False)]
+
+
+def test_settle_holds_captures_off_for_the_whole_probe(monkeypatch):
+    entered = threading.Event()
+    leave = threading.Event()
+    depths: list = []
+    real_release = CG.capture_release
+
+    def capture():
+        with CG._capturing(0):
+            entered.set()
+            leave.wait(5)
+
+    worker = threading.Thread(target = capture, daemon = True)
+
+    def release():
+        real_release()
+        if worker.ident is None:
+            worker.start()
+            entered.wait(0.5)
+
+    class Probe:
+        def add_(self, value):
+            depths.append(CG._CAPTURE_DEPTH)
+            return self
+
+    monkeypatch.setattr(
+        torch.cuda, "synchronize", lambda device = None: depths.append(CG._CAPTURE_DEPTH)
+    )
+    monkeypatch.setattr(torch, "zeros", lambda *a, **k: Probe())
+    monkeypatch.setattr(CG, "capture_release", release)
+    monkeypatch.setattr(CG, "_retired_pools_seen", lambda: None)
+    try:
+        assert CG.settle_after_failed_capture(torch.device("cuda", 0)) is None
+        assert depths and all(d == 0 for d in depths)
+    finally:
+        leave.set()
+        if worker.ident is not None:
+            worker.join(5)

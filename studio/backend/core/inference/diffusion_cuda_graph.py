@@ -1172,11 +1172,14 @@ def settle_after_failed_capture(device: Any = None) -> Optional[str]:
     last: Optional[BaseException] = None
     for _ in range(3):
         try:
-            synchronize_outside_capture(device)
-            probe = torch.zeros(1, device = torch.device("cuda", _capture_card(device) or 0))
-            probe.add_(1)
-            _sync_device(torch, device)
-            del probe
+            # Captures held off for the whole probe: its syncs must not land in another thread's recording.
+            with device_read_outside_capture(device):
+                probe = torch.zeros(1, device = torch.device("cuda", _capture_card(device) or 0))
+                probe.add_(1)
+                _sync_device(torch, device)
+                del probe
+            return None
+        except CaptureRefused:
             return None
         except RuntimeError as exc:  # the first failing check clears a pending CUDA error
             last = exc
@@ -3070,18 +3073,18 @@ class GraphedForward:
                 card = torch.cuda.current_device()
             self._failed_card = card
             capture_stream = _capture_stream(card)
-            own_stream = None
             try:
                 # _capturing hands back any retired pool first, so the no-flush re-record never records beside one.
+                # A refusal is raised before the recording begins: the graph and the pool were never touched.
                 with _capturing(card):
                     own_stream = capture_stream if capture_stream_idle(capture_stream) else None
-                    with recorder(graph, pool = pool, stream = capture_stream):
-                        out = record(*static_args, **static_kwargs)
-            except BaseException as exc:
-                # A refusal is raised before the recording begins: the graph and the pool were never touched.
-                if not isinstance(exc, CaptureRefused):
-                    retire_failed_capture(graph, pool, exc, stream = own_stream)
-                raise
+                    try:
+                        with recorder(graph, pool = pool, stream = capture_stream):
+                            out = record(*static_args, **static_kwargs)
+                    except BaseException as exc:
+                        # Still inside _capturing: no background read may sync while an open capture is ended.
+                        retire_failed_capture(graph, pool, exc, stream = own_stream)
+                        raise
             finally:
                 if skip_stats is not None:
                     skip.stats = skip_stats
