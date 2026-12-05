@@ -205,18 +205,14 @@ class TestATokenizerTheBuildPredates:
         (root / "UNSLOTH_PREBUILT_INFO.json").write_text(
             json.dumps({"tag": "b12858", "release_tag": "b12858-mix-86f7dbf"})
         )
-        msg = _classify(
-            self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1, str(binary)
-        )
+        msg = _classify(self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1, str(binary))
         assert msg.startswith("The installed llama.cpp (b12858-mix-86f7dbf) does not recognise")
 
     def test_a_build_without_a_marker_is_not_named(self, tmp_path):
         binary = tmp_path / "custom" / "llama-server"
         binary.parent.mkdir(parents = True)
         binary.write_text("")
-        msg = _classify(
-            self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1, str(binary)
-        )
+        msg = _classify(self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1, str(binary))
         assert msg.startswith("The installed llama.cpp does not recognise")
 
     def test_an_unknown_tokenizer_model_is_named_too(self):

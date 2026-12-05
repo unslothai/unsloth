@@ -26211,7 +26211,6 @@ class LlamaCppBackend:
             return None
         try:
             from utils.llama_cpp_freshness import read_install_marker
-
             marker = read_install_marker(binary) or {}
             tag = marker.get("release_tag") or marker.get("tag")
         except Exception:
