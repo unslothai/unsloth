@@ -58,6 +58,8 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, float] = {
     "paged_ademamix_8bit": 5,
     "sgd": 4,
     "muon": 4,
+    # 1.016 B of int8 codes + absmax per hidden-weight element instead of 2 B (bfloat16 momentum).
+    "muon_8bit": 2.1,
 }
 
 # Multipliers are fractions of num_layers; LoRA frozen layers skip storage, ~1 in flight.

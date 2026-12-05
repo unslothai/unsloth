@@ -4054,7 +4054,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "if _unsloth_flash_adamw: optim = 'adamw_torch'\n"
             "_unsloth_adamw_4bit = str(getattr(optim, 'value', optim)).strip().lower() == 'adamw_4bit_unsloth'\n"
             "if _unsloth_adamw_4bit: optim = 'adamw_torch'\n"
-            "_unsloth_muon = str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
+            "_unsloth_muon_8bit = str(getattr(optim, 'value', optim)).strip().lower() == 'muon_8bit'\n"
+            "_unsloth_muon = _unsloth_muon_8bit or str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
             "if _unsloth_muon: optim = 'adamw_torch'\n"
         )
 
@@ -4373,7 +4374,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "            unmark_adamw_4bit(self)\n"
             "        from unsloth.optimizers.muon import is_muon_marked, mark_muon, unmark_muon\n"
             "        if _unsloth_muon or is_muon_marked(self):\n"
-            "            mark_muon(self)\n"
+            "            mark_muon(self, eight_bit = _unsloth_muon_8bit)\n"
             "        else:\n"
             "            unmark_muon(self)\n"
         )

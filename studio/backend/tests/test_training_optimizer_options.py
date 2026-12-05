@@ -11,7 +11,7 @@ import pytest
 _STUDIO = Path(__file__).resolve().parents[2]
 _FRONTEND = _STUDIO / "frontend" / "src"
 # Not transformers OptimizerNames: Unsloth registers them when it loads.
-_UNSLOTH_OPTIMIZERS = {"adamw_4bit_unsloth", "muon"}
+_UNSLOTH_OPTIMIZERS = {"adamw_4bit_unsloth", "muon", "muon_8bit"}
 _NEW_OPTIONS = (
     "adamw_torch_8bit",
     "lion_8bit",

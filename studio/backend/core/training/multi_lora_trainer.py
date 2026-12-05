@@ -1465,14 +1465,14 @@ def _build_sft_trainer(
                 elif optim in ("adamw_torch", "adamw_torch_fused"):
                     fused = optim == "adamw_torch_fused" and device.type == "cuda"
                     self.optimizer = torch.optim.AdamW(groups, fused = fused)
-                elif optim == "muon":
+                elif optim in ("muon", "muon_8bit"):
                     from unsloth.optimizers.muon import UnslothMuon
 
                     # Adapters are 2-D (3-D for experts); one group per member keeps
                     # _PerMemberLR's group-to-member map.
                     for group in groups:
                         group["use_muon"] = True
-                    self.optimizer = UnslothMuon(groups)
+                    self.optimizer = UnslothMuon(groups, momentum_8bit = optim == "muon_8bit")
                 else:
                     raise ValueError(f"Batched training does not support the optimizer {optim!r}.")
             return self.optimizer

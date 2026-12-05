@@ -124,9 +124,17 @@ def state_bytes_fn(
         # UnslothMuon: one momentum buffer in the gradient's dtype for 2-D / 3-D hidden weights; embeddings,
         # lm_head, norms and biases take AdamW (two moments in the weight's dtype).
         adamw_ids = _muon_adamw_ids(model, options)
+        eight_bit = bool(
+            options.get("momentum_8bit", _parsed_optim_args(_sibling("muon"), args).get("momentum_8bit", False))
+        )
 
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
+                if eight_bit:
+                    # int8 codes plus one float32 absmax per 256 values of each matrix.
+                    matrices = shape[0] if len(shape) == 3 else 1
+                    per = n // max(1, matrices)
+                    return n + 4 * matrices * (-(-per // 256))
                 return n * p.element_size()
             return 2 * n * p.element_size()
 
