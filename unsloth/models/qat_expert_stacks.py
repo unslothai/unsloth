@@ -8,6 +8,9 @@ quantized. Every weight scheme Unsloth ships quantizes along the reduction dim K
 stack is fake quantized in one call on the (E * N, K) view, bit-identical to quantizing each expert alone. The
 only cross-row statistic, NVFP4's per-tensor scale, is taken per expert (torchao's own 3-D per-expert form)."""
 
+import contextlib
+import threading
+
 import torch
 
 __all__ = [
@@ -646,8 +649,26 @@ try:
 except Exception:
     _DTensor = None
 
-# Set by fsdp2_save._module_tree_kept: bake_trainable_expert_stacks swaps in baked copies instead of writing in place.
-_BAKE_OUT_OF_PLACE = []
+
+class _BakeOutOfPlace(threading.local):
+    """Set by the FSDP2 / TP / PP writer export (fsdp2_save._module_tree_kept, tp_replica._on_rank0):
+    bake_trainable_expert_stacks swaps in baked copies instead of writing in place. Per thread, so a writer
+    export never changes how a standalone bake of another model on another thread updates its weights."""
+
+    def __init__(self):
+        self.depth = 0
+
+
+_BAKE_OUT_OF_PLACE = _BakeOutOfPlace()
+
+
+@contextlib.contextmanager
+def bake_out_of_place():
+    _BAKE_OUT_OF_PLACE.depth += 1
+    try:
+        yield
+    finally:
+        _BAKE_OUT_OF_PLACE.depth -= 1
 
 
 def _is_dtensor(t):
@@ -868,7 +889,7 @@ def bake_trainable_expert_stacks(model):
                 continue
             with torch.no_grad():
                 baked_value = _quantize_stack(p.detach(), q, t)
-                if _BAKE_OUT_OF_PLACE:
+                if _BAKE_OUT_OF_PLACE.depth:
                     # FSDP2 writer export: the live parameter may be the rank's own replicated or aliased storage;
                     # put the baked copy in the slot, the caller puts the original back.
                     owner._parameters[name] = torch.nn.Parameter(
