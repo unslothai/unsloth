@@ -3088,8 +3088,12 @@ if FP8GroupedLinear is not None:
         def backward(ctx, grad_y):
             weight, scale_inv = ctx.saved_tensors
             ng, out_per, hidden = ctx.n_groups, ctx.out_per, ctx.x_shape[-1]
-            W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.mm_dtype).view(
-                ng, out_per, hidden
+            # Forward dequantized to x's dtype and autocast then cast to mm_dtype: the same two roundings here, so
+            # backward multiplies by exactly the forward's weight values (fp16 x under bf16 autocast and the reverse).
+            W = (
+                _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype)
+                .to(ctx.mm_dtype)
+                .view(ng, out_per, hidden)
             )
             gy = grad_y.reshape(-1, ng, out_per).transpose(0, 1)
             grad_x = (
