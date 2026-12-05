@@ -1052,8 +1052,28 @@ def _packed_version(packed):
     return packed._version
 
 
+_GGUF_INT8_MARKED = "_unsloth_gguf_int8_marked"
+
+
+def _gguf_int8_roots(model):
+    """The model and, for a PEFT wrapper, its base: prepare and drop may be handed either."""
+    roots = [model]
+    getter = getattr(model, "get_base_model", None)
+    if getattr(model, "peft_config", None) and callable(getter):
+        try:
+            roots.append(getter())
+        except Exception:
+            pass
+    return roots
+
+
 def drop_gguf_int8_codes(model):
-    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again)."""
+    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again). Walks the model only
+    after prepare_gguf_int8 marked it: every inference switch calls this, and most models never had int8 marks."""
+    if model is None or not any(
+        [root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)]
+    ):
+        return
     for module in model.modules():
         if (
             "_unsloth_gguf_int8_ok" in module.__dict__
@@ -1115,6 +1135,7 @@ def prepare_gguf_int8(model):
         swapped = set()
     fused = _gguf_int8_fused_bases(model)
     bases = []
+    marked = False
     for module in model.modules():
         base = module._modules.get("base_layer")
         if (
@@ -1129,8 +1150,12 @@ def prepare_gguf_int8(model):
             and _gguf_int8_refusal(base) is None
         )
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
+        marked = True
         if ok:
             bases.append(base)
+    if marked:
+        for root in _gguf_int8_roots(model):
+            root.__dict__[_GGUF_INT8_MARKED] = True
     if not bases:
         return 0
     if auto:
