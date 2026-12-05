@@ -4915,23 +4915,30 @@ def _is_dcp_dir(path):
 
 
 def _dcp_group(root):
-    """(process group for torch.distributed.checkpoint, usable): the world (None) when the model's mesh
-    spans it, the mesh's own group for a 1-D sub-mesh. A multi-dimensional sub-mesh has no single
-    group, so the sharded paths are not used for it."""
+    """(DCP process group, usable): world (None) when all parameter meshes together span it, the group of
+    a 1-D sub-mesh holding every mesh, else unusable. FSDP2 x TP mixes dp and dp x tp meshes."""
     import torch.distributed as dist
 
     if not (dist.is_available() and dist.is_initialized()):
         return None, False
     from torch.distributed.tensor import DTensor
 
-    mesh = next(
-        (p.device_mesh for p in root.parameters() if isinstance(p, DTensor)),
-        None,
-    )
-    if mesh is None or mesh.size() == dist.get_world_size():
+    meshes = []
+    for p in root.parameters():
+        if isinstance(p, DTensor) and not any(p.device_mesh is m for m in meshes):
+            meshes.append(p.device_mesh)
+    if not meshes:
         return None, True
-    if mesh.ndim == 1:
-        return mesh.get_group(0), True
+    ranks = set()
+    for m in meshes:
+        ranks.update(m.mesh.flatten().tolist())
+    if len(ranks) == dist.get_world_size():
+        return None, True
+    largest = max(meshes, key = lambda m: m.size())
+    if largest.ndim == 1 and all(
+        set(m.mesh.flatten().tolist()) <= set(largest.mesh.flatten().tolist()) for m in meshes
+    ):
+        return largest.get_group(0), True
     return None, False
 
 
