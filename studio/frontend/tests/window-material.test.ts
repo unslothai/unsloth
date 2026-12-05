@@ -287,7 +287,7 @@ test("glass drops the thread mask on the unscrolled welcome view, so the compose
 	assert.match(thread, /\{composerAtBottom \? \(\n\s*<div className="aui-thread-welcome-message flex w-full flex-col justify-center">/);
 	// That block holds the model picker card, so it takes no mask of its own: a masked ancestor would be the card's backdrop root.
 	const announcement = readFileSync(new URL("../src/components/assistant-ui/model-picker-announcement.tsx", import.meta.url), "utf8");
-	assert.match(announcement, /data-model-picker-announcement=""\n\s*>\n\s*<div className="relative w-full[^"]*">\n\s*<button[\s\S]*?className="glass-float-surface relative /);
+	assert.match(announcement, /data-model-picker-announcement=""[^>]*>\n\s*<div className="relative w-full[^"]*">\n\s*<button[\s\S]*?className="glass-float-surface relative /);
 });
 
 test("glass frosts the chat model controls and gives the account row the row hover", () => {
