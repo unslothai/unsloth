@@ -147,8 +147,10 @@ def test_main_endpoints_expose_export_capability():
 
 def test_routes_guard_mutating_endpoints():
     r = _src("routes/export.py")
-    assert "async def _ensure_export_supported()" in r
-    assert r.count("await _ensure_export_supported()") >= 5
+    assert "async def _ensure_export_supported(adapter: bool = False)" in r
+    assert r.count("await _ensure_export_supported(") >= 5
+    # Only the checkpoint load and the LoRA adapter export run on an adapter-only (CPU training) host.
+    assert r.count("await _ensure_export_supported(adapter = True)") == 2
 
 
 def test_export_methods_check_runtime():
