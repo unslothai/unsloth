@@ -89,3 +89,45 @@ def test_the_runtime_s_own_spec_says_which_models_transcribe_live(monkeypatch):
     assert not stt_live.family_streams("canary_asr")
     assert not stt_live.family_streams("voxcpm2")
     assert not stt_live.family_streams("unknown")
+
+
+@pytest.mark.parametrize(
+    ("raised", "status"),
+    [("unsupported", 409), ("not_downloaded", 503)],
+)
+def test_opening_live_refuses_for_good_only_a_model_that_cannot_stream(monkeypatch, raised, status):
+    """The page stops asking a model that answers 409: one still downloading must not answer it."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from core.inference.stt_audiocpp_sidecar import SttLiveUnsupportedError
+    from core.inference.stt_sidecar import SttModelNotDownloadedError
+    from routes import inference
+
+    errors = {
+        "unsupported": SttLiveUnsupportedError("does not transcribe live"),
+        "not_downloaded": SttModelNotDownloadedError("not downloaded yet"),
+    }
+
+    def open_live(*_args):
+        raise errors[raised]
+
+    monkeypatch.setattr(inference.account_access, "managed_account", lambda: False)
+    monkeypatch.setattr(inference, "_resolve_serving_stt_engine", lambda engine: "audiocpp")
+    monkeypatch.setattr(
+        inference, "_stt_sidecar_for", lambda engine: SimpleNamespace(open_live = open_live)
+    )
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(
+            inference.stt_live_open(
+                SimpleNamespace(),
+                model = "m",
+                engine = None,
+                sample_rate = 16000,
+                language = None,
+                current_subject = "user",
+            )
+        )
+    assert refused.value.status_code == status

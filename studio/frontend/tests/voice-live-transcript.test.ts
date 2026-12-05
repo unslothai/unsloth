@@ -91,3 +91,17 @@ test("a model that cannot transcribe live says so once, and finish rejects so th
   await assert.rejects(live.finish());
   assert.equal(refused, 1);
 });
+
+test("a model that is not ready yet is asked again: only a refusal turns live off", async () => {
+  const { openLiveTranscript } = await load();
+  let refused = 0;
+  const live = openLiveTranscript({
+    params: new URLSearchParams({ model: "m" }),
+    sampleRate: 48000,
+    onRefused: () => refused++,
+    fetcher: (async () => new Response(JSON.stringify({ detail: "not downloaded yet" }), { status: 503 })) as never,
+  });
+  live.feed(new Float32Array(4096));
+  await assert.rejects(live.finish());
+  assert.equal(refused, 0);
+});

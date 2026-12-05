@@ -26404,7 +26404,7 @@ async def stt_load(
                 cancel_event,
                 device = payload.device,
                 **({"context_length": payload.context_length} if engine == "mtmd" else {}),
-                **({"live": True} if payload.live and engine == "audiocpp" else {}),
+                **({"live": True} if engine == "audiocpp" and payload.live else {}),
             )
         )
     except SttModelNotDownloadedError as e:
@@ -27068,10 +27068,18 @@ async def stt_live_open(
     sidecar = _stt_sidecar_for(serving)
     try:
         session = await asyncio.to_thread(sidecar.open_live, model, sample_rate, language)
-    except (SttLiveUnsupportedError, SttModelNotDownloadedError) as e:
+    except SttLiveUnsupportedError as e:
         raise HTTPException(status_code = 409, detail = str(e))
+    except SttModelNotDownloadedError as e:
+        # Not 409: the page stops asking a model that answers it, and this one is on its way.
+        raise HTTPException(status_code = 503, detail = str(e))
     except SttUnavailableError as e:
-        raise HTTPException(status_code = 501, detail = str(e))
+        from core.inference.audio_cpp_server import UPDATE_IN_PROGRESS
+
+        # 501 turns live off for the page; an audio runtime update is over in a moment.
+        raise HTTPException(
+            status_code = 503 if UPDATE_IN_PROGRESS.is_set() else 501, detail = str(e)
+        )
     except SttModelIdError as e:
         raise HTTPException(status_code = 422, detail = str(e))
     except Exception as e:
