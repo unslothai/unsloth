@@ -267,8 +267,7 @@ def _is_transposed_view(x):
 
 
 def _block_size_tag(t):
-    """block_size tagged on `t`, or on the tensor it is a view of (W.t() keeps no Python attributes).
-    A view made inside a torch.compile region has a base without the tag, so taggers also tag the scale."""
+    """block_size tagged on `t`, or on its base: `W.t()` is a view and keeps no Python attributes."""
     tag = getattr(t, "block_size", None)
     base = getattr(t, "_base", None)
     return tag if tag is not None or base is None else getattr(base, "block_size", None)
@@ -1909,7 +1908,6 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
         or n % block_size[1] != 0
         or block_size[0] != block_size[1]
         or kernel_fp8_unsupported
-        # Host (and meta / MPS) weights have no Triton driver.
         or not (weight.is_cuda or weight.device.type == "xpu")
     ):
         # Uneven tiling, rectangular blocks, or an uncompilable fp8 dtype: the triton kernel uses one

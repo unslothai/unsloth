@@ -168,7 +168,6 @@ def test_fp8_linear_one_column_grid_matches_the_dequantized_matmul_on_gpu(in_f):
     torch.testing.assert_close(deq, _reference(w, s, (128, 128)), rtol = 0, atol = 0)
     assert got.shape == want.shape
     err = (got.float() - want).abs().max().item()
-    # One-column grids dequantize and run a dense matmul in X.dtype.
     assert err <= 0.02 * want.abs().max().item(), err
 
 
@@ -216,8 +215,6 @@ def _fp8_linear_module(w, s, block):
 
 
 def test_module_block_size_reaches_the_scale_for_compiled_weight_views():
-    # The patched FP8Linear forward tags the module's block size; a weight view made inside a compiled region
-    # keeps no tag through its base, so the scale must carry it.
     w, s = _weights(200, 100, (64, 128), tag = False)
     layer = _fp8_linear_module(w, s, (64, 128))
     seen = []
@@ -250,10 +247,9 @@ def test_one_column_route_keeps_the_input_dtype_under_autocast(x_dtype, autocast
     x = torch.randn(3, 8, dtype = x_dtype, requires_grad = True)
     a = torch.randn(4, 8, dtype = x_dtype, requires_grad = True)
     b = torch.randn(1024, 4, dtype = x_dtype, requires_grad = True)
-    xa = x @ a.t()  # shared X @ A.t(), precomputed in X.dtype
+    xa = x @ a.t()
     with torch.autocast("cpu", dtype = autocast_dtype):
         assert F8.fp8_linear(x, w, s, torch.ones(1024)).dtype == x_dtype
-        # The LoRA term accumulates in place in X.dtype onto the base output.
         y = U.matmul_lora(x, w, s, a, b, 0.5, fused = False, XA = xa)
     assert y.dtype == x_dtype
     y.float().sum().backward()
