@@ -1311,6 +1311,74 @@ def mapped_chat_template(model_info: dict, active_model_name):
     return mapped
 
 
+_THOUGHT_PROBE_QUESTION = "Studio thought probe question."
+_THOUGHT_PROBE_RESULT = "Studio thought probe result."
+THOUGHT_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "thought_probe",
+        "description": "Studio thought probe.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
+def drops_thinking_after_tool_result(render) -> bool:
+    """True when thinking changes the prompt, yet a reply after a tool result gets neither a thought
+    opener nor the reply opening a user message gets: the template opens no thought there.
+    ``render(messages, thinking, add_generation_prompt)`` returns the prompt or None; an
+    unanswerable render reads as False."""
+    question = [{"role": "user", "content": _THOUGHT_PROBE_QUESTION}]
+    after_tool = question + [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_thought_probe",
+                    "type": "function",
+                    "function": {"name": "thought_probe", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "name": "thought_probe",
+            "tool_call_id": "call_thought_probe",
+            "content": _THOUGHT_PROBE_RESULT,
+        },
+    ]
+
+    prompts = {
+        (marker, thinking): render(copy.deepcopy(messages), thinking, True)
+        for messages, marker in (
+            (question, _THOUGHT_PROBE_QUESTION),
+            (after_tool, _THOUGHT_PROBE_RESULT),
+        )
+        for thinking in (True, False)
+    }
+    bare = render(copy.deepcopy(question), True, False)
+    if not isinstance(bare, str) or not all(
+        isinstance(p, str) and marker in p for (marker, _), p in prompts.items()
+    ):
+        return False
+    question_on = prompts[_THOUGHT_PROBE_QUESTION, True]
+    # Thinking that changes nothing (always on, or absent) has nothing to lose.
+    if question_on == prompts[_THOUGHT_PROBE_QUESTION, False]:
+        return False
+    if not question_on.startswith(bare):
+        return False
+    opener = question_on[len(bare) :]
+
+    def _tail(thinking):
+        prompt = prompts[_THOUGHT_PROBE_RESULT, thinking]
+        return prompt[prompt.rindex(_THOUGHT_PROBE_RESULT) + len(_THOUGHT_PROBE_RESULT) :]
+
+    tool_on = _tail(True)
+    # Kept: a thought opened after the tool result, or the reply opened as after a question.
+    return tool_on == _tail(False) and not tool_on.endswith(opener)
+
+
 def _is_processor(obj) -> bool:
     """Processors do not switch to tool_use implicitly; they render default unless a template is named."""
     return getattr(obj, "tokenizer", None) is not None and callable(

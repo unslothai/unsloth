@@ -937,6 +937,7 @@ _LLAMA_RANDOM_SEED = 0xFFFFFFFF
 
 
 _EMPTY_THINK_PROBE_LOCK = threading.Lock()
+_THOUGHT_AFTER_TOOL_RETRY_S = 60.0
 
 
 def _apply_seeded_llama_request(
@@ -10729,6 +10730,100 @@ class LlamaCppBackend:
             return False
         self._empty_think_preserve_probe = (key, result)
         return result
+
+    def _template_drops_thinking_after_tool_result(
+        self,
+        enable_thinking: Optional[bool],
+        reasoning_effort: Optional[str],
+        chat_template_kwargs: Optional[dict],
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """Whether this request thinks but the template opens no thought after a tool result. Probed
+        against the server's own render, once per server and request kwargs; Stop leaves it unasked."""
+        if not self._supports_reasoning or self._reasoning_always_on:
+            return False
+        sent = _with_template_extras(
+            self._request_reasoning_kwargs(enable_thinking, reasoning_effort, None),
+            chat_template_kwargs,
+        )
+        off = _with_template_extras(
+            self._request_reasoning_kwargs(False, None, None), chat_template_kwargs
+        )
+        if (sent or {}) == (off or {}):
+            return False
+        server = self._empty_think_probe_key()
+        sent_key = json.dumps(sent, sort_keys = True, default = str)
+
+        def _known():
+            cached = getattr(self, "_thought_after_tool_probe", None)
+            entry = cached[1].get(sent_key) if cached is not None and cached[0] == server else None
+            if entry is None or (entry[1] is not None and time.monotonic() >= entry[1]):
+                return None
+            return entry[0]
+
+        def _stopped():
+            return bool(cancel_event is not None and cancel_event.is_set())
+
+        known = _known()
+        if known is not None:
+            return known
+        lock = self.__dict__.setdefault("_thought_after_tool_lock", threading.Lock())
+        while not lock.acquire(timeout = 0.1):
+            if _stopped():
+                return False
+        try:
+            known = _known()
+            if known is not None:
+                return known
+            from core.inference.chat_template_helpers import (
+                THOUGHT_PROBE_TOOL,
+                drops_thinking_after_tool_result,
+            )
+
+            unanswered = []
+            try:
+                with httpx.Client(
+                    timeout = 5,
+                    headers = self._auth_headers,
+                    trust_env = False,
+                    verify = _local_ssl_context(),
+                ) as client:
+
+                    def _render(messages, thinking, add_generation_prompt):
+                        if _stopped():
+                            return None
+                        # With tools, as the completion sends them: they select a tool_use template.
+                        r = client.post(
+                            f"{self.base_url}/apply-template",
+                            json = {
+                                "messages": messages,
+                                "tools": [THOUGHT_PROBE_TOOL],
+                                "chat_template_kwargs": (sent if thinking else off) or {},
+                                "add_generation_prompt": add_generation_prompt,
+                            },
+                        )
+                        # A 4xx is the template's answer; anything else unanswered is asked again later.
+                        if r.status_code != 200 and not (
+                            400 <= r.status_code < 500 and r.status_code not in (408, 429)
+                        ):
+                            unanswered.append(r.status_code)
+                        prompt = r.json().get("prompt") if r.status_code == 200 else None
+                        return prompt if isinstance(prompt, str) else None
+
+                    result = drops_thinking_after_tool_result(_render)
+            except Exception:  # noqa: BLE001 -- unanswered: keep the injected search for a while
+                result, unanswered = False, [None]
+            if _stopped():
+                return False
+            cached = getattr(self, "_thought_after_tool_probe", None)
+            if cached is None or cached[0] != server or len(cached[1]) >= 16:
+                cached = (server, {})
+                self._thought_after_tool_probe = cached
+            retry_at = time.monotonic() + _THOUGHT_AFTER_TOOL_RETRY_S if unanswered else None
+            cached[1][sent_key] = (result, retry_at)
+            return result
+        finally:
+            lock.release()
 
     def _request_reasoning_kwargs(
         self,
@@ -43275,6 +43370,14 @@ class LlamaCppBackend:
             and not initial_forced_name
             and not (
                 continue_final_message and trailing_assistant_resume_kind(conversation) is not None
+            )
+            # Without a thought opener after tool results, the search would cost the reply its reasoning;
+            # a knowledge-base search already ends the prompt in a tool result.
+            and (
+                _auto
+                or not self._template_drops_thinking_after_tool_result(
+                    enable_thinking, reasoning_effort, chat_template_kwargs, cancel_event
+                )
             )
         ):
             _mcp_auto = mcp_match_exchange

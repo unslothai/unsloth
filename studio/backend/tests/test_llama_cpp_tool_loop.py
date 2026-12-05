@@ -7757,6 +7757,234 @@ def test_mcp_matches_arrive_as_a_search_after_the_message(monkeypatch, tool_choi
         assert not any(e.get("type") == "tool_end" for e in events)
 
 
+_GEMMA4_TEMPLATE = (
+    Path(__file__).resolve().parent.parent / "assets" / "chat_templates" / "gemma-4.jinja"
+)
+# Older Gemma 4 templates, still embedded in many GGUFs, lack this branch.
+_GEMMA4_THOUGHT_AFTER_TOOL = (
+    "    {%- elif ns.prev_message_type == 'tool_response' and enable_thinking -%}\n"
+    "        {{- '<|channel>thought\\n' -}}\n"
+)
+_GEMMA4_THOUGHT_OFF_PREFILL = (
+    "        {%- if not enable_thinking -%}\n"
+    "            {{- '<|channel>thought\\n<channel|>' -}}\n"
+    "        {%- endif -%}\n"
+)
+_GEMMA4_SYSTEM_THINK = (
+    "    {%- if enable_thinking -%}\n"
+    "        {{- '<|think|>\\n' -}}\n"
+    "        {%- set ns.prev_message_type = 'think' -%}\n"
+    "    {%- endif -%}\n"
+)
+# Thinking set only in the system block; a tool result closes differently from a user message,
+# but the reply opens the same way after both.
+_FRESH_TURN_TEMPLATE = (
+    "<|start|>system<|message|>Reasoning: {{ 'high' if enable_thinking else 'low' }}<|end|>"
+    "{%- for m in messages if m.role in ('user', 'tool') -%}"
+    "{{ '<|start|>user<|message|>' + m.content + '<|end|>' if m.role == 'user' else '[' + m.content + ']' }}"
+    "{%- endfor -%}{% if add_generation_prompt %}<|start|>assistant{% endif %}"
+)
+
+
+def _apply_template_client(
+    template: str,
+    renders: list,
+    statuses = (),
+):
+    """httpx.Client stand-in answering /apply-template the way llama-server renders it."""
+    from transformers.utils.chat_template_utils import _compile_jinja_template
+
+    compiled = _compile_jinja_template(template)
+    statuses = list(statuses)
+
+    class _Response:
+        def __init__(self, status_code, prompt):
+            self.status_code = status_code
+            self._prompt = prompt
+
+        def json(self):
+            return {"prompt": self._prompt} if self.status_code == 200 else {}
+
+    class _Client:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def post(self, url, **kwargs):
+            assert url.endswith("/apply-template")
+            body = kwargs["json"]
+            messages = copy.deepcopy(body["messages"])
+            for message in messages:
+                for call in message.get("tool_calls") or ():
+                    call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+            if "thought probe" in messages[0]["content"]:
+                assert body["tools"], "a tool_use template is selected only with tools"
+                renders.append(body["chat_template_kwargs"])
+            status = statuses.pop(0) if statuses else 200
+            if status == "raise":
+                raise httpx.ReadTimeout("slow")
+            return _Response(
+                status,
+                compiled.render(
+                    messages = messages,
+                    tools = body.get("tools"),
+                    add_generation_prompt = body.get("add_generation_prompt", True),
+                    bos_token = "<bos>",
+                    # llama-server's own default when the request omits it.
+                    **{"enable_thinking": True, **body["chat_template_kwargs"]},
+                ),
+            )
+
+    return _Client
+
+
+def _gemma4_template(*removed: str) -> str:
+    template = _GEMMA4_TEMPLATE.read_text(encoding = "utf-8")
+    for branch in removed:
+        assert branch in template
+        template = template.replace(branch, "")
+    return template
+
+
+@pytest.mark.parametrize(
+    "template, enable_thinking, knowledge_base, injected, probed",
+    [
+        ((), True, False, True, True),
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), True, False, False, True),
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), False, False, True, False),
+        # Omitted: the server's default (on) decides.
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), None, False, False, True),
+        # The knowledge-base search ends the prompt in a tool result either way.
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), True, True, True, False),
+        # Thinking set only in the system block, as older E2B/E4B templates do.
+        ((_GEMMA4_THOUGHT_AFTER_TOOL, _GEMMA4_THOUGHT_OFF_PREFILL), True, False, False, True),
+        # Thinking changes nothing: nothing to lose.
+        (
+            (_GEMMA4_THOUGHT_AFTER_TOOL, _GEMMA4_THOUGHT_OFF_PREFILL, _GEMMA4_SYSTEM_THINK),
+            True,
+            False,
+            True,
+            True,
+        ),
+        (_FRESH_TURN_TEMPLATE, True, False, True, True),
+    ],
+)
+def test_mcp_search_is_not_injected_where_the_template_drops_thinking_after_a_tool(
+    monkeypatch, template, enable_thinking, knowledge_base, injected, probed
+):
+    from core.inference import tools
+    from core.inference.tools import build_synthetic_search_exchange
+
+    renders: list = []
+    monkeypatch.setattr(
+        llama_cpp.httpx,
+        "Client",
+        _apply_template_client(
+            template if isinstance(template, str) else _gemma4_template(*template), renders
+        ),
+    )
+    kb = build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "kb_auto_",
+        status_label = "Searching documents",
+        query = "ja, danke dir.",
+        text = "No matching passages.",
+        sources = None,
+    )
+    monkeypatch.setattr(
+        tools, "build_rag_autoinject", lambda *_a, **_kw: kb if knowledge_base else None
+    )
+
+    stream = [_sse({"content": "done"}), _done()]
+    backend, payloads = _backend_and_payloads(monkeypatch, [stream])
+    backend._supports_reasoning = True
+    backend._effective_context_length = 100_000
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "ja, danke dir."}],
+        _render_html_tools(),
+        mcp_match_exchange = _mcp_match_exchange(),
+        enable_thinking = enable_thinking,
+    )
+
+    sent = payloads[0]["messages"]
+    ends = [e["tool_name"] for e in events if e.get("type") == "tool_end"]
+    assert ("mcp_tool_search" in ends) is injected
+    assert (sent[-1].get("name") == "mcp_tool_search") is injected
+    assert [r.get("enable_thinking") for r in renders] == (
+        [enable_thinking, False] * 2 + [enable_thinking] if probed else []
+    )
+
+
+@pytest.mark.parametrize(
+    "statuses, answers, renders_made",
+    [
+        ((), (True, True, True), 5),
+        # The template refused: kept as no.
+        ((400,), (False, False, False), 5),
+        # Busy or unreachable: kept as no until the retry window passes.
+        ((503,), (False, False, True), 10),
+        ((429,), (False, False, True), 10),
+        (("raise",), (False, False, True), 6),
+        ((503, "raise"), (False, False, True), 7),
+    ],
+)
+def test_the_thought_after_tool_probe_asks_again_only_after_an_unanswered_probe(
+    monkeypatch, statuses, answers, renders_made
+):
+    renders: list = []
+    client = _apply_template_client(_gemma4_template(_GEMMA4_THOUGHT_AFTER_TOOL), renders, statuses)
+    monkeypatch.setattr(llama_cpp.httpx, "Client", client)
+    now = [1000.0]
+    monkeypatch.setattr(llama_cpp.time, "monotonic", lambda: now[0])
+    backend, _payloads = _backend_and_payloads(monkeypatch, [])
+    backend._supports_reasoning = True
+
+    seen = []
+    for step in range(3):
+        if step == 2:
+            now[0] += llama_cpp._THOUGHT_AFTER_TOOL_RETRY_S
+        seen.append(backend._template_drops_thinking_after_tool_result(True, None, None))
+    assert tuple(seen) == answers
+    assert len(renders) == renders_made
+    # The caller's other template kwargs are rendered too, so they are probed apart.
+    backend._template_drops_thinking_after_tool_result(True, None, {"verification": True})
+    assert len(renders) == renders_made + 5
+    assert all(r["verification"] is True for r in renders[-5:])
+
+
+# Stopped before the probe, or while its last render is in flight.
+@pytest.mark.parametrize("stop_at", [0, 5])
+def test_a_stopped_request_leaves_the_thought_after_tool_probe_unasked(monkeypatch, stop_at):
+    stopped = threading.Event()
+
+    class _Renders(list):
+        def append(self, item):
+            super().append(item)
+            if len(self) == stop_at:
+                stopped.set()
+
+    renders = _Renders()
+    client = _apply_template_client(_gemma4_template(_GEMMA4_THOUGHT_AFTER_TOOL), renders)
+    monkeypatch.setattr(llama_cpp.httpx, "Client", client)
+    backend, _payloads = _backend_and_payloads(monkeypatch, [])
+    backend._supports_reasoning = True
+    if stop_at == 0:
+        stopped.set()
+
+    assert backend._template_drops_thinking_after_tool_result(True, None, None, stopped) is False
+    assert len(renders) == stop_at
+    # Nothing was remembered for the next request.
+    assert backend._template_drops_thinking_after_tool_result(True, None, None) is True
+    assert len(renders) == stop_at + 5
+
+
 def test_a_python_call_runs_with_the_analysis_its_classification_made(monkeypatch):
     """Auto mode screens the code once: the run gets the handoff the approval check filled."""
     from core.inference import tools as tools_mod
