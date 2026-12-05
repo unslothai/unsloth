@@ -46,12 +46,18 @@ def _cpu_load(
     available_mib,
     native = NATIVE,
     cpu_only_build = True,
+    vulkan_lists_no_gpu = False,
     **load_kwargs,
 ):
     monkeypatch.setattr(
         LlamaCppBackend,
         "_binary_ships_no_gpu_backend",
         staticmethod(lambda *_a, **_kw: cpu_only_build),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_vulkan_only_build_lists_no_gpu",
+        staticmethod(lambda *_a, **_kw: vulkan_lists_no_gpu),
     )
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
@@ -116,6 +122,7 @@ def test_rpc_offload_is_not_sized_against_coordinator_ram(tmp_path, monkeypatch,
 
 
 def test_an_empty_gpu_probe_on_a_gpu_build_is_not_sized_against_host_ram(tmp_path, monkeypatch):
+    # A failed / unreadable probe, or a non-Vulkan GPU build (SYCL is never probed): keep the unsized launch.
     _backend, ctx = _cpu_load(
         tmp_path, monkeypatch, available_mib = 8 * 1024, cpu_only_build = False, n_ctx = 0
     )
@@ -149,3 +156,108 @@ def test_an_explicit_context_on_a_paravirtual_mac_is_launched_as_asked(tmp_path,
     _paravirtual(monkeypatch)
     _backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 8 * 1024, n_ctx = 131072)
     assert ctx == 131072
+
+
+# GitHub runners: the Vulkan build on a box with no GPU (or Mesa llvmpipe only) launched -c 262144 unsized,
+# where the CPU build of the same release launched 65536 fitted to RAM.
+def test_a_vulkan_build_that_lists_no_hardware_gpu_is_sized_like_a_cpu_host(tmp_path, monkeypatch):
+    _backend, ctx = _cpu_load(
+        tmp_path,
+        monkeypatch,
+        available_mib = 64 * 1024,
+        cpu_only_build = False,
+        vulkan_lists_no_gpu = True,
+        n_ctx = 0,
+    )
+    assert ctx == 65536
+
+
+def test_a_small_vulkan_host_with_no_gpu_fits_the_kv_cache_in_free_ram(tmp_path, monkeypatch):
+    available_mib = 8 * 1024
+    backend, ctx = _cpu_load(
+        tmp_path,
+        monkeypatch,
+        available_mib = available_mib,
+        cpu_only_build = False,
+        vulkan_lists_no_gpu = True,
+        n_ctx = 0,
+    )
+    assert _FIT_MIN_CTX <= ctx < 65536
+    need = WEIGHTS + COMPUTE + backend._estimate_kv_cache_bytes(ctx)
+    assert need <= (available_mib - _HOST_RAM_HEADROOM_MIB) * MIB
+
+
+class _Ran:
+    def __init__(self, returncode, stdout):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = ""
+
+
+def _vulkan_build(tmp_path, libs = ("libggml-base.so", "libggml-cpu-x64.so", "libggml-vulkan.so")):
+    binary = tmp_path / "llama-server"
+    binary.write_text("")
+    for name in libs:
+        (tmp_path / name).write_text("")
+    return str(binary)
+
+
+_HW = "Available devices:\n  Vulkan0: AMD Radeon 840M Graphics (RADV GFX1152) (15872 MiB, 15000 MiB free)\n"
+_LVP = (
+    "Available devices:\n  Vulkan0: llvmpipe (LLVM 20.1.2, 128 bits) (15941 MiB, 15941 MiB free)\n"
+)
+_NONE = "load_backend: loaded Vulkan backend\nAvailable devices:\n  (none)\n"
+
+
+@pytest.mark.parametrize(
+    "ran, verdict",
+    [
+        (_Ran(0, _NONE), True),
+        (_Ran(0, _LVP), True),
+        (_Ran(0, _HW), False),
+        (_Ran(1, ""), False),  # probe failed: maybe a real GPU, keep the unsized launch
+        (_Ran(0, "ggml_vulkan: error\n"), False),  # no header: no evidence
+        (OSError("boom"), False),
+    ],
+    ids = ["none", "llvmpipe", "hardware", "rc1", "no-header", "raised"],
+)
+def test_the_vulkan_no_gpu_probe(tmp_path, monkeypatch, ran, verdict):
+    import core.inference.llama_cpp as llama_cpp
+
+    monkeypatch.setattr(LlamaCppBackend, "_vulkan_no_gpu_verdicts", {})
+    monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+    monkeypatch.delenv("GGML_BACKEND_PATH", raising = False)
+
+    def fake_run(*_a, **_kw):
+        if isinstance(ran, Exception):
+            raise ran
+        return ran
+
+    monkeypatch.setattr(llama_cpp.subprocess, "run", fake_run)
+    assert LlamaCppBackend._vulkan_only_build_lists_no_gpu(_vulkan_build(tmp_path)) is verdict
+
+
+@pytest.mark.parametrize(
+    "libs, env",
+    [
+        (("libggml-cpu-x64.so", "libggml-vulkan.so", "libggml-cuda.so"), {}),
+        (("libggml-cpu-x64.so",), {}),
+        (("libggml-cpu-x64.so", "libggml-vulkan.so"), {"GGML_VK_VISIBLE_DEVICES": "1"}),
+    ],
+    ids = ["also-cuda", "cpu-only", "vk-mask"],
+)
+def test_the_vulkan_no_gpu_probe_only_answers_for_a_vulkan_only_build(
+    tmp_path, monkeypatch, libs, env
+):
+    import core.inference.llama_cpp as llama_cpp
+
+    monkeypatch.setattr(LlamaCppBackend, "_vulkan_no_gpu_verdicts", {})
+    calls = []
+    monkeypatch.setattr(
+        llama_cpp.subprocess, "run", lambda *a, **k: calls.append(a) or _Ran(0, _NONE)
+    )
+    assert (
+        LlamaCppBackend._vulkan_only_build_lists_no_gpu(_vulkan_build(tmp_path, libs), env = env)
+        is False
+    )
+    assert calls == []

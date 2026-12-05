@@ -9150,6 +9150,35 @@ def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
     return devices
 
 
+# Software rasterizers llama.cpp's Vulkan backend may list; never a GPU for Auto sizing.
+_SOFTWARE_GPU_NAME_RE = re.compile(
+    r"llvmpipe|lavapipe|swiftshader|microsoft basic render", re.IGNORECASE
+)
+_LISTED_DEVICE_ROW_RE = re.compile(r"^\s+(\S+):\s*(.*)$")
+
+
+def _listed_device_rows(text: Optional[str]) -> Optional[list[tuple[str, str]]]:
+    """(id, description) rows under the --list-devices header; None without the header (no evidence)."""
+    if not text:
+        return None
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() == _LIST_DEVICES_HEADER:
+            break
+    else:
+        return None
+    rows = []
+    for line in lines[index + 1 :]:
+        if not line.strip():
+            continue
+        if not line[:1].isspace():
+            break
+        match = _LISTED_DEVICE_ROW_RE.match(line)
+        if match:
+            rows.append((match.group(1), match.group(2)))
+    return rows
+
+
 # Exact or versioned soname: a prefix match also hit 'ggml-cuda.dll.disabled'.
 _GGML_GPU_BACKEND_RE = re.compile(
     r"^(?:lib)?ggml-(?:cann|cuda|hip|metal|musa|opencl|sycl|virtgpu|vulkan)"
@@ -17042,6 +17071,60 @@ class LlamaCppBackend:
 
     _ARGV_MODEL = frozenset({"-m", "--model"})
     _ARGV_RPC = frozenset({"--rpc"})
+
+    # Vulkan-only builds whose --list-devices ran and named no hardware GPU, keyed by binary stamp.
+    _vulkan_no_gpu_verdicts: dict[str, tuple] = {}
+
+    @staticmethod
+    def _vulkan_only_build_lists_no_gpu(
+        binary: Optional[str] = None, env: Optional[Mapping[str, str]] = None
+    ) -> bool:
+        """True when Vulkan is the build's only GPU backend and --list-devices ran cleanly and named no hardware GPU (none, or a software rasterizer): a CPU host for Auto sizing. A failed or unreadable probe, another GPU backend, or GGML_BACKEND_PATH / GGML_VK_VISIBLE_DEVICES answer False, so a transient probe failure on a real GPU keeps the unsized launch."""
+        binary = binary or LlamaCppBackend._find_llama_server_binary()
+        if not binary:
+            return False
+        source = os.environ if env is None else env
+        if any(
+            str(source.get(k, "") or "").strip()
+            for k in ("GGML_BACKEND_PATH", "GGML_VK_VISIBLE_DEVICES")
+        ):
+            return False
+        try:
+            resolved = _resolve_llama_binary(binary)
+            files = tuple(path.name for path in resolved.parent.iterdir() if path.is_file())
+        except OSError:
+            return False
+        gpu_libs = [name for name in files if _GGML_GPU_BACKEND_RE.match(name)]
+        if not gpu_libs or any("vulkan" not in name.lower() for name in gpu_libs):
+            return False
+        key = str(resolved)
+        stamp = LlamaCppBackend._binary_stamp(resolved)
+        cached = LlamaCppBackend._vulkan_no_gpu_verdicts.get(key)
+        if cached is not None and stamp and cached[0] == stamp:
+            return cached[1]
+        verdict = False
+        try:
+            result = subprocess.run(
+                [binary, "--list-devices"],
+                capture_output = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 30,
+                env = utf8_child_env(dict(source)),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except Exception as e:
+            logger.debug(f"llama-server --list-devices failed: {e}")
+            return False
+        rows = _listed_device_rows(result.stdout) if result.returncode == 0 else None
+        if rows is not None:
+            verdict = not any(
+                ident.lower().startswith("vulkan") and not _SOFTWARE_GPU_NAME_RE.search(name)
+                for ident, name in rows
+            )
+        if stamp and rows is not None:
+            LlamaCppBackend._vulkan_no_gpu_verdicts[key] = (stamp, verdict)
+        return verdict
 
     @staticmethod
     def _binary_ships_no_gpu_backend(
@@ -31280,7 +31363,13 @@ class LlamaCppBackend:
                             or (_paravirtual_cpu_forced and not _caller_owns_budget)
                         )
                         and effective_ctx > 0
-                        and (_arch_gate_forced_cpu or self._binary_ships_no_gpu_backend(binary))
+                        and (
+                            _arch_gate_forced_cpu
+                            or self._binary_ships_no_gpu_backend(binary)
+                            # A Vulkan build on a box whose Vulkan lists no hardware GPU (none, or llvmpipe)
+                            # is a CPU host: it launched the native window unsized (GitHub runners, 262144).
+                            or self._vulkan_only_build_lists_no_gpu(binary)
+                        )
                         and not (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
                         and not str(os.environ.get("LLAMA_ARG_RPC", "")).strip()
                     ):
