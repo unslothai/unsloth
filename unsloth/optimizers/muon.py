@@ -3,6 +3,7 @@
 import math
 import os
 import sys
+import threading
 import zlib
 
 import torch
@@ -103,6 +104,7 @@ _HALF_GRAM_ENV = "UNSLOTH_MUON_HALF_GRAM"
 _HALF_GRAM_CALLS = {"triton": 0}
 _HALF_GRAM_BROKEN = []
 _HALF_GRAM_ROWS_BY_DEVICE = {}
+_HALF_GRAM_PAUSED = threading.local()
 
 
 def _half_gram_kernel():
@@ -156,6 +158,31 @@ def _capturing(device):
         return torch.cuda.is_current_stream_capturing()
 
 
+def _half_gram_transformed():
+    """Forward AD, TorchScript tracing, functorch: blind to the raw launch. CUDA autocast: cuBLAS casts every
+    matmul there, the kernel would keep bf16."""
+    if getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0:
+        return True
+    tracing = getattr(torch._C, "_get_tracing_state", None)
+    if tracing is not None and tracing() is not None:
+        return True
+    functorch = getattr(torch._C, "_functorch", None)
+    peek = getattr(functorch, "peek_interpreter_stack", None)
+    if peek is not None and peek() is not None:
+        return True
+    return _cuda_autocast()
+
+
+class _cublas_newton_schulz:
+    """Newton-Schulz through cuBLAS only, e.g. the eager warmup before a CUDA graph capture (which uses cuBLAS)."""
+
+    def __enter__(self):
+        _HALF_GRAM_PAUSED.depth = getattr(_HALF_GRAM_PAUSED, "depth", 0) + 1
+
+    def __exit__(self, *exc):
+        _HALF_GRAM_PAUSED.depth -= 1
+
+
 def _use_half_gram(Y, dtype):
     """Y: wide (stack of) matrices. Untraceable checks come after _compiling(): no graph break."""
     if dtype != torch.bfloat16 or _compiling():
@@ -163,13 +190,15 @@ def _use_half_gram(Y, dtype):
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
     if mode in ("0", "false", "no", "off"):
         return False
-    # Raw Triton: plain CUDA tensors only, no torch function / dispatch modes, no autograd.
+    # Raw Triton: plain CUDA tensors only, no torch function / dispatch modes, no autograd or other transforms.
     if type(Y) is not torch.Tensor or Y.dtype != torch.bfloat16 or not _on_cuda(Y):
         return False
     if (
         torch.version.hip is not None
         or _modes_active()
         or (torch.is_grad_enabled() and Y.requires_grad)
+        or getattr(_HALF_GRAM_PAUSED, "depth", 0)
+        or _half_gram_transformed()
     ):
         return False
     if _capturing(Y.device):
@@ -182,11 +211,18 @@ def _use_half_gram(Y, dtype):
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
-    """None (box[0] handed back, kernel off for this process) if it cannot compile or launch; OOM propagates."""
+    """None (box[0] handed back, kernel off for this process) if its first iteration fails, out of memory
+    included (a cold autotune allocates a 256 MiB flush cuBLAS never needs); later out of memory propagates."""
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
-    except torch.cuda.OutOfMemoryError:
-        raise
+    except torch.cuda.OutOfMemoryError as exc:
+        if not box:
+            raise
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        print(
+            f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); using cuBLAS from now on."
+        )
+        return None
     except Exception as exc:
         if not box:
             raise  # failed after the first Gram: the input is gone, so no cuBLAS retry
@@ -1414,7 +1450,7 @@ class _GraphPlan:
             for seg in self.segments:
                 self.fill(seg, grads, momentum, nesterov)
                 side.wait_stream(current)
-                with torch.cuda.stream(side):
+                with torch.cuda.stream(side), _cublas_newton_schulz():
                     # Warm cuBLAS on the capture stream with copies, not the live stacks.
                     for X, chunk in zip(seg["stacks"], seg["chunks"]):
                         _orthogonalize_owned([X.clone()], ns[0], ns[1], ns[2], chunk[4], ns[3])

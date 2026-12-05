@@ -143,20 +143,32 @@ def sym_gram(
     return C
 
 
+def _drop_tuner_args():
+    # A cold autotune that raises keeps its tensor arguments (the stack and its Gram) on the autotuner.
+    if getattr(_syrk, "nargs", None) is not None:
+        _syrk.nargs = None
+
+
 def newton_schulz_sym(box, ns_coefficients, ns_steps):
-    """Takes the stack out of box (caller keeps no copy); a failing first Gram puts it back before raising."""
+    """Takes the stack out of box (caller keeps no copy). Y is unchanged until the end of the first iteration,
+    where both specializations (Gram, Gram with epilogue) compile and tune; a failure there puts it back."""
     a, b, c = ns_coefficients
     Y = box.pop().contiguous()
+    if ns_steps <= 0:
+        return Y
     try:
         A = sym_gram(Y)
-    except Exception:
+        B = sym_gram(A, A, alpha = c, beta = b)
+    except BaseException:
+        _drop_tuner_args()
         box.append(Y)
         raise
+    del A
     for step in range(ns_steps):
         if step:
             A = sym_gram(Y)
-        B = sym_gram(A, A, alpha = c, beta = b)
-        del A
+            B = sym_gram(A, A, alpha = c, beta = b)
+            del A
         Y = torch.baddbmm(Y, B, Y, beta = a)
         del B
     return Y
