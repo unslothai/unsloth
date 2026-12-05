@@ -168,6 +168,9 @@ def test_routed_lion_ademamix_bitwise_equal_to_bitsandbytes():
     pytest.importorskip("bitsandbytes")
     env = dict(os.environ)
     env["UNSLOTH_BNB_SHIM"] = "0"
+    env["UNSLOTH_OWN_8BIT_MIN_NUMEL"] = (
+        "0"  # every size routed: the bit for bit comparison covers them all
+    )
     env.pop("UNSLOTH_BNB_DECAY_AFTER_STEP", None)
     proc = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(BODY)],
