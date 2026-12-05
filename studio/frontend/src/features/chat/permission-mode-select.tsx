@@ -494,8 +494,9 @@ export function FullAccessConfirmContent({
         ))}
       </ul>
       <p className="text-pretty text-xs leading-relaxed text-muted-foreground">
-        Risks include data loss or exposure and prompt injection. You can turn this off
-        anytime.{" "}
+        Terminal commands use a chat-specific home directory. GitHub CLI commands
+        can use your existing login when you ask. Risks include data loss or
+        exposure and prompt injection. You can turn this off anytime.{" "}
         <button
           type="button"
           className="cursor-pointer text-foreground underline underline-offset-2"
