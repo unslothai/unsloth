@@ -122,9 +122,16 @@ def test_expert_lora_with_adamw_still_plans(optim):
     assert _ep(optim)["launcher"] == "multi_process"
 
 
-def test_attention_only_lora_with_muon_still_plans():
-    plan = _ep("muon", ["q_proj", "k_proj", "v_proj", "o_proj"])
-    assert plan["launcher"] == "multi_process"
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        ["q_proj", "k_proj", "v_proj", "o_proj"],
+        ["all-linear", "q_proj"],
+        ["mlp.shared_expert.down_proj"],
+    ],
+)
+def test_lora_off_the_routed_experts_with_muon_still_plans(target_modules):
+    assert _ep("muon", target_modules)["launcher"] == "multi_process"
 
 
 def test_per_expert_lists_of_a_4bit_gpt_oss_keep_muon():

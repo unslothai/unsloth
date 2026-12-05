@@ -843,10 +843,11 @@ def _expert_lora(model: dict, request: dict) -> bool:
     targets = request.get("target_modules")
     if isinstance(targets, str):
         targets = [targets]
-    # Studio's trainer turns an empty list into its default targets, which include the MLP projections.
-    if not targets or "all-linear" in targets:
+    # Studio's trainer turns an empty list into its default targets (MLP included) and drops "all-linear" beside others.
+    if not targets or list(targets) == ["all-linear"]:
         return True
-    return any(str(t).rsplit(".", 1)[-1] in _EXPERT_LORA_TARGETS for t in targets)
+    # Core maps only bare leaf names onto the experts; a dotted path (mlp.shared_expert.down_proj) stays put.
+    return any(t in _EXPERT_LORA_TARGETS for t in targets)
 
 
 def _multi_stage_schedules() -> tuple:
