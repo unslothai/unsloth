@@ -71,7 +71,13 @@ export function UpdatedNotice() {
       if (canceled || !version || !store) {
         return;
       }
-      const outcome = settle(store, version);
+      let outcome: Outcome;
+      try {
+        outcome = settle(store, version);
+      } catch {
+        // Storage that denies a read or write must not surface as an unhandled rejection.
+        return;
+      }
       if (outcome.kind === "not-applied") {
         toast.warning(t("updateNotes.notUpdated"), {
           description: t("updateNotes.notUpdatedBody", {

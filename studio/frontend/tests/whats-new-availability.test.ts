@@ -55,3 +55,11 @@ test("the titlebar hosts no update pill in fullscreen", () => {
     /\{!fullscreen && \(\s+<div[^>]*>\s+<UpdatePill slot="titlebar"/,
   );
 });
+
+// localStorage can exist and still throw on a read or write (quota, policy).
+test("a storage failure while settling the update notice is contained", () => {
+  assert.match(
+    read("components/update/updated-notice.tsx"),
+    /try \{\s+outcome = settle\(store, version\);\s+\} catch \{/,
+  );
+});
