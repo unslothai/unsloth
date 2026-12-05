@@ -4771,6 +4771,10 @@ export const zhTW = {
       qatScheme: "QAT",
       qatSchemeTooltip: "量化感知訓練：訓練時模擬此量化格式，使模型以該格式匯出後仍保持準確。在 16 位元基底上訓練，因此比 QLoRA 使用更多 VRAM。",
       precisionDefault: "預設",
+      offloadOptimizerState: "卸載最佳化器狀態",
+      offloadOptimizerStateTooltip: "將最佳化器狀態保留在系統記憶體中，並在每一步傳送到 GPU。釋放最佳化器佔用的大部分顯示記憶體，對完整微調幫助最大。會使用更多系統記憶體，並讓每一步稍微變慢。",
+      asyncCheckpoint: "在背景儲存檢查點",
+      asyncCheckpointTooltip: "在訓練持續進行時於背景寫入檢查點，因此每次儲存只會短暫暫停訓練。會額外使用系統記憶體保存副本。FSDP2、張量、管線與專家平行執行會照常儲存，並拒絕此設定。",
       offloadCount: "數量",
       offloadVramBudget: "VRAM 預算（GiB）",
       offloadVramBudgetTooltip:

@@ -1731,6 +1731,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ? { qatScheme }
               : { qatScheme, loraBasePrecision: "default" },
           ),
+        setOffloadOptimizerState: (offloadOptimizerState) =>
+          setUserEdit({ offloadOptimizerState }),
+        setAsyncCheckpoint: (asyncCheckpoint) => setUserEdit({ asyncCheckpoint }),
         setOffloadLayers: (offloadLayers) => setUserEdit({ offloadLayers }),
         setOffloadVramGb: (offloadVramGb) => setUserEdit({ offloadVramGb }),
         setOffloadVramGbForDevice: (gpuIndex, value) =>

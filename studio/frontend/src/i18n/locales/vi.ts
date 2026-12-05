@@ -5011,6 +5011,10 @@ export const vi = {
       qatScheme: "QAT",
       qatSchemeTooltip: "Huấn luyện nhận biết lượng tử hóa: mô phỏng định dạng lượng tử này khi huấn luyện để mô hình vẫn chính xác sau khi xuất ở định dạng đó. Huấn luyện trên nền 16 bit nên dùng nhiều VRAM hơn QLoRA.",
       precisionDefault: "Mặc định",
+      offloadOptimizerState: "Chuyển trạng thái optimizer ra RAM",
+      offloadOptimizerStateTooltip: "Giữ trạng thái optimizer trong RAM hệ thống và truyền sang GPU ở mỗi bước. Giải phóng phần lớn VRAM của optimizer, hữu ích nhất khi tinh chỉnh toàn bộ. Dùng thêm RAM hệ thống và làm mỗi bước chậm hơn một chút.",
+      asyncCheckpoint: "Lưu checkpoint trong nền",
+      asyncCheckpointTooltip: "Ghi checkpoint trong nền khi quá trình huấn luyện vẫn tiếp tục, nên mỗi lần lưu chỉ tạm dừng huấn luyện trong chốc lát. Dùng thêm RAM hệ thống cho bản sao. Các lượt chạy FSDP2, tensor, pipeline và expert parallel lưu như bình thường và từ chối cài đặt này.",
       offloadCount: "Số lượng",
       offloadVramBudget: "Ngân sách VRAM (GiB)",
       offloadVramBudgetTooltip:

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -31,7 +32,7 @@ import {
 } from "@/types/training";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactElement } from "react";
+import { type ReactElement, useId } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ParamsRow } from "./params-section-controls";
 import { OffloadLayersParams } from "./training-offload-params";
@@ -156,6 +157,7 @@ export function TrainingMemoryParams(): ReactElement {
       ggufInt8Base: state.ggufInt8Base,
       loraBasePrecision: state.loraBasePrecision,
       qatScheme: state.qatScheme,
+      offloadOptimizerState: state.offloadOptimizerState,
       trainingGguf: state.trainingGguf,
       isVisionModel: state.isVisionModel,
       isEmbeddingModel: state.isEmbeddingModel,
@@ -171,6 +173,7 @@ export function TrainingMemoryParams(): ReactElement {
       setGgufInt8Base: state.setGgufInt8Base,
       setLoraBasePrecision: state.setLoraBasePrecision,
       setQatScheme: state.setQatScheme,
+      setOffloadOptimizerState: state.setOffloadOptimizerState,
     })),
   );
   const showVisionLora = store.isVisionModel && store.isDatasetImage === true;
@@ -194,6 +197,9 @@ export function TrainingMemoryParams(): ReactElement {
   const trainsOnCpu = usePlatformStore((state) => state.isCpuTrainingHost());
   const showLowPrecision = !isMac && lowPrecisionSupported(store, system, trainsOnCpu);
   const showLoraBasePrecision = showLowPrecision && store.trainingMethod !== "full";
+  const offloadOptimizerStateId = useId();
+  // Unified-memory APUs already keep this state in RAM.
+  const showOffloadOptimizerState = !isMac && offloadHardwareSupported(system);
   const showTrainOnCompletions = !(
     store.isEmbeddingModel ||
     store.isDecision ||
@@ -364,6 +370,22 @@ export function TrainingMemoryParams(): ReactElement {
       )}
       {!isMac && offloadHardwareSupported(system) && offloadSupported(store) && (
         <OffloadLayersParams />
+      )}
+      {showOffloadOptimizerState && (
+        <ParamsRow
+          label={t("studio.params.offloadOptimizerState")}
+          htmlFor={offloadOptimizerStateId}
+          tooltip={t("studio.params.offloadOptimizerStateTooltip")}
+        >
+          <Switch
+            id={offloadOptimizerStateId}
+            data-testid="offload-optimizer-state"
+            checked={store.offloadOptimizerState}
+            onCheckedChange={(checked) =>
+              store.setOffloadOptimizerState(checked)
+            }
+          />
+        </ParamsRow>
       )}
       {showPacking && (
         <PackingOption

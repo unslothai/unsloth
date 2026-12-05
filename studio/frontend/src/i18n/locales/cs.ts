@@ -5031,6 +5031,10 @@ export const cs = {
       qatScheme: "QAT",
       qatSchemeTooltip: "Trénink s ohledem na kvantizaci: simuluje tento kvantizovaný formát během tréninku, aby model zůstal přesný i po exportu do něj. Trénuje na 16bitovém základu, takže potřebuje více VRAM než QLoRA.",
       precisionDefault: "Výchozí",
+      offloadOptimizerState: "Odložit stav optimalizátoru",
+      offloadOptimizerStateTooltip: "Uchovává stav optimalizátoru v systémové RAM a v každém kroku jej streamuje na GPU. Uvolní většinu VRAM optimalizátoru, což pomáhá hlavně při plném doladění. Spotřebuje více systémové RAM a každý krok mírně zpomalí.",
+      asyncCheckpoint: "Ukládat checkpointy na pozadí",
+      asyncCheckpointTooltip: "Zapisuje checkpointy na pozadí, zatímco trénink pokračuje, takže každé uložení trénink pozastaví jen krátce. Spotřebuje další systémovou RAM na kopii. Běhy FSDP2, tensor, pipeline a expert parallel ukládají běžně a toto nastavení odmítnou.",
       offloadCount: "Počet",
       offloadVramBudget: "Rozpočet VRAM (GiB)",
       offloadVramBudgetTooltip:

@@ -41,6 +41,8 @@ interface BackendTrainingDefaults {
   gguf_int8_base?: string;
   lora_base_precision?: string;
   qat_scheme?: string | null;
+  offload_optimizer_state?: boolean;
+  async_checkpoint?: boolean;
   vision_image_size?: number | string | null;
   packing?: boolean;
   train_on_completions?: boolean;

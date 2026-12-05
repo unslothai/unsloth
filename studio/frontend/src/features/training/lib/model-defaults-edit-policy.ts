@@ -33,6 +33,8 @@ export const MODEL_DEFAULT_STATE_KEYS = [
   "ggufInt8Base",
   "loraBasePrecision",
   "qatScheme",
+  "offloadOptimizerState",
+  "asyncCheckpoint",
   "visionImageSize",
   "enableWandb",
   "wandbProject",

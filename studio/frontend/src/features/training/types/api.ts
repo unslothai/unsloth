@@ -79,6 +79,8 @@ export interface TrainingStartRequest {
   gguf_int8_base: GgufInt8Base;
   lora_base_precision: LoraBasePrecision;
   qat_scheme: Exclude<QatScheme, "none"> | null;
+  offload_optimizer_state: boolean;
+  async_checkpoint: boolean;
   use_rslora: boolean;
   use_loftq: boolean;
   use_dora: boolean;

@@ -5064,6 +5064,10 @@ export const nl = {
       qatScheme: "QAT",
       qatSchemeTooltip: "Kwantisatiebewust trainen: simuleert dit gekwantiseerde formaat tijdens het trainen, zodat het model nauwkeurig blijft na export in dat formaat. Traint op een 16-bits basis en gebruikt dus meer VRAM dan QLoRA.",
       precisionDefault: "Standaard",
+      offloadOptimizerState: "Optimizerstatus uitbesteden",
+      offloadOptimizerStateTooltip: "Houd de optimizerstatus in het systeemgeheugen en stream die bij elke stap naar de GPU. Maakt het grootste deel van het VRAM van de optimizer vrij, vooral nuttig bij volledige fine-tuning. Gebruikt meer systeemgeheugen en maakt elke stap iets trager.",
+      asyncCheckpoint: "Checkpoints op de achtergrond opslaan",
+      asyncCheckpointTooltip: "Schrijf checkpoints op de achtergrond terwijl de training doorloopt, zodat elke opslag de training maar kort pauzeert. Gebruikt extra systeemgeheugen voor de kopie. FSDP2-, tensor-, pipeline- en expert-parallel-runs slaan normaal op en weigeren deze instelling.",
       offloadCount: "Aantal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip:

@@ -687,6 +687,22 @@ class TrainingStartRequest(BaseModel):
             "Finetuning to from_pretrained. Needs a 16-bit base (load_in_4bit false or left out). null = off"
         ),
     )
+    offload_optimizer_state: bool = Field(
+        False,
+        description = (
+            "Keep the optimizer state in pinned system RAM between steps and stream it to the GPU in chunks "
+            "during the step (UNSLOTH_OFFLOAD_OPTIMIZER_STATE). Frees most of the optimizer's VRAM, which matters "
+            "most for full fine-tuning; costs host RAM and some step time. CUDA / ROCm only"
+        ),
+    )
+    async_checkpoint: bool = Field(
+        False,
+        description = (
+            "Write periodic checkpoints in a background thread while training continues "
+            "(UNSLOTH_ASYNC_CHECKPOINT). Only applies when save_steps saves checkpoints; FSDP2, tensor, pipeline "
+            "and expert parallel runs save synchronously, so it is refused there"
+        ),
+    )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
     use_loftq: bool = Field(False, description = "Use LoftQ")
     use_dora: bool = Field(False, description = "Use DoRA")

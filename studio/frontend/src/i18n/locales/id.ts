@@ -5014,6 +5014,10 @@ export const id = {
       qatScheme: "QAT",
       qatSchemeTooltip: "Pelatihan sadar kuantisasi: menyimulasikan format terkuantisasi ini selama pelatihan agar model tetap akurat setelah diekspor dalam format itu. Berlatih pada basis 16-bit, jadi memakai VRAM lebih banyak daripada QLoRA.",
       precisionDefault: "Bawaan",
+      offloadOptimizerState: "Pindahkan status optimizer",
+      offloadOptimizerStateTooltip: "Simpan status optimizer di RAM sistem dan alirkan ke GPU di setiap langkah. Membebaskan sebagian besar VRAM optimizer, paling membantu untuk fine-tuning penuh. Memakai lebih banyak RAM sistem dan membuat setiap langkah sedikit lebih lambat.",
+      asyncCheckpoint: "Simpan checkpoint di latar belakang",
+      asyncCheckpointTooltip: "Tulis checkpoint di latar belakang sementara pelatihan berlanjut, sehingga setiap penyimpanan hanya menjeda pelatihan sebentar. Memakai RAM sistem tambahan untuk salinannya. Run FSDP2, tensor, pipeline, dan expert parallel menyimpan seperti biasa dan menolak pengaturan ini.",
       offloadCount: "Jumlah",
       offloadVramBudget: "Anggaran VRAM (GiB)",
       offloadVramBudgetTooltip:

@@ -192,6 +192,8 @@ export const DEFAULT_HYPERPARAMS = {
   ggufInt8Base: "auto" as GgufInt8Base,
   loraBasePrecision: "default" as LoraBasePrecision,
   qatScheme: "none" as QatScheme,
+  offloadOptimizerState: false,
+  asyncCheckpoint: false,
   offloadLayers: 0 as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,

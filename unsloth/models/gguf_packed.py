@@ -1052,8 +1052,45 @@ def _packed_version(packed):
     return packed._version
 
 
+_GGUF_INT8_MARKED = "_unsloth_gguf_int8_marked"
+
+
+def _gguf_int8_roots(model):
+    """The model and, for a PEFT wrapper, its base: prepare and drop may be handed either."""
+    roots = [model]
+    getter = getattr(model, "get_base_model", None)
+    if getattr(model, "peft_config", None) and callable(getter):
+        try:
+            roots.append(getter())
+        except Exception:
+            pass
+    return roots
+
+
+# In training, generate()/rollouts keep the codes (not rebuilt each time): decode runs packed under the int8 row floor.
+_KEEP_GGUF_INT8_CODES = contextvars.ContextVar("unsloth_keep_gguf_int8_codes", default = False)
+
+
+@contextlib.contextmanager
+def keep_gguf_int8_codes(keep = True):
+    token = _KEEP_GGUF_INT8_CODES.set(bool(keep))
+    try:
+        yield
+    finally:
+        _KEEP_GGUF_INT8_CODES.reset(token)
+
+
 def drop_gguf_int8_codes(model):
-    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again)."""
+    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again). Walks the model only
+    after prepare_gguf_int8 marked it: every inference switch calls this."""
+    if (
+        model is None
+        or _KEEP_GGUF_INT8_CODES.get()
+        or not any(
+            [root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)]
+        )
+    ):
+        return
     for module in model.modules():
         if (
             "_unsloth_gguf_int8_ok" in module.__dict__
@@ -1062,6 +1099,7 @@ def drop_gguf_int8_codes(model):
             module.__dict__.pop("_unsloth_gguf_int8_codes", None)
             module.__dict__.pop("_unsloth_gguf_int8_ok", None)
             module.__dict__.pop("_unsloth_packed_state", None)
+            module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
 
 
 def _gguf_int8_wanted(module):
@@ -1079,6 +1117,8 @@ def _gguf_int8_refusal(module):
         return "weight not on a CUDA device"
     if module.input_permutation is not None:
         return "permuted input"
+    if module.shape[0] != getattr(module, "out_features", module.shape[0]):
+        return "rank-local shard of the weight"
     out_features, in_features = module.shape
     # out_features % 8: the sm_75 path runs cuBLAS torch._int_mm, which needs N % 8 == 0.
     if in_features % _i8.GROUP or out_features < _i8.GROUP or out_features % 8:
@@ -1106,7 +1146,10 @@ def prepare_gguf_int8(model):
     """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes); skipped, with a
     message, when the codes do not fit. Returns the layer count."""
     enabled, auto = _gguf_int8_live_mode()
-    if not enabled or model is None:
+    if model is None:
+        return 0
+    if not enabled:
+        drop_gguf_int8_codes(model)
         return 0
     try:
         from .float8_training import _block_swapped_modules
@@ -1115,13 +1158,18 @@ def prepare_gguf_int8(model):
         swapped = set()
     fused = _gguf_int8_fused_bases(model)
     bases = []
+    marked = False
     for module in model.modules():
         base = module._modules.get("base_layer")
-        if (
-            not isinstance(base, UnslothGGUFLinear)
-            or base.__dict__.get("_unsloth_gguf_int8_ok") is not None
+        if not isinstance(base, UnslothGGUFLinear):
+            continue
+        decided = base.__dict__.get("_unsloth_gguf_int8_ok")
+        # An automatic refusal is decided again when UNSLOTH_GGUF_LORA_INT8=1 forces it.
+        if decided is not None and not (
+            decided is False and not auto and base.__dict__.get("_unsloth_gguf_int8_auto_refused")
         ):
             continue
+        base.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
         # Block-swapped weights leave the GPU between uses; the codes would stay.
         ok = (
             id(base) not in swapped
@@ -1129,8 +1177,12 @@ def prepare_gguf_int8(model):
             and _gguf_int8_refusal(base) is None
         )
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
+        marked = True
         if ok:
             bases.append(base)
+    if marked:
+        for root in _gguf_int8_roots(model):
+            root.__dict__[_GGUF_INT8_MARKED] = True
     if not bases:
         return 0
     if auto:
@@ -1140,6 +1192,7 @@ def prepare_gguf_int8(model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False
+                base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
         bases = measured
         if not bases:
             return 0
@@ -1163,6 +1216,8 @@ def prepare_gguf_int8(model):
                     f"{margin / 2**30:.0f} GiB left to train ({have} free): the packed GGUF base stays as is "
                     "(UNSLOTH_GGUF_LORA_INT8=1 forces it)."
                 )
+                for base in bases:
+                    base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
             else:
                 print(
                     f"Unsloth: UNSLOTH_GGUF_LORA_INT8=1 needs {nbytes / 2**30:.1f} GiB more on {device} for the "

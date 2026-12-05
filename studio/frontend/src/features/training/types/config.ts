@@ -153,6 +153,8 @@ export interface TrainingConfigState {
   ggufInt8Base: GgufInt8Base;
   loraBasePrecision: LoraBasePrecision;
   qatScheme: QatScheme;
+  offloadOptimizerState: boolean;
+  asyncCheckpoint: boolean;
   offloadLayers: OffloadLayers;
   offloadVramGb: number | null;
   /** Per-GPU budget in GiB keyed by the GPU index /api/system reports; used when several GPUs are visible. */
@@ -311,6 +313,8 @@ export interface TrainingConfigActions {
   setGgufInt8Base: (value: GgufInt8Base) => void;
   setLoraBasePrecision: (value: LoraBasePrecision) => void;
   setQatScheme: (value: QatScheme) => void;
+  setOffloadOptimizerState: (value: boolean) => void;
+  setAsyncCheckpoint: (value: boolean) => void;
   setOffloadLayers: (value: OffloadLayers) => void;
   setOffloadVramGb: (value: number | null) => void;
   setOffloadVramGbForDevice: (gpuIndex: number, value: number | null) => void;

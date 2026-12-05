@@ -4808,6 +4808,10 @@ export const th = {
       qatScheme: "QAT",
       qatSchemeTooltip: "การฝึกแบบคำนึงถึงการควอนไทซ์: จำลองรูปแบบควอนไทซ์นี้ระหว่างฝึก เพื่อให้โมเดลยังแม่นยำหลังส่งออกในรูปแบบนั้น ฝึกบนฐาน 16 บิต จึงใช้ VRAM มากกว่า QLoRA",
       precisionDefault: "ค่าเริ่มต้น",
+      offloadOptimizerState: "ย้ายสถานะ optimizer ไปที่ RAM",
+      offloadOptimizerStateTooltip: "เก็บสถานะของ optimizer ไว้ใน RAM ของระบบและส่งไปยัง GPU ในแต่ละสเต็ป ช่วยคืน VRAM ส่วนใหญ่ของ optimizer ซึ่งช่วยได้มากที่สุดกับการ fine-tune แบบเต็ม ใช้ RAM ของระบบมากขึ้นและทำให้แต่ละสเต็ปช้าลงเล็กน้อย",
+      asyncCheckpoint: "บันทึก checkpoint เบื้องหลัง",
+      asyncCheckpointTooltip: "เขียน checkpoint ในเบื้องหลังขณะที่การเทรนดำเนินต่อไป ทำให้การบันทึกแต่ละครั้งหยุดการเทรนเพียงชั่วครู่ ใช้ RAM ของระบบเพิ่มสำหรับสำเนา การรันแบบ FSDP2, tensor, pipeline และ expert parallel จะบันทึกตามปกติและปฏิเสธการตั้งค่านี้",
       offloadCount: "จำนวน",
       offloadVramBudget: "งบ VRAM (GiB)",
       offloadVramBudgetTooltip:
