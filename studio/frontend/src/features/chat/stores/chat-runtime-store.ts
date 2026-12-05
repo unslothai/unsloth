@@ -3087,6 +3087,7 @@ type ChatRuntimeStore = {
       /** The tool the approval is for: only a card naming that tool may ask or answer. */
       toolName?: string;
       sandboxPaths?: SandboxPaths;
+      rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
   webFetchToolsEnabled: boolean;
