@@ -4280,8 +4280,7 @@ def _experts_may_move(layer):
 
 
 def _warm_moe_configs(layer, hidden_states):
-    """Settle zoo's Triton MoE kernel configs with one eager token before the first trace: set lazily inside it,
-    they made the first compiled call differ from every later one (one experts recompile per run)."""
+    """Settle zoo's Triton MoE configs with one eager token before the first trace; set inside it, they recompile once per run."""
     layer.__dict__["_unsloth_block_moe_warm"] = True
     if not isinstance(hidden_states, torch.Tensor):
         return

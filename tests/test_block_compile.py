@@ -128,8 +128,6 @@ def _toy_moe_tune(width):
 
 
 class ToyMoeExperts(torch.nn.Module):
-    """zoo's Triton MoE forward: kernel configs set on the first call, by a compiler-disabled tuner."""
-
     def __init__(self):
         super().__init__()
         self.hidden_dim = 8
@@ -145,7 +143,6 @@ class ToyMoeExperts(torch.nn.Module):
 
 
 def _fake_zoo_triton_backend(monkeypatch, triton_forward):
-    # zoo's moe_utils: the backend resolver's globals carry the selector and the Triton forward.
     zoo = {"__name__": "unsloth_zoo.temporary_patches.moe_utils"}
     exec("def forward_moe_backend(self, *args):\n    return None\n", zoo)
     zoo.update(
@@ -161,7 +158,6 @@ def _fake_zoo_triton_backend(monkeypatch, triton_forward):
 
 
 def test_moe_configs_settle_before_the_first_trace(monkeypatch):
-    """Configs set inside the first compiled call recompiled the experts forward once per run (Qwen4)."""
     M = _load()
     from torch._dynamo.testing import CompileCounter
 
@@ -212,13 +208,11 @@ def test_moe_configs_settle_before_the_first_trace(monkeypatch):
     first = counter.frame_count
     step()
     torch._dynamo.reset()
-    assert counter.frame_count == first  # no recompile once the configs exist
-    # Once per experts module, one token, before its layer's first compiled call.
+    assert counter.frame_count == first
     assert warmed == [(layer.mlp.experts, (1, 8), (1, 2)) for layer in layers]
 
 
 def test_moe_warmup_skips_experts_the_triton_forward_does_not_take(monkeypatch):
-    """Quantized stacks are dequantized and interleaved gate_up runs the loop before Triton: no raw warm-up."""
     M = _load()
     warmed = []
     _fake_zoo_triton_backend(monkeypatch, lambda experts, *args: warmed.append(experts))
