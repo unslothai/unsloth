@@ -8318,8 +8318,7 @@ _NEXTN_SKIPPED_WITHOUT_MTP_ARCHS = frozenset(
 )
 # qwen35 loaded NextN unconditionally before b10212 (llama.cpp 82dbc4f017).
 _NEXTN_SKIP_MIN_BUILD = {"qwen35": 10212, "qwen35moe": 10212}
-# Gated-delta-net targets replay pending tokens instead of keeping one recurrent state per
-# drafted token (ggml-org/llama.cpp#31669, b12676): no rollback copies to reserve there.
+# From b12676 llama.cpp replays these targets' pending tokens: no per-draft-token rollback copies.
 _RS_REPLAY_ARCHS = frozenset(
     {
         "qwen35",
@@ -9767,6 +9766,7 @@ class LlamaCppBackend:
         self._ssm_state_size: Optional[int] = None
         self._ssm_group_count: Optional[int] = None
         self._ssm_conv_kernel: Optional[int] = None
+        self._ssm_time_step_rank: Optional[int] = None
         self._kda_head_dim: Optional[int] = None
         self._gguf_general_name: Optional[str] = None
         # Last N layers reuse earlier KV (Gemma 3n / Gemma 4 shared_kv_layers).
@@ -12700,21 +12700,30 @@ class LlamaCppBackend:
         return self._rs_replay_pending_bytes(n_parallel, n_max)
 
     def _rs_replay_pending_bytes(self, n_parallel: int, n_max: int) -> int:
-        """Replay widens each conv row by n_max + 1 pending tokens (llama-memory-recurrent.cpp, n_pend)."""
+        """Replay keeps n_max + 1 pending tokens per slot (llama-memory-recurrent.cpp, n_pend):
+        conv columns plus the k, v, gate and beta rows (spk, spv, spgb), all f32."""
         if n_max <= 0:
             return 0
         dims = self._mamba_state_dims()
         if dims is not None:
             n_recurrent, conv_channels = dims[0], dims[1]
+            d_inner = int(self._ssm_inner_size or 0)
+            n_k = (conv_channels - d_inner) // 2
+            d_state = int(self._ssm_state_size or 0)
+            # ssm.time_step_rank is the v-head count; GDN v heads are d_state wide.
+            n_gb = int(
+                getattr(self, "_ssm_time_step_rank", None) or (d_inner // d_state if d_state else 0)
+            )
+            per_token = conv_channels + n_k + d_inner + 2 * n_gb
         elif self._recurrent_state_bytes(1) > 0:
-            # KDA layout (Kimi): q, k and v convolutions per recurrent layer.
+            # KDA layout (Kimi): q, k, v convolutions; k, v and a per-key-dim gate and beta.
             n_recurrent = sum(
                 1 for i in range(self._n_layers) if self._kv_heads_for_layer(i, 1) == 0
             )
-            conv_channels = 3 * (self._n_heads or 1) * self._kda_head_dim
+            per_token = 7 * (self._n_heads or 1) * self._kda_head_dim
         else:
             return 0
-        return int(n_recurrent * conv_channels * (n_max + 1) * 4 * max(1, n_parallel))
+        return int(n_recurrent * per_token * (n_max + 1) * 4 * max(1, n_parallel))
 
     def _unloaded_nextn_bytes(
         self,
@@ -22584,6 +22593,7 @@ class LlamaCppBackend:
         self._ssm_state_size = None
         self._ssm_group_count = None
         self._ssm_conv_kernel = None
+        self._ssm_time_step_rank = None
         self._kda_head_dim = None
         self._gguf_general_name = None
         self._shared_kv_layers = None
@@ -22721,6 +22731,7 @@ class LlamaCppBackend:
                                         f"{arch}.ssm.state_size": "ssm_state_size",
                                         f"{arch}.ssm.group_count": "ssm_group_count",
                                         f"{arch}.ssm.conv_kernel": "ssm_conv_kernel",
+                                        f"{arch}.ssm.time_step_rank": "ssm_time_step_rank",
                                         f"{arch}.kda.head_dim": "kda_head_dim",
                                         f"{arch}.nextn_predict_layers": "nextn_predict_layers",
                                         f"{arch}.attn_res.block_size": "attn_res_block_size",
@@ -39316,6 +39327,7 @@ class LlamaCppBackend:
             self._ssm_state_size = None
             self._ssm_group_count = None
             self._ssm_conv_kernel = None
+            self._ssm_time_step_rank = None
             self._kda_head_dim = None
             self._shared_kv_layers = None
             self._nextn_predict_layers = None

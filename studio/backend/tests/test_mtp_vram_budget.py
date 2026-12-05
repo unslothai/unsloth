@@ -1135,6 +1135,7 @@ def _qwen4_35b_a3b_backend():
     b._ssm_state_size = 128
     b._ssm_group_count = 16
     b._ssm_conv_kernel = 4
+    b._ssm_time_step_rank = 32
     b._vocab_size = 248320
     # Every fourth layer and the NextN block keep a ratio-4 compressed index cache.
     b._compress_ratios = [0, 0, 0, 4] * 10 + [4]
@@ -1151,6 +1152,7 @@ def _pin_build(monkeypatch, build):
 class TestGdnReplayRollbackCopies:
     # llama-server b12969 Vulkan, R9700, -c 104192 --parallel 1 -fa on, draft-mtp n_max 2:
     # target "RS buffer size = 68.13 MiB (1 cells, 40 layers, 1 seqs 2 rs_seq replay)",
+    # "R (f32): 5.62 MiB, S (f32): 62.13 MiB",
     # draft context "KV buffer size = 203.50 MiB" + "50.88 MiB" and no recurrent state.
 
     def test_replay_build_reserves_no_rollback_copies(self, monkeypatch):
@@ -1181,13 +1183,15 @@ class TestGdnReplayRollbackCopies:
             replay = b._estimate_mtp_overhead_bytes(104192, n_parallel = slots, **kw)
             pending = b._rs_replay_pending_bytes(slots, 2)
             assert kept[slots] - replay == 2 * slots * state - pending
-        # Replay R is 5.62 MiB against 2.81 MiB without it: 30 layers x 8192 channels x 3 pending x f32.
-        assert b._rs_replay_pending_bytes(1, 2) / MIB == pytest.approx(5.625 - 2.8125)
+        # 30 layers x 3 pending x f32: conv 8192 (R 5.62 vs 2.81 MiB), k 2048 + v 4096 + gate/beta 64 (S 62.13 vs 60).
+        assert b._rs_replay_pending_bytes(1, 2) / MIB == pytest.approx(2.8125 + 2.1313, abs = 1e-4)
+        rs = state + b._rs_replay_pending_bytes(1, 2)
+        assert rs / MIB == pytest.approx(5.625 + 62.13, abs = 0.005)
 
     def test_replay_pending_columns_scale_with_draft_depth(self, monkeypatch):
         b = _qwen4_35b_a3b_backend()
         _pin_build(monkeypatch, 12969)
-        per_column = 30 * 8192 * 4
+        per_column = 30 * (8192 + 2048 + 4096 + 2 * 32) * 4
         for n_max in (1, 2, 6):
             assert b._target_spec_state_bytes(1, n_max) == per_column * (n_max + 1)
         assert b._target_spec_state_bytes(1, 0) == 0
@@ -1197,3 +1201,18 @@ class TestGdnReplayRollbackCopies:
         assert main / MIB == pytest.approx(2035.00 + 508.75 + 68.13, rel = 0.01)
         # The draft KV it still charges is the one llama.cpp allocates: 203.50 + 50.88 MiB.
         assert b._mtp_draft_kv_bytes(104192) / MIB == pytest.approx(203.50 + 50.875, abs = 0.01)
+
+    def test_dt_rank_falls_back_to_v_heads(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        pinned = b._rs_replay_pending_bytes(2, 3)
+        b._ssm_time_step_rank = None
+        assert b._rs_replay_pending_bytes(2, 3) == pinned
+
+    def test_kda_replay_prices_conv_and_pending_rows(self):
+        b = _qwen4_35b_a3b_backend()
+        b._ssm_inner_size = None
+        b._kda_head_dim = 128
+        b._n_kv_heads_by_layer = [0, 0, 0, 2] * 10 + [2]
+        # 30 KDA layers: q/k/v conv (3 x n_k) + spk, spv (n_k each) + spgb (2 x n_k), n_k = 16 x 128.
+        assert b._rs_replay_pending_bytes(1, 2) == 30 * 7 * 16 * 128 * 3 * 4
