@@ -1222,16 +1222,31 @@ def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
         return 0
     import torch
 
+    from . import diffusion_int8_cutlass_defer as defer
+
     card = key[0] if key[0] is not None else 0
+    # idle-only (``defer.race_idle``): a render arriving stops the race at its next timing check
+    stop = defer.unit_stop()
     with hold_device_off_capture(card) as safe:
         if not safe:
             return False
+        races = _NATIVE_RACES.get(key)
         try:
-            with torch.cuda.device(card):  # this thread's current card is 0
+            with torch.cuda.device(card), race_stop(stop):  # this thread's current card is 0
                 native_prepare(weight_q, x_dtype, False)
         finally:
-            _NATIVE_DEFERRED.pop(key, None)
+            if stop is not None and stop.fired:
+                # nothing was stored: the shape stays queued for a later idle spell, on the stock path meanwhile
+                _NATIVE_PLAN.pop(key, None)
+                if races is None:
+                    _NATIVE_RACES.pop(key, None)
+                else:
+                    _NATIVE_RACES[key] = races
+            else:
+                _NATIVE_DEFERRED.pop(key, None)
     del weight_q
+    if stop is not None and stop.fired:
+        return False
     return 1 if any(v is not None for v in (_NATIVE_PLAN.get(key) or {}).values()) else 0
 
 
