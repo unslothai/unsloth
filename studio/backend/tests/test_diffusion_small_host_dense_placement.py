@@ -53,7 +53,9 @@ def pipe(monkeypatch, tmp_path):
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda pipe: False)
     monkeypatch.setattr(dm, "_stream_window_mib", lambda pipe: WINDOW)
     # transformer_quant none on a small host: stored bf16, memory-mapped, cast to fp16 per Linear
-    p = types.SimpleNamespace(transformer = types.SimpleNamespace(dtype = torch.bfloat16))
+    p = types.SimpleNamespace(
+        transformer = types.SimpleNamespace(dtype = torch.bfloat16), _unsloth_dense_tier_seeds = True
+    )
     sh.mark(
         p,
         {
@@ -234,11 +236,14 @@ def test_card_classes_never_lose_residency_and_stay_within_free(pipe, monkeypatc
         assert resident + headroom + dm.DEFAULT_BASE_OVERHEAD_MIB <= budget
 
 
-def test_large_cards_keep_the_resident_dit(pipe):
+def test_large_cards_keep_the_resident_dit(pipe, monkeypatch):
     for card in ("40gb", "80gb"):
-        flat, placed = _place(pipe, *CARDS[card])
-        assert placed is flat and _resident(placed) == DIT
-        assert "measured_small_host_dense" not in placed.estimates
+        _, placed = _place(pipe, *CARDS[card])
+        monkeypatch.setenv(SEED_ENV, "0")
+        _, main = _place(pipe, *CARDS[card])
+        monkeypatch.delenv(SEED_ENV)
+        assert placed == main and _resident(placed) == DIT
+        assert not placed.estimates.get("measured_small_host_dense")
 
 
 def test_a_mapped_small_host_denoiser_never_replays_its_streamed_groups_from_a_graph(monkeypatch):
@@ -252,3 +257,11 @@ def test_a_mapped_small_host_denoiser_never_replays_its_streamed_groups_from_a_g
         encoding = "utf-8"
     )
     assert "module._unsloth_small_host_mapped = True" in src
+
+
+def test_an_unmeasured_attention_target_keeps_the_flat_room(pipe):
+    # math-only SDPA / ROCm: the seed was measured with sub-quadratic attention on NVIDIA only
+    pipe._unsloth_dense_tier_seeds = False
+    flat, placed = _place(pipe, *KAGGLE_T4)
+    assert _resident(placed) == _resident(flat) < 7755
+    assert not placed.estimates.get("measured_small_host_dense")

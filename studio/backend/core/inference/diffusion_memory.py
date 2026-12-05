@@ -5451,6 +5451,8 @@ def _refine_plan_from_loaded_weights(
             and bool(getattr(plan, "stream_transformer", True))
             and _small_host_mapped_denoiser(pipe)
             and _small_host_dense_seed_mib(family, speed_mode, dense_mib) is not None
+            # measured with sub-quadratic SDPA on NVIDIA: math-only / ROCm keep the flat plan
+            and bool(getattr(pipe, "_unsloth_dense_tier_seeds", False))
         )
         if small_host_dense:
             static_seed = False
