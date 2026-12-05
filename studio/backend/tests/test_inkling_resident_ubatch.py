@@ -317,3 +317,62 @@ def test_an_inherited_layer_count_is_not_resident(tmp_path, _inkling_host, monke
     monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", "20")
     _backend, cmd = _inkling_launch(tmp_path, arch = "inkling2")
     assert _ubatch_values(cmd) == [], cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [["-ngl", "99"], ["-ngl", "all"], ["-ngl", "-1"], ["--gpu-layers", "auto"], ["-ngl", "40"]],
+    ids = ["99", "all", "minus1", "auto", "exact"],
+)
+def test_a_full_layer_count_keeps_the_inkling_raise(tmp_path, _inkling_host, extra_args):
+    _backend, cmd = _inkling_launch(tmp_path, arch = "inkling2", extra_args = extra_args)
+    assert _ubatch_values(cmd) == ["1024"], cmd
+
+
+@pytest.mark.parametrize("value, ubatch", [("all", ["1024"]), ("99", ["1024"]), ("39", [])])
+def test_an_inherited_full_layer_count_keeps_the_raise(
+    tmp_path, _inkling_host, monkeypatch, value, ubatch
+):
+    monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", value)
+    _backend, cmd = _inkling_launch(tmp_path, arch = "inkling2")
+    assert _ubatch_values(cmd) == ubatch, cmd
+
+
+def test_the_layer_count_gate():
+    gate = llama_cpp_module._layer_count_keeps_every_layer_on_gpu
+
+    assert gate([], {}, 40)
+    assert gate(["-ngl", "40"], {}, 40) and gate(["-ngl", "all"], {}, None)
+    assert not gate(["-ngl", "39"], {}, 40) and not gate(["-ngl", "99"], {}, None)
+    assert not gate(["-ngl", "0"], {}, 40) and not gate(["-ngl", "x"], {}, 40)
+    assert gate([], {"LLAMA_ARG_N_GPU_LAYERS": "auto"}, 40)
+    assert not gate([], {"LLAMA_ARG_N_GPU_LAYERS": "12"}, 40)
+    # llama.cpp reads env first, so argv wins.
+    assert gate(["-ngl", "99"], {"LLAMA_ARG_N_GPU_LAYERS": "12"}, 40)
+    assert not gate(["-ngl", "12"], {"LLAMA_ARG_N_GPU_LAYERS": "all"}, 40)
+
+
+# 22 GiB of Qwen4 on two cards; -ub 2048 adds 2 GiB to each card's compute buffer.
+_TWO_CARDS = dict(
+    arch = "qwen4exp",
+    model_identifier = _QWEN4_ID,
+    size_gib = 22,
+    raise_cost_mib = 1024,
+)
+
+
+def test_a_split_raise_prices_the_compute_buffer_on_every_card(tmp_path, _inkling_host):
+    """Priced once, the pooled sum fits on 20,000 + 8,000 MiB free; priced per card, it does not."""
+    _backend, cmd = _inkling_launch(
+        tmp_path, memory = [(0, 20_000, 24_000), (1, 8_000, 16_000)], **_TWO_CARDS
+    )
+    assert cmd[cmd.index("--fit") + 1] == "off", cmd
+    assert _ubatch_values(cmd) == [], cmd
+
+
+def test_a_split_raise_with_room_on_both_cards_is_kept(tmp_path, _inkling_host):
+    _backend, cmd = _inkling_launch(
+        tmp_path, memory = [(0, 20_000, 24_000), (1, 10_000, 16_000)], **_TWO_CARDS
+    )
+    assert cmd[cmd.index("--fit") + 1] == "off", cmd
+    assert _ubatch_values(cmd) == ["2048"], cmd

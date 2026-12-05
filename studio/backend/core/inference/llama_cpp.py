@@ -5699,6 +5699,34 @@ def _env_fixes_gpu_layers(env: Optional[Mapping[str, str]] = None) -> bool:
     return bool(value) and value not in _LLAMA_ARG_AUTO_VALUES
 
 
+def _layer_count_keeps_every_layer_on_gpu(
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+    n_layers: Optional[int] = None,
+) -> bool:
+    """No user or inherited -ngl, or one covering every layer (auto, -1, all, >= n_layers); argv beats env."""
+    if _extra_args_set_any_flag(extra_args, _GPU_LAYER_FLAGS):
+        try:
+            value = parse_gpu_layers_override(extra_args)
+        except ValueError:
+            return False
+        if value is None:
+            return False
+    else:
+        raw = str((os.environ if env is None else env).get("LLAMA_ARG_N_GPU_LAYERS") or "")
+        raw = raw.strip().lower()
+        if not raw or raw in _LLAMA_ARG_AUTO_VALUES or raw == "all":
+            return True
+        try:
+            value = int(raw)
+        except ValueError:
+            return False
+    # Studio's own full offload is -ngl -1 --fit off; "all" parses to 2**31 - 1.
+    if value < 0 or value >= 2**31 - 1:
+        return True
+    return bool(n_layers) and value >= int(n_layers)
+
+
 def _pipeline_parallel_disabled_by_args(
     extra_args: Optional[Iterable[str]],
     env: Optional[Mapping[str, str]] = None,
@@ -7936,6 +7964,7 @@ def _moe_spill_batch_ubatch(
 _INKLING_RESIDENT_N_UBATCH = 1024
 # Qwen4-35B-A3B on one R9700, 8K prompt, same binary: ub 512 / 2048 / 4096 read 3,261 / 3,848 /
 # 3,739 tok/s (+18% at 2048), decode unchanged and identical output.
+# Measured on 35B-A3B only; other qwen4exp Qwen4 sizes inherit it.
 _QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
@@ -31344,9 +31373,9 @@ class LlamaCppBackend:
                         and not intent.cpu_fallback
                         and not _device_selection_is_cpu(extra_args, os.environ)
                         and not _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
-                        # A pass-through layer count can leave routed layers in host RAM.
-                        and not _extra_args_set_any_flag(extra_args, _GPU_LAYER_FLAGS)
-                        and not _env_fixes_gpu_layers()
+                        and _layer_count_keeps_every_layer_on_gpu(
+                            extra_args, os.environ, self.n_layers
+                        )
                         and (not is_vulkan_backend or _res_ub_switch == "on")
                         and self._discrete_gpu_for_expert_spill(
                             gpu_indices, _detected_gpus, _shared_gpu_ids
@@ -31395,7 +31424,9 @@ class LlamaCppBackend:
                             n_parallel = n_parallel,
                             per_device_tensor = True,
                         ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
-                        _res_need_mib = _res_footprint_mib(_compute_buffer_pipeline - _pre_raise[3])
+                        # A layer split gives every card its own compute buffer.
+                        _res_cb_delta = max(0, _compute_buffer_pipeline - _pre_raise[3])
+                        _res_need_mib = _res_footprint_mib(_res_cb_delta * _res_n)
                         # Compute buffer, its context-linear term and the SWA window.
                         _res_cost_mib = _res_need_mib - _res_before_mib
                         _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
@@ -31411,7 +31442,8 @@ class LlamaCppBackend:
                                 or self._every_gpu_holds_reserve(
                                     [_gpu_usable(g, _pin_fraction) for g in _res_on],
                                     _pipeline_overhead_bytes
-                                    + _cc_bytes(effective_ctx, _res_n) // _res_n,
+                                    + _cc_bytes(effective_ctx, _res_n) // _res_n
+                                    + _res_cb_delta,
                                 )
                             )
                         )
