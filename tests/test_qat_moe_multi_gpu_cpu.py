@@ -292,4 +292,10 @@ def test_writer_estimate_counts_replicated_stacks_and_bake_workspace():
     model.experts.__dict__[_HOOKS] = {"w": (None, False)}
     stack = 4 * 16 * 32 * 2
     # A plain (replicated, e.g. FSDP2 ignored_params) stack is not gathered, yet the bake copies it in full.
-    assert fsdp2_save._qat_bake_extra_bytes(model) >= stack + 4 * stack
+    assert fsdp2_save._qat_bake_extra_bytes(model) == stack + fsdp2_save._QAT_BAKE_WORKSPACE * stack
+    NVFP4FakeQuantizeConfig = type("NVFP4FakeQuantizeConfig", (), {})
+    model.experts.__dict__[_HOOKS] = {"w": (NVFP4FakeQuantizeConfig(), False)}
+    assert (
+        fsdp2_save._qat_bake_extra_bytes(model)
+        == stack + fsdp2_save._QAT_BAKE_WORKSPACE_FP4 * stack
+    )

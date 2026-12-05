@@ -1011,9 +1011,15 @@ def _accelerator_convert_bytes(
     return gathered + (gathered - baked) // 2 + baked + max(extra, 0)
 
 
-# Peak temporaries of one stack's bake per byte of the stack (fp32 groups, codes, scales; measured
-# 32.3 MiB for a 4 MiB bf16 int4 stack on CPU). Stacks bake one at a time.
+# Peak temporaries of one stack's bake per byte of the stack; stacks bake one at a time. Measured on
+# CUDA for bf16 stacks: int4 7.1x, fp8 5.5x, NVFP4 14.3x (MX fp4 7.1x on CPU).
 _QAT_BAKE_WORKSPACE = 8
+_QAT_BAKE_WORKSPACE_FP4 = 16
+
+
+def _qat_bake_workspace(quantizer):
+    name = type(quantizer).__name__
+    return _QAT_BAKE_WORKSPACE_FP4 if name.startswith(("NVFP4", "MX")) else _QAT_BAKE_WORKSPACE
 
 
 def _qat_bake_extra_bytes(model):
@@ -1023,22 +1029,22 @@ def _qat_bake_extra_bytes(model):
         from .qat_expert_stacks import _HOOKS
     except Exception:
         return 0
-    replicated, largest = 0, 0
+    replicated, workspace = 0, 0
     seen = set()
     for module in model.modules():
         plan = module.__dict__.get(_HOOKS)
         if not plan:
             continue
-        for name in plan:
+        for name, (quantizer, _) in plan.items():
             param = module._parameters.get(name)
             if param is None or id(param) in seen:
                 continue
             seen.add(id(param))
             size = param.numel() * param.element_size()
-            largest = max(largest, size)
+            workspace = max(workspace, _qat_bake_workspace(quantizer) * size)
             if not _is_dtensor_param(param):
                 replicated += size
-    return replicated + _QAT_BAKE_WORKSPACE * largest
+    return replicated + workspace
 
 
 def _is_dtensor_param(param):
