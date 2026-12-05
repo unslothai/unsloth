@@ -1943,7 +1943,7 @@ def _custom_state_bytes(optimizer):
 
 
 def _custom_optim(optimizer):
-    """A supplied optimizer (_supplied): "custom:chunked" when state_offload steps it chunked (_grad_only_step, not
+    """A supplied optimizer (_supplied): "custom:chunked" when state_offload steps it chunked (_chunk_safe, not
     paged, no Q-GaLore weight_quant), else "custom"."""
     cls, groups = _supplied(optimizer)
     if isinstance(optimizer, (tuple, list)):
@@ -1958,14 +1958,19 @@ def _custom_optim(optimizer):
     if paged or any(g.get("weight_quant", False) for g in groups):
         return "custom"
     try:
-        from .optimizers.state_offload import _CHUNK_SAFE_MODULES
+        from .optimizers.state_offload import _CHUNK_SAFE_MODULES, _GROUP_REPLAY_MODULES
     except Exception:
         return "custom"
     for klass in getattr(cls, "__mro__", ()):
         if "step" in vars(klass):
-            return (
-                "custom:chunked" if klass.__module__.startswith(_CHUNK_SAFE_MODULES) else "custom"
+            # The class-level test of state_offload._grad_only_step and _group_replay_step.
+            module = klass.__module__
+            chunked = (
+                module == "torch.optim"
+                or module.startswith(_CHUNK_SAFE_MODULES)
+                or module in _GROUP_REPLAY_MODULES
             )
+            return "custom:chunked" if chunked else "custom"
     return "custom"
 
 
