@@ -16,6 +16,7 @@ def _peft_model(
     nn,
     embeddings = False,
     normalization = False,
+    output_head = False,
 ):
     from peft import LoraConfig, get_peft_model
 
@@ -37,6 +38,8 @@ def _peft_model(
         saved.append("embed_tokens")
     if normalization:
         saved.append("norm")
+    if output_head:
+        saved.append("lm_head")
     config = LoraConfig(
         r = 2,
         target_modules = ["q_proj", "v_proj"],
@@ -126,7 +129,9 @@ def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr(embeddings):
 
 def test_q_galore_does_not_put_saved_norms_in_the_embedding_group():
     torch = pytest.importorskip("torch")
-    model = _peft_model(torch, torch.nn, embeddings = True, normalization = True)
+    model = _peft_model(
+        torch, torch.nn, embeddings = True, normalization = True, output_head = True
+    )
     trainer = _trainer(model, embedding_learning_rate = 5e-6)
     config = SimpleNamespace(
         rank = 2,
@@ -152,15 +157,13 @@ def test_q_galore_does_not_put_saved_norms_in_the_embedding_group():
     )
     assert lrs["base_model.model.norm.modules_to_save.default.weight"] == pytest.approx(LR)
     assert lrs["base_model.model.norm.modules_to_save.default.bias"] == pytest.approx(LR)
+    assert lrs["base_model.model.lm_head.modules_to_save.default.weight"] == pytest.approx(5e-6)
 
 
 @pytest.mark.parametrize("marked", [False, True])
 def test_saved_norm_checkpoint_resumes_with_its_moments(marked):
     torch = pytest.importorskip("torch")
     from transformers import get_scheduler
-
-    if marked and UnslothTrainer.__module__ == "unsloth._cpu_init":
-        pytest.skip("only the GPU trainer marked its previous full-finetuning layout")
 
     model = _peft_model(torch, torch.nn, embeddings = True, normalization = True)
     model.lm_head.weight.requires_grad_(marked)
