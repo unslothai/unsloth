@@ -6430,11 +6430,7 @@ def _revert_weight_conversion_fn():
 
 
 def converted_checkpoint_values(model, missing, saved_keys, read, shapes):
-    """{key: CPU tensor} for the `missing` state-dict keys that a transformers 5 checkpoint stores in the original
-    (converted) layout, e.g. per-expert gate_proj / up_proj / down_proj for a fused experts tensor. Each numbered
-    block's missing keys go through revert_weight_conversion as element ids; the saved tensors (`saved_keys`, read
-    with `read(key)`) are scattered back by id. `shapes` maps each missing key to its full shape. Keys the
-    checkpoint does not fully cover are left out."""
+    """{key: CPU tensor} for `missing` keys that transformers 5 saves converted; found by reverting element ids."""
     import torch
 
     revert = _revert_weight_conversion_fn()

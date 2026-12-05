@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (and the TP / EP portable resume, which share checkpoint_state_by_name) resuming a transformers 5
-full-model checkpoint: save_pretrained writes MoE experts in the original per-expert layout
-(experts.0.gate_proj.weight ...) while the model holds fused experts.gate_up_proj / down_proj. Before, the
-by-name match found no saved tensor for the fused experts and the resume raised."""
-
 import os
 import sys
 
@@ -62,7 +57,7 @@ def test_checkpoint_state_by_name_maps_converted_experts(tmp_path):
     model.save_pretrained(tmp_path, state_dict = model.state_dict())
     keys = _saved_keys(tmp_path)
     assert "model.layers.0.mlp.experts.0.gate_proj.weight" in keys
-    assert "model.layers.0.mlp.experts.gate_up_proj" not in keys  # the converted layout
+    assert "model.layers.0.mlp.experts.gate_up_proj" not in keys
     fresh = _model(1)
     mapped, _, is_adapter = native.checkpoint_state_by_name(fresh, str(tmp_path))
     assert not is_adapter
