@@ -125,7 +125,6 @@ function TrainOnCompletionsOption({
   );
 }
 
-// Format names, the same in every language.
 const LOW_PRECISION_LABELS: Record<string, string> = {
   fp8_lora: "FP8 LoRA",
   fp8: "FP8",

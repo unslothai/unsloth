@@ -1478,7 +1478,6 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
 
 
 def _validate_low_precision_platform(request: TrainingStartRequest, training_kwargs: dict) -> None:
-    """lora_base_precision / qat_scheme where Studio cannot pass them to Unsloth: say so before loading."""
     precision = request.lora_base_precision or "default"
     if precision == "default" and request.qat_scheme is None:
         return
@@ -1493,7 +1492,6 @@ def _validate_low_precision_platform(request: TrainingStartRequest, training_kwa
     if hardware.DEVICE in (hardware.DeviceType.MLX, hardware.DeviceType.CPU):
         reason = "needs an NVIDIA (or Intel XPU) GPU; MLX and CPU training have no such option"
     elif training_kwargs.get("gguf_file"):
-        # unsloth/models/gguf_packed.py check_gguf_packed_request refuses load_in_fp8, qat_scheme and float8_training.
         reason = "cannot train a GGUF file, whose packed blocks are already the frozen base"
     elif (training_kwargs.get("parallel") or {}).get("launcher") == "multi_process":
         reason = (

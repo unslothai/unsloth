@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsloth's low-bit LoRA bases (load_in_fp8, float8_training = 'fp8_lora', load_in_4bit = 'nvfp4' / 'mxfp4')
-and QAT schemes in Unsloth Studio training: the request fields and their refusals, the worker config, the
-route's platform checks, and the arguments the trainer hands to from_pretrained / get_peft_model."""
-
 from __future__ import annotations
 
 import ast
@@ -212,7 +208,6 @@ def test_trainer_load_arguments(precision):
 def test_trainer_load_arguments_default_and_qat():
     assert _trainer()._precision_load_kwargs(True, False) == {"load_in_4bit": True}
     assert _trainer()._precision_load_kwargs(False, True) == {"load_in_4bit": False}
-    # LoRA QAT goes to get_peft_model; a full finetune's to from_pretrained.
     assert _trainer(qat = "int4")._precision_load_kwargs(False, False) == {"load_in_4bit": False}
     assert _trainer(qat = "int4")._precision_load_kwargs(False, True) == {
         "load_in_4bit": False,
@@ -233,7 +228,6 @@ def test_text_and_vision_loaders_pass_them():
     from core.training.trainer import UnslothTrainer
 
     load = inspect.getsource(UnslothTrainer.load_model)
-    # The vision branch, then the plain text one (the last FastLanguageModel load; the first is Orpheus audio).
     for loader in ("FastVisionModel.from_pretrained(", "FastLanguageModel.from_pretrained(\n"):
         call = load[(load.index if loader.startswith("FastVision") else load.rindex)(loader) :]
         call = call[: call.index("\n                )")]

@@ -309,7 +309,6 @@ export interface TrainingConfigActions {
   setTrainOnCompletions: (value: boolean) => void;
   setGradientCheckpointing: (value: GradientCheckpointing) => void;
   setGgufInt8Base: (value: GgufInt8Base) => void;
-  /** A low-bit base turns QAT off, and QAT turns the base back to default: the backend takes one of them. */
   setLoraBasePrecision: (value: LoraBasePrecision) => void;
   setQatScheme: (value: QatScheme) => void;
   setOffloadLayers: (value: OffloadLayers) => void;

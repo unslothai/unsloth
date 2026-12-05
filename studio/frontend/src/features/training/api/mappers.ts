@@ -91,9 +91,7 @@ export function offloadHardwareSupported(
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
 }
 
-/** Whether Unsloth's low-bit LoRA bases and QAT can apply: a text or vision model trained on a GPU
- * (the backend refuses MLX, CPU, GGUF files, embedding, decision and audio runs). True until
- * `/api/system` answers. */
+/** Whether low-bit LoRA bases and QAT apply here; true until `/api/system` answers. */
 export function lowPrecisionSupported(
   config: Pick<
     TrainingConfigState,
@@ -124,8 +122,6 @@ export function lowPrecisionSupported(
   );
 }
 
-/** The low-bit base and QAT fields, sent as off wherever the controls are hidden. A low-bit base is for
- * adapters only and takes precedence over QAT, as the backend accepts one of them. */
 export function lowPrecisionPayload(
   config: Pick<
     TrainingConfigState,
@@ -298,7 +294,6 @@ export function buildTrainingStartPayload(
     model_known_cached: config.modelKnownCached,
     model_local_path: config.modelKnownCached ? config.modelLocalPath : null,
     model_format: config.modelFormat,
-    // A low-bit base or QAT loads the 16-bit checkpoint itself.
     load_in_4bit:
       trainingLoadsIn4Bit({ ...config, trainingMethod }) &&
       lowPrecision.lora_base_precision === "default" &&

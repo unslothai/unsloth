@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The LoRA base precision and QAT scheme reach /api/train/start, replace the 4-bit load, and go out
-// as off wherever the backend would refuse them (MLX, CPU, GGUF files, embedding / decision / audio).
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -148,7 +145,6 @@ test("hidden wherever the backend refuses them, and sent as off there", () => {
   const mac = buildTrainingStartPayload(set, null, system("mlx"));
   assert.equal(mac.lora_base_precision, "default");
   assert.equal(mac.load_in_4bit, true);
-  // A GGUF picked for another model does not hide it.
   const other = {
     ...set,
     trainingGguf: { model: "unsloth/other", file: "q.gguf", quant: null },

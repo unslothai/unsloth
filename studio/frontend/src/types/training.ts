@@ -26,7 +26,6 @@ export interface S3Config {
 export type DatasetFormat = "auto" | "alpaca" | "chatml" | "sharegpt" | "raw";
 export type GradientCheckpointing = "none" | "true" | "unsloth" | "mlx";
 export type GgufInt8Base = "auto" | "on" | "off";
-/** Unsloth's low-bit LoRA base, quantized while a 16-bit checkpoint loads; "default" keeps QLoRA / LoRA. */
 export type LoraBasePrecision =
   | "default"
   | "fp8"
@@ -42,7 +41,6 @@ export const LORA_BASE_PRECISIONS: readonly LoraBasePrecision[] = [
   "nvfp4",
   "mxfp4",
 ];
-/** Unsloth's quantization-aware training schemes; "none" is off (sent as null). */
 export type QatScheme =
   | "none"
   | "int4"

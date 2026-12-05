@@ -668,7 +668,6 @@ class UnslothTrainer:
         self.diffusion_lm_profile = None
         self.gguf_file = None
         self.gguf_lora_outtype = None
-        # Unsloth's low-bit LoRA base and QAT scheme (TrainingStartRequest.lora_base_precision / qat_scheme).
         self.lora_base_precision = "default"
         self.qat_scheme = None
         self._use_gradient_checkpointing = "unsloth"
@@ -1071,13 +1070,12 @@ class UnslothTrainer:
         return None
 
     def _refuse_low_precision(self, path: str) -> None:
-        # Only the text and vision loaders take these options; elsewhere they would be dropped silently.
+        # Only text and vision loaders take these options; others would drop them silently.
         chosen = self._low_precision_requested()
         if chosen:
             raise ValueError(f"{chosen} is only available for text and vision models, not {path}.")
 
     def _precision_load_kwargs(self, load_in_4bit: bool, full_finetuning: bool) -> dict:
-        """from_pretrained precision arguments: load_in_4bit, plus Unsloth's low-bit base or full-finetune QAT."""
         precision = self.lora_base_precision or "default"
         if precision == "default":
             kwargs = {"load_in_4bit": load_in_4bit}
