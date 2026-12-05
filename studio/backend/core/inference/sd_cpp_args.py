@@ -602,7 +602,8 @@ _metal_te_cpu_latched = False
 
 def metal_te_on_gpu() -> bool:
     """True when a physical Apple Silicon Mac runs the text encoder on Metal (mmapped weights stay file-backed).
-    M5 Max, FLUX.2 klein 4B: peak footprint 1.72 GiB on Metal vs 4.96 GiB with --clip-on-cpu."""
+    M5 Max, FLUX.2 klein 4B: peak footprint 1.72 GiB on Metal vs 4.96 GiB with --clip-on-cpu. ``=0`` on the env var or
+    an encoder abort (``latch_metal_te_on_cpu``) puts it on the CPU."""
     if sys.platform != "darwin" or metal_is_paravirtual():
         return False
     raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
