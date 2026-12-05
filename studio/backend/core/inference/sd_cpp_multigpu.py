@@ -226,8 +226,7 @@ class H3EncoderCard:
     reason: str
 
     def flags(self, offload: Sequence[str]) -> list[str]:
-        """``offload`` plus the pin; sd.cpp prepends ``*=cpu`` under ``--offload-to-cpu``, so the later ``te=`` wins.
-        A CPU text encoder (``--clip-on-cpu``) gets the one-card pin: no ``--params-backend`` beside ``te=cpu``."""
+        """``offload`` plus the pin; sd.cpp prepends ``*=cpu`` under ``--offload-to-cpu``, so the later ``te=`` wins."""
         from .sd_cpp_args import device_backend_flags
 
         if "--clip-on-cpu" in offload:
@@ -258,7 +257,7 @@ class H3EncoderCard:
 def plan_h3_encoder_card(
     *, text_encoder_mib: int, primary: int, secondary_limits_mib: dict[int, Optional[int]]
 ) -> tuple[Optional[int], str]:
-    """Pick the second card only if the encoder fits resident there; streaming gains nothing, as on the primary."""
+    """No streaming fallback on the second card: it gains nothing there, as on the primary."""
     if text_encoder_mib <= 0:
         return None, "no text encoder to move"
     limits = {

@@ -2173,7 +2173,6 @@ class MiniMaxH3NativeRuntime:
     # Free VRAM now (bytes or ``{device: bytes}``), read per launch for the explicit ``--max-vram`` budget.
     vram_free_probe: Optional[Callable[[], Any]] = None
     vram_reserve_probe: Optional[Callable[[], Optional[int]]] = None
-    # status() placement (H3EncoderCard.describe() or the one-card reason); not hashed, so the runtime stays hashable
     multi_gpu: Optional[dict] = field(default = None, compare = False, hash = False)
 
 
