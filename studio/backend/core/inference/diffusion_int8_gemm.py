@@ -1086,6 +1086,10 @@ _RACE_SOURCES = {
         "pick",
         "_NATIVE_LARGE_M",
         "native_prepare",
+        "_NATIVE_RACE_M",
+        "native_served_kind",
+        "_native_today",
+        "native_mm",
         # which tiles the race times: a probe that admits more tiles must re-race
         "tiles",
         "_PROBE_SHAPES",

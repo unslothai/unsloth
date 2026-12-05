@@ -19,6 +19,7 @@ import collections
 import math
 import os
 import queue
+import re
 import threading
 import time
 import types
@@ -1182,8 +1183,12 @@ def _innermost(optimizer):
     return optimizer
 
 
+_LAYER_INDEX = re.compile(r"(?:^|\.)layers\.(\d+)\.")
+_NOT_DECODER = ("vision", "visual", "audio", "mtp")
+
+
 def _shared_params(model):
-    """Weights that may get more than one gradient per backward: tied, or in a module registered twice."""
+    """Weights that may get several gradients per backward: tied, registered twice, or a loop layer (one per pass)."""
     if model is None:
         return set()
     seen = {}
@@ -1198,6 +1203,14 @@ def _shared_params(model):
     for key, count in uses.items():
         if count > 1:
             shared.update(id(p) for p in modules[key].parameters())
+    from .auto_fit import _loop_layer_ids
+
+    loops = _loop_layer_ids(model)
+    if loops:
+        for name, p in model.named_parameters(remove_duplicate = False):
+            m = _LAYER_INDEX.search(name)
+            if m and int(m.group(1)) in loops and not any(t in name for t in _NOT_DECODER):
+                shared.add(id(p))
     return shared
 
 

@@ -130,6 +130,9 @@ def env(monkeypatch):
         own, "_lion_decoupled", lambda device: lion_decay["decoupled"], raising = False
     )
     monkeypatch.delenv("UNSLOTH_OWN_8BIT_OPTIM", raising = False)
+    monkeypatch.setattr(
+        own, "MIN_PER_WEIGHT_NUMEL", 0
+    )  # route every size; test_small_* checks the default
     assert own.patch_bitsandbytes_optimizers() is True
     assert own.patch_bitsandbytes_optimizers() is False
     return types.SimpleNamespace(
@@ -438,3 +441,25 @@ def test_lion_decay_probe_waits_while_tracing(monkeypatch):
     monkeypatch.setattr(own, "_tracing", lambda: True)
     assert own._installed_lion_decay("cuda") == "retry"
     assert own._lion_decoupled("cuda") is False and own._LION_DECAY == []
+
+
+def test_small_lion_ademamix_weights_keep_bitsandbytes(env, monkeypatch):
+    """Lion / AdEMAMix launch once per weight: below MIN_PER_WEIGHT_NUMEL (LoRA adapters, norms) the step is launch
+    bound and bitsandbytes' own launch is as cheap, so those weights keep it; larger ones route."""
+    monkeypatch.setattr(env.own, "MIN_PER_WEIGHT_NUMEL", 1 << 16)
+    for n, routed in ((4096, False), (1 << 16, True)):
+        before = (len(env.calls), len(env.kernels.calls))
+        p, g = torch.zeros(n), torch.ones(n)
+        s1 = torch.zeros(n)
+        env.F.optimizer_update_32bit(
+            "lion", g, p, s1, 0.9, 1e-8, 4, 1e-4, None, 0.99, 0.0, 0.0, 0.0, 1.0
+        )
+        s1, s2 = torch.zeros(2 * n), torch.zeros(n)
+        env.F.optimizer_update_32bit(
+            "ademamix", g, p, s1, 0.9, 1e-8, 3, 1e-3, s2, 0.999, 0.9999, 5.0, 0.0, gnorm_scale = 1.0
+        )
+        bnb_calls = len(env.calls) - before[0]
+        own_calls = len(env.kernels.calls) - before[1]
+        assert (own_calls, bnb_calls) == ((2, 0) if routed else (0, 2)), (n, own_calls, bnb_calls)
+    # Adam's per-weight route is not size gated
+    assert env.own.MIN_PER_WEIGHT_NUMEL == 1 << 16

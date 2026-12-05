@@ -7178,6 +7178,26 @@ def _ckpt_path(directory, rank):
     return os.path.join(directory, _CKPT_DIR, f"rank{rank:05d}.pt")
 
 
+# The rank set a resume needs: a checkpoint missing any listed rank file reads as incomplete (Studio's check).
+RANK_INVENTORY = "ranks.json"
+
+
+def _write_rank_inventory(directory, subdir):
+    import json
+    import os
+
+    import torch.distributed as dist
+
+    if dist.is_initialized() and dist.get_rank() != 0:
+        return
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    path = os.path.join(directory, subdir, RANK_INVENTORY)
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding = "utf-8") as f:
+        json.dump({"world": world, "files": [f"rank{r:05d}.pt" for r in range(world)]}, f)
+    os.replace(tmp, path)
+
+
 def _atomic_torch_save(obj, path):
     """torch.save via a same-directory temp file, so a failed write leaves the previous file whole."""
     import os
@@ -7442,6 +7462,7 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
             _atomic_torch_save(scheduler.state_dict(), os.path.join(output_dir, SCHEDULER_NAME))
+        _write_rank_inventory(output_dir, _CKPT_DIR)
 
     _agree_write(write)
 
@@ -7757,7 +7778,7 @@ def _check_same_tp_batch(inputs, tp_mesh):
         or not (dist.is_available() and dist.is_initialized())
     ):
         return
-    from ..context_parallel import batch_digest
+    from ..batch_digest import batch_digest
 
     digests = [None] * tp_mesh.size()
     dist.all_gather_object(digests, batch_digest(inputs), group = tp_mesh.get_group())

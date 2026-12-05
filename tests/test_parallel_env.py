@@ -355,8 +355,11 @@ def test_interleaved1f1b_flag_translates_and_reads_into_the_layout(clean_env):
 
 def test_interleaved1f1b_is_refused_beside_another_axis():
     from unsloth import parallel_capabilities as caps
+
     caps.check(_q(pp = 2, pp_schedule = "interleaved1f1b"), cells = False)
-    for other in (dict(dp = 2), dict(tp = 2)):
+    # DDP-style dp replicas compose (test_pp_env_interleaved1f1b_with_ddp_replicas_matches_one_process).
+    caps.check(_q(pp = 2, pp_schedule = "interleaved1f1b", dp = 2, fsdp2 = False), cells = False)
+    for other in (dict(dp = 2, fsdp2 = True), dict(tp = 2)):
         with pytest.raises(
             NotImplementedError, match = r"^Unsloth: pp x schedule: interleaved1f1b with"
         ):
