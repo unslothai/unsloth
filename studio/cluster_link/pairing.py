@@ -521,6 +521,17 @@ class PairingWindow:
             logger.info("pairing: approval failed (%s)", type(exc).__name__)
             return False
 
+    async def _refuse_through_tunnel(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        """Closing the window stops its tunnel: a worker that came through it has to read the
+        refusal and hang up first, or it waits out the whole approval time."""
+        if self._net is None:
+            return
+        with contextlib.suppress(Exception):
+            await framing.write_frame(writer, {"type": "pair_error", "reason": NOT_APPROVED})
+            await asyncio.wait_for(reader.read(1), FRAME_TIMEOUT_S)
+
     def _fail(self, exc: BaseException) -> None:
         self._done.set_exception(exc)
         self._done.exception()  # wait() still raises it; nobody waiting is not an error
@@ -640,6 +651,7 @@ class PairingWindow:
         if self._expiry is not None:
             self._expiry.cancel()
         if not await self._approved(name, approval_words(self._secret, data) if v2 else None):
+            await self._refuse_through_tunnel(reader, writer)
             if self._done is not None and not self._done.done():
                 self._fail(PairingError(f"{name} was not approved"))
             self.close()

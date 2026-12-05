@@ -121,6 +121,32 @@ def pair_through_tailcat(
     return {"worker": worker_words.group(1), "master": master_words.group(1), "out": master_out}
 
 
+def test_a_refusal_reaches_a_worker_that_pairs_through_tailcat(tmp_path, procs, derp_map):
+    """Refusing closes the pairing window, and with it the tunnel the refusal travels through."""
+    argv = [sys.executable, "-c", CLI, "cluster", "pair", "--ttl", "120s", "--addr", UNREACHABLE]
+    p = subprocess.Popen(
+        argv + ["--port", str(e2e.free_port())], env = env(tmp_path / "master", derp_map),
+        stdin = subprocess.PIPE, stdout = subprocess.PIPE, stderr = subprocess.STDOUT, text = True,
+        cwd = str(REPO),
+    )  # fmt: skip
+    procs.append(p)
+    code = None
+    while code is None:
+        line = p.stdout.readline()
+        assert line or p.poll() is None
+        if line.strip().startswith("unsloth-pair-"):
+            code = line.strip()
+    p.stdin.write("n\n")
+    p.stdin.flush()
+    # Without the refusal the worker would wait out the whole approval window.
+    joined = cli(
+        tmp_path / "w", derp_map, "cluster", "join", "--token-stdin", "--name", "w1",
+        "--port", str(e2e.free_port()), stdin = code + "\n", timeout = 60,
+    )  # fmt: skip
+    assert joined.returncode != 0 and "did not approve" in joined.stdout + joined.stderr, joined
+    assert p.wait(timeout = 60) != 0
+
+
 def master_registry(monkeypatch, master: Path, derp: str):
     monkeypatch.setenv("UNSLOTH_LINK_BIN", str(HELPER))
     monkeypatch.setenv("UNSLOTH_CLUSTER_DERP_MAP", derp)
