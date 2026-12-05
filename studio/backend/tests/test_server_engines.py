@@ -770,7 +770,13 @@ def test_a_server_download_stays_anonymous_when_the_load_is_anonymous(
     assert all(type(t) is type(expected) for t in tokens)
 
 
-def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(tmp_path):
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
+    tmp_path, monkeypatch, system
+):
+    from core.inference import engine_strata
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
     launch = _launch(tmp_path, model_path = str(tmp_path / "m.gguf"))
 
     command = engine_specs.SERVER_ENGINES["strata"].command(launch)
@@ -780,11 +786,16 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(tm
         "studio-secret" not in " ".join(argv) and command.env["STRATA_API_KEY"] == "studio-secret"
     )
     assert argv[argv.index("--api-key-env") + 1] == "STRATA_API_KEY"
-    assert argv[argv.index("--gpu") + 1] == "0,1" and argv[argv.index("--access") + 1] == "local"
+    assert argv[argv.index("--gpu") + 1] == "0,1"
+    assert argv[argv.index("--access") + 1] == "local"
+    assert argv[argv.index("--feed") + 1].endswith("/v0.2.27/strata-feed.json")
+    if system == "Windows":
+        assert any(str(x).endswith("python.exe") for x in argv)
+        assert command.env["LOCALAPPDATA"] == str(launch.workdir)
     assert all(
         str(launch.env_path) in command.env[name]
         for name in command.env
-        if name != "STRATA_API_KEY"
+        if name != "STRATA_API_KEY" and not command.env[name].startswith(str(launch.workdir))
     )
 
 
@@ -950,3 +961,19 @@ def test_a_resident_llama_cpp_gguf_does_not_answer_a_strata_load(engine):
             return
         with pytest.raises(MetadataReached):
             run()
+
+
+@pytest.mark.parametrize("build", ["UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS"])
+def test_strata_official_qwen4_build_uses_setup_only_for_hub_selections(tmp_path, build):
+    launch = _launch(tmp_path, model_path = "")
+    launch.served_name = "unsloth/Qwen4-35B-A3B-GGUF"
+    launch.options["gguf_file"] = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    engine = engine_specs.SERVER_ENGINES["strata"]
+    argv = engine.command(launch).argv
+    assert argv[argv.index("--model") + 1] == build
+    assert "--model-path" not in argv
+    launch.model_path = str(tmp_path / "user-model.gguf")
+    argv = engine.command(launch).argv
+    assert argv[argv.index("--model-path") + 1] == launch.model_path
+    launch.served_name = "another-org/Qwen4-35B-A3B-GGUF"
+    assert "--family" not in engine.command(launch).argv
