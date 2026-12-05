@@ -5361,6 +5361,7 @@ export const ko = {
         strip: "앞뒤 공백 제거",
         lower: "대소문자 무시",
         remove_commas: "쉼표 제거",
+        remove_currency: "통화 기호 제거",
         collapse_spaces: "연속 공백 합치기",
       },
       invalidName: "보상 이름은 영문 소문자, 숫자, 하이픈으로 지정하세요(최대 64자).",

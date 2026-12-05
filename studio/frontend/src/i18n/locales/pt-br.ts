@@ -5399,6 +5399,7 @@ export const ptBR = {
         strip: "Remover espaços nas bordas",
         lower: "Ignorar maiúsculas e minúsculas",
         remove_commas: "Remover vírgulas",
+        remove_currency: "Remover símbolos de moeda",
         collapse_spaces: "Juntar espaços repetidos",
       },
       invalidName: "Dê à recompensa um nome com letras minúsculas, dígitos e hifens (até 64 caracteres).",

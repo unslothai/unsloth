@@ -5272,6 +5272,7 @@ export const zhCN = {
         strip: "去除首尾空白",
         lower: "忽略大小写",
         remove_commas: "移除逗号",
+        remove_currency: "移除货币符号",
         collapse_spaces: "合并重复空白",
       },
       invalidName: "请使用小写字母、数字和连字符命名奖励（最多 64 个字符）。",

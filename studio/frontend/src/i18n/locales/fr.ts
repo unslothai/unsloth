@@ -5454,6 +5454,7 @@ export const fr = {
         strip: "Supprimer les espaces en début et fin",
         lower: "Ignorer la casse",
         remove_commas: "Supprimer les virgules",
+        remove_currency: "Supprimer les symboles monétaires",
         collapse_spaces: "Fusionner les espaces répétés",
       },
       invalidName: "Nommez la récompense avec des lettres minuscules, des chiffres et des traits d'union (64 caractères maximum).",

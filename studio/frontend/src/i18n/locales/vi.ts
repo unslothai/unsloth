@@ -5756,6 +5756,7 @@ export const vi = {
         strip: "Cắt khoảng trắng ở hai đầu",
         lower: "Không phân biệt hoa thường",
         remove_commas: "Xóa dấu phẩy",
+        remove_currency: "Xóa ký hiệu tiền tệ",
         collapse_spaces: "Gộp các khoảng trắng lặp lại",
       },
       invalidName: "Đặt tên phần thưởng bằng chữ thường, chữ số và dấu gạch nối (tối đa 64 ký tự).",

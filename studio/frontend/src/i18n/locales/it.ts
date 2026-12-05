@@ -5439,6 +5439,7 @@ export const it = {
         strip: "Rimuovi gli spazi iniziali e finali",
         lower: "Ignora maiuscole e minuscole",
         remove_commas: "Rimuovi le virgole",
+        remove_currency: "Rimuovi i simboli di valuta",
         collapse_spaces: "Comprimi gli spazi ripetuti",
       },
       invalidName: "Dai alla ricompensa un nome con lettere minuscole, cifre e trattini (fino a 64 caratteri).",

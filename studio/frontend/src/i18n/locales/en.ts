@@ -5408,6 +5408,7 @@ export const en = {
         strip: "Trim surrounding whitespace",
         lower: "Ignore case",
         remove_commas: "Remove commas",
+        remove_currency: "Remove currency symbols",
         collapse_spaces: "Collapse repeated whitespace",
       },
       invalidName: "Name the reward with lowercase letters, digits and hyphens (up to 64 characters).",

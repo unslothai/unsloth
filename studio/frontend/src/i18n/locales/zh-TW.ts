@@ -5456,6 +5456,7 @@ export const zhTW = {
         strip: "去除前後空白",
         lower: "忽略大小寫",
         remove_commas: "移除逗號",
+        remove_currency: "移除貨幣符號",
         collapse_spaces: "合併重複空白",
       },
       invalidName: "請使用小寫字母、數字和連字號命名獎勵（最多 64 個字元）。",

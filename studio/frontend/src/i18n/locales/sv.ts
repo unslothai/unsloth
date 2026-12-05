@@ -5613,6 +5613,7 @@ export const sv = {
         strip: "Ta bort omgivande blanksteg",
         lower: "Ignorera skiftläge",
         remove_commas: "Ta bort kommatecken",
+        remove_currency: "Ta bort valutasymboler",
         collapse_spaces: "Slå ihop upprepade blanksteg",
       },
       invalidName: "Namnge belöningen med gemener, siffror och bindestreck (högst 64 tecken).",

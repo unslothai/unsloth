@@ -5444,6 +5444,7 @@ export const de = {
         strip: "Umgebende Leerzeichen entfernen",
         lower: "Groß-/Kleinschreibung ignorieren",
         remove_commas: "Kommas entfernen",
+        remove_currency: "Währungssymbole entfernen",
         collapse_spaces: "Mehrfache Leerzeichen zusammenfassen",
       },
       invalidName: "Benenne die Belohnung mit Kleinbuchstaben, Ziffern und Bindestrichen (bis zu 64 Zeichen).",

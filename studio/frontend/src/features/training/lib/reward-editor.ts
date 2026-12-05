@@ -18,6 +18,7 @@ export const NORMALIZERS = [
   "strip",
   "lower",
   "remove_commas",
+  "remove_currency",
   "collapse_spaces",
 ] as const;
 

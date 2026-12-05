@@ -5443,6 +5443,7 @@ export const es = {
         strip: "Quitar espacios al inicio y al final",
         lower: "Ignorar mayúsculas y minúsculas",
         remove_commas: "Quitar comas",
+        remove_currency: "Quitar símbolos de moneda",
         collapse_spaces: "Unir espacios repetidos",
       },
       invalidName: "Ponle a la recompensa un nombre con letras minúsculas, dígitos y guiones (hasta 64 caracteres).",

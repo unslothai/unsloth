@@ -5757,6 +5757,7 @@ export const id = {
         strip: "Pangkas spasi di awal dan akhir",
         lower: "Abaikan huruf besar/kecil",
         remove_commas: "Hapus koma",
+        remove_currency: "Hapus simbol mata uang",
         collapse_spaces: "Gabungkan spasi berulang",
       },
       invalidName: "Beri nama reward dengan huruf kecil, angka, dan tanda hubung (maksimal 64 karakter).",

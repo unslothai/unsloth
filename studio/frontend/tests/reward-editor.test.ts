@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import yaml from "js-yaml";
 import type { RewardRecord } from "../src/features/training/api/rewards-api.ts";
@@ -10,6 +11,7 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 const {
+  NORMALIZERS,
   copyRewardName,
   defaultRewardRule,
   keyListText,
@@ -132,4 +134,14 @@ test("required keys keep the typed separator while the list is being written", (
   assert.deepEqual(keys, ["answer", "reasoning"]);
   assert.equal(keyListText("answer,", ["answer"]), "answer,");
   assert.equal(keyListText("answer", ["question"]), "question");
+});
+
+test("the editor offers every normalizer the evaluator accepts", () => {
+  const backend = readFileSync(
+    new URL("../../backend/core/training/rewards.py", import.meta.url),
+    "utf8",
+  );
+  const listed = /^NORMALIZERS = \(([^)]*)\)/m.exec(backend)?.[1] ?? "";
+  // A step missing here still runs when a rule has it, but cannot be seen or unticked.
+  assert.deepEqual([...NORMALIZERS], [...listed.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]));
 });

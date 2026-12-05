@@ -5754,6 +5754,7 @@ export const tr = {
         strip: "Baştaki ve sondaki boşlukları kırp",
         lower: "Büyük/küçük harfi yok say",
         remove_commas: "Virgülleri kaldır",
+        remove_currency: "Para birimi simgelerini kaldır",
         collapse_spaces: "Tekrarlanan boşlukları birleştir",
       },
       invalidName: "Ödülü küçük harfler, rakamlar ve kısa çizgilerle adlandırın (en fazla 64 karakter).",

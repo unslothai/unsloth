@@ -5321,6 +5321,7 @@ export const ja = {
         strip: "前後の空白を削除",
         lower: "大文字と小文字を区別しない",
         remove_commas: "カンマを削除",
+        remove_currency: "通貨記号を削除",
         collapse_spaces: "連続する空白をまとめる",
       },
       invalidName: "報酬名には英小文字、数字、ハイフンを使ってください（64 文字以内）。",

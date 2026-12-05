@@ -5776,6 +5776,7 @@ export const cs = {
         strip: "Oříznout okolní mezery",
         lower: "Ignorovat velikost písmen",
         remove_commas: "Odstranit čárky",
+        remove_currency: "Odstranit symboly měn",
         collapse_spaces: "Sloučit opakované mezery",
       },
       invalidName: "Pojmenujte odměnu malými písmeny, číslicemi a pomlčkami (nejvýše 64 znaků).",

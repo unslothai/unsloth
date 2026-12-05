@@ -5813,6 +5813,7 @@ export const nl = {
         strip: "Witruimte rondom verwijderen",
         lower: "Hoofdletters negeren",
         remove_commas: "Komma's verwijderen",
+        remove_currency: "Valutasymbolen verwijderen",
         collapse_spaces: "Herhaalde witruimte samenvoegen",
       },
       invalidName: "Geef de beloning een naam met kleine letters, cijfers en koppeltekens (maximaal 64 tekens).",

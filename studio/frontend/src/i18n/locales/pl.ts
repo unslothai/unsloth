@@ -5810,6 +5810,7 @@ export const pl = {
         strip: "Usuń otaczające białe znaki",
         lower: "Ignoruj wielkość liter",
         remove_commas: "Usuń przecinki",
+        remove_currency: "Usuń symbole walut",
         collapse_spaces: "Scal powtarzające się białe znaki",
       },
       invalidName: "Nazwij nagrodę małymi literami, cyframi i łącznikami (do 64 znaków).",
