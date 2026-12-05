@@ -2290,7 +2290,6 @@ def _tensors(moment):
 
 
 def test_4bit_moments_halve_host_ram_of_8bit(monkeypatch):
-    """UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS=4bit: about 1.06 bytes per element for both moments, 48% under 8-bit."""
     zoo = _zoo()
     m = _load()
     shape = (1024, 1024)
@@ -2303,13 +2302,11 @@ def test_4bit_moments_halve_host_ram_of_8bit(monkeypatch):
     assert abs(b8 - m.moment_bytes(m.Q8)) < 1e-3 and abs(b4 - m.moment_bytes(m.Q4)) < 0.01
     assert 0.45 < 1 - b4 / b8 < 0.5, (b8, b4)
     assert m.moment_bytes(torch.float32) == 8 and m.moment_bytes(torch.bfloat16) == 4
-    # a weight that is not whole 128 element blocks keeps 8-bit moments
     odd = _q4_engine(monkeypatch, m, zoo).slot(torch.zeros(4100, dtype = torch.bfloat16))
     assert m._moment_dtype_of(odd.exp_avg) == m.Q8
 
 
 def test_auto_fit_prices_cpu_step_moments(monkeypatch):
-    """The planner's host bytes per owned element: bfloat16 master and gradient plus the moments actually made."""
     _zoo()
     m = _load()
     spec = importlib.util.spec_from_file_location("_g163_opt.auto_fit", PATH.parent / "auto_fit.py")
@@ -2383,7 +2380,7 @@ def test_4bit_native_and_torch_paths_agree(monkeypatch):
         x, y = a.exp_avg[key], b.exp_avg[key]
         if key.endswith("codes"):
             assert (x == y).float().mean() > 0.999, key
-        else:  # the fused op's float32 scale may differ in its last bit
+        else:
             assert torch.allclose(x, y, rtol = 1e-5, atol = 0), key
 
 
@@ -2405,7 +2402,6 @@ def test_4bit_variance_decays_and_state_round_trips(monkeypatch):
     )
     v = m.float_moments(saved, (n,))["exp_avg_sq"]
     assert v.shape == (n,) and abs(v.mean().item() - 0.999**1000) < 2e-2, v.mean().item()
-    # 4-bit -> 4-bit keeps the codes; -> float32 and 8-bit slots dequantize
     s2 = e.slot(torch.randn(n, dtype = torch.bfloat16), saved)
     assert (
         all(torch.equal(s2.exp_avg[k], s.exp_avg[k]) for k in s.exp_avg) and float(s2.step) == 1000
@@ -2417,7 +2413,6 @@ def test_4bit_variance_decays_and_state_round_trips(monkeypatch):
         got = e.state_of(s3)
         dense = m.float_moments(got)["exp_avg_sq"].float().reshape(-1)
         assert torch.allclose(dense, v.reshape(-1), rtol = 0.05, atol = 1e-6)
-        # and back into 4-bit moments
         e.moment_dtype = m.Q4
         s4 = e.slot(torch.randn(n, dtype = torch.bfloat16), got)
         back = m.float_moments(e.state_of(s4), (n,))["exp_avg_sq"]
@@ -2430,13 +2425,11 @@ def test_4bit_variance_decays_and_state_round_trips(monkeypatch):
             assert torch.equal(s5.exp_avg[k], s.exp_avg[k]), k
         else:
             assert torch.allclose(s5.exp_avg[k], s.exp_avg[k], rtol = 1e-2), k
-    # a saved weight's own state loaded back is detached before reset_state zeroes the slot
     detached = e.detach_state(s, e.state_of(s))
     assert all(detached[k].data_ptr() != s.exp_avg[k].data_ptr() for k in s.exp_avg)
 
 
 def test_4bit_load_of_never_stepped_weights_stays_finite(monkeypatch):
-    """Dense moments with v = 0 (rows never stepped) into 4-bit codes: eps keeps the block scales finite."""
     zoo = _zoo()
     m = _load()
     e = _q4_engine(monkeypatch, m, zoo)

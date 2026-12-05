@@ -13,12 +13,9 @@ the host as soon as it is accumulated and added into a pinned accumulator (bfloa
 accumulation; float32 on request), and the GPU gradient is freed. The last micro-batch steps from the accumulator, so the GPU never holds the
 owned weights' gradients. It is engaged by UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD=1, or (unset) by the auto-fit
 planner when keeping the gradients on the GPU until the last micro-batch is predicted not to fit; =0 never.
-UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE = float32 / bfloat16 picks the accumulator.
 
-Moments (UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS): float32 when they fit in RAM, else 8-bit blockwise (about 2.03 bytes per
-element for both); bf16 and 4bit are opt-in. 4bit keeps optimizers/adamw_4bit.py's packed m / v codes (about 1.06 bytes
-per element, its fused native step), for weights whose size is a whole number of its 128 element blocks; others keep
-8-bit moments."""
+Moments (UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS): float32 when they fit in RAM, else 8-bit blockwise. 4bit falls back to
+8-bit for weights whose size is not a whole number of its 128-element blocks."""
 
 import collections
 import math
@@ -153,14 +150,13 @@ def _zoo_sr():
 
 
 Q8 = torch.uint8
-Q4 = "4bit"  # optimizers/adamw_4bit.py's state layout (m_codes, m_scale, v_codes, v_scale, v_col)
+Q4 = "4bit"
 _Q4_KEYS = ("m_codes", "m_scale", "v_codes", "v_scale", "v_col")
 
 
 def _moment_dtype(sr, numel = 0):
     """float32 moments if zoo's step takes them and RAM allows (12 bytes per element), else 8-bit blockwise.
-    bfloat16 and 4-bit are opt-in only: round-to-nearest bfloat16 moments freeze at beta2 = 0.999, and 4-bit moments
-    can damp the update like a smaller learning rate."""
+    bf16 and 4-bit are opt-in: round-to-nearest bf16 moments freeze at beta2 = 0.999; 4-bit can damp like a smaller lr."""
     asked = os.environ.get(_ENV + "_MOMENTS", "").strip().lower()
     if asked in ("bfloat16", "bf16"):
         return torch.bfloat16
@@ -177,12 +173,9 @@ def _moment_dtype(sr, numel = 0):
 
 
 def moment_bytes(dtype):
-    """Host bytes per element of both moments of a dtype from _moment_dtype (the planners' price)."""
     if dtype == Q4:
         from .adamw_4bit import BLOCK as Q4_BLOCK
-        return (
-            1.0 + 8.0 / Q4_BLOCK
-        )  # two 4-bit codes, a float32 scale per block each (v_col is per column)
+        return 1.0 + 8.0 / Q4_BLOCK
     if dtype == Q8:
         from .cpu_adamw_lowmem import BLOCK
         return 2.0 + 8.0 / BLOCK
@@ -208,7 +201,6 @@ def _q4_columns(shape):
 
 
 def _slot_dtype(shape, dtype):
-    """A weight not a whole number of 4-bit blocks keeps 8-bit moments."""
     return Q8 if dtype == Q4 and not _q4_fits(shape) else dtype
 
 
@@ -229,7 +221,6 @@ def _new_q4(shape):
 
 
 def _new_moments(shape, dtype):
-    """(exp_avg, exp_avg_sq) for a new slot."""
     dtype = _slot_dtype(shape, dtype)
     if dtype == Q4:
         st = _new_q4(shape)
@@ -268,8 +259,7 @@ def _zero_moment(moment):
 
 
 def _q4_dense(entry, numel, eps):
-    """float32 (exp_avg, exp_avg_sq), flat, of 4-bit codes saved by the 4-bit CPU step or AdamW4bit (m is coded
-    relative to sqrt(v) + eps, so eps must be the optimizer's)."""
+    """Flat float32 moments of 4-bit codes: m is coded relative to sqrt(v) + eps, so eps must be the optimizer's."""
     from .adamw_4bit import _dequantize_4bit, _table
 
     raw = {
@@ -313,8 +303,7 @@ def float_moments(
     shape = None,
     eps = 1e-8,
 ):
-    """8-bit / 4-bit moments as float32 moments, for loaders other than the CPU step (torch's load would cast the
-    codes). 4-bit codes do not keep the weight's shape: flat unless shape is given."""
+    """float32 moments of 8-bit / 4-bit state, for loaders other than the CPU step (torch's load would cast the codes)."""
     if _is_q4_entry(entry):
         n = entry["m_codes"].numel() * 2
         out = {k: v for k, v in entry.items() if k not in _Q4_KEYS}
@@ -348,7 +337,6 @@ def float_moments_of(
     state_dict,
     state = None,
 ):
-    """float_moments of each entry of a state dict's state, with its weight's shape and its saved group's eps."""
     meta = {
         key: (tuple(p.shape), float(saved.get("eps", 1e-8)))
         for live, saved in zip(optimizer.param_groups, state_dict.get("param_groups") or [])
@@ -391,7 +379,6 @@ def _load_moment(moment, key, state, shape):
 
 
 def _load_q4(st, state, shape, eps):
-    """A saved state into a slot's 4-bit moments: codes as saved when the layout matches, else requantized."""
     n = math.prod(shape)
     if _is_q4_entry(state) and state["m_codes"].numel() * 2 == n:
         same = ("v_col" in st) == torch.is_tensor(state.get("v_col"))
@@ -1290,7 +1277,6 @@ class CpuStepEngine:
         self.updates += 1
 
     def _q4_step(self, s, grad, hp, c):
-        """AdamW4bit's step (fused native when zoo has it) on the host master and its 4-bit moments."""
         from .adamw_4bit import _native_cpu_step, _step_4bit_torch, _table
 
         if c is not None and c != 1.0 and c >= 1.0 / torch.finfo(torch.float32).max:
@@ -1304,7 +1290,6 @@ class CpuStepEngine:
         step_size = lr / (1.0 - b1**t)
         inv_sqrt_bc2 = 1.0 / math.sqrt(1.0 - b2**t)
         wd_factor = 1.0 - lr * float(hp["weight_decay"])
-        # AdamW4bit's seed (step and weight position) with the engine's seed folded in.
         seed = ((int(t) * 0x9E3779B1 + self.seed * 0x85EBCA6B) & 0x3FFFFFFF) + 2 * int(s.index)
         g = grad.view(s.master.shape) if grad.is_contiguous() else grad.reshape(s.master.shape)
         st, eps = s.exp_avg, float(hp["eps"])
