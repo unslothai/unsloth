@@ -110,6 +110,29 @@ def _video_backend():
     return get_video_backend()
 
 
+async def _fill_default_gguf(request, kind: str, *, local_files_only: bool) -> str:
+    if request.gguf_filename or kind not in ("pipeline", "gguf"):
+        return kind
+    if request.model_kind and request.model_kind != "gguf":
+        return kind
+    from core.inference.video import resolve_video_model_kind
+    from core.inference.video_gguf_default import fill_default_video_gguf
+
+    picked, _kind = await asyncio.to_thread(
+        fill_default_video_gguf,
+        request.model_path,
+        None,
+        None,
+        hf_token = request.hf_token,
+        local_files_only = local_files_only,
+        h3_task = request.h3_task,
+    )
+    if not picked:
+        return kind
+    request.gguf_filename = picked
+    return resolve_video_model_kind(picked, None)
+
+
 def _derived_h3_task(gguf_filename: Optional[str], kind: str) -> Optional[str]:
     """The MiniMax-H3 partition a GGUF load resolves to from its filename, else None."""
     if kind != "gguf" or not gguf_filename:
@@ -206,6 +229,7 @@ async def video_download_plan(
             if sole is not None:
                 request.gguf_filename = sole
                 kind = resolve_video_model_kind(sole, None)
+        kind = await _fill_default_gguf(request, kind, local_files_only = False)
         fam = await asyncio.to_thread(
             backend.validate_load_request,
             request.model_path,
@@ -462,6 +486,7 @@ async def load_video_model_gated(
             if sole is not None:
                 request.gguf_filename = sole
                 kind = resolve_video_model_kind(sole, None)
+        kind = await _fill_default_gguf(request, kind, local_files_only = not user_initiated)
         # Validate cheaply BEFORE touching the GPU so an unloadable pick can't evict chat then 400.
         fam = await asyncio.to_thread(
             backend.validate_load_request,

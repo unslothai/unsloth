@@ -4623,7 +4623,7 @@ export const ko = {
       memory: "메모리",
       optimizer: "옵티마이저",
       optimizerTooltip:
-        "최적화 알고리즘입니다. 8비트 변형은 메모리 사용량을 줄입니다. 비전 모델에는 Fused가 권장됩니다.",
+        "최적화 알고리즘입니다. 8비트 변형은 메모리 사용량을 줄입니다. 비전 모델에는 Fused가 권장됩니다. Lion과 AdEMAMix는 보통 AdamW보다 낮은 학습률이 필요합니다.",
       optimizerTooltipMlx:
         "최적화 알고리즘입니다. 기본값은 AdamW입니다. Lion은 메모리를 적게 사용하지만 일반적으로 더 낮은 학습률이 필요합니다.",
       lrScheduler: "LR 스케줄러",
@@ -4632,10 +4632,18 @@ export const ko = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4671,6 +4679,9 @@ export const ko = {
       offloadLayersTooltip: "디코더 레이어를 시스템 RAM에 두고 각 레이어를 실행 직전에 GPU로 전송해, VRAM보다 큰 모델을 LoRA로 학습합니다. 자동은 필요한 만큼만, 숫자는 정확히 그만큼 오프로드합니다. 그래디언트 체크포인팅이 필요합니다.",
       offloadOff: "끄기",
       offloadAuto: "자동",
+      ggufInt8Base: "GGUF int8 베이스",
+      ggufInt8BaseTooltip: "GGUF 파일에서 LoRA: 고정된 베이스 가중치를 int8로 실행해 학습을 빠르게 합니다. 가중치당 약 1바이트의 VRAM을 추가로 사용합니다. 자동은 더 빠르게 측정되었고 복사본이 여유 VRAM에 들어가는 경우 켭니다.",
+      ggufInt8On: "켜기",
       offloadCount: "개수",
       offloadVramBudget: "VRAM 예산 (GiB)",
       offloadVramBudgetTooltip: "이 학습이 쓸 수 있는 최대 VRAM입니다. 자동은 그 안에 맞도록 레이어를 오프로드하고, 두 학습이 카드 하나를 나눠 쓸 수 있습니다. 비우면 카드 전체를 씁니다.",
@@ -4748,6 +4759,8 @@ export const ko = {
         learningRatePositive: "0보다 큰 학습률을 입력하세요.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        cptLoraTargetRequired:
+          "q_proj 같은 프로젝션 모듈을 하나 이상 선택하세요. embed_tokens와 lm_head는 LoRA와 함께 학습되며 단독으로는 학습되지 않습니다.",
         decisionColumnsMissing:
           "판단 모델에는 state, questions, gold(또는 answers) 열이 필요합니다. 누락된 열: {columns}",
         decisionOwnerOnly:

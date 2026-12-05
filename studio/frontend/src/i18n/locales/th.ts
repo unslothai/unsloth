@@ -4745,7 +4745,7 @@ export const th = {
       memory: "หน่วยความจำ",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "อัลกอริทึมการปรับให้เหมาะสม รุ่น 8 บิตช่วยลดการใช้หน่วยความจำ แนะนำให้ใช้แบบ Fused สำหรับโมเดลวิชัน",
+        "อัลกอริทึมการปรับให้เหมาะสม รุ่น 8 บิตช่วยลดการใช้หน่วยความจำ แนะนำให้ใช้แบบ Fused สำหรับโมเดลวิชัน Lion และ AdEMAMix มักต้องใช้อัตราการเรียนรู้ต่ำกว่า AdamW",
       optimizerTooltipMlx:
         "อัลกอริทึมการปรับให้เหมาะสม ค่าเริ่มต้นคือ AdamW ส่วน Lion ใช้หน่วยความจำน้อยกว่าแต่มักต้องใช้อัตราการเรียนรู้ที่ต่ำกว่า",
       lrScheduler: "ตัวจัดกำหนดการ LR",
@@ -4754,10 +4754,18 @@ export const th = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4792,6 +4800,9 @@ export const th = {
         "เก็บเลเยอร์ตัวถอดรหัสไว้ใน RAM ของระบบและสตรีมแต่ละเลเยอร์ไปยัง GPU ก่อนที่จะทำงาน เพื่อให้เทรนโมเดลที่ใหญ่กว่า VRAM ด้วย LoRA ได้ อัตโนมัติจะย้ายออกน้อยที่สุดเท่าที่พอดี ส่วนการระบุจำนวนจะย้ายออกตามจำนวนนั้นพอดี ต้องเปิด Gradient Checkpointing",
       offloadOff: "ปิด",
       offloadAuto: "อัตโนมัติ",
+      ggufInt8Base: "ฐาน GGUF แบบ int8",
+      ggufInt8BaseTooltip: "LoRA บนไฟล์ GGUF: น้ำหนักฐานที่ตรึงไว้จะทำงานเป็น int8 เพื่อให้เทรนเร็วขึ้น ใช้ VRAM เพิ่มประมาณ 1 ไบต์ต่อน้ำหนัก โหมดอัตโนมัติจะเปิดเมื่อวัดแล้วว่าเร็วกว่าและสำเนาพอดีกับ VRAM ที่ว่าง",
+      ggufInt8On: "เปิด",
       offloadCount: "จำนวน",
       offloadVramBudget: "งบ VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -4845,6 +4856,8 @@ export const th = {
         learningRatePositive: "ป้อนอัตราการเรียนรู้ที่มากกว่าศูนย์",
         embeddingLearningRateRange:
           "ป้อนอัตราการเรียนรู้ของ Embedding ที่มากกว่า 0 และน้อยกว่า 1",
+        cptLoraTargetRequired:
+          "เลือกโมดูล projection อย่างน้อยหนึ่งรายการ เช่น q_proj โดย embed_tokens และ lm_head จะฝึกร่วมกับ LoRA ไม่สามารถฝึกเพียงลำพังได้",
         decisionColumnsMissing:
           "โมเดลการตัดสินใจต้องมีคอลัมน์ state, questions และ gold (หรือ answers) ที่ขาดไป: {columns}",
         decisionOwnerOnly: "เฉพาะเจ้าของ Unsloth เท่านั้นที่ปรับแต่งโมเดลการตัดสินใจได้",

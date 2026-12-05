@@ -594,6 +594,36 @@ def rloo_trainer_fused_logprobs(function_name, function):
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_fused_logprobs)
 
 
+# log(float32 max) / 2: exp(cap) squared (gradient norm) still fits in float32.
+_RLOO_LOG_RATIO_CAP = 44.361419677734375
+_RLOO_PPO_LOSS = "per_sequence_loss = -torch.min(per_sequence_loss1, per_sequence_loss2)"
+# exp(sequence log-ratio) overflows fp32 past ~88.7 nats (NaN loss and grads). Cap it: positive advantages at
+# log1p(epsilon_high), where TRL's min already picks the constant term; others at _RLOO_LOG_RATIO_CAP.
+_RLOO_SAFE_PPO_LOSS = (
+    "_unsloth_log_ratio_cap = torch.where(advantages > 0, "
+    "torch.full_like(log_ratio, float(self.epsilon_high)).log1p(), "
+    "torch.full_like(log_ratio, " + repr(_RLOO_LOG_RATIO_CAP) + "))\n"
+    "{i}_unsloth_coef_1 = torch.exp(torch.minimum(log_ratio, _unsloth_log_ratio_cap))\n"
+    "{i}per_sequence_loss = -torch.min(_unsloth_coef_1 * advantages, "
+    "torch.clamp(_unsloth_coef_1, 1 - self.epsilon_low, 1 + self.epsilon_high) * advantages)"
+)
+
+
+def rloo_trainer_safe_sequence_ratio(function_name, function):
+    if function_name != "_compute_loss":
+        return function
+    if function.count(_RLOO_PPO_LOSS) != 1 or "log_ratio = logps - old_logps" not in function:
+        return function
+    match = re.search(r"^([ \t]*)" + re.escape(_RLOO_PPO_LOSS), function, flags = re.MULTILINE)
+    if match is None:
+        return function
+    indent = match.group(1)
+    return function.replace(_RLOO_PPO_LOSS, _RLOO_SAFE_PPO_LOSS.format(i = indent), 1)
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_safe_sequence_ratio)
+
+
 def dpo_trainer_fix_columns(call_args, extra_args):
     if "model" in call_args and "train_dataset" in call_args:
         fix_dpo = (
@@ -4782,20 +4812,41 @@ def _unsloth_vllm_sync_kind_cached(trainer):
     return trainer._unsloth_vllm_sync_kind
 
 
+def _unsloth_vllm_full_tensor(tensor):
+    """Gathers a native FSDP2 DTensor (TRL never does); a collective, so every rank calls it in the same order."""
+    dtensor = _unsloth_dtensor_type()
+    if dtensor is None or not isinstance(tensor, dtensor):
+        return tensor
+    device_type = tensor.device_mesh.device_type
+    if tensor.device.type != device_type:
+        # FSDP2 CPU offload: the shard is on the host.
+        tensor = tensor.to(device_type)
+    return tensor.full_tensor()
+
+
+def _unsloth_vllm_has_dtensors(model):
+    dtensor = _unsloth_dtensor_type()
+    return dtensor is not None and any(
+        isinstance(p, dtensor) for p in getattr(model, "parameters", tuple)()
+    )
+
+
 def _unsloth_vllm_merged_weight(module, weight):
     # W + sum of active deltas, computed out of place in fp32 and rounded once. merge_adapter +
     # unmerge_adapter would round twice in place and drift the frozen base every sync.
+    weight = _unsloth_vllm_full_tensor(weight)
     merged = None
     if not getattr(module, "disable_adapters", False) and not getattr(module, "merged", False):
         for adapter in module.active_adapters:
             lora_A = module.lora_A[adapter] if adapter in module.lora_A else None
             if isinstance(lora_A, torch.nn.Linear) and adapter in module.lora_B:
-                delta = module.lora_B[adapter].weight.float() @ lora_A.weight.float()
+                lora_B = _unsloth_vllm_full_tensor(module.lora_B[adapter].weight)
+                delta = lora_B.float() @ _unsloth_vllm_full_tensor(lora_A.weight).float()
                 delta = delta * module.scaling[adapter]
                 if getattr(module, "fan_in_fan_out", False):
                     delta = delta.T
             elif adapter in module.lora_A or adapter in getattr(module, "lora_embedding_A", {}):
-                delta = module.get_delta_weight(adapter).float()
+                delta = _unsloth_vllm_full_tensor(module.get_delta_weight(adapter)).float()
             else:
                 continue
             device = weight.device if weight.device.type != "cpu" else delta.device
@@ -5079,13 +5130,131 @@ class _UnslothVllmFrozenSync:
         return True
 
 
-@torch.no_grad()
+_UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
+
+
+def _unsloth_vllm_checkpoint_reverter(model):
+    base = model
+    get_base_model = getattr(base, "get_base_model", None)
+    if callable(get_base_model):
+        base = get_base_model()
+    base = getattr(base, "_orig_mod", base)
+    if not isinstance(base, torch.nn.Module):
+        return None
+    cached = base.__dict__.get("_unsloth_vllm_checkpoint_reverter")
+    conversions = base.__dict__.get("_weight_conversions")
+    if cached is not None and cached[0] is conversions:
+        return cached[1]
+    reverter = None
+    try:
+        from transformers.core_model_loading import WeightConverter, WeightRenaming
+
+        if conversions is None:
+            # Not built by from_pretrained: use the mapping transformers' save path uses.
+            from transformers.conversion_mapping import get_model_conversion_mapping
+            conversions = get_model_conversion_mapping(base, add_legacy = False)
+            conversions = [c for c in conversions if type(c).__name__ != "PrefixChange"]
+        reverse = []
+        for conversion in list(conversions or ())[::-1]:
+            try:
+                reverse.append(conversion.reverse_transform())
+            except Exception:
+                continue
+        renamings = [c for c in reverse if isinstance(c, WeightRenaming)]
+        converters = [c for c in reverse if isinstance(c, WeightConverter)]
+        if renamings:
+            reverter = (base, renamings, converters)
+            if all(
+                _unsloth_vllm_checkpoint_name(reverter, name) == name
+                for name, _ in base.named_parameters()
+            ):
+                reverter = None
+    except Exception:
+        reverter = None
+    base.__dict__["_unsloth_vllm_checkpoint_reverter"] = (
+        base.__dict__.get("_weight_conversions"),
+        reverter,
+    )
+    return reverter
+
+
+def _unsloth_vllm_checkpoint_name(reverter, name):
+    for renaming in reverter[1]:
+        name = renaming.rename_source_key(name)[0]
+    return name
+
+
+def _unsloth_vllm_checkpoint_names(
+    model,
+    items,
+    hold_copies = False,
+):
+    """hold_copies: clone held tensors; uncloned ones are valid only until the next item."""
+    reverter = _unsloth_vllm_checkpoint_reverter(model)
+    if reverter is None:
+        yield from items
+        return
+    base, _, converters = reverter
+    from transformers.core_model_loading import revert_weight_conversion
+
+    def revert(group):
+        try:
+            with torch.no_grad():
+                reverted = revert_weight_conversion(base, {k: v[0] for k, v in group.items()})
+        except Exception:
+            for name, (tensor, param) in group.items():
+                yield name, tensor, param
+            return
+        for name, tensor in reverted.items():
+            yield name, tensor, None
+
+    pending, pending_group = {}, None
+    for name, tensor, param in items:
+        group = _UNSLOTH_VLLM_LAYER_GROUP.match(name)
+        group = group.group(1) if group is not None else name.rpartition(".")[0]
+        if pending and group != pending_group:
+            yield from revert(pending)
+            pending = {}
+        checkpoint_name = _unsloth_vllm_checkpoint_name(reverter, name)
+        converter = None
+        if checkpoint_name != name:
+            converter = next(
+                (
+                    c
+                    for c in converters
+                    for key in (name, checkpoint_name)
+                    if c.rename_source_key(key)[1] is not None
+                ),
+                None,
+            )
+        if converter is None:
+            yield checkpoint_name, tensor, param
+        elif len(converter.source_patterns) == 1:
+            yield from revert({name: (tensor, param)})
+        else:
+            pending[name] = (tensor.detach().clone() if hold_copies else tensor, param)
+            pending_group = group
+    if pending:
+        yield from revert(pending)
+
+
 def _unsloth_vllm_iter_peft_merged(
     model,
     fix_name = None,
     keep_packed = None,
 ):
-    """Yield (vLLM name, merged tensor, live param), computed out of place so frozen base weights keep their bytes."""
+    yield from _unsloth_vllm_checkpoint_names(
+        model, _unsloth_vllm_iter_runtime(model, fix_name, keep_packed)
+    )
+
+
+@torch.no_grad()
+def _unsloth_vllm_iter_runtime(
+    model,
+    fix_name = None,
+    keep_packed = None,
+):
+    """Merge out of place so frozen base weights keep their bytes."""
     # Plain LoRA: W + sum of deltas in fp32, rounded once. Anything else: PEFT's merge on a copy.
     plain = _unsloth_vllm_plain_lora(model)
     lora_of = {}
@@ -5154,7 +5323,7 @@ def _unsloth_vllm_iter_peft_merged(
             tensor = merged_cache.pop(id(param))
         else:
             tensor = param.data
-        yield name, tensor, param
+        yield name, _unsloth_vllm_full_tensor(tensor), param
 
 
 @torch.no_grad()
@@ -5166,8 +5335,13 @@ def _unsloth_vllm_sync_peft_merged(trainer):
         "server" if getattr(trainer, "vllm_client", None) is not None else "colocate"
     )
     is_main = getattr(trainer.accelerator, "is_main_process", True)
-    # TRL creates vllm_client on the main process only; the other ranks have nothing to send.
+    # TRL creates vllm_client on the main process only; under native FSDP2 the others still join each gather.
     if mode == "server" and not is_main:
+        if _unsloth_vllm_has_dtensors(model):
+            for _ in _unsloth_vllm_iter_peft_merged(
+                model, getattr(trainer, "_fix_param_name_to_vllm", None)
+            ):
+                pass
         return None
     llm_model = None
     if mode == "colocate":
@@ -5365,8 +5539,33 @@ def _unsloth_vllm_generation_refuses_quantized(generation, original):
     )
 
 
+def _unsloth_vllm_patch_trl_merge_lora(trl_module):
+    """TRL's `_merge_lora` adds sharded native FSDP2 LoRA deltas to a replicated base: mixed Tensor / DTensor."""
+    original = getattr(trl_module, "_merge_lora", None)
+    if original is None or getattr(original, "_unsloth_dtensor_safe", False):
+        return False
+    import functools
+
+    @functools.wraps(original)
+    def _merge_lora(module, weight):
+        dtensor = _unsloth_dtensor_type()
+        variants = getattr(module, "lora_variant", None) or {}
+        if (
+            dtensor is None
+            or any(adapter in variants for adapter in module.active_adapters)
+            or not any(isinstance(t, dtensor) for t in (weight, *module.parameters()))
+        ):
+            return original(module, weight)
+        return _unsloth_vllm_merged_weight(module, weight)
+
+    _merge_lora._unsloth_dtensor_safe = True
+    trl_module._merge_lora = _merge_lora
+    return True
+
+
 def _unsloth_vllm_patch_iter_named_params(generation_cls):
     """Route VLLMGeneration._iter_named_params through the out-of-place PEFT merge."""
+    _unsloth_vllm_patch_trl_merge_lora(sys.modules.get(generation_cls.__module__))
     original = getattr(generation_cls, "_iter_named_params", None)
     if original is None or getattr(original, "_unsloth_out_of_place", False):
         return False
@@ -5381,7 +5580,13 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
                 )
             if _unsloth_vllm_generation_refuses_quantized(self, original):
                 return
-            yield from original(self)
+            # Native FSDP2 is not TRL's FSDP (`_dist.is_fsdp` is False): TRL yields DTensors.
+            pairs = (
+                (name, _unsloth_vllm_full_tensor(tensor), None) for name, tensor in original(self)
+            )
+            model = getattr(self, "model", None)
+            for name, tensor, _ in _unsloth_vllm_checkpoint_names(model, pairs, hold_copies = True):
+                yield name, tensor
             return
         self._unsloth_vllm_out_of_place_syncs = (
             getattr(self, "_unsloth_vllm_out_of_place_syncs", 0) + 1
@@ -6816,6 +7021,17 @@ def _unsloth_grpo_returns_hidden_states(model, tensor, lm_head):
     return _unsloth_grpo_hidden_states_signal(model) is not False
 
 
+def _unsloth_head_vocab_padded(model, weight):
+    """Head padded past ``unpadded_vocab_size``: a scorer reading ``weight`` would normalize over the padding rows."""
+    if not isinstance(weight, torch.Tensor) or weight.dim() != 2:
+        return False
+    for config in _unsloth_text_configs(_unsloth_get_model_config(model)):
+        unpadded = getattr(config, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return True
+    return False
+
+
 def _unsloth_grpo_head_hooked(model):
     """True when GRPO must score real logits from the head's own call: hidden-states scorers read ``lm_head.weight``
     and bypass its hooks / patched ``forward``, and on a PEFT LoRA head ``.weight`` is the base weight alone. Unsloth,
@@ -6834,6 +7050,13 @@ def _unsloth_grpo_head_hooked(model):
         and weight.shape[0] == weight.shape[1]
     ):
         return False
+    if isinstance(weight, torch.Tensor) and weight.dim() == 2:
+        # Inlined, not a helper call: generated trainers embed this source and may lack the helper.
+        _config = getattr(model, "config", None)
+        for _holder in (_config, getattr(_config, "text_config", None)):
+            _unpadded = getattr(_holder, "unpadded_vocab_size", None)
+            if type(_unpadded) is int and 0 < _unpadded < weight.shape[0]:
+                return True
     from torch.nn.modules import module as _module
 
     if (
@@ -9631,6 +9854,12 @@ def _unsloth_gkd_dense_head(model):
         return None
     if weight.is_meta or (bias is not None and bias.is_meta):
         return None
+    # Inlined, not a helper call: generated trainers embed this source and may lack the helper.
+    _config = getattr(model, "config", None)
+    for _holder in (_config, getattr(_config, "text_config", None)):
+        _unpadded = getattr(_holder, "unpadded_vocab_size", None)
+        if type(_unpadded) is int and 0 < _unpadded < weight.shape[0]:
+            return None
     return head
 
 

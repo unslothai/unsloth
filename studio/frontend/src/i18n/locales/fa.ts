@@ -4930,7 +4930,7 @@ export const fa = {
       memory: "حافظه",
       optimizer: "بهینه‌ساز",
       optimizerTooltip:
-        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود.",
+        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود. Lion و AdEMAMix معمولاً به نرخ یادگیری کمتری نسبت به AdamW نیاز دارند.",
       optimizerTooltipMlx:
         "الگوریتم بهینه‌سازی. AdamW پیش‌فرض است. Lion حافظهٔ کمتری مصرف می‌کند اما معمولاً به نرخ یادگیری کمتری نیاز دارد.",
       lrScheduler: "زمان‌بند نرخ یادگیری",
@@ -4939,10 +4939,18 @@ export const fa = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "خطی",
@@ -4979,6 +4987,9 @@ export const fa = {
         "لایه‌های رمزگشا در RAM سیستم نگه داشته می‌شوند و هر کدام درست پیش از اجرا به GPU منتقل می‌شود، تا مدلی بزرگ‌تر از VRAM شما با LoRA آموزش ببیند. حالت خودکار تا حد امکان لایه‌های کمتری را برون‌سپاری می‌کند؛ تعیین تعداد، دقیقاً همان تعداد را برون‌سپاری می‌کند. به gradient checkpointing نیاز دارد.",
       offloadOff: "خاموش",
       offloadAuto: "خودکار",
+      ggufInt8Base: "پایهٔ GGUF با int8",
+      ggufInt8BaseTooltip: "LoRA روی فایل GGUF: وزن‌های پایهٔ منجمد برای آموزش سریع‌تر با int8 اجرا می‌شوند. برای هر وزن حدود 1 بایت VRAM بیشتر مصرف می‌کند. حالت خودکار آن را جایی روشن می‌کند که سریع‌تر اندازه‌گیری شده و نسخه در VRAM آزاد جا می‌شود.",
+      ggufInt8On: "روشن",
       offloadCount: "تعداد",
       offloadVramBudget: "بودجهٔ VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5034,6 +5045,8 @@ export const fa = {
         learningRatePositive: "نرخ یادگیری بزرگ‌تر از صفر وارد کنید.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
+        cptLoraTargetRequired:
+          "دست‌کم یک ماژول projection، مانند q_proj، را انتخاب کنید. embed_tokens و lm_head همراه با LoRA آموزش می‌بینند، نه به‌تنهایی.",
         decisionColumnsMissing:
           "مدل‌های تصمیم‌گیری به ستون‌های state، questions و gold (یا answers) نیاز دارند. موارد ناموجود: {columns}.",
         decisionOwnerOnly:

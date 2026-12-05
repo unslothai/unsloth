@@ -992,8 +992,10 @@ def _install_text_prepended_position_ids(model):
 
 # mRoPE families whose text model expands 2D position_ids into the text row (transformers 5.2+),
 # so packed text rows get the per-document mask, exactly as with processing_class=processor.tokenizer.
-# qwen4_exp (Qwen3.8-Flash-Next): its QSA indexer reads that mask, so block selection stays per document.
-_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset({"qwen3_5", "qwen3_5_moe", "qwen4_exp"})
+# qwen4_exp / qwen4_moe: their QSA indexer reads that mask, so block selection stays per document.
+_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset(
+    {"qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"}
+)
 
 _PROCESSOR_TEXT_PACKING_MODELS = (
     frozenset(
@@ -1449,6 +1451,7 @@ class UnslothTrainingArguments(TrainingArguments):
         from unsloth.optimizers.muon import (
             _MUON_PLACEHOLDER,
             is_muon,
+            is_muon_8bit,
             is_muon_marked,
             mark_muon,
             unmark_muon,
@@ -1468,6 +1471,7 @@ class UnslothTrainingArguments(TrainingArguments):
         if adamw_4bit:
             kwargs["optim"] = "adamw_torch"
         muon = is_muon(kwargs.get("optim", None))
+        muon_8bit = is_muon_8bit(kwargs.get("optim", None))
         if muon:
             kwargs["optim"] = _MUON_PLACEHOLDER
         # Not fields of the pristine SFTConfig captured at import.
@@ -1492,7 +1496,7 @@ class UnslothTrainingArguments(TrainingArguments):
         else:
             unmark_adamw_4bit(self)
         if muon or is_muon_marked(self):
-            mark_muon(self)
+            mark_muon(self, eight_bit = muon_8bit)
         else:
             unmark_muon(self)
         self.embedding_learning_rate = embedding_learning_rate

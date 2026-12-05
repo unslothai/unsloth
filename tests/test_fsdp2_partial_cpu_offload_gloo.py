@@ -296,3 +296,77 @@ def test_auto_cpu_offload_plan_ignores_optim_under_cls_override():
     assert native._planned_optim(args) == "adamw_8bit"
     assert native._planned_optim(args, (torch.optim.AdamW, {"lr": 1e-3})) is None
     assert native._planned_optim(types.SimpleNamespace()) is None
+
+
+def test_auto_cpu_offload_torchao_low_bit_state_bytes():
+    """torchao AdamW8bit / AdamW4bit keep about 2.03 / 1.06 bytes of state per element (blocks of 256 / 128 with a
+    float32 scale and code map); the planner charged them torch AdamW's 8. Small or odd-sized weights keep
+    zeros_like(weight) moments."""
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    model = torch.nn.Sequential(torch.nn.Linear(128, 64, bias = True))
+    weight, bias = model[0].weight, model[0].bias
+    eight = perf.optimizer_state_bytes(model, "adamw_torch_8bit")
+    four = perf.optimizer_state_bytes(model, "adamw_torch_4bit")
+    eight_weight = 2 * (8192 + 8192 // 256 * 4 + 256 * 4)
+    four_weight = 2 * (8192 // 2 + 8192 // 128 * 4 + 16 * 4)
+    assert eight(weight) * weight.numel() == eight_weight
+    assert four(weight) * weight.numel() == four_weight
+    assert eight(bias) == four(bias) == 2 * 4
+    # _static_bytes multiplies the per-element figure by numel: weight + bias, each with 2 x fp32 grads + state.
+    grads = 2 * 4 * (8192 + 64)
+    assert perf._static_bytes([weight, bias], 1, eight) == grads + eight_weight + 2 * 64 * 4
+    assert perf._static_bytes([weight, bias], 1, four) == grads + four_weight + 2 * 64 * 4
+    assert perf.optimizer_state_bytes(model, "adamw_torch_fused") is None
+
+
+@pytest.mark.parametrize("code_dtype", [torch.uint8, getattr(torch, "float8_e4m3fn", torch.uint8)])
+def test_auto_cpu_offload_gathers_packed_and_fp8_codes_at_their_byte(monkeypatch, code_dtype):
+    """Packed GGUF (uint8) and frozen FP8 codes gather at one byte, not param_dtype."""
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    real_plan = perf.plan_cpu_offload_units
+
+    class Unit(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.codes = torch.nn.Parameter(
+                torch.zeros(1024, 1024, dtype = code_dtype), requires_grad = False
+            )
+            self.norm = torch.nn.Parameter(
+                torch.ones(1024, dtype = torch.bfloat16), requires_grad = False
+            )
+
+    units = [Unit() for _ in range(10)]
+    model = torch.nn.Sequential(*units)
+    seen = []
+    monkeypatch.setattr(
+        perf, "plan_cpu_offload_units", lambda u, fixed, budget: seen.append(fixed) or 0
+    )
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: 1 << 40)
+    layout = perf.FSDP2Layout(reshard_after_forward = True)
+    perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
+    )
+    one_unit = 1024 * 1024 * 1 + 1024 * 2  # gathered: codes at 1 byte, the bf16 norm at 2
+    # (1 + prefetch depth) resharded units gathered at once, each at its real gathered size.
+    assert seen[0] % one_unit == 0 and 2 <= seen[0] // one_unit <= 4
+
+    # A budget that holds the real gathered bytes and the shards offloads nothing; priced at bf16 it offloaded.
+    del seen[:]
+    shards = {}
+
+    def spy(unit_bytes, fixed, budget):
+        shards["sum"] = sum(unit_bytes)
+        seen.append(fixed)
+        return 0
+
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", spy)
+    perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
+    )
+    budget = seen[0] + shards["sum"]
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", real_plan)
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: budget)
+    n, total, _ = perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
+    )
+    assert (n, total) == (0, 10)

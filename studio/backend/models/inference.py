@@ -1065,8 +1065,14 @@ class TransformersUpgradeCheckResponse(BaseModel):
     )
     requires_trust_remote_code: bool = Field(
         False,
+        description = "Whether the repo ships code a load would run (any auto_map), so the "
+        "remote-code consent applies.",
+    )
+    custom_code_fallback: Optional[bool] = Field(
+        None,
         description = "Whether the model can load on the CURRENT transformers through its own "
-        "repo code, so a declined (or unavailable) install still has a path forward.",
+        "repo code, so a declined (or unavailable) install still has a path forward. A tokenizer- "
+        "or processor-only auto_map cannot build a missing architecture.",
     )
     latest_tier_active: bool = Field(
         False,
@@ -1127,6 +1133,11 @@ class ValidateModelResponse(BaseModel):
     requires_trust_remote_code: bool = Field(
         False,
         description = "Whether the model defaults require trust_remote_code to be enabled for loading.",
+    )
+    custom_code_fallback: Optional[bool] = Field(
+        None,
+        description = "With requires_transformers_upgrade: whether the model's own repo code can "
+        "load it on the current transformers instead of installing.",
     )
     requires_security_review: bool = Field(
         False,
@@ -2021,6 +2032,10 @@ class _InferenceRuntimeFields(BaseModel):
         False,
         description = "Default preserve_thinking value resolved for the active model family",
     )
+    reasoning_effort_default: Optional[str] = Field(
+        None,
+        description = "Default reasoning_effort level for the active model family, when it has one",
+    )
     supports_tools: bool = Field(
         False,
         description = "Whether model supports tool calling (web search, etc.)",
@@ -2521,6 +2536,13 @@ class LoadProgressResponse(BaseModel):
         description = "Total bytes across all GGUF shards for the active model.",
     )
     fraction: float = Field(0.0, description = "bytes_loaded / bytes_total, clamped to 0..1.")
+    warning: Optional[str] = Field(
+        None,
+        description = (
+            "Advisory recorded before the llama-server launch (the Windows GPU commit warning), "
+            "so the UI can show it while the load runs; null when there is none or once ready."
+        ),
+    )
 
 
 class LlamaFlagCatalogResponse(BaseModel):
@@ -7245,8 +7267,8 @@ class AudioSpeechRequest(BaseModel):
     )
     provider_id: Optional[str] = Field(
         None,
-        description = "[x-unsloth] Saved connection ID. When set, synthesis is proxied to that "
-        "provider's /audio/speech and model/voice/speed are forwarded as sent.",
+        description = "[x-unsloth] Saved connection ID. When set, Studio synthesizes speech "
+        "using the connection's provider and the requested model, voice, and speed.",
     )
     provider_base_url: Optional[str] = Field(
         None,
@@ -7469,8 +7491,8 @@ class AudioRunRequest(BaseModel):
     )
     provider_id: Optional[str] = Field(
         None,
-        description = "[x-unsloth] Saved connection ID. When set, Speak sends the text to that "
-        "connection's /audio/speech as `model` and the clip is saved to history.",
+        description = "[x-unsloth] Saved connection ID. When set, Speak synthesizes the text on "
+        "that connection with `model` and the clip is saved to history.",
     )
     voice: Optional[str] = Field(
         None, max_length = 256, description = "Voice on the connection named by `provider_id`."

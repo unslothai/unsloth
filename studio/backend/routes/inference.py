@@ -191,6 +191,7 @@ from core.inference import model_slots
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
     _TERMINAL_RETIREMENT_HOOKS,
+    _drop_promoted_thought_echo,
     _extra_args_set_any_flag,
     _llama_chunk_has_generated_output,
     _local_ssl_context,
@@ -2585,6 +2586,15 @@ def _replay_preserve_thinking(llama_backend, payload, messages):
     return resolver(
         payload.preserve_thinking, messages, payload.enable_thinking, payload.reasoning_effort
     )
+
+
+def _without_promoted_thought_echo(llama_backend, payload, messages):
+    """Before admission counts it, so the duplicate is neither reserved for nor forwarded."""
+    strip = getattr(llama_backend, "_without_promoted_thought_echo", None)
+    # Resolving preserve_thinking can probe the template over HTTP, and this runs on the event loop.
+    if strip is None or _drop_promoted_thought_echo(messages) is messages:
+        return messages
+    return strip(messages, _replay_preserve_thinking(llama_backend, payload, messages))
 
 
 def _count_gguf_admission_prompt(
@@ -9410,6 +9420,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         audio_music = None,
         # Older/custom backend doubles predate this additive runtime field.
         preserve_thinking_default = bool(getattr(llama_backend, "preserve_thinking_default", False)),
+        reasoning_effort_default = getattr(llama_backend, "reasoning_effort_default", None),
         speculative_type = llama_backend.requested_spec_mode,
         requested_parallel_slots = (
             None if llama_backend.is_diffusion else llama_backend.requested_parallel_slots
@@ -9471,8 +9482,8 @@ def _gguf_load_response(
         is_lora = False,
         is_gguf = True,
         is_local_model = is_local_model,
-        inference = load_inference_config(
-            inference_identifier or llama_backend.model_identifier or model
+        inference = _gguf_inference_config(
+            llama_backend, inference_identifier or llama_backend.model_identifier or model
         ),
         # Advisory, None on most loads; load_model sets it when weights outgrow fast memory.
         memory_warning = getattr(llama_backend, "last_load_warning", None),
@@ -16477,9 +16488,7 @@ def _gguf_memory_breakdown(
                 runtime.n_ctx, "f16", n_parallel = runtime.n_parallel, **layout
             )
         if target_rollback and draft_n_max > 0:
-            target_spec_bytes += (
-                probe._mamba_recurrent_state_bytes(runtime.n_parallel) * draft_n_max
-            )
+            target_spec_bytes += probe._target_spec_state_bytes(runtime.n_parallel, draft_n_max)
         target_spec_bytes = min(target_spec_bytes, drafter_runtime_bytes)
         target_verify_bytes = min(
             probe._spec_verify_rows_bytes(runtime.n_parallel, draft_n_max),
@@ -21663,6 +21672,7 @@ async def _load_model_impl(
                     reasoning_always_on = _sf_flags["reasoning_always_on"],
                     supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
                     preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
+                    reasoning_effort_default = _sf_flags.get("reasoning_effort_default"),
                     supports_tools = _sf_flags["supports_tools"],
                     context_length = _positive_int_or_none(_model_info.get("context_length")),
                     native_context_length = _positive_int_or_none(
@@ -22571,6 +22581,7 @@ async def _load_model_impl(
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
+            reasoning_effort_default = _sf_flags.get("reasoning_effort_default"),
             supports_tools = _sf_flags["supports_tools"],
             context_length = _positive_int_or_none(_model_info.get("context_length")),
             native_context_length = _positive_int_or_none(_model_info.get("native_context_length")),
@@ -22747,6 +22758,28 @@ def _requires_trust_remote_code_for_model(
         )
     except Exception:
         return False
+
+
+async def _custom_code_can_stand_in(
+    requires_trust_remote_code, transformers_upgrade, targets, hf_token
+):
+    """The last target is the base (an adapter has no config.json); an unreadable base keeps the fallback."""
+    if not requires_trust_remote_code or transformers_upgrade is None or not targets:
+        return requires_trust_remote_code
+    try:
+        from utils.transformers_version import _load_config_json, config_maps_custom_config
+        configs = await asyncio.to_thread(
+            _offline_guarded,
+            targets,
+            lambda: [_load_config_json(target, hf_token) for target in targets],
+        )
+        if isinstance(configs[-1], dict) and not any(
+            config_maps_custom_config(cfg) for cfg in configs if isinstance(cfg, dict)
+        ):
+            return False
+    except Exception as exc:
+        logger.debug("Custom-config check failed for %s: %s", targets, exc)
+    return requires_trust_remote_code
 
 
 def _stored_trust_remote_code(
@@ -23061,6 +23094,7 @@ async def validate_model(
 
         # Computed before the 16-bit flip: a remote-code fallback still loads 4-bit.
         requires_trust_remote_code = False
+        custom_code_fallback = False
         if not is_gguf:
             # Reads raw config/tokenizer JSON, so guarded and off-loop like the rest.
             requires_trust_remote_code = await asyncio.to_thread(
@@ -23070,6 +23104,10 @@ async def validate_model(
                     _requires_trust_remote_code_for_model(_t, request.hf_token)
                     for _t in security_targets
                 ),
+            )
+            # Consent still follows any auto_map; only the fallback and the flip narrow.
+            custom_code_fallback = await _custom_code_can_stand_in(
+                requires_trust_remote_code, transformers_upgrade, security_targets, request.hf_token
             )
 
         # Mirror /load's latest-sidecar 16-bit flip: an active sidecar forces 16-bit; an offered upgrade
@@ -23082,7 +23120,7 @@ async def validate_model(
             _install_only_upgrade = (
                 transformers_upgrade is not None
                 and transformers_upgrade.installable
-                and not requires_trust_remote_code
+                and not custom_code_fallback
                 and not await asyncio.to_thread(
                     _offline_guarded,
                     (model_identifier, config.identifier, getattr(config, "base_model", None)),
@@ -23205,6 +23243,9 @@ async def validate_model(
                 is_lora = getattr(config, "is_lora", False),
                 is_vision = getattr(config, "is_vision", False),
                 requires_trust_remote_code = requires_trust_remote_code,
+                custom_code_fallback = custom_code_fallback
+                if transformers_upgrade is not None
+                else None,
                 requires_security_review = requires_security_review,
                 context_length = context_length,
                 layer_count = layer_count,
@@ -23443,6 +23484,9 @@ async def check_transformers_upgrade_route(
         )
     except Exception as exc:
         logger.debug("Custom-code check failed for '%s': %s", model_name, exc)
+    custom_code_fallback = await _custom_code_can_stand_in(
+        requires_trust_remote_code, transformers_upgrade, targets, request.hf_token
+    )
 
     latest_tier_active = False
     active_forces_16bit = False
@@ -23475,7 +23519,7 @@ async def check_transformers_upgrade_route(
     install_only_upgrade = bool(
         transformers_upgrade is not None
         and transformers_upgrade.installable
-        and not requires_trust_remote_code
+        and not custom_code_fallback
         and not upgrade_keeps_4bit
     )
     # Already on the sidecar: the install does not strand the checkpoint; resume is refused regardless.
@@ -23492,6 +23536,7 @@ async def check_transformers_upgrade_route(
         transformers_upgrade = transformers_upgrade,
         # Already booleans; bool() here would trip the GGUF consistency guard's raw-YAML check.
         requires_trust_remote_code = requires_trust_remote_code,
+        custom_code_fallback = custom_code_fallback,
         latest_tier_active = latest_tier_active,
         forces_16bit = active_forces_16bit or install_only_upgrade,
         # The Configure card reads this: installable && !forces_16bit alone means the custom-code case.
@@ -24511,7 +24556,7 @@ def _sampling_defaults_for(model: str) -> dict:
     """
     from utils.inference.inference_config import resolve_effective_sampling
 
-    model_id, thinking = model, None
+    model_id, thinking, variant_kwargs = model, None, {}
     llama_backend = get_llama_cpp_backend()
     # Another account's resident stays hidden, as on the monitor: resolving against it would tell
     # the caller which model that account has loaded.
@@ -24526,7 +24571,8 @@ def _sampling_defaults_for(model: str) -> dict:
                 llama_backend,
                 ChatCompletionRequest(messages = [{"role": "user", "content": "Hello!"}]),
             )
-    return resolve_effective_sampling(model_id, {}, thinking = thinking)
+            variant_kwargs = _loaded_variant_kwargs(llama_backend)
+    return resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
 
 
 @studio_router.delete("/monitor")
@@ -25163,7 +25209,7 @@ async def _slot_status(current_subject: str):
             _native_grant_backed = getattr(llama_backend, "_native_grant_backed", False)
             # Shared with /chat/count_tokens, so a client can tell whose tokenizer counted.
             _display_model_id, _reported_model_identifier = _llama_status_model_ids(llama_backend)
-            _inference_cfg = load_inference_config(_model_id) if _model_id else None
+            _inference_cfg = _gguf_inference_config(llama_backend, _model_id) if _model_id else None
             # Hide Unsloth's auto-applied bundled template: the frontend would re-send it as an override.
             _reported_chat_template_override = llama_backend.chat_template_override
             _auto_chat_template_override = resolve_effective_chat_template_override(
@@ -25332,6 +25378,7 @@ async def _slot_status(current_subject: str):
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
+            reasoning_effort_default = _sf_flags.get("reasoning_effort_default"),
             supports_tools = _sf_flags["supports_tools"],
             context_length = _positive_int_or_none(model_info.get("context_length")),
             native_context_length = _positive_int_or_none(model_info.get("native_context_length")),
@@ -25409,7 +25456,11 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
         progress = llama_backend.load_progress()
         if progress is None:
             return LoadProgressResponse()
-        resp = LoadProgressResponse(**progress)
+        # Only while the child is still loading: once ready, the load response carries the final warning.
+        notice = getattr(llama_backend, "prelaunch_load_notice", None)
+        if not isinstance(notice, str) or not notice or progress.get("phase") == "ready":
+            notice = None
+        resp = LoadProgressResponse(**progress, warning = notice)
         _log_load_progress_step(resp.fraction, resp.phase)
         return resp
     except Exception as e:
@@ -27306,6 +27357,20 @@ async def _external_tts_speech(body: AudioSpeechRequest, request: Request) -> Re
         base_url = validate_provider_base_url(base_url)
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
+    from core.inference.openai_realtime_speech import (
+        OPENAI_REALTIME_SPEECH_MAX_SPEED,
+        uses_openai_realtime_speech,
+    )
+
+    if (
+        body.speed is not None
+        and body.speed > OPENAI_REALTIME_SPEECH_MAX_SPEED
+        and uses_openai_realtime_speech(config["provider_type"], base_url, external_model)
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = f"OpenAI Realtime supports speech speeds up to {OPENAI_REALTIME_SPEECH_MAX_SPEED:g}×.",
+        )
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
     ):
@@ -34595,18 +34660,33 @@ def _client_sampling(payload) -> dict:
     }
 
 
+def _loaded_variant_kwargs(llama_backend) -> dict:
+    """``{"variant": ...}`` for the loaded GGUF's quant, so sampling resolution sees it; {} when unknown."""
+    variant = getattr(llama_backend, "hf_variant", None)
+    return {"variant": variant} if isinstance(variant, str) and variant else {}
+
+
+def _gguf_inference_config(llama_backend, model_id):
+    """The GGUF's inference block, with the Qwen4 low-bit overrides for its loaded quant."""
+    from utils.inference.inference_config import with_low_bit_sampling
+    return with_low_bit_sampling(
+        load_inference_config(model_id), model_id, getattr(llama_backend, "hf_variant", None)
+    )
+
+
 def _fill_recommended_sampling_openai(
     payload,
     model_id,
     thinking = None,
     explicit = None,
+    variant = None,
 ) -> None:
     """Fills only fields the client did not send; a second fill must pass the first fill's explicit set."""
     from utils.inference.inference_config import resolve_effective_sampling
 
     if explicit is None:
         explicit = _client_sampling(payload)
-    effective = resolve_effective_sampling(model_id, explicit, thinking = thinking)
+    effective = resolve_effective_sampling(model_id, explicit, thinking = thinking, variant = variant)
     for field, value in effective.items():
         setattr(payload, field, value)
 
@@ -34615,12 +34695,16 @@ def _fill_recommended_sampling_openai(
 _COMPLETIONS_SAMPLING_BODY_KEY = {"repetition_penalty": "repeat_penalty"}
 
 
-def _fill_recommended_sampling_completions(body: dict, model_id) -> None:
+def _fill_recommended_sampling_completions(
+    body: dict,
+    model_id,
+    variant = None,
+) -> None:
     """Fields with no pin, client value or recommendation keep llama-server's own default."""
     from utils.inference.inference_config import resolve_effective_sampling, SAMPLING_FIELD_NAMES
 
     explicit = {f: body.get(_COMPLETIONS_SAMPLING_BODY_KEY.get(f, f)) for f in SAMPLING_FIELD_NAMES}
-    effective = resolve_effective_sampling(model_id, explicit, fill_defaults = False)
+    effective = resolve_effective_sampling(model_id, explicit, fill_defaults = False, variant = variant)
     for field, value in effective.items():
         body[_COMPLETIONS_SAMPLING_BODY_KEY.get(field, field)] = value
 
@@ -36068,6 +36152,7 @@ async def produce_openai_chat_completions(
         _reco_model_id,
         thinking = _sampling_thinking_mode(llama_backend, payload) if using_gguf else None,
         explicit = _client_sampling_fields,
+        variant = getattr(llama_backend, "hf_variant", None) if using_gguf else None,
     )
 
     # ── Standard OpenAI function-calling pass-through (GGUF only) ────
@@ -36332,6 +36417,7 @@ async def produce_openai_chat_completions(
             _gguf_replayed_image_parts,
         )
         gguf_messages = _set_or_prepend_system_message(gguf_messages, system_prompt)
+        gguf_messages = _without_promoted_thought_echo(llama_backend, payload, gguf_messages)
         image_b64 = None
         for audio_b64, audio_format in prepared_audio:
             _inject_audio_part(gguf_messages, audio_b64, audio_format)
@@ -42516,7 +42602,11 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         else (llama_backend.context_length or _DEFAULT_MAX_TOKENS_FLOOR)
     )
     # Apply recommended sampling and any UNSLOTH_SAMPLING_* operator pin so /v1/completions honors the same pins as chat; otherwise it is a verbatim proxy
-    _fill_recommended_sampling_completions(body, getattr(llama_backend, "model_identifier", None))
+    _fill_recommended_sampling_completions(
+        body,
+        getattr(llama_backend, "model_identifier", None),
+        getattr(llama_backend, "hf_variant", None),
+    )
     is_stream = body.get("stream", False)
     prompt_text = _flatten_monitor_prompt(body.get("prompt", ""))
     monitor_model = _monitor_active_model() or str(
@@ -45737,6 +45827,7 @@ async def _responses_stream(
             chat_req,
             getattr(llama_backend, "model_identifier", None),
             thinking = _sampling_thinking_mode(llama_backend, chat_req),
+            variant = getattr(llama_backend, "hf_variant", None),
         )
         body = await _build_openai_passthrough_body_async(
             chat_req, backend_ctx = llama_backend.context_length, llama_backend = llama_backend
@@ -47824,6 +47915,10 @@ async def chat_count_tokens(
 
     # Omitted keys fall back to load-time --chat-template-kwargs, so omitting prices the LOADED mode.
     _normalize_chat_reasoning_controls(payload)
+    # After normalising, so a nested preserve_thinking decides as it does for generation.
+    openai_messages = await asyncio.to_thread(
+        _without_promoted_thought_echo, llama_backend, payload, openai_messages
+    )
     _template_kwargs = llama_backend._request_reasoning_kwargs(
         payload.enable_thinking,
         payload.reasoning_effort,
@@ -49302,6 +49397,7 @@ async def anthropic_messages(
             "presence_penalty": payload.presence_penalty,
         },
         thinking = _sampling_thinking_mode(llama_backend, payload),
+        **_loaded_variant_kwargs(llama_backend),
     )
     temperature = _anthropic_sampling["temperature"]
     top_p = _anthropic_sampling["top_p"]
@@ -51999,6 +52095,8 @@ def _build_openai_passthrough_body(
     if llama_backend is not None and not _has_system_turn(payload.messages):
         system_prompt = _resident_ollama_system_prompt(llama_backend)
     messages = _set_or_prepend_system_message(messages, system_prompt)
+    if llama_backend is not None:
+        messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     # Markup is broken in _build_passthrough_payload, shared with both /v1/messages (#7066).
     tool_choice = payload.tool_choice if payload.tool_choice is not None else "auto"
     tools = _passthrough_client_tools(payload)

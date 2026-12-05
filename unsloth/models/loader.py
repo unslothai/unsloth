@@ -89,7 +89,7 @@ from .loader_utils import (
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
 )
-import os, contextlib, functools, sys
+import os, contextlib, functools, re, sys
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
 
 try:
@@ -529,6 +529,24 @@ def _mistral_format_error(model_name):
         "If you meant a transformers-format repo, check the repo id: the converted uploads carry "
         "a `config.json`."
     )
+
+
+# (model type pattern, name, first transformers release registering it). qwen4_exp shipped earlier.
+_MIN_TRANSFORMERS_FOR_MODEL_TYPE = (
+    (re.compile(r"\bqwen4(?:_moe)?(?:_text)?\b"), "Qwen4", "5.26.0"),
+    (re.compile(r"qwen3_5"), "Qwen3.5", "5.2.0"),
+)
+
+
+def _raise_if_transformers_too_old(autoconfig_error):
+    for pattern, name, minimum in _MIN_TRANSFORMERS_FOR_MODEL_TYPE:
+        if pattern.search(autoconfig_error):
+            raise ImportError(
+                f"Unsloth: Your transformers version of {transformers_version} does not support {name}.\n"
+                f"The minimum required version is {minimum}.\n"
+                f'Try `pip install --upgrade "transformers>={minimum}"`\n'
+                f"to obtain the latest transformers build, then restart this session."
+            )
 
 
 def _has_sequence_classification_architecture(config):
@@ -1513,18 +1531,31 @@ class FastLanguageModel(FastLlamaModel):
     ):
         from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
         from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
-        from .gguf_packed import check_gguf_packed_request
+        from .gguf_packed import check_gguf_packed_request, gguf_dense_load_goes_packed
 
         _unsloth_load_begins()
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        gguf_dense_load_goes_packed(
+            model_name,
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+            token = token,
+            revision = revision,
+        )
         _gguf_packed = check_gguf_packed_request(
             kwargs,
             full_finetuning = full_finetuning,
             fast_inference = fast_inference,
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
+            token = token,
         )
+        # The dense / packed choice is made: a FastModel delegation must not redo the host-fit switch.
+        _gguf_dense = {"gguf_packed": False} if kwargs.get("gguf_file") and not _gguf_packed else {}
         refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
         load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
             kwargs.get("gguf_file"), load_in_4bit, load_in_8bit, gguf_packed = _gguf_packed
@@ -1630,6 +1661,7 @@ class FastLanguageModel(FastLlamaModel):
                 unsloth_tiled_mlp = unsloth_tiled_mlp,
                 text_only = text_only,
                 *args,
+                **_gguf_dense,
                 **kwargs,
             )
             if _gguf_packed_offload and not (
@@ -1872,13 +1904,7 @@ class FastLanguageModel(FastLlamaModel):
             autoconfig_error = str(error)
             autoconfig_exc = error
             if "architecture" in autoconfig_error:
-                if "qwen3_5" in autoconfig_error:
-                    raise ImportError(
-                        f"Unsloth: Your transformers version of {transformers_version} does not support Qwen3.5.\n"
-                        f"The minimum required version is 5.2.0.\n"
-                        f'Try `pip install --upgrade "transformers>=5.2.0"`\n'
-                        f"to obtain the latest transformers build, then restart this session."
-                    )
+                _raise_if_transformers_too_old(autoconfig_error)
                 raise ValueError(
                     f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
                     f"Please update transformers via `pip install --upgrade transformers` and try again."
@@ -2212,6 +2238,7 @@ class FastLanguageModel(FastLlamaModel):
                 text_only = text_only,
                 *args,
                 **({"float8_training": fp8_request} if fp8_lora is not None else {}),
+                **_gguf_dense,
                 **kwargs,
             )
             return _mark_requested_float32(delegated, user_float32), tokenizer
@@ -2579,17 +2606,28 @@ class FastModel(FastBaseModel):
     ):
         from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
         from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
-        from .gguf_packed import check_gguf_packed_request
+        from .gguf_packed import check_gguf_packed_request, gguf_dense_load_goes_packed
 
         _unsloth_load_begins()
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        gguf_dense_load_goes_packed(
+            model_name,
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+            token = token,
+            revision = revision,
+        )
         _gguf_packed = check_gguf_packed_request(
             kwargs,
             full_finetuning = full_finetuning,
             fast_inference = fast_inference,
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
+            token = token,
         )
         refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
         load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
@@ -2954,13 +2992,7 @@ class FastModel(FastBaseModel):
             if "diffusion_gemma" in autoconfig_error and is_diffusion_model_type("diffusion_gemma"):
                 return _dispatch_diffusion()
             if "architecture" in autoconfig_error:
-                if "qwen3_5" in autoconfig_error:
-                    raise ImportError(
-                        f"Unsloth: Your transformers version of {transformers_version} does not support Qwen3.5.\n"
-                        f"The minimum required version is 5.2.0.\n"
-                        f'Try `pip install --upgrade "transformers>=5.2.0"`\n'
-                        f"to obtain the latest transformers build, then restart this session."
-                    )
+                _raise_if_transformers_too_old(autoconfig_error)
                 raise ValueError(
                     f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
                     f"Please update transformers via `pip install --upgrade transformers` and try again."

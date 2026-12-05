@@ -562,8 +562,15 @@ def get_lora_parameters(proj):
             if W_quant is None:
                 W_quant = getattr(base_layer, "weight_scale", None)
 
-    if getattr(base_layer, "quant_method", None) == "fp8":
-        W.block_size = getattr(base_layer, "block_size", [128, 128])
+    if getattr(base_layer, "quant_method", None) == "fp8" or (
+        # FP8Linear keeps block_size on the module: carry it so a one-column grid is not read as per-row.
+        W.dtype in _FP8_WEIGHT_DTYPES
+        and getattr(base_layer, "block_size", None) is not None
+        and getattr(W_quant, "ndim", 0) == 2
+        and W_quant.shape[1] == 1
+        and W_quant.numel() > 1
+    ):
+        W.block_size = getattr(base_layer, "block_size", None) or [128, 128]
         # A decompressed compressed-tensors layer keeps quant_method == "fp8" while its weight is back to
         # bf16, so it has no quant state to carry the block size.
         if W_quant is not None:
@@ -628,8 +635,15 @@ def get_lora_parameters_bias(proj):
             if W_quant is None:
                 W_quant = getattr(base_layer, "weight_scale", None)
 
-    if getattr(base_layer, "quant_method", None) == "fp8":
-        W.block_size = getattr(base_layer, "block_size", [128, 128])
+    if getattr(base_layer, "quant_method", None) == "fp8" or (
+        # FP8Linear keeps block_size on the module: carry it so a one-column grid is not read as per-row.
+        W.dtype in _FP8_WEIGHT_DTYPES
+        and getattr(base_layer, "block_size", None) is not None
+        and getattr(W_quant, "ndim", 0) == 2
+        and W_quant.shape[1] == 1
+        and W_quant.numel() > 1
+    ):
+        W.block_size = getattr(base_layer, "block_size", None) or [128, 128]
         # A decompressed compressed-tensors layer keeps quant_method fp8 but has no quant state.
         if W_quant is not None:
             W_quant.block_size = W.block_size
@@ -1666,8 +1680,22 @@ def _gemv_rows_cap(device):
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
 # gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
-_BNB_GEMM_4BIT_MAX_ROWS = 16
-_BNB_GEMM_4BIT_ARCHS = {(7, 5)}
+# sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
+# fuses (its dequantize fallback is slower than ours). Faster memory loses: sm120 at 1.8 TB/s decodes 6-12% slower,
+# RTX 4090 too at 16 rows. sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses;
+# A10 / A40 / RTX A6000 unmeasured.
+# Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice).
+_BNB_GEMM_4BIT_ARCH_RULES = {
+    (7, 5): (16, False, False),
+    (8, 6): (16, True, True),
+    (8, 9): (64, True, True),
+}
+_BNB_GEMM_4BIT_SM89_MAX_GBS = 400
+_BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
+# gfx1151 and UNSLOTH_BNB_GEMM_4BIT=1 elsewhere.
+_BNB_GEMM_4BIT_OTHER_RULE = (16, True, False)
+_BNB_GEMM_4BIT_MAX_ROWS = max(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
+_BNB_GEMM_4BIT_SHIM_ROWS = 16
 _BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151",)
 # sm75 has fp16 MMA only: bitsandbytes itself dequantizes bf16 batches of 8+ there.
 _BNB_GEMM_4BIT_DTYPES = (torch.float16,)
@@ -1676,14 +1704,54 @@ _BNB_GEMM_4BIT = None
 _BNB_GEMM_4BIT_DEVICE = {}
 
 
-def _bnb_gemm_4bit_arch_ok(device):
+def _bnb_gemm_4bit_arch_ok(device, unknown = False):
+    """unknown: the answer for an sm89 card whose bandwidth cannot be read yet (no CUDA context there)."""
     if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
         return True
     if _is_rocm_torch(torch):
         # ROCm reports gfx versions as capabilities (gfx1151 is (11, 5)): match the arch name instead.
         arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
         return arch in _BNB_GEMM_4BIT_ROCM_ARCHS
-    return torch.cuda.get_device_capability(device) in _BNB_GEMM_4BIT_ARCHS
+    cap = tuple(torch.cuda.get_device_capability(device))
+    if cap not in _BNB_GEMM_4BIT_ARCHS:
+        return False
+    if cap == (8, 9):
+        gbs = _memory_gbs(device)
+        if gbs is None:
+            return unknown
+        return gbs <= _BNB_GEMM_4BIT_SM89_MAX_GBS
+    if cap == (8, 6):
+        return _is_geforce_device(device)
+    return True
+
+
+def _is_geforce_device(device):
+    try:
+        return "GEFORCE" in torch.cuda.get_device_name(device).upper()
+    except Exception:
+        return False
+
+
+def _memory_gbs(device):
+    """Peak DRAM bandwidth in GB/s from the reported memory clock (kHz, double data rate) and bus width, or None."""
+    try:
+        props = torch.cuda.get_device_properties(device)
+        bus_bits = int(props.memory_bus_width)
+        index = torch.cuda._get_device_index(device, optional = True)
+        # memory_clock_rate reads the current device (torch 2.10-2.14). Switching to a GPU without a CUDA
+        # context would create one there (and torch's lazy switch back leaves that GPU current): unknown instead.
+        if not torch.cuda.is_available() or torch.cuda.current_device() == index:
+            clock_khz = int(props.memory_clock_rate)
+        elif torch._C._cuda_hasPrimaryContext(index):
+            with torch.cuda.device(index):
+                clock_khz = int(props.memory_clock_rate)
+        else:
+            return None
+    except Exception:
+        return None
+    if clock_khz <= 0 or bus_bits <= 0:
+        return None
+    return 2 * clock_khz * 1e3 * bus_bits / 8 / 1e9
 
 
 def _bnb_gemm_4bit_device_ok(device):
@@ -1696,6 +1764,54 @@ def _bnb_gemm_4bit_device_ok(device):
             ok = False
         _BNB_GEMM_4BIT_DEVICE[index] = ok
     return ok
+
+
+_BNB_GEMM_4BIT_RULE = {}
+
+
+def _bnb_gemm_4bit_device_rule(device):
+    """(most rows, bf16 too, follow bitsandbytes' choice) on an eligible device (_bnb_gemm_4bit_device_ok)."""
+    index = device.index
+    rule = _BNB_GEMM_4BIT_RULE.get(index)
+    if rule is None:
+        rule = _BNB_GEMM_4BIT_OTHER_RULE
+        try:
+            if not _is_rocm_torch(torch):
+                cap = tuple(torch.cuda.get_device_capability(device))
+                gbs = _memory_gbs(device) if cap == (8, 9) else None
+                # Forced on, an sm89 card the bandwidth rule rejects gets the 16-row rule, not 64.
+                if cap in _BNB_GEMM_4BIT_ARCHS and not (
+                    cap == (8, 9) and (gbs is None or gbs > _BNB_GEMM_4BIT_SM89_MAX_GBS)
+                ):
+                    rule = _BNB_GEMM_4BIT_ARCH_RULES.get(cap, rule)
+                    if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+                        rule = (rule[0], True, False)
+        except Exception:
+            pass
+        _BNB_GEMM_4BIT_RULE[index] = rule
+    return rule
+
+
+def _bnb_picks_fused(X, quant_state, rows):
+    """bitsandbytes' fused-or-dequantize choice, cached per device (QuantStates move between GPUs in place)."""
+    picks = getattr(quant_state, "_unsloth_bnb_picks", None)
+    key = (X.device.index, rows, X.dtype)
+    take = None if picks is None else picks.get(key)
+    if take is None:
+        try:
+            from bitsandbytes.backends.cuda import ops as _bnb_cuda_ops
+            N, K = int(quant_state.shape[0]), int(quant_state.shape[-1])
+            take = bool(_bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K))
+        except Exception:
+            take = False
+        if picks is None or len(picks) > 256:
+            picks = {}
+            try:
+                quant_state._unsloth_bnb_picks = picks
+            except Exception:
+                return take
+        picks[key] = take
+    return take
 
 
 def _bnb_gemm_4bit_ok(X, W, quant_state):
@@ -1711,15 +1827,24 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
                 bnb is not None
                 and os.environ.get("UNSLOTH_BNB_GEMM_4BIT") != "0"
                 and hasattr(torch.ops.bitsandbytes, "gemm_4bit")
-                and any(_bnb_gemm_4bit_arch_ok(i) for i in range(torch.cuda.device_count()))
+                # A context-free sm89 card counts: its per-device check decides on the first call there.
+                and any(
+                    _bnb_gemm_4bit_arch_ok(i, unknown = True)
+                    for i in range(torch.cuda.device_count())
+                )
             )
         except Exception:
             _BNB_GEMM_4BIT = False
+    # Before any raw pointer and before the per-device cache, which a fake CUDA input must not settle.
+    if not (_BNB_GEMM_4BIT and X.is_cuda) or _shim_rows_declined(X, W):
+        return False
+    if not _bnb_gemm_4bit_device_ok(X.device):
+        return False
+    rows_max, bf16_ok, ask_bnb = _bnb_gemm_4bit_device_rule(X.device)
+    rows = X.numel() // X.shape[-1]
     return (
-        _BNB_GEMM_4BIT
-        and X.dtype in _BNB_GEMM_4BIT_DTYPES
-        and X.is_cuda
-        and _bnb_gemm_4bit_device_ok(X.device)
+        (X.dtype in _BNB_GEMM_4BIT_DTYPES or (bf16_ok and X.dtype is torch.bfloat16))
+        and rows <= rows_max
         # bitsandbytes passes raw pointers to the kernel on X's device.
         and W.device == X.device
         # Its fp16 kernels load 16 bytes at a time from both pointers.
@@ -1738,6 +1863,7 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
                 and isinstance(quant_state.offset, torch_Tensor)
             )
         )
+        and (not ask_bnb or _bnb_picks_fused(X, quant_state, rows))
     )
 
 
@@ -1755,6 +1881,8 @@ def _gemv_rows(
     # First, so rows above the cap cost the dequantize path nothing.
     if max_rows is None:
         if not 2 <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
+            return None
+        if not _is_compiling() and _shim_rows_declined(X, W):
             return None
         if (
             not _is_compiling()
@@ -1901,7 +2029,6 @@ def shim_rows_prepare():
         pass
 
 
-_forward_ad = torch.autograd.forward_ad
 _dispatch_stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
 
 
@@ -1919,17 +2046,48 @@ _functorch_wrapped = getattr(
 )
 
 
-def _shim_rows_declined(X):
-    """Eager calls the raw-pointer kernels must not take: forward-mode AD, a TorchDispatchMode or a JIT trace
-    (they keep the dispatched ops), a tensor subclass, or a functorch (vmap, grad) wrapper, which is a plain
-    Tensor without storage."""
+_function_stack = getattr(torch._C, "_len_torch_function_stack", None)
+_function_stack_at = getattr(torch._C, "_get_function_stack_at", None)
+
+
+def _function_modes_active():
+    """A TorchFunctionMode other than `with torch.device(...)` (a DeviceContext) is on."""
+    n = _function_stack() if _function_stack is not None else 0
+    if not n:
+        return False
+    if _function_stack_at is None:
+        return True
+    from torch.utils._device import DeviceContext
+
+    return any(not isinstance(_function_stack_at(i), DeviceContext) for i in range(n))
+
+
+def _shim_rows_declined(X, W = None):
+    """Eager calls the raw-pointer kernels must not take: forward-mode AD, a TorchDispatchMode, a TorchFunctionMode
+    or a JIT trace (they keep the dispatched ops), a tensor subclass (a fake weight too), or a functorch (vmap,
+    grad) wrapper, which is a plain Tensor without storage."""
     return (
-        getattr(_forward_ad, "_current_level", -1) >= 0
+        _forward_ad_active()
         or (_dispatch_stack is not None and _dispatch_stack() != 0)
+        or _function_modes_active()
         or torch.jit.is_tracing()
         or type(X) is not torch_Tensor
         or (_functorch_wrapped is not None and _functorch_wrapped(X))
+        or (W is not None and _shim_weight_declined(W))
     )
+
+
+def _shim_weight_declined(W):
+    """A weight whose pointer is not real: a fake tensor, another tensor subclass or a functorch wrapper. A plain
+    tensor or a Parameter (bitsandbytes' Params4bit) is real."""
+    # type(), not isinstance: Parameter(DTensor) or Parameter(FakeTensor) keep their own type and pass isinstance.
+    cls = type(W)
+    if cls is not torch_Tensor and (
+        not issubclass(cls, torch.nn.Parameter)
+        or cls.__torch_dispatch__ is not torch_Tensor.__torch_dispatch__
+    ):
+        return True
+    return _functorch_wrapped is not None and _functorch_wrapped(W)
 
 
 def _add_bias(out, bias):
@@ -1961,7 +2119,7 @@ def _shim_rows_linear(
     if W.numel() * 2 != N * K or not (W.is_contiguous() or W.t().is_contiguous()):
         return None
     compiling = _is_compiling()
-    if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X)):
+    if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X, W)):
         return None
     gemv_ok = compiling or _TRITON_GEMV_EAGER
     # M <= 4 uses GEMV even with a bias (tl.dot was slower on L4), so a bias-cancelled fp16 sum can still be inf.
@@ -2131,7 +2289,8 @@ def fast_linear_forward(
         return result if out is None else out.copy_(result)
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
-    if q_len != 1:
+    # Forward AD: the decode kernels below drop or reject tangents (callers use the return value, not `out`).
+    if q_len != 1 or (not _is_compiling() and _forward_ad_active()):
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
         result = matmul_lora(
             X, W, W_quant, lora_A, lora_B, lora_S, fused = not _has_lora_dropout_module(proj)
@@ -2197,10 +2356,12 @@ def fast_linear_forward(
         _SHIM_ROWS
         and not _is_compiling()
         and not (torch.is_grad_enabled() and X.requires_grad)
-        and 2 <= bsz <= _BNB_GEMM_4BIT_MAX_ROWS
+        and 2 <= bsz <= _BNB_GEMM_4BIT_SHIM_ROWS
         and X.dtype is torch.float16
         and X.is_cuda
         and _bnb_gemm_4bit_device_ok(X.device)
+        # Only where bitsandbytes takes every 2 to 16 row fp16 batch (T4): elsewhere it may dequantize.
+        and not _bnb_gemm_4bit_device_rule(X.device)[2]
         and (rows := _shim_rows_linear(X.reshape(bsz, in_dim), W, W_quant)) is not None
     ):
         out = rows if out is None else out.copy_(rows)
