@@ -428,22 +428,30 @@ import importlib.util, sys, torch
 spec = importlib.util.spec_from_file_location("lora_init_probe", sys.argv[1])
 li = importlib.util.module_from_spec(spec); spec.loader.exec_module(li)
 m = torch.backends.cuda.matmul
+new = hasattr(m, "fp32_precision")
 if sys.argv[2] == "new":
-    torch.backends.fp32_precision = "tf32"  # what transformers 5 TrainingArguments(tf32=True) sets on torch >= 2.9
+    torch.backends.fp32_precision = "tf32"  # transformers 5 TrainingArguments(tf32=True) on torch >= 2.9
     with li._tf32(False):
         assert m.fp32_precision == "ieee"
     assert m.fp32_precision == "tf32"
+elif sys.argv[2] == "default":
+    with li._tf32(False):
+        assert (m.fp32_precision if new else m.allow_tf32) in ("ieee", False)
+    assert not new or m.fp32_precision == "none"
+    if new:
+        torch.backends.fp32_precision = "tf32"
+        assert m.fp32_precision == "tf32"  # a scope must not pin matmul off the global setting
 else:
     m.allow_tf32 = True
     with li._tf32(False):
-        assert m.allow_tf32 is False
+        assert (m.fp32_precision if new else m.allow_tf32) in ("ieee", False)
     assert m.allow_tf32 is True
 li.randomized_svd(torch.randn(64, 32), 4)
 print("OK")
 """
 
 
-@pytest.mark.parametrize("api", ["new", "legacy"])
+@pytest.mark.parametrize("api", ["new", "default", "legacy"])
 def test_tf32_scope_works_after_either_tf32_api(api):
     import subprocess
     import sys

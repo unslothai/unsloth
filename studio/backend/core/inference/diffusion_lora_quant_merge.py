@@ -274,11 +274,12 @@ def _apply(
 
     # No TF32: the same weights must merge to the same codes before and after a speed profile engages.
     matmul = torch.backends.cuda.matmul
-    # torch >= 2.9 refuses to mix its TF32 APIs (allow_tf32 vs fp32_precision): toggle whichever one is live.
-    try:
-        name, tf32, off = "allow_tf32", matmul.allow_tf32, False
-    except RuntimeError:
-        name, tf32, off = "fp32_precision", matmul.fp32_precision, "ieee"
+    # torch >= 2.9: allow_tf32 raises once fp32_precision was set, and writing it pins matmul off "none".
+    if hasattr(matmul, "fp32_precision"):
+        name, off = "fp32_precision", "ieee"
+    else:
+        name, off = "allow_tf32", False
+    tf32 = getattr(matmul, name)
     setattr(matmul, name, off)
     try:
         with torch.no_grad():
