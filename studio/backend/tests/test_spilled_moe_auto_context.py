@@ -582,50 +582,17 @@ def test_the_raise_is_priced_at_the_loads_own_context(
 
 
 @pytest.mark.parametrize("spec_type", ["mtp", "mtp+ngram"])
-def test_an_explicit_mtp_drafts_one_token_while_qwen4_spills(tmp_path, spec_type):
-    # Picking MTP turns it on; the depth nobody named still follows the spill.
+def test_an_explicit_mtp_on_a_spilled_qwen4_keeps_its_depth_and_reserve(tmp_path, spec_type):
+    # Depth 1 vs 2 under a spill is a coin flip across consumer cards, so an explicit pick keeps the default.
     backend, cmd = _spilled_hybrid_launch(
-        tmp_path, "unsloth/Qwen4-GGUF", speculative_type = spec_type
+        tmp_path / "q", "unsloth/Qwen4-GGUF", speculative_type = spec_type
+    )
+    _, flash_cmd = _spilled_hybrid_launch(
+        tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF", speculative_type = spec_type
     )
     assert "draft-mtp" in (_flag(cmd, "--spec-type") or ""), cmd
-    assert _flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_MOE_MTP_DRAFT_N_MAX), cmd
-    assert backend._spec_draft_n_max is None
-
-
-def test_an_explicit_mtp_keeps_its_default_depth_on_a_resident_qwen4(tmp_path):
-    _backend, cmd = _spilled_hybrid_launch(
-        tmp_path, "unsloth/Qwen4-GGUF", spilled = False, speculative_type = "mtp"
-    )
     assert _flag(cmd, "--spec-draft-n-max") == str(lc._QWEN4_MTP_DRAFT_N_MAX), cmd
-
-
-def test_an_explicit_mtp_on_a_spilled_flash_next_keeps_its_default_depth(tmp_path):
-    _backend, cmd = _spilled_hybrid_launch(
-        tmp_path, "unsloth/Qwen3.8-Flash-Next-GGUF", speculative_type = "mtp"
+    assert backend._spec_draft_n_max is None
+    assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
+        lc._SPILLED_MOE_MTP_SCRATCH_MIB
     )
-    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
-    assert _flag(cmd, "--spec-draft-n-max") != str(lc._SPILLED_MOE_MTP_DRAFT_N_MAX), cmd
-
-
-def test_an_explicit_mtp_drafts_one_token_with_moe_layers_on_cpu(tmp_path):
-    backend, gguf = placement._hybrid_mtp_backend(tmp_path, partial_offload = False)
-    read = backend._read_gguf_metadata
-
-    def read_qwen4exp(path):
-        read(path)
-        backend._architecture = "qwen4exp"
-        backend._n_experts = 256
-
-    backend._read_gguf_metadata = read_qwen4exp
-    cmd = placement._launch_auto_spec(
-        backend,
-        gguf,
-        model_identifier = "unsloth/Qwen4-GGUF",
-        speculative_type = "mtp",
-        gpu_memory_mode = "manual",
-        gpu_layers = 99,
-        n_cpu_moe = 20,
-    )["cmd"]
-    assert "--n-cpu-moe" in cmd, cmd
-    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
-    assert _flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_MOE_MTP_DRAFT_N_MAX), cmd
