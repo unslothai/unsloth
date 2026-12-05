@@ -9,11 +9,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
+
 __all__ = [
     "OLLAMA_TEMPLATES",
     "OLLAMA_TEMPLATE_TO_MODEL_MAPPER",
     "MODEL_TO_OLLAMA_TEMPLATE_MAPPER",
 ]
+
+
+def _format_ollama_system_line(system_message):
+    # Ollama closes a triple-quoted value at the first line break after the delimiter.
+    if re.search(r'"""\s*[\r\n]', system_message):
+        raise ValueError(
+            'Unsloth: The system message has a line ending in """, which an Ollama Modelfile cannot hold.'
+        )
+    return f'SYSTEM """{system_message}"""'
+
 
 OLLAMA_TEMPLATES = {}
 
