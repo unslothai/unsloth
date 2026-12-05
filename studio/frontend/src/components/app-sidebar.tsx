@@ -6044,17 +6044,21 @@ export function AppSidebar() {
                 >
                   {/* Logo lockup follows the UI font size at half rate:
                       base + (root scale - 1) * 8px. Exact base sizes at 16px. */}
-                  <img
-                    src="/circle-logo-small.png"
-                    alt="Unsloth"
+                  <svg
+                    viewBox="0 0 36 36"
+                    aria-hidden="true"
                     className={cn(
-                      "relative top-px -left-px shrink-0 rounded-full object-cover",
+                      "relative top-px -left-px shrink-0",
                       // Web Studio only; the desktop header keeps its own sizes.
                       usesDesktopTitlebar
                         ? "h-[calc(22px+0.5rem*var(--ui-font-scale,1))] w-[calc(22px+0.5rem*var(--ui-font-scale,1))]"
                         : "h-[calc(20.5px+0.5rem*var(--ui-font-scale,1))] w-[calc(20.5px+0.5rem*var(--ui-font-scale,1))]",
                     )}
-                  />
+                  >
+                    <circle cx="18" cy="18" r="18" fill="#14b789" />
+                    <circle cx="18" cy="18" r="14.5" fill="#fff" />
+                    <image href="/sloth-mark.png" x="6" y="6" width="24" height="24" />
+                  </svg>
                   <span className="relative -top-px truncate font-heading text-[calc(13px+0.5rem*var(--ui-font-scale,1))] font-semibold tracking-[0em] leading-tight text-black dark:text-foreground dark:tracking-[0.02em]">
                     unsloth
                   </span>
