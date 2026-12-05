@@ -826,7 +826,13 @@ def _evicted_groups(
     superseded: Optional[list] = None,
 ):
     from core.inference.context_window import group_turns
-    positions = {id(message): index for index, message in enumerate(branch or ())}
+
+    branch = list(branch or ())
+    positions = {id(message): index for index, message in enumerate(branch)}
+
+    def last_equal(message: dict, before: int) -> Optional[int]:
+        return next((i for i in range(before - 1, -1, -1) if branch[i] == message), None)
+
     for group in group_turns(evicted):
         # Adjacent only once tool exchanges are dropped; archive the branch's answer.
         if (
@@ -835,6 +841,15 @@ def _evicted_groups(
             and group[1].get("role") == "assistant"
         ):
             start, end = (positions.get(id(message)) for message in group)
+            if start is None or end is None or end == start + 1:
+                # A compaction recap restates a tool turn's request and answer in copies.
+                end = last_equal(group[1], len(branch) if start is None else start)
+                start = None if end is None else last_equal(group[0], end)
+                if start is not None and any(
+                    message.get("role") not in ("assistant", "tool")
+                    for message in branch[start + 1 : end]
+                ):
+                    start = None
             if start is not None and end is not None and end > start + 1:
                 turn = group_turns(branch[start + 1 : end + 1])[-1]
                 if superseded is not None:
