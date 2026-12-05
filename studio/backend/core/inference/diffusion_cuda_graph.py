@@ -2756,7 +2756,7 @@ class GraphedForward:
                 _restore_stream(stream_before)
                 if "already recording" not in str(exc):
                     _heal_generators()  # before anything eager draws from the CUDA RNG
-                    unsettled = settle_after_failed_capture()
+                    unsettled = settle_after_failed_capture(getattr(self, "_failed_card", None))
                     if unsettled is not None and self.logger is not None:
                         self.logger.warning(
                             "diffusion.cuda_graph: CUDA still fails after the failed capture on %s (%s)",
@@ -3068,6 +3068,7 @@ class GraphedForward:
             card = next((t.device.index for t in live if t.device.index is not None), None)
             if card is None:
                 card = torch.cuda.current_device()
+            self._failed_card = card
             capture_stream = _capture_stream(card)
             own_stream = None
             try:

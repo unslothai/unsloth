@@ -271,3 +271,24 @@ def test_settle_reports_a_card_that_still_fails(monkeypatch):
     monkeypatch.setattr(torch, "zeros", zeros)
     why = CG.settle_after_failed_capture(0)
     assert why is not None and "not permitted when stream is capturing" in why
+
+
+def test_settle_probes_the_capture_card_not_the_current_one(monkeypatch):
+    synced: list = []
+    probed: list = []
+    real_zeros = torch.zeros
+
+    def zeros(
+        *a,
+        device = None,
+        **k,
+    ):
+        probed.append(device)
+        return real_zeros(1)
+
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: synced.append(device))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch, "zeros", zeros)
+    assert CG.settle_after_failed_capture(1) is None
+    assert probed == [torch.device("cuda", 1)]
+    assert synced and all(d == 1 for d in synced)
