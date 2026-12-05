@@ -298,6 +298,29 @@ def test_bf16_linear_matches_the_fp64_oracle_on_every_gpu(N, live_env, monkeypat
     )  # the dense decode rounds once, whichever path stores it
 
 
+def test_launch_refused_by_the_driver_falls_back_to_main_route(N, live_env, monkeypatch):
+    # CUDA 701 refuses the launch before anything ran: keep main's route for this tile.
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X = torch.randn(2, 256, device = "cuda", dtype = torch.float16)
+    real = N._nvfp4_gemv_rows_kernel
+
+    class Refused:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                raise RuntimeError("Triton Error [CUDA]: too many resources requested for launch")
+
+            return launch
+
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", Refused())
+    before = N._GEMV_CALLS["fwd"]
+    got = N._nvfp4_matmul_fwd(X, packed, scale, gs)
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", real)
+    assert N._GEMV_BROKEN and N._GEMV_CALLS["fwd"] == before
+    monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", "0")
+    live_env()
+    assert torch.equal(got, N._nvfp4_matmul_fwd(X, packed, scale, gs))
+
+
 def test_failed_launch_keeps_the_gemv_for_other_dtypes_and_tiles(N, live_env, monkeypatch):
     packed, scale, gs = _random_nvfp4(128, 256)
     X1 = torch.randn(1, 256, device = "cuda", dtype = torch.float16)
