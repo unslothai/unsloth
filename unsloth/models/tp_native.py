@@ -7778,7 +7778,7 @@ def _check_same_tp_batch(inputs, tp_mesh):
         or not (dist.is_available() and dist.is_initialized())
     ):
         return
-    from ..context_parallel import batch_digest
+    from ..batch_digest import batch_digest
 
     digests = [None] * tp_mesh.size()
     dist.all_gather_object(digests, batch_digest(inputs), group = tp_mesh.get_group())
