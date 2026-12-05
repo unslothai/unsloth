@@ -18,7 +18,9 @@ as soon as a render has ended (no idle threshold, no quota), give way to the nex
 the race points they finished (``_cutlass_plan``). The render after the first image waits for them once, at most
 ``FIRST_WAIT_ENV`` seconds from the first image's end (default 4: FLUX.3 klein's quick race and tile probe take ~3 s on
 an L4); a back-to-back HTTP client's ~0.14 s gaps alone finished the race only after 13 renders. Past the budget the
-rest runs between renders and no render waits on it. Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
+rest runs between renders. A unit that gave way ``_PACE_YIELDS`` times in a row paces the job: each later render waits,
+within the same budget, for one more of its units to finish, so the race ends within about one render per shape under
+any load (on an RTX 4090 the eager units of #21598 gave way at every one of 12 back-to-back renders and never finished). Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
 made renders 2-7 wait 2.0-3.9 s each on A100-40 (FLUX.2 klein 4B INT8: 0.66x the reference UI over 13 renders).
 
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
@@ -49,6 +51,8 @@ HUGE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_IDLE"
 RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 FIRST_WAIT_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S"
 _FIRST_WAIT_S = 4.0
+# consecutive give-ways of an eager job's units before each render waits for one of them
+_PACE_YIELDS = 2
 _FIRST_WAIT_MAX_S = 60.0
 # Covers the route saving the image and a back-to-back client's next request.
 _IDLE_S = 2.0
@@ -168,6 +172,9 @@ class _Job:
         "promote_after",
         "eager",
         "waited",
+        "gave_way",
+        "paced",
+        "finished",
     )
 
     def __init__(
@@ -185,6 +192,11 @@ class _Job:
         self.eager = False
         # the render after the first image already waited for it (``first_wait_seconds``)
         self.waited = False
+        # units that gave way to a render in a row; past ``_PACE_YIELDS`` the job is ``paced``
+        self.gave_way = 0
+        self.paced = False
+        # units that ran to the end
+        self.finished = 0
         self.owner = owner
         self.drain = drain
         # idle-only job: becomes a drain job once this many renders ran back to back with it pending (0 = never)
@@ -319,7 +331,19 @@ def _first_wait_job() -> Optional[_Job]:
     """Caller holds ``_COND``: the eager job the next render waits for once (a render has ended since it was queued)."""
     if not _STATE["rendered"] or not first_wait_seconds():
         return None
-    return next((j for j in _JOBS.values() if j.eager and not j.waited and j.units), None)
+    return next((j for j in _JOBS.values() if j.eager and not j.waited and _has_work(j)), None)
+
+
+def _has_work(job: _Job) -> bool:
+    """Caller holds ``_COND``: ``job`` has units queued or one running (a unit starts as soon as a render ends)."""
+    return bool(job.units) or (_STATE["job"] is job and _STATE["running"])
+
+
+def _paced_job() -> Optional[_Job]:
+    """Caller holds ``_COND``: an eager job whose units kept giving way (``_PACE_YIELDS``) and still has units."""
+    if not first_wait_seconds():
+        return None
+    return next((j for j in _JOBS.values() if j.eager and j.paced and _has_work(j)), None)
 
 
 def _job_left(job: _Job) -> bool:
@@ -396,6 +420,19 @@ def render_begin(cancel: Any = None) -> bool:
     first_waited = False
     with _COND:
         job = _first_wait_job() if not _STATE["active"] else None
+        paced = _paced_job() if job is None and not _STATE["active"] else None
+        if paced is not None:
+            # a starved race: this render waits for one more of its units, within the budget
+            target = paced.finished + 1
+            budget = entered + first_wait_seconds()
+            while (
+                _job_left(paced)
+                and paced.finished < target
+                and time.perf_counter() < budget
+                and not (cancel is not None and cancel.is_set())
+            ):
+                first_waited = True
+                _COND.wait(min(_WAIT_POLL_S, max(0.0, budget - time.perf_counter())))
         if job is not None:
             # still idle to the race: its units run on and do not give way until it ends or the budget does
             job.waited = True
@@ -718,6 +755,13 @@ def _worker() -> None:
                 _STATE["running"] = False
                 _STATE["job"] = None
                 _STATE["trickle"] = False
+                if job.eager and unit is not job.before:
+                    if result is False and _STATUS["yields"] != yields:
+                        job.gave_way += 1
+                        job.paced = job.paced or job.gave_way >= _PACE_YIELDS
+                    elif result is not False:
+                        job.gave_way = 0
+                        job.finished += 1
                 if not job.cancelled:
                     if result is False:
                         job.units.insert(0, unit)

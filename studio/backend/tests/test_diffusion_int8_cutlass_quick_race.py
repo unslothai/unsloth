@@ -427,3 +427,33 @@ def test_no_budget_keeps_the_no_wait_schedule(monkeypatch):
     assert defer.eager(0, "a")
     got = _client(2, 0.05, 0.02)
     assert max(w for w, _ in got) < 0.08
+
+
+def test_a_starved_race_still_finishes_within_a_bounded_number_of_renders(monkeypatch):
+    """RTX 4090, back-to-back: every eager unit gave way and the race never finished (#21598). Two give-ways in a row
+    pace the job: each later render waits for one more unit (within the budget) until the race is done."""
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0.2")  # the first wait covers about one 0.15 s shape
+    log: list = []
+    defer.schedule(
+        0, _units(6, 0.15, log), None, before = lambda: True, after = lambda: None, owner = "a"
+    )
+    assert defer.eager(0, "a")
+    got = _client(16, 0.05, 0.01)  # gaps far shorter than a shape
+    waits = [w for w, _ in got]
+    assert sorted(log) == list(range(6)), (log, waits)
+    assert max(waits) < 0.2 + 0.1, waits  # never past the budget (plus one check slice)
+    done = next(i for i, (_, r) in enumerate(got) if r)  # the render that re-records on the winners
+    assert done <= 10, (done, waits)
+    assert (
+        max(waits[done + 1 :]) < 0.05
+    )  # the render that re-records may be the one that waited for the last shape
+
+
+def test_an_idle_gap_session_finishes_without_pacing(monkeypatch):
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0.2")
+    log: list = []
+    defer.schedule(0, _units(4, 0.1, log), None, before = lambda: True, after = lambda: None, owner = "a")
+    assert defer.eager(0, "a")
+    got = _client(4, 0.05, 0.6)  # idle gaps longer than the race
+    assert sorted(log) == [0, 1, 2, 3] and max(w for w, _ in got) < 0.25
+    assert defer.status()["yields"] == 0
