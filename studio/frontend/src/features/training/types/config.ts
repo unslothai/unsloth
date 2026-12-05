@@ -127,6 +127,7 @@ export interface TrainingConfigState {
   warmupSteps: number;
   maxSteps: number;
   saveSteps: number;
+  saveTotalLimit: number;
   evalSteps: number;
   /** Evaluations without a lower eval loss before the run stops; 0 = off. */
   earlyStoppingPatience: number;
@@ -170,6 +171,8 @@ export interface TrainingConfigState {
   trainOnCompletionsDefaultPendingFor: string | null;
   isCheckingDataset: boolean;
   isDatasetImage: boolean | null;
+  /** Train split row count from the dataset check; null until checked or when unknown. */
+  datasetTotalRows: number | null;
   isDatasetAudio: boolean;
   datasetCheckFailed: boolean;
   trustRemoteCode: boolean;
@@ -180,6 +183,7 @@ export interface TrainingConfigState {
   finetuneMLPModules: boolean;
   targetModules: string[];
   maxPositionEmbeddings: number | null;
+  trainingGguf: { model: string; file: string; quant: string | null } | null;
   visionImageSize: number | null;
   s3Config: S3Config | null;
 }
@@ -192,6 +196,7 @@ export type AdvancedSettingsBaseline = Partial<
     | "weightDecay"
     | "warmupSteps"
     | "saveSteps"
+    | "saveTotalLimit"
     | "evalSteps"
     | "randomSeed"
     | "packing"
@@ -283,6 +288,7 @@ export interface TrainingConfigActions {
   setWarmupSteps: (value: number) => void;
   setMaxSteps: (value: number) => void;
   setSaveSteps: (value: number) => void;
+  setSaveTotalLimit: (value: number) => void;
   setEvalSteps: (value: number) => void;
   setEarlyStoppingPatience: (value: number) => void;
   setDrafterEnabled: (value: boolean) => void;

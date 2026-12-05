@@ -12,10 +12,11 @@ and strides, ambient autocast + cache flag, compiled regions as eager runs them)
 these and another compiled variant rounds differently. Plain generate() runs inside generate_scope(), so
 graphs are on by default there (plan() decides per call: short calls, low free memory and unsupported
 calls decode eagerly; an out-of-memory graphed call is redone once eagerly). After an inference-mode call
-the graph and its StaticCache are kept for the next call of the same batch (keep()); training, a returned
-or caller-owned cache, and parameter / adapter / quant changes drop them. UNSLOTH_DECODE_GENERIC_GRAPHS=0
+the graph and its StaticCache are kept for the next call of the same batch (keep()); training (unless
+UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING=1), a returned or caller-owned cache, and parameter / adapter / quant
+changes drop them. UNSLOTH_DECODE_GENERIC_GRAPHS=0
 disables; _VALIDATE_ALL=1 checks every replay (debug); batches over UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ
-(16) decode eagerly; UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP=0 drops graphs at the end of every call."""
+(64) decode eagerly; UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP=0 drops graphs at the end of every call."""
 
 import collections
 import collections.abc
@@ -33,6 +34,7 @@ import torch
 
 from . import _decode_graphs as G
 from . import _kv_cache as KV
+from ._cache_kwarg import get_cache_kwarg, output_cache
 
 __all__ = [
     "wanted",
@@ -54,15 +56,13 @@ _COUNTERS = ("cumulative_length", "cumulative_length_int")
 _MAX_ARG_BYTES = 16 * 1024 * 1024
 _CONSTANTS = (bool, int, float, str, torch.dtype, torch.device)
 _MAX_KEYS = 4096
-# Graphs only remove launch overhead (T4 1B 4-bit: 4-7x at bsz 1, 2.7-4.7x at 16).
-MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ", "16"))
-# Free memory a graphed call needs beyond the eager one: the graph pool (8-16 MiB measured on 1B models),
-# static input buffers and the side stream's workspace. Below it the call decodes eagerly.
+# Graphs only remove launch overhead (T4 1B 4-bit: 4-7x at bsz 1); 64 covers RL rollouts (8-64 rows).
+MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ", "64"))
+# Graph pool and static buffers need free memory; below that the call decodes eagerly.
 _FREE_MARGIN_BYTES = 256 * 1024 * 1024
 # A kept cache longer than this many times the call's own length is not reused (attention reads every slot).
 _KEEP_MAX_RATIO = 2
-# Captures in a row without a replay: the key changes every step, so the rest of the call decodes eagerly.
-# A healthy call captures at most twice in a row (window filling, then full).
+# Back-to-back captures without replay (key changes each step) go eager; healthy is at most 2.
 _MAX_UNREPLAYED_CAPTURES = 4
 PLANS = collections.Counter()
 EAGER_REDOS = 0
@@ -110,7 +110,7 @@ class _Cuda:
 
     @staticmethod
     def new_stream():
-        return torch.cuda.Stream()
+        return _claimed_stream(None)
 
     @staticmethod
     def stream(stream):
@@ -135,7 +135,7 @@ class _Cuda:
 
     @staticmethod
     def side_stream(index):
-        return torch.cuda.Stream(device = index)
+        return _claimed_stream(index)
 
     @staticmethod
     @contextlib.contextmanager
@@ -189,6 +189,13 @@ class _Cuda:
         """Capture on card `index`'s current stream (its side stream, made current by on_streams)."""
         torch.cuda.set_device(index)
         G._begin(graph, pool)
+
+    @staticmethod
+    def reset_rng_capture(indices):
+        """After a failed capture: clear the CUDA RNG's capturing flag on every card the capture may
+        have begun on (see _decode_graphs._reset_rng_capture_flag)."""
+        for index in indices:
+            G._reset_rng_capture_flag(torch.device("cuda", index))
 
     @staticmethod
     def end_on(graph):
@@ -269,10 +276,14 @@ class _SegmentRecorder:
         self.pending = None
         self.moved = {}
         self.original = None
+        # Cards begun (attempted too): a failed recording resets the RNG flag only on them.
+        self.begun = []
 
     def begin(self, card):
         self.graph = self.backend.new_graph()
         self.card = card
+        if card not in self.begun:
+            self.begun.append(card)
         self.backend.begin_on(self.graph, self.pools[card], card)
 
     def end(self):
@@ -294,7 +305,6 @@ class _SegmentRecorder:
             hit = self.moved.get(key)
             if hit is not None:
                 return hit[1]
-            # First crossing of this tensor to `card`: the segment ends here, the copy runs eagerly.
             self.end()
             dst = value.to(target)
             self.moved[key] = (value, dst)
@@ -347,8 +357,7 @@ class _SegmentRecorder:
         return self._move(tensor, card, self.backend.card_device(card), skip_keys)
 
     def run(self, fn):
-        # accelerate's hooks are process-global: two overlapping recordings (threads) would restore each
-        # other's replacements, leaving a finished recorder installed.
+        # accelerate hooks are process-global; overlapping recordings clobber each other.
         with _RECORDING:
             return self._run(fn)
 
@@ -378,13 +387,17 @@ class _SegmentRecorder:
             out = fn()
             self.resume()
             self.end()
-        except BaseException:
+        except BaseException as error:
             if self.graph is not None:
                 try:
                     self.backend.end_on(self.graph)
                 except Exception:
                     pass
                 self.graph = None
+            try:
+                error._unsloth_capture_cards = tuple(self.begun)
+            except Exception:
+                pass
             raise
         finally:
             hooks.send_to_device = original_send
@@ -504,8 +517,7 @@ def _decoder_prompt(kwargs):
 
 
 def _plan_len(model, args, kwargs):
-    """prompt + new tokens this call can reach (0 if unknown), as the llama path sizes its plan.
-    Encoder-decoder: the decoder prompt only, not the encoder input (Whisper mel frames)."""
+    """Prompt + new tokens this call can reach (0 if unknown); encoder input is not counted."""
     try:
         from .llama import _generation_plan_len
         if _encoder_decoder(model):
@@ -518,11 +530,10 @@ def _plan_len(model, args, kwargs):
 
 
 def plan(model, args, kwargs, input_ids):
-    """ "graph" or "eager" for this generate() call, decided once before it decodes (inside
-    generate_scope(), so graphs are on by default). Eager: graphs not wanted (wanted()), batch over
-    MAX_BSZ, too few decode steps to win back a capture (unless a kept graph of this batch replays from
-    the first step), or too little free memory for the graph pool. A kept graph / cache that this call
-    cannot reuse is dropped here."""
+    """Picks graph or eager once per generate() call, on by default; eager when graphs are unwanted
+    (wanted()), batch is over MAX_BSZ, too few steps to repay a capture (unless a kept graph
+    replays), or too little free memory for the graph pool; a kept graph or cache this call
+    cannot reuse is dropped."""
     state = model.__dict__.get(_ATTR)
     if not wanted(model):
         if state is not None:
@@ -603,8 +614,11 @@ def replayable(kwargs):
     """A failed graphed call can be redone eagerly only when no caller object holds its partial state."""
     return not (
         kwargs.get("streamer", None) is not None
-        or kwargs.get("past_key_values", None) is not None
-        or kwargs.get("stopping_criteria", None)
+        or get_cache_kwarg(kwargs) is not None
+        or not all(
+            getattr(c, "_unsloth_restartable", False)
+            for c in (kwargs.get("stopping_criteria", None) or ())
+        )
         or kwargs.get("logits_processor", None)
     )
 
@@ -685,8 +699,7 @@ def _plain_bound(model, forward):
 
 
 def _single_device_hook(model):
-    """accelerate AlignDevicesHook(s) that only move tensors to the model's own (single) device: no
-    offload, no weights map. Another hook type, or an execution device elsewhere, is not ours to graph."""
+    """AlignDevicesHook(s) moving tensors to the model's device; no offload or weights map."""
     try:
         from accelerate.hooks import AlignDevicesHook, SequentialHook
     except Exception:
@@ -703,8 +716,7 @@ def _single_device_hook(model):
         if target is None:
             continue
         try:
-            # accelerate names a GPU by its index; torch.device(int) asks for the current accelerator, which
-            # a CPU-only torch build does not have (it raises).
+            # accelerate names GPUs by index; torch.device(int) raises on a CPU-only torch.
             if type(target) is int:
                 target = torch.device(_BACKEND.device_type, target)
             target = torch.device(target)
@@ -721,8 +733,7 @@ def _single_device_hook(model):
 
 
 def _split_entry_card(model, target):
-    """Inputs go to the first block's card, not necessarily model.device; every parameter card is
-    its own."""
+    """Inputs go to the first block's card, not necessarily model.device; each card is its own."""
     if not _multidevice_enabled():
         return False
     devices = _param_devices(model)
@@ -731,14 +742,31 @@ def _split_entry_card(model, target):
     }
 
 
-class _Entry:
-    __slots__ = ("graph", "leaves", "outputs", "validated")
+def _claimed_stream(index):
+    """A capture stream no live graph holds, claimed for as long as the stream object lives."""
+    claim = G.StreamClaim()
+    stream = G.capture_stream(claim, index)
+    stream._unsloth_claim = claim
+    return stream
 
-    def __init__(self, graph, leaves, outputs, validated):
+
+class _Entry:
+    __slots__ = ("graph", "leaves", "outputs", "validated", "claim")
+
+    def __init__(
+        self,
+        graph,
+        leaves,
+        outputs,
+        validated,
+        claim = None,
+    ):
         self.graph = graph
         self.leaves = leaves
         self.outputs = outputs
         self.validated = validated
+        # Its capture streams (their claims): dropping this graph frees only their cuBLAS workspaces.
+        self.claim = claim
 
 
 class _State:
@@ -844,8 +872,7 @@ def begin(model):
 
 
 def end(model, keep = False):
-    """End of a generate() call. Its graphs read this call's cache: freed, unless `keep` (keepable()), when
-    the graphs and that cache stay for the next call of the same batch (released by training)."""
+    """Frees graphs and cache unless keep; kept for the same batch's next call until training."""
     state = model.__dict__.get(_ATTR)
     if state is None:
         return
@@ -925,9 +952,9 @@ def keepable(model, kwargs, output):
     caller passed or got back the cache (a later call would overwrite it), nor in training mode."""
     if os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP", "1") == "0":
         return False
-    if getattr(model, "training", False) or kwargs.get("past_key_values", None) is not None:
+    if getattr(model, "training", False) or get_cache_kwarg(kwargs) is not None:
         return False
-    if getattr(output, "past_key_values", None) is not None:
+    if output_cache(output) is not None:
         return False
     # The next call re-encodes into a new cross-attention cache (reuse_kept_cache never hands one back).
     if _encoder_decoder(model):
@@ -943,8 +970,7 @@ def release(model):
 
 
 def _bucket_budget(need, limit):
-    # 2x the call's need, but never below the smallest bucket a fresh cache would get: else repeated short calls
-    # after a long one would drop and re-capture an equal bucket every call.
+    # 2x the need, never below the smallest fresh-cache bucket, else short calls re-capture.
     return max(_KEEP_MAX_RATIO * max(need, 1), KV.bucket(max(need, 1), max(limit, need, 1)))
 
 
@@ -985,8 +1011,7 @@ def _reserve_step(
     bound,
     call = None,
 ):
-    """Grows a growable cache to hold this generate step. `call` tracks tokens in the cache but not in input_ids
-    (inputs_embeds prompt, or a returned cache continued with only new tokens)."""
+    """Grows a growable cache to fit this step; call counts cache tokens not in input_ids."""
     call = {} if call is None else call
     # Dim 1 is the sequence: CSM's input_ids are (batch, frames, codebooks), shape[-1] the 33 codebooks.
     total = (
@@ -1048,7 +1073,7 @@ class reuse_kept_cache:
         extra = bound.get("kwargs")
         if isinstance(extra, dict):
             bound = {**extra, **bound}
-        cache = bound.get("past_key_values")
+        cache = get_cache_kwarg(bound)
         if KV.is_growable(cache):
             _reserve_step(cache, input_ids, bound, self.reserve_call)
         return self.prepare_inputs(input_ids, *args, **kwargs)
@@ -1371,8 +1396,7 @@ def _window_reason(cache, q_len):
 
 
 def _window_fills(cache, q_len):
-    """Whether this step fills a sliding window (count + q_len reaches it). Its key is the filling one, but a
-    capture records after the warm-up advanced the counters, i.e. the rolling branch: never capture it."""
+    """Fills a sliding window: never capture it, it records the rolling branch after warm-up."""
     for layer in cache.layers:
         if type(layer) in _SLIDING_LAYERS:
             count = _host_counter(layer)
@@ -1501,8 +1525,7 @@ def _host_state_reason(before, after, q_len):
 
 
 def _snapshot(cache, rows = True):
-    """Host and device length counters a step advances, plus undo for full sliding-window rolls (not
-    idempotent); rows=False keeps counters only"""
+    """Length counters, sliding-window roll undo (not idempotent); rows=False: counters only."""
     host, device = [], []
     rolling = None
     for layer in cache.layers:
@@ -1663,8 +1686,7 @@ def _build(value, buffers, cache):
 
 
 def _block_mask_moved(value, move):
-    """Returns a graph BlockMask with its fields and mask_mod closure tensors moved to the target
-    card; returns value itself when nothing moved, keeping the per-device move"""
+    """Returns a BlockMask with tensors on the target card, or value itself if nothing moved."""
     fields = [
         (name, field, move(field))
         for name, field in _block_mask_fields(value)
@@ -1813,6 +1835,12 @@ def _fingerprint(model, state = None):
         scaling = module.__dict__.get("scaling")
         if type(scaling) is dict and scaling:
             items.append((id(module), tuple(sorted((str(k), v) for k, v in scaling.items()))))
+        # Packed bases decode on every .weight read; their bytes are keyed above via model.parameters().
+        base = module
+        while "base_layer" in base._modules:
+            base = base._modules["base_layer"]
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
+            continue
         weight = getattr(module, "weight", None)
         quant_state = getattr(weight, "quant_state", None)
         if quant_state is not None:
@@ -1854,8 +1882,7 @@ def _step_type_ids(kwargs, q_len):
 
 
 def _mrope_positions(model, kwargs):
-    """kwargs with the decode position_ids the model's forward would derive, computed outside the
-    graph (same ops, so the same values); unchanged when they do not apply."""
+    """Decode position_ids the forward would derive, computed outside the graph; else as is."""
     if kwargs.get("position_ids") is not None:
         return kwargs
     if getattr(getattr(model, "config", None), "model_type", None) not in _MROPE_MODEL_TYPES:
@@ -1889,8 +1916,7 @@ _PLACEHOLDER_EMBED_MODEL_TYPES = {
 
 
 def _placeholder_embeds(model, kwargs):
-    """kwargs with input_ids replaced by the inputs_embeds the model's forward would compute from them (a
-    one-token text decode step: no media); unchanged when this does not apply."""
+    """input_ids replaced by inputs_embeds for a one-token text decode step; else unchanged."""
     config = getattr(model, "config", None)
     names = _PLACEHOLDER_EMBED_MODEL_TYPES.get(getattr(config, "model_type", None))
     ids = kwargs.get("input_ids")
@@ -1996,7 +2022,7 @@ def decode_step(
     state.step += 1
     if ids.shape[0] > MAX_BSZ:
         return _refusal(state, "batch over max")
-    full_cache = kwargs.get("past_key_values")
+    full_cache = get_cache_kwarg(kwargs)
     reason = _cache_reason(full_cache)
     cache = _self_attention_cache(full_cache)
     cross = _cross_attention_layers(full_cache)
@@ -2173,6 +2199,30 @@ def _buffer_like(leaf):
         return _empty_strided_like(leaf)
 
 
+def _capture_cards(error):
+    """Cards a failed capture began on: split recorder's names minus unreached; else this one."""
+    try:
+        cards = getattr(error, "_unsloth_capture_cards", None)
+        return tuple(cards) if cards is not None else (_BACKEND.current_device(),)
+    except Exception:
+        return ()
+
+
+def _reset_rng_capture(cards):
+    """After a failed capture: capture_begin marks the RNG as capturing and only a clean capture_end
+    clears it, so a capture that died in between leaves every later random op (sampling, dropout, vLLM's
+    sampler) raising "Offset increment outside graph capture encountered unexpectedly". The reset is
+    itself a tiny capture: it holds the recording lock, so no split-model recording on another thread
+    overlaps it."""
+    if not cards:
+        return
+    try:
+        with _RECORDING:
+            _BACKEND.reset_rng_capture(tuple(cards))
+    except Exception:
+        pass
+
+
 def _capture(state, key, forward, kwargs, leaves, cache):
     """Runs this step eagerly (warm-up, its outputs are returned), then captures it."""
     if len(state.graphs) >= G.MAX_GRAPHS:
@@ -2181,7 +2231,6 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         state.cache_sig = sig
     try:
         if state.stream is not None and state.stream.device.index != _BACKEND.current_device():
-            state.stream = None
             state.pool = None
         if state.pool is None:
             state.pool = _BACKEND.pool()
@@ -2189,12 +2238,9 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         for d in state.others:
             if d not in state.mempools:
                 state.mempools[d] = _BACKEND.mempool()
-            if d not in state.side:
-                state.side[d] = _BACKEND.side_stream(d)
-        side = {d: state.side[d] for d in state.others}
-        if state.stream is None:
-            state.stream = _BACKEND.new_stream()
-        stream = state.stream
+        # Streams per graph (G.capture_stream).
+        side = state.side = {d: _BACKEND.side_stream(d) for d in state.others}
+        stream = state.stream = _BACKEND.new_stream()
         # Static buffers match their argument (dtype, strides, inference-ness): same compiled variants as eager.
         buffers = [_buffer_like(_compact(leaf)) for leaf in leaves]
         for buffer, leaf in zip(buffers, leaves):
@@ -2202,15 +2248,30 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         it = iter([buffer.expand(leaf.shape) for buffer, leaf in zip(buffers, leaves)])
         static_kwargs = {k: _build(v, it, cache) for k, v in kwargs.items()}
     except Exception as error:
-        reason = f"capture setup failed: {type(error).__name__}"
-        state.pool = None
-        state.refused[key] = reason
+        if isinstance(error, torch.cuda.OutOfMemoryError):
+            # Transient: drop this call's graphs and decode eagerly; not refused, since the next call may fit.
+            reason = "capture setup failed: out of memory"
+            sig = state.cache_sig
+            state.clear()
+            state.cache_sig = sig
+            state.call_stop = reason
+        else:
+            reason = f"capture setup failed: {type(error).__name__}"
+            state.pool = None
+            state.refused[key] = reason
         state.refusals[reason] += 1
+        setup_failed = True
+    else:
+        setup_failed = False
+    if setup_failed:
+        # Outside the handler: the error's traceback holds the static buffers until the handler exits.
+        buffers = static_kwargs = it = None
         return forward(**kwargs)
     cache = _self_attention_cache(cache)
     before = _host_state(cache)
     stream.wait_stream(_BACKEND.current_stream())
     graph = None
+    oom_cards = None
     try:
         # Other cards warm up on side streams too, so cuBLAS workspaces exist before capture.
         with (
@@ -2249,8 +2310,7 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         if graph is None:
             raise
         if isinstance(error, torch.cuda.OutOfMemoryError):
-            # Out of memory while recording: free every graph of this call and decode the rest of it eagerly.
-            # Not refused for the process (the next call may have the room).
+            # OOM: free the call's graphs, decode eagerly; not refused (the next call may fit).
             reason = "capture failed: out of memory"
             if len(state.capture_errors) < 4:
                 state.capture_errors.append((reason, _where(error)))
@@ -2259,21 +2319,30 @@ def _capture(state, key, forward, kwargs, leaves, cache):
             state.cache_sig = sig
             state.call_stop = reason
             state.refusals[reason] += 1
+            # The RNG reset allocates: it runs below, once the call's graphs are freed and the error (whose
+            # traceback holds the failed graph and its pool) is gone, so it does not hit the same OOM.
+            oom_cards = _capture_cards(error)
+        else:
+            message = " ".join(str(error).split())[:200]
+            reason = f"capture failed: {type(error).__name__}: {message}"
+            if len(state.capture_errors) < 4:
+                state.capture_errors.append((reason, _where(error)))
+            state.pool = None
+            state.refused[key] = reason
+            state.refusals[reason] += 1
+            _reset_rng_capture(_capture_cards(error))
+            if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
+                raise
             return outputs
-        message = " ".join(str(error).split())[:200]
-        reason = f"capture failed: {type(error).__name__}: {message}"
-        if len(state.capture_errors) < 4:
-            state.capture_errors.append((reason, _where(error)))
-        state.pool = None
-        state.refused[key] = reason
-        state.refusals[reason] += 1
-        if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
-            raise
-        return outputs
     finally:
         # Also after a failed capture: the eager steps must not race the side stream.
         _BACKEND.current_stream().wait_stream(stream)
-    state.graphs[key] = _Entry(graph, buffers, static_outputs, key in state.validated)
+    if oom_cards is not None:
+        _reset_rng_capture(oom_cards)
+        return outputs
+    state.graphs[key] = _Entry(
+        graph, buffers, static_outputs, key in state.validated, (stream, side)
+    )
     state.captures += 1
     state.unreplayed += 1
     state.key_captures[hash(key)] += 1
@@ -2281,8 +2350,7 @@ def _capture(state, key, forward, kwargs, leaves, cache):
 
 
 def _validate(state, key, entry, forward, kwargs, cache):
-    """First replay of a key must match the eager step bitwise, else the key is refused. Eager runs
-    last, so generation continues from its result and cache rows."""
+    """First replay of a key must match eager bitwise or the key is refused; eager runs last."""
     state.validations += 1
     start = _snapshot(_self_attention_cache(cache))
     _replay(state, entry)

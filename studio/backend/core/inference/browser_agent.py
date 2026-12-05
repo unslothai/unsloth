@@ -404,6 +404,8 @@ _MAX_SCRIPT_CHARS = 8000
 _MAX_FILE_EDIT_CHARS = 500_000
 _MAX_TAB = 1000
 _HIDDEN_TAIL_RE = re.compile(r"(?:[ \t]*\r?\n){4,}|[ \t]{200,}")
+# JavaScript ends a line at these too; the approval prompt does not reliably break there.
+_UNSHOWN_LINE_END_RE = re.compile(r"\r(?!\n)|[\u2028\u2029]")
 # Past any real screen: a point there is a mistake, not a far corner.
 _MAX_POINT = 100_000
 _MAX_MODEL_CHARS = 24000
@@ -422,6 +424,8 @@ _LOCAL_SUFFIXES = (
 _STUDIO_PORTS = range(8888, 8909)
 _ASSIGNED_PORTS = 32768
 _FENCE = "untrusted_web_content"
+BROWSER_CONTENT_OPEN = f"<{_FENCE}>\n"
+BROWSER_CONTENT_CLOSE = f"\n</{_FENCE}>\n"
 # Google's country domains, not google.com.evil.example; mirrored in features/browser/address.ts.
 _GOOGLE_HOST = r"google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})"
 
@@ -803,13 +807,18 @@ def _validated_request(
             raise ValueError("script must be the JavaScript to run.")
         if len(script) > _MAX_SCRIPT_CHARS:
             raise ValueError(f"script is longer than {_MAX_SCRIPT_CHARS} characters.")
-        # Approved as shown: no bidi overrides, invisible marks, or blank runs hiding a tail.
+        # Approved as shown: no bidi overrides, invisible marks, blank runs hiding a tail,
+        # or line ends the prompt does not show (code after a `//` comment would run).
         if any(unicodedata.category(char) == "Cf" for char in script):
             raise ValueError(
                 "script has invisible or direction-changing characters; write them as \\u escapes."
             )
         if _HIDDEN_TAIL_RE.search(script):
             raise ValueError("script has a long run of blank space; remove it.")
+        if _UNSHOWN_LINE_END_RE.search(script):
+            raise ValueError(
+                "script has a carriage return or Unicode line separator; end lines with \\n."
+            )
         return {"op": op, "script": script}
     if name in ("browser_type", "browser_select"):
         ref = _ref(arguments)
@@ -984,7 +993,11 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
     if text:
         page.append(text)
     joined = "\n".join(page)
-    body = f"<{_FENCE}>\n{_fenced(joined)}\n</{_FENCE}>\n{_UNTRUSTED_NOTE}" if page else "Done."
+    body = (
+        f"{BROWSER_CONTENT_OPEN}{_fenced(joined)}{BROWSER_CONTENT_CLOSE}{_UNTRUSTED_NOTE}"
+        if page
+        else "Done."
+    )
     if name == BROWSER_SCREENSHOT:
         return _with_screenshot(body, result.get("image"))
     return body

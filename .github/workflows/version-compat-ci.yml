@@ -12,6 +12,8 @@ on:
       - 'tests/version_compat/**'
       # Only this workflow runs the modules.json trust gate.
       - 'tests/test_st_modules_json_trust_gate.py'
+      # The floor lane is the only torch 2.6 run of this Dynamo regression test.
+      - 'tests/test_multi_lora.py'
       - 'pyproject.toml'
       # Same trigger set as cap-site-consistency, so a cap moved in another workflow runs this job.
       - '.github/workflows/**'
@@ -60,16 +62,20 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install 'pytest>=8,<9.2' 'pytest-xdist>=3' packaging
-      - name: Resolve the transformers matrix once
-        # Resolve the matrix once so xdist workers collect identical parameters.
+      - name: Resolve the transformers and vLLM matrices once
+        # Resolve the matrices once so xdist workers collect identical parameters.
         env:
           PYTEST_TRANSFORMERS_MATRIX_FILE: ${{ runner.temp }}/transformers-matrix.json
+          PYTEST_VLLM_MATRIX_FILE: ${{ runner.temp }}/vllm-matrix.json
         run: |
           PYTHONPATH=. python -c "
           import tests.version_compat.test_transformers_pinned_symbols as matrix
-          print('tags:', len(matrix.TRANSFORMERS_TAGS))
+          print('transformers tags:', len(matrix.TRANSFORMERS_TAGS))
+          import tests.vllm_compat.test_vllm_pinned_symbols as vllm_matrix
+          print('vLLM tags:', len(vllm_matrix.VLLM_TAGS))
           "
           echo "PYTEST_TRANSFORMERS_MATRIX_FILE=${{ runner.temp }}/transformers-matrix.json" >> "$GITHUB_ENV"
+          echo "PYTEST_VLLM_MATRIX_FILE=${{ runner.temp }}/vllm-matrix.json" >> "$GITHUB_ENV"
       - name: Run every pinned-symbol suite
         env:
           # Authenticated raw fetches get 5000/h vs 60/h, which is also why workers stay at 4.
@@ -85,9 +91,11 @@ jobs:
             tests/version_compat/test_sentence_transformers_pinned_symbols.py \
             tests/version_compat/test_bitsandbytes_pinned_symbols.py \
             tests/version_compat/test_transformers_pinned_symbols.py \
+            tests/version_compat/test_pinned_matrices_resolve_once.py \
             tests/version_compat/test_no_dtype_kwarg_at_load.py \
             tests/version_compat/test_trl_vllm_colocate_weight_sync.py \
-            -n 4 --dist loadfile -v --tb=short
+            tests/version_compat/test_router_aux_loss_non_reentrant_gc.py \
+            -n 4 --max-worker-restart=0 --dist loadfile -v --tb=short
 
   cap-site-consistency:
     name: version-window drift (${{ matrix.os }})
@@ -96,7 +104,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # 3.12 for text/PyPI; Windows for native paths and shell; macOS dropped, repeats Linux.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -136,15 +145,14 @@ jobs:
               'datasets>=3.4,<4.4' 'bitsandbytes>=0.45.5' 'triton==3.2.0'
               hf_transfer
           - slug: ceiling
-            # datasets carries the declared window: the --no-deps installs below never apply pyproject's cap.
-            # 3.11, not 3.12: lanes sharing an interpreter share one pip cache key.
-            # Both pins must equal pyproject's ceilings (test_a_ceiling_lane_pins_the_declared_ceiling).
+            # --no-deps skips the cap, so datasets is pinned; 3.11 avoids a shared pip cache key;
+            # pins match pyproject's ceilings (test_a_ceiling_lane_pins_the_declared_ceiling).
             python: '3.11'
             # torch 2.15 reached the CPU index before torchvision 0.30, so the pair failed the import guard.
             torch_pins: >-
               'torch<2.15' torchvision 'torchcodec>=0.12'
             pkg_pins: >-
-              'transformers==5.18.0' 'trl==1.15.0'
+              'transformers==5.18.0' 'trl==1.19.0'
               peft sentence-transformers accelerate 'datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0'
               bitsandbytes triton hf_transfer
           - slug: latest
@@ -184,8 +192,7 @@ jobs:
 
       - name: Restore the pip cache
         id: pip-cache
-        # Prefixed: this job checks the repo out under `unsloth/`.
-        # One literal name (tests/studio/test_pip_cache_naming.py), so no two lanes may share an interpreter.
+        # Checkout in unsloth/; literal name per lane, so no two lanes share an interpreter.
         uses: ./unsloth/.github/actions/pip-cache-restore
         with:
           name: version-compat-spoof
@@ -228,6 +235,17 @@ jobs:
             tests/vllm_compat/test_unsloth_zoo_imports.py \
             tests/vllm_compat/test_extended_module_imports.py \
             tests/test_st_modules_json_trust_gate.py \
+            -v --tb=short
+      - name: Multi-LoRA backward traces under Dynamo
+        env:
+          UNSLOTH_IS_PRESENT: '1'
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+        # Dynamo stays on here (no UNSLOTH_COMPILE_DISABLE): torch 2.6 traces an autograd.Function backward
+        # in strict mode, and the general CPU shards resolve a newer torch, so only the floor lane catches it.
+        run: |
+          cd unsloth
+          PYTHONPATH=. python -m pytest \
+            "tests/test_multi_lora.py::test_backward_traces_fullgraph_cpu" \
             -v --tb=short
 
       - name: Save the pip cache

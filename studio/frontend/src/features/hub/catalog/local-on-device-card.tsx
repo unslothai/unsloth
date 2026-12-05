@@ -45,6 +45,7 @@ import {
   revealLocalModel,
 } from "../inventory";
 import { formatBytes } from "../lib/format";
+import { useHubPageUrl } from "../lib/hub-page-url";
 import type { HubModelRunSelection } from "../lib/model-run-selection";
 
 import {
@@ -143,7 +144,7 @@ function BaseModelReference({
 }) {
   const canOpenHub = baseModelSource === "huggingface" && !!baseModelHubId;
   const hfEndpoint = useHfEndpoint();
-  const hubUrl = `${hfEndpoint}/${baseModelHubId}`;
+  const hubUrl = useHubPageUrl(`${hfEndpoint}/${baseModelHubId}`);
   return (
     <div className="flex min-w-0 items-center gap-2 rounded-lg border border-border/55 bg-muted/35 px-3 py-2">
       <div className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-background/70 text-muted-foreground">
@@ -461,12 +462,15 @@ export function LocalOnDeviceCard({
   const handleConfirmUpdate = () => {
     if (!repoId || !updateTargetVariant) return;
     setUpdateOpen(false);
+    const updateCachePath =
+      selectedVariant?.cache_ref ?? selectedVariant?.cache_path ?? path;
     void downloadManager
       .requestStart({
         kind: "model",
         repoId,
         variant: updateTargetVariant,
         expectedBytes: updateExpectedBytes,
+        ...(updateCachePath ? { updateCachePath } : { downloadDir: null }),
       })
       .then((outcome) => {
         if (outcome === "conflict") {
@@ -552,8 +556,8 @@ export function LocalOnDeviceCard({
                         </span>
                       )}
                       <DotTag
-                        tone="success"
-                        label="On device"
+                        tone={selectedVariant?.partial ? "warning" : "success"}
+                        label={selectedVariant?.partial ? "Partial" : "On device"}
                         className="max-sm:border-0 max-sm:px-0"
                         labelClassName="max-sm:sr-only"
                       />
@@ -619,7 +623,7 @@ export function LocalOnDeviceCard({
                               variant="menu"
                               tooltipMode="lazy"
                             />
-                            <DotTag tone="success" label="On device" />
+                            <DotTag tone={variant.partial ? "warning" : "success"} label={variant.partial ? "Partial" : "On device"} />
                           </span>
                           <span className="ml-auto flex shrink-0 items-center gap-1.5">
                             <span className={cn(CHIP_BASE, CHIP_DEFAULT)}>

@@ -319,16 +319,15 @@ def resolve_strategy(requested: str, capability: dict) -> tuple[Optional[str], O
 # ---------------------------------------------------------------- examples
 
 
-def _row_examples(row: dict, max_len: int) -> list[tuple[list[int], list[int]]]:
+def _row_examples(
+    row: dict,
+    max_len: int,
+    completion_only_loss: Optional[bool] = True,
+) -> list[tuple[list[int], list[int]]]:
+    from utils.datasets.pretokenized import effective_labels
+
     ids = list(row["input_ids"])
-    if "labels" in row and row["labels"] is not None:
-        labels = list(row["labels"])
-    elif row.get("completion_mask") is not None:
-        labels = [t if m else -100 for t, m in zip(ids, row["completion_mask"])]
-    elif row.get("assistant_masks") is not None:
-        labels = [t if m else -100 for t, m in zip(ids, row["assistant_masks"])]
-    else:
-        labels = list(ids)
+    labels = effective_labels(row, completion_only_loss)
     # Split packed rows so no draft crosses an example: TRL's packed dataset records `seq_lengths`
     # (its collator builds position_ids later); older layouts restart `position_ids` at 0.
     cuts = [0]
@@ -349,10 +348,15 @@ def _row_examples(row: dict, max_len: int) -> list[tuple[list[int], list[int]]]:
     return out
 
 
-def collect_examples(train_dataset, max_examples: int, max_len: int) -> list[dict]:
+def collect_examples(
+    train_dataset,
+    max_examples: int,
+    max_len: int,
+    completion_only_loss: Optional[bool] = True,
+) -> list[dict]:
     examples = []
     for row in train_dataset:
-        for ids, labels in _row_examples(row, max_len):
+        for ids, labels in _row_examples(row, max_len, completion_only_loss):
             examples.append({"input_ids": ids, "labels": labels})
             if len(examples) >= max_examples:
                 return examples
@@ -425,6 +429,19 @@ def _prompt_end(ids: list[int], labels: list[int], markers) -> Optional[int]:
     return max(ends) if ends else None
 
 
+def _eos_ids(model, text_tokenizer) -> set:
+    ids = set()
+    for value in (
+        getattr(getattr(model, "generation_config", None), "eos_token_id", None),
+        text_tokenizer.eos_token_id,
+    ):
+        if isinstance(value, int):
+            ids.add(value)
+        elif isinstance(value, (list, tuple)):
+            ids.update(v for v in value if isinstance(v, int))
+    return ids
+
+
 def regenerate_examples(
     model,
     tokenizer,
@@ -435,14 +452,14 @@ def regenerate_examples(
     max_seq_length: Optional[int] = None,
 ) -> list[dict]:
     """The fine-tuned model's own greedy answers to each example's prompt (the drafter imitates the model);
-    prompt + answer stays within `max_seq_length`."""
+    each stays within its prompt's own budget."""
     import torch
 
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     pad_id = text_tokenizer.pad_token_id
     if pad_id is None:
         pad_id = text_tokenizer.eos_token_id
-    eos_id = text_tokenizer.eos_token_id
+    eos_ids = _eos_ids(model, text_tokenizer)
     markers = _response_markers(tokenizer)
     prompts = []
     for ex in examples:
@@ -451,18 +468,30 @@ def regenerate_examples(
             max_seq_length is None or end < max_seq_length
         ):  # needs a prompt and room to answer
             prompts.append(ex["input_ids"][:end])
-    out = []
+    budgets = [
+        max_new_tokens if max_seq_length is None else min(max_new_tokens, max_seq_length - len(p))
+        for p in prompts
+    ]
+    # Batches generate their smallest budget, so the longest row fits max_seq_length; slack caps the loss.
+    slack = max(1, max_new_tokens // 16)
+    batches: list[list[int]] = []
+    for i in sorted(range(len(prompts)), key = lambda i: len(prompts[i])):
+        if (
+            batches
+            and len(batches[-1]) < batch_size
+            and budgets[batches[-1][0]] - budgets[i] <= slack
+        ):
+            batches[-1].append(i)
+        else:
+            batches.append([i])
+    answers: dict[int, list[int]] = {}
     device = next(model.parameters()).device
-    for b in range(0, len(prompts), batch_size):
+    for indices in batches:
         if should_stop():
             break
-        batch = prompts[b : b + batch_size]
+        batch = [prompts[i] for i in indices]
         width = max(map(len, batch))
-        new_tokens = (
-            max_new_tokens
-            if max_seq_length is None
-            else min(max_new_tokens, max_seq_length - width)
-        )
+        new_tokens = min(budgets[i] for i in indices)
         ids = torch.tensor([[pad_id] * (width - len(p)) + p for p in batch], device = device)
         mask = torch.tensor([[0] * (width - len(p)) + [1] * len(p) for p in batch], device = device)
         with torch.no_grad():
@@ -473,12 +502,14 @@ def regenerate_examples(
                 do_sample = False,
                 pad_token_id = pad_id,
             )
-        for prompt, row in zip(batch, gen[:, width:].tolist()):
-            if eos_id in row:
-                row = row[: row.index(eos_id) + 1]
-            row = [t for t in row if t != pad_id or t == eos_id]
-            if row:
-                out.append({"input_ids": prompt + row, "labels": [-100] * len(prompt) + row})
+        for index, row in zip(indices, gen[:, width:].tolist()):
+            stop = next((i for i, t in enumerate(row) if t in eos_ids), None)
+            answers[index] = row[: new_tokens if stop is None else min(stop + 1, new_tokens)]
+    out = []
+    for index, prompt in enumerate(prompts):
+        row = answers.get(index)
+        if row:
+            out.append({"input_ids": prompt + row, "labels": [-100] * len(prompt) + row})
     return out
 
 
@@ -563,6 +594,15 @@ def _training_args(cls, output_dir: str, cfg: dict, strategy: str, seed: int, ex
     )
 
 
+def _sft_completion_only_loss(trainer) -> Optional[bool]:
+    sft = getattr(trainer, "trainer", None)
+    for owner in (sft, getattr(sft, "data_collator", None), getattr(sft, "args", None)):
+        value = getattr(owner, "completion_only_loss", None)
+        if isinstance(value, bool):
+            return value
+    return True
+
+
 def _free_sft_trainer(trainer) -> Any:
     """Drop the SFT optimizer / scheduler / dataloaders; return the train dataset."""
     sft = getattr(trainer, "trainer", None)
@@ -637,10 +677,13 @@ def run_drafter_phase(
             raise RuntimeError(refusal)
         send_status(event_queue, f"Training drafter ({_LABEL[strategy]}): preparing examples")
         max_len = int(config.get("max_seq_length") or 2048)
+        completion_only_loss = _sft_completion_only_loss(trainer)
         dataset = _free_sft_trainer(trainer)
         if dataset is None:
             raise RuntimeError("the fine-tune's training examples are not available")
-        examples = collect_examples(dataset, int(cfg.get("max_examples") or 2000), max_len)
+        examples = collect_examples(
+            dataset, int(cfg.get("max_examples") or 2000), max_len, completion_only_loss
+        )
         del dataset
         model.eval()
         for p in model.parameters():

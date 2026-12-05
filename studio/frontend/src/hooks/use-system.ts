@@ -13,6 +13,7 @@ import {
   type SystemInfoStatus,
   vulkanRetryDelayMs,
 } from "./system-discovery";
+import type { RepairRecommendation } from "@/features/settings/components/repair-recommendation";
 
 export interface GpuDevice {
   index?: number;
@@ -22,6 +23,7 @@ export interface GpuDevice {
   memory_total_gb?: number;
   vram_used_gb?: number;
   vram_free_gb?: number;
+  vram_free_bytes?: number;
   vram_utilization_pct?: number | null;
   shared_memory?: boolean;
   /** A unified host pool (ROCm APU): a total, but not a VRAM ceiling. */
@@ -39,6 +41,8 @@ export interface GpuDevice {
   temperature_c?: number | null;
   power_draw_w?: number | null;
   power_limit_w?: number | null;
+  pcie_link_width?: number;
+  pcie_link_gen?: number;
 }
 
 export interface SystemGpuInfo {
@@ -71,6 +75,10 @@ export interface SystemInfoResponse {
   nvfp4_diffusion?: boolean;
   /** Prequantized LLM checkpoint formats ("fp8", "nvfp4") every card runs natively. Absent on older backends. */
   checkpoint_quant_formats?: string[];
+  /** Checkpoint kinds that load but run dequantized to 16-bit here ("fp8_rowwise"). Absent on older backends. */
+  checkpoint_quant_dequant_only?: string[];
+  /** Windows: an existing home older than the managed torch. Null or absent otherwise. */
+  repair_recommendation?: RepairRecommendation | null;
   /** Whether group offload can stream torchao weights. Absent on older backends. */
   quantised_streaming?: boolean;
   /** GiB VRAM / GiB available RAM per lower-cased repo id. Absent on older backends. */

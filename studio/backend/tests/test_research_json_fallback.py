@@ -483,7 +483,7 @@ def test_planning_after_fallback_still_validates_before_saving(monkeypatch, rese
     run.update(threadId = "thread", userMessageId = "message")
     run["config"]["budgets"]["maxSteps"] = 3
     monkeypatch.setattr(
-        research_runs, "_research_question_context", lambda *args: ("Research MLX JSON", "[]")
+        research_runs, "_research_question_context", lambda *args: ("Research MLX JSON", "[]", "")
     )
     saved = []
 

@@ -125,6 +125,22 @@ def _dynamo_traces_params4bit():
     return _TRACES_PARAMS4BIT[0]
 
 
+def _eager_rows_on_bnb(bsz):
+    """Eager rows that may run bitsandbytes' fused matmul while compiled code dequantizes, so the two agree to
+    rounding only: gfx1151 2-16 rows, and the arches that follow bitsandbytes' own choice (sm89, low bandwidth)."""
+    device = torch.device(DEVICE)
+    if not (
+        2 <= bsz <= U._BNB_GEMM_4BIT_MAX_ROWS
+        and bool(U._BNB_GEMM_4BIT)
+        and U._bnb_gemm_4bit_device_ok(device)
+    ):
+        return False
+    if torch.version.hip is not None:
+        return bsz <= 16
+    rows, _, ask_bnb = U._bnb_gemm_4bit_device_rule(device)
+    return ask_bnb and bsz <= rows
+
+
 def _assert_compiled_matches(
     compiled,
     eager,
@@ -473,7 +489,9 @@ def test_fast_linear_forward_compiles_fullgraph(nf4_kernels, bsz):
         torch._dynamo.reset()
         compiled = torch.compile(fn, fullgraph = fullgraph, backend = "aot_eager")(X)
     # aot_eager: inductor may lower the bsz=1 LoRA addmv one bf16 ulp differently.
-    _assert_compiled_matches(compiled, eager, backend = "aot_eager")
+    _assert_compiled_matches(
+        compiled, eager, backend = "aot_eager", exact = False if _eager_rows_on_bnb(bsz) else None
+    )
 
 
 # No eager warmup: the GEMM gate's first call must not run its lazy setup while tracing.
@@ -481,6 +499,7 @@ def test_fast_linear_forward_compiles_fullgraph(nf4_kernels, bsz):
 def test_fast_linear_forward_cold_compile_fullgraph(nf4_kernels, monkeypatch, bsz):
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_ARCHS", {torch.cuda.get_device_capability()})
     _, block = _lora_block(dtype = torch.float16)
     fn = lambda x: U.fast_linear_forward(block.o_proj, x)
@@ -490,7 +509,9 @@ def test_fast_linear_forward_cold_compile_fullgraph(nf4_kernels, monkeypatch, bs
         compiled = torch.compile(fn, fullgraph = _dynamo_traces_params4bit(), backend = "aot_eager")(X)
         eager = fn(X)
     torch._dynamo.reset()
-    _assert_compiled_matches(compiled, eager, backend = "aot_eager")
+    _assert_compiled_matches(
+        compiled, eager, backend = "aot_eager", exact = False if _eager_rows_on_bnb(bsz) else None
+    )
 
 
 def test_fast_linear_forward_eager_setup_does_not_recompile(nf4_kernels, monkeypatch):
@@ -543,7 +564,12 @@ def test_fast_linear_forward_lora_under_a_different_autocast_dtype(
     if bnb_gemm:
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16, torch.bfloat16))
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_ARCHS", {torch.cuda.get_device_capability()})
+        monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+        monkeypatch.setattr(
+            U, "_bnb_gemm_4bit_device_rule", lambda device: U._BNB_GEMM_4BIT_OTHER_RULE
+        )
         matmul_4bit = U.bnb.matmul_4bit
         monkeypatch.setattr(
             U.bnb, "matmul_4bit", lambda *a, **k: calls.append(1) or matmul_4bit(*a, **k)

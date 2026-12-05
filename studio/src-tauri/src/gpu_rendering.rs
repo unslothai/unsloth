@@ -232,11 +232,13 @@ pub struct LaunchState {
     pub env_override: Option<&'static str>,
     pub old_webkit_warning: Option<String>,
     pub old_driver_warning: Option<String>,
-    /// Whether this launch's web view paints on the CPU (Linux only). Fixed for the launch:
+    /// Whether this launch's web view paints on the CPU (Linux only). Fixed once setup has run:
     /// "Try GPU again" only takes effect after a restart.
-    pub cpu_painting: bool,
+    cpu_painting: AtomicBool,
     /// WebKitGTK before 2.54, which composites with TextureMapper (Linux only).
     pub legacy_compositor: bool,
+    /// Acceleration Never (Linux only); not implied by `cpu_painting`, which Skia's CPU path can set while compositing.
+    compositing_off: AtomicBool,
     flag_cleared: AtomicBool,
 }
 
@@ -256,10 +258,22 @@ impl LaunchState {
             env_override,
             old_webkit_warning,
             old_driver_warning,
-            cpu_painting,
+            cpu_painting: AtomicBool::new(cpu_painting),
             legacy_compositor,
+            compositing_off: AtomicBool::new(false),
             flag_cleared: AtomicBool::new(false),
         }
+    }
+
+    /// WebKit turned compositing off itself, seen only once GTK is up. Returns whether it changed.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn note_cpu_painting(&self) -> bool {
+        !self.cpu_painting.swap(true, Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn note_compositing_off(&self) {
+        self.compositing_off.store(true, Ordering::SeqCst);
     }
 }
 
@@ -275,6 +289,7 @@ pub struct GpuRenderingStatus {
     pub old_driver_warning: Option<String>,
     pub cpu_painting: bool,
     pub legacy_compositor: bool,
+    pub compositing_off: bool,
 }
 
 fn status(launch: &LaunchState, stored: GpuRendering) -> GpuRenderingStatus {
@@ -289,6 +304,7 @@ fn status(launch: &LaunchState, stored: GpuRendering) -> GpuRenderingStatus {
             old_driver_warning: None,
             cpu_painting: false,
             legacy_compositor: false,
+            compositing_off: false,
         };
     }
     let flag_cleared = launch.flag_cleared.load(Ordering::SeqCst);
@@ -300,8 +316,9 @@ fn status(launch: &LaunchState, stored: GpuRendering) -> GpuRenderingStatus {
         env_override: launch.env_override.map(str::to_string),
         old_webkit_warning: launch.old_webkit_warning.clone(),
         old_driver_warning: launch.old_driver_warning.clone(),
-        cpu_painting: launch.cpu_painting,
+        cpu_painting: launch.cpu_painting.load(Ordering::SeqCst),
         legacy_compositor: launch.legacy_compositor,
+        compositing_off: launch.compositing_off.load(Ordering::SeqCst),
     }
 }
 
@@ -524,6 +541,16 @@ mod tests {
             serde_json::to_value(&changed).unwrap()["oldDriverWarning"],
             serde_json::Value::from("580")
         );
+        assert!(quiet.note_cpu_painting());
+        assert!(!quiet.note_cpu_painting());
+        assert!(status(&quiet, GpuRendering::Auto).cpu_painting);
+        assert!(!status(&launch, GpuRendering::Auto).compositing_off);
+        assert_eq!(
+            serde_json::to_value(status(&launch, GpuRendering::Auto)).unwrap()["compositingOff"],
+            serde_json::Value::Bool(false)
+        );
+        launch.note_compositing_off();
+        assert!(status(&launch, GpuRendering::Auto).compositing_off);
     }
 
     #[cfg(target_os = "macos")]

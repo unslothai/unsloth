@@ -80,7 +80,7 @@ export const es419 = {
     materialMenusDescription: "Los desplegables, menús y selectores también usan vidrio.",
     materialStrength: "Intensidad del vidrio",
     lens: "Lente de vidrio",
-    lensDescription: "Curva la imagen bajo el cuadro de texto como un vidrio real.",
+    lensDescription: "Curva la imagen bajo cada superficie de vidrio como un vidrio real.",
     lensOff: "Desactivado",
     lensMagnify: "Ampliar",
     lensShrink: "Reducir",
@@ -696,6 +696,12 @@ export const es419 = {
         "No se pudieron borrar los datos de sitios. Inténtalo de nuevo.",
     },
   },
+  toolApproval: {
+    sandboxed: "Se queda en el sandbox del sistema. Solo puede ver: {paths}.",
+    sandboxedNoPaths: "Se queda en el sandbox del sistema. Las rutas que nombra quedan ocultas.",
+    readOnly: "{path} (solo lectura)",
+    writable: "{path} (con escritura)",
+  },
   computerUse: {
     label: "Uso de la computadora",
     pill: "Computadora",
@@ -717,6 +723,7 @@ export const es419 = {
       anyApp: "Uso de la computadora",
       anyAppDescription: "Permite que los modelos vean la pantalla y controlen el <b>mouse y el teclado</b>. Los chats piden permiso antes de empezar, antes de usar una app nueva y antes de cualquier acción arriesgada. Las capturas de pantalla se envían al modelo con el que chateas.",
       browser: "Navegador",
+      desktopOnlyDescription: "El uso de la computadora funciona en la app de escritorio de Unsloth. Abre esta configuración allí para activarlo.",
       browserDescription: "Permite que los modelos abran páginas en el panel del navegador de Unsloth, las lean y hagan clic y escriban por ti.",
       screen: "Ver la pantalla",
       screenDescription: "macOS lo pide en «Grabación de pantalla y audio del sistema».",
@@ -851,9 +858,9 @@ export const es419 = {
     shareDraft: "Compartir borradores entre chats",
     shareDraftDescription: "Usa un borrador para los chats y las comparaciones. Desactivado por defecto; cada chat conserva su propio borrador.",
     title: "Redactor",
-    plainText: "Redactor de texto sin formato",
-    plainTextDescription:
-      "Mantiene el código, Markdown y los enlaces como texto literal. Desactívalo para mostrar una vista previa con formato.",
+    draftPreview: "Vista previa con formato al escribir",
+    draftPreviewDescription:
+      "Muestra tu borrador sobre el cuadro de mensaje con Markdown, código y tablas con formato. Lo que envías no cambia.",
     richPaste: "Pegar texto con formato",
     richPasteDescription: "Pega enlaces, tablas y formato como Markdown. {shortcut} pega texto sin formato. Pronto, un editor de texto enriquecido completo.",
     showContext: "Uso de la ventana de contexto",
@@ -984,11 +991,18 @@ export const es419 = {
   chatMenu: {
     more: "Opciones del chat",
     copy: "Copiar",
-    addScheduledTask: "Agregar tarea programada…",
+    addScheduledTask: "Agregar tarea programada",
     compact: "Compactar conversación",
     compactEmpty: "Aún no hay nada que compactar",
     compactUnsupported:
       "La compactación requiere un modelo GGUF o MLX compatible con herramientas",
+  },
+  chatFiles: {
+    title: "Archivos en este chat",
+    code: "Fragmentos de código",
+    showInChat: "Mostrar en el chat",
+    download: "Descargar {name}",
+    saveFailed: "No se pudo guardar {name}.",
   },
   welcome: {
     goodToSeeYou: "Me alegra verte",
@@ -1041,6 +1055,9 @@ export const es419 = {
       "Busca y descarga desde ModelScope en su lugar. Puedes volver a cambiarlo en Configuración.",
     useModelScopeFailed: "No se pudo cambiar a ModelScope.",
     updateToken: "Actualizar token",
+    linkedModelTitle: "¿Cargar {model}?",
+    linkedModelBody: "Un enlace abrió esta página y pidió descargar y cargar este modelo.",
+    linkedModelLoad: "Cargar",
     hfToken: {
       label: "Token de HF",
       saved: "Guardado",
@@ -1070,6 +1087,7 @@ export const es419 = {
     saving: "Guardando...",
     search: "Buscar",
     shutdown: "Apagar",
+    technicalDetails: "Detalles técnicos",
   },
   shell: {
     helpMenu: {
@@ -1172,6 +1190,39 @@ export const es419 = {
       actions: "Acciones",
       chat: "Chat",
       searchChats: "Buscar chats...",
+      loadedModels: "Modelos cargados",
+      unloadModel: "Descargar",
+      unloadingModel: "Descargando...",
+      unloadAllModels: "Descargar todos los modelos cargados ({count})",
+      unloadAllSuccess: "Se descargaron {count} modelos",
+      unloadAllPartial: "Se descargaron {succeeded} de {attempted} modelos",
+      unloadAllFailed: "No se pudieron descargar los modelos cargados",
+      quickControls: "Controles rápidos",
+      switchChatModel: "Cambiar modelo de chat",
+      toggleMcp: "MCP",
+      manageMcpServers: "Administrar servidores MCP",
+      toggleSkills: "Habilidades",
+      permissionModePrefix: "Permisos:",
+      permissionAsk: "Pedir aprobación",
+      permissionAuto: "Aprobar por mí",
+      permissionOff: "Ejecutar automáticamente",
+      permissionSwitched: "Modo de permisos configurado en {mode}",
+      mcpEnabledToast: "MCP activado para el chat",
+      mcpDisabledToast: "MCP desactivado para el chat",
+      skillsEnabledToast: "Habilidades activadas",
+      skillsDisabledToast: "Habilidades desactivadas",
+      statusOn: "Activado",
+      statusOff: "Desactivado",
+      statusActive: "Activo",
+      scheduledTasks: "Tareas programadas",
+      runTaskNow: "Ejecutar ahora",
+      taskRunning: "Ejecutando...",
+      taskPaused: "En pausa",
+      taskTriggered: "Se inició \"{name}\"",
+      newTemporaryChat: "Nuevo chat temporal",
+      toggleSidebar: "Alternar barra lateral",
+      findInPage: "Buscar en la página",
+      keyboardShortcuts: "Atajos de teclado",
     },
     search: {
       placeholder: "Buscar",
@@ -1492,13 +1543,15 @@ export const es419 = {
       sandbox: "Seguridad",
       accounts: "Cuentas",
       general: "General",
-      profile: "Perfil",
+      profile: "Cuenta",
       appearance: "Apariencia",
       resources: "Sistema",
       chat: "Chat",
+      personalization: "Personalización",
       voice: "Voz",
       connections: "Conexiones",
       data: "Datos",
+      knowledge: "Conocimiento",
       apiKeys: "API",
       remoteLan: "Remoto y LAN",
       agents: "Agentes",
@@ -1828,8 +1881,12 @@ export const es419 = {
       memoryLabel: "Límite de memoria",
       memoryDescription:
         "Memoria máxima que puede reservar una llamada de Python o Terminal en el sandbox. Se aplica desde la próxima llamada. El valor predeterminado es {defaultSize} GB.",
+      memoryAuto: "Automático",
       memoryLocked: "Definido por UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Ingresa un número entero de {min} a {max}.",
+      fileSizeLabel: "Límite de tamaño de archivo",
+      fileSizeDescription: "Archivo más grande que puede escribir una llamada de Python o Terminal en el sandbox. Auméntalo para compilaciones que escriben binarios grandes. Se aplica desde la próxima llamada. Predeterminado: {defaultSize} MB.",
+      fileSizeLocked: "Definido por UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Se quitó el acceso a {count} carpetas.",
       hostPrepLabel: "Configuración de administrador",
       prepPrepared: "Listo",
@@ -1875,6 +1932,7 @@ export const es419 = {
       levelHigh: "Alto",
       levelLow: "Bajo",
       levelHighShort: "Agrega aislamiento del sistema a Python y Terminal",
+      editorMcpWarning: "{name} MCP ejecuta código con los permisos de la app fuera del entorno aislado de Unsloth, incluso con el nivel de aislamiento alto. El código puede acceder a archivos fuera de tu proyecto.",
       levelLowShort: "Solo software. El código riesgoso pregunta primero",
       levelFullAccessNote:
         "El acceso total desactiva el sandbox. Esta opción vuelve a aplicarse cuando elijas otro nivel.",
@@ -1887,6 +1945,9 @@ export const es419 = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "No se pudieron cargar las carpetas de confianza.",
       trustedFoldersSaveError: "No se pudieron guardar las carpetas de confianza.",
+      trustedFoldersAdd: "Agregar carpeta",
+      trustedFoldersChooseTitle: "Elegir una carpeta de confianza",
+      trustedFoldersInvalidPathError: "No se pueden agregar carpetas cuyas rutas contengan saltos de línea o espacios al principio o al final.",
     },
     debugging: {
       description: "Lee los registros de Unsloth sin salir de la aplicación.",
@@ -2391,7 +2452,7 @@ export const es419 = {
         details: {
           ask: "Pregunta antes de cada llamada a herramienta, incluido el código de terminal y Python, las búsquedas web, la edición de archivos y las herramientas MCP. Las herramientas que ejecuta un proveedor externo no se pausan.",
           auto: "Ejecuta por sí solo las llamadas a herramientas habituales y solo pregunta cuando una acción parece riesgosa, como leer credenciales, elevar privilegios o ejecutar comandos destructivos.",
-          off: "Ejecuta todas las llamadas a herramientas sin preguntar. El código de Python y terminal sigue ejecutándose en el sandbox, que limita a qué archivos de tu computadora puede acceder. Sin un sandbox del sistema que funcione, las llamadas riesgosas preguntan primero.",
+          off: "Las herramientas MCP habilitadas usan los permisos del servidor y pueden ejecutarse sin pedir aprobación. Python y la terminal usan el nivel de aislamiento seleccionado. Las llamadas riesgosas a estas herramientas siguen requiriendo aprobación si el aislamiento del sistema operativo no está disponible o si se selecciona el nivel bajo.",
           full: "Ejecuta todas las llamadas a herramientas sin preguntar y desactiva el sandbox de código, así que el código de Python y terminal puede leer y cambiar cualquier archivo al que tenga acceso tu cuenta.",
         },
       },
@@ -2593,18 +2654,6 @@ export const es419 = {
         deviceGpu: "GPU",
         deviceLocked: "Definido por {name}.",
         deviceSaveError: "No se pudo cambiar el dispositivo de embeddings",
-        offlineDocs: {
-          folderLabel: "Documentación de Unsloth sin conexión",
-          folderDescription: "Guarda la documentación completa de Unsloth en una carpeta para usarla sin internet.",
-          folderHint: "Unsloth descarga unsloth.ai/docs/llms-full.txt en esta carpeta como \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" y reemplaza la copia anterior. Vincula la carpeta a una base de conocimiento para buscar en la documentación desde el chat sin conexión. La carpeta se conserva entre actualizaciones.",
-          choose: "Elegir",
-          autoUpdateLabel: "Actualizar la documentación con cada versión",
-          autoUpdateDescription: "Descarga una copia nueva la primera vez que inicia una nueva versión de Unsloth.",
-          downloadNow: "Descargar ahora",
-          downloading: "Descargando la documentación…",
-          notDownloaded: "Aún no se descargó",
-          lastUpdated: "Actualizada el {date} para {release}",
-        },
       },
       storage: {
         sectionTitle: "Almacenamiento",
@@ -2620,12 +2669,16 @@ export const es419 = {
         label: "Tipo de instalación",
         description:
           "Solo chat (GGUF). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
+        descriptionMlx:
+          "Solo chat (GGUF/MLX). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
         descriptionCpu:
           "Solo chat (GGUF). No se encontró una GPU compatible, así que la instalación completa agrega entrenamiento en la CPU.",
         action: "Actualizar a la instalación completa",
         confirmTitle: "¿Actualizar a la instalación completa?",
         confirmDescription:
           "Esta instalación de solo chat ejecuta modelos GGUF. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+        confirmDescriptionMlx:
+          "Esta instalación de solo chat ejecuta modelos GGUF/MLX. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
         confirmDescriptionCpu:
           "Esta instalación de solo chat ejecuta modelos GGUF. No se encontró una GPU compatible en esta computadora, así que la instalación completa agrega PyTorch para la CPU, lo que habilita el entrenamiento en la CPU. Entrenar en la CPU es mucho más lento que en una GPU. Necesita al menos 5 GB de espacio en disco y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
         confirmAction: "Actualizar",
@@ -2643,6 +2696,10 @@ export const es419 = {
         confirmDescriptionChatOnly:
           "Detiene el servidor y vuelve a ejecutar el instalador. Esta es una instalación de solo chat, así que el instalador también la actualiza a la instalación completa con PyTorch, varios gigabytes en total. Se conservan los chats y la configuración. Puede tardar varios minutos.",
         confirmAction: "Reparar ahora",
+        recommendedTorch:
+          "Se recomienda reparar: esta instalación tiene PyTorch {torch}, anterior al {managedTorch} administrado con el que se admiten las GPU de la serie RTX 50.",
+        recommendedDriver:
+          "PyTorch {torch} es anterior al {managedTorch} administrado con el que se admiten las GPU de la serie RTX 50, pero este controlador de GPU no admite CUDA 13. Actualiza primero el controlador de GPU y luego repara la instalación.",
       },
       resetPreferences: {
         sectionTitle: "Zona de peligro",
@@ -2657,7 +2714,7 @@ export const es419 = {
       },
     },
     profile: {
-      title: "Perfil",
+      title: "Cuenta",
       description: "Cómo aparece tu perfil en Unsloth.",
       changePicture: "Cambiar foto de perfil",
       uploadPhoto: "Subir foto",
@@ -2824,7 +2881,7 @@ export const es419 = {
         oldWebkitWarning:
           "WebKitGTK {version} en Wayland: el renderizado por GPU puede fallar al iniciar en NVIDIA con escalado fraccionario (WebKit bug 280210). Si ocurre, Unsloth vuelve por sí solo al renderizado por CPU. En WebKitGTK 2.50.4 no mostró ninguna mejora medible (8 fps en ambos casos), así que no se recomienda Activado aquí.",
         oldDriverWarning:
-          "Controlador NVIDIA {version} en X11: Unsloth mantiene desactivado el renderizado por GPU hasta que el controlador sea 610 o posterior. Los controladores anteriores pierden un descriptor de archivo por fotograma y la ventana deja de dibujarse en pocos minutos.",
+          "Controlador NVIDIA {version} en X11: Unsloth mantiene desactivado el renderizado por GPU hasta que el controlador sea 590 o posterior. Los controladores anteriores pierden un descriptor de archivo por fotograma y la ventana deja de dibujarse en pocos minutos.",
         fallbackNote:
           "El renderizado por GPU falló al iniciar en este sistema, así que Unsloth usa el renderizado por CPU.",
         tryAgain: "Volver a probar la GPU",
@@ -3105,6 +3162,15 @@ export const es419 = {
         runningOn: "llama.cpp se ejecuta actualmente en {backend}.",
         hint: "Instala la compilación de llama.cpp para este backend y la mantiene entre actualizaciones. Útil cuando la elección automática falla o el controlador de tu GPU no la admite. Solo se muestran los backends con una compilación para esta computadora; el entrenamiento no se ve afectado.",
         autoWith: "Automático ({backend})",
+        unavailableOption: "{backend} ({reason})",
+        unavailableHint: "{backend}: {hint}",
+        unavailable: {
+          rocmNotInstalled: "ROCm no está instalado",
+          rocmNoAccess: "sin acceso a la GPU",
+          otherRelease: "necesita una actualización de llama.cpp",
+          checkFailed: "no se pudo verificar",
+          noBuild: "no hay build para esta computadora",
+        },
         apply: "Aplicar",
         applying: "Instalando...",
         applyHint:
@@ -3231,6 +3297,16 @@ export const es419 = {
           "Dónde se guardan los modelos descargados. Cámbiala para mantener los modelos fuera de la unidad del sistema. Solo se aplica a las descargas nuevas. Los modelos que ya tienes se quedan donde están.",
         modelsFolderKeywords:
           "modelos models carpeta folder directorio directory ruta path ubicación location descarga descargas download downloads caché cache almacenamiento storage disco disk unidad drive mover move reubicar relocate hugging face",
+        projectsFolder: {
+          label: "Ubicación predeterminada para proyectos nuevos",
+          description: "Donde se crean los espacios de trabajo de los proyectos nuevos. Los proyectos existentes permanecen en su ubicación.",
+          chooseTitle: "Elegir carpeta de proyectos",
+          chooseAction: "Usar para proyectos nuevos",
+          saved: "Carpeta de proyectos actualizada",
+          loadError: "No se pudo cargar la carpeta de proyectos",
+          saveError: "No se pudo actualizar la carpeta de proyectos",
+          keywords: "Carpeta de proyectos projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Solo las descargas nuevas",
         environmentManaged:
           "Administrado por la variable de entorno {variable}.",
@@ -3479,7 +3555,7 @@ export const es419 = {
       rememberParamsPerModelHint:
         "Si está desactivado, todos los modelos usan la misma configuración.",
       autoCompactHint:
-        "Chats GGUF y MLX locales: los turnos expulsados se indexan para que el modelo pueda recuperarlos con una búsqueda, y un reinicio cita palabra por palabra las instrucciones permanentes que quepan, dando prioridad a las más antiguas y a las más recientes sobre las intermedias. Archivar requiere un chat guardado y el índice vectorial; sin ellos, los turnos antiguos se descartan. Usa la longitud de contexto que configuraste, no la VRAM disponible. Modelos de API: el proveedor resume los turnos antiguos cuando puede; si no, se descartan los más antiguos cuando el chat se acerca a la ventana de contexto publicada del modelo.",
+        "Chats GGUF y MLX locales: los turnos expulsados se indexan para que el modelo pueda recuperarlos con una búsqueda, y un reinicio cita palabra por palabra las instrucciones permanentes que quepan, dando prioridad a las más antiguas y a las más recientes sobre las intermedias. Archivar requiere un chat guardado y el índice vectorial; sin ellos, los turnos antiguos se descartan. Usa la longitud de contexto que configuraste, no la VRAM disponible. Modelos de API: el proveedor resume los turnos antiguos cuando puede; si no, los más antiguos salen del contexto cuando el chat se acerca a la ventana de contexto publicada del modelo y se indexan de la misma forma.",
       pastedTextShortDescription:
         "El texto pegado de {count} caracteres o más se convierte en un adjunto .txt.",
       pastedTextOffDescription:
@@ -3515,6 +3591,7 @@ export const es419 = {
         chatWithFiles: "Chatear con archivos (RAG)",
         mcp: "MCP",
         skills: "Skills",
+        memory: "Memoria",
         savedPrompts: "Prompts guardados",
         compareChat: "Comparar chats",
         exportChat: "Exportar chat",
@@ -3657,6 +3734,15 @@ export const es419 = {
           "Incluye la fecha de hoy para que la búsqueda y la investigación encuentren fuentes recientes.",
         loadError: "No se pudo cargar la configuración de la fecha actual",
         saveError: "No se pudo actualizar la configuración de la fecha actual",
+      },
+      globalSystemPrompt: {
+        label: "Prompt del sistema global",
+        description: "Se envía a cada modelo antes del prompt del sistema de la configuración de ejecución.",
+        edit: "Abrir editor",
+        placeholder: "Por ejemplo: Responde en inglés británico y sé breve.",
+        dialogTitle: "Prompt del sistema global",
+        dialogDescription: "Se aplica a todos los chats y modelos, antes del prompt del sistema propio de cada modelo.",
+        helperText: "Al guardar, se aplica desde el próximo mensaje en cada chat.",
       },
       tools: {
         visibility: "Llamadas a herramientas",
@@ -4133,6 +4219,9 @@ export const es419 = {
         backendNone: "no disponible",
         mediaImages: "Lee texto e imágenes.",
         mediaText: "Solo lee texto.",
+        connectionImages: "Enviar imágenes",
+        connectionImagesDescription:
+          "Reenvía imágenes a esta conexión. Solo si el modelo remoto las lee: un servidor de solo texto rechaza la solicitud.",
         checking: "Verificando…",
         notDownloaded: "No descargado · {size}",
         downloading: "Descargando…",
@@ -4431,6 +4520,54 @@ export const es419 = {
       cachedDatasetGoneDescription:
         "Los archivos del conjunto de datos ya no están en este dispositivo, por lo que el entrenamiento volverá a descargarlos.",
     },
+    gpus: {
+      title: "GPU",
+      description: "Las GPU de esta computadora y cómo las usa el entrenamiento",
+      gpuIndex: "GPU {index}",
+      vram: "{gb} GiB",
+      free: "{gb} GiB libres",
+      pickModel: "Elige un modelo para ver cómo usará el entrenamiento estas GPU.",
+      planning: "Revisando cómo cabe este modelo...",
+      planFailed: "No se pudo revisar el plan de GPU: {message}",
+      perGpu: "(~{gb} GB por GPU)",
+      alternative: "Prueba en su lugar: {alternative}",
+      override: "Elegir modo y GPU",
+      overrideHint: "Automático elige el modo más rápido que cabe. Desmarca una GPU para dejarla libre para el chat u otro entrenamiento.",
+      modeLabel: "Modo",
+      specLabel: "Distribución",
+      unavailable: "No disponible aquí",
+      runChip: "{mode} · {count} GPU",
+      rankGpu: "Rango {rank} · GPU {index}",
+      mode: {
+        auto: "Automático",
+        single: "Una sola GPU",
+        layerSplit: "División por capas",
+        ddp: "Paralelismo de datos (DDP)",
+        fsdp2: "Paralelismo de datos fragmentado (FSDP2)",
+        tp: "Paralelismo de tensores",
+        pp: "Paralelismo en pipeline",
+        cp: "Paralelismo de contexto",
+        ep: "Paralelismo de expertos",
+        custom: "Distribución personalizada",
+      },
+      summary: {
+        single: "Entrenando en una GPU",
+        layerSplit: "El modelo se divide capa por capa entre {count} GPU",
+        ddp: "Cada GPU entrena una copia completa: paralelismo de datos en {count} GPU",
+        fsdp2: "Pesos y estado del optimizador fragmentados entre {count} GPU",
+        tp: "Cada capa se divide entre {count} GPU",
+        pp: "Las capas se ejecutan como {count} etapas de pipeline, una por GPU",
+        cp: "Cada secuencia se divide entre {count} GPU",
+        ep: "Los expertos MoE se reparten entre {count} GPU",
+        custom: "Distribución personalizada {spec} en {count} GPU",
+      },
+      error: {
+        noGpu: "Selecciona al menos una GPU.",
+        singleNeedsOne: "Una sola GPU usa exactamente una GPU. Desmarca las demás.",
+        needsTwo: "Este modo necesita al menos dos GPU.",
+        customSpec: "Escribe una distribución, por ejemplo {example}.",
+      },
+    },
     preview: {
       title: "Vista previa de la ejecución",
       ready: "Listo",
@@ -4456,8 +4593,10 @@ export const es419 = {
       lr: "LR",
       hardware: "Hardware",
       vram: "VRAM",
+      vramTotal: "{size} en total",
       noGpu: "No se detectó ninguna GPU",
       hfToken: "Token de HF",
+      gpus: "GPU",
       saved: "Guardado",
       notSet: "Sin configurar",
       files: "Archivos",
@@ -4537,7 +4676,10 @@ export const es419 = {
       reasonTypeMismatch:
         "Este modelo no coincide con el tipo de entrenamiento seleccionado en el paso anterior.",
       reasonEmptyId: "Ingresa un ID de modelo o una ruta de modelo local.",
-      reasonGguf: "Los modelos GGUF no se pueden usar para entrenar.",
+      reasonGguf:
+        "Solo se puede entrenar un GGUF que ya esté descargado en este dispositivo. Descárgalo primero en Chat.",
+      reasonGgufNeedsLora:
+        "Entrenar con un GGUF entrena una LoRA sobre los pesos del propio GGUF. Elige LoRA como método de entrenamiento.",
       reasonAdapter:
         "Las salidas de adaptadores no se pueden usar como modelos base de entrenamiento.",
       reasonNotTrainable: "Este modelo del dispositivo no se puede entrenar.",
@@ -4754,6 +4896,8 @@ export const es419 = {
       unsupportedFileType: "Tipo de archivo no compatible",
       uploadOneFileType: "Sube un archivo {types}.",
       datasetUploaded: "Conjunto de datos subido",
+      importPandasJson: "Importar .json como columnas de pandas",
+      importSemicolonCsv: "Usar punto y coma como delimitador en .csv",
       evalDatasetUploaded: "Conjunto de datos de evaluación subido",
       uploadOneFileAtATime: "Sube un archivo a la vez",
       uploadSingleFileDescription:
@@ -4831,6 +4975,12 @@ export const es419 = {
       epochs: "Épocas",
       useMaxSteps: "Usar pasos máximos",
       useEpochs: "Usar épocas",
+      stepGuidancePass: "Unos {steps} pasos son una pasada por tus {rows} filas con un lote efectivo de {batch}.",
+      stepGuidanceFloor: "Una pasada por tus {rows} filas son solo {passSteps} pasos con un lote efectivo de {batch}, así que unos {steps} pasos (varias pasadas) es un mínimo razonable.",
+      stepGuidanceCap: "Una pasada por tus {rows} filas son {passSteps} pasos con un lote efectivo de {batch}; {steps} pasos entrenan con una parte, lo que suele alcanzar para una primera ejecución.",
+      stepGuidanceEpoch: "Una época son unos {passSteps} pasos por tus {rows} filas con un lote efectivo de {batch}.",
+      stepGuidancePacking: "El empaquetado une filas cortas, así que una pasada puede requerir menos pasos.",
+      useSuggestedSteps: "Usar {steps}",
       maxStepsTooltip: "Reemplaza el total de pasos del optimizador.",
       epochsTooltip: "Número de pasadas completas sobre el conjunto de datos.",
       contextLength: "Contexto",
@@ -4872,7 +5022,7 @@ export const es419 = {
       memory: "Memoria",
       optimizer: "Optimizador",
       optimizerTooltip:
-        "Algoritmo de optimización. Las variantes de 8 bits reducen el uso de memoria. Se recomienda Fused para modelos de visión.",
+        "Algoritmo de optimización. Las variantes de 8 bits reducen el uso de memoria. Se recomienda Fused para modelos de visión. Lion y AdEMAMix suelen necesitar una tasa de aprendizaje menor que AdamW.",
       optimizerTooltipMlx:
         "Algoritmo de optimización. AdamW es la opción predeterminada. Lion usa menos memoria, pero normalmente requiere una tasa de aprendizaje menor.",
       lrScheduler: "Planificador de LR",
@@ -4881,10 +5031,17 @@ export const es419 = {
       optimizerOptions: {
         adamw8bit: "AdamW 8 bits",
         pagedAdamw8bit: "Paged AdamW 8 bits",
-        adamwBnb8bit: "AdamW BNB 8 bits",
+        adamwBnb8bit: "AdamW 8 bits (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32 bits",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8 bits (torchao)",
+        adamw4bitUnsloth: "AdamW 4 bits (Unsloth)",
+        lion8bit: "Lion 8 bits",
+        pagedLion8bit: "Paged Lion 8 bits",
+        ademamix8bit: "AdEMAMix 8 bits",
+        pagedAdemamix8bit: "Paged AdEMAMix 8 bits",
+        muon: "Muon",
       },
       lrSchedulerOptions: {
         linear: "Lineal",
@@ -4905,6 +5062,10 @@ export const es419 = {
         "Número de pasadas completas sobre el conjunto de datos. Usa 0 para ejecutar por pasos máximos.",
       saveSteps: "Pasos entre guardados",
       saveStepsTooltip: "Guarda un checkpoint cada N pasos. 0 para desactivar.",
+      keepLatestCheckpoints: "Limitar checkpoints",
+      keepLatestCheckpointsTooltip:
+        "Conserva la cantidad indicada de checkpoints recientes y elimina los más antiguos. Desactiva esta opción para conservarlos todos.",
+      checkpointLimit: "Checkpoints que se conservarán",
       evalSteps: "Pasos entre evaluaciones",
       evalStepsTooltip:
         "Fracción del total de pasos de entrenamiento entre evaluaciones (0-1). Usa 0 para desactivar la evaluación. P. ej. 0.01 = evaluar cada 1 % de los pasos.",
@@ -4974,6 +5135,8 @@ export const es419 = {
         learningRatePositive: "Ingresa una tasa de aprendizaje mayor que cero.",
         embeddingLearningRateRange:
           "Ingresa una tasa de aprendizaje de embeddings mayor que 0 y menor que 1.",
+        cptLoraTargetRequired:
+          "Selecciona al menos un módulo de proyección, como q_proj. embed_tokens y lm_head se entrenan junto con LoRA, no por sí solos.",
         decisionColumnsMissing:
           "Los modelos de decisión necesitan las columnas state, questions y gold (o answers). Faltan: {columns}.",
         decisionOwnerOnly:
@@ -5337,7 +5500,7 @@ export const es419 = {
     translate: "Traducir",
     stop: "Detener",
     sourceLabel: "Texto para traducir",
-    sourcePlaceholder: "Escribe o pega texto, o suelta un documento o una imagen",
+    sourcePlaceholder: "Escribe o pega texto, o suelta un documento, una imagen o un archivo de audio",
     outputLabel: "Traducción",
     outputEmpty: "La traducción aparece aquí.",
     firstRunHint:
@@ -5348,13 +5511,22 @@ export const es419 = {
     downloadConfirm: "Descargar",
     clear: "Borrar",
     paste: "Pegar",
-    openFile: "Abrir un documento o una imagen",
+    openFile: "Abrir un documento, una imagen o un archivo de audio",
     dropFile: "Suelta un archivo para traducir su texto",
     fileNotText: "Este archivo no tiene texto para traducir.",
     truncated: "Solo se conservaron los primeros {max} caracteres.",
     copy: "Copiar traducción",
     copied: "Copiado",
     useAsSource: "Traducir este texto",
+    downloadSubtitles: "Descargar subtítulos",
+    imageOverlay: {
+      show: "Mostrar en la imagen",
+      title: "Traducción sobre la imagen",
+      description: "El texto traducido se dibuja sobre la imagen donde estaba el texto original.",
+      working: "Traduciendo el texto de la imagen…",
+      download: "Descargar imagen",
+      failed: "No se pudo dibujar la traducción sobre la imagen.",
+    },
     stale:
       "El texto o la configuración cambiaron. Vuelve a traducir para actualizar.",
     stopped: "Se detuvo antes del final. Traduce de nuevo para obtener el resto.",
@@ -5378,6 +5550,7 @@ export const es419 = {
     model: {
       label: "Modelo de traducción",
       fast: "Rápido",
+      balanced: "Equilibrado",
       quality: "Mejor calidad",
       chat: "Modelo de chat",
       recommended: "Recomendados",
@@ -5402,12 +5575,16 @@ export const es419 = {
       autoDescription:
         "Comienza cuando el modelo está cargado. Escribir nunca inicia una descarga.",
       saveHistory: "Guardar historial",
-      saveHistoryDescription: "Se guarda solo en este navegador.",
+      saveHistoryDescription: "Se guarda en Unsloth y se comparte en todos tus dispositivos.",
       showPrompt: "Mostrar prompt",
       showPromptDescription:
         "Consulta las instrucciones exactas enviadas al modelo.",
+      keepNames: "Conservar nombres originales",
+      keepNamesDescription:
+        "Muestra la ortografía original de cada nombre después de él, como डेविन वे (Devin Way).",
     },
     history: {
+      notSaved: "No se guardó en el historial.",
       title: "Historial",
       search: "Buscar en el historial",
       empty: "Tus traducciones aparecen aquí.",
@@ -5415,7 +5592,7 @@ export const es419 = {
       clearAll: "Borrar todo",
       clearTitle: "¿Borrar el historial de traducciones?",
       clearDescription:
-        "Esto elimina todas las traducciones guardadas de este navegador.",
+        "Esto elimina todas las traducciones guardadas en todos tus dispositivos.",
       delete: "Eliminar traducción",
       export: "Exportar",
       chatRecent: "Chatear con las traducciones recientes",
@@ -5511,18 +5688,22 @@ export const es419 = {
       notifyNone: "Desactivadas",
       archiveSuccessful: "Archivar ejecuciones correctas",
       webSearch: "Búsqueda web",
+      mcpServers: "Permitir herramientas MCP para esta tarea",
+      mcpServersHint: "Cada ejecución puede usar herramientas de los servidores marcados sin aprobación.",
+      mcpServersEmpty: "No hay servidores habilitados. Habilita un servidor MCP en el chat para usarlo aquí.",
+      mcpServersLoadError: "No se pudieron cargar los servidores MCP.",
+      mcpServerUnavailable: "{name} (no disponible)",
       project: "Proyecto",
       projectNone: "Ninguno",
       model: "Modelo",
       modelLoaded: "El modelo que esté cargado",
-      modelOnDevice: "En este dispositivo",
       modelNote:
         "Si este modelo no está cargado cuando se ejecuta la tarea, Unsloth pregunta primero.",
       modelNoteAllowed:
         "Cambia a este modelo solo mientras no usas Unsloth y luego vuelve al que tenías.",
-      modelEmpty:
-        "Descarga un modelo en Model Hub o agrega una conexión para elegir otro.",
       modelMissing: "{model} (no está en este dispositivo)",
+      modelIncompatible: "{model} (no admite salida de texto)",
+      modelAdapter: "{model} es un adaptador. Elige el modelo en el que lo fusionaste o al que lo exportaste.",
       allowLoad: "Cambiar automáticamente cuando no esté",
       allowLoadHint:
         "Cuando toca esta tarea y no has usado Unsloth en 5 minutos, carga este modelo sin preguntar, ejecuta la tarea y luego vuelve al modelo que tenías. Si estás usando Unsloth o entrenando en ese momento, la ejecución se omite y tu modelo no se toca. Si está desactivado, Unsloth pregunta antes de cargarlo.",
@@ -6330,7 +6511,7 @@ export const es419 = {
     checking: "Verificando...",
     installPrompt: "Para instalar Unsloth, haz clic en Empezar.",
     getStarted: "Empezar",
-    chatOnly: "Solo chat (GGUF): instalación más ligera, sin entrenamiento",
+    chatOnly: "Solo chat: instalación más ligera, sin entrenamiento",
     installLocation: "Ubicación de instalación:",
     changeLocation: "Cambiar",
     useDefaultLocation: "Usar predeterminada",
@@ -6442,6 +6623,12 @@ export const es419 = {
     maximize: "Maximizar ventana",
     restore: "Restaurar ventana",
     close: "Cerrar ventana",
+    mediaCodecs: {
+      title: "Es posible que los videos generados no se reproduzcan",
+      // {command}: an apt command line, never translated.
+      description: "A este sistema le faltan los decodificadores de video de GStreamer. Instálalos con: {command}",
+      copy: "Copiar comando",
+    },
   },
   runtimeUpdate: {
     installAudio: "Instalar el runtime de audio",
@@ -6531,5 +6718,77 @@ export const es419 = {
       inVram: "{amount} en VRAM",
       inRam: "{amount} en RAM",
     },
+  },
+  onboarding: {
+    dialogTitle: "Configurar Unsloth",
+    close: "Cerrar",
+    back: "Atrás",
+    continue: "Continuar",
+    skipSetup: "Omitir configuración",
+    getStarted: "Comenzar",
+    progress: "Paso {current} de {total}",
+    welcome: {
+      title: "Te damos la bienvenida a Unsloth",
+      titleName: "Hola, {name}",
+      body: "Ejecuta y entrena modelos abiertos, directamente en tu computadora.",
+    },
+    profile: {
+      label: "Tu nombre",
+      placeholder: "¿Cómo te llamamos?",
+      initials: "Iniciales",
+      sloth: "Perezoso",
+      upload: "Subir",
+      uploading: "Subiendo…",
+      yours: "Tu foto",
+      uploadError: "No se pudo usar esa imagen. Prueba con JPEG, PNG, WebP o GIF.",
+    },
+    look: {
+      title: "Hazlo tuyo",
+      body: "Puedes cambiar todo después en Configuración.",
+      theme: "Tema",
+    },
+    scene: {
+      wallpaper: "Fondo de pantalla",
+      none: "Ninguno",
+      upload: "Subir",
+      error: "No se pudo usar esa imagen. Prueba con JPEG, PNG o WebP.",
+      solid: "Sólido",
+      glassOn: "Vidrio",
+    },
+    device: {
+      checking: "Revisando esta computadora…",
+      error: "No se pudo revisar esta computadora. Igual puedes empezar a chatear.",
+      cpuOnly: "No se encontró GPU, se ejecuta en la CPU",
+      appleSilicon: "Apple Silicon, acelerado con Metal",
+      moreGpus: "+{count} más",
+      vram: "{size} GB de VRAM",
+      unified: "{size} GB de memoria unificada",
+      ram: "{size} GB de RAM",
+      chat: "Chat",
+      train: "Entrenamiento",
+      image: "Imágenes",
+      video: "Video",
+    },
+    done: {
+      title: "Todo listo",
+      titleName: "Todo listo, {name}",
+      startChat: "Ahora elige un modelo para descargar y empieza a chatear.",
+      tour: "Muéstrame cómo funciona",
+      tourBody: "Un breve recorrido guiado por el chat.",
+      open: "Empezar a chatear",
+    },
+    connect: {
+      title: "Usa tus propias cuentas",
+      body: "Opcional. Úsalas en el chat junto a tus modelos locales.",
+      chatgpt: "ChatGPT",
+      chatgptBody: "Inicia sesión con tu plan de ChatGPT.",
+      claude: "Claude",
+      claudeBody: "Agrega una clave de API de Anthropic.",
+      connect: "Conectar",
+      connected: "Conectada",
+    },
+    settingsLabel: "Guía de bienvenida",
+    settingsDescription: "Repite la configuración inicial.",
+    settingsOpen: "Abrir",
   },
 } satisfies DeepPartialMessageTree<typeof en>;

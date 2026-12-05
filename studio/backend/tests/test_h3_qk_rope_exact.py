@@ -161,6 +161,36 @@ def test_a_failed_launch_falls_back_to_the_stock_math(monkeypatch):
     assert Q.STATS["stock"] == 1
 
 
+@pytest.mark.parametrize("rounding", [Q.ROUNDING_EAGER, Q.ROUNDING_ONCE])
+@pytest.mark.parametrize("kernel", [True, False])
+def test_a_batch_runs_the_kernel_per_row(monkeypatch, rounding, kernel):
+    launched = []
+    monkeypatch.setattr(
+        Q, "_mode", lambda x, w, c, *_r: "fused" if kernel and x.shape[0] == 1 else None
+    )
+
+    def launch(
+        x,
+        w,
+        cos,
+        sin,
+        eps,
+        rounding = Q.ROUNDING_EAGER,
+        **k,
+    ):
+        launched.append(x.shape[0])
+        return Q.reference_qk_norm_rope(x, w, cos, sin, eps, rounding)
+
+    monkeypatch.setattr(Q, "_launch", launch)
+    x, w, cos, sin = _inputs()
+    xb = torch.cat((x, x.flip(1).contiguous(), -x))
+    got = Q.qk_norm_rope_impl(xb, w, cos, sin, 1e-5, rounding)
+    assert torch.equal(got, Q.reference_qk_norm_rope(xb, w, cos, sin, 1e-5, rounding))
+    assert launched == ([1, 1, 1] if kernel else [])
+    prefix = "once_" if rounding == Q.ROUNDING_ONCE else ""
+    assert Q.STATS[prefix + ("fused" if kernel else "stock")] == (3 if kernel else 1)
+
+
 def test_a_failed_check_launch_fails_only_that_form(monkeypatch):
     real = Q._launch
 
@@ -191,6 +221,31 @@ def test_a_failed_check_launch_fails_only_that_form(monkeypatch):
     monkeypatch.setattr(Q, "_race_ms", lambda form, *a, **k: {"stock": 1.0, "rope": 0.99}[form])
     assert Q._check("cpu", torch.bfloat16, 128, 96)["order"] == []  # a tie keeps the stock chain
     monkeypatch.setattr(Q, "_launch", real)
+
+
+@pytest.mark.parametrize("rope_ms, want", [(0.40, ["fused", "rope"]), (0.30, ["rope", "fused"])])
+def test_rope_outranks_fused_only_by_a_clear_margin(monkeypatch, rope_ms, want):
+    def launch(
+        x,
+        w,
+        cos,
+        sin,
+        eps,
+        *a,
+        norm = True,
+        rounding = Q.ROUNDING_EAGER,
+        **k,
+    ):
+        if norm:
+            return Q.reference_qk_norm_rope(x, w, cos, sin, eps, rounding, exact = True)
+        return Q._reference_rope(x, cos, sin)
+
+    monkeypatch.setattr(Q, "_launch", launch)
+    monkeypatch.setattr(Q, "torch_fused_rms_norm_on_cuda", lambda: True)
+    monkeypatch.setattr(Q, "_fused_row_path", lambda x, w: True)
+    times = {"stock": 1.0, "fused": 0.41, "rope": rope_ms}
+    monkeypatch.setattr(Q, "_race_ms", lambda form, *a, **k: times[form])
+    assert Q._check("cpu", torch.bfloat16, 128, 96)["order"] == want
 
 
 # ------------------------------------------------------------------------------------------------------- CUDA
@@ -393,3 +448,18 @@ def test_once_device_check_passes_and_engages():
     assert torch.equal(
         got, Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5, Q.ROUNDING_ONCE, exact = True)
     )
+
+
+@cuda
+@pytest.mark.parametrize("rounding", [Q.ROUNDING_EAGER, Q.ROUNDING_ONCE])
+def test_a_strided_batch_engages_the_kernel_per_row(rounding):
+    g = torch.Generator(device = "cpu").manual_seed(7)
+    qkv = torch.randn(3, 97, 3 * 5 * 128, generator = g).to(torch.bfloat16).cuda()
+    x = qkv[..., : 5 * 128].unflatten(-1, (5, 128))
+    _, w, cos, sin = _inputs("cuda", torch.bfloat16, seq = 97, heads = 5)
+    if Q._mode(x[:1], w, cos, rounding) is None:
+        pytest.skip("no exact kernel form on this device")
+    got = Q.qk_norm_rope_impl(x, w, cos, sin, 1e-5, rounding)
+    assert torch.equal(got, Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5, rounding, exact = True))
+    prefix = "once_" if rounding == Q.ROUNDING_ONCE else ""
+    assert Q.STATS[prefix + "stock"] == 0

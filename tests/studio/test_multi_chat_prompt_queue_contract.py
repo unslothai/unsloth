@@ -651,7 +651,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     side_two = _between(
         SHARED_COMPOSER,
         "        if (handle2 && model2?.id) {",
-        "compareStepSucceededRef.current = true",
+        "compareStepSucceededRef.current = failedPanes.length === 0",
     )
     assert (
         side_two.index("acquireCompareModelLifecycle();")
@@ -950,7 +950,7 @@ def test_compare_prompt_list_resets_when_preflight_never_starts_a_run():
     compare_run = _between(
         send_flow,
         "setComparing(true);",
-        "} else {",
+        "\n    } else {",
     )
     failed_compare = _between(compare_run, "} catch (err) {", "} finally {")
     assert "compareStepSucceededRef.current = false;" in failed_compare

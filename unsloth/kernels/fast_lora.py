@@ -44,6 +44,18 @@ def _apply(function, *args):
     return function.apply(*args)
 
 
+# torch >= 2.5; None before, where the in-place backward stays as it was.
+_KEEP_GRAPH = getattr(torch._C._autograd, "_get_current_graph_task_keep_graph", None)
+
+
+def _graph_retained():
+    """True in an eager backward under retain_graph / create_graph (a later traversal reads the saved
+    tensors again). Outside the engine torch returns True, so a direct call keeps its inputs."""
+    if _KEEP_GRAPH is None or _is_compiling():
+        return False
+    return bool(_KEEP_GRAPH())
+
+
 if not TRACE_LORA_FUNCTIONS:
     _apply = torch._dynamo.disable(_apply)
 
@@ -136,8 +148,7 @@ def lora_bias_blocks_fused(proj):
 
 
 def _needs_peft_forward(proj, adapter):
-    # A PEFT LoRA variant (DoRA, MoNTeCLoRA, VeLoRA, BD-LoRA, ...) replaces the LoRA branch in PEFT's
-    # forward, and a trainable base weight needs its gradient: the fused Functions compute neither.
+    # LoRA variants and trainable base weights need PEFT's forward, not fused Functions.
     variants = proj.__dict__.get("lora_variant")
     if variants and adapter in variants:
         return True
@@ -169,9 +180,8 @@ def _active_lora_requires_grad(projs):
 
 
 def _autocast_dtype_mismatch(X):
-    # Under autocast fused matmuls return the autocast dtype but in-place LoRA accumulation keeps
-    # X's dtype, so a mismatched autocast dtype cannot be fused; the check reads mode flags only,
-    # eager-only since Dynamo would trace the public calls as constants.
+    # Fused matmuls return the autocast dtype but in-place LoRA keeps X's dtype, so a mismatched
+    # autocast dtype cannot be fused; eager only: Dynamo would trace the calls as constants.
     if (
         _is_any_autocast_enabled is not None
         and not _is_compiling()
@@ -184,10 +194,58 @@ def _autocast_dtype_mismatch(X):
     )
 
 
+# Set by patch_peft_model on attention / MLP modules whose LoRA bases are float32: their fused kernels run
+# only under bfloat16 autocast (cast as below), and float32 training keeps PEFT's own forward.
+_BF16_AUTOCAST_ONLY = "_unsloth_fused_lora_bf16_autocast_only"
+
+
+def _autocast_master_dtype(module, projs, X):
+    # float32 master weights under bf16 autocast (bf16 = True, or neither flag on a bf16 GPU) lose
+    # LoRA updates under half a bf16 ulp once PEFT adds them to the rounded base; returns bfloat16
+    # only if every base is a frozen plain float32 weight (fused path rounds base + LoRA once), else
+    # None.
+    if X.dtype is not torch.float32 and not (
+        X.dtype is torch.bfloat16 and module.__dict__.get(_BF16_AUTOCAST_ONLY, False)
+    ):
+        return None
+    if (
+        _is_any_autocast_enabled is not None
+        and not _is_compiling()
+        and not _is_any_autocast_enabled()
+    ):
+        return None
+    device_type = "cuda" if X.is_cuda else X.device.type
+    if (
+        not torch.is_autocast_enabled(device_type)
+        or torch.get_autocast_dtype(device_type) is not torch.bfloat16
+    ):
+        return None
+    for proj in projs:
+        if proj.__dict__.get("_unsloth_tp_local") is not None:
+            return None
+        base = proj._modules.get("base_layer")
+        if base is None or getattr(base, "weight_fake_quantizer", None) is not None:
+            return None
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
+            return None
+        if getattr(base, "quant_method", None) is not None:
+            return None
+        W = base._parameters.get("weight")
+        if (
+            type(W) is not torch.nn.Parameter
+            or type(W.data) is not torch.Tensor
+            or W.dtype is not torch.float32
+            or W.requires_grad
+            or W.ndim != 2
+            or W.shape[1] == 1
+            or getattr(W, "quant_state", None) is not None
+        ):
+            return None
+    return torch.bfloat16
+
+
 def _is_plain_lora(proj):
-    # One enabled, unmerged adapter with no dropout module and no lora_B bias (the default LoRA config).
-    # Reads PEFT's instance state directly: getattr through nn.Module / properties costs more than the
-    # routing it guards. Anything else (or other PEFT internals) takes the general path below.
+    # One enabled unmerged adapter, no dropout or lora_B bias; __dict__ read beats getattr.
     state = proj.__dict__
     adapter = state.get("_active_adapter")
     if type(adapter) is not str:
@@ -239,8 +297,7 @@ def _lora_dropout_and_bias(projs, X):
             # Enabled adapter missing from this projection: PEFT runs the base layer alone.
             if not getattr(proj, "disable_adapters", True) and not getattr(proj, "merged", False):
                 return None
-            # Disabled or merged: the fused Functions run the base matmul alone (the no-grad reference
-            # forward of DPO / GRPO), but their backward needs LoRA weights, so PEFT runs it under grad.
+            # Disabled or merged: fused backward needs LoRA weights, so PEFT runs it under grad.
             if grad_enabled is None:
                 grad_enabled = torch.is_grad_enabled()
             if grad_enabled and (
@@ -272,15 +329,13 @@ def _lora_dropout_and_bias(projs, X):
         biases.append(proj.lora_B[adapter].bias)
     if any(lora_bias_blocks_fused(proj) for proj in projs):
         return None
-    # A dropout module in eval (p = 0) keeps the dropout route, so it still skips the global
-    # dequantization scratch the plain path keeps resident.
+    # Eval dropout (p = 0) keeps the dropout route, still skipping the global dequant scratch.
     keep = any(dropout_p) or has_dropout_module
     return (tuple(dropout_p) if keep else None), tuple(biases)
 
 
 def _dropout_forward(X, p):
-    # Same RNG draws and rounding as torch.nn.Dropout under autograd: native_dropout on CUDA / XPU
-    # (ATen's fused path), a bernoulli_ noise tensor in X's dtype on CPU.
+    # Matches torch.nn.Dropout RNG: native_dropout on CUDA/XPU, bernoulli_ in X's dtype on CPU.
     if not p:
         return X, None
     if X.device.type == "cpu":
@@ -304,8 +359,7 @@ def _dropout_replay(
 
 
 def _matmul_lora_ext(X, X_lora, W, W_quant, A, B, S, bias):
-    # matmul_lora with the LoRA branch reading X_lora (X after dropout, or X itself) plus lora_B's bias.
-    # No global dequantization scratch: these configurations ran PEFT, which keeps no dense weight resident.
+    # matmul_lora: LoRA branch reads X_lora and lora_B's bias; no global dequant scratch.
     if A is None or (X_lora is X and bias is None):
         # fused = False: dropout or a lora_bias elsewhere in the module keeps the whole module on one order.
         return matmul_lora(X, W, W_quant, A, B, S, use_global_buffer = False, fused = False)
@@ -336,6 +390,9 @@ def _base_dgrad_accum(dX, dY, W, W_quant):
     if _dq.traced_route(W, W_quant):
         return _dq.nf4_addmm_(dX, dY, W.t(), W_quant)
     W = _dq.dequantize(W.t(), W_quant, dtype = dY.dtype, rows = _dq.rows_of(dY))
+    if W.dtype != dX.dtype and _dq._is_bnb_nf4(W_quant):
+        # NF4 decodes to the quant state's dtype and in-place addmm_ skips autocast: as nf4_addmm_.
+        W = W.to(dX.dtype)
     return addmm_(dX, dY, W.t())
 
 
@@ -349,6 +406,9 @@ def _base_dgrad(
     if out is None and _dq.traced_route(W, W_quant):
         return _dq.nf4_matmul(dY, W.t(), W_quant)
     W = _dq.dequantize(W.t(), W_quant, dtype = dY.dtype, rows = _dq.rows_of(dY))
+    if W.dtype != dY.dtype and _dq._is_bnb_nf4(W_quant):
+        # matmul(out = ...) skips autocast too: as nf4_matmul.
+        W = W.to(dY.dtype)
     return torch.matmul(dY, W.t(), out = out)
 
 
@@ -395,8 +455,7 @@ def _shared_lora_backward(
     need_A = None,
     need_B = None,
 ):
-    # LoRA grads of projections sharing X and S: X is read once for all d_A and A @ X.t(), and dX starts
-    # as S * dB @ A.t() for the base GEMMs to accumulate onto. Each d_A.t() is a row block of one buffer.
+    # Shared X, S: X read once; dX starts as S * dB @ A.t() that base GEMMs accumulate onto.
     need_A = (True,) * len(As) if need_A is None else need_A
     need_B = (True,) * len(Bs) if need_B is None else need_B
     A_rows = torch.cat([A.t() for A in As], 0)
@@ -409,8 +468,7 @@ def _shared_lora_backward(
         # The last view keeps the whole A @ X.t() buffer alive otherwise.
         del AX_
     if _is_compiling() or torch.is_grad_enabled():
-        # Traced, Inductor plans the buffers; slice writes would only add scatter copies. A recorded
-        # backward (create_graph) cannot write through sibling split views either.
+        # Traced: slice writes add scatter copies; create_graph can't write into split views.
         dB = torch.cat([dY @ B.t() for dY, B in zip(dYs, Bs)], 1)
     else:
         dB = dYs[0].new_empty((X.shape[0], A_rows.shape[0]))
@@ -434,8 +492,7 @@ def _shared_lora_backward(
 
 
 def _lora_traced_ok(*lora_weights, X = None):
-    # A DTensor X or LoRA weight keeps the base-then-LoRA order: matmul_lora falls back for it, and the
-    # recorded decision must match so the backward does not take the shared / fused path either.
+    # DTensor X or LoRA weights use base-then-LoRA order; backward must take the same path.
     if any(isinstance(t, _LORA_DTENSOR) for t in (X, *lora_weights)):
         return False
     # Traced, the fused order needs nn.Parameter LoRA weights: plain tensors of dynamic shape can
@@ -482,8 +539,7 @@ def _lora_bias_grad(dY, S):
 
 
 def _may_overwrite_input(X):
-    # Backward writes dX into X; not when an RMSNorm saved X (its output) for its own backward,
-    # including through a view of it (tiled MLP chunks).
+    # Backward writes dX into X, unsafe when an RMSNorm saved X, even via a view (tiled MLP).
     if _is_compiling():
         return True
     base = X._base
@@ -493,10 +549,9 @@ def _may_overwrite_input(X):
     )
 
 
-# Skipping the down projection while a gradient checkpoint replays a decoder layer. The replay only rebuilds the
-# tensors LoRA_MLP saves (X, e, g); backward never reads h or the down output i, and the layer output they feed
-# (residual + i) is the checkpoint's output, whose value its nested backward never reads. A decoder layer arms this
-# (arm_mlp_output_unread) only when it is the whole checkpointed function; UNSLOTH_GC_SKIP_MLP_DOWN=0 disables.
+# Skips the down projection during checkpoint replay: only X, e, g are rebuilt and backward never
+# reads h, the down output or the layer output; a decoder layer arms it via arm_mlp_output_unread
+# only when it is the whole checkpointed function; UNSLOTH_GC_SKIP_MLP_DOWN=0 disables.
 _SKIP_DOWN_TLS = threading.local()
 MLP_DOWN_SKIP_STATS = collections.Counter()  # skipped: replays that did not run the down projection
 _SKIP_DOWN_ENABLED = os.environ.get("UNSLOTH_GC_SKIP_MLP_DOWN", "1") != "0"
@@ -511,10 +566,32 @@ def _replay_module():
     return gradient_checkpoint_replay_module()
 
 
-def _no_forward_hooks(*modules):
-    if torch.nn.modules.module._global_forward_hooks:
+def _mlp_output_unobserved(layer, mlp):
+    """True when nothing outside layer can read or re-enter mlp(x), checked on every call:
+    mlp.forward is a fused LoRA MLP bound directly to it, no pre/post hook on mlp, no forward
+    hook or accelerate wrapper on layer, no global forward hook."""
+    module = torch.nn.modules.module
+    if module._global_forward_hooks or module._global_forward_pre_hooks:
         return False
-    return not any(getattr(m, "_forward_hooks", None) for m in modules)
+    slots = getattr(mlp, "__dict__", None)
+    layer_slots = getattr(layer, "__dict__", None)
+    if slots is None or layer_slots is None:
+        return False
+    if "_hf_hook" in slots or "_old_forward" in slots or hasattr(mlp, "_unsloth_forward"):
+        return False
+    if type(mlp).__call__ is not torch.nn.Module.__call__:
+        # An overridden __call__ wraps forward and can read or transform mlp(x) outside it.
+        return False
+    forward = slots.get("forward")
+    if getattr(forward, "__self__", None) is not mlp:
+        return False
+    if getattr(forward, "__func__", None) not in _SKIP_DOWN_MLP_FUNCTIONS:
+        return False
+    if slots.get("_forward_hooks") or slots.get("_forward_pre_hooks"):
+        return False
+    if "_hf_hook" in layer_slots or "_old_forward" in layer_slots:
+        return False
+    return not layer_slots.get("_forward_hooks")
 
 
 def arm_mlp_output_unread(layer, mlp):
@@ -524,7 +601,7 @@ def arm_mlp_output_unread(layer, mlp):
     fold _is_compiling() to True and keep no trace of it."""
     if _is_compiling() or not _SKIP_DOWN_ENABLED:
         return False
-    if _replay_module() is not layer or not _no_forward_hooks(layer, mlp):
+    if _replay_module() is not layer or not _mlp_output_unobserved(layer, mlp):
         return False
     _SKIP_DOWN_TLS.armed = (layer, mlp)
     return True
@@ -535,36 +612,47 @@ def disarm_mlp_output_unread():
 
 
 # Block compile (torch >= 2.11) traces the decoder layer, where the thread-local token above cannot be read.
-# The block's eager wrapper instead sets this plain global around a replay of a layer that qualifies
-# (block_skip_down_eligible); the traced LoRA_MLP reads it, so dynamo guards on it: the replay (grad mode)
-# graph is compiled with the skip and the forward (no grad) graph without, the same two graphs as before.
-_BLOCK_SKIP_DOWN = False
-
-
-def set_block_skip_down(value):
-    global _BLOCK_SKIP_DOWN
-    previous = _BLOCK_SKIP_DOWN
-    _BLOCK_SKIP_DOWN = bool(value)
-    return previous
-
-
+# The block's eager wrapper instead passes `_unsloth_skip_down=True` into the one replay call of a layer that
+# qualifies (block_skip_down_eligible); the tagged layer forward hands it to its MLP and the fused MLP to
+# LoRA_MLP as a plain argument. Dynamo specialises on the constant, so the replay (grad mode) graph is
+# compiled with the skip and the forward (no grad) graph without, and no other call, thread or layer sees it.
 def block_skip_down_eligible(layer, layer_forward):
-    """True when a compiled replay of `layer` may skip its down projection: the layer runs a forward whose
-    MLP output only feeds `residual + mlp(x)`, its MLP's own `forward` is the fused SwiGLU LoRA (no
-    accelerate hook or tiled MLP around it), and no forward hook could read an output. The caller still
-    checks that the checkpoint replays exactly this layer (_replay_module)."""
+    """True when a compiled replay of `layer` may skip its down projection: the layer runs a tagged forward
+    whose MLP output only feeds `residual + mlp(x)` and nothing outside the layer can observe mlp(x)
+    (_mlp_output_unobserved). The caller still checks that the checkpoint replays exactly this layer
+    (_replay_module). LoRA dropout / bias take LoRA_MLP's other branch, which always runs the projection, so
+    they are not eligible: the block would count a skip that never happened and compile a replay graph for it."""
     if not (_SKIP_DOWN_ENABLED and TRACE_LORA_FUNCTIONS):
         return False
     if not getattr(layer_forward, "_unsloth_mlp_output_unread", False):
         return False
     mlp = getattr(layer, "mlp", None)
-    slots = getattr(mlp, "__dict__", {})
-    if "_hf_hook" in slots or "_unsloth_forward" in slots:
+    if not _mlp_output_unobserved(layer, mlp):
         return False
-    if getattr(slots.get("forward"), "__func__", None) is not apply_lora_mlp_swiglu:
+    return all(
+        _no_lora_dropout_or_bias(getattr(mlp, name, None))
+        for name in ("gate_proj", "up_proj", "down_proj")
+    )
+
+
+def _no_lora_dropout_or_bias(proj):
+    """False if the active adapter has dropout or a lora_B bias, forcing the down projection."""
+    if proj is None:
         return False
-    # LoRA dropout / bias take LoRA_MLP's other branch, which always runs the down projection.
-    return _no_forward_hooks(layer, mlp)
+    if _is_plain_lora(proj):
+        return True
+    adapter = _active_lora_adapter(proj)
+    if adapter is None:  # disabled, merged or no adapter: the base matmul alone
+        return True
+    dropout = getattr(proj, "lora_dropout", None)
+    if (
+        dropout is not None
+        and adapter in dropout
+        and type(dropout[adapter]) is not torch.nn.Identity
+    ):
+        return False
+    lora_B = getattr(proj, "lora_B", None)
+    return not (lora_B is not None and adapter in lora_B and lora_B[adapter].bias is not None)
 
 
 def _take_skip_down(mlp):
@@ -644,6 +732,7 @@ class LoRA_MLP(torch.autograd.Function):
         gateBias = None,
         upBias = None,
         downBias = None,
+        replay_skip_down = False,
     ):
         dtype = X.dtype
 
@@ -672,16 +761,16 @@ class LoRA_MLP(torch.autograd.Function):
                 X, upW, upW_quant, upA, upB, upS, XA = upXA, fused = fused, fused_checked = checked
             )
             del gateXA, upXA
-            if _is_compiling():
-                skip_down = _BLOCK_SKIP_DOWN  # guarded: set around a compiled block replay
+            if replay_skip_down or _is_compiling():
+                # Passed by the one compiled block replay that qualified (block_skip_down_eligible).
+                skip_down = replay_skip_down
             else:
                 skip_down = getattr(_SKIP_DOWN_TLS, "active", False)
                 if skip_down:
                     _SKIP_DOWN_TLS.active = False
                     MLP_DOWN_SKIP_STATS["skipped"] += 1
             if skip_down:
-                # Checkpoint replay of a layer whose output nothing reads: backward needs only X, e, g.
-                # Out of place: an ATen fill_ on a returned fresh tensor compiles a wrong gradient (#14712).
+                # Backward needs X, e, g; out of place: fill_ miscompiles the grad (#14712).
                 i = (
                     X.new_empty(X.shape)
                     if _SKIPPED_FILL is None
@@ -775,8 +864,7 @@ class LoRA_MLP(torch.autograd.Function):
             downB.t(),
         )
 
-        # Decided on the stored weights, before the FP8 down weight below is converted to a dense one.
-        # The forward's order; a handcrafted or older ctx without `fused` keeps the base-then-LoRA order.
+        # Decided on stored weights before FP8 down dequant; no ctx.fused means base-then-LoRA.
         fused = getattr(ctx, "fused", False) and (
             _fused_reused(ctx, dY.dtype)
             or _mlp_fused_ok(gateW, gateW_quant, upW, upW_quant, downW, downW_quant, dY.dtype)
@@ -804,6 +892,11 @@ class LoRA_MLP(torch.autograd.Function):
             down_mask = down_mask.view(-1, down_mask.shape[-1])
             DW.add_(_dropout_replay((dY @ downB.t()) @ downA.t(), down_mask, down_p, downS))
         del downW
+        # The GLU backward overwrites the saved e, g and dX may reuse X: a retained graph reads them again.
+        retained = _graph_retained()
+        dX_into_X = ctx.inplace and not retained and not _is_compiling()
+        if retained:
+            e, g = e.clone(), g.clone()
         DW, e, g = _backward_function(DW, e, g)
         h, df, de = DW, e, g
         if down_mask is not None:
@@ -830,7 +923,7 @@ class LoRA_MLP(torch.autograd.Function):
                 (gateA, upA),
                 (gateB, upB),
                 gateS,
-                X if ctx.inplace and not _is_compiling() else None,
+                X if dX_into_X else None,
                 need_A = (need_gateA, need_upA),
                 need_B = (need_gateB, need_upB),
             )
@@ -870,6 +963,7 @@ class LoRA_MLP(torch.autograd.Function):
                 d_gateBias,
                 d_upBias,
                 d_downBias,
+                None,
             )
 
         up_dB = df @ upB.t()
@@ -899,9 +993,7 @@ class LoRA_MLP(torch.autograd.Function):
             dX = upW_quant.dgrad(df, upW)
         else:
             # Eager only: AOT autograd rejects a backward mutating a forward input that requires grad.
-            dX = _base_dgrad(
-                df, upW, upW_quant, out = X if ctx.inplace and not _is_compiling() else None
-            )
+            dX = _base_dgrad(df, upW, upW_quant, out = X if dX_into_X else None)
             del upW
         _add_lora_dX(dX, up_dB, upA, upS, up_mask, up_p)
 
@@ -936,6 +1028,7 @@ class LoRA_MLP(torch.autograd.Function):
             d_gateBias,
             d_upBias,
             d_downBias,
+            None,
         )
 
 
@@ -946,22 +1039,31 @@ def apply_lora_mlp_swiglu(
     self,
     X,
     inplace = True,
+    *,
+    _unsloth_skip_down = False,
 ):
     projs = (self.gate_proj, self.up_proj, self.down_proj)
     extras = None
+    cast = None
     if not any(
         _has_multiple_active_adapters(proj)
         or _has_active_dora_adapter(proj)
         or _has_activation_fake_quantizer(proj)
         for proj in projs
     ):
-        extras = _lora_dropout_and_bias(projs, X)
+        cast = _autocast_master_dtype(self, projs, X)
+        X_cast = X if cast is None else X.to(cast)
+        if cast is not None or not self.__dict__.get(_BF16_AUTOCAST_ONLY, False):
+            extras = _lora_dropout_and_bias(projs, X_cast)
     if extras is None:
         return self.down_proj(self.act_fn(self.gate_proj(X)) * self.up_proj(X))
     dropout_p, biases = extras
     gateW, gateW_quant, gateA, gateB, gateS = get_lora_parameters(self.gate_proj)
     upW, upW_quant, upA, upB, upS = get_lora_parameters(self.up_proj)
     downW, downW_quant, downA, downB, downS = get_lora_parameters(self.down_proj)
+    if cast is not None:
+        X = X_cast
+        gateW, upW, downW = gateW.to(cast), upW.to(cast), downW.to(cast)
     skip = _take_skip_down(self) and dropout_p is None and all(b is None for b in biases)
     if skip:
         _SKIP_DOWN_TLS.active = True
@@ -989,6 +1091,7 @@ def apply_lora_mlp_swiglu(
             inplace,
             dropout_p,
             *biases,
+            _unsloth_skip_down,
         )
     finally:
         if skip:
@@ -1003,93 +1106,138 @@ def apply_lora_mlp_geglu_exact(
     self,
     X,
     inplace = True,
+    *,
+    _unsloth_skip_down = False,
 ):
     projs = (self.gate_proj, self.up_proj, self.down_proj)
     extras = None
+    cast = None
     if not any(
         _has_multiple_active_adapters(proj)
         or _has_active_dora_adapter(proj)
         or _has_activation_fake_quantizer(proj)
         for proj in projs
     ):
-        extras = _lora_dropout_and_bias(projs, X)
+        cast = _autocast_master_dtype(self, projs, X)
+        X_cast = X if cast is None else X.to(cast)
+        if cast is not None or not self.__dict__.get(_BF16_AUTOCAST_ONLY, False):
+            extras = _lora_dropout_and_bias(projs, X_cast)
     if extras is None:
         return self.down_proj(self.act_fn(self.gate_proj(X)) * self.up_proj(X))
     dropout_p, biases = extras
     gateW, gateW_quant, gateA, gateB, gateS = get_lora_parameters(self.gate_proj)
     upW, upW_quant, upA, upB, upS = get_lora_parameters(self.up_proj)
     downW, downW_quant, downA, downB, downS = get_lora_parameters(self.down_proj)
-    out = _apply(
-        LoRA_MLP,
-        X,
-        gateW,
-        gateW_quant,
-        gateA,
-        gateB,
-        gateS,
-        upW,
-        upW_quant,
-        upA,
-        upB,
-        upS,
-        downW,
-        downW_quant,
-        downA,
-        downB,
-        downS,
-        geglu_exact_forward_kernel,
-        geglu_exact_backward_kernel,
-        inplace,
-        dropout_p,
-        *biases,
-    )
+    if cast is not None:
+        X = X_cast
+        gateW, upW, downW = gateW.to(cast), upW.to(cast), downW.to(cast)
+    skip = _take_skip_down(self) and dropout_p is None and all(b is None for b in biases)
+    if skip:
+        _SKIP_DOWN_TLS.active = True
+    try:
+        out = _apply(
+            LoRA_MLP,
+            X,
+            gateW,
+            gateW_quant,
+            gateA,
+            gateB,
+            gateS,
+            upW,
+            upW_quant,
+            upA,
+            upB,
+            upS,
+            downW,
+            downW_quant,
+            downA,
+            downB,
+            downS,
+            geglu_exact_forward_kernel,
+            geglu_exact_backward_kernel,
+            inplace,
+            dropout_p,
+            *biases,
+            _unsloth_skip_down,
+        )
+    finally:
+        if skip:
+            _SKIP_DOWN_TLS.active = False
     return out
 
 
 from .geglu import geglu_approx_forward_kernel, geglu_approx_backward_kernel
 
 
-def apply_lora_mlp_geglu_approx(self, X):
+def apply_lora_mlp_geglu_approx(
+    self,
+    X,
+    *,
+    _unsloth_skip_down = False,
+):
     projs = (self.gate_proj, self.up_proj, self.down_proj)
     extras = None
+    cast = None
     if not any(
         _has_multiple_active_adapters(proj)
         or _has_active_dora_adapter(proj)
         or _has_activation_fake_quantizer(proj)
         for proj in projs
     ):
-        extras = _lora_dropout_and_bias(projs, X)
+        cast = _autocast_master_dtype(self, projs, X)
+        X_cast = X if cast is None else X.to(cast)
+        if cast is not None or not self.__dict__.get(_BF16_AUTOCAST_ONLY, False):
+            extras = _lora_dropout_and_bias(projs, X_cast)
     if extras is None:
         return self.down_proj(self.act_fn(self.gate_proj(X)) * self.up_proj(X))
     dropout_p, biases = extras
     gateW, gateW_quant, gateA, gateB, gateS = get_lora_parameters(self.gate_proj)
     upW, upW_quant, upA, upB, upS = get_lora_parameters(self.up_proj)
     downW, downW_quant, downA, downB, downS = get_lora_parameters(self.down_proj)
-    out = _apply(
-        LoRA_MLP,
-        X,
-        gateW,
-        gateW_quant,
-        gateA,
-        gateB,
-        gateS,
-        upW,
-        upW_quant,
-        upA,
-        upB,
-        upS,
-        downW,
-        downW_quant,
-        downA,
-        downB,
-        downS,
-        geglu_approx_forward_kernel,
-        geglu_approx_backward_kernel,
-        True,
-        dropout_p,
-        *biases,
-    )
+    if cast is not None:
+        X = X_cast
+        gateW, upW, downW = gateW.to(cast), upW.to(cast), downW.to(cast)
+    skip = _take_skip_down(self) and dropout_p is None and all(b is None for b in biases)
+    if skip:
+        _SKIP_DOWN_TLS.active = True
+    try:
+        out = _apply(
+            LoRA_MLP,
+            X,
+            gateW,
+            gateW_quant,
+            gateA,
+            gateB,
+            gateS,
+            upW,
+            upW_quant,
+            upA,
+            upB,
+            upS,
+            downW,
+            downW_quant,
+            downA,
+            downB,
+            downS,
+            geglu_approx_forward_kernel,
+            geglu_approx_backward_kernel,
+            True,
+            dropout_p,
+            *biases,
+            _unsloth_skip_down,
+        )
+    finally:
+        if skip:
+            _SKIP_DOWN_TLS.active = False
     return out
+
+
+# The fused MLP forwards that take the replay token (block_skip_down_eligible).
+_SKIP_DOWN_MLP_FUNCTIONS = (
+    apply_lora_mlp_swiglu,
+    apply_lora_mlp_geglu_exact,
+    apply_lora_mlp_geglu_approx,
+)
 
 
 class LoRA_QKV(torch.autograd.Function):
@@ -1151,8 +1299,7 @@ class LoRA_QKV(torch.autograd.Function):
     ):
         dtype = X.dtype
 
-        # bitsandbytes 8-bit matmul expects 2D inputs, and TorchInductor/AOTAutograd fails on 3D tensors
-        # during backward, so flatten the sequence dimension explicitly.
+        # bitsandbytes 8-bit matmul needs 2D inputs; Inductor fails on 3D tensors in backward.
         orig_shape = X.shape
         X_for_matmul = X
         if X.dim() == 3:
@@ -1195,7 +1342,6 @@ class LoRA_QKV(torch.autograd.Function):
             del Xd
             masks = (Q_mask, K_mask, V_mask)
 
-        # Restore original shape after matmul
         if len(orig_shape) == 3:
             Q = Q.view(orig_shape[0], orig_shape[1], -1)
             K = K.view(orig_shape[0], orig_shape[1], -1)
@@ -1234,6 +1380,7 @@ class LoRA_QKV(torch.autograd.Function):
     @torch_amp_custom_bwd
     def backward(ctx, dQ, dK, dV):
         QW, QW_quant, QS, KW, KW_quant, KS, VW, VW_quant, VS = ctx.custom_saved_tensors
+        dX_into_X = ctx.inplace and not _is_compiling() and not _graph_retained()
         (
             X,
             QA,
@@ -1287,7 +1434,7 @@ class LoRA_QKV(torch.autograd.Function):
                 (QA, KA, VA),
                 (QB, KB, VB),
                 QS,
-                X if ctx.inplace and not _is_compiling() else None,
+                X if dX_into_X else None,
                 need_A = (need_QA, need_KA, need_VA),
                 need_B = (need_QB, need_KB, need_VB),
             )
@@ -1331,8 +1478,7 @@ class LoRA_QKV(torch.autograd.Function):
             None if mask is None else mask.view(-1, hd) for mask in (Q_mask, K_mask, V_mask)
         )
 
-        # d_QA = X.t() @ (dQ @ QB.t()), d_QB = (QA.t() @ X.t()) @ dQ, both scaled by QS; K and V below are
-        # identical with their own scales.
+        # d_QA = X.t() @ (dQ @ QB.t()), d_QB = (QA.t() @ X.t()) @ dQ, scaled by QS; K, V alike.
         d_QA, d_QB = _lora_AB_grads(X, Q_mask, Q_p, q_dB, QA, QB, dQ, QS, need_QA, need_QB)
         d_KA, d_KB = _lora_AB_grads(X, K_mask, K_p, k_dB, KA, KB, dK, KS, need_KA, need_KB)
         d_VA, d_VB = _lora_AB_grads(X, V_mask, V_p, v_dB, VA, VB, dV, VS, need_VA, need_VB)
@@ -1342,13 +1488,10 @@ class LoRA_QKV(torch.autograd.Function):
         d_KBias = _lora_bias_grad(dK, KS) if K_has_bias else None
         d_VBias = _lora_bias_grad(dV, VS) if V_has_bias else None
 
-        # Combine the per-projection derivatives into dX.
         if has_fp8_dgrad(QW_quant):
             dX = QW_quant.dgrad(dQ, QW)
         else:
-            dX = _base_dgrad(
-                dQ, QW, QW_quant, out = X if ctx.inplace and not _is_compiling() else None
-            )
+            dX = _base_dgrad(dQ, QW, QW_quant, out = X if dX_into_X else None)
             del QW
         _add_lora_dX(dX, q_dB, QA, QS, Q_mask, Q_p)
 
@@ -1398,19 +1541,26 @@ def apply_lora_qkv(
 ):
     projs = (self.q_proj, self.k_proj, self.v_proj)
     extras = None
+    cast = None
     if not any(
         _has_multiple_active_adapters(proj)
         or _has_active_dora_adapter(proj)
         or _has_activation_fake_quantizer(proj)
         for proj in projs
     ):
-        extras = _lora_dropout_and_bias(projs, X)
+        cast = _autocast_master_dtype(self, projs, X)
+        X_cast = X if cast is None else X.to(cast)
+        if cast is not None or not self.__dict__.get(_BF16_AUTOCAST_ONLY, False):
+            extras = _lora_dropout_and_bias(projs, X_cast)
     if extras is None:
         return self.q_proj(X), self.k_proj(X), self.v_proj(X)
     dropout_p, biases = extras
     QW, QW_quant, QA, QB, QS = get_lora_parameters(self.q_proj)
     KW, KW_quant, KA, KB, KS = get_lora_parameters(self.k_proj)
     VW, VW_quant, VA, VB, VS = get_lora_parameters(self.v_proj)
+    if cast is not None:
+        X = X_cast
+        QW, KW, VW = QW.to(cast), KW.to(cast), VW.to(cast)
     Q, K, V = _apply(
         LoRA_QKV,
         X,
@@ -1554,19 +1704,74 @@ class LoRA_W(torch.autograd.Function):
 
 def apply_lora_o(self, X):
     extras = None
+    cast = None
     if not (
         _has_multiple_active_adapters(self.o_proj)
         or _has_active_dora_adapter(self.o_proj)
         or _has_activation_fake_quantizer(self.o_proj)
     ):
-        extras = _lora_dropout_and_bias((self.o_proj,), X)
+        cast = _autocast_master_dtype(self, (self.o_proj,), X)
+        X_cast = X if cast is None else X.to(cast)
+        if cast is not None or not self.__dict__.get(_BF16_AUTOCAST_ONLY, False):
+            extras = _lora_dropout_and_bias((self.o_proj,), X_cast)
     if extras is None:
         return self.o_proj(X)
     dropout_p, (bias,) = extras
     OW, OW_quant, OA, OB, OS = get_lora_parameters(self.o_proj)
+    if cast is not None:
+        X = X_cast
+        OW = OW.to(cast)
     if dropout_p is None and bias is None:
         return _apply(LoRA_W, X, OW, OW_quant, OA, OB, OS)
     return _apply(LoRA_W, X, OW, OW_quant, OA, OB, OS, dropout_p and dropout_p[0], bias)
+
+
+FROZEN_BASE_FUSED_STATS = {"fused": 0}
+
+
+def frozen_base_fused_enabled():
+    # Read at attach time (enable_fp8_lora), not import: UNSLOTH_FROZEN_BASE_FUSED=0 installs nothing.
+    return os.environ.get("UNSLOTH_FROZEN_BASE_FUSED", "1") != "0"
+
+
+def frozen_base_lora_forward(proj, x, args, kwargs):
+    """PEFT lora.Linear forward for a base on the fp8 / int8 frozen-base GEMMs: the same fused LoRA_W op
+    FastLanguageModel's projections run (base GEMM with the LoRA term in its epilogue, fused input gradient).
+    unsloth_zoo's compiled PEFT forward calls it first; None means it cannot run here and PEFT's forward runs."""
+    if args or kwargs:
+        return None
+    if not TRACE_LORA_FUNCTIONS and _is_compiling():
+        # Before torch 2.11 LoRA_W runs Dynamo-disabled (_apply): a graph break the unfused path does not have.
+        return None
+    if getattr(proj.base_layer, "_unsloth_fp8_lora", None) is None:
+        return None
+    if (
+        _has_multiple_active_adapters(proj)
+        or _has_active_dora_adapter(proj)
+        or _has_activation_fake_quantizer(proj)
+    ):
+        return None
+    extras = _lora_dropout_and_bias((proj,), x)
+    if extras is None:
+        return None
+    dropout_p, (bias,) = extras
+    W, W_quant, A, B, S = get_lora_parameters(proj)
+    if W_quant is None or x.dtype != W.dtype:
+        return None
+    shape = x.shape
+    X = (
+        x if x.dim() == 3 else x.reshape(1, -1, shape[-1])
+    )  # LoRA_W's backward reads (batch, seq, hidden)
+    if not _is_compiling():
+        FROZEN_BASE_FUSED_STATS["fused"] += 1
+    if dropout_p is None and bias is None:
+        out = _apply(LoRA_W, X, W, W_quant, A, B, S)
+    else:
+        out = _apply(LoRA_W, X, W, W_quant, A, B, S, dropout_p and dropout_p[0], bias)
+    base_bias = proj.base_layer.bias
+    if base_bias is not None:
+        out = out + base_bias.to(out.dtype)
+    return out if x.dim() == 3 else out.reshape(*shape[:-1], out.shape[-1])
 
 
 IDENTITY_DROPOUT = torch.nn.Identity
@@ -1587,7 +1792,6 @@ def fast_lora_forward(self, x: torch.Tensor, *args, **kwargs) -> torch.Tensor:
     elif self.merged:
         result = self.base_layer(x, *args, **kwargs)
     else:
-        # Fastpath
         if len(self.active_adapters) == 1:
             active_adapter = self.active_adapters[0]
             if active_adapter not in self.lora_A.keys():
