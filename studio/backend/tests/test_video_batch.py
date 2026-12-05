@@ -225,15 +225,11 @@ def _frames(saved, video_id):
 # ---- numerics on a tiny real pipeline ----------------------------------------------------------
 
 
-def _gemm_is_batch_invariant() -> bool:
-    """Whether this CPU's float32 linear gives a row the same bytes alone as stacked with another row. arm64
-    macOS / Windows torch rounds by batch size, so a batched clip's final frames can differ in the last bits there."""
-    import torch
-
-    gen = torch.Generator().manual_seed(0)
-    x = torch.randn(2, 64, 256, generator = gen)
-    w = torch.randn(256, 256, generator = gen)
-    return torch.equal(torch.nn.functional.linear(x, w)[:1], torch.nn.functional.linear(x[:1], w))
+def _frames_are_exact_here() -> bool:
+    """arm64 torch rounds float32 GEMMs by batch size, so a batched clip's final frames can differ from its solo
+    render in the last bits there; x86 gives the same bytes."""
+    import platform
+    return platform.machine().lower() in ("x86_64", "amd64")
 
 
 def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, saved):
@@ -293,7 +289,7 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
             batch_prompts[row : row + 1], solo_prompts
         ), f"{solo}: prompt embedding differs"
     assert (_frames(saved, "solo-cat") != _frames(saved, "solo-dog")).any()
-    if _gemm_is_batch_invariant():
+    if _frames_are_exact_here():
         assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
         assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
     # One denoiser call per step and guidance branch holds both clips; each clip decodes alone.
