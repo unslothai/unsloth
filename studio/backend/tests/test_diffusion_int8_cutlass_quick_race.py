@@ -178,6 +178,11 @@ def test_the_deferred_unit_races_in_the_quick_scope(monkeypatch):
     assert seen == [True] and not cut.quick_on()
 
 
+def _cut_dicts():
+    """Every per-device ``_CUT_*`` dict of the gemm module (``test_diffusion_int8_state_resets``)."""
+    return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)]
+
+
 def _units(
     n,
     s,
@@ -296,7 +301,7 @@ def test_an_image_load_s_race_runs_eagerly(monkeypatch):
     try:
         g8._plan_or_defer(7, [object()], True, False, None)
     finally:
-        for d in (g8._CUT_DEFER_KEYS, g8._CUT_LIVE_LATER, g8._CUT_PLAN, g8._CUT_MIX):
+        for d in _cut_dicts():
             d.pop(7, None)
     assert got["eager"] == (7, got["owner"])
 
@@ -339,7 +344,7 @@ def test_a_stopped_quick_unit_keeps_its_finished_race_points(monkeypatch):
         scale = torch.ones(64, 1, dtype = torch.bfloat16)
 
     rec = ("v2", None, None, W(), True)
-    for d in (g8._CUT_PLAN, g8._CUT_DONE, g8._CUT_RACES, g8._CUT_CKEY):
+    for d in _cut_dicts():
         d.pop(0, None)
     try:
         with cut.quick_scope():
@@ -351,7 +356,7 @@ def test_a_stopped_quick_unit_keeps_its_finished_race_points(monkeypatch):
         assert raced == [512, 4096] and list(plan.values()) == [{512: 1, 4096: 1}]
         assert g8._CUT_PARTIAL == {}
     finally:
-        for d in (g8._CUT_PLAN, g8._CUT_DONE, g8._CUT_RACES, g8._CUT_CKEY, g8._CUT_FAMILY):
+        for d in _cut_dicts():
             d.pop(0, None)
 
 
