@@ -7422,6 +7422,7 @@ class DiffusionBackend:
         on once it ends and Studio stays idle. ``kind``: renders of one kind the race's render check compares (only
         with CUDA graphs, whose re-record is what switches kernels)."""
         batch_idle_race.render_begin()
+        completed = False  # a cancelled or failed render is no timing sample
         try:
             state = self._state
             graphs = bool(getattr(state, "cuda_graphs", ())) if state is not None else False
@@ -7440,9 +7441,10 @@ class DiffusionBackend:
                         )
             with int8_defer.allow():
                 yield
+            completed = not (cancel is not None and cancel.is_set())
         finally:
             try:
-                int8_defer.render_end(busy = self._bg_compile_running)
+                int8_defer.render_end(busy = self._bg_compile_running, timed = completed)
             finally:
                 batch_idle_race.render_end()
 
@@ -17900,6 +17902,7 @@ class DiffusionBackend:
                     steps,
                     guidance,
                     init_image is not None,
+                    strength if init_image is not None else None,
                     mask_image is not None,
                     bool(reference_images),
                     upscale,

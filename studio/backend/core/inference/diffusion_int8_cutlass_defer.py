@@ -385,7 +385,7 @@ def _check_holds() -> bool:
     return not any(len(v) >= _CHECK_RENDERS for v in _CHECK["t"].values())
 
 
-def _check_end(busy: Optional[Callable[[], bool]]) -> Optional[tuple]:
+def _check_end(busy: Optional[Callable[[], bool]], timed: bool = True) -> Optional[tuple]:
     """Caller holds ``_COND``, outermost render end: time it; returns (fn, keep, triton_s, cutlass_s) once decided."""
     if not _CHECK["on"]:
         return None
@@ -402,10 +402,9 @@ def _check_end(busy: Optional[Callable[[], bool]]) -> Optional[tuple]:
     except Exception:  # noqa: BLE001
         busy_now = True
     if busy_now and _CHECK["phase"] == "t":
-        _CHECK[
-            "t"
-        ].clear()  # a background compile changes what a render runs: earlier Triton samples are stale
-    if key is None or t0 is None or skip or busy_now:
+        # a background compile changes what a render runs: earlier Triton samples are stale
+        _CHECK["t"].clear()
+    if key is None or t0 is None or skip or busy_now or not timed:
         return None
     side = _CHECK[_CHECK["phase"]]
     side.setdefault(key, []).append(time.perf_counter() - t0)
@@ -671,14 +670,15 @@ def request_refresh() -> None:
             _STATE["refresh"] = True
 
 
-def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
-    """A render ended: the race may start once idle (``idle_seconds``), or now if ``_starved``."""
+def render_end(busy: Optional[Callable[[], bool]] = None, timed: bool = True) -> None:
+    """A render ended: the race may start once idle (``idle_seconds``), or now if ``_starved``. ``timed=False``: it
+    was cancelled or failed, no sample for the render check."""
     drained = None
     hooks: list = []
     checked = None
     with _COND:
         if _STATE["active"] <= 1:
-            checked = _check_end(busy)
+            checked = _check_end(busy, timed)
             if (
                 _CHECK["on"]
                 and _STATE["staged"]

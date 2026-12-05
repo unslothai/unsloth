@@ -751,3 +751,19 @@ def test_triton_samples_from_before_a_background_compile_are_dropped(monkeypatch
     time.sleep(0.02)
     defer.render_end(busy = busy)
     assert defer._CHECK["t"] == {}
+
+
+def test_a_cancelled_render_is_no_sample(monkeypatch):
+    """A stopped or failed render still ends (``finally``): its short wall time must not make faster winners lose."""
+    verdicts = _checked_race(monkeypatch)
+    on_cutlass = False
+    for r in range(10):
+        refresh = defer.render_begin(key = "1024x1024x4")
+        if refresh:
+            on_cutlass = not on_cutlass
+        aborted = r == 2 and not on_cutlass
+        time.sleep(0.005 if aborted else (0.06 if on_cutlass else 0.09))
+        defer.render_end(timed = not aborted)
+        time.sleep(0.01)
+    assert len(verdicts) == 1 and verdicts[0][0] is True, verdicts
+    assert verdicts[0][1] > 0.08, verdicts
