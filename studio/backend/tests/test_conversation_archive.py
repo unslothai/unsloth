@@ -4911,6 +4911,23 @@ def test_recap_resolution_stays_linear_in_a_long_tool_history(request_text, call
     assert sum(len(group) for group in groups) == len(branch)
 
 
+def test_plain_pair_reconciliation_stays_linear_in_a_long_chat():
+    import time
+
+    branch = []
+    for turn in range(9600):
+        branch += [
+            {"role": "user", "content": f"Question {turn}."},
+            {"role": "assistant", "content": f"Answer {turn}."},
+        ]
+
+    started = time.perf_counter()
+    groups = list(conversation_archive._evicted_groups(branch, branch))
+
+    assert time.perf_counter() - started < 1.0
+    assert groups == [branch[index : index + 2] for index in range(0, len(branch), 2)]
+
+
 @pytest.mark.parametrize("restated", [False, True, "with_exchange", "in_live_branch"])
 @pytest.mark.parametrize("retry_sibling", [False, True])
 def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(

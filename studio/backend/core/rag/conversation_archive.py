@@ -834,8 +834,17 @@ def _evicted_groups(
     branch = list(branch or ())
     positions = {id(message): index for index, message in enumerate(branch)}
 
+    equal: Optional[dict[str, list[int]]] = None
+
     def last_equal(message: dict, before: int) -> Optional[int]:
-        return next((i for i in range(before - 1, -1, -1) if branch[i] == message), None)
+        nonlocal equal
+        if equal is None:
+            equal = {}
+            for position, other in enumerate(branch):
+                equal.setdefault(_message_key(other), []).append(position)
+        found = equal.get(_message_key(message), [])
+        at = bisect.bisect_left(found, before)
+        return found[at - 1] if at else None
 
     recaps: Optional[dict[str, list[tuple[int, int]]]] = None
 
