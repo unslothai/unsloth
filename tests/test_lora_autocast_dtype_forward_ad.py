@@ -253,3 +253,16 @@ def test_compiled_decode_forward_ad_keeps_the_input_dtype():
     expected = dx.float() @ _effective_weight(proj).t()
     rel = ((tangent.float() - expected).norm() / expected.norm()).item()
     assert rel < 2e-2, rel
+
+
+def test_compiled_meta_matmul_lora():
+    # Compiled too, is_autocast_enabled("meta") raises: the availability check must stay on the traced path.
+    proj = _lora(torch.bfloat16).to("meta")
+    W, A, B = proj.base_layer.weight, proj.lora_A["default"].weight, proj.lora_B["default"].weight
+    x = torch.empty(5, 64, dtype = torch.bfloat16, device = "meta")
+    torch._dynamo.reset()
+    f = torch.compile(
+        lambda t: U.matmul_lora(t, W, None, A, B, 1.0), fullgraph = True, backend = "aot_eager"
+    )
+    with torch.no_grad():
+        assert f(x).shape == (5, 64)

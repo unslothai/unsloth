@@ -2435,10 +2435,10 @@ def _autocast_available(device_type):
 def _lora_16bit_autocast_swap(X, W, W_quant):
     """bf16 X under an fp16 autocast, base weight in bf16. An fp16 X keeps the bf16 autocast: its range holds a base
     product past fp16's before the LoRA term cancels it."""
-    # Meta and other devices without autocast raise in is_autocast_enabled (traced tensors are on real devices).
+    # Meta and other devices without autocast raise in is_autocast_enabled, eager and compiled.
     if (
         X.dtype is not torch.bfloat16
-        or not (_is_compiling() or _autocast_available(X.device.type))
+        or not _autocast_available(X.device.type)
         or not _shim_autocast_mismatch(X)
     ):
         return False
