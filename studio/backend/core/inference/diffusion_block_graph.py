@@ -595,6 +595,7 @@ class BlockGraph:
         from .diffusion_cuda_graph import (
             CaptureRefused,
             _capturing,
+            capture_stream_idle,
             refuse_if_exhausted,
             retire_failed_capture,
         )
@@ -624,6 +625,7 @@ class BlockGraph:
             with torch.cuda.stream(stream):
                 with _capturing():
                     before = torch.cuda.memory_reserved()
+                    own_stream = stream if capture_stream_idle(stream) else None
                     try:
                         # Inside the try: a capture_begin that raised after taking the pool is abandoned too.
                         graph.capture_begin(pool = pool, capture_error_mode = "thread_local")
@@ -639,7 +641,7 @@ class BlockGraph:
                             graph.capture_end()
                     except BaseException as exc:
                         # Later blocks record into a fresh pool; this one stays with the graphs already in it.
-                        retire_failed_capture(graph, pool, exc)
+                        retire_failed_capture(graph, pool, exc, stream = own_stream)
                         if self.shared.pool == pool:
                             self.shared.pool = None
                         raise
@@ -1071,6 +1073,7 @@ class SegmentGraph:
             CaptureRefused,
             _capturing,
             capture_device,
+            capture_stream_idle,
             note_capture,
             refuse_if_exhausted,
             retire_failed_capture,
@@ -1096,6 +1099,7 @@ class SegmentGraph:
             with torch.cuda.stream(stream):
                 with _capturing():
                     before = torch.cuda.memory_reserved()
+                    own_stream = stream if capture_stream_idle(stream) else None
                     try:
                         graph.capture_begin(pool = pool, capture_error_mode = "thread_local")
                         try:
@@ -1103,7 +1107,7 @@ class SegmentGraph:
                         finally:
                             graph.capture_end()
                     except BaseException as exc:
-                        retire_failed_capture(graph, pool, exc)
+                        retire_failed_capture(graph, pool, exc, stream = own_stream)
                         if self.shared.pool == pool:
                             self.shared.pool = None
                         raise
