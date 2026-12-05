@@ -251,7 +251,8 @@ export function RewardEditorDialog({
             weight: 1,
           },
         ],
-        reference,
+        // An empty reference is a missing one, as in the tester below the reward list.
+        reference: reference || null,
       },
     ],
     completion,

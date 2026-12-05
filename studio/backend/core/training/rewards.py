@@ -673,6 +673,9 @@ def score_rule(
             )
         else:
             hit = _match(rule["pattern"], text, explanation = explanation)
+        if hit and explanation is not None:
+            # The stripped retry matched, so the timeout its first attempt recorded no longer holds.
+            explanation.pop("reason", None)
         return done(
             rule["score"]["match" if hit else "miss"],
             "matched" if hit else "not_matched",

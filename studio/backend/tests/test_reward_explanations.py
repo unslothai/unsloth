@@ -176,6 +176,25 @@ def test_regex_timeout_is_not_reported_as_an_ordinary_mismatch(monkeypatch):
     assert result["explanation"]["reason"] == "regex_timeout"
 
 
+def test_a_retry_that_matches_after_a_timeout_is_reported_as_a_match(monkeypatch):
+    reward = spec("type: regex\npattern: a+\nscore: {match: 1, miss: -1}")
+    compiled = rewards._rx.compile("a+")
+
+    class TimesOutOnce:
+        calls = 0
+
+        def fullmatch(self, text, **kwargs):
+            TimesOutOnce.calls += 1
+            if TimesOutOnce.calls == 1:
+                raise TimeoutError
+            return compiled.fullmatch(text)
+
+    monkeypatch.setattr(rewards._rx, "compile", lambda *args, **kwargs: TimesOutOnce())
+    [result] = rewards.preview_scores([reward], " aa ", explain = True)
+    assert result["score"] == 1
+    assert result["explanation"]["reason"] == "matched"
+
+
 def test_preview_api_explanations_are_optional_and_weights_are_unchanged(tmp_path, monkeypatch):
     monkeypatch.setattr(rewards, "_user_root", lambda: tmp_path / "rewards")
     app = FastAPI()
