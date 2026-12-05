@@ -936,9 +936,27 @@ def _gguf_int8_mode(value):
 
 
 _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
-# Measured faster with loss parity: sm_89 (L4, Qwen3-4B Q4_K_M: 1.30x per step, packed A/A spread 2.2%). T4 was
-# within its A/A noise; other classes are unmeasured.
-_GGUF_INT8_AUTO_CAPS = {(8, 9)}
+# Measured faster with loss parity (Qwen3-4B Q4_K_M, bs 2 x 1536): sm_89 L4 1.30x and RTX 4090 1.65x per step, sm_86
+# RTX 3090 1.67x. True = any card of the class, False = GeForce only (the RTX 3090 was the only sm_86 card timed; the
+# same classes as the 16-bit int8 LoRA base's automatic rule). T4 was within its A/A noise; others are unmeasured.
+_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False}
+
+
+def _gguf_int8_auto_class_ok(device):
+    try:
+        capability = tuple(torch.cuda.get_device_capability(device))
+    except Exception:
+        return False
+    any_card = _GGUF_INT8_AUTO_CAPS.get(capability)
+    if any_card is None:
+        return False
+    if any_card:
+        return True
+    try:
+        from .float8_training import _is_geforce
+        return bool(_is_geforce(torch.device(device).index or 0))
+    except Exception:
+        return False
 
 
 def _gguf_int8_auto_margin(device):
@@ -1019,13 +1037,7 @@ def prepare_gguf_int8(model):
     if _GGUF_LORA_INT8_AUTO:
         measured = []
         for base in bases:
-            try:
-                capability = tuple(
-                    torch.cuda.get_device_capability(base._parameters["weight_packed"].device)
-                )
-            except Exception:
-                capability = None
-            if capability in _GGUF_INT8_AUTO_CAPS:
+            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False
@@ -1077,7 +1089,8 @@ def prepare_gguf_int8(model):
     if _GGUF_LORA_INT8_AUTO:
         print(
             f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB), "
-            "measured 1.3x faster training on L4. UNSLOTH_GGUF_LORA_INT8=0 keeps the packed path."
+            "measured 1.3-1.7x faster training (L4, RTX 4090, RTX 3090). UNSLOTH_GGUF_LORA_INT8=0 keeps the "
+            "packed path."
         )
     else:
         print(
