@@ -2504,6 +2504,20 @@ class TestBlankDraftDepth:
         assert (blank.total_bytes - zero.total_bytes) // per_copy in (2, 3)
         assert blank.gpu_bytes > zero.gpu_bytes
 
+    def test_target_share_goes_through_the_replay_aware_helper(self, config, hybrid, monkeypatch):
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        calls = []
+        real = LlamaCppBackend._target_spec_state_bytes
+
+        def spy(self, n_parallel, n_max):
+            calls.append((sys._getframe(1).f_code.co_name, n_parallel, n_max))
+            return real(self, n_parallel, n_max)
+
+        monkeypatch.setattr(LlamaCppBackend, "_target_spec_state_bytes", spy)
+        self._priced(config, hybrid, spec_draft_n_max = 3)
+        assert ("_gguf_memory_breakdown", 4, 3) in calls
+
     def test_an_explicit_depth_still_wins(self, config, hybrid):
         zero = self._priced(config, hybrid, spec_draft_n_max = 0)
         one = self._priced(config, hybrid, spec_draft_n_max = 1)

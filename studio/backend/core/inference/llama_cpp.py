@@ -8393,6 +8393,22 @@ _NEXTN_SKIPPED_WITHOUT_MTP_ARCHS = frozenset(
 )
 # qwen35 loaded NextN unconditionally before b10212 (llama.cpp 82dbc4f017).
 _NEXTN_SKIP_MIN_BUILD = {"qwen35": 10212, "qwen35moe": 10212}
+# From b12676 llama.cpp replays these targets' pending tokens: no per-draft-token rollback copies.
+_RS_REPLAY_ARCHS = frozenset(
+    {
+        "qwen35",
+        "qwen35moe",
+        "qwen4exp",
+        "clover_moe",
+        "kimi-k3",
+        "kimi-k31",
+        "glm5-next",
+        "glm5next",
+        "bailingmoe3",
+        "raon1",
+    }
+)
+_RS_REPLAY_MIN_BUILD = 12676
 # --tensor-read-lazy predates ggml-org/llama.cpp#27969; a build reads only its own spelling.
 _LAZY_MODE_SPELLINGS: dict[str, tuple[frozenset[str], str]] = {
     "--lazy-mode": (frozenset({"-lzm", "--lazy-mode"}), "LLAMA_ARG_LAZY_MODE"),
@@ -9836,6 +9852,7 @@ class LlamaCppBackend:
         self._ssm_state_size: Optional[int] = None
         self._ssm_group_count: Optional[int] = None
         self._ssm_conv_kernel: Optional[int] = None
+        self._ssm_time_step_rank: Optional[int] = None
         self._kda_head_dim: Optional[int] = None
         self._gguf_general_name: Optional[str] = None
         # Last N layers reuse earlier KV (Gemma 3n / Gemma 4 shared_kv_layers).
@@ -12767,6 +12784,50 @@ class LlamaCppBackend:
             result = None
         self._gguf_tensor_table_cache = (key, result)
         return result
+
+    def _target_keeps_rollback_copies(self) -> bool:
+        """False when the build replays a GDN target's pending tokens; an unknown build keeps the copies."""
+        if getattr(self, "_architecture", None) not in _RS_REPLAY_ARCHS:
+            return True
+        try:
+            build = self.probe_build_number()
+        except Exception:  # noqa: BLE001
+            build = None
+        return build is None or build < _RS_REPLAY_MIN_BUILD
+
+    def _target_spec_state_bytes(self, n_parallel: int, n_max: int) -> int:
+        """Target recurrent state speculation adds: n_max rollback copies, or a replay build's pending conv columns."""
+        if not n_max or n_max <= 0:
+            return 0
+        if self._target_keeps_rollback_copies():
+            return self._rollback_state_bytes(n_parallel) * n_max
+        return self._rs_replay_pending_bytes(n_parallel, n_max)
+
+    def _rs_replay_pending_bytes(self, n_parallel: int, n_max: int) -> int:
+        """Replay keeps n_max + 1 pending tokens per slot (llama-memory-recurrent.cpp, n_pend):
+        conv columns plus the k, v, gate and beta rows (spk, spv, spgb), all f32."""
+        if n_max <= 0:
+            return 0
+        dims = self._mamba_state_dims()
+        if dims is not None:
+            n_recurrent, conv_channels = dims[0], dims[1]
+            d_inner = int(self._ssm_inner_size or 0)
+            n_k = (conv_channels - d_inner) // 2
+            d_state = int(self._ssm_state_size or 0)
+            # ssm.time_step_rank is the v-head count; GDN v heads are d_state wide.
+            n_gb = int(
+                getattr(self, "_ssm_time_step_rank", None) or (d_inner // d_state if d_state else 0)
+            )
+            per_token = conv_channels + n_k + d_inner + 2 * n_gb
+        elif self._recurrent_state_bytes(1) > 0:
+            # KDA layout (Kimi): q, k, v convolutions; k, v and a per-key-dim gate and beta.
+            n_recurrent = sum(
+                1 for i in range(self._n_layers) if self._kv_heads_for_layer(i, 1) == 0
+            )
+            per_token = 7 * (self._n_heads or 1) * self._kda_head_dim
+        else:
+            return 0
+        return int(n_recurrent * per_token * (n_max + 1) * 4 * max(1, n_parallel))
 
     def _unloaded_nextn_bytes(
         self,
@@ -20431,12 +20492,8 @@ class LlamaCppBackend:
             if n_kv == 0 and not (i < len(ffn) and ffn[i] > 0)
         )
 
-    def _mamba_recurrent_state_bytes(
-        self,
-        n_parallel: int = 1,
-        n_rs_seq: int = 0,
-    ) -> int:
-        """Under MTP each sequence keeps --spec-draft-n-max rollback states: 1 + n_rs_seq times the base."""
+    def _mamba_state_dims(self) -> Optional[tuple[int, int, int, int]]:
+        """(recurrent layers, conv channels, d_conv, n_embd_s) of a hybrid Mamba target, or None."""
         n_layers_raw = getattr(self, "_n_layers", None)
         d_inner_raw = getattr(self, "_ssm_inner_size", None)
         d_state_raw = getattr(self, "_ssm_state_size", None)
@@ -20453,7 +20510,7 @@ class LlamaCppBackend:
                 d_conv_raw,
             )
         ) or (fai_raw is not None and n_group_raw is None):
-            return 0
+            return None
         # Exclude embedded MTP blocks: llama.cpp keeps them out of the target's n_layer.
         n_layers = max(
             0,
@@ -20466,13 +20523,24 @@ class LlamaCppBackend:
         else:
             n_recurrent = self._ssm_recurrent_layer_count(n_layers)
         if n_recurrent == 0:
-            return 0
+            return None
         d_inner = int(d_inner_raw or 0)
         d_state = int(d_state_raw or 0)
         n_group = int(n_group_raw or 0)
         d_conv = int(d_conv_raw or 0)
-        n_embd_r = max(0, d_conv - 1) * (d_inner + 2 * n_group * d_state)
-        n_embd_s = d_state * d_inner
+        return n_recurrent, d_inner + 2 * n_group * d_state, d_conv, d_state * d_inner
+
+    def _mamba_recurrent_state_bytes(
+        self,
+        n_parallel: int = 1,
+        n_rs_seq: int = 0,
+    ) -> int:
+        """Under MTP each sequence keeps --spec-draft-n-max rollback states: 1 + n_rs_seq times the base."""
+        dims = self._mamba_state_dims()
+        if dims is None:
+            return 0
+        n_recurrent, conv_channels, d_conv, n_embd_s = dims
+        n_embd_r = max(0, d_conv - 1) * conv_channels
         return int(
             n_recurrent * (n_embd_r + n_embd_s) * 4 * max(1, n_parallel) * max(1, 1 + n_rs_seq)
         )
@@ -20964,7 +21032,7 @@ class LlamaCppBackend:
         # target_rollback decides, not drafter_path.
         target_recurrent_copies = 0
         if target_rollback and spec_draft_n_max > 0:
-            target_recurrent_copies = self._rollback_state_bytes(n_parallel) * spec_draft_n_max
+            target_recurrent_copies = self._target_spec_state_bytes(n_parallel, spec_draft_n_max)
         spec_compute = self._mtp_draft_compute_bytes(
             n_ctx,
             drafter_path = drafter_path,
@@ -21084,7 +21152,7 @@ class LlamaCppBackend:
             (n_parallel, ubatch + 256),
         )
         scales_with_n_max = bool(
-            target_rollback and n_max and self._rollback_state_bytes(n_parallel) > 0
+            target_rollback and n_max and self._target_spec_state_bytes(n_parallel, n_max) > 0
         )
         return (
             f"MTP reserve: {reserve_bytes / (1024**3):.2f} GB "
@@ -22676,6 +22744,7 @@ class LlamaCppBackend:
         self._ssm_state_size = None
         self._ssm_group_count = None
         self._ssm_conv_kernel = None
+        self._ssm_time_step_rank = None
         self._kda_head_dim = None
         self._gguf_general_name = None
         self._shared_kv_layers = None
@@ -22813,6 +22882,7 @@ class LlamaCppBackend:
                                         f"{arch}.ssm.state_size": "ssm_state_size",
                                         f"{arch}.ssm.group_count": "ssm_group_count",
                                         f"{arch}.ssm.conv_kernel": "ssm_conv_kernel",
+                                        f"{arch}.ssm.time_step_rank": "ssm_time_step_rank",
                                         f"{arch}.kda.head_dim": "kda_head_dim",
                                         f"{arch}.nextn_predict_layers": "nextn_predict_layers",
                                         f"{arch}.attn_res.block_size": "attn_res_block_size",
@@ -29706,7 +29776,7 @@ class LlamaCppBackend:
                         ) -> int:
                             if _n <= 0:
                                 return 0
-                            rollback = self._rollback_state_bytes(_np) * _n if _rollback else 0
+                            rollback = self._target_spec_state_bytes(_np, _n) if _rollback else 0
                             return rollback + self._spec_verify_rows_bytes(_np, _n)
 
                         mtp_overhead_fn = (
@@ -32389,8 +32459,8 @@ class LlamaCppBackend:
                             _sidecar_reserve_ctx, n_parallel, _effective_ubatch
                         )
                         if _target_rollback and _mtp_eff_n_max:
-                            _sidecar_only_bytes -= (
-                                self._rollback_state_bytes(n_parallel) * _mtp_eff_n_max
+                            _sidecar_only_bytes -= self._target_spec_state_bytes(
+                                n_parallel, _mtp_eff_n_max
                             )
                         # Unsized sidecar: flat fraction, or fitter spends it on target layers
                         _sidecar_flat_mib = 0
@@ -39437,6 +39507,7 @@ class LlamaCppBackend:
             self._ssm_state_size = None
             self._ssm_group_count = None
             self._ssm_conv_kernel = None
+            self._ssm_time_step_rank = None
             self._kda_head_dim = None
             self._shared_kv_layers = None
             self._nextn_predict_layers = None
