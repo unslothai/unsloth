@@ -2948,9 +2948,10 @@ function GgufVariantExpander({
   );
   // Image GGUFs on a CPU-only host or a Mac render through sd.cpp / MLX, where Q8_0 keeps accuracy for little speed:
   // recommend the accuracy-first ladder there. A torch GPU host, and Video, keep the repo default.
-  const platformDeviceType = usePlatformStore((s) => s.deviceType);
+  // deviceType is the browser's guess until the server answers, so a Mac browser on a remote GPU host must wait.
+  const hostIsMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
   const hostQuantLadder =
-    diffusionLoad && imageLoad && (platformDeviceType === "mac" || !((gpuGb ?? 0) > 0));
+    diffusionLoad && imageLoad && (hostIsMac || !((gpuGb ?? 0) > 0));
   const effectiveRecommendedByGroup = useMemo(
     () =>
       recommendedQuantByGroup(variantGroups, defaultVariant, {

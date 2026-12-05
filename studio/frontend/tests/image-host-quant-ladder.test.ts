@@ -63,26 +63,26 @@ const recommended = (variants: typeof klein, repoId: string, budget: Budget) => 
 ];
 
 test("a roomy CPU-only host gets Q6_K for image GGUFs, and Q8_0 for FLUX.2 klein 4B", () => {
-  assert.deepEqual(recommended(zimage, ZIMAGE, cpuHost(24)), ["Q6_K"]);
-  assert.deepEqual(recommended(q21, Q21, cpuHost(24)), ["Q6_K"]);
+  assert.deepEqual(recommended(zimage, ZIMAGE, cpuHost(26)), ["Q6_K"]);
+  assert.deepEqual(recommended(q21, Q21, cpuHost(26)), ["Q6_K"]);
   // klein's Q6_K misses the accuracy bar, so its ladder is Q8_0 alone.
-  assert.deepEqual(recommended(klein, KLEIN, cpuHost(24)), ["Q8_0"]);
+  assert.deepEqual(recommended(klein, KLEIN, cpuHost(26)), ["Q8_0"]);
   // The repo id is matched case-insensitively.
-  assert.deepEqual(recommended(klein, KLEIN.toLowerCase(), cpuHost(24)), ["Q8_0"]);
+  assert.deepEqual(recommended(klein, KLEIN.toLowerCase(), cpuHost(26)), ["Q8_0"]);
 });
 
 test("a roomy Mac gets the same ladder", () => {
-  assert.deepEqual(recommended(klein, KLEIN, macHost(16)), ["Q8_0"]);
+  assert.deepEqual(recommended(klein, KLEIN, macHost(18)), ["Q8_0"]);
   assert.deepEqual(recommended(zimage, ZIMAGE, macHost(32)), ["Q6_K"]);
 });
 
-test("a rung needs room for twice its weights, else the repo default stays", () => {
-  // Z-Image Q6_K: 2 x 5.02 = 10.04 GiB against 0.7 x 15 = 10.5 fits, 0.7 x 14 = 9.8 does not.
-  assert.deepEqual(recommended(zimage, ZIMAGE, cpuHost(15)), ["Q6_K"]);
-  assert.deepEqual(recommended(zimage, ZIMAGE, cpuHost(14)), ["Q4_K_M"]);
-  // klein Q8_0: 2 x 4.0 = 8.0 against 0.7 x 12 = 8.4 fits, 0.7 x 11 = 7.7 does not (no fallback to its Q6_K).
-  assert.deepEqual(recommended(klein, KLEIN, cpuHost(12)), ["Q8_0"]);
-  assert.deepEqual(recommended(klein, KLEIN, cpuHost(11)), ["Q4_K_M"]);
+test("a rung needs room for three times its weights, else the repo default stays", () => {
+  // Z-Image Q6_K: 3 x 5.02 = 15.06 GiB against 0.7 x 22 = 15.4 fits, 0.7 x 21 = 14.7 does not.
+  assert.deepEqual(recommended(zimage, ZIMAGE, cpuHost(22)), ["Q6_K"]);
+  assert.deepEqual(recommended(zimage, ZIMAGE, cpuHost(21)), ["Q4_K_M"]);
+  // klein Q8_0: 3 x 4.0 = 12 against 0.7 x 18 = 12.6 fits, 0.7 x 17 = 11.9 does not (no fallback to its Q6_K).
+  assert.deepEqual(recommended(klein, KLEIN, cpuHost(18)), ["Q8_0"]);
+  assert.deepEqual(recommended(klein, KLEIN, cpuHost(17)), ["Q4_K_M"]);
 });
 
 test("a host too small for the default still steps down as before", () => {
@@ -103,23 +103,23 @@ test("the ladder is off for GPU hosts and when the caller does not ask for it", 
     ["Q4_K_M"],
   );
   assert.deepEqual(
-    recommended(zimage, ZIMAGE, { ...cpuHost(24), hostQuantLadder: false }),
+    recommended(zimage, ZIMAGE, { ...cpuHost(26), hostQuantLadder: false }),
     ["Q4_K_M"],
   );
 });
 
 test("a repo without a ladder rung keeps today's pick", () => {
   const only = [quant("Q4_0", 2.3), quant("Q4_K_M", 2.42), quant("BF16", 7.22)];
-  assert.deepEqual(recommended(only, "someone/x-GGUF", cpuHost(24)), ["Q4_K_M"]);
+  assert.deepEqual(recommended(only, "someone/x-GGUF", cpuHost(26)), ["Q4_K_M"]);
 });
 
-test("a listed download footprint (encoder + VAE included) is the room a rung needs, not twice it", () => {
+test("a listed download footprint (encoder + VAE included) is the room a rung needs, not three times the weights", () => {
   // As the picker lists them: Z-Image-Turbo Q6_K 13.8 GB and klein Q8_0 12.7 GB with their companions.
   const withFootprint = (rows: typeof zimage, footprints: Record<string, number>) =>
     rows.map((row) => ({ ...row, download_size_bytes: (footprints[row.quant] ?? 0) * 1e9 }));
   const z = withFootprint(zimage, { Q6_K: 13.8, Q8_0: 15.6, Q4_K_M: 12.2 });
   const k = withFootprint(klein, { Q8_0: 12.7, Q6_K: 11.8, Q4_K_M: 11.0 });
-  // 13.8 GB = 12.85 GiB fits 0.7 x 19 = 13.3 GiB; twice it (25.7) would have needed 37 GiB free.
+  // 13.8 GB = 12.85 GiB fits 0.7 x 19 = 13.3 GiB; three times the weights would need 22 GiB free.
   assert.deepEqual(recommended(z, ZIMAGE, cpuHost(19)), ["Q6_K"]);
   assert.deepEqual(recommended(z, ZIMAGE, cpuHost(18)), ["Q4_K_M"]);
   // 12.7 GB = 11.83 GiB fits 0.7 x 17 = 11.9.

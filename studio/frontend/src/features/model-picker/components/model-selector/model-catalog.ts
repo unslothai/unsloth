@@ -1459,12 +1459,12 @@ export const HOST_IMAGE_QUANT_LADDER: readonly string[] = ["Q6_K"];
 export const HOST_IMAGE_QUANT_LADDER_BY_REPO: Readonly<Record<string, readonly string[]>> = {
   "unsloth/flux.2-klein-4b-gguf": ["Q8_0"],
 };
-/** Without a listed download footprint, a rung needs room for this many copies of its weights: the text encoder,
- *  VAE and activations ride beside the denoiser (FLUX.2 klein 4B Q8_0 on CPU: 4.0 GiB weights, 10.1 GiB peak RSS). */
-export const HOST_IMAGE_QUANT_HEADROOM = 2;
+/** The picker's quant listing carries the checkpoint size only (the encoder and VAE footprint resolves later), so a rung
+ *  without a listed footprint needs this many copies of its weights: klein Q8_0 is 4.0 GiB of weights and a 12.7 GB plan. */
+export const HOST_IMAGE_QUANT_HEADROOM = 3;
 
-/** Memory a ladder rung must fit comfortably: its download footprint, which already counts the text encoder and VAE
- *  (klein Q8_0: 12.7 GB listed vs 10.1 GiB peak RSS), else its weights x HOST_IMAGE_QUANT_HEADROOM. */
+/** Memory a ladder rung must fit comfortably: its download footprint when the listing includes the text encoder and VAE
+ *  (klein Q8_0: 12.7 GB vs 10.1 GiB peak RSS), else its weights x HOST_IMAGE_QUANT_HEADROOM. */
 export function hostImageQuantNeedBytes(variant: GgufVariantSizes): number {
   const footprint = variant.download_size_bytes ?? 0;
   return footprint > variant.size_bytes ? footprint : variant.size_bytes * HOST_IMAGE_QUANT_HEADROOM;
