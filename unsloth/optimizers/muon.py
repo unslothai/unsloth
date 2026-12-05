@@ -47,13 +47,8 @@ class _fp16_accumulation:
             torch.backends.cuda.matmul.allow_fp16_accumulation = self.restore
 
 
-# Symmetric ("half") Gram Newton-Schulz (optimizers/muon_half_gram.py): only on the cards where it measured faster
-# than cuBLAS, for bfloat16 matrices whose short side is at least the value here. Measured (bf16 NS5 wall, Triton vs
-# cuBLAS; Qwen3-1.7B full FT step, 3 interleaved runs each): A100 2048x2048 1.48x, 2048x6144 1.11x, 1024x2048 0.47x,
-# step +6.6% (A/A 0.5%); L4 2048x2048 1.38x, 2048x6144 1.10x, 1024x2048 0.81x, step +10.6% (A/A 4.5%). Matched by
-# card name: other cards of the same compute capability (A30, L40S, RTX 40, ...) are unmeasured and keep cuBLAS, as
-# do T4 (fp16 NS), Hopper, Blackwell and ROCm. UNSLOTH_MUON_HALF_GRAM=0 turns it off; =force uses it on any CUDA
-# card for a bfloat16 plain tensor (tests, measuring a new card).
+# Half-Gram Newton-Schulz only on cards (by name) and bf16 short sides where it measured faster than cuBLAS; smaller
+# matrices were slower (A100 1024 rows 0.47x). UNSLOTH_MUON_HALF_GRAM=0 off, =force any CUDA card.
 _HALF_GRAM_MIN_ROWS = (("A100", 2048), ("L4", 2048))
 _HALF_GRAM_ENV = "UNSLOTH_MUON_HALF_GRAM"
 _HALF_GRAM_CALLS = {"triton": 0}
@@ -113,15 +108,13 @@ def _capturing(device):
 
 
 def _use_half_gram(Y, dtype):
-    """Y: the (stack of) wide matrices about to be iterated (short side = Y.size(-2)). The checks that Dynamo
-    cannot trace come after _compiling(), so a compiled step never graph-breaks here."""
+    """Y: wide (stack of) matrices. Untraceable checks come after _compiling(): no graph break."""
     if dtype != torch.bfloat16 or _compiling():
         return False
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
     if mode in ("0", "false", "no", "off"):
         return False
-    # Raw Triton reads data_ptr(): plain CUDA tensors only (no DTensor / FakeTensor / other subclasses, no active
-    # torch function or dispatch mode), and no autograd (the kernel's outputs carry no gradient).
+    # Raw Triton: plain CUDA tensors only, no torch function / dispatch modes, no autograd.
     if type(Y) is not torch.Tensor or Y.dtype != torch.bfloat16 or not _on_cuda(Y):
         return False
     if (
@@ -140,8 +133,7 @@ def _use_half_gram(Y, dtype):
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
-    """box[0] (stack, wide, normalized) through the half-Gram iteration. None (cuBLAS, box[0] back as it was) if the
-    kernel cannot compile or launch here; that also turns it off for this process. Out of memory is not caught."""
+    """None (box[0] handed back, kernel off for this process) if it cannot compile or launch; OOM propagates."""
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
     except torch.cuda.OutOfMemoryError:

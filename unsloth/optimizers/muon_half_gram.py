@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Symmetric ("half") Gram for Muon's Newton-Schulz: X X^T and b A + c A A computed on the upper triangle of output
-tiles only and mirrored, so about half the multiply-adds of the cuBLAS bmm / baddbmm path. Used by optimizers/muon.py
-only where it measured faster (see muon._HALF_GRAM_MIN_ROWS); error vs an fp64 oracle matches cuBLAS. Plain CUDA
-tensors only, outside autograd, torch.compile and CUDA graph capture (muon._use_half_gram checks all of these)."""
+"""Symmetric Gram for Muon's Newton-Schulz: X X^T and b A + c A A on upper-triangle tiles, mirrored (about half the
+multiply-adds of cuBLAS). Callers gate it via muon._use_half_gram."""
 
 import torch
 import triton
@@ -146,9 +144,7 @@ def sym_gram(
 
 
 def newton_schulz_sym(box, ns_coefficients, ns_steps):
-    """Newton-Schulz on the normalized wide stack in box[0] (B, m, n), m <= n, bfloat16: the iteration of the cuBLAS
-    path. Takes the stack out of box so the caller holds no copy. If the first Gram fails (Triton cannot compile or
-    launch here) the stack goes back into box and the error is raised before anything was overwritten."""
+    """Takes the stack out of box (caller keeps no copy); a failing first Gram puts it back before raising."""
     a, b, c = ns_coefficients
     Y = box.pop().contiguous()
     try:
