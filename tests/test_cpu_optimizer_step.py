@@ -279,7 +279,9 @@ def test_variance_decays_on_the_host(monkeypatch, native):
     e.moment_dtype = m.Q8
     s = e.slot(torch.randn(4096, dtype = torch.bfloat16), saved)
     q = e.state_of(s)
-    assert q["exp_avg"].dtype == torch.uint8 and q["exp_avg_absmax"].dtype == torch.float32
+    assert (
+        q["exp_avg"].dtype == torch.uint8 and q["exp_avg_absmax"].dtype == torch.int32
+    )  # float32 bits
     s2 = e.slot(torch.randn(4096, dtype = torch.bfloat16))
     e.load_state(s2, q)
     assert torch.equal(s2.exp_avg[0], s.exp_avg[0]) and torch.equal(
@@ -1069,14 +1071,35 @@ def test_nonfinite_previous_norm_is_not_used():
 
 @cuda
 @pytest.mark.gpu
-def test_stock_load_bypass_is_adopted():
-    """Portable resume loads state through torch's Optimizer.load_state_dict: the next step adopts it."""
+@pytest.mark.parametrize("moments", ["", "8bit"])
+def test_stock_load_bypass_is_adopted(monkeypatch, moments):
+    """Portable resume loads state through torch's Optimizer.load_state_dict: the next step adopts it. torch moves
+    the state to the weight's device and casts floating state to its dtype first: 8-bit codes and their absmax
+    (float32 bits saved as int32) come back exactly."""
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", moments)
     m = _load()
     model, opt, wrapper, _ = _run_cpu_step(m, 2, clip = 0.0)
     saved = opt.state_dict()
+    before = {
+        k: [t.clone() for t in getattr(s, key)]
+        for k, s in wrapper.engine.slots.items()
+        for key in ("exp_avg",)
+        if moments
+    }
     for s in wrapper.engine.slots.values():
         s.step.zero_()
     torch.optim.Optimizer.load_state_dict(opt, saved)
+    if moments:  # adopt now and compare before stepping
+        for p in wrapper.owned.values():
+            wrapper._adopt(p)
+        for k, s in wrapper.engine.slots.items():
+            assert isinstance(s.exp_avg, tuple)
+            assert all(torch.equal(a, b) for a, b in zip(s.exp_avg, before[k]))
+            assert float(s.step) == 2
+        wrapper.adopted_states = 0
+        torch.optim.Optimizer.load_state_dict(opt, saved)
+        for s in wrapper.engine.slots.values():
+            s.step.zero_()
     x, y = _batches(1)[0]
     _loss(model, x, y).backward()
     opt.step()

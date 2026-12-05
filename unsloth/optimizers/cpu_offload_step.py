@@ -187,7 +187,10 @@ def _zero_moment(moment):
 
 def _q8_values(codes, absmax, signed):
     from .cpu_adamw_lowmem import q8_dequantize
-    return q8_dequantize(codes.reshape(-1), absmax.reshape(-1).float(), signed)
+
+    absmax = absmax.reshape(-1)
+    absmax = absmax.view(torch.float32) if absmax.dtype == torch.int32 else absmax.float()
+    return q8_dequantize(codes.reshape(-1), absmax, signed)
 
 
 def _load_moment(moment, key, state, shape):
@@ -198,11 +201,14 @@ def _load_moment(moment, key, state, shape):
     if not torch.is_tensor(value):
         return
     signed = key == "exp_avg"
-    value = value.detach().reshape(-1)
+    # torch's own load_state_dict moves state to the weight's device (and casts floats to its dtype) first.
+    value = value.detach().to("cpu").reshape(-1)
     absmax = state.get(key + "_absmax")
     saved_q8 = value.dtype == torch.uint8 and torch.is_tensor(absmax)
     if saved_q8:
-        absmax = absmax.detach().reshape(-1).float()
+        absmax = absmax.detach().to("cpu").reshape(-1)
+        # Saved as the float32 bits in int32, so a stock load cannot cast them to the weight's dtype.
+        absmax = absmax.view(torch.float32) if absmax.dtype == torch.int32 else absmax.float()
     if isinstance(moment, tuple):
         codes, scales = moment
         if saved_q8:
@@ -666,7 +672,8 @@ class CpuStepEngine:
             ):  # 8-bit: codes in the weight's shape, float32 absmax per 256
                 codes, absmax = moment
                 out[key] = (codes.clone() if copy else codes).view(s.master.shape)
-                out[key + "_absmax"] = absmax.clone() if copy else absmax
+                # float32 bits as int32: torch's load_state_dict casts floating state to the weight's dtype
+                out[key + "_absmax"] = (absmax.clone() if copy else absmax).view(torch.int32)
             else:
                 out[key] = moment.clone() if copy else moment
         return out
