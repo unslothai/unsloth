@@ -122,9 +122,10 @@ def test_fp8_linear_weight_view_keeps_a_non_default_block_size(routes, view):
     )
 
 
+@pytest.mark.skipif(
+    not hasattr(torch, "float8_e8m0fnu"), reason = "torch without float8_e8m0fnu (added in 2.7)"
+)
 def test_host_dequant_with_e8m0_scales():
-    if not hasattr(torch, "float8_e8m0fnu"):
-        pytest.skip("no float8_e8m0fnu")
     w, s = _weights(256, 64)
     s8 = torch.tensor([[1.0], [2.0]]).to(torch.float8_e8m0fnu)
     torch.testing.assert_close(

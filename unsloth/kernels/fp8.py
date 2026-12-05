@@ -389,8 +389,7 @@ def weight_dequant(
     if s.numel() == 1:
         return _scale_mul(x, s.view(1, 1), dtype)
     # Block scales with one column (in_features <= block_size[1]), not per-row scales.
-    elif _one_column_block_grid(x, s) is not None:
-        block = _one_column_block_grid(x, s)
+    elif (block := _one_column_block_grid(x, s)) is not None:
         if x.device.type == "cpu":  # host-resident weight (offload / export): no Triton launch
             if s.dtype not in (torch.float32, torch.float16, torch.bfloat16):
                 s = s.to(torch.float32)  # e8m0 scales: float8 types do not promote
