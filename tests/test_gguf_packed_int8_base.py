@@ -669,3 +669,17 @@ def test_offload_wanted(monkeypatch, env, world, wanted):
         monkeypatch.setenv(key, value)
     monkeypatch.setenv("WORLD_SIZE", world)
     assert gp._gguf_offload_wanted() is wanted
+
+
+def test_declining_fused_lora_for_fsdp_frees_the_codes(fake):
+    from unsloth.models import llama
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    attn = nn.Module()
+    attn.base = _Lora(m)
+    attn.apply_qkv = llama.apply_lora_qkv
+    assert llama._decline_fused_lora_for_fsdp(nn.ModuleList([attn]), reason = "test") == 1
+    assert (
+        "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
+    )

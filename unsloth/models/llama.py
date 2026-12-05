@@ -3986,6 +3986,12 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
                 )
             n += 1
     if n:
+        # The int8 codes of packed GGUF bases only serve the fused kernels just removed: free them.
+        try:
+            from .gguf_packed import drop_gguf_int8_codes
+            drop_gguf_int8_codes(model)
+        except Exception:
+            pass
         if reason is None:
             reason = "the Trainer enabled FSDP"
         logger.warning_once(
