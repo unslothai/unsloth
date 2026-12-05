@@ -3378,7 +3378,6 @@ def unsloth_fast_generate(self, *args, **kwargs):
 
     from .gguf_packed import keep_gguf_int8_codes
 
-    # Back to training right after: GGUF int8 codes stay instead of being rebuilt per call.
     with keep_gguf_int8_codes(restore_training_mode):
         FastLlamaModel.for_inference(self)
 

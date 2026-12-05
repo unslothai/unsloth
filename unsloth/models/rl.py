@@ -389,7 +389,6 @@ def PatchRL(FastLanguageModel):
         with unwrap_model_for_generation(model, *args, **kwargs) as unwrapped_model:
             from unsloth.models.gguf_packed import keep_gguf_int8_codes
 
-            # The rollout returns to training: GGUF int8 codes stay instead of being rebuilt per rollout.
             with keep_gguf_int8_codes():
                 FastLanguageModel.for_inference(model)
 

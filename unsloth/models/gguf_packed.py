@@ -1067,8 +1067,7 @@ def _gguf_int8_roots(model):
     return roots
 
 
-# Set while generate() / an RL rollout runs inside training: for_training follows right after, so the codes stay
-# (decode rows are under the int8 row floor and run packed) instead of being rebuilt after every rollout.
+# In training, generate()/rollouts keep the codes (not rebuilt each time): decode runs packed under the int8 row floor.
 _KEEP_GGUF_INT8_CODES = contextvars.ContextVar("unsloth_keep_gguf_int8_codes", default = False)
 
 
@@ -1119,7 +1118,6 @@ def _gguf_int8_refusal(module):
     if module.input_permutation is not None:
         return "permuted input"
     if module.shape[0] != getattr(module, "out_features", module.shape[0]):
-        # An FSDP2 sharded load keeps this rank's rows; the gathered weight is what the kernels see.
         return "rank-local shard of the weight"
     out_features, in_features = module.shape
     # out_features % 8: the sm_75 path runs cuBLAS torch._int_mm, which needs N % 8 == 0.
@@ -1151,7 +1149,6 @@ def prepare_gguf_int8(model):
     if model is None:
         return 0
     if not enabled:
-        # UNSLOTH_GGUF_LORA_INT8=0 set after an earlier preparation: free the codes it made.
         drop_gguf_int8_codes(model)
         return 0
     try:
@@ -1167,7 +1164,7 @@ def prepare_gguf_int8(model):
         if not isinstance(base, UnslothGGUFLinear):
             continue
         decided = base.__dict__.get("_unsloth_gguf_int8_ok")
-        # A refusal made by the automatic rule is decided again when UNSLOTH_GGUF_LORA_INT8=1 forces it.
+        # An automatic refusal is decided again when UNSLOTH_GGUF_LORA_INT8=1 forces it.
         if decided is not None and not (
             decided is False and not auto and base.__dict__.get("_unsloth_gguf_int8_auto_refused")
         ):

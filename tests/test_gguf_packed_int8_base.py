@@ -585,7 +585,6 @@ def test_generate_inside_training_keeps_the_codes(monkeypatch, fake):
     m.mxfp4_quant_state()._codes()
     with gp.keep_gguf_int8_codes():
         gp.drop_gguf_int8_codes(model)
-    # Kept drop leaves the mark, so the next real drop still frees them.
     assert "_unsloth_gguf_int8_codes" in m.__dict__ and fake.calls == ["quantize"]
     with gp.keep_gguf_int8_codes(False):
         gp.drop_gguf_int8_codes(model)
@@ -641,7 +640,7 @@ def test_rank_local_shard_is_refused(monkeypatch):
     m = _packed_linear()
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
     assert gp._gguf_int8_refusal(m) is None
-    m.out_features = 2 * m.out_features  # this rank holds half the rows
+    m.out_features = 2 * m.out_features
     assert gp._gguf_int8_refusal(m) == "rank-local shard of the weight"
 
 
