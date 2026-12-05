@@ -3077,6 +3077,7 @@ def _route_compressed_tensors_fp8_to_unsloth(
             scale.block_size = block
             module.block_size = block
         module.forward = _unsloth_compressed_tensors_fp8_forward.__get__(module)
+        module._apply = _unsloth_compressed_tensors_fp8_apply.__get__(module)
         module._unsloth_compressed_tensors_fp8 = True
         module._unsloth_ct_compute_dtype = compute_dtype
         converted += 1
@@ -3085,6 +3086,38 @@ def _route_compressed_tensors_fp8_to_unsloth(
         _patch_peft_for_routed_compressed_tensors()
         model._unsloth_compressed_tensors_fp8 = converted
     return converted
+
+
+def _unsloth_compressed_tensors_fp8_apply(
+    self,
+    fn,
+    recurse = True,
+):
+    """A routed compressed-tensors FP8 Linear: model.half() / .to(dtype) keep the FP8 codes and their scale in the
+    checkpoint dtypes (a 16-bit cast doubles the codes and can overflow the scale); device moves still apply."""
+    quant = {
+        name: self._parameters.pop(name)
+        for name in ("weight", "weight_scale")
+        if self._parameters.get(name) is not None
+    }
+    try:
+        torch.nn.Linear._apply(self, fn, recurse)
+        moved = {}
+        for name, param in quant.items():
+            device = fn(param.data.new_empty(0)).device
+            if param.device == device:
+                moved[name] = param
+            else:
+                new = torch.nn.Parameter(param.data.to(device), requires_grad = False)
+                new.__dict__.update(param.__dict__)  # block_size
+                moved[name] = new
+        quant.update(moved)
+    finally:
+        self._parameters.update(quant)
+    dtype = getattr(self, "_unsloth_ct_compute_dtype", None)
+    if dtype is not None:
+        self._unsloth_ct_compute_dtype = fn(torch.empty(0, dtype = dtype)).dtype
+    return self
 
 
 def _remove_compressed_tensors_decompress_hook(model):
@@ -3180,12 +3213,19 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
                 quant[name] = self._parameters.pop(name)
         try:
             super()._apply(fn, recurse)
-        finally:
+            # A scalar (0-d) global scale has no [:0] slice: probe the target device with an empty tensor.
+            moved = {}
             for name, param in quant.items():
-                device = fn(param.data[:0]).device
-                if param.device != device:
-                    param = torch.nn.Parameter(param.data.to(device), requires_grad = False)
-                self._parameters[name] = param
+                device = fn(param.data.new_empty(0)).device
+                moved[name] = (
+                    param
+                    if param.device == device
+                    else torch.nn.Parameter(param.data.to(device), requires_grad = False)
+                )
+            quant.update(moved)
+        finally:
+            # Registered back whatever failed above: a failed move never drops a quantization tensor.
+            self._parameters.update(quant)
         # The compute dtype follows the cast (model.half() dequantizes to fp16 from then on).
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
         self._unsloth_nvfp4_dtype = fn(torch.empty(0, dtype = dtype)).dtype
@@ -3349,6 +3389,7 @@ def _dequantize_routed_linear_(module):
         return module.dequantize_()
     if getattr(module, "_unsloth_compressed_tensors_fp8", False):
         module.__dict__.pop("forward", None)
+        module.__dict__.pop("_apply", None)
         module._unsloth_compressed_tensors_fp8 = False
         _decompress_like_a_full_load(module)
     return module

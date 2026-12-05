@@ -973,6 +973,11 @@ class _Fp8FrozenLinear(torch.autograd.Function):
 def _fp8_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora")
     weight = self.weight
+    if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
+        dtype = torch.get_autocast_dtype(
+            x.device.type
+        )  # what F.linear would compute in, at any row count
+        x = x if x.dtype == dtype else x.to(dtype)
     if state is None or weight.requires_grad or not state._use_fp8(x.reshape(-1, x.shape[-1])):
         _count("fwd_16bit")
         if state is not None and state.offloaded:
