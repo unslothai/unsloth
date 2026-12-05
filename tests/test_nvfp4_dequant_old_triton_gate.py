@@ -91,7 +91,7 @@ def test_old_triton_fused_route_declines_below_sm80(N, monkeypatch, force):
         ((8, 0), True, True),
     ):
         monkeypatch.setattr(N, "_device_capability", lambda index, c = capability: c)
-        monkeypatch.setattr(N, "_FUSED_OLD_TRITON", old, raising = False)
+        monkeypatch.setattr(N, "_FUSED_OLD_TRITON", old)
         for scale, gs in (fp32, bf16):
             assert N._fused_ok(A, packed, scale, gs, inner = 64) is want, (
                 capability,
