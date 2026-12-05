@@ -95,7 +95,12 @@ def _sr_level(s, n, lv):
     rises with c, so the count is the last such c: estimate c = 15 + 3 * log2(s / n), then correct it by exact
     comparisons, instead of 15 full-size compares (the CPU / torch path cost)."""
     # n * lv[c] subnormal (n < 2 ** -121) can be several levels off the estimate; n inf / nan keeps the loop too.
-    if s.device.type != "cpu" or not bool(((n >= 2.0**-121) & (n <= _F32_MAX) | (n == 0)).all()):
+    # Under torch.compile the loop is one graph; the range check below reads a tensor value (a graph break).
+    if (
+        s.device.type != "cpu"
+        or torch.compiler.is_compiling()
+        or not bool(((n >= 2.0**-121) & (n <= _F32_MAX) | (n == 0)).all())
+    ):
         return _sr_code_loop(s, n, lv)
     # s = 0 (zero-grad rows) gives -inf, s = inf gives inf; float32 rounding leaves it at most one level off.
     est = torch.log2(s / n).mul_(15.0 / _V_RANGE_LOG2).add_(15.0)
@@ -114,7 +119,12 @@ def _sr_code(s, n, lv, idx, seed):
 
 
 def _nf4_code(r, rmax, mids):
-    if r.device.type == "cpu" and r.dim() == 2 and bool(torch.isfinite(rmax).all()):
+    if (
+        r.device.type == "cpu"
+        and r.dim() == 2
+        and not torch.compiler.is_compiling()  # the finite check reads a tensor value: keep the loop's one graph
+        and bool(torch.isfinite(rmax).all())
+    ):
         # Count of k with r > rmax * mids[k], as the loop below: the per-row bounds are sorted, so one
         # searchsorted (left: bounds strictly below r) replaces 15 full-size compares.
         bounds = (rmax * mids[None, :]).contiguous()
