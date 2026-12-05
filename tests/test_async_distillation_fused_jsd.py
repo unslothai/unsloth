@@ -573,8 +573,7 @@ def _rl_head_helpers():
 
 
 def test_fp32_head_autocast_guard_compiles_without_the_autocast_probe(monkeypatch):
-    # torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available: a compiled head must not call it. A disabled
-    # stand-in makes the probe untraceable on every torch.
+    # Untraceable probe stand-in: torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available.
     autocast_off = _rl_head_helpers()
     autocast_mode = torch.amp.autocast_mode
     monkeypatch.setattr(
