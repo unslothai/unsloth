@@ -952,19 +952,57 @@ async def get_gguf_download_progress_response(
             "cache_path": None,
         }
 
-    def _metadata_resolver(
-        resolved_repo_id: str, token: Optional[str]
-    ) -> tuple[int, frozenset[str]]:
-        if progress_variant is None:
-            return expected_total, frozenset()
+    # Once resolved for a repo that publishes Engram tables: (compare tables only, paths). A
+    # manifest that names other ones was written for another table choice.
+    plan_files: list[tuple[bool, frozenset[str]]] = []
+
+    def _progress_plan(resolved_repo_id: str, token: Optional[str]):
         requirement = gguf_variants.gguf_variant_requirements(
             resolved_repo_id,
             progress_variant,
             token,
         )
+        if requirement is None:
+            return None
+        plan = (
+            _engram_progress_plan(
+                resolved_repo_id,
+                requirement,
+                engram_precision,
+                # A download job fetches the standalone file even with a shard holding the table.
+                table_shard_ok = not _download_worker_live(
+                    _download_job_key(resolved_repo_id, progress_variant)
+                ),
+            )
+            if engram_precision
+            else requirement
+        )
+        if plan is not requirement:
+            # A swap reads exactly this file set.
+            plan_files[:] = [(False, frozenset(f.path for f in plan.expected_files))]
+        elif plan.engram_tables:
+            plan_files[:] = [(True, _engram_table_paths(plan.expected_files))]
+        return plan
+
+    def _manifest_accepts(manifest: download_manifest.Manifest) -> bool:
+        # A manifest of the same quant fetched with another Engram table (or with its own, for a
+        # swapped load) lists other files; verifying against it can never complete, so the
+        # reading stayed at 99% after the table was on disk.
+        if not plan_files:
+            return True
+        tables_only, wanted = plan_files[0]
+        files = manifest.expected_files or ()
+        return wanted == (
+            _engram_table_paths(files) if tables_only else frozenset(f.path for f in files)
+        )
+
+    def _metadata_resolver(
+        resolved_repo_id: str, token: Optional[str]
+    ) -> tuple[int, frozenset[str]]:
+        if progress_variant is None:
+            return expected_total, frozenset()
+        requirement = _progress_plan(resolved_repo_id, token)
         if requirement is not None:
-            if engram_precision:
-                requirement = requirement.with_engram(engram_precision)
             return requirement.download_size_bytes, requirement.required_hashes
         job_key = _download_job_key(resolved_repo_id, progress_variant)
         job = _registry.get_job(job_key)
@@ -1021,11 +1059,7 @@ async def get_gguf_download_progress_response(
         """What HF says this variant should contain, paths and declared sizes. The only thing that lets a finished variant whose manifest is missing settle terminal instead of staying partial forever, so it has to be the metadata's own file list: a byte tally from the shared blobs/ dir cannot tell this quant's bytes from a sibling's. The requirement lookup is cached, and snapshot_progress calls this only once a reading has otherwise passed for complete."""
         if progress_variant is None:
             return ()
-        requirement = gguf_variants.gguf_variant_requirements(
-            resolved_repo_id,
-            progress_variant,
-            token,
-        )
+        requirement = _progress_plan(resolved_repo_id, token)
         return requirement.expected_files if requirement is not None else ()
 
     def _variant_file_matcher(path: str, *, companions: bool = True) -> bool:
@@ -1048,7 +1082,46 @@ async def get_gguf_download_progress_response(
         variant = progress_variant,
         variant_file_matcher = _variant_file_matcher,
         expected_files_resolver = _expected_files_resolver,
+        manifest_accepts = _manifest_accepts,
     )
+
+
+def _engram_table_paths(files) -> frozenset[str]:
+    from core.inference.engram_tables import engram_table_precision
+    return frozenset(f.path for f in files if engram_table_precision(f.path))
+
+
+def _download_worker_live(key: str) -> bool:
+    """A download job (not a load) is running for ``key``."""
+    if _registry.get_job(key).state not in {"running", "cancelling"}:
+        return False
+    return not load_downloads.is_load_owned(_registry, key)
+
+
+def _engram_progress_plan(
+    repo_id: str,
+    requirement,
+    precision: str,
+    *,
+    table_shard_ok: bool = True,
+):
+    """What a load with ``precision``'s Engram table reads: the swapped plan, minus the standalone
+    table when another quant's split shard already holds it (the load passes that shard)."""
+    swapped = requirement.with_engram(precision)
+    if swapped is requirement or not table_shard_ok:
+        return swapped
+    from core.inference.engram_tables import EngramTable, cached_table_path
+
+    table = requirement.engram_table(precision)
+    if table is None:
+        return swapped
+    found = cached_table_path(
+        repo_id,
+        EngramTable(precision, table.path, int(table.size or 0)),
+    )
+    if found and not Path(found).as_posix().endswith("/" + table.path):
+        return swapped.without_engram_tables()
+    return swapped
 
 
 async def get_download_progress_response(

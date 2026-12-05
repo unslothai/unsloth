@@ -24,6 +24,9 @@ from typing import Iterable, Optional, Sequence
 
 ENGRAM_FOLDER = "engram"
 
+# A split shard: ``<name>-00002-of-00003.gguf``.
+_SHARD_RE = re.compile(r"^.+-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+
 _TABLE_RE = re.compile(
     r"^(?:.*/)?engram/[^/]+-engram-(?P<precision>[A-Za-z0-9][A-Za-z0-9_]*)\.gguf(?:_file)?$",
     re.IGNORECASE,
@@ -188,14 +191,53 @@ def repo_snapshots(repo_id: str) -> list[Path]:
 
 
 def cached_table_path(repo_id: str, table: EngramTable) -> Optional[str]:
-    """A whole cached copy of ``table`` in any snapshot of the repo."""
-    for snapshot in repo_snapshots(repo_id):
+    """A whole cached copy of ``table`` in any snapshot of the repo: the standalone file, else
+    another quant's split shard that holds the same table (:func:`cached_table_shard`)."""
+    snapshots = repo_snapshots(repo_id)
+    for snapshot in snapshots:
         path = snapshot.joinpath(*table.filename.split("/"))
         try:
             if path.stat().st_size == table.size_bytes:
                 return str(path)
         except OSError:
             continue
+    return _table_shard_in(snapshots, table)
+
+
+def cached_table_shard(repo_id: str, table: EngramTable) -> Optional[str]:
+    """A cached split shard of any quant of the repo that holds ``table``.
+
+    Quants publish their own table as a split shard that differs from the standalone file only in
+    the ``split.*`` integers, so the byte sizes are equal; llama.cpp ignores the split numbering of
+    an appended ``--ple`` file. A shard of equal size holding nothing but the table is that table.
+    """
+    return _table_shard_in(repo_snapshots(repo_id), table)
+
+
+def _table_shard_in(snapshots: Sequence[Path], table: EngramTable) -> Optional[str]:
+    from hub.utils.gguf_lookup_tables import ple_only_local
+
+    if table.size_bytes <= 0:
+        return None
+    for snapshot in snapshots:
+        try:
+            walk = sorted(os.walk(snapshot))
+        except OSError:
+            continue
+        for folder, _dirs, names in walk:
+            if Path(folder).name == ENGRAM_FOLDER and Path(folder).parent == Path(snapshot):
+                continue
+            for name in sorted(names):
+                if not _SHARD_RE.match(name):
+                    continue
+                path = os.path.join(folder, name)
+                try:
+                    if os.stat(path).st_size != table.size_bytes:
+                        continue
+                except OSError:
+                    continue
+                if ple_only_local(path):
+                    return path
     return None
 
 

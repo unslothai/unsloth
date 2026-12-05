@@ -72,6 +72,21 @@ class GgufVariantPlan:
             download_size_bytes = sum(max(0, int(f.size or 0)) for f in expected),
         )
 
+    def without_engram_tables(self) -> "GgufVariantPlan":
+        """This plan minus any standalone table, for a swap whose table is already on disk as
+        another quant's split shard: the load reads that shard, so nothing else is expected."""
+        dropped = {t.path for t in self.engram_tables}
+        expected = tuple(f for f in self.expected_files if f.path not in dropped)
+        if len(expected) == len(self.expected_files):
+            return self
+        return replace(
+            self,
+            target_filenames = tuple(f.path for f in expected),
+            required_hashes = frozenset(f.sha256 for f in expected if f.sha256),
+            expected_files = expected,
+            download_size_bytes = sum(max(0, int(f.size or 0)) for f in expected),
+        )
+
 
 def engram_table_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
     """The repo's standalone Engram tables (``engram/*-engram-<PRECISION>.gguf_file``)."""

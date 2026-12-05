@@ -2830,9 +2830,27 @@ async def get_gguf_variants_answer(
                     precision
                     for table in requirement.engram_tables
                     if (precision := engram_table_precision(table.path)) != own
-                    and _filenames_cached(frozenset({table.path}), int(table.size or 0))
+                    and _table_cached(table.path, int(table.size or 0))
                 ]
             return ready
+
+        def _table_cached(table_path: str, size: int) -> bool:
+            """The standalone table is cached, or a quant that ships it as its own split shard
+            has that shard cached: the load passes the shard to --ple, nothing to download."""
+            if _filenames_cached(frozenset({table_path}), size):
+                return True
+            precision = (engram_table_precision(table_path) or "").upper()
+            return size > 0 and any(
+                r is not None
+                and r.engram_shard is not None
+                and (r.engram_precision or "").upper() == precision
+                and int(r.engram_shard.size or 0) == size
+                and any(
+                    by_filename.get(r.engram_shard.path.lower()) == size
+                    for by_filename, _by_quant in cached_snapshots
+                )
+                for r in requirements_by_quant.values()
+            )
 
         def _has_previous_download(
             quant: str, requirement: Optional[_GgufVariantRequirement]
@@ -2973,7 +2991,7 @@ async def get_gguf_variants_answer(
                     precision = table.precision,
                     filename = table.filename,
                     size_bytes = table.size_bytes,
-                    downloaded = _filenames_cached(frozenset({table.filename}), table.size_bytes),
+                    downloaded = _table_cached(table.filename, table.size_bytes),
                 )
                 for table in repo_tables
             ],
