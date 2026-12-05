@@ -469,16 +469,25 @@ def _compiling():
         return False
 
 
+def _shared_eligible(module):
+    # The raw ops address rows by row_bytes, not the stride: a strided view keeps the per-type path.
+    packed = module._parameters.get("weight_packed")
+    if packed is None or packed.dim() != 2 or not packed.is_contiguous():
+        return False
+    # What _shared_graph_args needs at run time: CUDA residency, the logical row count, the SymInt ops if routed.
+    if not packed.is_cuda or packed.shape[0] != module.out_features:
+        return False
+    routed = _gguf_route(packed) or module._buffers.get("input_permutation") is not None
+    if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
+        return False
+    ops = _shared_graph_ops()
+    return ops is not None and (ops.types is None or int(module.ggml_type) in ops.types)
+
+
 def _set_type_tag(module):
     packed = module._parameters.get("weight_packed")
     ggml_type = module.ggml_type
-    # The raw ops address rows by row_bytes, not the stride: a strided view keeps the per-type path.
-    ops = (
-        _shared_graph_ops()
-        if packed is not None and packed.dim() == 2 and packed.is_contiguous()
-        else None
-    )
-    eligible = ops is not None and (ops.types is None or int(ggml_type) in ops.types)
+    eligible = _shared_eligible(module)
     module.__dict__["_unsloth_gguf_shared_ok"] = eligible
     shared = eligible and module.__dict__.get(
         "_unsloth_gguf_shared_choice", _SHARED_GRAPH_MODE == "on"
@@ -518,10 +527,17 @@ def choose_shared_graph(
         shared = len(mixes) > _SHARED_GRAPH_MIXES or _GRAPHS_PER_MIX * len(mixes) > budget
     else:
         shared = _SHARED_GRAPH_MODE == "on"
+    # A layer shares if some Linear in it can run the shared ops (CUDA, supported type, reference kernels off);
+    # the others keep their per-type path (_set_type_tag), so a fixed fallback projection does not veto its siblings.
+    layer_shared = {
+        id(layer): shared and any(_shared_eligible(m) for m in linears[id(layer)])
+        for layer in layers
+    }
+    shared = any(layer_shared.values())
     for layer in layers:
-        layer.__dict__["_unsloth_gguf_shared_graph"] = shared
+        layer.__dict__["_unsloth_gguf_shared_graph"] = layer_shared[id(layer)]
         for module in linears[id(layer)]:
-            module.__dict__["_unsloth_gguf_shared_choice"] = shared
+            module.__dict__["_unsloth_gguf_shared_choice"] = layer_shared[id(layer)]
             if "weight_packed" in module._parameters:
                 _set_type_tag(module)
     return len(mixes), shared
@@ -795,8 +811,10 @@ class UnslothGGUFLinear(nn.Linear):
         result = super()._apply(fn, *args, **kwargs)
         if dtype.is_floating_point:
             self.compute_dtype = dtype
-        # Moved tensors lose their dynamic-dim marks.
-        _mark_type_dims(self)
+        # Eligibility follows the device (a Linear built on CPU and moved to CUDA can share now); moved tensors also
+        # lose their dynamic-dim marks, which _set_type_tag re-applies.
+        if "weight_packed" in self._parameters:
+            _set_type_tag(self)
         return result
 
     def extra_repr(self):
