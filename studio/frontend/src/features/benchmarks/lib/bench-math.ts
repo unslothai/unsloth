@@ -749,6 +749,9 @@ export function servedNote(served: Record<string, unknown> | undefined): string 
     const depth = served.spec_draft_n_max_served;
     const label = RAN_LABEL[mode] ?? ran;
     parts.push(typeof depth === "number" && depth > 0 ? `${label} ×${depth}` : label);
+  } else if (canonicalSpec(served.speculative_type as string | null) === "off") {
+    // Off emits no --spec-type at all, so there is nothing launched to report.
+    parts.push(RAN_LABEL.off);
   }
   return parts.join(" · ");
 }

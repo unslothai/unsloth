@@ -539,6 +539,8 @@ test("the served note shows Auto's own depth and context", () => {
     servedNote({ speculative_type_served: "ngram-mod,draft-mtp", spec_draft_n_max_served: 3 }),
     "MTP + ngram ×3",
   );
+  // Off launches without --spec-type, so only the request says so.
+  assert.equal(servedNote({ context_length: 180224, speculative_type: "off" }), "180,224 ctx · no drafting");
   assert.equal(servedNote(undefined), "");
 });
 
