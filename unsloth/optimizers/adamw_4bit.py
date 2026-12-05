@@ -35,6 +35,7 @@ _NF4 = (
 )  # fmt: skip
 _CHUNK_ROWS_ELEMS = 1 << 20
 _V_RANGE_LOG2 = 5
+_F32_MAX = torch.finfo(torch.float32).max
 _MAX_PLANS = 8
 _MAX_GROUPS = 4  # must match MAX_GROUPS in kernels/adamw_4bit.py (not imported here: that module needs triton)
 
@@ -90,18 +91,15 @@ def _sr_code_loop(s, n, lv):
 
 
 def _sr_level(s, n, lv):
-    """Count of c in 1..15 with s >= n * lv[c], as _sr_code_loop. n * lv[c] rises with c, so the count is the last
-    such c: start from c = 15 + 3 * log2(s / n) (lv[c] = 2 ** (-5 * (15 - c) / 15)) and correct it by exact
+    """Count of c in 1..15 with s >= n * lv[c], as _sr_code_loop wherever n > 0 (callers zero n <= 0). n * lv[c]
+    rises with c, so the count is the last such c: estimate c = 15 + 3 * log2(s / n), then correct it by exact
     comparisons, instead of 15 full-size compares (the CPU / torch path cost)."""
-    if s.device.type != "cpu":
+    # n * lv[c] subnormal (n < 2 ** -121) can be several levels off the estimate; n inf / nan keeps the loop too.
+    if s.device.type != "cpu" or not bool(((n >= 2.0**-121) & (n <= _F32_MAX) | (n == 0)).all()):
         return _sr_code_loop(s, n, lv)
+    # s = 0 (zero-grad rows) gives -inf, s = inf gives inf; float32 rounding leaves it at most one level off.
     est = torch.log2(s / n).mul_(15.0 / _V_RANGE_LOG2).add_(15.0)
-    if not bool(
-        torch.isfinite(est).all()
-    ):  # n = 0, inf or nan: the reference loop keeps its exact semantics
-        return _sr_code_loop(s, n, lv)
-    # float32 rounding puts the estimate at most one level off, next to a level boundary: one step each way.
-    k = est.floor_().clamp_(0, 15).to(torch.int64)
+    k = est.nan_to_num_(0.0, 15.0, 0.0).floor_().clamp_(0, 15).to(torch.int64)
     k += ((k < 15) & (s >= n * lv[(k + 1).clamp_(max = 15)])).to(torch.int64)
     k -= ((k > 0) & (s < n * lv[k])).to(torch.int64)
     return k

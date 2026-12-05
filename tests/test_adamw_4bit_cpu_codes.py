@@ -41,6 +41,24 @@ def test_v_level_equals_the_compare_loop_on_level_boundaries():
         assert torch.equal(_levels(s, n, lv), _sr_loop(s, n, lv))
 
 
+def test_v_level_zero_s_keeps_the_fast_path(monkeypatch):
+    lv = A._table()[32:48]
+    s = torch.rand(4096).sqrt_()
+    s[::3] = 0.0  # zero-grad rows
+    n = s.view(-1, 128).amax(1).repeat_interleave(128)
+    want = _sr_loop(s, n, lv)
+    monkeypatch.setattr(A, "_sr_code_loop", lambda *a: pytest.fail("fell back to the loop"))
+    assert torch.equal(_levels(s, n, lv), want)
+
+
+def test_v_level_subnormal_products():
+    lv = A._table()[32:48]
+    ulp = 2.0**-149
+    n = (torch.arange(1, 400).float() * ulp).repeat_interleave(400)
+    s = (torch.arange(0, 400).float() * ulp).repeat(399)
+    assert torch.equal(_levels(s, n, lv), _sr_loop(s, n, lv))
+
+
 @pytest.mark.parametrize("n_value", [0.0, 1e-38, 1.0, float("inf"), float("nan")])
 @pytest.mark.parametrize("s_value", [0.0, 1e-45, 1.0, 3e38, float("inf"), float("nan")])
 def test_v_level_edge_values(n_value, s_value):
