@@ -61,6 +61,7 @@ function servedSubset(st: InferenceStatusResponse): Record<string, unknown> {
   const keys = [
     "speculative_type",
     "spec_draft_n_max",
+    "speculative_type_served",
     "spec_draft_n_max_served",
     "spec_drafter_kind",
     "spec_fallback_reason",

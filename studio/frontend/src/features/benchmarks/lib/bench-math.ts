@@ -674,6 +674,8 @@ export function servedMismatch(
   return null;
 }
 
+const DRAFTED: ReadonlySet<string> = new Set(["mtp", "mtp+ngram", "dspark", "dflash"]);
+
 // Sweeps whose rows set speculation themselves; the others hold it where the first row ran.
 const SPEC_SWEEPS: ReadonlySet<SweepKind> = new Set(["spec", "draft", "ngram", "dspark", "tune"]);
 
@@ -691,15 +693,22 @@ export function pinFromServed(
   const ownContext = sweep === "context" || sweep === "offload";
   if (!ownContext && !(base.max_seq_length && base.max_seq_length > 0) && typeof ctx === "number" && ctx > 0)
     pin.max_seq_length = ctx;
-  if (!SPEC_SWEEPS.has(sweep) && canonicalSpec(served.speculative_type as string | null) === "auto") {
+  // Auto resolves per load; pin what it ran. "default" (--spec-default) has no row to name it.
+  const ran = served.speculative_type_served;
+  if (
+    !SPEC_SWEEPS.has(sweep) &&
+    canonicalSpec(served.speculative_type as string | null) === "auto" &&
+    typeof ran === "string" &&
+    ran !== "default"
+  ) {
+    const mode = canonicalSpec(ran);
     const depth = served.spec_draft_n_max_served;
-    const kind = served.spec_drafter_kind;
-    if (typeof depth === "number" && depth > 0 && typeof kind === "string") {
-      pin.speculative_type = kind;
-      pin.spec_draft_n_max = depth;
-    } else if (served.spec_fallback_reason) {
-      pin.speculative_type = "off";
+    if (mode === "off" || mode === "ngram") {
+      pin.speculative_type = mode;
       pin.spec_draft_n_max = null;
+    } else if (DRAFTED.has(mode) && typeof depth === "number" && depth > 0) {
+      pin.speculative_type = mode;
+      pin.spec_draft_n_max = depth;
     }
   }
   return pin;
@@ -710,7 +719,15 @@ export function withPin(variant: Variant, pin: VariantLoad | null): Variant {
   return pin ? { ...variant, load: { ...pin, ...variant.load } } : variant;
 }
 
-const DRAFTER_LABEL: Record<string, string> = { mtp: "MTP", dspark: "DSpark", dflash: "DFlash", eagle3: "EAGLE-3" };
+const RAN_LABEL: Record<string, string> = {
+  mtp: "MTP",
+  "mtp+ngram": "MTP + ngram",
+  dspark: "DSpark",
+  dflash: "DFlash",
+  ngram: "ngram",
+  off: "no drafting",
+  auto: "llama.cpp default",
+};
 
 /** What a row actually ran, e.g. "149K ctx · MTP ×1", so Auto's own choices are visible. */
 export function servedNote(served: Record<string, unknown> | undefined): string {
@@ -718,13 +735,13 @@ export function servedNote(served: Record<string, unknown> | undefined): string 
   const parts: string[] = [];
   const ctx = served.context_length;
   if (typeof ctx === "number" && ctx > 0) parts.push(`${fmtTokens(ctx)} ctx`);
-  const depth = served.spec_draft_n_max_served;
-  const kind = served.spec_drafter_kind;
-  const spec = canonicalSpec(served.speculative_type as string | null);
-  if (typeof depth === "number" && depth > 0)
-    parts.push(`${DRAFTER_LABEL[kind as string] ?? "draft"} ×${depth}${spec === "mtp+ngram" ? " + ngram" : ""}`);
-  else if (served.spec_fallback_reason || spec === "off") parts.push("no drafting");
-  else if (spec === "ngram") parts.push("ngram");
+  const ran = served.speculative_type_served;
+  if (typeof ran === "string") {
+    const mode = canonicalSpec(ran);
+    const depth = served.spec_draft_n_max_served;
+    const label = RAN_LABEL[mode] ?? ran;
+    parts.push(typeof depth === "number" && depth > 0 ? `${label} ×${depth}` : label);
+  }
   return parts.join(" · ");
 }
 
@@ -1331,7 +1348,7 @@ function csvCell(v: unknown): string {
 const CSV_SERVED_COLS = [
   ["vramUsedGb", "vram_used_gb"],
   ["servedContext", "context_length"],
-  ["servedSpec", "speculative_type"],
+  ["servedSpec", "speculative_type_served"],
   ["servedDraftDepth", "spec_draft_n_max_served"],
   ["specFallback", "spec_fallback_reason"],
 ] as const;

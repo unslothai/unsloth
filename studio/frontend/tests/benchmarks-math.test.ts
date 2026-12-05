@@ -476,11 +476,11 @@ test("a row's mean is total tokens over total decode time, not the mean of per-r
   assert.equal(rows[0].max, 80);
 });
 
-test("rows after the first hold its served context, and its Auto spec choice on non-spec sweeps", () => {
+test("rows after the first hold its served context, and what Auto ran on non-spec sweeps", () => {
   const served = {
     context_length: 148992,
     speculative_type: "auto",
-    spec_drafter_kind: "mtp",
+    speculative_type_served: "draft-mtp",
     spec_draft_n_max_served: 1,
   };
   assert.deepEqual(pinFromServed("kv", { max_seq_length: 0 }, served), {
@@ -492,15 +492,28 @@ test("rows after the first hold its served context, and its Auto spec choice on 
   assert.deepEqual(pinFromServed("spec", { max_seq_length: 0 }, served), { max_seq_length: 148992 });
   // Context and offload rows carry their own context.
   assert.deepEqual(pinFromServed("context", {}, served), { speculative_type: "mtp", spec_draft_n_max: 1 });
-  // A context chat set itself already holds; Auto that fell back pins to off.
+  // A context chat set itself already holds; Auto that turned drafting off pins to off.
   assert.deepEqual(
     pinFromServed("parallel", { max_seq_length: 8192 }, {
       context_length: 8192,
       speculative_type: "auto",
+      speculative_type_served: "none",
       spec_fallback_reason: "mtp_partial_offload",
     }),
     { speculative_type: "off", spec_draft_n_max: null },
   );
+  // Auto falling back to ngram-mod (drafter_no_vram, mla_mtp_disabled) keeps ngram, not off.
+  assert.deepEqual(
+    pinFromServed("kv", { max_seq_length: 8192 }, {
+      speculative_type: "auto",
+      speculative_type_served: "ngram-mod",
+      spec_fallback_reason: "drafter_no_vram",
+    }),
+    { speculative_type: "ngram", spec_draft_n_max: null },
+  );
+  // --spec-default has no row to name it, and an explicit chat choice needs no pin.
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", speculative_type_served: "default" }), {});
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 3 }), {});
 });
 
 test("a row's own fields win over the pin", () => {
@@ -514,12 +527,16 @@ test("a row's own fields win over the pin", () => {
 
 test("the served note shows Auto's own depth and context", () => {
   assert.equal(
-    servedNote({ context_length: 8192, speculative_type: "auto", spec_drafter_kind: "mtp", spec_draft_n_max_served: 1 }),
+    servedNote({ context_length: 8192, speculative_type: "auto", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 1 }),
     "8K ctx · MTP ×1",
   );
   assert.equal(
-    servedNote({ context_length: 148992, speculative_type: "auto", spec_fallback_reason: "mtp_partial_offload" }),
+    servedNote({ context_length: 148992, speculative_type: "auto", speculative_type_served: "none" }),
     "148,992 ctx · no drafting",
+  );
+  assert.equal(
+    servedNote({ speculative_type_served: "ngram-mod,draft-mtp", spec_draft_n_max_served: 3 }),
+    "MTP + ngram ×3",
   );
   assert.equal(servedNote(undefined), "");
 });
@@ -529,7 +546,13 @@ test("the CSV carries each row's VRAM and what it ran with", () => {
     {
       label: MTP3.label,
       state: "done",
-      served: { vram_used_gb: 20.9, context_length: 148992, speculative_type: "mtp", spec_draft_n_max_served: 3 },
+      served: {
+        vram_used_gb: 20.9,
+        context_length: 148992,
+        speculative_type: "mtp",
+        speculative_type_served: "draft-mtp",
+        spec_draft_n_max_served: 3,
+      },
     },
   ];
   const run = { results: [result(MTP3.label, 1, 35)], outcomes } as unknown as BenchRun;
@@ -538,6 +561,7 @@ test("the CSV carries each row's VRAM and what it ran with", () => {
   const cells = row.split(",");
   assert.equal(cells[cols.indexOf("vramUsedGb")], "20.9");
   assert.equal(cells[cols.indexOf("servedContext")], "148992");
+  assert.equal(cells[cols.indexOf("servedSpec")], "draft-mtp");
   assert.equal(cells[cols.indexOf("servedDraftDepth")], "3");
 });
 
