@@ -5249,8 +5249,7 @@ def _unsloth_vllm_iter_peft_merged(
 
 
 def _unsloth_vllm_persistent_buffers(model):
-    """Buffers saved in the checkpoint (Gemma 4 layer_scalar, DeepSeek-style e_score_correction_bias).
-    vLLM loads them as weights, so a refit or layerwise reload that skips them leaves them stale or empty."""
+    """Persistent buffers (Gemma 4 layer_scalar, e_score_correction_bias): vLLM loads them as weights."""
     seen = set()
     # Adapter state (VeRA's shared projections) is not a base weight; a tuner layer's base keeps its own.
     for module in model.modules():

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# vLLM loads persistent buffers (DeepSeek-style e_score_correction_bias, Gemma 4 layer_scalar) as
-# weights, and its layerwise reload rebuilds every layer tensor from what is sent. The merged stream
-# must therefore carry them, exactly as the checkpoint vLLM was started from stores them.
+# vLLM loads persistent buffers as weights, so the merged stream must carry them as the checkpoint stores them.
 
 import copy
 import os
@@ -130,7 +128,6 @@ def test_non_persistent_buffers_are_not_sent(tmp_path):
 
 
 def test_buffer_values_follow_the_live_model(tmp_path):
-    # Two refits: a buffer changed between them (e.g. aux-loss-free bias updates) reaches vLLM.
     model = _lora(_deepseek_v3(tmp_path), ["q_b_proj"])
     first = {n: t.clone() for n, t, _ in R._unsloth_vllm_iter_peft_merged(model)}
     with torch.no_grad():
