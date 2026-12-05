@@ -3102,8 +3102,7 @@ def _apply_keeping_storage_dtype(param, fn):
     if new is data:
         return param
     if torch._has_compatible_shallow_copy_type(data, new):
-        # In place, as Module._apply does: a weight or scale shared by two layers stays one tensor after a move.
-        param.data = new
+        param.data = new  # in place like Module._apply: tied weights / scales stay shared
         return param
     moved = torch.nn.Parameter(new, requires_grad = False)
     moved.__dict__.update(param.__dict__)  # block_size and similar tags
@@ -3132,7 +3131,7 @@ def _unsloth_compressed_tensors_fp8_apply(
         self._parameters.update(quant)
     dtype = getattr(self, "_unsloth_ct_compute_dtype", None)
     if dtype is not None:
-        # On CPU: under `with torch.device("meta")` a default-device probe cannot be moved (.cpu() raises).
+        # Explicit CPU probe: a `torch.device("meta")` default cannot be moved.
         self._unsloth_ct_compute_dtype = fn(torch.empty(0, dtype = dtype, device = "cpu")).dtype
     return self
 
@@ -3247,13 +3246,12 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
         dense = None
         if dtype != torch.bfloat16:
-            # compressed-tensors decodes NVFP4 to bf16 whatever the layer was cast to: decode in fp32 and round once
-            # to the compute dtype the bias and activations use (model.half() / .float() then merge_and_unload).
+            # compressed-tensors always decodes to bf16; ours rounds once from fp32 to the cast compute dtype.
             from unsloth.kernels.nvfp4 import nvfp4_dequantize
             with torch.inference_mode(False), torch.no_grad():
                 dense = nvfp4_dequantize(
-                    self.weight_packed, self.weight_scale, self.weight_global_scale, torch.float32
-                ).to(dtype)
+                    self.weight_packed, self.weight_scale, self.weight_global_scale, dtype
+                )
         self.__dict__.pop("forward", None)
         self.__class__ = torch.nn.Linear
         self._unsloth_compressed_tensors_nvfp4 = False
@@ -3422,8 +3420,7 @@ def _dequantize_routed_linear_(module):
             and scale.is_floating_point()
             and scale.dtype not in (dtype, torch.float32, torch.float64)
         ):
-            # compressed-tensors decodes in the scale's dtype: a bf16 scale would round the weight to bf16 before the
-            # cast below (an fp16 merge can overflow to inf). An fp32 scale is exact and the cast rounds once.
+            # compressed-tensors decodes in the scale's dtype: fp32 is exact, so the cast below rounds once.
             module._parameters["weight_scale"] = torch.nn.Parameter(
                 scale.data.float(), requires_grad = False
             )
