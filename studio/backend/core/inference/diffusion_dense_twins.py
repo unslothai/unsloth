@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 DENSE_TWINS_ENV = "UNSLOTH_DIFFUSION_DENSE_TWINS"
+# Off: a twin outside hash-named blobs is hashed again in every process.
+TWIN_SHA_CACHE_ENV = "UNSLOTH_DIFFUSION_TWIN_SHA_CACHE"
 
 
 @dataclass(frozen = True)
@@ -177,6 +179,13 @@ def _file_sha256(path: str) -> str:
     return _HASHED[key]
 
 
+def _matches_pin(path: str, sha: str) -> bool:
+    if os.environ.get(TWIN_SHA_CACHE_ENV, "1").strip().lower() not in ("0", "false", "off", "no"):
+        from .cached_weight_sha import file_matches_sha256
+        return file_matches_sha256(path, sha)
+    return _file_sha256(path) == sha
+
+
 def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
     """Blob name (sha256 or Xet) when hash-named; else tensor digest, then file sha256 (headers miss payload edits)."""
     unhashed = []
@@ -197,7 +206,7 @@ def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
     if tensor_digest(paths) != group.tensor_digest:
         return False
     try:
-        return all(_file_sha256(path) == sha for path, sha in unhashed)
+        return all(_matches_pin(path, sha) for path, sha in unhashed)
     except OSError:
         return False
 
