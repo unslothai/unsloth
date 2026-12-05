@@ -4180,6 +4180,8 @@ def _run_validate_prebuilt_choice(
     monkeypatch.setattr(src, "preflight_macos_installed_binaries", lambda *a, **k: None)
     monkeypatch.setattr(src, "ensure_repo_shape", lambda *a, **k: None)
     monkeypatch.setattr(src, "write_prebuilt_metadata", lambda *a, **k: None)
+    # The fake bundle never runs: its GPU listing is stubbed like the other heavy steps.
+    monkeypatch.setattr(src, "bundle_lists_vulkan_device", lambda *a, **k: True)
     monkeypatch.setattr(
         src,
         "validate_quantize",
@@ -4357,6 +4359,223 @@ def test_bundle_lists_vulkan_device_missing_binary_is_no_gpu(tmp_path):
     missing = tmp_path / "llama-server"
     assert (
         INSTALL_LLAMA_PREBUILT.bundle_lists_vulkan_device(missing, tmp_path, linux_host()) is False
+    )
+
+
+def _run_gpu_device_gate(
+    monkeypatch,
+    tmp_path,
+    *,
+    host,
+    install_kind,
+    listing = None,
+):
+    """validate_prebuilt_choice on a stubbed CUDA / ROCm install. `listing` replaces
+    bundle_lists_vulkan_device (None keeps the real --list-devices probe); returns its calls."""
+    src = INSTALL_LLAMA_PREBUILT
+    server_path = tmp_path / "install" / "build" / "bin" / "llama-server"
+    calls = []
+    if listing is not None:
+
+        def fake_listing(*args, **kwargs):
+            calls.append((args, kwargs))
+            return listing
+
+        monkeypatch.setattr(src, "bundle_lists_vulkan_device", fake_listing)
+    monkeypatch.setattr(
+        src, "preferred_source_archive", lambda *a, **k: ("repo", "ref", None, False)
+    )
+    monkeypatch.setattr(src, "hydrate_source_tree", lambda *a, **k: None)
+    monkeypatch.setattr(src, "install_from_archives", lambda *a, **k: (server_path, server_path))
+    monkeypatch.setattr(src, "runtime_payload_is_healthy", lambda *a, **k: True)
+    monkeypatch.setattr(src, "preflight_linux_installed_binaries", lambda *a, **k: None)
+    monkeypatch.setattr(src, "preflight_macos_installed_binaries", lambda *a, **k: None)
+    monkeypatch.setattr(src, "ensure_repo_shape", lambda *a, **k: None)
+    monkeypatch.setattr(src, "write_prebuilt_metadata", lambda *a, **k: None)
+    monkeypatch.setattr(src, "_RUN_STAGED_PREBUILT_VALIDATION", False)
+    bundle_name = f"app-b9998-{install_kind}.tar.gz"
+    source_archive = tmp_path / "source.tar.gz"
+    bundle_archive = tmp_path / "bundle.tar.gz"
+    source_archive.write_bytes(b"source")
+    bundle_archive.write_bytes(b"bundle")
+    choice = asset_choice(
+        name = bundle_name,
+        url = "file://bundle",
+        repo = "local",
+        tag = "b9998",
+        source_label = "local",
+        is_ready_bundle = True,
+        install_kind = install_kind,
+        runtime_line = "cuda12" if "cuda" in install_kind else None,
+        expected_sha256 = "ab" * 32,
+    )
+    src.validate_prebuilt_choice(
+        choice,
+        host,
+        tmp_path / "install",
+        tmp_path / "work",
+        tmp_path / "stories260K.gguf",
+        requested_tag = "b9998",
+        llama_tag = "b9998",
+        release_tag = "b9998",
+        approved_checksums = approved_checksums_for(
+            "b9998",
+            source_archive = source_archive,
+            bundle_archive = bundle_archive,
+            bundle_name = bundle_name,
+        ),
+        prebuilt_fallback_used = False,
+        quantized_path = tmp_path / "stories260K-q4.gguf",
+    )
+    return calls
+
+
+_NVIDIA_HOST = dict(has_physical_nvidia = True, has_usable_nvidia = True, compute_caps = ["75"])
+
+
+@pytest.mark.parametrize(
+    "install_kind, host_kwargs, label",
+    [
+        ("linux-cuda", _NVIDIA_HOST, "CUDA"),
+        ("linux-arm64-cuda", _NVIDIA_HOST, "CUDA"),
+        ("linux-rocm", dict(has_rocm = True), "ROCm"),
+    ],
+)
+def test_gpu_bundle_that_lists_no_gpu_falls_back(
+    tmp_path, monkeypatch, install_kind, host_kwargs, label
+):
+    with pytest.raises(PrebuiltFallback, match = f"lists no {label} GPU"):
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = linux_host(**host_kwargs),
+            install_kind = install_kind,
+            listing = False,
+        )
+
+
+def test_windows_cuda_bundle_that_lists_no_gpu_falls_back(tmp_path, monkeypatch):
+    with pytest.raises(PrebuiltFallback, match = "lists no CUDA GPU"):
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = windows_host(**_NVIDIA_HOST),
+            install_kind = "windows-cuda",
+            listing = False,
+        )
+
+
+def test_gpu_bundle_that_lists_its_gpu_is_kept_and_checked_once(tmp_path, monkeypatch):
+    calls = _run_gpu_device_gate(
+        monkeypatch,
+        tmp_path,
+        host = linux_host(**_NVIDIA_HOST),
+        install_kind = "linux-cuda",
+        listing = True,
+    )
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[3] is INSTALL_LLAMA_PREBUILT._LISTED_CUDA_DEVICE_RE
+    assert kwargs == {"runtime_line": "cuda12"}
+
+
+@pytest.mark.parametrize(
+    "install_kind, host_kwargs",
+    [
+        # No usable NVIDIA GPU (masked by CUDA_VISIBLE_DEVICES, or none): nothing to list.
+        ("linux-cuda", dict(has_physical_nvidia = True, has_usable_nvidia = False)),
+        ("linux-rocm", dict(has_rocm = False)),
+        # CPU and Vulkan bundles keep their own rules.
+        ("linux-cpu", _NVIDIA_HOST),
+        ("linux-vulkan", _NVIDIA_HOST),
+    ],
+    ids = ["cuda-no-usable-gpu", "rocm-no-rocm", "cpu-bundle", "vulkan-bundle"],
+)
+def test_gpu_device_gate_skips_hosts_and_bundles_it_does_not_cover(
+    tmp_path, monkeypatch, install_kind, host_kwargs
+):
+    calls = _run_gpu_device_gate(
+        monkeypatch,
+        tmp_path,
+        host = linux_host(**host_kwargs),
+        install_kind = install_kind,
+        listing = False,
+    )
+    assert calls == []
+
+
+def _fake_dlopen_server(tmp_path: Path) -> Path:
+    """A llama-server that, like a GGML_BACKEND_DL build, lists CUDA0 only when libcudart.so.12
+    is on LD_LIBRARY_PATH (the CUDA backend dlopens it) and otherwise lists no device."""
+    server = tmp_path / "install" / "build" / "bin" / "llama-server"
+    server.parent.mkdir(parents = True, exist_ok = True)
+    server.write_text(
+        "#!/bin/sh\n"
+        'echo "Available devices:"\n'
+        "IFS=:; for d in $LD_LIBRARY_PATH; do\n"
+        '  if [ -f "$d/libcudart.so.12" ]; then echo "  CUDA0: Tesla T4 (15095 MiB, 14930 MiB free)"; exit 0; fi\n'
+        "done\n"
+        'echo "  (none)"\n',
+        encoding = "utf-8",
+    )
+    server.chmod(0o755)
+    return server
+
+
+def _pip_cuda12_runtime(tmp_path: Path) -> Path:
+    """nvidia/*/lib dirs as the CUDA 12 runtime and cuBLAS pip wheels lay them out."""
+    site_dir = tmp_path / "site-packages"
+    for sub, names in (
+        ("cuda_runtime", ("libcudart.so.12",)),
+        ("cublas", ("libcublas.so.12", "libcublasLt.so.12")),
+    ):
+        lib = site_dir / "nvidia" / sub / "lib"
+        lib.mkdir(parents = True, exist_ok = True)
+        for name in names:
+            (lib / name).write_bytes(b"")
+    return site_dir
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "fake server is a POSIX shell script")
+def test_cuda_bundle_whose_backend_cannot_load_falls_back(tmp_path, monkeypatch):
+    """No libcudart.so.12 anywhere: the CUDA backend cannot be dlopened and the server would run
+    on CPU. Before this check the install was kept; now it falls back."""
+    _fake_dlopen_server(tmp_path)
+    src = INSTALL_LLAMA_PREBUILT
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+    monkeypatch.setattr(src, "linux_runtime_dirs_for_required_libraries", lambda required: [])
+    with pytest.raises(PrebuiltFallback, match = "lists no CUDA GPU"):
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = linux_host(**_NVIDIA_HOST),
+            install_kind = "linux-cuda",
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "fake server is a POSIX shell script")
+def test_cuda_bundle_with_the_runtime_in_pip_wheels_is_kept(tmp_path, monkeypatch):
+    """The usual Studio host: libcudart / libcublas only in the venv's nvidia wheels. The server
+    binary itself needs none of them (ldd finds nothing missing), so the probe must add the
+    runtime-line dirs the selection found, or every such host would fall back."""
+    _fake_dlopen_server(tmp_path)
+    site_dir = _pip_cuda12_runtime(tmp_path)
+    src = INSTALL_LLAMA_PREBUILT
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
+    monkeypatch.setattr(src, "linux_missing_libraries", lambda *a, **k: [])
+    monkeypatch.setattr(
+        src,
+        "linux_runtime_dirs_for_required_libraries",
+        lambda required: [str(p) for p in sorted(site_dir.glob("nvidia/*/lib"))],
+    )
+    assert (
+        _run_gpu_device_gate(
+            monkeypatch,
+            tmp_path,
+            host = linux_host(**_NVIDIA_HOST),
+            install_kind = "linux-cuda",
+        )
+        == []
     )
 
 

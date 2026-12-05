@@ -9242,6 +9242,41 @@ def existing_install_matches_plan(
 
 _LISTED_VULKAN_DEVICE_RE = re.compile(r"^\s*Vulkan\d+:", re.MULTILINE)
 _LISTED_SYCL_DEVICE_RE = re.compile(r"^\s*SYCL\d+:", re.MULTILINE)
+# ggml-cuda names its devices GGML_CUDA_NAME + index: "CUDA0", or "ROCm0" in a HIP build.
+_LISTED_CUDA_DEVICE_RE = re.compile(r"^\s*CUDA\d+:", re.MULTILINE)
+_LISTED_ROCM_DEVICE_RE = re.compile(r"^\s*ROCm\d+:", re.MULTILINE)
+_CUDA_DEVICE_INSTALL_KINDS = frozenset(
+    {"linux-cuda", "linux-arm64-cuda", "windows-cuda", "windows-arm64-cuda"}
+)
+_ROCM_DEVICE_INSTALL_KINDS = frozenset({"linux-rocm", "windows-hip", "windows-rocm"})
+
+
+def _listed_gpu_device_check(
+    install_kind: str, host: HostInfo
+) -> "tuple[str, re.Pattern[str]] | None":
+    """(label, --list-devices pattern) a CUDA / ROCm bundle must match on a host with that GPU, else None."""
+    if install_kind in _CUDA_DEVICE_INSTALL_KINDS and host.has_usable_nvidia:
+        return "CUDA", _LISTED_CUDA_DEVICE_RE
+    if install_kind in _ROCM_DEVICE_INSTALL_KINDS and host.has_rocm:
+        return "ROCm", _LISTED_ROCM_DEVICE_RE
+    return None
+
+
+def _list_devices_env(
+    server_path: Path, install_dir: Path, host: HostInfo, runtime_line: str | None
+) -> dict[str, str]:
+    """binary_env plus, on Linux, the CUDA runtime dirs the runtime-line detection found: the
+    server dlopens libggml-cuda, so ldd on it never asks for libcudart (Studio's launch adds them too)."""
+    env = binary_env(server_path, install_dir, host, runtime_line = runtime_line)
+    match = re.fullmatch(r"cuda(\d+)", runtime_line or "")
+    if host.is_linux and match is not None:
+        major = match.group(1)
+        extra = linux_runtime_dirs_for_required_libraries(
+            [f"libcudart.so.{major}", f"libcublas.so.{major}", f"libcublasLt.so.{major}"]
+        )
+        existing = [part for part in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if part]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys([*existing, *extra]))
+    return env
 
 
 def bundle_lists_vulkan_device(
@@ -9249,6 +9284,8 @@ def bundle_lists_vulkan_device(
     install_dir: Path,
     host: HostInfo,
     device_re: "re.Pattern[str]" = _LISTED_VULKAN_DEVICE_RE,
+    *,
+    runtime_line: str | None = None,
 ) -> bool:
     """Whether llama.cpp itself, from the installed bundle, enumerates a GPU matching ``device_re``."""
     try:
@@ -9260,7 +9297,7 @@ def bundle_lists_vulkan_device(
             errors = "replace",
             # Device init compiles every shader pipeline, over a minute on a loaded host.
             timeout = 180,
-            env = binary_env(server_path, install_dir, host),
+            env = _list_devices_env(server_path, install_dir, host, runtime_line),
             **windows_hidden_subprocess_kwargs(),
         )
     except Exception as exc:
@@ -9341,6 +9378,16 @@ def validate_prebuilt_choice(
         server_path, install_dir, host, _LISTED_SYCL_DEVICE_RE
     ):
         raise PrebuiltFallback(f"{choice.name} lists no SYCL GPU on this host")
+    # CUDA / ROCm load their backend with dlopen; a missing runtime library leaves a server that
+    # starts, passes the -ngl 1 smoke test and runs on CPU. Only checked when the host has the GPU.
+    _gpu_listing = _listed_gpu_device_check(choice.install_kind, host)
+    if _gpu_listing is not None and not bundle_lists_vulkan_device(
+        server_path, install_dir, host, _gpu_listing[1], runtime_line = choice.runtime_line
+    ):
+        raise PrebuiltFallback(
+            f"{choice.name} lists no {_gpu_listing[0]} GPU on this host "
+            "(its GPU backend did not load); trying the next bundle"
+        )
     write_prebuilt_metadata(
         install_dir,
         host = host,
