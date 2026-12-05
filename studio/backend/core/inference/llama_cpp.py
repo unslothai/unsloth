@@ -30740,7 +30740,9 @@ class LlamaCppBackend:
                                             self._spilled_mtp_scratch_mib(
                                                 model_path, _spec_canon, mtp_draft_path, extra_args
                                             )
+                                            # A CPU drafter's target-only callback takes no scratch.
                                             if mtp_overhead_fn is not None
+                                            and not _draft_cpu_no_embedded
                                             else 0
                                         )
                                         if _spill_scratch_mib:
