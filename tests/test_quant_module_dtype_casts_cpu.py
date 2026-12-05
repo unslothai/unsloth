@@ -62,14 +62,18 @@ def _routed_ct_fp8(monkeypatch):
 
     monkeypatch.setenv("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS", "1")
     monkeypatch.setattr(loader_utils, "_zoo_peft_forward_keeps_fp8_inputs", lambda: True)
+    # Built on meta, routed on fake CUDA tensors: no CUDA-linked torch needed.
+    lin = torch.nn.Linear(32, 16, bias = True, device = "meta", dtype = torch.bfloat16)
     mode = FakeTensorMode(allow_non_fake_inputs = True)
     with mode:
-        lin = torch.nn.Linear(32, 16, bias = True, device = "cuda", dtype = torch.bfloat16)
         lin.weight = torch.nn.Parameter(
-            torch.empty(16, 32, device = "cuda").to(torch.float8_e4m3fn), requires_grad = False
+            torch.empty(16, 32, device = "cuda", dtype = torch.float8_e4m3fn), requires_grad = False
         )
         lin.weight_scale = torch.nn.Parameter(
             torch.empty(16, 1, device = "cuda", dtype = torch.float32), requires_grad = False
+        )
+        lin.bias = torch.nn.Parameter(
+            torch.empty(16, device = "cuda", dtype = torch.bfloat16), requires_grad = False
         )
     lin.quantization_scheme = ct_quant.QuantizationScheme(
         targets = ["Linear"],
@@ -131,3 +135,51 @@ def test_fp8_lora_base_output_dtype_follows_autocast_at_every_row_count(monkeypa
             dtypes[rows] = base(torch.randn(rows, 64)).dtype
     assert dtypes == {8: torch.bfloat16, 32: torch.bfloat16}
     assert seen == [torch.bfloat16]  # the FP8 route ran for 32 rows, on the autocast dtype
+
+
+def test_routed_compressed_tensors_fp8_materializes_from_meta_and_shares_memory(monkeypatch):
+    model = _routed_ct_fp8(monkeypatch)
+    saved = {k: v.clone() for k, v in model.state_dict().items()}
+    model.to("meta").to_empty(device = "cpu")
+    assert model.lin.weight.dtype == torch.float8_e4m3fn and model.lin.weight.device.type == "cpu"
+    model.load_state_dict(saved)
+    assert torch.equal(model.lin.weight_scale, saved["lin.weight_scale"])
+    model.share_memory()
+    assert all(p.is_shared() for p in model.parameters())
+
+
+def test_routed_compressed_tensors_fp8_merge_after_half_is_one_dtype(monkeypatch):
+    from unsloth.models import loader_utils
+
+    model = _routed_ct_fp8(monkeypatch)
+    model.half()
+    lin = model.lin
+
+    def decompress(module):  # compressed-tensors decodes in the scale's dtype (fp32 here)
+        w = module.weight.float() * module.weight_scale
+        del module.weight_scale
+        module.weight = torch.nn.Parameter(w, requires_grad = False)
+
+    monkeypatch.setattr(loader_utils, "_decompress_like_a_full_load", decompress)
+    loader_utils._dequantize_routed_linear_(lin)
+    assert lin.weight.dtype == lin.bias.dtype == torch.float16
+    assert "_apply" not in lin.__dict__
+    lin(torch.randn(2, 32, dtype = torch.float16))
+
+
+def test_fp8_lora_base_leaves_fp64_alone_and_runs_on_torch_without_device_autocast_args(
+    monkeypatch,
+):
+    from unsloth.kernels import fp8_lora as FL
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        assert FL._autocast_dtype_for(torch.zeros(2, dtype = torch.float64)) is None
+        assert FL._autocast_dtype_for(torch.zeros(2)) == torch.bfloat16
+        real = torch.is_autocast_enabled
+
+        def old_api(*args):
+            if args:
+                raise TypeError("is_autocast_enabled() takes no arguments (1 given)")
+            return real("cuda")
+
+        monkeypatch.setattr(torch, "is_autocast_enabled", old_api)
+        assert FL._autocast_dtype_for(torch.zeros(2)) == torch.bfloat16
