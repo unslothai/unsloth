@@ -1942,9 +1942,50 @@ def _writes_globals(code):
     return any(_writes_globals(c) for c in code.co_consts if isinstance(c, types.CodeType))
 
 
-def _rebind_globals(fn):
+def _rebind_closure(fn, depth):
+    """A wrapper (transformers' deprecate_kwarg on a compiled forward) closes over the function whose
+    globals Dynamo must resolve: rebuild the wrapper on fresh cells holding the rebound functions."""
+    import dis
+
+    cells = getattr(fn, "__closure__", None)
+    if not cells or depth <= 0:
+        return fn
+    # A wrapper that rebinds its free variables (nonlocal) shares its cells: leave it alone.
+    if any(i.opname in ("STORE_DEREF", "DELETE_DEREF") for i in dis.get_instructions(fn.__code__)):
+        return fn
+    new_cells, changed = [], False
+    for cell in cells:
+        try:
+            value = cell.cell_contents
+        except ValueError:
+            new_cells.append(cell)
+            continue
+        new = _rebind_globals(value, depth - 1) if isinstance(value, types.FunctionType) else value
+        if new is not value:
+            new_cells.append(types.CellType(new))
+            changed = True
+        else:
+            new_cells.append(cell)
+    if not changed:
+        return fn
+    out = types.FunctionType(
+        fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, tuple(new_cells)
+    )
+    out.__kwdefaults__ = fn.__kwdefaults__
+    out.__dict__.update(fn.__dict__)
+    out.__qualname__ = fn.__qualname__
+    out.__module__ = fn.__module__
+    return out
+
+
+def _rebind_globals(fn, depth = 2):
     """Dynamo resolves globals via sys.modules: exec-generated code is rebuilt on a registered
-    module holding a copy of its dict; global writers are left alone (the copy misses writes)."""
+    module holding a copy of its dict; global writers are left alone (the copy misses writes).
+    Functions a wrapper closes over are rebound too (Qwen4's compiled PLE forward sits inside
+    transformers' deprecate_kwarg wrapper)."""
+    if not isinstance(fn, types.FunctionType):
+        return fn
+    fn = _rebind_closure(fn, depth)
     g = getattr(fn, "__globals__", None)
     if g is None or _writes_globals(fn.__code__):
         return fn

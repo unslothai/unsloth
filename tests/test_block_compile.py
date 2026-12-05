@@ -273,6 +273,76 @@ def test_rebind_globals_resolves():
     assert M._rebind_globals(ns["h"]) is ns["h"]  # a copied namespace would miss the write
 
 
+def test_rebind_reaches_a_forward_inside_a_wrapper_closure():
+    # Qwen4's compiled-cache PLE class: forward = deprecate_kwarg(<compiled forward>), whose globals carry
+    # transformers' module __name__ but live in the cache's dict. Dynamo resolved the helper it calls on the
+    # registered transformers module, which lacks it, and the whole decoder layer kind lost block compile.
+    M = _load()
+    name = "unsloth_test_fake_modeling_rebind_closure"
+    registered = types.ModuleType(name)
+    registered.torch = torch
+    sys.modules[name] = registered
+    try:
+        ns = {"__name__": name, "torch": torch}
+        exec(
+            "def helper(self, x):\n    return x * 2 + 1\n"
+            "def forward(self, x):\n    return helper(self, x)\n",
+            ns,
+        )
+
+        def deprecate(func):
+            @functools.wraps(func)
+            def wrapped_func(*args, **kwargs):
+                return func(*args, **kwargs)
+
+            return wrapped_func
+
+        class Sub(torch.nn.Module):
+            pass
+
+        Sub.forward = deprecate(ns["forward"])
+
+        class Layer(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.sub = Sub()
+
+            def forward(self, x):
+                return self.sub(x) + 1
+
+        layer, x = Layer(), torch.arange(3.0)
+        expected = layer(x)
+        for cls in {type(m) for m in layer.modules()}:
+            M._rebind_class(cls)
+        assert Sub.forward.__wrapped__ is ns["forward"]  # functools.wraps metadata kept
+        torch._dynamo.reset()
+        out = torch.compile(layer, backend = "eager", fullgraph = True)(x)
+        assert torch.equal(out, expected)
+    finally:
+        sys.modules.pop(name, None)
+        torch._dynamo.reset()
+
+
+def test_rebind_leaves_a_wrapper_that_writes_its_cells():
+    M = _load()
+    ns = {"__name__": "not_a_registered_module_cells", "OFFSET": 3}
+    exec("def f(x):\n    return x + OFFSET\n", ns)
+    inner = ns["f"]
+
+    def counting():
+        calls = 0
+
+        def wrapper(x):
+            nonlocal calls
+            calls += 1
+            return inner(x)
+
+        return wrapper
+
+    w = counting()
+    assert M._rebind_globals(w) is w
+
+
 class _Boom(torch._dynamo.exc.TorchDynamoException):
     pass
 
