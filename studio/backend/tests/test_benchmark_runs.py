@@ -14,6 +14,7 @@ def _result(
     rep,
     tps,
     warmup = False,
+    gen_tokens = 256,
 ):
     return {
         "variant": variant,
@@ -23,7 +24,7 @@ def _result(
         "tps": tps,
         "promptTps": 300.0,
         "promptTokens": 40,
-        "genTokens": 256,
+        "genTokens": gen_tokens,
         "ttftMs": 120.5,
         "wallMs": 5000.0,
         "clientTps": None,
@@ -122,8 +123,22 @@ def test_list_carries_each_rows_measured_mean():
     )
     [run] = db.list_runs()
     assert run["resultCount"] == 3
-    # The warm-up's 5.0 stays out of the mean.
-    assert run["rowMeans"] == {"Speculation off": 31.0, "MTP 3": 42.0}
+    # The warm-up's 5.0 stays out of the mean; equal lengths give 2 / (1/30 + 1/32).
+    assert run["rowMeans"] == {"Speculation off": 30.968, "MTP 3": 42.0}
+
+
+def test_row_mean_is_total_tokens_over_total_decode_time():
+    # 256 tokens at 20 tok/s (12.8 s) and 16 tokens at 80 tok/s (0.2 s): 272 / 13.0 s, not (20 + 80) / 2.
+    db.upsert_run(
+        _run(
+            results = [
+                _result("MTP 2", 1, 20.0),
+                _result("MTP 2", 2, 80.0, gen_tokens = 16),
+            ]
+        )
+    )
+    [run] = db.list_runs()
+    assert run["rowMeans"] == {"MTP 2": round(272 / 13.0, 3)}
 
 
 def test_delete_cascades_to_results():

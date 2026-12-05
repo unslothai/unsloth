@@ -9,6 +9,7 @@ import {
   type LoadPayload,
   type RunResult,
   type Variant,
+  type VariantOutcome,
   aggregate,
   baseLine,
   canonicalSpec,
@@ -21,15 +22,20 @@ import {
   ngramArgs,
   offloadDemand,
   offloadVariants,
+  pinFromServed,
   promptsFor,
   rampingRows,
+  residentContextTop,
   servedMismatch,
+  servedNote,
   sweepVariants,
   osShort,
   toMarkdown,
+  toCsv,
   tuneVerdict,
   userExtraArgs,
   variantLoad,
+  withPin,
 } from "../src/features/benchmarks/lib/bench-math.ts";
 
 function result(variant: string, rep: number, tps: number | null, extra: Partial<RunResult> = {}): RunResult {
@@ -73,7 +79,8 @@ test("aggregate orders every row fastest first, baseline included, and measures 
     rows.map((r) => r.label),
     [MTP3.label, MTP4.label, OFF.label],
   );
-  assert.equal(rows[0].mean, 56);
+  // Total tokens over total time: 512 / (256/55 + 256/57).
+  assert.equal(rows[0].mean.toFixed(3), (512 / (256 / 55 + 256 / 57)).toFixed(3));
   assert.equal(Math.round(rows[0].pct ?? 0), 90);
   assert.equal(rows[0].acceptRate, 0.78);
   assert.equal(rows[2].isBaseline, true);
@@ -455,4 +462,89 @@ test("a context row served with a smaller window is skipped, not charted at its 
   assert.equal(servedMismatch(ctx128k, {}), null);
   // 0 asks Studio to pick, so whatever it serves is the row.
   assert.equal(servedMismatch({ label: "auto", load: { max_seq_length: 0 } }, { context_length: 8192 }), null);
+});
+
+test("a row's mean is total tokens over total decode time, not the mean of per-run rates", () => {
+  // 256 tokens at 20 tok/s (12.8 s) and 16 at 80 tok/s (0.2 s): 272 tokens in 13 s.
+  const rows = aggregate(
+    [result(MTP3.label, 0, 20), result(MTP3.label, 1, 80, { genTokens: 16 })],
+    [MTP3],
+    null,
+  );
+  assert.equal(rows[0].mean.toFixed(3), (272 / 13).toFixed(3));
+  assert.equal(rows[0].min, 20);
+  assert.equal(rows[0].max, 80);
+});
+
+test("rows after the first hold its served context, and its Auto spec choice on non-spec sweeps", () => {
+  const served = {
+    context_length: 148992,
+    speculative_type: "auto",
+    spec_drafter_kind: "mtp",
+    spec_draft_n_max_served: 1,
+  };
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 0 }, served), {
+    max_seq_length: 148992,
+    speculative_type: "mtp",
+    spec_draft_n_max: 1,
+  });
+  // A spec sweep varies speculation itself: only the context is held.
+  assert.deepEqual(pinFromServed("spec", { max_seq_length: 0 }, served), { max_seq_length: 148992 });
+  // Context and offload rows carry their own context.
+  assert.deepEqual(pinFromServed("context", {}, served), { speculative_type: "mtp", spec_draft_n_max: 1 });
+  // A context chat set itself already holds; Auto that fell back pins to off.
+  assert.deepEqual(
+    pinFromServed("parallel", { max_seq_length: 8192 }, {
+      context_length: 8192,
+      speculative_type: "auto",
+      spec_fallback_reason: "mtp_partial_offload",
+    }),
+    { speculative_type: "off", spec_draft_n_max: null },
+  );
+});
+
+test("a row's own fields win over the pin", () => {
+  const Q4: Variant = { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } };
+  const pinned = withPin(Q4, { max_seq_length: 148992, speculative_type: "off", spec_draft_n_max: null });
+  assert.equal(pinned.load.max_seq_length, 148992);
+  assert.equal(pinned.load.cache_type_kv, "q4_0");
+  assert.deepEqual(withPin(MTP3, { speculative_type: "off", spec_draft_n_max: null }).load, MTP3.load);
+  assert.equal(withPin(Q4, null), Q4);
+});
+
+test("the served note shows Auto's own depth and context", () => {
+  assert.equal(
+    servedNote({ context_length: 8192, speculative_type: "auto", spec_drafter_kind: "mtp", spec_draft_n_max_served: 1 }),
+    "8K ctx · MTP ×1",
+  );
+  assert.equal(
+    servedNote({ context_length: 148992, speculative_type: "auto", spec_fallback_reason: "mtp_partial_offload" }),
+    "148,992 ctx · no drafting",
+  );
+  assert.equal(servedNote(undefined), "");
+});
+
+test("the CSV carries each row's VRAM and what it ran with", () => {
+  const outcomes: VariantOutcome[] = [
+    {
+      label: MTP3.label,
+      state: "done",
+      served: { vram_used_gb: 20.9, context_length: 148992, speculative_type: "mtp", spec_draft_n_max_served: 3 },
+    },
+  ];
+  const run = { results: [result(MTP3.label, 1, 35)], outcomes } as unknown as BenchRun;
+  const [head, row] = toCsv(run).split("\n");
+  const cols = head.split(",");
+  const cells = row.split(",");
+  assert.equal(cells[cols.indexOf("vramUsedGb")], "20.9");
+  assert.equal(cells[cols.indexOf("servedContext")], "148992");
+  assert.equal(cells[cols.indexOf("servedDraftDepth")], "3");
+});
+
+test("the context sweep's top never falls below the context the server runs", () => {
+  // Seen on an L4 after an offload row: max_context_length 8192 while serving 148,992.
+  assert.equal(residentContextTop({ max_context_length: 8192, context_length: 148992 }), 148992);
+  assert.equal(residentContextTop({ max_context_length: 202496, context_length: 148992 }), 202496);
+  assert.equal(residentContextTop({ native_context_length: 1048576 }), 1048576);
+  assert.equal(residentContextTop(null), null);
 });

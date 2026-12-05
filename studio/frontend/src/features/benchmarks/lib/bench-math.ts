@@ -74,7 +74,7 @@ export const SWEEP_BLURB: Record<SweepKind, string> = {
     "Speculation off against the DSpark drafter at 1 to 8 draft tokens, plus its draft cache at q8_0 and q4_0. Needs a model that ships one.",
   kv: "f16, q8_0 and q4_0 KV cache. Smaller caches fit more context but can cost speed.",
   context:
-    "The same prompt at growing context windows, with load time for each.",
+    "The same short prompt at growing context windows, with load time for each. It measures what reserving the KV cache costs, not decoding with that much context filled.",
   parallel:
     "1, 2 and 4 decode slots, one request at a time: what reserving extra slots costs a single chat. It does not measure several users at once.",
   offload:
@@ -436,6 +436,27 @@ export function tuneVerdict(
   };
 }
 
+/**
+ * The context sweep's top for the loaded model. Never below what the server runs now: after an
+ * explicit small-context load (an offload row), max_context_length reports that load's window.
+ */
+export function residentContextTop(
+  status:
+    | {
+        max_context_length?: number | null;
+        context_length?: number | null;
+        native_context_length?: number | null;
+      }
+    | null
+    | undefined,
+): number | null {
+  return (
+    Math.max(status?.max_context_length ?? 0, status?.context_length ?? 0) ||
+    status?.native_context_length ||
+    null
+  );
+}
+
 /** Powers of two from 4K up to the model's window, capped at five rows. */
 export function contextSteps(maxContext?: number | null): number[] {
   const top = maxContext && maxContext > 0 ? maxContext : 32768;
@@ -653,6 +674,60 @@ export function servedMismatch(
   return null;
 }
 
+// Sweeps whose rows set speculation themselves; the others hold it where the first row ran.
+const SPEC_SWEEPS: ReadonlySet<SweepKind> = new Set(["spec", "draft", "ngram", "dspark", "tune"]);
+
+/**
+ * What later rows inherit from the first loaded row, so a sweep changes only its own field. Without
+ * it chat's Auto context is refitted per row, which moves expert spill and Auto's MTP choice too.
+ */
+export function pinFromServed(
+  sweep: SweepKind,
+  base: VariantLoad,
+  served: Record<string, unknown>,
+): VariantLoad {
+  const pin: VariantLoad = {};
+  const ctx = served.context_length;
+  const ownContext = sweep === "context" || sweep === "offload";
+  if (!ownContext && !(base.max_seq_length && base.max_seq_length > 0) && typeof ctx === "number" && ctx > 0)
+    pin.max_seq_length = ctx;
+  if (!SPEC_SWEEPS.has(sweep) && canonicalSpec(served.speculative_type as string | null) === "auto") {
+    const depth = served.spec_draft_n_max_served;
+    const kind = served.spec_drafter_kind;
+    if (typeof depth === "number" && depth > 0 && typeof kind === "string") {
+      pin.speculative_type = kind;
+      pin.spec_draft_n_max = depth;
+    } else if (served.spec_fallback_reason) {
+      pin.speculative_type = "off";
+      pin.spec_draft_n_max = null;
+    }
+  }
+  return pin;
+}
+
+/** The row with the pin underneath: a field the row sets itself always wins. */
+export function withPin(variant: Variant, pin: VariantLoad | null): Variant {
+  return pin ? { ...variant, load: { ...pin, ...variant.load } } : variant;
+}
+
+const DRAFTER_LABEL: Record<string, string> = { mtp: "MTP", dspark: "DSpark", dflash: "DFlash", eagle3: "EAGLE-3" };
+
+/** What a row actually ran, e.g. "149K ctx · MTP ×1", so Auto's own choices are visible. */
+export function servedNote(served: Record<string, unknown> | undefined): string {
+  if (!served) return "";
+  const parts: string[] = [];
+  const ctx = served.context_length;
+  if (typeof ctx === "number" && ctx > 0) parts.push(`${fmtTokens(ctx)} ctx`);
+  const depth = served.spec_draft_n_max_served;
+  const kind = served.spec_drafter_kind;
+  const spec = canonicalSpec(served.speculative_type as string | null);
+  if (typeof depth === "number" && depth > 0)
+    parts.push(`${DRAFTER_LABEL[kind as string] ?? "draft"} ×${depth}${spec === "mtp+ngram" ? " + ngram" : ""}`);
+  else if (served.spec_fallback_reason || spec === "off") parts.push("no drafting");
+  else if (spec === "ngram") parts.push("ngram");
+  return parts.join(" · ");
+}
+
 // --- prompts -----------------------------------------------------------------
 
 export interface PromptSet {
@@ -865,13 +940,23 @@ export function aggregate(
     // without server timings doesn't drop out of the mean, range and sample count.
     const rates = list.map((r) => r.tps ?? r.clientTps).filter(finite);
     if (!rates.length) continue;
+    // Total tokens over total decode time, so a run that stopped early weighs what it decoded.
+    let tokens = 0;
+    let seconds = 0;
+    for (const r of list) {
+      const rate = r.tps ?? r.clientTps;
+      if (!finite(rate) || rate <= 0) continue;
+      const n = r.genTokens && r.genTokens > 0 ? r.genTokens : 1;
+      tokens += n;
+      seconds += n / rate;
+    }
     const drafts = list.reduce((a, r) => a + (r.draftN ?? 0), 0);
     const accepted = list.reduce((a, r) => a + (r.draftAccepted ?? 0), 0);
     const variant = known.get(label);
     rows.push({
       label,
       family: variant ? familyOf(variant.load) : "other",
-      mean: mean(rates) ?? 0,
+      mean: seconds > 0 ? tokens / seconds : (mean(rates) ?? 0),
       min: Math.min(...rates),
       max: Math.max(...rates),
       n: rates.length,
@@ -1242,9 +1327,25 @@ function csvCell(v: unknown): string {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+// Per row, from what the server reported after that row's load.
+const CSV_SERVED_COLS = [
+  ["vramUsedGb", "vram_used_gb"],
+  ["servedContext", "context_length"],
+  ["servedSpec", "speculative_type"],
+  ["servedDraftDepth", "spec_draft_n_max_served"],
+  ["specFallback", "spec_fallback_reason"],
+] as const;
+
 export function toCsv(run: BenchRun): string {
+  const served = new Map(run.outcomes.map((o) => [o.label, o.served ?? {}]));
   return [
-    CSV_COLS.join(","),
-    ...run.results.map((r) => CSV_COLS.map((c) => csvCell(r[c])).join(",")),
+    [...CSV_COLS, ...CSV_SERVED_COLS.map(([name]) => name)].join(","),
+    ...run.results.map((r) => {
+      const s = served.get(r.variant) ?? {};
+      return [
+        ...CSV_COLS.map((c) => csvCell(r[c])),
+        ...CSV_SERVED_COLS.map(([, key]) => csvCell(s[key])),
+      ].join(",");
+    }),
   ].join("\n");
 }

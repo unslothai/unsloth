@@ -6841,6 +6841,16 @@ def _extra_args_spec_draft_n_max(extra_args: Optional[Iterable[str]]) -> Optiona
     return found
 
 
+def _served_draft_depth(
+    spec_flags: Optional[Iterable[str]], extra_args: Optional[Iterable[str]]
+) -> Optional[int]:
+    """Depth on the launched argv; extras come after the built flags, so theirs wins."""
+    built = _extra_args_spec_draft_n_max(spec_flags)
+    if built is None:
+        return None
+    return _extra_args_spec_draft_n_max(extra_args) or built
+
+
 def _extra_args_mtp_draft_path(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[str]:
@@ -9697,6 +9707,8 @@ class LlamaCppBackend:
         self._requested_spec_mode: Optional[str] = None
         # User --spec-draft-n-max override (None = platform default).
         self._spec_draft_n_max: Optional[int] = None
+        # Depth on the launched argv, defaults included (spec_draft_n_max_served).
+        self._spec_draft_depth_emitted: Optional[int] = None
         # KV-cache estimation fields (populated by _read_gguf_metadata)
         self._n_layers: Optional[int] = None
         # Leading dense-layer count offsets --n-cpu-moe, which counts from layer 0.
@@ -11508,6 +11520,13 @@ class LlamaCppBackend:
     def requested_spec_mode(self) -> Optional[str]:
         """Canonical UI-facing mode the user requested (see field doc)."""
         return self._requested_spec_mode
+
+    @property
+    def spec_draft_n_max_served(self) -> Optional[int]:
+        """Depth llama-server drafts at, Auto's and platform defaults included; None when nothing drafts."""
+        if not str(self._speculative_type or "").startswith("draft-"):
+            return None
+        return self._spec_draft_depth_emitted
 
     @property
     def spec_draft_n_max(self) -> Optional[int]:
@@ -34024,6 +34043,7 @@ class LlamaCppBackend:
                         self._vocab_size or "unknown",
                     )
                     spec_flags.extend(_no_backend_draft)
+                self._spec_draft_depth_emitted = _served_draft_depth(spec_flags, extra_args)
                 # Spec block start, so a drafter-load failure retries with flags swapped out.
                 _spec_start = len(cmd)
                 cmd.extend(spec_flags)
@@ -39228,6 +39248,7 @@ class LlamaCppBackend:
             self._speculative_type = None
             self._requested_spec_mode = None
             self._spec_draft_n_max = None
+            self._spec_draft_depth_emitted = None
             self._n_layers = None
             self._n_experts = None
             self._leading_dense_block_count = None

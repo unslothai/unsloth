@@ -52,6 +52,7 @@ import {
   fmtMs,
   fmtPct,
   fmtRate,
+  servedNote,
   footerLines,
   headline,
   highlights,
@@ -97,10 +98,13 @@ function Legend({ families }: { families: Family[] }): ReactElement | null {
 function ResultsTable({
   rows,
   vram,
+  served,
 }: {
   rows: AggRow[];
   /** VRAM in use after each row's load, when it was read. */
   vram: Record<string, number>;
+  /** What each row's server actually ran (context, drafter and depth). */
+  served: Record<string, string>;
 }): ReactElement {
   const colors = useFamilyColors();
   const showVram = Object.keys(vram).length > 0;
@@ -110,6 +114,7 @@ function ResultsTable({
         <thead>
           <tr className="text-left text-ui-10 uppercase tracking-wider text-muted-foreground [&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
             <th>Setting</th>
+            <th>Ran with</th>
             <th className="text-right">Throughput</th>
             <th className="text-right">Range</th>
             <th className="text-right">vs baseline</th>
@@ -138,6 +143,7 @@ function ResultsTable({
                   </span>
                 )}
               </td>
+              <td className="text-muted-foreground">{served[r.label] || "—"}</td>
               <td className="text-right font-semibold text-foreground">
                 {fmtRate(r.mean)}
               </td>
@@ -627,6 +633,9 @@ export function RunResults({
                     ? [[o.label, o.served.vram_used_gb]]
                     : [],
                 ),
+              )}
+              served={Object.fromEntries(
+                run.outcomes.map((o) => [o.label, servedNote(o.served)]),
               )}
             />
           ) : (

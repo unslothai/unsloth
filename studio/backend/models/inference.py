@@ -2154,6 +2154,13 @@ class _InferenceRuntimeFields(BaseModel):
             "None when the platform default is in effect."
         ),
     )
+    spec_draft_n_max_served: Optional[int] = Field(
+        None,
+        description = (
+            "Draft depth llama-server actually runs with, including Auto's and the platform "
+            "default; None when no drafter is engaged."
+        ),
+    )
     spec_draft_model: Optional[str] = Field(
         None,
         description = "The companion drafter an MLX load was asked for; None elsewhere.",

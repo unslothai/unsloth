@@ -41,6 +41,7 @@ import {
   type ModelShape,
   SWEEP_TITLE,
   modelShort,
+  residentContextTop,
 } from "./lib/bench-math";
 import { useBenchmarksStore } from "./stores/benchmarks-store";
 
@@ -390,8 +391,7 @@ export function BenchmarksPage(): ReactElement {
     config.tuneVariant ?? null,
   );
   // A picked model sweeps its own context window; while its header loads, fall back to chat's.
-  const residentContext =
-    status?.max_context_length ?? status?.native_context_length ?? null;
+  const residentContext = residentContextTop(status);
   const maxContext = config.tuneModel
     ? (pickedContext ?? residentContext)
     : residentContext;

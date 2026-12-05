@@ -9417,6 +9417,8 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         preserve_thinking_default = bool(getattr(llama_backend, "preserve_thinking_default", False)),
         reasoning_effort_default = getattr(llama_backend, "reasoning_effort_default", None),
         speculative_type = llama_backend.requested_spec_mode,
+        # Doubles in tests predate the field.
+        spec_draft_n_max_served = getattr(llama_backend, "spec_draft_n_max_served", None),
         requested_parallel_slots = (
             None if llama_backend.is_diffusion else llama_backend.requested_parallel_slots
         ),

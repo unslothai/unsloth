@@ -160,12 +160,17 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
         counts: dict[str, int] = {}
         means: dict[str, dict[str, float]] = {}
         run_ids = [row["id"] for row in rows]
-        # Per completion: the server rate, else the client rate. Scoped to the listed runs so the
-        # scan does not grow with every run ever stored.
+        # Per completion: the server rate, else the client rate; the row's rate is total tokens over
+        # total decode time, as the page's aggregate. Scoped to the listed runs so the scan does
+        # not grow with every run ever stored.
         placeholders = ",".join("?" for _ in run_ids)
+        rate_sql = "COALESCE(tps, client_tps)"
+        tokens_sql = "(CASE WHEN gen_tokens > 0 THEN gen_tokens ELSE 1 END)"
         for run_id, variant, n, rate in (
             conn.execute(
-                "SELECT run_id, variant, COUNT(*), AVG(COALESCE(tps, client_tps)) FROM benchmark_results"
+                f"SELECT run_id, variant, COUNT(*), SUM(CASE WHEN {rate_sql} > 0 THEN {tokens_sql} END)"
+                f" / SUM(CASE WHEN {rate_sql} > 0 THEN {tokens_sql} * 1.0 / {rate_sql} END)"
+                " FROM benchmark_results"
                 f" WHERE warmup = 0 AND run_id IN ({placeholders}) GROUP BY run_id, variant",
                 run_ids,
             ).fetchall()

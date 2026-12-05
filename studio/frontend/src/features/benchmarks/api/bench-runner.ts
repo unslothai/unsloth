@@ -26,11 +26,14 @@ import {
   type BenchRun,
   type RunMeta,
   type RunResult,
+  type VariantLoad,
   type VariantOutcome,
   offloadDemand,
+  pinFromServed,
   promptsFor,
   servedMismatch,
   variantLoad,
+  withPin,
 } from "../lib/bench-math";
 
 export interface RunnerEvents {
@@ -58,6 +61,7 @@ function servedSubset(st: InferenceStatusResponse): Record<string, unknown> {
   const keys = [
     "speculative_type",
     "spec_draft_n_max",
+    "spec_draft_n_max_served",
     "spec_drafter_kind",
     "spec_fallback_reason",
     "cache_type_kv",
@@ -396,6 +400,8 @@ export async function runBenchmark(
     const draftCacheType = config.variants.some((v) => v.load.spec_draft_cache_type)
       ? ((await getJson("/api/benchmarks/capabilities", signal))?.draft_cache_type ?? null)
       : null;
+    // Set from the first row that loads, then held under every later row (pinFromServed).
+    let pin: VariantLoad | null = null;
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
       const ctx = variant.load.max_seq_length;
@@ -422,7 +428,7 @@ export async function runBenchmark(
       let modelId: string;
       try {
         const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
-          loadModel(variantLoad(base, variant), {
+          loadModel(variantLoad(base, withPin(variant, pin)), {
             signal: s,
             runtime: "chat",
             headers: leaseHeaders(events.leaseHolder),
@@ -470,6 +476,7 @@ export async function runBenchmark(
         state: "running",
         served: servedInfo,
       });
+      pin ??= pinFromServed(config.sweep, base, servedInfo);
       const total = config.warmup + config.repetitions;
       let rowFailure: string | null = null;
       // Only a genuine memory/limit/floor failure should skip the hungrier rows after it.
