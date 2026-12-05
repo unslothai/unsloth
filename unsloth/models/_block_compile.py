@@ -1052,8 +1052,7 @@ def _pool_grad_hook(param):
     ref = weakref.ref(param)
 
     def hook(grad):
-        # Graphs off: no block replays into the pool any more, so the gradient is already fresh
-        # memory. Cloning it anyway cost a device copy per trainable parameter per step.
+        # Graphs off: nothing replays into the pool, so the gradient is already fresh memory.
         if _CUDAGRAPH_STATE["off"] is not None:
             return None
         p = ref()
@@ -1081,7 +1080,6 @@ def _param_grads_out_of_pool(layer):
 
 
 def _drop_param_grad_hooks(layer):
-    """Graphs off: remove this layer's pool hooks so later steps run as if graphs were never on."""
     hooked = layer.__dict__.pop("_unsloth_block_grad_hooks", None)
     if isinstance(hooked, dict):
         for _, handle in hooked.values():

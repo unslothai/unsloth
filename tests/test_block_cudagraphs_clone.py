@@ -228,10 +228,6 @@ def test_param_grads_are_copied_out_of_the_graph_pool(monkeypatch, micro_steps):
 
 
 def test_param_grad_hook_stops_copying_once_graphs_are_off():
-    """Past the shape cap every block runs without graphs, so a first .grad is fresh memory. The
-    hooks registered while graphs were on stay on the parameters; copying through them kept the
-    graphs-off steps about 8% slower than a run that never turned graphs on (Kaggle T4, Qwen3-0.6B
-    LoRA: one extra device copy per LoRA weight per step)."""
     param = torch.nn.Parameter(torch.randn(4, 4))
     hook = bc._pool_grad_hook(param)
     grad = torch.randn(4, 4)
@@ -243,7 +239,6 @@ def test_param_grad_hook_stops_copying_once_graphs_are_off():
 
 
 def test_graphs_off_removes_the_param_grad_hooks(monkeypatch):
-    """Past the cap the next call of each block drops its hooks: no Python callback per parameter."""
     step = _cap_layer_step(monkeypatch)
     assert step(16) == {"graphs"}
     assert step(24) == {"graphs"}
