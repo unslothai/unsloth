@@ -35,6 +35,11 @@ from core.inference.video_families import _FAMILIES as _VIDEO_REGISTRY
 from core.inference.video_families import detect_video_family, supported_video_family_names
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
 
+from core.training.diffusion_caption_files import (
+    caption_sidecar_index,
+    find_caption_sidecar,
+    metadata_caption_files,
+)
 from core.training.diffusion_samples import SAMPLE_FAMILIES, validate_sample_settings
 
 # The trainers run in a spawned child that imports diffusers itself, so the inference-side install does not carry
@@ -100,7 +105,6 @@ _IMAGE_RESOLUTION_MULTIPLE: dict[str, int] = {
 }
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
-_CAPTION_EXTS = (".txt", ".caption")
 # diffusers' canonical single-file LoRA name, so load_lora_weights(dir) finds it.
 DEFAULT_LORA_FILENAME = "pytorch_lora_weights.safetensors"
 
@@ -949,6 +953,10 @@ def reset_training_peak_memory(device: str) -> None:
     module = _accelerator_memory_module(device)
     if module is not None:
         try:
+            if device == "cuda":
+                # The run record's process peak covers load and previews, so keep it across the reset.
+                from utils.process_memory_peaks import bank_gpu_peaks
+                bank_gpu_peaks()
             module.reset_peak_memory_stats()
         except Exception:  # noqa: BLE001 -- reporting only
             pass
@@ -1087,7 +1095,10 @@ def training_precision_preflight_error(
         # Reject before eviction; _resolve_base_precision repeats this in the child.
         from core.training.diffusion_block_swap import rocm_w8a8_train_opt_in
 
-        rocm_w8a8 = torch_is_rocm() and rocm_w8a8_train_opt_in(mode, cfg)
+        # Only the DiT trainer builds the W8A8 base; H3's int8 is torchao weight-only.
+        rocm_w8a8 = (
+            torch_is_rocm() and fam in _DIT_TRAIN_FAMILIES and rocm_w8a8_train_opt_in(mode, cfg)
+        )
         if mode in ("int8", "fp8", "mxfp8") and torch_is_rocm() and not rocm_w8a8:
             return (
                 f"base_precision={mode!r} is a torchao NVIDIA tensor-core path (int8 sm_80+, fp8 "
@@ -1189,6 +1200,13 @@ def family_train_infos() -> list[dict[str, Any]]:
     from core.inference.diffusion_transformer_quant import _family_train_denied
 
     dit_modes, dit_recommended = train_precision_modes()
+    rocm_dit_int8 = False
+    if "bf16" in dit_modes and "int8" not in dit_modes:
+        try:
+            from core.training.diffusion_block_swap import rocm_w8a8_train_opt_in
+            rocm_dit_int8 = torch_is_rocm() and rocm_w8a8_train_opt_in("int8")
+        except Exception:  # noqa: BLE001
+            rocm_dit_int8 = False
     infos: list[dict[str, Any]] = []
     for name in _all_trainable_family_names():
         fam = _trainable_family_spec(name)
@@ -1211,7 +1229,10 @@ def family_train_infos() -> list[dict[str, Any]]:
         if not is_dit or dit_block:
             fam_modes: list[str] = []
         else:
-            fam_modes = [m for m in dit_modes if not _family_train_denied(name, m)]
+            modes = list(dit_modes)
+            if rocm_dit_int8 and name in _DIT_TRAIN_FAMILIES:
+                modes.insert(modes.index("bf16") + 1, "int8")
+            fam_modes = [m for m in modes if not _family_train_denied(name, m)]
         spec = _FAMILY_TRAIN_SPECS.get(name, {})
         deploy_bases: dict[str, str] = {}
         base_specs: dict[str, dict[str, Any]] = {}
@@ -1354,7 +1375,7 @@ class DiffusionLoraConfig:
     log_every: int = 1
     # 0 writes no periodic checkpoints; stop-and-save writes one, so Resume stays available.
     save_steps: int = 0
-    # How many checkpoint-<N> bundles to keep in the output dir; 0 keeps every one.
+    # How many bundles to keep during training; 0 also archives every bundle after completion.
     save_total_limit: int = 2
     # 0 disables. Not part of the resume identity: previews never touch the training math.
     sample_every: int = 0
@@ -1709,10 +1730,7 @@ def discover_image_caption_pairs(
 
     # 1. metadata.jsonl / captions.jsonl (either name accepted).
     meta_caption: dict[str, str] = {}
-    for meta_name in ("metadata.jsonl", "captions.jsonl"):
-        meta_path = root / meta_name
-        if not meta_path.is_file():
-            continue
+    for meta_path in metadata_caption_files(root):
         # Skip a bad upload (invalid UTF-8 or non-object JSON) so the instance_prompt fallback still applies.
         # split("\n"), not splitlines(): JSON keeps U+2028, U+2029 and U+0085 raw inside a string.
         try:
@@ -1735,22 +1753,20 @@ def discover_image_caption_pairs(
             if key and value is not None:
                 meta_caption[str(key)] = str(value)
 
+    sidecars = caption_sidecar_index(root)
     pairs: list[tuple[str, str]] = []
     for img in images:
         caption: Optional[str] = None
         sidecar_present = False
         # An EMPTY sidecar is a tombstone: suppresses the metadata caption.
-        for ext in _CAPTION_EXTS:
-            sidecar = img.with_suffix(ext)
-            if sidecar.is_file():
-                sidecar_present = True
-                try:
-                    caption = sidecar.read_text(encoding = "utf-8").strip()
-                except (OSError, UnicodeError):
-                    # An unreadable sidecar reads as the empty tombstone, so the instance_prompt fallback applies
-                    # instead of a 500.
-                    caption = ""
-                break
+        sidecar = find_caption_sidecar(img, sidecars)
+        if sidecar is not None:
+            sidecar_present = True
+            try:
+                caption = sidecar.read_text(encoding = "utf-8").strip()
+            except (OSError, UnicodeError):
+                # Unreadable reads as the empty tombstone: instance_prompt fallback, not a 500.
+                caption = ""
         # Metadata keyed by basename or as_posix path (Windows-safe); a sidecar, even empty, wins.
         if not sidecar_present:
             caption = meta_caption.get(img.name) or meta_caption.get(

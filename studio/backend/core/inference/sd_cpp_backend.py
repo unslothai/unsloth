@@ -271,29 +271,7 @@ def _grid_fetch_repo(base: str, hf_token: Optional[str]) -> str:
     return prefer_cached_legacy_source(prefer_ungated_mirror(base, hf_token, files = files), files)
 
 
-def _cgroup_cpu_limit(
-    root: str = "/sys/fs/cgroup", proc_cgroup: str = "/proc/self/cgroup"
-) -> Optional[int]:
-    """Tightest cgroup v2 cpu.max over this cgroup and its parents, in whole CPUs; None if unreadable."""
-    try:
-        with open(proc_cgroup, encoding = "utf-8") as f:
-            rel = next(line.split("::", 1)[1].strip() for line in f if line.startswith("0::"))
-    except (OSError, StopIteration):
-        rel = "/"
-    limit: Optional[int] = None
-    path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
-    while True:
-        try:
-            with open(os.path.join(path, "cpu.max"), encoding = "utf-8") as f:
-                quota, period = f.read().split()[:2]
-            if quota != "max":
-                cpus = max(1, -(-int(quota) // int(period)))
-                limit = cpus if limit is None else min(limit, cpus)
-        except (OSError, ValueError):
-            pass
-        if len(path) <= len(root.rstrip("/")) or path == os.path.dirname(path):
-            return limit
-        path = os.path.dirname(path)
+from core.inference.cpu_quota import _cgroup_cpu_limit  # noqa: E402,F401  (tests patch it here)
 
 
 @functools.lru_cache(maxsize = 1)
@@ -518,6 +496,10 @@ def _explicit_threads() -> Optional[int]:
         cpu = os.cpu_count()
         threads = _default_threads(smt = False)
         sd_default = _sd_cpp_default_threads(cpu)
+        # sd.cpp never reads cpu.max: pass a quota-set count even when it equals sd_default (8 cores, no SMT, quota 4).
+        limit = _cgroup_cpu_limit() if sys.platform.startswith("linux") else None
+        if limit is not None and threads == limit:
+            return threads
         if threads == sd_default:
             return None
         # Fewer threads than sd.cpp's all-CPU default at 4 CPUs or fewer, only because of SMT: the extra siblings
@@ -2395,6 +2377,60 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
     return chosen
 
 
+_h3_mirror_vulkan_logged = False
+
+
+def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] = None) -> bool:
+    """Whether a Windows ROCm request for MiniMax-H3 should install the mirror's Vulkan build instead.
+
+    The pinned mirror release ships no Windows ROCm bundle, so ROCm falls back to the upstream build, which lacks
+    the H3 patches (leejet/stable-diffusion.cpp#1861, #1862, #1863). Off when the user pins a repo or tag, forces
+    ROCm (``UNSLOTH_SD_CPP_WINDOWS_ROCM=1``), disables the Vulkan fallback, or Vulkan already failed here."""
+    if not _on_windows() or _accelerator_class_of(accelerator) != "rocm":
+        return False
+    if not sd_cpp_vulkan_fallback_enabled() or windows_rocm_build_mode() == "force":
+        return False
+    try:
+        import platform
+
+        inst = _installer_module()
+        if inst._repo() != inst.DEFAULT_REPO or inst._pinned_tag() != inst.DEFAULT_TAG:
+            return False
+        if not inst.is_mirror_only_tag(inst.DEFAULT_TAG):
+            return False
+        names = list(inst.PINNED_RELEASE_ASSETS.get(inst.DEFAULT_TAG) or ())
+        machine = platform.machine()
+
+        def _ships(accel: str) -> bool:
+            return bool(
+                inst.resolve_release_asset(
+                    names, system = "Windows", machine = machine, accelerator = accel
+                )
+            )
+
+        if _ships("rocm") or not _ships("vulkan"):
+            return False
+    except Exception as exc:  # noqa: BLE001 -- cannot tell -> keep the request
+        logger.debug("H3 mirror Vulkan check failed: %s", exc)
+        return False
+    return not accelerator_runtime_failed("vulkan", card)
+
+
+def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
+    """The sd.cpp build MiniMax-H3 asks for: ``accelerator``, or ``vulkan`` per ``h3_mirror_vulkan_preferred``."""
+    global _h3_mirror_vulkan_logged
+    if not h3_mirror_vulkan_preferred(accelerator, card):
+        return accelerator
+    if not _h3_mirror_vulkan_logged:
+        _h3_mirror_vulkan_logged = True
+        logger.info(
+            "sd_cpp.h3_mirror_vulkan: using the Unsloth Vulkan stable-diffusion.cpp build for MiniMax-H3; the "
+            "pinned release has no Windows ROCm build, and the upstream one lacks the MiniMax-H3 fixes "
+            "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)"
+        )
+    return "vulkan"
+
+
 def _incomplete_tree_replacement(exc: BaseException) -> bool:
     """A half-replaced tree must not be memoised as a failed upgrade, or the mixed tree gets served."""
     try:
@@ -3316,7 +3352,7 @@ def _cpu_vae_tile_size(
         logger.debug("sd_cpp.vae_tile: host RAM unreadable: %s", exc)
         spare = None
     size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family)
+        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary)
     )
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
@@ -3373,11 +3409,11 @@ def _offload_vae_flags(
             vae = file_mib(getattr(files, "vae", None))
         except Exception:  # noqa: BLE001
             vae = None
-        # whole decodes were measured on CUDA ggml; AMD Vulkan spills one to host RAM and runs it 2-3x slower
+        # Vulkan whole decode only on sd.cpp#113 builds: without it, gfx1151 runs it 2-3x slower than 1024 px tiles.
         gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(
             limit,
             vae,
-            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family) if klass == "cuda" else (),
+            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, klass, binary),
         )
     te_gpu = bool(gpu_tile) and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
@@ -3474,6 +3510,20 @@ def _family_rng_kwargs(fam: Any) -> dict[str, str]:
     """``rng=`` for an sd-server start when the family pins one (``sd_cpp_rng``), else nothing."""
     rng = getattr(fam, "sd_cpp_rng", None)
     return {"rng": rng} if rng else {}
+
+
+def _family_metal_vae_conv_direct(fam: Any) -> bool:
+    """True on macOS when the family's VAE takes Metal direct conv by default (``sd_cpp_metal_vae_conv_direct``).
+    Always False elsewhere, so other hosts call sd-server / sd-cli with exactly the same kwargs as before."""
+    return sys.platform == "darwin" and bool(getattr(fam, "sd_cpp_metal_vae_conv_direct", False))
+
+
+def _family_start_kwargs(fam: Any) -> dict[str, Any]:
+    """Per-family sd-server start kwargs: ``rng`` (``_family_rng_kwargs``) and the Metal VAE direct conv default."""
+    kwargs: dict[str, Any] = dict(_family_rng_kwargs(fam))
+    if _family_metal_vae_conv_direct(fam):
+        kwargs["metal_vae_conv_direct"] = True
+    return kwargs
 
 
 def _request_extra_sample_args(state: Any) -> Optional[str]:
@@ -3948,6 +3998,7 @@ class SdCppDiffusionBackend:
         allow_oversized_load: bool = False,
         # Accepted for parity and ignored: sd.cpp has no Studio INT8 attention kernel.
         int8_attention: Optional[str] = None,
+        on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> dict[str, Any]:
         """Validate, then fetch on a daemon thread, returns at once; an empty token must become None, since a literal empty string breaks the anonymous fallback."""
         hf_token = hf_token.strip() if hf_token and hf_token.strip() else None
@@ -4058,6 +4109,7 @@ class SdCppDiffusionBackend:
                 off_torch = off_torch,
                 _load_token = token,
                 _cancel_event = cancel_event,
+                on_load_ready = on_load_ready,
                 **({"_gpu_ordinals": gpu_ordinals} if gpu_ordinals else {}),
             ),
             daemon = True,
@@ -4087,6 +4139,7 @@ class SdCppDiffusionBackend:
         off_torch: Any = None,
         _load_token: int,
         _cancel_event: Optional[threading.Event] = None,
+        on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
         cancel_event = _cancel_event if _cancel_event is not None else self._cancel_event
@@ -4451,7 +4504,7 @@ class SdCppDiffusionBackend:
                             native_speed = native_speed,
                             threads = _default_threads(),
                             env = spawn_env,
-                            **_family_rng_kwargs(fam),
+                            **_family_start_kwargs(fam),
                         )
                         started_ok = True
                     except SdCppCancelled:
@@ -4612,6 +4665,8 @@ class SdCppDiffusionBackend:
                         # With _state, past the supersession check.
                         self._committed_loading_card = self._loading_card
                         self._loading = None
+                        if on_load_ready is not None:
+                            on_load_ready(fam)
                     # A started server stays published in _state or the pending stop, so _tree_in_use still sees it.
                     if self._pending_server is started:
                         self._pending_server = None
@@ -5444,7 +5499,7 @@ class SdCppDiffusionBackend:
             threads = state.threads,
             env = env,
             extra_args = ["--mmap"] if mmap else None,
-            **_family_rng_kwargs(state.family),
+            **_family_start_kwargs(state.family),
         )
         lane_state = replace(
             state,
@@ -5785,7 +5840,7 @@ class SdCppDiffusionBackend:
         watcher.start()
         failed = False
         try:
-            server.start(state.files, **start_kwargs, **_family_rng_kwargs(state.family))
+            server.start(state.files, **start_kwargs, **_family_start_kwargs(state.family))
         except Exception:  # noqa: BLE001 -- the original server error is the more useful one
             failed = True
         finally:
@@ -5925,8 +5980,35 @@ class SdCppDiffusionBackend:
         server_binary = find_sd_server_binary()
         if not server_binary:
             return None
+        # First Mac rung: move only the text encoder to the CPU (latched); a repeat abort goes to the CPU backend.
+        te_rung = (
+            not after_device_loss
+            and "--clip-on-cpu" not in state.offload_flags
+            and sd_cpp_args_mod.latch_metal_te_on_cpu()
+        )
         if not self._begin_replacement(state):
             return None
+        if te_rung:
+            logger.warning(
+                "sd-server aborted on an op Metal cannot run; restarting it with the text encoder on the CPU "
+                "(the denoiser and VAE stay on Metal). Details: %s",
+                error_text[:300],
+            )
+            state.server.stop()
+            server = SdCppServer(server_binary)
+            with self._lock:
+                self._pending_server = server
+            return self._start_replacement(
+                state,
+                server,
+                cancel,
+                vae_format = state.vae_format,
+                offload = list(state.offload_flags),
+                native_speed = state.native_speed,
+                threads = state.threads,
+                env = state.spawn_env(),
+                extra_args = state.vram_budget_args(),
+            )
         if after_device_loss:
             logger.warning(
                 "sd-server lost its Vulkan device again after a restart; this model now renders on the CPU "
@@ -6066,7 +6148,8 @@ class SdCppDiffusionBackend:
                             "different accelerator while this model was loaded. Load the model "
                             "again."
                         )
-                    engine.generate(
+                    oneshot = functools.partial(
+                        engine.generate,
                         state.files,
                         params,
                         output_path = out_path,
@@ -6077,7 +6160,28 @@ class SdCppDiffusionBackend:
                         env = state.spawn_env(),
                         on_log = self._on_log,
                         cancel_event = cancel,
+                        **(
+                            {"metal_vae_conv_direct": True}
+                            if _family_metal_vae_conv_direct(state.family)
+                            else {}
+                        ),
                     )
+                    try:
+                        oneshot()
+                    except RuntimeError as exc:
+                        if not (
+                            is_ggml_unsupported_op_abort(str(exc))
+                            and "--clip-on-cpu" not in state.offload_flags
+                            and not cancel.is_set()
+                            and sd_cpp_args_mod.latch_metal_te_on_cpu()
+                        ):
+                            raise
+                        logger.warning(
+                            "sd-cli aborted on an op Metal cannot run; retrying with the text encoder on the CPU. "
+                            "Details: %s",
+                            str(exc)[:300],
+                        )
+                        oneshot()
                 outputs = sd_cli_output_paths(out_path, (layers + 1) if layers else 1)
                 for path in _keep_layers(outputs, layers or 0):
                     with Image.open(path) as im:
@@ -6268,15 +6372,40 @@ class SdCppDiffusionBackend:
             return {}
         binary = getattr(state.server, "binary", None) or getattr(self._engine, "binary", None)
         if "--conv-direct" in offload[:-1]:
-            # A user flag wins over the native speed flags (``native_speed_flags`` drops its own).
             value = str(offload[offload.index("--conv-direct") + 1]).strip().lower()
             on = value in ("on", "vae=on") or "vae=on" in value.split(",")
             return {
                 "metal_vae_conv_direct": {"enabled": on, "reason": f"user --conv-direct {value}"}
             }
-        if state.native_speed == "off":
-            return {"metal_vae_conv_direct": {"enabled": False, "reason": "off: speed mode off"}}
-        on, reason = sd_cpp_args.metal_vae_conv_direct_decision(offload, binary)
+        if "--vae-conv-direct" in offload:
+            return {"metal_vae_conv_direct": {"enabled": True, "reason": "user --vae-conv-direct"}}
+        if "--diffusion-conv-direct" in offload:
+            return {
+                "metal_vae_conv_direct": {
+                    "enabled": False,
+                    "reason": "user --diffusion-conv-direct (the VAE stays on sd.cpp's auto)",
+                }
+            }
+        family_default = _family_metal_vae_conv_direct(getattr(state, "family", None))
+        on, reason = sd_cpp_args.metal_vae_conv_direct_decision(offload, binary, family_default)
+        if on:
+            if not (binary and sd_cpp_args.sd_cpp_supports_conv_direct_mode(binary)):
+                return {
+                    "metal_vae_conv_direct": {
+                        "enabled": False,
+                        "reason": "off: this sd.cpp build does not list --conv-direct",
+                    }
+                }
+            speed = sd_cpp_args.native_speed_flags(
+                getattr(state, "native_speed", None), offload, None, binary, family_default
+            )
+            if sd_cpp_args.METAL_VAE_CONV_DIRECT_MODE not in speed:
+                return {
+                    "metal_vae_conv_direct": {
+                        "enabled": False,
+                        "reason": "off: the speed profile launches with --diffusion-conv-direct instead",
+                    }
+                }
         return {"metal_vae_conv_direct": {"enabled": on, "reason": reason}}
 
     def status(self) -> dict[str, Any]:

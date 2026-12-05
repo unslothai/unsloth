@@ -2184,7 +2184,7 @@ def _gpu_present_but_unusable_message(
 
 
 def export_capability() -> dict:
-    """Whether model export can run here, with a torch-aware reason when it cannot. Export runs through Unsloth, which hard-requires an accelerator (it calls ``torch.cuda`` at import and has no CPU path), so it is supported iff ``get_device() in {CUDA, XPU, MLX}``. The reason distinguishes a --no-torch install from a bare-CPU host. Safe to call without torch. Returns {export_supported, export_unsupported_reason, export_unsupported_message, torchao_export_supported}; the last is False where the installed torchao is below 0.15 (transformers refuses it) or, on Windows ROCm, not loadable; the portable FP8/INT8 formats are then hidden."""
+    """Whether model export can run here, with a torch-aware reason when it cannot. Export runs through Unsloth, which hard-requires an accelerator (it calls ``torch.cuda`` at import and has no CPU path), so it is supported iff ``get_device() in {CUDA, XPU, MLX}``. The reason distinguishes a --no-torch install from a bare-CPU host. Safe to call without torch. Returns {export_supported, export_unsupported_reason, export_unsupported_message, torchao_export_supported, adapter_export_supported}; adapter_export_supported is also True where training runs on the CPU backend; torchao_export_supported is False where the installed torchao is below 0.15 (transformers refuses it) or, on Windows ROCm, not loadable; the portable FP8/INT8 formats are then hidden."""
     device = get_device()
     # get_device() ran detect_hardware(), so IS_ROCM (hip field OR "rocm" tag) is settled.
     _windows_rocm = sys.platform == "win32" and IS_ROCM
@@ -2200,8 +2200,10 @@ def export_capability() -> dict:
             "export_unsupported_reason": None,
             "export_unsupported_message": None,
             "torchao_export_supported": torchao_export_supported,
+            "adapter_export_supported": True,
         }
     verdict = current_chat_only_verdict()
+    adapter_export_supported = False
     # No accelerator: name the blocker. Detection failure first, since the branches below all describe a measured host, so a broken probe would tell a GPU box to install PyTorch.
     if verdict[0] == "detection_failed":
         reason = "detection_failed"
@@ -2247,6 +2249,15 @@ def export_capability() -> dict:
             "PyTorch is not installed. Model export requires PyTorch with a supported accelerator "
             "(NVIDIA, AMD, or Intel GPU) or Apple Silicon (MLX). Install PyTorch to enable export."
         )
+    elif trains_on_cpu(verdict[0]):
+        # The CPU backend writes LoRA adapters (safetensors, GGUF LoRA); merging and quantizing need an accelerator.
+        reason = "no_accelerator"
+        adapter_export_supported = True
+        message = (
+            "No GPU was found, so only LoRA adapters export on this host: LoRA Only, or GGUF with the LoRA "
+            "adapter target for llama.cpp. Merged and full-model GGUF exports need an NVIDIA, AMD, or Intel GPU, "
+            "or Apple Silicon (MLX)."
+        )
     else:
         reason = "no_accelerator"
         message = (
@@ -2259,6 +2270,7 @@ def export_capability() -> dict:
         "export_unsupported_reason": reason,
         "export_unsupported_message": message,
         "torchao_export_supported": torchao_export_supported,
+        "adapter_export_supported": adapter_export_supported,
     }
 
 
@@ -5541,6 +5553,8 @@ def _reconcile_cuda_integrated_memory(
             # A row torch does not enumerate, e.g. an NVIDIA NPU with no memory telemetry.
             continue
         total_gb = td["total_gb"]
+        # The framebuffer free counter covers only part of a unified pool.
+        dev.pop("vram_free_bytes", None)
         cli_total_gb = dev.get("vram_total_gb")
         cli_used_gb = dev.get("vram_used_gb")
         if not _integrated_total_is_understated(cli_total_gb, total_gb):
@@ -6826,6 +6840,7 @@ def estimate_required_model_memory_gb(
         TrainingVramConfig,
         extract_arch_config,
         estimate_training_vram,
+        frozen_table_params,
         compute_total_params,
         compute_optimizer_bytes,
         compute_gradient_bytes,
@@ -6892,7 +6907,11 @@ def estimate_required_model_memory_gb(
         breakdown = estimate_training_vram(arch, vram_config)
         # extract_arch_config only sees text_config; add the vision/audio tower bytes the text-arch fp16 total misses.
         arch_fp16_bytes = compute_total_params(arch) * 2
-        extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes)
+        # Host/disk-resident, not GPU weights.
+        table_bytes = frozen_table_params(config, full_finetuning = training_method == "full") * 2
+        if table_bytes:
+            metadata["frozen_table_gb"] = round(table_bytes / (1024**3), 2)
+        extra_bytes = max(0, int(model_size_bytes) - arch_fp16_bytes - table_bytes)
         if extra_bytes > 0:
             breakdown.model_weights += extra_bytes
             if training_method == "full":
@@ -7603,6 +7622,7 @@ def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -
         "memory_total_gb": round(budget_mib / 1024, 2),
         "vram_used_gb": round(used_mib / 1024, 2) if used_mib is not None else None,
         "vram_free_gb": round(free_mib / 1024, 2),
+        **({"vram_free_bytes": row["free_mib"] * 1024**2} if not shared_memory else {}),
         "vram_utilization_pct": round((used_mib / total_mib) * 100, 1)
         if used_mib is not None and total_mib > 0
         else None,
@@ -7696,7 +7716,15 @@ def _installed_llama_backend() -> Optional[str]:
 
 
 # Readings the utilization probes already return, passed through for the Live monitor's detailed view.
-LIVE_GPU_TELEMETRY_KEYS = ("gpu_utilization_pct", "temperature_c", "power_draw_w", "power_limit_w")
+LIVE_GPU_TELEMETRY_KEYS = (
+    "gpu_utilization_pct",
+    "temperature_c",
+    "power_draw_w",
+    "power_limit_w",
+    "vram_free_bytes",
+    "pcie_link_width",
+    "pcie_link_gen",
+)
 
 
 def _smi_inference_device(
@@ -8236,7 +8264,12 @@ def _unmasked_ids_are_smi_rows() -> bool:
         return False
 
 
-def apply_gpu_ids(gpu_ids, backend: Optional[str] = None) -> None:
+def apply_gpu_ids(
+    gpu_ids,
+    backend: Optional[str] = None,
+    rocm_build: Optional[bool] = None,
+) -> None:
+    """rocm_build: the spawning parent's ROCm verdict, so a worker that never imports torch skips the probe."""
     if gpu_ids is None:
         return
 
@@ -8302,8 +8335,8 @@ def apply_gpu_ids(gpu_ids, backend: Optional[str] = None) -> None:
         return
 
     # From the BUILD: a stale ROCR var on an NVIDIA node would move a CUDA pin elsewhere.
-    _rocm_build = IS_ROCM
-    if not _rocm_build:
+    _rocm_build = IS_ROCM or bool(rocm_build)
+    if not _rocm_build and rocm_build is None:
         try:
             import torch as _torch
             _rocm_build = (
@@ -8458,6 +8491,14 @@ def safe_thread_num_proc(desired: Optional[int] = None) -> int:
     return max(1, desired)
 
 
+def _in_multi_gpu_rank() -> bool:
+    """This process is a rank of a Studio multi-GPU run (core.training.parallel_launch sets the world size)."""
+    try:
+        return int(os.environ.get("UNSLOTH_STUDIO_PARALLEL_WORLD", "1") or 1) > 1
+    except ValueError:
+        return False
+
+
 def dataset_map_num_proc(
     desired: Optional[int] = None, *, serial_as_none: bool = True
 ) -> Optional[int]:
@@ -8468,6 +8509,11 @@ def dataset_map_num_proc(
             return _bounded_by_the_shared_policy(desired, serial_as_none)
         # None is safe at either layer here: workers are unusable on a spawn platform, so every auto-sizer that reads a config None vetoes too. A 1 would be worse -- only the SFT map site is rewritten, so DPO/KTO/CPO/ORPO/Reward/PRM would hand it to Dataset.map and get a Pool(1) whose child re-imports the user's __main__ (#3211 / #3397).
         return None
+
+    if _in_multi_gpu_rank() and not _num_proc_override_is_set():
+        # A rank of a Studio multi-GPU run already holds CUDA and NCCL threads; a worker forked from it can deadlock
+        # on a lock one of those threads held, and the other ranks then wait at the next collective until it times out.
+        return None if serial_as_none else 1
 
     if get_device() == DeviceType.XPU:
         try:

@@ -204,6 +204,7 @@ def _score(
         "mm_token_type_ids": None,
         "B": 1,
         "multiplier": 1,
+        "_policy_rows": None,
         "total_rows": ids.shape[0],
         "seq_len": ids.shape[1],
         "_grpo_vision_chunks": None,

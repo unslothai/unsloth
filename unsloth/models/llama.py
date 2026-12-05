@@ -178,9 +178,12 @@ from ..context_parallel import get_cp_manager
 from .vision import FastBaseModel, _is_text_seq2seq_config
 from .vision import (
     _resolve_offload_embedding,
+    gguf_input_embedding_on_host,
     offload_input_embedding,
     restore_input_embedding,
+    settle_gguf_host_embedding,
 )
+from .loader_utils import is_distributed as _is_distributed
 
 from transformers.models.llama.modeling_llama import (
     LlamaAttention,
@@ -257,6 +260,14 @@ def fake_quantize_lm_head_inputs(lm_head_module, hidden_states, weight):
     if weight_fake_quantizer is not None:
         weight = weight_fake_quantizer(weight)
     return hidden_states, weight
+
+
+def output_head_weight(lm_head_module):
+    """A packed GGUF head gives (None, meta): its `.weight` would decode the whole head."""
+    if getattr(lm_head_module, "_unsloth_packed_lm_head", False):
+        return None, lm_head_module.unsloth_weight_meta()
+    weight = lm_head_module.weight
+    return weight, weight
 
 
 def lm_head_needs_forward(lm_head_module):
@@ -2205,8 +2216,8 @@ def _run_backbone(self, **kwargs):
 
 def _decode_logits(self, hidden_states):
     """The decode branch of CausalLM_fast_forward's head (q_len == 1, no labels), for captured steps."""
-    lm_head = self.lm_head.weight
-    dtype = lm_head.dtype
+    lm_head, lm_head_meta = output_head_weight(self.lm_head)
+    dtype = lm_head_meta.dtype
     if (
         hidden_states.shape[0] == 1
         and type(self.lm_head) is torch.nn.Linear
@@ -2319,10 +2330,11 @@ def CausalLM_fast_forward(fast_forward_inference):
         bsz, q_len, hd = hidden_states.shape
         # FSDP2 shards an untied lm_head in its own group, gathered only when lm_head is called.
         unsloth_fsdp_unshard(self.lm_head)
-        lm_head = self.lm_head.weight
-        lm_head_device = lm_head.device
+        # Packed GGUF head: lm_head is None here; the fused loss takes the module instead.
+        lm_head, lm_head_meta = output_head_weight(self.lm_head)
+        lm_head_device = lm_head_meta.device
 
-        dtype = lm_head.dtype
+        dtype = lm_head_meta.dtype
         keep = logits_to_keep_tensor(num_logits_to_keep, logits_to_keep)
         if keep is not None and (labels is not None or shift_labels is not None):
             keep = None
@@ -2444,6 +2456,7 @@ def CausalLM_fast_forward(fast_forward_inference):
                         logit_scale_multiply = logit_scale_multiply,
                         logit_scale_divide = logit_scale_divide,
                         shift_labels = shift_labels is None,
+                        **({"lm_head_module": self.lm_head} if lm_head is None else {}),
                     )
                 if not return_dict:
                     # Fused CE never materializes logits; use EMPTY_LOGITS like the return_dict branch below (#2068).
@@ -3662,6 +3675,39 @@ _DEFAULT_TARGET_MODULES = [
     "down_proj",
 ]
 
+# LFM2 names its projections out_proj / in_proj / w1-w3, so the Llama default trains only q / k / v; use the notebook list.
+_LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
+_LFM2_DEFAULT_TARGET_MODULES = [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "out_proj",
+    "in_proj",
+    "w1",
+    "w2",
+    "w3",
+]
+# get_moe_target_parameters keys routed experts on these names, so LFM2-MoE keeps training its experts by default.
+_LFM2_MOE_EXPERT_TARGETS = ["gate_proj", "up_proj", "down_proj"]
+
+
+def _default_lora_target_modules(model):
+    config = getattr(model, "config", None)
+    seen, model_types, stack = set(), set(), [config]
+    while stack:
+        cfg = stack.pop()
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        model_types.add(str(getattr(cfg, "model_type", "") or "").lower())
+        stack.append(getattr(cfg, "text_config", None))
+    if not (model_types & _LFM2_MODEL_TYPES):
+        return _DEFAULT_TARGET_MODULES
+    targets = list(_LFM2_DEFAULT_TARGET_MODULES)
+    if "lfm2_moe" in model_types:
+        targets += _LFM2_MOE_EXPERT_TARGETS
+    return targets
+
 
 def _patched_transformers_modules(model_patcher):
     patcher_module = sys.modules.get(getattr(model_patcher, "__module__", ""))
@@ -3815,7 +3861,14 @@ def restore_transformers_family(model_types):
 
 def _base_weight_dtype(proj):
     # None: no dense .weight (GPTQ / AWQ qweight), which the fused LoRA kernels cannot read.
-    weight = getattr(getattr(proj, "base_layer", proj), "weight", None)
+    base = getattr(proj, "base_layer", proj)
+    cls = type(base)
+    if getattr(cls, "_unsloth_mxfp4_packed_linear", False) and getattr(
+        cls, "mxfp4_quant_state", None
+    ):
+        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read; this is its dtype.
+        return base.compute_dtype
+    weight = getattr(base, "weight", None)
     if not isinstance(weight, torch.Tensor):
         return None
     quant_state = getattr(weight, "quant_state", None)
@@ -3979,8 +4032,20 @@ def _legacy_block_compile(model):
 
 class FastLlamaModel:
     @staticmethod
-    def _prepare_for_qat(model, qat_scheme):
-        model = _prepare_model_for_qat(model, qat_scheme)
+    def _prepare_for_qat(
+        model,
+        qat_scheme,
+        lora_mode = None,
+        lora_default = "base",
+        lora_merged = None,
+    ):
+        model = _prepare_model_for_qat(
+            model,
+            qat_scheme,
+            lora_mode = lora_mode,
+            lora_default = lora_default,
+            lora_merged = lora_merged,
+        )
         return model
 
     @staticmethod
@@ -4607,6 +4672,7 @@ class FastLlamaModel:
             _block_swap_saved, model_config.num_hidden_layers
         )
 
+        _gguf_embedding_to_host = bool(offload_embedding) and not _is_distributed()
         raise_handler = RaiseUninitialized()
         try:
             if num_labels is not None:
@@ -4713,8 +4779,11 @@ class FastLlamaModel:
                     ) and user_config is None:
                         move_config_overrides_onto_config(model_config, kwargs)
                     try:
-                        with sync_load_when_quantizing(
-                            kwargs.get("quantization_config"), model_config
+                        with (
+                            sync_load_when_quantizing(
+                                kwargs.get("quantization_config"), model_config
+                            ),
+                            gguf_input_embedding_on_host(_gguf_embedding_to_host),
                         ):
                             model = AutoModelForCausalLM.from_pretrained(
                                 model_name,
@@ -4736,7 +4805,10 @@ class FastLlamaModel:
                         # The load deep-copied the config; give the caller's object its fp8 block back.
                         disarm_fp8_to_nf4(model_config)
                 else:
-                    with sync_load_when_quantizing(kwargs.get("quantization_config"), model_config):
+                    with (
+                        sync_load_when_quantizing(kwargs.get("quantization_config"), model_config),
+                        gguf_input_embedding_on_host(_gguf_embedding_to_host),
+                    ):
                         model = AutoModelForCausalLM.from_pretrained(
                             model_name,
                             device_map = device_map,
@@ -4846,6 +4918,9 @@ class FastLlamaModel:
                     if allowed_arg not in load_vllm_kwargs and allowed_arg in kwargs:
                         load_vllm_kwargs[allowed_arg] = kwargs[allowed_arg]
                 pass
+                from .tp_vllm import vllm_tensor_parallel_kwargs
+
+                load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
 
                 llm = load_vllm(**load_vllm_kwargs)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
@@ -4934,7 +5009,11 @@ class FastLlamaModel:
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
         )
-        if num_labels is not None:
+        if num_labels is None and settle_gguf_host_embedding(
+            model, offload_embedding, max_seq_length, needed = _embedding_needed
+        ):
+            pass
+        elif num_labels is not None:
             pass
         elif offload_embedding == OFFLOAD_EMBEDDING_AUTO:
             if _embedding_needed:
@@ -5201,6 +5280,14 @@ class FastLlamaModel:
     ):
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
+        # QAT distillation (models/_qat_distill.py); Unsloth's own option, never a LoraConfig field.
+        qat_distill = kwargs.pop("qat_distill", None)
+        # QAT + LoRA mode (models/_qat_lora_merged.py): "merged" / "base" / "auto"; None reads
+        # UNSLOTH_QAT_LORA_MODE, else "auto" (merged). Not a LoraConfig field.
+        qat_lora_mode = kwargs.pop("qat_lora_mode", None)
+        if "qat_lora_merged" in kwargs:  # the earlier opt-in spelling
+            from ._qat_lora_merged import qat_lora_mode_from_legacy
+            qat_lora_mode = qat_lora_mode_from_legacy(qat_lora_mode, kwargs.pop("qat_lora_merged"))
         # A pre-wrapped model returns early below, before patch_peft_model; reject before PEFT injects layers.
         reject_alora(model, kwargs.get("alora_invocation_tokens"))
         # PEFT < 0.21 drops a scalar layer 0 with layers_pattern.
@@ -5210,6 +5297,8 @@ class FastLlamaModel:
         _text_seq2seq = _is_text_seq2seq_config(getattr(model, "config", None))
         # Read from the class so an already wrapped PeftModel keeps the legacy path.
         _has_lora_remap = callable(getattr(type(model), "unsloth_lora_target_modules", None))
+        if target_modules is _DEFAULT_TARGET_MODULES and not (_text_seq2seq or _has_lora_remap):
+            target_modules = _default_lora_target_modules(model)
         if os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1" or _text_seq2seq or _has_lora_remap:
             for peft_arg, flag in (
                 ("finetune_vision_layers", False),
@@ -5248,6 +5337,8 @@ class FastLlamaModel:
                 offload_layers = offload_layers,
                 checkpoint_skip_layers = checkpoint_skip_layers,
                 prefetch_depth = prefetch_depth,
+                qat_distill = qat_distill,
+                qat_lora_mode = qat_lora_mode,
                 **kwargs,
             )
         if _is_full_finetuning(model):
@@ -5532,7 +5623,11 @@ class FastLlamaModel:
                         "Beware - your finetuning might be noticeably slower!"
                     )
 
-        if hasattr(model, "_need_to_train_embeddings"):
+        if hasattr(model, "_need_to_train_embeddings") and kwargs.get("trainable_token_indices"):
+            kwargs["trainable_token_indices"] = _cover_untied_new_token_rows(
+                model, kwargs["trainable_token_indices"], modules_to_save, final_modules
+            )
+        elif hasattr(model, "_need_to_train_embeddings"):
             # embed_tokens and lm_head may already be trained, as LoRA targets in final_modules or via modules_to_save.
             _embed_already_trained = train_embed_tokens or "embed_tokens" in final_modules
             _lm_head_already_trained = train_lm_head or "lm_head" in final_modules
@@ -5696,7 +5791,7 @@ class FastLlamaModel:
         if is_classification:
             output_embeddings_device = model.score.weight.device
         else:
-            output_embeddings_device = model.get_output_embeddings().weight.device
+            output_embeddings_device = output_head_weight(model.get_output_embeddings())[1].device
 
         if use_gradient_checkpointing == "unsloth":
             if train_embed_tokens:
@@ -5743,7 +5838,21 @@ class FastLlamaModel:
 
         if qat_scheme is not None:
             print("Unsloth: Applying QAT to mitigate quantization degradation")
-            model = FastLlamaModel._prepare_for_qat(model, qat_scheme)
+            from ._qat_distill import set_qat_distill
+
+            set_qat_distill(model, qat_distill)
+            from ._qat_lora_merged_experts import offload_planned
+
+            with offload_planned(offload_layers):
+                model = FastLlamaModel._prepare_for_qat(
+                    model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+                )
+        elif qat_distill not in (None, False):
+            raise ValueError(
+                "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."
+            )
+        elif qat_lora_mode is not None:
+            raise ValueError("Unsloth: qat_lora_mode needs a qat_scheme.")
 
         model._saved_temp_tokenizer = _saved_temp_tokenizer
 

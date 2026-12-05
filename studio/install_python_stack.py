@@ -1638,72 +1638,10 @@ def _bnb_rocm_arch_has_binary() -> bool:
     return {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch) != "aarch64"
 
 
-def _amd_smi_env() -> dict[str, str] | None:
-    """On Windows, env with __COMPAT_LAYER=RunAsInvoker; None elsewhere.
-    NB: RunAsInvoker doesn't stop amd-smi's runtime elevation (its manifest is
-    asInvoker -- it elevates a child via ShellExecute). The real guard is
-    _amd_smi_allowed() below; this is harmless belt-and-suspenders."""
-    if platform.system() != "Windows":
-        return None
-    return {**os.environ, "__COMPAT_LAYER": "RunAsInvoker"}
-
-
-def _path_inside_venv(path: str) -> bool:
-    """True if ``path`` is inside the active venv (sys.prefix).
-
-    The venv hipInfo.exe (AMD wheel, put on PATH by the bnb fix) is NOT a HIP SDK
-    (_amd_smi_allowed)."""
-    try:
-        # realpath (not abspath): resolve symlinks/8.3 names so an aliased venv matches.
-        _root = os.path.normcase(os.path.realpath(sys.prefix))
-        # A root prefix (C:\ or /) would commonpath-match everything; a venv is never at root.
-        if os.path.dirname(_root) == _root:
-            return False
-        return os.path.normcase(os.path.commonpath([os.path.realpath(path), _root])) == _root
-    except (ValueError, OSError):
-        return False
-
-
-def _external_hipinfo_on_path() -> bool:
-    """True if a hipinfo OUTSIDE the venv is on PATH.
-
-    shutil.which returns only the first hit, so the venv hipInfo could shadow a
-    real HIP SDK's; scan every PATH entry and skip the venv copy."""
-    for _dir in os.environ.get("PATH", "").split(os.pathsep):
-        _dir = _dir.strip('"')  # PATH entries can be quoted on Windows
-        if not _dir:
-            continue
-        _candidate = os.path.join(_dir, "hipinfo.exe")
-        if os.path.isfile(_candidate) and not _path_inside_venv(_candidate):
-            return True
-    return False
-
-
 def _amd_smi_allowed() -> bool:
-    """Whether it is safe to spawn amd-smi here.
-
-    On Windows w/o a working HIP runtime, amd-smi elevates a child and pops a
-    UAC/DiskPart prompt RunAsInvoker can't suppress. Only call it on Windows with
-    a HIP SDK (hipinfo present) or UNSLOTH_ENABLE_AMD_SMI=1; Linux/macOS always.
-    """
-    if platform.system() != "Windows":
-        return True
-    flag = os.environ.get("UNSLOTH_ENABLE_AMD_SMI", "").strip().lower()
-    if flag in ("1", "true", "yes", "on"):
-        return True
-    if flag in ("0", "false", "no", "off"):
-        return False
-    # hipinfo-on-PATH proxies a real HIP SDK; the venv hipInfo.exe is not one.
-    if _external_hipinfo_on_path():
-        return True
-    for _var in ("HIP_PATH", "HIP_PATH_57", "ROCM_PATH"):
-        _root = os.environ.get(_var)
-        if not _root:
-            continue
-        _candidate = os.path.join(_root, "bin", "hipinfo.exe")
-        if os.path.isfile(_candidate) and not _path_inside_venv(_candidate):
-            return True
-    return False
+    """Never on Windows: amd-smi.exe elevates a child and pops a UAC/DiskPart prompt RunAsInvoker
+    cannot suppress, with or without a HIP SDK."""
+    return platform.system() != "Windows"
 
 
 # Memoized: _ensure_rocm_torch() runs twice on Linux; the disagreement warning prints once.
@@ -1760,7 +1698,6 @@ def _detect_rocm_version_uncached() -> tuple[int, int] | None:
                 encoding = "utf-8",
                 errors = "replace",
                 timeout = 5,
-                env = _amd_smi_env(),
             )
             if result.returncode == 0:
                 m = re.search(r"ROCm version:\s*(\d+)\.(\d+)", result.stdout)
@@ -1968,10 +1905,8 @@ def _pick_visible_index(
 def _detect_windows_gfx_arch() -> str | None:
     """Return the gcnArchName on Windows (e.g. 'gfx1200'), or None.
 
-    Probe order matches the PowerShell installer: env-var override, then
-    hipinfo (PATH or HIP_PATH/ROCM_PATH bin), then amd-smi. Without the
-    amd-smi fallback, runtime-only AMD installs lacking hipinfo on PATH
-    return early and `studio update` cannot repair a CPU-only venv.
+    Probe order matches the PowerShell installer: env-var override, hipinfo
+    (PATH or HIP_PATH/ROCM_PATH bin), then the WMI name. Never amd-smi (_amd_smi_allowed).
 
     On multi-GPU hosts, detected gfx tokens are deduplicated (preserving
     enumeration order) and HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES /
@@ -2071,33 +2006,6 @@ def _detect_windows_gfx_arch() -> str | None:
                 return _pick
         except Exception:
             pass
-
-    amd_smi = shutil.which("amd-smi") if _amd_smi_allowed() else None
-    if amd_smi:
-        for _args in (("static", "--asic"), ("list",)):
-            try:
-                result = subprocess.run(
-                    [amd_smi, *_args],
-                    stdout = subprocess.PIPE,
-                    stderr = subprocess.DEVNULL,
-                    timeout = 10,
-                    env = _amd_smi_env(),
-                )
-                if result.returncode != 0:
-                    continue
-                text = result.stdout.decode(errors = "replace")
-                _labelled = re.findall(
-                    r"(?im)^\s*(?:target_graphics_version|gfx|arch|asic)\b[^:\r\n]*:\s*(gfx[1-9][0-9a-z]{2,3})\b",
-                    text,
-                )
-                _tokens = [t.lower() for t in _labelled]
-                if not _tokens:
-                    _tokens = re.findall(r"\bgfx[1-9][0-9a-z]{2,3}\b", text.lower())
-                _pick = _dedup_pick(_tokens)
-                if _pick:
-                    return _pick
-            except Exception:
-                continue
 
     # Last resort: GPU name via WMI -> arch table (mirrors setup.ps1's $nameArchTable) for driver-only
     # hosts. Only AMD adapters with ConfigManagerErrorCode 0, as setup.ps1 filters $wmiGpus.
@@ -2733,6 +2641,14 @@ def _persist_bnb_rocm_version(version: str) -> bool:
     return True
 
 
+def _rocm_torch_request_from_env() -> "bool | None":
+    """UNSLOTH_FORCE_ROCM_TORCH as this run set it; None when unset or blank."""
+    value = (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower()
+    if not value:
+        return None
+    return value in ("1", "true", "yes", "on")
+
+
 def _rocm_torch_explicitly_requested() -> bool:
     """Whether UNSLOTH_FORCE_ROCM_TORCH asked for ROCm torch whatever else the host has.
 
@@ -2740,13 +2656,24 @@ def _rocm_torch_explicitly_requested() -> bool:
     route to its AMD card but an index pin, which names a wheel family rather than a
     preference (#10450). Mirrors UNSLOTH_FORCE_VULKAN; a pin still outranks it. One torch
     install serves one vendor, so this SWAPS the stack: NVIDIA is unavailable while it is set.
+    Unset, an earlier =1 remembered in ROCM_TORCH_MARKER answers, so an update keeps it; =0 clears it.
     """
-    return (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    from_env = _rocm_torch_request_from_env()
+    if from_env is not None:
+        return from_env
+    # A backend this run named (UNSLOTH_TORCH_BACKEND=cuda, a cu* pin) outranks the saved choice.
+    return _RECORDED_ROCM_TORCH_REQUESTED and _TORCH_BACKEND in ("", "rocm")
+
+
+def _rocm_torch_request_is_recorded_only() -> bool:
+    return _rocm_torch_request_from_env() is None and _RECORDED_ROCM_TORCH_REQUESTED
+
+
+def _sync_rocm_torch_marker() -> None:
+    """Remember UNSLOTH_FORCE_ROCM_TORCH as this run set it; unset leaves the record alone."""
+    from_env = _rocm_torch_request_from_env()
+    if from_env is not None:
+        install_manifest.set_rocm_torch_marker(from_env)
 
 
 def _has_rocm_gpu() -> bool:
@@ -2778,7 +2705,6 @@ def _has_rocm_gpu() -> bool:
                 encoding = "utf-8",
                 errors = "replace",
                 timeout = 10,
-                env = _amd_smi_env() if cmd[0] == "amd-smi" else None,
             )
         except Exception:
             continue
@@ -2935,7 +2861,7 @@ def _detect_amd_gfx_codes(
         probes.append(["amd-smi", "list"])
         probes.append(["amd-smi", "static", "--asic"])
     for cmd in probes:
-        _env = _amd_smi_env() if cmd[0] == "amd-smi" else None
+        _env = None
         _strip = set()
         if ignore_hsa_override:
             _strip.add("HSA_OVERRIDE_GFX_VERSION")
@@ -4271,6 +4197,8 @@ def _ensure_cuda_torch(*, probe_only: bool = False) -> "bool | None":
         and not _is_cuda_family_leaf(_pin_family)
         and _forced_rocm_route_is_viable()
     ):
+        if not probe_only and _rocm_torch_request_is_recorded_only():
+            _safe_print(_KEEPING_RECORDED_ROCM_TORCH)
         return
     _cuda_pinned = _explicit_cuda_torch_index_url() is not None or _pin_unusable
     _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -4375,8 +4303,8 @@ def _ensure_cuda_torch(*, probe_only: bool = False) -> "bool | None":
     _torch_pkg, _vision_pkg, _audio_pkg = _cuda_repair_torch_specs(index_url, _CUDA_TORCH_PKG_SPEC)
     _safe_print(
         f"   {_why} -- reinstalling CUDA torch from {_strip_index_url_credentials(index_url)}\n"
-        f"   (set UNSLOTH_TORCH_BACKEND=rocm or cpu to keep a deliberate "
-        f"non-CUDA torch)"
+        f"   (set UNSLOTH_FORCE_ROCM_TORCH=1 to keep ROCm torch, or "
+        f"UNSLOTH_TORCH_BACKEND=cpu for a deliberate CPU torch)"
     )
     pip_install(
         "CUDA torch repair",
@@ -6574,6 +6502,10 @@ NO_TORCH = _infer_no_torch()
 
 # Read at import: install_python_stack() drops the manifest before its dependency pass.
 _RECORDED_TORCH_TAG = install_manifest.recorded_torch_flavor()
+_RECORDED_ROCM_TORCH_REQUESTED = install_manifest.recorded_rocm_torch_requested()
+_KEEPING_RECORDED_ROCM_TORCH = (
+    "   keeping ROCm torch (UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run; =0 to switch back)"
+)
 # setup.ps1 publishes an automatic /cpu the same way as a pinned one.
 _RECORDED_TORCH_TAG_PINNED = install_manifest.recorded_torch_flavor_was_pinned()
 
@@ -6675,6 +6607,11 @@ LOCAL_DD_GITHUB_PLUGIN = SCRIPT_DIR / "backend" / "plugins" / "data-designer-git
 _MLX_OVERRIDES = SINGLE_ENV / "overrides-darwin-arm64.txt"
 if IS_MAC_ARM and _MLX_OVERRIDES.is_file() and "UV_OVERRIDE" not in os.environ:
     os.environ["UV_OVERRIDE"] = _uv_safe_path(_MLX_OVERRIDES)
+_NO_MLX_OVERRIDES = SINGLE_ENV / "overrides-darwin-arm64-no-mlx.txt"
+if IS_MAC_ARM and not _mlx_pins_are_installable() and _NO_MLX_OVERRIDES.is_file():
+    os.environ["UV_OVERRIDE"] = " ".join(
+        filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(_NO_MLX_OVERRIDES)))
+    )
 
 # -- Unicode-safe printing ---------------------------------------------
 # Legacy code-page consoles (CP1252): _safe_print() degrades glyphs to ASCII.
@@ -7765,6 +7702,9 @@ NO_TORCH_SKIP_PACKAGES = {
     "librosa",
 }
 
+# Only macosx_14_0 wheels, and the sdist needs torch at build time.
+MACOS_14_ONLY_PACKAGES = {"torch-c-dlpack-ext"}
+
 # No wheel on PyPI at any version, so always built from source (antlr4 arrives via omegaconf).
 # A package-scoped --no-binary keeps a user's binary-only policy everywhere else.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
@@ -8295,6 +8235,72 @@ def _filter_requirements(req: Path, skip: set[str]) -> Path:
     tmp.writelines(filtered)
     tmp.close()
     return Path(tmp.name)
+
+
+_DATASETS_VIDEOREADER_SAFE_SPEC = install_manifest.DATASETS_VIDEOREADER_SAFE_SPEC
+
+
+def _torchvision_lacks_videoreader(version: "str | None" = None) -> bool:
+    if version is None:
+        version = _installed_distribution_version("torchvision")
+    return install_manifest.torchvision_lacks_videoreader(version)
+
+
+def _datasets_pin_for_torchvision(
+    req: Path, torchvision_version: "str | None" = None
+) -> "Path | None":
+    """A temp copy of *req* whose datasets pin is the VideoReader-safe one, or None when the
+    torchvision keeps VideoReader or *req* pins no datasets."""
+    if not _torchvision_lacks_videoreader(torchvision_version):
+        return None
+    lines = req.read_text(encoding = "utf-8").splitlines(keepends = True)
+    out: list[str] = []
+    changed = False
+    for line in lines:
+        _name = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", line)
+        if _name and re.sub(r"[-_.]+", "-", _name.group(1)).lower() == "datasets":
+            _marker = line.split("#", 1)[0].partition(";")[2].strip()
+            line = _DATASETS_VIDEOREADER_SAFE_SPEC + (f"; {_marker}" if _marker else "") + "\n"
+            changed = True
+        out.append(line)
+    if not changed:
+        return None
+    kwargs = dict(
+        mode = "w",
+        prefix = f".{req.stem}-filtered-",
+        suffix = ".txt",
+        delete = False,
+        encoding = "utf-8",
+    )
+    try:
+        tmp = tempfile.NamedTemporaryFile(dir = req.parent, **kwargs)
+    except OSError:
+        tmp = tempfile.NamedTemporaryFile(**kwargs)
+    tmp.writelines(out)
+    tmp.close()
+    return Path(tmp.name)
+
+
+def _effective_constraints() -> "tuple[Path, list[Path]]":
+    """constraints.txt as installs apply it: datasets moved to 4.8.4 under torchvision 0.26+, so a
+    later constrained step cannot drag it back to 4.3.0. Second item: temp files to delete."""
+    rewritten = _datasets_pin_for_torchvision(CONSTRAINTS) if CONSTRAINTS.is_file() else None
+    if rewritten is None:
+        return CONSTRAINTS, []
+    return rewritten, [rewritten]
+
+
+def _ensure_datasets_tolerates_torchvision() -> None:
+    if not _torchvision_lacks_videoreader():
+        return
+    installed = _installed_distribution_version("datasets")
+    if installed is None or _exact_distribution_spec_is_installed(_DATASETS_VIDEOREADER_SAFE_SPEC):
+        return
+    pip_install(
+        "Installing datasets that tolerates torchvision 0.26+",
+        "--no-cache-dir",
+        _DATASETS_VIDEOREADER_SAFE_SPEC,
+    )
 
 
 def _shared_base_requirements() -> Path | None:
@@ -9580,14 +9586,17 @@ def pip_install_try(
     _count_install_action()
     constraint_args_pip: list[str] = []
     constraint_args_uv: list[str] = []
+    constraint_temps: list[Path] = []
     if constrain and CONSTRAINTS.is_file():
-        constraint_args_pip = ["-c", str(CONSTRAINTS)]
-        constraint_args_uv = ["-c", _uv_safe_path(CONSTRAINTS)]
+        constraints, constraint_temps = _effective_constraints()
+        constraint_args_pip = ["-c", str(constraints)]
+        constraint_args_uv = ["-c", _uv_safe_path(constraints)]
 
     actual_req = req
     temp_reqs: list[Path] = []
     if req is not None:
         actual_req, temp_reqs = _effective_requirements(req)
+    temp_reqs.extend(constraint_temps)
     req_args_pip: list[str] = []
     req_args_uv: list[str] = []
     if actual_req is not None:
@@ -9935,15 +9944,18 @@ def _pip_install_once(
     _count_install_action()
     constraint_args_pip: list[str] = []
     constraint_args_uv: list[str] = []
+    constraint_temps: list[Path] = []
     if constrain and CONSTRAINTS.is_file():
-        constraint_args_pip = ["-c", str(CONSTRAINTS)]
-        constraint_args_uv = ["-c", _uv_safe_path(CONSTRAINTS)]
+        constraints, constraint_temps = _effective_constraints()
+        constraint_args_pip = ["-c", str(constraints)]
+        constraint_args_uv = ["-c", _uv_safe_path(constraints)]
 
     # _effective_requirements drops torchcodec where no wheel exists; audit that file, not the original.
     actual_req = req
     temp_reqs: list[Path] = []
     if req is not None:
         actual_req, temp_reqs = _effective_requirements(req)
+    temp_reqs.extend(constraint_temps)
     req_args_pip: list[str] = []
     req_args_uv: list[str] = []
     if actual_req is not None:
@@ -10745,9 +10757,16 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
     if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
         temps.append(actual)
+    if IS_MAC_ARM and (_macos_release_major() or 0) < _MLX_MIN_MACOS_MAJOR:
+        actual = _filter_requirements(actual, MACOS_14_ONLY_PACKAGES)
+        temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):
         # No torchcodec wheel on these hosts; step 13b installs a wheelhouse copy itself.
         actual = _filter_requirements(actual, {"torchcodec"})
+        temps.append(actual)
+    rewritten = _datasets_pin_for_torchvision(actual)
+    if rewritten is not None:
+        actual = rewritten
         temps.append(actual)
     return actual, temps
 
@@ -10764,10 +10783,15 @@ def _violated_constraints() -> "list[str]":
     """Recomputed after any install so a satisfied or broken constraint is never stale; cached otherwise."""
     global _CONSTRAINTS_CACHE
     if _CONSTRAINTS_CACHE is None or _CONSTRAINTS_CACHE[0] != _INSTALL_ACTIONS:
+        temps: list[Path] = []
         try:
-            found = install_manifest.violated_constraints(CONSTRAINTS)
+            constraints, temps = _effective_constraints()
+            found = install_manifest.violated_constraints(constraints)
         except Exception:  # noqa: BLE001 - unreadable is a reason to install, not to crash
             found = ["<unreadable>"]
+        finally:
+            for temp in temps:
+                temp.unlink(missing_ok = True)
         _CONSTRAINTS_CACHE = (_INSTALL_ACTIONS, found)
     return _CONSTRAINTS_CACHE[1]
 
@@ -11440,9 +11464,11 @@ def _prefetch_diffusers_main() -> int:
         else:
             actual_req, temp_reqs = _effective_requirements(req)
             # Same constraints as the install, or its resolve misses the cache.
-            constraints = (
-                ["-c", _uv_safe_path(CONSTRAINTS)] if release and CONSTRAINTS.is_file() else []
-            )
+            constraints = []
+            if release and CONSTRAINTS.is_file():
+                _constraints_file, _constraint_temps = _effective_constraints()
+                temp_reqs.extend(_constraint_temps)
+                constraints = ["-c", _uv_safe_path(_constraints_file)]
             cmd = _build_uv_cmd(args) + constraints + ["-r", _uv_safe_path(actual_req)]
         cmd, env = _pinned_cmd_and_env(cmd)
         result = subprocess.run(
@@ -11933,6 +11959,7 @@ def install_python_stack() -> int:
 
     # Record the mode in a marker that survives a killed pass, or the next update may delete the venv.
     install_manifest.set_no_torch_marker(NO_TORCH)
+    _sync_rocm_torch_marker()
 
     USE_UV = _bootstrap_uv()
 
@@ -12164,38 +12191,23 @@ def install_python_stack() -> int:
         _ensure_xpu_triton()
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
-        import re as _re_win
-
-        def _win_amd_smi_has_gpu(stdout: str) -> bool:
-            return bool(_re_win.search(r"(?im)^gpu\s*[:\[]\s*\d", stdout))
-
         _win_amd_gpu = False
-        for _wcmd, _check_fn in (
-            (["hipinfo"], lambda out: "gcnarchname" in out.lower()),
-            (["amd-smi", "list"], _win_amd_smi_has_gpu),
-        ):
-            _wexe = shutil.which(_wcmd[0])
-            if not _wexe:
-                continue
-            # Skip amd-smi without a HIP SDK (UAC prompt); only a best-effort note is lost.
-            if _wcmd[0] == "amd-smi" and not _amd_smi_allowed():
-                continue
+        _hipinfo = shutil.which("hipinfo")
+        if _hipinfo:
             try:
                 _wr = subprocess.run(
-                    [_wexe, *_wcmd[1:]],
+                    [_hipinfo],
                     stdout = subprocess.PIPE,
                     stderr = subprocess.DEVNULL,
                     text = True,
                     encoding = "utf-8",
                     errors = "replace",
                     timeout = 10,
-                    env = _amd_smi_env() if _wcmd[0] == "amd-smi" else None,
                 )
+                # Any exit code: hipinfo can crash after printing gcnArchName (#6043).
+                _win_amd_gpu = "gcnarchname" in _wr.stdout.lower()
             except Exception:
-                continue
-            if _wr.returncode == 0 and _check_fn(_wr.stdout):
-                _win_amd_gpu = True
-                break
+                pass
         if _win_amd_gpu and not _rocm_windows_torch_installed:
             _note(
                 "AMD GPU detected but ROCm PyTorch could not be auto-installed. "
@@ -12416,6 +12428,10 @@ def install_python_stack() -> int:
 
     # 13x. Optional win_arm64 features excluded by metadata; after the invariant so xformers matches torch.
     _install_wheelhouse_optionals()
+
+    # 13y. The repairs above can land torchvision 0.26+ after studio.txt put datasets 4.3.0 down.
+    if not NO_TORCH:
+        _ensure_datasets_tolerates_torchvision()
 
     # 13b. torchcodec pinned to the torch minor (markers cannot see torch); after the repair. On a probe
     # timeout read installed metadata rather than guess.
@@ -12662,6 +12678,10 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--cuda-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _cuda_torch_needs_dependency_pass() else 1)
+    if sys.argv[1:] == ["--record-rocm-torch-request"]:
+        # setup.sh / setup.ps1 fast path: the pass that would sync the marker is skipped.
+        _sync_rocm_torch_marker()
+        sys.exit(0)
     if sys.argv[1:] == ["--xpu-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _xpu_torch_needs_dependency_pass() else 1)

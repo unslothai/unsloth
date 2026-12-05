@@ -14,6 +14,7 @@ import threading
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 WAN_FUSED_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN"
 # rotary only (the block fusion stays): UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0
@@ -32,8 +33,9 @@ _LOCK = threading.Lock()
 _STATE: dict = {}
 # (device index, temb rank, has norm2 affine) -> True once the fused block matched the stock block bit for bit
 _VERIFIED: dict = {}
-# keys whose self-check ran out of memory once (a second OOM caches stock)
 _VERIFY_OOM: set = set()
+# key -> numel whose self-check OOMed twice: stock from that size up. OOM is not a verdict: never in _VERIFIED.
+_VERIFY_OOM_NUMEL: dict = {}
 # fused block calls since install (engagement evidence for tests and the A/B harness)
 _COUNTS = {"fused": 0, "stock": 0}
 
@@ -171,7 +173,8 @@ def _kernels() -> Optional[dict]:
         X, MEAN, RSTD, W, BIAS, OUT, D, BLOCK: tl.constexpr
     ):  # block size along hidden
         # Matches PyTorch's gamma * (...) + beta, which nvcc contracts to one fma.
-        row = tl.program_id(0)
+        # int64: int32 row * D wraps past 2**31 (row 419,431 at D=5120).
+        row = tl.program_id(0).to(tl.int64)
         col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
         mask = col < D
         x = tl.load(X + row * D + col, mask = mask, other = 0.0).to(tl.float32)
@@ -196,7 +199,7 @@ def _kernels() -> Optional[dict]:
         BLOCK: tl.constexpr,  # PAIRS rotary pairs per row, HALF hd // 2, BLOCK block size along hidden
     ):
         # Each product a separately rounded fp32 multiply, then one fp16 rounding, matching stock.
-        row = tl.program_id(0)
+        row = tl.program_id(0).to(tl.int64)
         l = row % L
         idx = tl.arange(0, BLOCK)
         mask = idx < PAIRS
@@ -369,7 +372,7 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
         x.requires_grad or any(p.requires_grad for p in block.parameters(recurse = False))
     ):
         return False
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return False
     B, L, D = x.shape
     if D % 4 or not x.is_contiguous() or x.numel() == 0:
@@ -556,7 +559,7 @@ def _make_forward(stock: Callable) -> Callable:
         import torch
 
         # Under compile, trace stock and skip counters: dynamo guards globals, so bumps recompile.
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         if _kernels() is None or not _eligible(self, hidden_states, encoder_hidden_states, temb):
             _COUNTS["stock"] += 1
@@ -570,8 +573,15 @@ def _make_forward(stock: Callable) -> Callable:
         )
         ok = _VERIFIED.get(key)
         if ok is None:
+            numel = hidden_states.numel()
+            limit = _VERIFY_OOM_NUMEL.get(key)
+            if limit is not None and numel >= limit:
+                _COUNTS["stock"] += 1
+                return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
             ok = _verify(self, (hidden_states, encoder_hidden_states, temb, rotary_emb), stock)
-            if ok is None and key not in _VERIFY_OOM:
+            if ok is None:
+                if key in _VERIFY_OOM:
+                    _VERIFY_OOM_NUMEL[key] = numel
                 _VERIFY_OOM.add(key)
                 _COUNTS["stock"] += 1
                 return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
@@ -686,6 +696,7 @@ def install(
         _STATE["logger"] = logger
         _VERIFIED.clear()
         _VERIFY_OOM.clear()
+        _VERIFY_OOM_NUMEL.clear()
         _COUNTS["fused"] = _COUNTS["stock"] = 0
         cls.forward = _make_forward(stock)
     if logger is not None:
@@ -721,6 +732,7 @@ def uninstall() -> None:
             _STATE.pop(key, None)
         _VERIFIED.clear()
         _VERIFY_OOM.clear()
+        _VERIFY_OOM_NUMEL.clear()
         if stock is None or cls is None:
             return
         if getattr(cls.forward, "_unsloth_wan_fused", False):

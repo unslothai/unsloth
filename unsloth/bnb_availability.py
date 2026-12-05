@@ -70,10 +70,26 @@ def check_native_kernels(bnb, device_type):
             )
 
 
+# (module, lib) -> verdict per device type: the stand-in's install probe, device_type.py and kernels/utils.py ask
+# about the same module object; strong references keep an id from being reused by another module.
+_READY = {}
+
+
 def native_kernels_ready(bnb, device_type):
-    """Is the bitsandbytes native library alive? Gates the flags, never the import."""
+    """Is the bitsandbytes native library alive? Gates the flags, never the import. One check per
+    module object, `functional.lib` and device type in a process."""
+    functional = getattr(bnb, "functional", None) if bnb is not None else None
+    lib = getattr(functional, "lib", None) if functional is not None else None
+    key = (id(bnb), id(lib), device_type)
+    hit = _READY.get(key)
+    if hit is not None and hit[0] is bnb and hit[1] is lib:
+        return hit[2]
     try:
         check_native_kernels(bnb, device_type)
+        ready = True
     except Exception:
-        return False
-    return True
+        ready = False
+    if lib is not None:
+        # Not for a half-initialized module (no functional / lib yet): a retried import may still complete it.
+        _READY[key] = (bnb, lib, ready)
+    return ready

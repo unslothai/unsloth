@@ -3,7 +3,7 @@
 
 import type { ParallelModeChoice } from "./parallel";
 import type { ModelInventoryFormat } from "@/features/hub";
-import type { S3Config } from "@/types/training";
+import type { GgufInt8Base, S3Config } from "@/types/training";
 
 export interface TrainingStartRequest {
   model_name: string;
@@ -47,6 +47,7 @@ export interface TrainingStartRequest {
   warmup_ratio: number | null;
   max_steps: number | null;
   save_steps: number;
+  save_total_limit?: number;
   eval_steps: number;
   early_stopping_patience?: number;
   weight_decay: number;
@@ -70,6 +71,7 @@ export interface TrainingStartRequest {
   parallel_spec?: string;
   gpu_ids?: number[];
   prefetch_depth: number | "auto";
+  gguf_int8_base: GgufInt8Base;
   use_rslora: boolean;
   use_loftq: boolean;
   use_dora: boolean;

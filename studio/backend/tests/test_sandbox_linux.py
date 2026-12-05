@@ -2108,8 +2108,9 @@ def test_a_changed_cache_is_re_inspected_rather_than_trusted(tmp_path, monkeypat
     sandbox_linux._cache_hazard_within_deadline("hub", str(component))
     before = len(calls)
 
-    os.utime(component, (0, 0))
+    # mkdir first: on a coarse-timestamp kernel (5.15) it can land in the first call's mtime tick.
     (component / "models--org--new").mkdir()
+    os.utime(component, (0, 0))
     sandbox_linux._cache_hazard_within_deadline("hub", str(component))
 
     assert len(calls) > before, "a changed cache reused its old verdict"

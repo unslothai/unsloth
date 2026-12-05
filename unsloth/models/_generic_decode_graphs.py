@@ -12,10 +12,11 @@ and strides, ambient autocast + cache flag, compiled regions as eager runs them)
 these and another compiled variant rounds differently. Plain generate() runs inside generate_scope(), so
 graphs are on by default there (plan() decides per call: short calls, low free memory and unsupported
 calls decode eagerly; an out-of-memory graphed call is redone once eagerly). After an inference-mode call
-the graph and its StaticCache are kept for the next call of the same batch (keep()); training, a returned
-or caller-owned cache, and parameter / adapter / quant changes drop them. UNSLOTH_DECODE_GENERIC_GRAPHS=0
+the graph and its StaticCache are kept for the next call of the same batch (keep()); training (unless
+UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING=1), a returned or caller-owned cache, and parameter / adapter / quant
+changes drop them. UNSLOTH_DECODE_GENERIC_GRAPHS=0
 disables; _VALIDATE_ALL=1 checks every replay (debug); batches over UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ
-(16) decode eagerly; UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP=0 drops graphs at the end of every call."""
+(64) decode eagerly; UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP=0 drops graphs at the end of every call."""
 
 import collections
 import collections.abc
@@ -55,8 +56,8 @@ _COUNTERS = ("cumulative_length", "cumulative_length_int")
 _MAX_ARG_BYTES = 16 * 1024 * 1024
 _CONSTANTS = (bool, int, float, str, torch.dtype, torch.device)
 _MAX_KEYS = 4096
-# Graphs only remove launch overhead (T4 1B 4-bit: 4-7x at bsz 1, 2.7-4.7x at 16).
-MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ", "16"))
+# Graphs only remove launch overhead (T4 1B 4-bit: 4-7x at bsz 1); 64 covers RL rollouts (8-64 rows).
+MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ", "64"))
 # Graph pool and static buffers need free memory; below that the call decodes eagerly.
 _FREE_MARGIN_BYTES = 256 * 1024 * 1024
 # A kept cache longer than this many times the call's own length is not reused (attention reads every slot).
@@ -109,7 +110,7 @@ class _Cuda:
 
     @staticmethod
     def new_stream():
-        return torch.cuda.Stream()
+        return _claimed_stream(None)
 
     @staticmethod
     def stream(stream):
@@ -134,7 +135,7 @@ class _Cuda:
 
     @staticmethod
     def side_stream(index):
-        return torch.cuda.Stream(device = index)
+        return _claimed_stream(index)
 
     @staticmethod
     @contextlib.contextmanager
@@ -490,7 +491,15 @@ def wanted(model):
     if not _FULL_LAYERS:
         return False
     device = getattr(model, "device", None)
-    return getattr(device, "type", None) == _BACKEND.device_type and _plain_forward(model)
+    if getattr(device, "type", None) != _BACKEND.device_type:
+        return False
+    if (
+        G.ENABLED is None
+        and os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") != "1"
+        and G._fma_gguf_experts(model)
+    ):
+        return False
+    return _plain_forward(model)
 
 
 class _Shape:
@@ -614,7 +623,10 @@ def replayable(kwargs):
     return not (
         kwargs.get("streamer", None) is not None
         or get_cache_kwarg(kwargs) is not None
-        or kwargs.get("stopping_criteria", None)
+        or not all(
+            getattr(c, "_unsloth_restartable", False)
+            for c in (kwargs.get("stopping_criteria", None) or ())
+        )
         or kwargs.get("logits_processor", None)
     )
 
@@ -738,14 +750,31 @@ def _split_entry_card(model, target):
     }
 
 
-class _Entry:
-    __slots__ = ("graph", "leaves", "outputs", "validated")
+def _claimed_stream(index):
+    """A capture stream no live graph holds, claimed for as long as the stream object lives."""
+    claim = G.StreamClaim()
+    stream = G.capture_stream(claim, index)
+    stream._unsloth_claim = claim
+    return stream
 
-    def __init__(self, graph, leaves, outputs, validated):
+
+class _Entry:
+    __slots__ = ("graph", "leaves", "outputs", "validated", "claim")
+
+    def __init__(
+        self,
+        graph,
+        leaves,
+        outputs,
+        validated,
+        claim = None,
+    ):
         self.graph = graph
         self.leaves = leaves
         self.outputs = outputs
         self.validated = validated
+        # Its capture streams (their claims): dropping this graph frees only their cuBLAS workspaces.
+        self.claim = claim
 
 
 class _State:
@@ -1814,6 +1843,12 @@ def _fingerprint(model, state = None):
         scaling = module.__dict__.get("scaling")
         if type(scaling) is dict and scaling:
             items.append((id(module), tuple(sorted((str(k), v) for k, v in scaling.items()))))
+        # Packed bases decode on every .weight read; their bytes are keyed above via model.parameters().
+        base = module
+        while "base_layer" in base._modules:
+            base = base._modules["base_layer"]
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
+            continue
         weight = getattr(module, "weight", None)
         quant_state = getattr(weight, "quant_state", None)
         if quant_state is not None:
@@ -2204,7 +2239,6 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         state.cache_sig = sig
     try:
         if state.stream is not None and state.stream.device.index != _BACKEND.current_device():
-            state.stream = None
             state.pool = None
         if state.pool is None:
             state.pool = _BACKEND.pool()
@@ -2212,12 +2246,9 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         for d in state.others:
             if d not in state.mempools:
                 state.mempools[d] = _BACKEND.mempool()
-            if d not in state.side:
-                state.side[d] = _BACKEND.side_stream(d)
-        side = {d: state.side[d] for d in state.others}
-        if state.stream is None:
-            state.stream = _BACKEND.new_stream()
-        stream = state.stream
+        # Streams per graph (G.capture_stream).
+        side = state.side = {d: _BACKEND.side_stream(d) for d in state.others}
+        stream = state.stream = _BACKEND.new_stream()
         # Static buffers match their argument (dtype, strides, inference-ness): same compiled variants as eager.
         buffers = [_buffer_like(_compact(leaf)) for leaf in leaves]
         for buffer, leaf in zip(buffers, leaves):
@@ -2225,10 +2256,24 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         it = iter([buffer.expand(leaf.shape) for buffer, leaf in zip(buffers, leaves)])
         static_kwargs = {k: _build(v, it, cache) for k, v in kwargs.items()}
     except Exception as error:
-        reason = f"capture setup failed: {type(error).__name__}"
-        state.pool = None
-        state.refused[key] = reason
+        if isinstance(error, torch.cuda.OutOfMemoryError):
+            # Transient: drop this call's graphs and decode eagerly; not refused, since the next call may fit.
+            reason = "capture setup failed: out of memory"
+            sig = state.cache_sig
+            state.clear()
+            state.cache_sig = sig
+            state.call_stop = reason
+        else:
+            reason = f"capture setup failed: {type(error).__name__}"
+            state.pool = None
+            state.refused[key] = reason
         state.refusals[reason] += 1
+        setup_failed = True
+    else:
+        setup_failed = False
+    if setup_failed:
+        # Outside the handler: the error's traceback holds the static buffers until the handler exits.
+        buffers = static_kwargs = it = None
         return forward(**kwargs)
     cache = _self_attention_cache(cache)
     before = _host_state(cache)
@@ -2303,7 +2348,9 @@ def _capture(state, key, forward, kwargs, leaves, cache):
     if oom_cards is not None:
         _reset_rng_capture(oom_cards)
         return outputs
-    state.graphs[key] = _Entry(graph, buffers, static_outputs, key in state.validated)
+    state.graphs[key] = _Entry(
+        graph, buffers, static_outputs, key in state.validated, (stream, side)
+    )
     state.captures += 1
     state.unreplayed += 1
     state.key_captures[hash(key)] += 1

@@ -137,6 +137,8 @@ export function mapBackendModelConfigToTrainingPatch(
 
   const saveSteps = toNumber(training?.save_steps);
   if (saveSteps !== undefined) patch.saveSteps = saveSteps;
+  const saveTotalLimit = toNumber(training?.save_total_limit);
+  if (saveTotalLimit !== undefined) patch.saveTotalLimit = saveTotalLimit;
 
   const evalSteps = toNumber(training?.eval_steps);
   if (evalSteps !== undefined) patch.evalSteps = evalSteps;
@@ -170,6 +172,11 @@ export function mapBackendModelConfigToTrainingPatch(
   else {
     const depth = toNumber(training?.prefetch_depth);
     if (depth !== undefined && depth >= 1) patch.prefetchDepth = Math.min(8, Math.floor(depth));
+  }
+
+  const ggufInt8Base = String(training?.gguf_int8_base ?? "").trim().toLowerCase();
+  if (ggufInt8Base === "auto" || ggufInt8Base === "on" || ggufInt8Base === "off") {
+    patch.ggufInt8Base = ggufInt8Base;
   }
 
   // Only patch when the config carries the key; model-switch reset lives in setSelectedModel.

@@ -20,7 +20,15 @@ _FORMAT = 1
 _MAX_ENTRIES = 32
 # Env prefixes that can change a verdict.
 _ENV_PREFIXES = ("UNSLOTH_DIFFUSION_", "UNSLOTH_NVFP4", "UNSLOTH_INT8", "TORCHAO", "TORCHINDUCTOR_")
-_ENV_IGNORED = frozenset({_ENV, "UNSLOTH_DIFFUSION_COMPILE_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR"})
+_ENV_IGNORED = frozenset(
+    {
+        _ENV,
+        "UNSLOTH_DIFFUSION_COMPILE_CACHE_DIR",
+        "TORCHINDUCTOR_CACHE_DIR",
+        # Compile-pool lifetime only; never changes a verdict.
+        "TORCHINDUCTOR_QUIESCE_ASYNC_COMPILE_POOL",
+    }
+)
 # Any edit to these invalidates every entry.
 _PROBE_SOURCES = (
     "diffusion_transformer_quant.py",
@@ -183,8 +191,131 @@ def _driver_identity(hip: bool) -> Optional[str]:
     return _DRIVER[0]
 
 
+_MPS_IDENTITY: list = []  # [identity or None], read once per process
+
+
+def _mac_read(argv: list, timeout: float = 5.0) -> str:
+    import subprocess
+    try:
+        out = subprocess.run(
+            argv,
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = timeout,
+        )
+        return (out.stdout or "").strip() if out.returncode == 0 else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _mac_gpu_cores() -> Optional[int]:
+    found = re.search(
+        r'"gpu-core-count"\s*=\s*(\d+)', _mac_read(["ioreg", "-rc", "AGXAccelerator", "-d", "1"])
+    )
+    if found is None:
+        found = re.search(
+            r'"sppci_cores"\s*:\s*"?(\d+)',
+            _mac_read(["system_profiler", "SPDisplaysDataType", "-json"], timeout = 20.0),
+        )
+    cores = int(found.group(1)) if found else 0
+    return cores if cores > 0 else None
+
+
+def _read_mps_identity() -> Optional[dict[str, Any]]:
+    import platform
+    import sys
+
+    if sys.platform != "darwin":
+        return None
+    chip = _mac_read(["sysctl", "-n", "machdep.cpu.brand_string"])
+    try:
+        memory = int(_mac_read(["sysctl", "-n", "hw.memsize"]) or 0)
+    except ValueError:
+        memory = 0
+    cores = _mac_gpu_cores()
+    macos = platform.mac_ver()[0]
+    build = _mac_read(["sysctl", "-n", "kern.osversion"])
+    if not chip.startswith("Apple") or memory <= 0 or cores is None or not macos or not build:
+        return None
+    return {
+        "chip": chip,
+        "gpu_cores": cores,
+        "memory_bytes": memory,
+        "macos": macos,
+        "macos_build": build,
+    }
+
+
+def mps_identity() -> Optional[dict[str, Any]]:
+    """Chip, GPU cores, unified memory and macOS build, read once without Metal; None if any field is unreadable."""
+    if not _MPS_IDENTITY:
+        try:
+            found = _read_mps_identity()
+        except Exception:  # noqa: BLE001
+            found = None
+        _MPS_IDENTITY.append(found)
+    return _MPS_IDENTITY[0]
+
+
+def mps_label(identity: Optional[dict[str, Any]] = None) -> Optional[str]:
+    found = identity if identity is not None else mps_identity()
+    if not found:
+        return None
+    gib = int(round(int(found["memory_bytes"]) / (1 << 30)))
+    return f"{found['chip']}, {int(found['gpu_cores'])}-core GPU, {gib} GB"
+
+
+def _env_switches() -> dict[str, str]:
+    return {
+        k: v
+        for k, v in sorted(os.environ.items())
+        if k.startswith(_ENV_PREFIXES) and k not in _ENV_IGNORED
+    }
+
+
+# Each picks the attention kernel an MPS race measured.
+_MPS_ENV = ("PYTORCH_MPS_DISABLE_PREFILL_ATTENTION", "UNSLOTH_MPS_ATTENTION_GUARD")
+
+
+def _mps_fingerprint() -> Optional[dict[str, Any]]:
+    try:
+        import torch
+
+        if not torch.backends.mps.is_available():
+            return None
+        found = mps_identity()
+        if found is None:  # an unidentified Mac: never persisted
+            return None
+        return {
+            "format": _FORMAT,
+            "backend": "mps",
+            "torch": str(torch.__version__),
+            "torchao": _version("torchao"),
+            # The Metal driver is part of macOS: a macOS update is a driver update.
+            "driver": f"macos{found['macos']}({found['macos_build']})",
+            "gpu_name": found["chip"],
+            "gpu_cores": int(found["gpu_cores"]),
+            "memory_bytes": int(found["memory_bytes"]),
+            "probe_source": _source_digest(),
+            "env": dict(
+                sorted(
+                    {
+                        **_env_switches(),
+                        **{k: os.environ[k] for k in _MPS_ENV if k in os.environ},
+                    }.items()
+                )
+            ),
+        }
+    except Exception:  # noqa: BLE001 - unidentifiable: never persisted
+        return None
+
+
 def fingerprint(card: str) -> Optional[dict[str, Any]]:
     """Everything a verdict for ``card`` depends on, or None. Creates no CUDA context."""
+    if str(card) in ("mps", "mps:0"):
+        return _mps_fingerprint()
     if not str(card).startswith("cuda"):
         return None
     try:
@@ -202,11 +333,7 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
         driver = _driver_identity(bool(hip))
         if driver is None:  # a driver change could not be seen: never persisted
             return None
-        env = {
-            k: v
-            for k, v in sorted(os.environ.items())
-            if k.startswith(_ENV_PREFIXES) and k not in _ENV_IGNORED
-        }
+        env = _env_switches()
         return {
             "format": _FORMAT,
             "torch": str(torch.__version__),

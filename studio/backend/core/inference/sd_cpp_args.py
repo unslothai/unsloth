@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Optional
@@ -213,7 +214,7 @@ def quant_cublas_env(
 
 
 # Native speed profiles. default/max: --diffusion-fa + --diffusion-conv-direct (exact); Metal/Vulkan/ROCm get fa only
-# (Metal VAE direct conv is opt-in, Apple Silicon only: ``metal_vae_conv_direct_decision``).
+# (Metal VAE direct conv, every mode, Apple Silicon only: ``metal_vae_conv_direct_decision``).
 NATIVE_SPEED_OFF = "off"
 NATIVE_SPEED_DEFAULT = "default"
 NATIVE_SPEED_MAX = "max"
@@ -225,23 +226,35 @@ def native_speed_flags(
     backend_args: Optional[Sequence[str]] = None,
     accelerator: Optional[str] = None,
     binary: Optional[str] = None,
+    metal_vae_conv_direct: bool = False,
 ) -> list[str]:
-    """sd-cli speed flags for a native speed mode (empty for off / None). Separate from offload:
-    ``--diffusion-fa`` is a win in its own right. De-duplicated against offload at the call site.
+    """sd-cli speed flags for a native speed mode (empty for off / None, except the Metal VAE direct conv). Separate
+    from offload: ``--diffusion-fa`` is a win in its own right. De-duplicated against offload at the call site.
     ``backend_args``: the other argv flags (``--backend`` picks the device); ``accelerator``: build class or None.
-    ``binary``: builds listing ``--conv-direct`` (master-963+) get rejected direct conv explicitly, since omitted = auto."""
+    ``binary``: builds listing ``--conv-direct`` (master-963+) get rejected direct conv explicitly, since omitted = auto.
+    ``metal_vae_conv_direct``: the family's VAE takes Metal direct conv by default (``sd_cpp_metal_vae_conv_direct``)."""
     mode = (speed_mode or NATIVE_SPEED_OFF).strip().lower()
+    args = backend_args or ()
+    user_set = any(f in _CONV_DIRECT_FLAGS for f in args)
     if mode in ("", NATIVE_SPEED_OFF):
+        # sd.cpp's auto leaves the Metal VAE on im2col ("no implicit GEMM path"); only that one module changes.
+        if (
+            not user_set
+            and binary
+            and _runs_on_apple_metal(args)
+            and sd_cpp_supports_conv_direct_mode(binary)
+            and rejected_conv_direct_mode(args, accelerator, binary, metal_vae_conv_direct)
+            == METAL_VAE_CONV_DIRECT_MODE
+        ):
+            return ["--conv-direct", METAL_VAE_CONV_DIRECT_MODE]
         return []
     if mode in (NATIVE_SPEED_DEFAULT, NATIVE_SPEED_MAX):
-        args = backend_args or ()
         if not conv_direct_wanted(args, accelerator):
-            user_set = any(f in _CONV_DIRECT_FLAGS for f in args)
             if not user_set and binary and sd_cpp_supports_conv_direct_mode(binary):
                 return [
                     "--diffusion-fa",
                     "--conv-direct",
-                    rejected_conv_direct_mode(args, accelerator, binary),
+                    rejected_conv_direct_mode(args, accelerator, binary, metal_vae_conv_direct),
                 ]
             return ["--diffusion-fa"]
         return ["--diffusion-fa", "--diffusion-conv-direct"]
@@ -291,9 +304,10 @@ def rejected_conv_direct_mode(
     backend_args: Sequence[str] = (),
     accelerator: Optional[str] = None,
     binary: Optional[str] = None,
+    metal_vae_conv_direct: bool = False,
 ) -> str:
-    """``off,vae=auto`` for a Vulkan denoiser with a Vulkan/CPU VAE, ``off,vae=on`` for an opted-in Metal VAE on Apple
-    Silicon with the implicit GEMM Metal CONV_2D (``_metal_vae_conv_direct``), else ``off`` (also the kill switch).
+    """``off,vae=auto`` for a Vulkan denoiser with a Vulkan/CPU VAE, ``off,vae=on`` for a Metal VAE on Apple Silicon
+    with the implicit GEMM Metal CONV_2D (``_metal_vae_conv_direct``), else ``off`` (also the kill switch).
     Module syntax shipped with ``--conv-direct`` itself (sd.cpp #2134)."""
     import os
 
@@ -301,7 +315,8 @@ def rejected_conv_direct_mode(
     if forced in ("0", "off", "false", "no"):
         return "off"
     if _runs_on_apple_metal(backend_args):
-        return "off,vae=on" if _metal_vae_conv_direct(backend_args, binary) else "off"
+        on = _metal_vae_conv_direct(backend_args, binary, metal_vae_conv_direct)
+        return METAL_VAE_CONV_DIRECT_MODE if on else "off"
     args = list(backend_args)
     diffusion = _diffusion_backend(
         [args[i + 1] for i, f in enumerate(args[:-1]) if f == "--backend"]
@@ -314,15 +329,24 @@ def rejected_conv_direct_mode(
 
 
 # Metal VAE direct conv: unslothai/stable-diffusion.cpp#103 (ggml patches 0072 / 0073) gives ggml-metal an implicit GEMM
-# CONV_2D. On a virtualized macos-15 M1 runner (Metal timings there are not hardware numbers), SD-Turbo VAE decode went
-# 512 px 12.3 -> 5.4 s and 1664 -> 640 MB of VAE compute buffer; 1024 px decoded untiled in 2.56 GB. No physical Apple
-# Silicon measurement exists yet, so this is OFF by default: ``UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT=1`` opts in, and
-# then only on an Apple Silicon Mac with a build known to carry the kernel. Intel Macs never get it (their Metal CONV_2D
-# was ~5x slower than im2col and tripped the GPU watchdog). ``=force`` skips the build check (source builds), still
-# Apple Silicon only. The denoiser always keeps im2col.
+# CONV_2D, which sd.cpp's own auto leaves on im2col. On by default for families setting ``sd_cpp_metal_vae_conv_direct``
+# (measured on an M5 Max: klein VAE 2.33 -> 0.84 s, 71.65 dB); ``=0`` turns it off, ``=1`` opts other families in,
+# ``=force`` skips the build check. Apple Silicon only: Intel Metal CONV_2D was ~5x slower and tripped the watchdog.
 METAL_VAE_CONV_DIRECT_ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
+METAL_VAE_CONV_DIRECT_MODE = "off,vae=on"
 # Unsloth prebuilts carrying the implicit GEMM Metal CONV_2D. Every later sd.cpp master build (> 982) does too.
-METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset({"master-982-0518b34-u9455ee1"})
+METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
+    {
+        "master-982-0518b34-u9455ee1",
+        "master-982-0518b34-u6bc0f39",
+        "master-982-0518b34-ub6ed0ee",
+        "master-982-0518b34-u9213d05",
+        "master-982-0518b34-u626b0cc",
+        "master-982-0518b34-uf22ff38",
+        "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
+    }
+)
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
 
 
@@ -341,33 +365,72 @@ def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
     return build is not None and build >= METAL_IMPLICIT_GEMM_CONV_MIN_BUILD
 
 
+# Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
+# (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
+VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
+    {
+        "master-982-0518b34-u6bc0f39",
+        "master-982-0518b34-ub6ed0ee",
+        "master-982-0518b34-u9213d05",
+        "master-982-0518b34-u626b0cc",
+        "master-982-0518b34-uf22ff38",
+        "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
+    }
+)
+
+
+def vulkan_pageable_offload(binary: Optional[str]) -> bool:
+    """True when ``binary`` is an allowlisted Unsloth prebuilt that keeps Vulkan-offloaded weights in pageable RAM.
+    Fails closed on an unrecorded binary (``SD_CLI_PATH``, PATH, a source build) or any other tag."""
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    return bool(tag) and tag in VULKAN_PAGEABLE_OFFLOAD_TAGS
+
+
 def metal_vae_conv_direct_decision(
-    backend_args: Sequence[str] = (), binary: Optional[str] = None
+    backend_args: Sequence[str] = (),
+    binary: Optional[str] = None,
+    family_default: bool = False,
 ) -> tuple[bool, str]:
-    """Direct conv on a Metal VAE: opt-in, Apple Silicon, implicit GEMM build (or force)."""
     import os
 
     forced = (os.environ.get("UNSLOTH_SD_CPP_CONV_DIRECT") or "").strip().lower()
     if forced in ("0", "off", "false", "no"):
         return False, "off: UNSLOTH_SD_CPP_CONV_DIRECT=0"
     opt = (os.environ.get(METAL_VAE_CONV_DIRECT_ENV) or "").strip().lower()
-    if opt not in ("1", "on", "true", "yes", "force"):
-        return False, f"off by default (set {METAL_VAE_CONV_DIRECT_ENV}=1 to opt in)"
+    if opt in ("0", "off", "false", "no"):
+        return False, f"off: {METAL_VAE_CONV_DIRECT_ENV}={opt}"
+    opted_in = opt in ("1", "on", "true", "yes", "force")
+    if not opted_in and not family_default:
+        return (
+            False,
+            f"off: not measured for this model's VAE (set {METAL_VAE_CONV_DIRECT_ENV}=1 to opt in)",
+        )
     if not apple_silicon_machine():
         return False, "off: not an Apple Silicon Mac"
+    # Paravirtual Metal lacks the simdgroup ops the implicit GEMM kernel needs.
+    if opt != "force" and metal_is_paravirtual():
+        return False, "off: paravirtual Metal GPU (macOS VM)"
     if (_vae_backend(backend_args, None) or "").strip().lower() == "cpu":
         return False, "off: VAE runs on the CPU"
     if opt != "force" and not metal_implicit_gemm_conv(binary):
         return False, "off: this sd.cpp build lacks the implicit GEMM Metal CONV_2D"
-    return True, "on: opted in, Apple Silicon, VAE on Metal"
+    return (
+        True,
+        f"on: {'opted in' if opted_in else 'default for this VAE'}, Apple Silicon, VAE on Metal",
+    )
 
 
 _METAL_VAE_CONV_LOGGED: set = set()
 
 
-def _metal_vae_conv_direct(backend_args: Sequence[str], binary: Optional[str]) -> bool:
+def _metal_vae_conv_direct(
+    backend_args: Sequence[str],
+    binary: Optional[str],
+    family_default: bool = False,
+) -> bool:
     """True when the VAE runs on Metal and should take direct conv (``metal_vae_conv_direct_decision``); logs once."""
-    on, reason = metal_vae_conv_direct_decision(backend_args, binary)
+    on, reason = metal_vae_conv_direct_decision(backend_args, binary, family_default)
     if reason not in _METAL_VAE_CONV_LOGGED:
         _METAL_VAE_CONV_LOGGED.add(reason)
         import logging
@@ -532,8 +595,32 @@ def forces_cpu_backend(device: Optional[str]) -> bool:
     return device == "mps" and metal_is_paravirtual()
 
 
-# Kill switch for the Metal text-encoder placement below (1/true keeps the encoder on Metal).
 _METAL_TE_ON_GPU_ENV = "UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU"
+_FALSE_TOKENS = ("0", "false", "no", "off")
+_metal_te_cpu_latched = False
+
+
+def metal_te_on_gpu() -> bool:
+    """True when a physical Apple Silicon Mac runs the text encoder on Metal (mmapped weights stay file-backed).
+    M5 Max, FLUX.2 klein 4B: peak footprint 1.72 GiB on Metal vs 4.96 GiB with --clip-on-cpu. ``=0`` on the env var or
+    an encoder abort (``latch_metal_te_on_cpu``) puts it on the CPU."""
+    if sys.platform != "darwin" or metal_is_paravirtual():
+        return False
+    raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
+    if raw in _FALSE_TOKENS:
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    return not _metal_te_cpu_latched
+
+
+def latch_metal_te_on_cpu() -> bool:
+    """Keep the text encoder on the CPU for the rest of the process; True when that changes the placement."""
+    global _metal_te_cpu_latched
+    if not metal_te_on_gpu() or os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip():
+        return False
+    _metal_te_cpu_latched = True
+    return True
 
 
 @functools.lru_cache(maxsize = 1)
@@ -557,18 +644,12 @@ def metal_text_encoder_flags() -> list[str]:
     """Placement flags for sd.cpp on Apple Metal, else nothing.
 
     A paravirtual GPU gets ``--backend cpu``: the bundled ggml segfaults there on CPU-fallback buffers. Otherwise the
-    text encoder stays on the CPU (``--clip-on-cpu``) since ggml-metal can abort an LLM encoder;
-    ``UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU=1`` keeps it on Metal."""
-    import os
-    import sys
-
+    text encoder runs on Metal or the CPU, as ``metal_te_on_gpu`` decides."""
     if sys.platform != "darwin":
         return []
     if metal_is_paravirtual():
         return list(CPU_BACKEND_FLAGS)
-    if os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
-        return []
-    return ["--clip-on-cpu"]
+    return [] if metal_te_on_gpu() else ["--clip-on-cpu"]
 
 
 def metal_placement_flags(offload: Sequence[str]) -> list[str]:
@@ -981,7 +1062,12 @@ def without_device_backend_flags(flags: Sequence[str]) -> list[str]:
         f == "--backend" and i + 1 < len(items) and "&" in str(items[i + 1])
         for i, f in enumerate(items)
     )
-    paired = ("--backend", "--auto-fit", "--max-vram") if split else ("--backend",)
+    # ``--params-backend`` also names a device, so it is stripped with the pin
+    paired = (
+        ("--backend", "--params-backend", "--auto-fit", "--max-vram")
+        if split
+        else ("--backend", "--params-backend")
+    )
     out: list[str] = []
     skip = False
     for flag in items:
@@ -1030,15 +1116,52 @@ WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
     "chroma": _FLUX1_VAE_WHOLE_MIB,
     "qwen-image-2.1": _QWEN21_VAE_WHOLE_MIB,
 }
+# Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
+# Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
+VAE_ATTN_CHUNKED_TAGS = frozenset({"master-982-0518b34-ue027360"})
+_FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+_FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
+    **WHOLE_VAE_DECODE_MIB,
+    "flux.2-klein": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "flux.2-dev": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "z-image": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "chroma": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+}
+_VULKAN_FLUX2_VAE_WHOLE_MIB = {
+    "linux": ((2048, 18440), (1536, 8181)),
+    "win32": ((2048, 18440), (1536, 11061)),
+}
+VULKAN_WHOLE_VAE_FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
 # Margin on the measured buffer: the card retries a failed allocation with halved tiles, the CPU has no retry.
 GPU_WHOLE_VAE_MARGIN = 1.15
 CPU_WHOLE_VAE_MARGIN = 1.3
 
 
-def whole_vae_tiles(family: Optional[str]) -> tuple[tuple[int, int], ...]:
-    """(tile edge px, measured whole-decode MiB) pairs tried above the per-tile ladder for ``family``, largest first;
-    () when its whole decode is unmeasured (MiniMax-H3 keeps its own tiler)."""
-    return WHOLE_VAE_DECODE_MIB.get((family or "").strip().lower(), ())
+def vae_attn_chunked(binary: Optional[str]) -> bool:
+    """Allowlisted Unsloth prebuilts only; unrecorded binaries (SD_CLI_PATH, PATH, source builds) fail closed."""
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    return bool(tag) and tag in VAE_ATTN_CHUNKED_TAGS
+
+
+def whole_vae_tiles(
+    family: Optional[str],
+    backend: Optional[str] = None,
+    binary: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> tuple[tuple[int, int], ...]:
+    """(tile edge px, measured MiB) pairs above the per-tile ladder for ``family``, largest first; () if unmeasured."""
+    import sys
+
+    name = (family or "").strip().lower()
+    chunked = vae_attn_chunked(binary)
+    if (backend or "").strip().lower() == "vulkan":
+        if not chunked or name not in VULKAN_WHOLE_VAE_FAMILIES:
+            return ()
+        return _VULKAN_FLUX2_VAE_WHOLE_MIB.get(platform or sys.platform, ())
+    return (WHOLE_VAE_DECODE_MIB_CHUNKED if chunked else WHOLE_VAE_DECODE_MIB).get(name, ())
 
 
 def cpu_vae_tile_size(
@@ -1472,6 +1595,7 @@ def build_sd_cpp_server_command(
     extra_args: Optional[list[str]] = None,
     accelerator: Optional[str] = None,
     rng: Optional[str] = None,
+    metal_vae_conv_direct: bool = False,
 ) -> list[str]:
     """Those dir flags all point at ``scratch_dir``, which must exist: sd-server fails on a missing dir."""
     if not files.diffusion_model:
@@ -1515,7 +1639,8 @@ def build_sd_cpp_server_command(
     placement = metal_placement_flags(offload)
     backend_args = [*offload, *placement, *(extra_args or ())]
     speed = speed_flags_without(
-        native_speed_flags(native_speed, backend_args, accelerator, binary), offload
+        native_speed_flags(native_speed, backend_args, accelerator, binary, metal_vae_conv_direct),
+        offload,
     )
     cmd += with_module_flash_attn([*offload, *speed], binary)
     cmd += placement

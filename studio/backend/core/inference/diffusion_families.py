@@ -132,6 +132,9 @@ class DiffusionFamily:
     gguf_loadable: bool = True
     # Transformer-only GGUFs load only via sd.cpp (MOSS-Image); its .safetensors single files load on diffusers.
     native_transformer_files_only: bool = False
+    catalog_gguf_repo: Optional[str] = None
+    # Full pipeline loads only on CUDA (ROCm included).
+    pipeline_cuda_only: bool = False
     single_file_loadable: bool = True
     # Optional diffusers pipeline classes for image-conditioned workflows, built via ``Pipeline.from_pipe`` (no
     # reload). None = unsupported.
@@ -205,12 +208,16 @@ class DiffusionFamily:
     fp16_guard: Optional[str] = None
     # false only for a family whose denoiser block does not compile cleanly with regional torch.compile
     supports_torch_compile: bool = True
+    # True: list call batches rows in one forward (neighbour-invariance proven); False: never; None: default rules.
+    batched_forward: Optional[bool] = None
     # False keeps cudnn.benchmark off (as VideoFamily.cudnn_benchmark): its per-process conv pick changes pixels.
     cudnn_benchmark: bool = True
     # Pin inductor's reduction-config filter on every arch (``filter_reduction_configs``) or only on the listed CUDA
     # (major, minor) archs / ROCm gfx names (``filter_reduction_configs_archs``); both unset = inductor's pick. Same two
     # fields on VideoFamily.
     filter_reduction_configs: bool = False
+    # Eligible for the opt-in fp32 encode (diffusion_te_fp32, UNSLOTH_DIFFUSION_TE_FP32=1).
+    te_fp32_compute: bool = False
     filter_reduction_configs_archs: tuple[Union[tuple[int, int], str], ...] = field(
         default_factory = tuple
     )
@@ -249,6 +256,9 @@ class DiffusionFamily:
     hosted_bf16_vae: tuple[tuple[str, str, str], ...] = field(default_factory = tuple)
     # VAE latent-format override for sd-cli (--vae-format): "flux2" for FLUX.2, None otherwise
     sd_cpp_vae_format: Optional[str] = None
+    # True: on Apple Silicon Metal this family's VAE takes direct conv by default (``--conv-direct off,vae=on``). Set
+    # only for VAEs measured there: the FLUX.2 VAE and the FLUX.1 ``ae`` (sd_cpp_args.metal_vae_conv_direct_decision).
+    sd_cpp_metal_vae_conv_direct: bool = False
     sd_cpp_text_encoders: tuple[tuple[str, str, str], ...] = field(default_factory = tuple)
     # (repo_id, filename) of a tokenizer.json for sd-cli --tokenizer (MOSS-Image requires it).
     sd_cpp_tokenizer: Optional[tuple[str, str]] = None
@@ -595,6 +605,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         controlnet_pipeline_class = "FluxControlNetPipeline",
         controlnet_model_class = "FluxControlNetModel",
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
+        sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX1_SD_CPP_TEXT_ENCODERS,
         # schnell mu 0; dev rows (sd.cpp's mu 1.15) stop a dev GGUF matching a schnell id later in the list.
         sd_cpp_scheduler = "simple",
@@ -634,6 +645,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         pipeline_class = "Flux2KleinPipeline",
         # Every arch: a per-process XBLOCK pick for the q/k RMSNorm reduction changed the latent (B200 bf16; W8A8 on T4).
         filter_reduction_configs = True,
+        # Qwen3 hidden states 9 / 18 / 27 carry ~16k outlier channels: a bf16 encode moves the render off the reference.
+        te_fp32_compute = True,
         # FLUX.2-dev VAE; cudnn.benchmark's per-process conv pick split decodes, so it is off.
         cudnn_benchmark = False,
         uses_negative_prompt = False,
@@ -703,6 +716,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # BFL's own diffusers VAE file, byte-identical to the single-file repack this used to name.
         sd_cpp_vae = ("black-forest-labs/FLUX.2-dev", "vae/diffusion_pytorch_model.safetensors"),
         sd_cpp_vae_format = "flux2",
+        sd_cpp_metal_vae_conv_direct = True,
         # Klein 4B's text encoder IS Qwen3-4B (byte-identical shards to unsloth/Qwen3-4B; the BF16 GGUF matches it
         # tensor for tensor and renders pixel-identical to the old single-file encoder), so sd-cli reads unsloth's
         # own GGUF of it. BF16, the precision the bf16 encoder had and ComfyUI's klein template loads: Q8_0 moved
@@ -759,6 +773,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_quant_auto = "int8",
         base_repo = "black-forest-labs/flux-3-image-klein-base",
         aliases = ("flux-3-image-klein-base", "flux3-image-klein-base", "flux3-klein-base"),
+        # One batched modular call per text window (diffusion_flux3 _row_groups).
+        batched_forward = True,
         reference = True,
         reference_edit = True,
         max_condition_images = 10,
@@ -829,8 +845,12 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/flux-3-image-klein-FP8"),),
         # int8 ConvRot default, as on base and BFL ComfyUI templates; closer to bf16 than fp8.
         te_quant_auto = "int8",
+        # Opt-in fp32 encode applies only with a bf16 encoder (text_encoder_quant none).
+        te_fp32_compute = True,
         base_repo = "black-forest-labs/flux-3-image-klein",
         aliases = ("flux-3-image-klein", "flux3-image-klein", "flux3-klein"),
+        # One batched modular call per text window (diffusion_flux3 _row_groups).
+        batched_forward = True,
         reference = True,
         reference_edit = True,
         max_condition_images = 10,
@@ -876,6 +896,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # BFL's own diffusers VAE file, byte-identical to the single-file repack this used to name.
         sd_cpp_vae = ("black-forest-labs/FLUX.2-dev", "vae/diffusion_pytorch_model.safetensors"),
         sd_cpp_vae_format = "flux2",
+        sd_cpp_metal_vae_conv_direct = True,
         # FLUX.2-dev's text encoder is Mistral-Small-3.2-24B-Instruct-2506 (byte-identical shards to the unsloth
         # copy; the BF16 GGUF matches every text tensor), so sd-cli reads unsloth's GGUF of it. Q8_0, not Q4_K_M: at
         # least as precise as ComfyUI's fp8 template (its default is a 36 GB bf16 file) and the int8 the diffusers route
@@ -918,6 +939,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         max_condition_images = 1,
         # Native: FLUX.1's VAE + CLIP-L / T5-XXL, the source as a reference image (sd.cpp docs/kontext.md).
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
+        sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX1_SD_CPP_TEXT_ENCODERS,
         sd_cpp_scheduler = "simple",
     ),
@@ -1117,10 +1139,13 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         name = "qwen-image-2.1",
         comfy_shift_node = "flux",
         label = "Qwen-Image-2.1",
+        batched_forward = True,
         profile = FamilyProfile(
             # 2.1 is a 32-block single-stream DiT with no add-prefixed projections or txt_mlp, so
             # MMDiT exclusions do not apply; txt_in exclusion affects quality, not crashes.
             int8_exclude_tokens = ("txt_in",),
+            # timestep conditioning: fp8 activation quant here dominated the FP8 image delta (int8 keeps it dense)
+            fp8_weight_only_tokens = ("modulation", "norm_out", "time_text_embed"),
             rdna_auto_w8a8 = _QWENIMAGE21_RDNA_AUTO_W8A8,
             int8_convrot = ConvRotSpec(
                 group = 256,
@@ -1173,6 +1198,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/Qwen-Image-2.1-FP8"),),
         # int8 ConvRot as ComfyUI's template (fp8 misspells rendered text); encoder dominates VRAM.
         te_quant_auto = "int8",
+        # Opt-in fp32 encode applies only with a bf16 encoder (text_encoder_quant none).
+        te_fp32_compute = True,
         cfg_kwarg = "true_cfg_scale",
         # Unified: t2i plus optional condition images, so reference, not edit.
         reference = True,
@@ -1287,6 +1314,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # encoder is Z-Image's own variant of it (layer 35 MLP up/down_proj maxdiff 0.86 against klein's).
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/Z-Image-Turbo-FP8"),),
         # No te_quant_auto: 3 of 4 ComfyUI templates keep this encoder bf16; int8/fp8 explicit.
+        # Measured closer to fp32 encode; not FLUX.3 klein base or Krea 2.
+        te_fp32_compute = True,
         aliases = ("zimage", "z_image"),
         # LoRA training via the DiT trainer (bf16); defaults to the prequant nf4 repo for QLoRA
         trainable = True,
@@ -1309,6 +1338,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         mlx_min_dense_bits = (("z-image", 8),),
         # Z-Image decodes with the FLUX.1 autoencoder: BFL's ae.safetensors, byte-identical to the repack's file.
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
+        sd_cpp_metal_vae_conv_direct = True,
         # Z-Image's encoder differs from stock Qwen3-4B only in the LAST layer's MLP, which neither diffusers
         # (hidden_states[-2]) nor sd.cpp (out_layers {35}) reads, so the conditioning is the same. Same BF16 file
         # klein 4B reads, so one download serves both.
@@ -1397,6 +1427,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         transformer_class = "CosmosTransformer3DModel",
         base_repo = "circlestone-labs/Anima-Base-v1.0-Diffusers",
         aliases = ("anima-base", "anima-2.9b"),
+        # Fuses rows only on a card with a stored G2c PASS (diffusion_batch_quality).
         profile = FamilyProfile(auto_bf16_when_resident = ANIMA_BF16_WHEN_RESIDENT),
         gguf_loadable = False,
         fp16_incompatible = True,
@@ -1550,6 +1581,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         fp16_incompatible = True,
         # cudnn.benchmark on the fp32 VAE decode took 254 s / 73 GiB and picked a 4x slower plan: keep the heuristic.
         cudnn_benchmark = False,
+        te_fp32_compute = True,
         native_transformer_files_only = True,
         # MOSS's own small-decoder FLUX.2 VAE, not FLUX.2-dev's.
         sd_cpp_vae = ("unsloth/MOSS-Image-SFT-FP8", "vae/diffusion_pytorch_model.safetensors"),
@@ -1584,6 +1616,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             " as <Picture 1>, <Picture 2> and say what to keep and what to change."
         ),
         native_transformer_files_only = True,
+        catalog_gguf_repo = "unsloth/MiniMax-H3-Image-GGUF",
+        pipeline_cuda_only = True,
         single_file_loadable = False,
         supports_torch_compile = False,
         # No te_quant_auto: the in-tree loader picks the hosted int8 Qwen3-VL itself when the encoder is unset.
@@ -3271,6 +3305,14 @@ def family_probe_class(fam: Any) -> str:
     if name == "ModularPipeline":
         return str(getattr(fam, "transformer_class", None) or name)
     return name
+
+
+def pipeline_device_refused(fam: Optional[DiffusionFamily], device: Optional[str]) -> bool:
+    """Torch-free twin of the loader's refusal of ``fam``'s full pipeline on ``device``."""
+    if fam is None or not getattr(fam, "pipeline_cuda_only", False) or not device:
+        return False
+    kind = str(device).split(":")[0].strip().lower()
+    return kind != "cuda" and os.environ.get("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", "").strip() != "1"
 
 
 def family_pipeline_available(fam: Optional[DiffusionFamily]) -> bool:

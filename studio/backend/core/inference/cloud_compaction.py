@@ -381,6 +381,35 @@ def tail_start(
     return start
 
 
+def _request_reference_index(messages: list[dict], request: Optional[int] = None) -> Optional[int]:
+    """The image-edit reference just before the request: a tool loop passes its active turn, since
+    image results are appended as user turns after it."""
+    if request is None:
+        users = [index for index, message in enumerate(messages) if message.get("role") == "user"]
+        request = users[-1] if users else None
+    if not request:
+        return None
+    previous = messages[request - 1]
+    parts = previous.get("content")
+    if previous.get("role") == "assistant" and isinstance(parts, list):
+        if any(isinstance(p, dict) and p.get("type") == "image_generation_call" for p in parts):
+            return request - 1
+    return None
+
+
+def keep_request_reference(
+    body: list[dict],
+    cut: int,
+    request: Optional[int] = None,
+) -> int:
+    return cut - 1 if cut > 0 and _request_reference_index(body, request) == cut - 1 else cut
+
+
+def request_reference_ids(messages: list[dict], request: Optional[int] = None) -> set[int]:
+    index = _request_reference_index(messages, request)
+    return set() if index is None else {id(messages[index])}
+
+
 def tail_token_budget(prompt_budget_tokens: Optional[int]) -> int:
     if not prompt_budget_tokens or prompt_budget_tokens <= 0:
         return TAIL_TOKENS
@@ -391,8 +420,8 @@ def summary_chunks(
     messages: list[dict], count_message: Callable[[dict], int], input_budget: Optional[int]
 ) -> list[list[dict]]:
     """The summary call has to fit the same window, so a backlog too long for one call is
-    folded in oldest first, each call carrying the summary so far. Past SUMMARY_MAX_CALLS the
-    oldest turns are left out rather than holding the reply up indefinitely."""
+    folded in oldest first, each call carrying the summary so far. Refuse to claim coverage
+    when the work cannot fit the call limit."""
     if not input_budget or input_budget <= 0:
         return [messages]
     chunks: list[list[dict]] = [[]]
@@ -401,17 +430,15 @@ def summary_chunks(
         # render_transcript clips long messages, so price them at what is actually sent.
         cost = min(count_message(message), _TRANSCRIPT_MESSAGE_CHARS // 3)
         if chunks[-1] and spent + cost > input_budget:
+            if len(chunks) >= SUMMARY_MAX_CALLS:
+                raise SummaryFailed(
+                    f"Conversation needs more than {SUMMARY_MAX_CALLS} summary calls."
+                )
             chunks.append([])
             spent = 0
         chunks[-1].append(message)
         spent += cost
-    if len(chunks) > SUMMARY_MAX_CALLS:
-        logger.warning(
-            "cloud_compaction.summary_chunks_dropped",
-            dropped_messages = sum(len(chunk) for chunk in chunks[:-SUMMARY_MAX_CALLS]),
-            chunks = len(chunks),
-        )
-    return chunks[-SUMMARY_MAX_CALLS:]
+    return chunks
 
 
 def summary_first_line_timeout(prompt_tokens: Optional[int]) -> float:
@@ -440,7 +467,7 @@ async def collect_summary(
     parts: list[str] = []
     finish_reason = None
 
-    async def _read(on_line: Callable[[bool], None] = lambda data: None) -> None:
+    async def _read(on_line: Callable[[bool], None]) -> None:
         nonlocal finish_reason
         async for line in stream:
             payload = _sse_json(line)
@@ -477,7 +504,35 @@ async def collect_summary(
                 ) as scope:
                     await _read(_on_line)
             else:  # Python < 3.11
-                await asyncio.wait_for(_read(), timeout = first_line_timeout)
+                # gather, not wait_for: 3.10's wait_for can drop a cancel (python/cpython#86296).
+                loop = asyncio.get_running_loop()
+                deadline: Optional[float] = None
+                expired = False
+
+                def _expire() -> None:
+                    nonlocal expired
+                    expired = True
+                    reader.cancel()
+
+                def _on_line(data: bool) -> None:
+                    nonlocal deadline, timer
+                    if data and deadline is None:
+                        deadline = loop.time() + total_timeout
+                    limit = loop.time() + SUMMARY_IDLE_TIMEOUT_S
+                    timer.cancel()
+                    timer = loop.call_at(
+                        limit if deadline is None else min(limit, deadline), _expire
+                    )
+
+                reader = asyncio.ensure_future(_read(_on_line))
+                timer = loop.call_later(first_line_timeout, _expire)
+                try:
+                    await asyncio.gather(reader, return_exceptions = True)
+                finally:
+                    timer.cancel()
+                if expired and reader.cancelled():
+                    raise asyncio.TimeoutError
+                reader.result()
         finally:
             aclose = getattr(stream, "aclose", None)
             if aclose is not None:

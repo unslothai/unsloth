@@ -692,6 +692,12 @@ export const tr = {
       clearDataFailed: "Site verileri temizlenemedi. Yeniden deneyin.",
     },
   },
+  toolApproval: {
+    sandboxed: "İşletim sistemi korumalı alanında kalır. Yalnızca şunları görür: {paths}.",
+    sandboxedNoPaths: "İşletim sistemi korumalı alanında kalır. Adı geçen yollar gizli kalır.",
+    readOnly: "{path} (salt okunur)",
+    writable: "{path} (yazılabilir)",
+  },
   computerUse: {
     label: "Bilgisayar kullanımı",
     pill: "Bilgisayar",
@@ -847,9 +853,9 @@ export const tr = {
     shareDraft: "Taslakları sohbetler arasında paylaş",
     shareDraftDescription: "Sohbetler ve karşılaştırmalar için tek bir taslak kullan. Varsayılan olarak kapalıdır; her sohbet kendi taslağını tutar.",
     title: "Yazma alanı",
-    plainText: "Düz metin yazma alanı",
-    plainTextDescription:
-      "Kod, Markdown ve bağlantılar olduğu gibi metin olarak kalır. Biçimlendirilmiş önizleme göstermek için kapatın.",
+    draftPreview: "Yazarken biçimli önizleme",
+    draftPreviewDescription:
+      "Taslağınızı mesaj kutusunun üstünde Markdown, kod ve tablolar biçimlendirilmiş olarak gösterir. Gönderdiğiniz metin değişmez.",
     richPaste: "Biçimli metin yapıştırma",
     richPasteDescription: "Bağlantıları, tabloları ve biçimlendirmeyi Markdown olarak yapıştırır. {shortcut} düz metin yapıştırır. Tam zengin metin düzenleyicisi yakında.",
     showContext: "Bağlam penceresi kullanımı",
@@ -1174,6 +1180,39 @@ export const tr = {
       actions: "Eylemler",
       chat: "Sohbet",
       searchChats: "Sohbetlerde ara...",
+      loadedModels: "Yüklü modeller",
+      unloadModel: "Kaldır",
+      unloadingModel: "Kaldırılıyor...",
+      unloadAllModels: "Tüm yüklü modelleri kaldır ({count})",
+      unloadAllSuccess: "{count} model kaldırıldı",
+      unloadAllPartial: "{attempted} modelden {succeeded} tanesi kaldırıldı",
+      unloadAllFailed: "Yüklü modeller kaldırılamadı",
+      quickControls: "Hızlı kontroller",
+      switchChatModel: "Sohbet modelini değiştir",
+      toggleMcp: "MCP",
+      manageMcpServers: "MCP sunucularını yönet",
+      toggleSkills: "Beceriler",
+      permissionModePrefix: "İzin:",
+      permissionAsk: "Onay iste",
+      permissionAuto: "Benim yerime onayla",
+      permissionOff: "Otomatik çalıştır",
+      permissionSwitched: "İzin modu {mode} olarak ayarlandı",
+      mcpEnabledToast: "Sohbet için MCP etkinleştirildi",
+      mcpDisabledToast: "Sohbet için MCP devre dışı bırakıldı",
+      skillsEnabledToast: "Beceriler etkinleştirildi",
+      skillsDisabledToast: "Beceriler devre dışı bırakıldı",
+      statusOn: "Açık",
+      statusOff: "Kapalı",
+      statusActive: "Etkin",
+      scheduledTasks: "Zamanlanmış görevler",
+      runTaskNow: "Şimdi çalıştır",
+      taskRunning: "Çalışıyor...",
+      taskPaused: "Duraklatıldı",
+      taskTriggered: "\"{name}\" başlatıldı",
+      newTemporaryChat: "Yeni geçici sohbet",
+      toggleSidebar: "Kenar çubuğunu aç/kapat",
+      findInPage: "Sayfada bul",
+      keyboardShortcuts: "Klavye kısayolları",
     },
     search: {
       placeholder: "Ara",
@@ -1492,10 +1531,11 @@ export const tr = {
       sandbox: "Güvenlik",
       accounts: "Hesaplar",
       general: "Genel",
-      profile: "Profil",
+      profile: "Hesap",
       appearance: "Görünüm",
       resources: "Sistem",
       chat: "Sohbet",
+      personalization: "Kişiselleştirme",
       voice: "Ses",
       connections: "Bağlantılar",
       data: "Veriler",
@@ -1828,6 +1868,9 @@ export const tr = {
       memoryAuto: "Otomatik",
       memoryLocked: "UNSLOTH_STUDIO_SANDBOX_AS_GB tarafından ayarlandı",
       memoryInvalid: "{min} ile {max} arasında bir tam sayı girin.",
+      fileSizeLabel: "Dosya boyutu sınırı",
+      fileSizeDescription: "Korumalı alandaki tek bir Python veya Terminal çağrısının yazabileceği en büyük dosya. Büyük ikili dosyalar yazan derlemeler için artırın. Bir sonraki çağrıdan itibaren geçerlidir. Varsayılan {defaultSize} MB.",
+      fileSizeLocked: "UNSLOTH_STUDIO_SANDBOX_FSIZE_MB tarafından ayarlandı",
       restored: "{count} klasörden erişim kaldırıldı.",
       hostPrepLabel: "Yönetici kurulumu",
       prepPrepared: "Tamamlandı",
@@ -1871,6 +1914,7 @@ export const tr = {
       levelHigh: "Yüksek",
       levelLow: "Düşük",
       levelHighShort: "Python ve Terminal'e işletim sistemi yalıtımı ekler",
+      editorMcpWarning: "{name} MCP, korumalı alan düzeyi yüksek olsa bile kodu uygulamanın izinleriyle Unsloth’un korumalı alanı dışında çalıştırır. Bu kod, projenizin dışındaki dosyalara erişebilir.",
       levelLowShort: "Yalnızca yazılım. Riskli kod önce onay ister",
       levelFullAccessNote:
         "Tam erişim korumalı alanı kapatır. Başka bir düzey seçtiğinizde bu ayar yeniden geçerli olur.",
@@ -1883,6 +1927,9 @@ export const tr = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Güvenilen klasörler yüklenemedi.",
       trustedFoldersSaveError: "Güvenilen klasörler kaydedilemedi.",
+      trustedFoldersAdd: "Klasör ekle",
+      trustedFoldersChooseTitle: "Güvenilen bir klasör seçin",
+      trustedFoldersInvalidPathError: "Yolunda satır sonu veya başında ya da sonunda boşluk bulunan klasörler eklenemez.",
     },
     debugging: {
       description: "Unsloth günlüklerini uygulamadan çıkmadan okuyun.",
@@ -2369,7 +2416,7 @@ export const tr = {
         details: {
           ask: "Terminal ve Python kodu, web aramaları, dosya düzenlemeleri ve MCP araçları dahil her araç çağrısından önce sorar. Harici bir sağlayıcının çalıştırdığı araçlar duraklatılmaz.",
           auto: "Rutin araç çağrılarını kendi başına çalıştırır ve yalnızca kimlik bilgilerini okumak, ayrıcalıkları yükseltmek veya yıkıcı komutlar çalıştırmak gibi riskli görünen bir eylemde sorar.",
-          off: "Her araç çağrısını sormadan çalıştırır. Python ve terminal kodu yine korumalı alanda çalışır; bu, bilgisayarınızda hangi dosyalara erişebileceklerini sınırlar. Çalışan bir işletim sistemi korumalı alanı yoksa riskli çağrılar önce onay ister.",
+          off: "Etkin MCP araçları sunucunun izinlerini kullanır ve onay istemeden çalışabilir. Python ve Terminal seçilen korumalı alan düzeyini kullanır. İşletim sistemi yalıtımı kullanılamıyorsa veya korumalı alan düzeyi düşükse bu araçların riskli çağrıları yine onay ister.",
           full: "Her araç çağrısını sormadan çalıştırır ve kod korumalı alanını kapatır; böylece Python ve terminal kodu, hesabınızın erişebildiği her dosyayı okuyabilir ve değiştirebilir.",
         },
       },
@@ -2565,18 +2612,6 @@ export const tr = {
         deviceGpu: "GPU",
         deviceLocked: "Şunun tarafından ayarlandı: {name}",
         deviceSaveError: "Gömme aygıtı değiştirilemedi",
-        offlineDocs: {
-          folderLabel: "Çevrimdışı Unsloth belgeleri",
-          folderDescription: "Unsloth belgelerinin tamamını bir klasöre kaydedin, internet olmadan da kullanın.",
-          folderHint: "Unsloth, unsloth.ai/docs/llms-full.txt dosyasını bu klasöre \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" adıyla indirir ve önceki kopyanın yerine koyar. Belgelerde çevrimdışıyken sohbette arama yapmak için klasörü bir bilgi tabanına bağlayın. Klasör güncellemelerde korunur.",
-          choose: "Seç",
-          autoUpdateLabel: "Belgeleri her sürümde güncelle",
-          autoUpdateDescription: "Yeni bir Unsloth sürümü ilk kez başladığında yeni bir kopya indirir.",
-          downloadNow: "Şimdi indir",
-          downloading: "Belgeler indiriliyor…",
-          notDownloaded: "Henüz indirilmedi",
-          lastUpdated: "{release} için {date} tarihinde güncellendi",
-        },
       },
       storage: {
         sectionTitle: "Depolama",
@@ -2637,7 +2672,7 @@ export const tr = {
       },
     },
     profile: {
-      title: "Profil",
+      title: "Hesap",
       description: "Profilinizin Unsloth'ta nasıl göründüğü.",
       changePicture: "Profil resmini değiştir",
       uploadPhoto: "Fotoğraf yükle",
@@ -3217,6 +3252,16 @@ export const tr = {
           "İndirilen modellerin depolandığı yer. Modelleri sistem sürücünüzün dışında tutmak için değiştirin. Yalnızca yeni indirmeler için geçerlidir. Mevcut modelleriniz oldukları yerde kalır.",
         modelsFolderKeywords:
           "modeller klasör dizin yol konum indir indirmeler önbellek depolama disk sürücü taşı yer değiştir hugging face models folder",
+        projectsFolder: {
+          label: "Yeni projeler için varsayılan konum",
+          description: "Yeni proje çalışma alanlarının oluşturulduğu konum. Mevcut projeler bulundukları yerde kalır.",
+          chooseTitle: "Proje klasörünü seç",
+          chooseAction: "Yeni projeler için kullan",
+          saved: "Proje klasörü güncellendi",
+          loadError: "Proje klasörü yüklenemedi",
+          saveError: "Proje klasörü güncellenemedi",
+          keywords: "Proje klasörü projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Yalnızca yeni indirmeler",
         environmentManaged:
           "{variable} ortam değişkeni tarafından yönetiliyor.",
@@ -3501,6 +3546,7 @@ export const tr = {
         chatWithFiles: "Dosyalarla sohbet (RAG)",
         mcp: "MCP",
         skills: "Beceriler",
+        memory: "Bellek",
         savedPrompts: "Kayıtlı istemler",
         compareChat: "Sohbeti karşılaştır",
         exportChat: "Sohbeti dışa aktar",
@@ -3641,6 +3687,15 @@ export const tr = {
           "Arama ve araştırmanın yeni kaynakları bulması için bugünün tarihini ekleyin.",
         loadError: "Geçerli tarih ayarları yüklenemedi",
         saveError: "Geçerli tarih ayarları güncellenemedi",
+      },
+      globalSystemPrompt: {
+        label: "Genel sistem istemi",
+        description: "Çalıştırma ayarlarındaki sistem isteminden önce her modele gönderilir.",
+        edit: "Düzenleyiciyi aç",
+        placeholder: "Örneğin: İngiliz İngilizcesiyle ve kısa yanıt ver.",
+        dialogTitle: "Genel sistem istemi",
+        dialogDescription: "Her sohbet ve modelde, modelin kendi sistem isteminden önce uygulanır.",
+        helperText: "Kaydetme, her sohbette bir sonraki mesajdan itibaren geçerlidir.",
       },
       tools: {
         visibility: "Araç çağrıları",
@@ -4106,6 +4161,9 @@ export const tr = {
         backendNone: "kullanılamıyor",
         mediaImages: "Metin ve görüntü okur.",
         mediaText: "Yalnızca metin okur.",
+        connectionImages: "Görselleri gönder",
+        connectionImagesDescription:
+          "Görselleri bu bağlantıya ilet. Yalnızca uzak model onları okuyorsa: yalnızca metin okuyan bir sunucu isteği reddeder.",
         checking: "Denetleniyor…",
         notDownloaded: "İndirilmedi · {size}",
         downloading: "İndiriliyor…",
@@ -4552,7 +4610,10 @@ export const tr = {
       reasonTypeMismatch:
         "Bu model, önceki adımda seçilen eğitim türüyle eşleşmiyor.",
       reasonEmptyId: "Bir model kimliği veya yerel model yolu girin.",
-      reasonGguf: "GGUF modelleri eğitim için kullanılamaz.",
+      reasonGguf:
+        "Yalnızca bu cihaza önceden indirilmiş bir GGUF eğitilebilir. Önce Sohbet'te indirin.",
+      reasonGgufNeedsLora:
+        "Bir GGUF üzerinde eğitim, GGUF'un kendi ağırlıkları üzerinde bir LoRA eğitir. Eğitim yöntemi olarak LoRA'yı seçin.",
       reasonAdapter:
         "Adaptör çıktıları temel eğitim modeli olarak kullanılamaz.",
       reasonNotTrainable: "Bu cihazdaki model eğitilemez.",
@@ -4765,6 +4826,8 @@ export const tr = {
       unsupportedFileType: "Desteklenmeyen dosya türü",
       uploadOneFileType: "Bir {types} dosyası yükleyin.",
       datasetUploaded: "Veri kümesi yüklendi",
+      importPandasJson: ".json dosyasını pandas sütunları olarak içe aktar",
+      importSemicolonCsv: ".csv için ayırıcı olarak noktalı virgül kullan",
       evalDatasetUploaded: "Değerlendirme veri kümesi yüklendi",
       uploadOneFileAtATime: "Tek seferde bir dosya yükleyin",
       uploadSingleFileDescription:
@@ -4887,7 +4950,7 @@ export const tr = {
       memory: "Bellek",
       optimizer: "Optimize Edici",
       optimizerTooltip:
-        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir.",
+        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir. Lion ve AdEMAMix genellikle AdamW'den daha düşük bir öğrenme oranı gerektirir.",
       optimizerTooltipMlx:
         "Optimizasyon algoritması. Varsayılan AdamW'dir. Lion daha az bellek kullanır ancak genellikle daha düşük bir öğrenme oranı gerektirir.",
       lrScheduler: "Öğrenme Oranı Zamanlayıcısı",
@@ -4896,10 +4959,18 @@ export const tr = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Doğrusal",
@@ -4921,6 +4992,10 @@ export const tr = {
       saveSteps: "Kaydetme Adımları",
       saveStepsTooltip:
         "Her N adımda bir kontrol noktası kaydeder. Devre dışı bırakmak için 0.",
+      keepLatestCheckpoints: "Kontrol noktalarını sınırla",
+      keepLatestCheckpointsTooltip:
+        "Belirtilen sayıda en yeni kontrol noktasını tutar ve eskilerini siler. Tüm kontrol noktalarını tutmak için kapatın.",
+      checkpointLimit: "Tutulacak kontrol noktası sayısı",
       evalSteps: "Değerlendirme Adımları",
       evalStepsTooltip:
         "Değerlendirmeler arasındaki adımların toplam eğitim adımlarına oranı (0-1). Değerlendirmeyi devre dışı bırakmak için 0 ayarlayın. Örn. 0.01 = adımların her %1'inde değerlendir.",
@@ -4934,6 +5009,9 @@ export const tr = {
         "Kod çözücü katmanlarını sistem RAM'inde tutar ve her birini çalışmadan hemen önce GPU'ya aktarır; böylece VRAM'inizden büyük bir model LoRA ile eğitilebilir. Otomatik seçeneği sığacak kadar az katman boşaltır; bir sayı girilirse tam olarak o kadar katman boşaltılır. Gradyan kontrol noktası oluşturmayı gerektirir.",
       offloadOff: "Kapalı",
       offloadAuto: "Otomatik",
+      ggufInt8Base: "GGUF int8 tabanı",
+      ggufInt8BaseTooltip: "GGUF dosyasında LoRA: dondurulmuş taban ağırlıkları daha hızlı eğitim için int8 olarak çalışır. Ağırlık başına yaklaşık 1 bayt ek VRAM kullanır. Otomatik, daha hızlı ölçüldüğü ve kopyanın boş VRAM'e sığdığı yerde açar.",
+      ggufInt8On: "Açık",
       offloadCount: "Sayı",
       offloadVramBudget: "VRAM bütçesi (GiB)",
       offloadVramBudgetTooltip:
@@ -4990,6 +5068,8 @@ export const tr = {
         learningRatePositive: "Sıfırdan büyük bir öğrenme oranı girin.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
+        cptLoraTargetRequired:
+          "q_proj gibi en az bir projeksiyon modülü seçin. embed_tokens ve lm_head tek başına değil, LoRA ile birlikte eğitilir.",
         decisionColumnsMissing:
           "Karar modelleri için state, questions ve gold (veya answers) sütunları gerekir. Eksik: {columns}.",
         decisionOwnerOnly:
@@ -5415,19 +5495,22 @@ export const tr = {
       auto: "Yazarken çevir",
       autoDescription: "Model yüklendiğinde otomatik olarak başlar.",
       saveHistory: "Geçmişi kaydet",
-      saveHistoryDescription: "Yalnızca bu tarayıcıda saklanır.",
+      saveHistoryDescription: "Unsloth'ta saklanır ve tüm cihazlarınızda paylaşılır.",
       showPrompt: "İstemi göster",
       showPromptDescription: "Modele gönderilen talimatların tam halini görün.",
+      keepNames: "Orijinal adları koru",
+      keepNamesDescription:
+        "Her adın ardından orijinal yazılışını gösterir, örneğin डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Geçmişe kaydedilmedi: tarayıcı depolama alanı dolu.",
+      notSaved: "Geçmişe kaydedilmedi.",
       title: "Geçmiş",
       search: "Geçmişte ara",
       empty: "Çevirileriniz burada görünür.",
       noMatches: "Eşleşen çeviri yok.",
       clearAll: "Tümünü temizle",
       clearTitle: "Çeviri geçmişi temizlensin mi?",
-      clearDescription: "Bu işlem, kayıtlı tüm çevirileri bu tarayıcıdan kaldırır.",
+      clearDescription: "Bu işlem tüm cihazlarınızdaki kayıtlı çevirilerin tümünü kaldırır.",
       delete: "Çeviriyi sil",
       export: "Dışa aktar",
       chatRecent: "Son çevirilerle sohbet et",
@@ -5529,14 +5612,13 @@ export const tr = {
       projectNone: "Yok",
       model: "Model",
       modelLoaded: "Hangi model yüklüyse",
-      modelOnDevice: "Bu cihazda",
       modelNote:
         "Görev çalıştığında bu model yüklü değilse Unsloth önce size sorar.",
       modelNoteAllowed:
         "Bu modeli yalnızca siz Unsloth'tan uzaktayken yükler, ardından önceki modelinizi geri getirir.",
-      modelEmpty:
-        "Başka bir model seçmek için Model merkezinden bir model indirin veya bir bağlantı ekleyin.",
       modelMissing: "{model} (bu cihazda değil)",
+      modelIncompatible: "{model} (metin çıktısını desteklemiyor)",
+      modelAdapter: "{model} bir bağdaştırıcıdır. Birleştirdiğiniz veya dışa aktardığınız modeli seçin.",
       allowLoad: "Uzaktayken otomatik olarak geçiş yap",
       allowLoadHint:
         "Bu görevin zamanı geldiğinde ve Unsloth'u 5 dakikadır kullanmadıysanız, bu modeli sormadan yükler, görevi çalıştırır ve ardından önceki modelinize geri döner. O sırada Unsloth'u kullanıyor veya eğitim yapıyorsanız çalıştırma atlanır ve modelinize dokunulmaz. Kapalıyken Unsloth yüklemeden önce sorar.",

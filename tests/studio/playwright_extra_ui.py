@@ -604,7 +604,7 @@ with sync_playwright() as p:
         shoot("09-settings-open")
         candidate_tabs = (
             "General",
-            "Profile",
+            "Account",
             "Appearance",
             "Chat",
             "Developer",

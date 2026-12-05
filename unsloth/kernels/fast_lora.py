@@ -44,6 +44,18 @@ def _apply(function, *args):
     return function.apply(*args)
 
 
+# torch >= 2.5; None before, where the in-place backward stays as it was.
+_KEEP_GRAPH = getattr(torch._C._autograd, "_get_current_graph_task_keep_graph", None)
+
+
+def _graph_retained():
+    """True in an eager backward under retain_graph / create_graph (a later traversal reads the saved
+    tensors again). Outside the engine torch returns True, so a direct call keeps its inputs."""
+    if _KEEP_GRAPH is None or _is_compiling():
+        return False
+    return bool(_KEEP_GRAPH())
+
+
 if not TRACE_LORA_FUNCTIONS:
     _apply = torch._dynamo.disable(_apply)
 
@@ -880,6 +892,11 @@ class LoRA_MLP(torch.autograd.Function):
             down_mask = down_mask.view(-1, down_mask.shape[-1])
             DW.add_(_dropout_replay((dY @ downB.t()) @ downA.t(), down_mask, down_p, downS))
         del downW
+        # The GLU backward overwrites the saved e, g and dX may reuse X: a retained graph reads them again.
+        retained = _graph_retained()
+        dX_into_X = ctx.inplace and not retained and not _is_compiling()
+        if retained:
+            e, g = e.clone(), g.clone()
         DW, e, g = _backward_function(DW, e, g)
         h, df, de = DW, e, g
         if down_mask is not None:
@@ -906,7 +923,7 @@ class LoRA_MLP(torch.autograd.Function):
                 (gateA, upA),
                 (gateB, upB),
                 gateS,
-                X if ctx.inplace and not _is_compiling() else None,
+                X if dX_into_X else None,
                 need_A = (need_gateA, need_upA),
                 need_B = (need_gateB, need_upB),
             )
@@ -976,9 +993,7 @@ class LoRA_MLP(torch.autograd.Function):
             dX = upW_quant.dgrad(df, upW)
         else:
             # Eager only: AOT autograd rejects a backward mutating a forward input that requires grad.
-            dX = _base_dgrad(
-                df, upW, upW_quant, out = X if ctx.inplace and not _is_compiling() else None
-            )
+            dX = _base_dgrad(df, upW, upW_quant, out = X if dX_into_X else None)
             del upW
         _add_lora_dX(dX, up_dB, upA, upS, up_mask, up_p)
 
@@ -1365,6 +1380,7 @@ class LoRA_QKV(torch.autograd.Function):
     @torch_amp_custom_bwd
     def backward(ctx, dQ, dK, dV):
         QW, QW_quant, QS, KW, KW_quant, KS, VW, VW_quant, VS = ctx.custom_saved_tensors
+        dX_into_X = ctx.inplace and not _is_compiling() and not _graph_retained()
         (
             X,
             QA,
@@ -1418,7 +1434,7 @@ class LoRA_QKV(torch.autograd.Function):
                 (QA, KA, VA),
                 (QB, KB, VB),
                 QS,
-                X if ctx.inplace and not _is_compiling() else None,
+                X if dX_into_X else None,
                 need_A = (need_QA, need_KA, need_VA),
                 need_B = (need_QB, need_KB, need_VB),
             )
@@ -1475,9 +1491,7 @@ class LoRA_QKV(torch.autograd.Function):
         if has_fp8_dgrad(QW_quant):
             dX = QW_quant.dgrad(dQ, QW)
         else:
-            dX = _base_dgrad(
-                dQ, QW, QW_quant, out = X if ctx.inplace and not _is_compiling() else None
-            )
+            dX = _base_dgrad(dQ, QW, QW_quant, out = X if dX_into_X else None)
             del QW
         _add_lora_dX(dX, q_dB, QA, QS, Q_mask, Q_p)
 
@@ -1710,6 +1724,54 @@ def apply_lora_o(self, X):
     if dropout_p is None and bias is None:
         return _apply(LoRA_W, X, OW, OW_quant, OA, OB, OS)
     return _apply(LoRA_W, X, OW, OW_quant, OA, OB, OS, dropout_p and dropout_p[0], bias)
+
+
+FROZEN_BASE_FUSED_STATS = {"fused": 0}
+
+
+def frozen_base_fused_enabled():
+    # Read at attach time (enable_fp8_lora), not import: UNSLOTH_FROZEN_BASE_FUSED=0 installs nothing.
+    return os.environ.get("UNSLOTH_FROZEN_BASE_FUSED", "1") != "0"
+
+
+def frozen_base_lora_forward(proj, x, args, kwargs):
+    """PEFT lora.Linear forward for a base on the fp8 / int8 frozen-base GEMMs: the same fused LoRA_W op
+    FastLanguageModel's projections run (base GEMM with the LoRA term in its epilogue, fused input gradient).
+    unsloth_zoo's compiled PEFT forward calls it first; None means it cannot run here and PEFT's forward runs."""
+    if args or kwargs:
+        return None
+    if not TRACE_LORA_FUNCTIONS and _is_compiling():
+        # Before torch 2.11 LoRA_W runs Dynamo-disabled (_apply): a graph break the unfused path does not have.
+        return None
+    if getattr(proj.base_layer, "_unsloth_fp8_lora", None) is None:
+        return None
+    if (
+        _has_multiple_active_adapters(proj)
+        or _has_active_dora_adapter(proj)
+        or _has_activation_fake_quantizer(proj)
+    ):
+        return None
+    extras = _lora_dropout_and_bias((proj,), x)
+    if extras is None:
+        return None
+    dropout_p, (bias,) = extras
+    W, W_quant, A, B, S = get_lora_parameters(proj)
+    if W_quant is None or x.dtype != W.dtype:
+        return None
+    shape = x.shape
+    X = (
+        x if x.dim() == 3 else x.reshape(1, -1, shape[-1])
+    )  # LoRA_W's backward reads (batch, seq, hidden)
+    if not _is_compiling():
+        FROZEN_BASE_FUSED_STATS["fused"] += 1
+    if dropout_p is None and bias is None:
+        out = _apply(LoRA_W, X, W, W_quant, A, B, S)
+    else:
+        out = _apply(LoRA_W, X, W, W_quant, A, B, S, dropout_p and dropout_p[0], bias)
+    base_bias = proj.base_layer.bias
+    if base_bias is not None:
+        out = out + base_bias.to(out.dtype)
+    return out if x.dim() == 3 else out.reshape(*shape[:-1], out.shape[-1])
 
 
 IDENTITY_DROPOUT = torch.nn.Identity

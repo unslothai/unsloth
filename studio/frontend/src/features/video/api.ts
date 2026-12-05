@@ -126,7 +126,6 @@ export interface VideoStatus {
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   lora_refusal?: string | null;
-  // "baked" when the load merged its LoRA set into the denoiser; absent on an older backend.
   lora_fuse?: string | null;
   // Multi-card placement and why; null for a one-card load.
   multi_gpu?: MultiGpuStatus | null;
@@ -331,11 +330,23 @@ export async function getVideoLoadProgress(
   );
 }
 
+/** Adds `preview=1` only from a visible page: the server skips all live-preview work for a render
+ *  no visible page polls, and resumes at the next poll that asks. */
+function withPreviewWatch(url: string): string {
+  if (globalThis.document?.visibilityState !== "visible") return url;
+  return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
+}
+
 /** With `videoId`, a clip that already ended answers with its own outcome even after a
  *  successor took the progress record. */
-export async function getVideoGenerateProgress(videoId?: string): Promise<VideoGenerateProgress> {
+export async function getVideoGenerateProgress(
+  videoId?: string,
+  signal?: AbortSignal,
+): Promise<VideoGenerateProgress> {
   const query = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
-  return parseJson(await authFetch(`/api/inference/video/generate-progress${query}`));
+  return parseJson(
+    await authFetch(withPreviewWatch(`/api/inference/video/generate-progress${query}`), { signal }),
+  );
 }
 
 export async function loadVideoModel(body: VideoLoadRequest): Promise<VideoStatus> {

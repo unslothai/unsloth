@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from starlette.requests import Request
 
+from core.inference.message_content import with_attachments
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
@@ -215,6 +216,7 @@ def _run_instructions(task: dict, now_ms: int) -> str:
 
 _HISTORY_TURNS = 40
 _HISTORY_CHARS = 48_000
+_ATTACHMENT_CUT_NOTE = "\n[The attached text was cut here to fit; the rest is not shown.]"
 
 
 def _target_chat(task: dict) -> Optional[dict]:
@@ -274,8 +276,7 @@ def _shown_branch(messages: list[dict]) -> list[dict]:
     return branch[::-1]
 
 
-def _message_text(message: dict) -> str:
-    content = message.get("content")
+def _message_text(content: Any) -> str:
     if isinstance(content, str):
         return content.strip()
     parts = content if isinstance(content, list) else []
@@ -295,17 +296,33 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
         return [], None
     branch = _shown_branch(studio_db.list_chat_messages(thread["id"]))
     turns: list[dict] = []
+    pieces: list[tuple[str, str]] = []
     for message in branch:
-        text = _message_text(message)
+        typed = _message_text(message.get("content"))
+        attached = _message_text(with_attachments({**message, "content": None}))
+        text = "\n".join(part for part in (typed, attached) if part)
         if message.get("role") not in ("user", "assistant") or not text:
             continue
         if turns and turns[-1]["role"] == message["role"]:
             turns[-1]["content"] += "\n\n" + text
+            was_typed, was_attached = pieces[-1]
+            pieces[-1] = (
+                f"{was_typed}\n\n{typed}".strip(),
+                f"{was_attached}\n\n{attached}".strip(),
+            )
         else:
             turns.append({"role": message["role"], "content": text})
+            pieces.append((typed, attached))
     kept: list[dict] = []
     total = 0
-    for turn in reversed(turns[-_HISTORY_TURNS:]):
+    recent = list(zip(turns, pieces))[-_HISTORY_TURNS:]
+    for turn, (typed, attached) in reversed(recent):
+        room = _HISTORY_CHARS - total
+        if len(turn["content"]) > room and attached and (len(typed) < room or not kept):
+            both = "\n".join(part for part in (typed, attached) if part)
+            head = both[: max(room - len(_ATTACHMENT_CUT_NOTE), len(typed))]
+            head = head[: max(head.rfind("\n"), len(typed))]
+            turn = {**turn, "content": head.strip() + _ATTACHMENT_CUT_NOTE}
         total += len(turn["content"])
         if total > _HISTORY_CHARS and kept:
             break
@@ -313,8 +330,6 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
     kept.reverse()
     while kept and kept[0]["role"] != "user":
         kept.pop(0)
-    if kept and kept[-1]["role"] == "user":
-        kept.pop()
     return kept, (branch[-1]["id"] if branch else None)
 
 
@@ -810,6 +825,14 @@ async def generate_answer(
                 raise RunFailed("timeout") from None
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
             tool_fields = _tool_fields(bool(task.get("webSearch")), bool(mcp_server_ids))
+            if history and history[-1]["role"] == "user":
+                # Strict chat templates need alternating roles; the task prompt is a user turn.
+                history.append(
+                    {
+                        "role": "assistant",
+                        "content": "[No assistant reply was recorded for the preceding message.]",
+                    }
+                )
             payload = ChatCompletionRequest.model_validate(
                 {
                     "messages": [

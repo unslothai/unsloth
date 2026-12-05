@@ -16,6 +16,7 @@ on:
 
       - 'tests/studio/playwright_strip_ansi_smoke.py'
       - 'tests/studio/playwright_composer_icons.py'
+      - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
@@ -34,6 +35,7 @@ on:
       - 'tests/studio/playwright_keyboard_shortcuts.py'
       - 'tests/studio/playwright_find_in_page.py'
       - 'tests/studio/playwright_project_folders.py'
+      - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
       - 'tests/studio/playwright_tool_activity.py'
@@ -88,6 +90,7 @@ on:
       - 'tests/studio/test_frontend_dep_removal.py'
       - 'tests/studio/playwright_strip_ansi_smoke.py'
       - 'tests/studio/playwright_composer_icons.py'
+      - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
@@ -106,6 +109,7 @@ on:
       - 'tests/studio/playwright_keyboard_shortcuts.py'
       - 'tests/studio/playwright_find_in_page.py'
       - 'tests/studio/playwright_project_folders.py'
+      - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
       - 'tests/studio/playwright_tool_activity.py'
@@ -475,6 +479,11 @@ jobs:
             tests/studio/test_appearance_coverage.py \
             tests/studio/test_has_lint.py -q
 
+      - name: Composer tool status regression (Playwright)
+        working-directory: ${{ github.workspace }}
+        timeout-minutes: 2
+        run: python3 tests/studio/playwright_composer_tool_status.py
+
       # Render/DOM checks need only the page to settle, not timings; two groups run in turn beside
       # the lanes, each under timeout(1) with --kill-after outlasting the harness stop so Vite is
       # not orphaned; frame/pacing serial after lanes.
@@ -484,7 +493,9 @@ jobs:
         run: |
           mkdir -p logs
           # For the pinned chat persistence check's in-process API.
-          python3 -m pip install fastapi httpx pyjwt argon2-cffi cryptography huggingface_hub python-multipart structlog
+          # fastapi held at Studio's pin: an unpinned one resolves to PyPI's newest (0.165.1 + opentelemetry-api 1.46 500s).
+          python3 -m pip install fastapi httpx pyjwt argon2-cffi cryptography huggingface_hub python-multipart structlog \
+            -c <(grep -E '^(fastapi|uvicorn)==' studio/backend/requirements/studio.txt)
           group_pids=()
           # Groups write to files, so output is printed here on every exit, including cancel.
           cleanup() {
@@ -564,6 +575,8 @@ jobs:
             run_check project_folders 10m python3 tests/studio/playwright_project_folders.py \
               --out "$RUNNER_TEMP/project-folders"
             run_check browser_agent_select 5m python3 tests/studio/playwright_browser_agent_select.py
+            run_check server_source_folders 10m env SMOKE_OUT="$RUNNER_TEMP/server-source-folders" \
+              python3 tests/studio/playwright_server_source_folders.py
             run_check browser_agent_read 5m python3 tests/studio/playwright_browser_agent_read.py
             run_check long_chat_renders 5m python3 tests/studio/playwright_long_chat_renders.py
             # A drag step moves one node; the other nodes of the graph must not re-render.

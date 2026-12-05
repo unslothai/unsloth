@@ -470,7 +470,8 @@ def test_a_seeded_sized_call_gets_reference_noise_and_resized_references():
     )
     call = face.mp.calls[-1]
     assert call["latents"].shape == (1, 128, 4, 2)
-    assert [im.size for im in call["image"]] == [(1024, 1024), (1448, 724)]
+    # 1 MiP Lanczos (1448 x 724), then center-cropped to the 16 px token grid
+    assert [im.size for im in call["image"]] == [(1024, 1024), (1440, 720)]
     # No size (the blocks pick it) or several images per generator: diffusers draws the noise.
     face(prompt = "a", generator = gen, num_inference_steps = 1)
     assert "latents" not in face.mp.calls[-1]
@@ -859,13 +860,15 @@ def test_split_calls_pair_each_prompt_with_its_own_negative():
         )
 
 
-def test_every_flux3_image_is_its_own_generation_chunk():
-    # One chunk per image, so each image gets its own encode / denoise phase and text-encoder release.
+def test_flux3_images_share_one_generation_chunk():
     from core.inference.diffusion import _generation_chunks
 
     jobs = [("a", 1), ("a", 2), ("b", 3)]
     for name in (FLUX3_KLEIN_FAMILY_NAME, FLUX3_KLEIN_BASE_FAMILY_NAME):
-        assert _generation_chunks(_family(name), jobs, 1) == [[j] for j in jobs]
+        assert _family(name).batched_forward is True
+        assert _generation_chunks(_family(name), jobs, 1) == [jobs]
+    unstated = SimpleNamespace(name = FLUX3_KLEIN_FAMILY_NAME)
+    assert _generation_chunks(unstated, jobs, 1) == [[j] for j in jobs]
     # Other families keep one forward for the whole list.
     other = next(f for f in families._FAMILIES if f.name == "flux.2-klein")
     assert _generation_chunks(other, jobs, 1) == [jobs]

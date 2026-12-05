@@ -1803,6 +1803,68 @@ def test_rebuild_without_an_edit_runs_again_only_when_deduplication_is_off(
     assert calls == [("terminal", build)] * (1 if deduplicate else 2)
 
 
+def _duplicate_after_a_fit(monkeypatch, context_length):
+    from core.inference import checkpoint
+
+    monkeypatch.setattr(checkpoint, "CONTEXT_POLICY", "rolling")
+    search_a = {"query": "harbor ledger"}
+    streams = [
+        _structured_tool_call("web_search", search_a, "call_0"),
+        _structured_tool_call("web_search", {"query": "tram loop"}, "call_0"),
+        _structured_tool_call("web_search", search_a, "call_0"),
+        [_sse({"content": "Done."}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = context_length
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda candidate, *_a, **_k: sum(len(str(m.get("content") or "")) for m in candidate),
+    )
+    results = iter(["A" * 700, "B" * 700, "C" * 700])
+    ran = []
+
+    def execute(name, arguments, *_a, **_k):
+        ran.append(arguments["query"])
+        return next(results)
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "search a and b"}],
+        [{"type": "function", "function": {"name": "web_search"}}],
+        max_tool_iterations = 3,
+        max_tokens = 256,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest",
+    )
+    last = payloads[-1]["messages"]
+    note = "\n".join(
+        str(m.get("content")) for m in last if "was not executed" in str(m.get("content"))
+    )
+    return note, any("A" * 700 in str(m.get("content")) for m in last), ran
+
+
+def test_local_duplicate_note_does_not_point_above_once_the_fit_drops_that_result(monkeypatch):
+    note, result_sent, ran = _duplicate_after_a_fit(monkeypatch, 2000)
+    assert not result_sent
+    assert ran == ["harbor ledger", "tram loop"]
+    assert "result above" not in note
+    assert "dropped to save space" in note
+
+
+def test_local_duplicate_note_is_unchanged_while_its_result_is_still_sent(monkeypatch):
+    note, result_sent, ran = _duplicate_after_a_fit(monkeypatch, 8192)
+    assert result_sent
+    assert ran == ["harbor ledger", "tram loop"]
+    assert "so its result above still holds. Do not repeat" in note
+
+
+def test_local_repeat_runs_again_when_the_prompt_it_answered_lacked_that_result(monkeypatch):
+    _, _, ran = _duplicate_after_a_fit(monkeypatch, 1500)
+    assert ran == ["harbor ledger", "tram loop", "harbor ledger"]
+
+
 def test_repeated_duplicate_noop_transitions_to_final_pass(monkeypatch):
     first_search = [
         _tool_call_sse("web_search", {"query": "gpu prices 2026"}, "call_search_1"),
@@ -7864,7 +7926,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     monkeypatch.setattr(llama_cpp, "_archive_and_recall", archive_and_recall)
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
     monkeypatch.setattr(
-        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (sticky, True, manual)
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (sticky, True, manual, False)
     )
     monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: reserve)
     if manual:
@@ -7964,3 +8026,260 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     if isinstance(tool_choice, dict):
         assert [t["function"]["name"] for t in payloads[0]["tools"]] == ["search_knowledge_base"]
     assert bool(truncation.get("checkpoint_started")) is (policy == "checkpoint" and not sticky)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "saved",
+        "last_call",
+        "threadless",
+        "degraded",
+        "current_turn_only",
+        "cap",
+        "batch",
+        "image_batch",
+        "noop_batch",
+    ],
+)
+def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypatch, case):
+    from core.inference import tools
+
+    url = "https://example.com/roadmap"
+    fact = "The confirmed release date is June 18."
+    page = (
+        "".join(f"Milestone {i} lists its owner, reviewers and rollout. " for i in range(300))
+        if case in ("batch", "image_batch", "noop_batch")
+        else "The roadmap lists the work remaining, the reviewers, and the rollout. " * 20
+    ) + fact
+    reads = []
+
+    def download_page(url, **_kwargs):
+        reads.append(url)
+        return "text", url, page
+
+    backend, payloads = _backend_and_payloads(
+        monkeypatch,
+        [
+            [
+                *(
+                    [_tool_call_sse("mcp__d__screenshot", {"step": 1}, "shot")]
+                    if case == "image_batch"
+                    else [_tool_call_sse("python", {"code": "print(1)"}, "off")]
+                    if case == "noop_batch"
+                    else []
+                ),
+                _tool_call_sse(
+                    "web_search",
+                    {"url": url},
+                    "read",
+                    index = int(case in ("image_batch", "noop_batch")),
+                ),
+                *(
+                    [_tool_call_sse("web_search", {"url": url + "/notes"}, "read2", index = 1)]
+                    if case == "batch"
+                    else []
+                ),
+                _done(),
+            ],
+            [_sse({"content": "Done."}), _done()],
+        ],
+    )
+    backend._effective_context_length = 8192
+    tool_specs = [_web_search_tool()]
+    if case == "image_batch":
+        backend._is_vision = backend._mmproj_accepts_image = True
+        monkeypatch.setattr(llama_cpp, "_mcp_image_tokens", lambda _backend: 300)
+        real_execute = tools.execute_tool
+        monkeypatch.setattr(
+            tools,
+            "execute_tool",
+            lambda name, arguments, **kw: _mcp_image_result()
+            if name.startswith("mcp__")
+            else real_execute(name, arguments, **kw),
+        )
+        tool_specs.append({"type": "function", "function": {"name": "mcp__d__screenshot"}})
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(
+            (len(str(message.get("content", ""))) + 3) // 4 for message in messages
+        ),
+    )
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: 8192)
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda _: None)
+    monkeypatch.setattr(tools, "_download_page", download_page)
+    monkeypatch.setattr(
+        llama_cpp, "_can_reset_epoch", lambda thread_id, *_a, **_kw: bool(thread_id)
+    )
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: case == "degraded")
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False, False)
+    )
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: bool(thread_id))
+    monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_kw: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    if case == "cap":
+        monkeypatch.setattr(tools, "_MAX_OUTPUT_CHARS", 300)
+    request = "Read the roadmap and confirm the release date."
+    if case == "current_turn_only":
+        messages = [{"role": "user", "content": "Project notes " * 1700 + request}]
+    else:
+        messages = [
+            {
+                "role": "user",
+                "content": "Old project notes "
+                * {"batch": 1254, "image_batch": 1000, "noop_batch": 1000}.get(case, 1210),
+            },
+            {"role": "assistant", "content": "Earlier project summary " * 80},
+            {"role": "user", "content": request},
+        ]
+    events = _run_tool_loop(
+        backend,
+        messages,
+        tool_specs,
+        max_tool_iterations = 1 if case == "last_call" else 2,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+        thread_id = None if case == "threadless" else "roadmap",
+    )
+    assert payloads[0]["messages"][0]["content"] == messages[0]["content"]
+    delivered = [
+        message["content"] for message in payloads[1]["messages"] if message["role"] == "tool"
+    ]
+    if case == "batch":
+        assert reads == [url, url + "/notes"]
+        assert len(delivered) == 2
+        return
+    if case in ("image_batch", "noop_batch"):
+        assert reads == [url]
+        assert delivered and delivered[-1].startswith(page[:200])
+        return
+    assert reads == [url]
+    tool_results = [event["result"] for event in events if event["type"] == "tool_end"]
+    if case == "last_call":
+        assert tool_results[0] == page
+        assert page in delivered[0]
+        assert any(event.get("dropped_messages") for event in events)
+    else:
+        assert tool_results == delivered
+    if case == "saved":
+        assert delivered == [page]
+        assert any(event.get("checkpoint_started") for event in events)
+    elif case == "cap":
+        assert delivered[0].startswith(page[:200])
+        assert "truncated to 300 chars" in delivered[0]
+    elif case != "last_call":
+        assert len(delivered) == 1 and fact not in delivered[0]
+        assert not any(event.get("checkpoint_started") for event in events)
+
+
+def test_saved_gguf_followup_keeps_the_latest_plain_reply_when_context_compacts(monkeypatch):
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 1200
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(
+            len(str(message.get("content", ""))) for message in messages
+        ),
+    )
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_kw: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_kw: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Old planning notes. " * 100},
+                {"role": "assistant", "content": "Noted."},
+                *previous,
+                followup,
+            ],
+            tools = [],
+            context_overflow = "truncate_oldest",
+            context_policy = "checkpoint",
+            thread_id = "saved-plain-followup",
+            max_tokens = 100,
+        )
+    )
+
+    assert any(event.get("checkpoint_started") for event in events)
+    assert [message["content"] for message in payloads[0]["messages"][-3:]] == [
+        message["content"] for message in [*previous, followup]
+    ]
+
+
+@pytest.mark.parametrize("max_tool_iterations", [1, 0])
+def test_a_context_shrinking_respawn_keeps_the_latest_plain_reply(monkeypatch, max_tool_iterations):
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [httpx.ConnectError("server is down"), [_sse({"content": "OK"}), _done()]],
+        payloads,
+    )
+    backend._effective_context_length = 4096
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(
+            len(str(message.get("content", ""))) for message in messages
+        ),
+    )
+
+    def fake_respawn():
+        backend._effective_context_length = 1200
+        return True
+
+    monkeypatch.setattr(backend, "_respawn_if_dead", fake_respawn)
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_kw: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_kw: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Old planning notes. " * 100},
+                {"role": "assistant", "content": "Noted."},
+                *previous,
+                followup,
+            ],
+            tools = [{"type": "function", "function": {"name": "python"}}],
+            max_tool_iterations = max_tool_iterations,
+            context_overflow = "truncate_oldest",
+            context_policy = "checkpoint",
+            thread_id = f"respawn-plain-followup-{max_tool_iterations}",
+            max_tokens = 100,
+        )
+    )
+
+    assert len(payloads) == 2 and len(payloads[0]["messages"]) == 6
+    assert any(event.get("checkpoint_started") for event in events)
+    assert [message["content"] for message in payloads[1]["messages"][-3:]] == [
+        message["content"] for message in [*previous, followup]
+    ]

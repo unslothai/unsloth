@@ -14,8 +14,9 @@ from unsloth.models import float8_training as f8t
 def test_registry_entry():
     r = P.get_recipe("int8_lora_rotated")
     assert r.kind == "frozen_base" and r.modes == ("lora",) and r.compile == "opaque"
-    assert r.gate("sm120").status == "explicit" and r.gate("sm120").evidence
-    for gpu in ("sm75", "sm80", "sm89", "rocm"):
+    for gpu in ("sm75", "sm80", "sm89", "sm120"):
+        assert r.gate(gpu).status == "explicit" and r.gate(gpu).evidence
+    for gpu in ("rocm",):
         assert r.gate(gpu).status == "refused" and r.gate(gpu).reason
     # opt-in only: never picked by name
     assert r.gate("sm120").status != "named"
@@ -31,7 +32,7 @@ def _linear_model(dtype = torch.bfloat16, quantized = False):
 @pytest.fixture
 def env_on(monkeypatch):
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
-    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu = "current": None)
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu = "current", device = None: None)
     monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: False)
     monkeypatch.setattr(P, "current_gpu_class", lambda: "sm120")
 
@@ -77,7 +78,7 @@ def test_env_opt_in_under_tp_or_ep_is_ignored(env_on, monkeypatch, capsys):
     assert "parallel" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("gpu", ["sm80", "sm89", "sm75", None])
+@pytest.mark.parametrize("gpu", ["rocm", None])
 def test_env_opt_in_on_unsupported_gpu_stays_16bit(monkeypatch, capsys, gpu):
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
     monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: False)
@@ -117,7 +118,7 @@ def test_refuses_quantized_or_qat_bases(kw):
         f8t.resolve_fp8_lora("int8_lora", **args)
 
 
-@pytest.mark.parametrize("gpu", ["sm80", "sm89", "sm75"])
+@pytest.mark.parametrize("gpu", ["rocm"])
 def test_refuses_where_measured_slower(monkeypatch, gpu):
     import unsloth.kernels.int8_lora as IL
     monkeypatch.setattr(IL, "int8_lora_supported", lambda device: None)
@@ -125,13 +126,12 @@ def test_refuses_where_measured_slower(monkeypatch, gpu):
         f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, gpu = gpu)
 
 
-def test_resolves_on_sm120(monkeypatch):
+@pytest.mark.parametrize("gpu", ["sm75", "sm80", "sm89", "sm120"])
+def test_resolves_where_measured_faster(monkeypatch, gpu):
     import unsloth.kernels.int8_lora as IL
 
     monkeypatch.setattr(IL, "int8_lora_supported", lambda device: None)
-    assert (
-        f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, gpu = "sm120") == "int8_lora_rotated"
-    )
+    assert f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, gpu = gpu) == "int8_lora_rotated"
     assert f8t.is_int8_lora_recipe("int8_lora_rotated")
     assert not f8t.is_int8_lora_recipe("fp8_lora_rowwise")
 
@@ -146,8 +146,12 @@ def test_refuses_without_triton(monkeypatch):
 def test_eligibility_needs_rotation_block():
     import unsloth.kernels.int8_lora as IL
 
-    ok = torch.nn.Linear(256, 64, bias = False, dtype = torch.bfloat16).requires_grad_(False)
+    ok = torch.nn.Linear(256, 128, bias = False, dtype = torch.bfloat16).requires_grad_(False)
     assert IL.eligible_base(ok) is None
+    narrow = torch.nn.Linear(256, 16, bias = False, dtype = torch.bfloat16).requires_grad_(False)
+    assert "below 128" in IL.eligible_base(
+        narrow
+    )  # Gated DeltaNet in_proj_a / in_proj_b stay 16 bit
     odd = torch.nn.Linear(272, 64, bias = False, dtype = torch.bfloat16).requires_grad_(False)
     assert "multiple of 128" in IL.eligible_base(odd)
     trainable = torch.nn.Linear(256, 64, bias = False, dtype = torch.bfloat16)
@@ -166,14 +170,12 @@ def test_weight_quantization_round_trip_cpu():
 
 def _tiny_lora_model(hidden):
     from peft import LoraConfig, get_peft_model
-
-    class Cfg:
-        hidden_size = hidden
+    from transformers import PretrainedConfig
 
     class Tiny(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.config = Cfg()
+            self.config = PretrainedConfig(hidden_size = hidden)  # newer peft reads config.get(...)
             self.q_proj = torch.nn.Linear(hidden, hidden, bias = False, dtype = torch.bfloat16)
 
         def forward(self, x):
@@ -196,3 +198,8 @@ def test_hidden_size_gate(monkeypatch, hidden, converts):
         if "_unsloth_fp8_lora" in m.__dict__
     ]
     assert all(type(s).__name__ == "Int8LoRABaseState" for s in states) and bool(states) is converts
+
+
+def test_fp16_activations_need_loss_scaling():
+    assert P.grad_scaler_kind("int8_lora_rotated", torch.float16) == "GradScaler"
+    assert P.grad_scaler_kind("int8_lora_rotated", torch.bfloat16) == "none"

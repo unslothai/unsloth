@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
 
@@ -52,6 +53,8 @@ export interface BackendLoraInfo {
   export_type?: "lora" | "merged" | "gguf" | null;
   size_bytes?: number | null;
   audio_type?: string | null;
+  is_decision?: boolean;
+  gguf_base?: string | null;
 }
 
 export interface ListLorasResponse {
@@ -65,7 +68,7 @@ export interface LoadModelRequest {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   model_path: string;
   load_request_id?: string | null;
 
@@ -88,6 +91,7 @@ export interface LoadModelRequest {
   mlx_int8_prefill?: boolean;
   mlx_ane_prefill?: boolean;
   mlx_fast_verify?: boolean;
+  mlx_preserve_dtype?: boolean;
   /** MLX only: share of the PLE tables / routed experts read from disk, "off", or null for Auto. */
   mlx_ple_offload?: "off" | number | null;
   mlx_expert_offload?: "off" | number | null;
@@ -144,6 +148,7 @@ export interface ValidateModelResponse {
   is_lora?: boolean;
   is_vision?: boolean;
   requires_trust_remote_code?: boolean;
+  custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
   context_length?: number | null;
   /** gpu-layers ceiling is this + 1, since llama.cpp counts the output layer. */
@@ -231,7 +236,7 @@ export interface LoadModelResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   evicted?: string[];
   is_npu?: boolean;
@@ -279,6 +284,7 @@ export interface LoadModelResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
@@ -295,6 +301,7 @@ export interface LoadModelResponse {
   mlx_ane_prefill_reason?: string | null;
   mlx_fast_verify?: boolean | null;
   mlx_fast_verify_requested?: boolean | null;
+  mlx_preserve_dtype?: boolean | null;
   mlx_fast_verify_reason?: string | null;
   mlx_offload?: MlxOffloadReport | null;
   chat_template?: string | null;
@@ -337,6 +344,8 @@ export interface LoadModelResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -359,7 +368,7 @@ export interface InferenceStatusResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   is_npu?: boolean;
   /** What the resident NPU load asked FastFlowLM for; null is its default. */
@@ -434,6 +443,7 @@ export interface InferenceStatusResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   chat_template?: string | null;
   context_length?: number | null;
@@ -457,6 +467,7 @@ export interface InferenceStatusResponse {
   mlx_ane_prefill_reason?: string | null;
   mlx_fast_verify?: boolean | null;
   mlx_fast_verify_requested?: boolean | null;
+  mlx_preserve_dtype?: boolean | null;
   mlx_fast_verify_reason?: string | null;
   mlx_offload?: MlxOffloadReport | null;
   chat_template_override?: string | null;
@@ -500,6 +511,8 @@ export interface InferenceStatusResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -629,6 +642,7 @@ export type ProviderCompactionContentPart = {
 export type OpenAIMessageContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } }
+  | { type: "input_audio"; input_audio: { data: string }; studio_replay: true }
   | OpenAIReasoningContentPart
   | OpenAIImageGenerationCallContentPart
   | ProviderCompactionContentPart;
@@ -802,6 +816,7 @@ export interface OpenAIChatChunk {
     summary_failed?: boolean;
     // boundary text lets the count be re-derived after deleting an already evicted prompt
     boundary_anchor?: string;
+    boundary_tool_answer?: boolean;
     // discard a replayed boundary when its trim used more headroom than the current request
     boundary_headroom_ratio?: number;
     // the latest tool-loop message may be a tool result rather than a user message

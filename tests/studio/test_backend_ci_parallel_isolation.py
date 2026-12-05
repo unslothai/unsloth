@@ -358,15 +358,17 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     """Pin the parser: a scan that matched nothing would pass both tests above."""
     commands = _pytest_commands()
     parallel = [command for command in commands if " -n " in f" {command} "]
-    assert len(parallel) == 40, (
-        f"expected forty parallel pytest runs, five shards of the backend matrix and thirty-five "
-        f"of repo-cpu-tests, got {parallel}. If a job stopped running in parallel, or a "
-        f"shard was added or removed, say so here rather than letting this scan quietly "
-        f"cover fewer runs."
+    # From the matrices, so a shard split needs no edit here; the scan must still find every one.
+    shards = len(_entries("repo-cpu-tests")) + len(_entries("distributed-cpu-tests"))
+    assert shards > 2, shards
+    assert len(parallel) == shards + 5 + 1, (
+        f"expected {shards + 6} parallel pytest runs, five shards of the backend matrix, {shards} "
+        f"repo-root shards and cp-floor-pins' one, got {parallel}. If a job stopped running in "
+        f"parallel, say so here rather than letting this scan quietly cover fewer runs."
     )
     root = [command for command in parallel if _over_the_repo_tests(command)]
-    assert len(root) == 35, (
-        f"expected the thirty-five repo-root shards, got {root}. The isolation checks above apply "
+    assert len(root) == shards, (
+        f"expected the {shards} repo-root shards, got {root}. The isolation checks above apply "
         f"to those, and a scan that matched none of them would pass on nothing."
     )
     backend = [command for command in parallel if _over_the_backend(command)]
@@ -378,9 +380,12 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     assert not set(root) & set(
         backend
     ), f"a command reads as belonging to both jobs: {set(root) & set(backend)}"
-    assert len(parallel) == len(root) + len(backend), (
+    floor = _commands_in("cp-floor-pins")
+    assert len(floor) == 1 and floor[0] in parallel, floor
+    assert not any(_collects(floor[0], path) for path, _ in ISOLATED), floor
+    assert len(parallel) == len(root) + len(backend) + len(floor), (
         f"a parallel run belongs to neither job's matrix, so nothing below checks it: "
-        f"{[command for command in parallel if command not in root + backend]}"
+        f"{[command for command in parallel if command not in root + backend + floor]}"
     )
     # Line joins and matrix substitution must be resolved, or a command has no paths.
     assert all("${{" not in command for command in root + backend)

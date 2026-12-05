@@ -7206,6 +7206,9 @@ exit 0
     $script:ExistingInstall = $false
     # The release being replaced, shown next to the new one at the end (#9910).
     $script:PrevPackageVersion = ""
+    # An earlier UNSLOTH_FORCE_ROCM_TORCH=1, remembered in the venv being replaced.
+    $script:RocmTorchRecorded = $false
+
 
     function Test-VenvPythonReady {
         param([Parameter(Mandatory = $true)][string]$PythonExe)
@@ -7753,6 +7756,8 @@ exit 0
             # 2.13/2.14 install would fall to the <2.12 default on a plain re-run.
             if (-not $script:PrevTorchVer) { $script:PrevTorchVer = Get-TorchVersionFromDisk -VenvRoot $VenvDir }
         }
+        # Read before the venv moves aside, no-torch runs too; mirrors install_manifest.ROCM_TORCH_MARKER.
+        $script:RocmTorchRecorded = Test-Path -LiteralPath (Join-Path $VenvDir ".unsloth-rocm-torch-requested") -PathType Leaf
         # Record the interpreter's arch now, before the move takes $VenvPython away.
         if ((Get-HostMachineArch) -eq "arm64" -and (Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
             $script:PrevVenvPlatformTag = Get-PythonPlatformTag $VenvPython
@@ -8328,49 +8333,6 @@ exit 0
         return (Exit-InstallFailure "Managed Python is unavailable at $VenvPython (recorded base home: $recordedBaseHome)")
     }
 
-    # -- Helper: run amd-smi without triggering a UAC elevation prompt --
-    # __COMPAT_LAYER=RunAsInvoker stops amd-smi auto-elevating; WMI fallback still resolves
-    # the arch.
-    function Invoke-AmdSmiNoElevate {
-        param(
-            [Parameter(Mandatory = $true, Position = 0)][string]$Exe,
-            [Parameter(Position = 1)][string[]]$SmiArgs = @(),
-            [int]$TimeoutSec = 30
-        )
-        # RunAsInvoker blocks auto-elevation; the timeout bounds a flaky amd-smi (30s, as amd.py).
-        $prevCompat = [Environment]::GetEnvironmentVariable('__COMPAT_LAYER', 'Process')
-        $env:__COMPAT_LAYER = 'RunAsInvoker'
-        try {
-            # [Process]::Start, not Start-Process: PS 5.1 leaves .ExitCode $null and detection dies.
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = $Exe
-            $psi.Arguments = ($SmiArgs -join ' ')
-            $psi.UseShellExecute = $false
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $psi.CreateNoWindow = $true
-            $proc = [System.Diagnostics.Process]::Start($psi)
-            $outTask = $proc.StandardOutput.ReadToEndAsync()
-            $errTask = $proc.StandardError.ReadToEndAsync()
-            if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
-                try { $proc.Kill() } catch {}
-                $global:LASTEXITCODE = 124
-                return ""
-            }
-            $global:LASTEXITCODE = $proc.ExitCode
-            return ($outTask.Result + "`n" + $errTask.Result)
-        } catch {
-            $global:LASTEXITCODE = 1
-            return ""
-        } finally {
-            if ($null -eq $prevCompat) {
-                Remove-Item Env:__COMPAT_LAYER -ErrorAction SilentlyContinue
-            } else {
-                $env:__COMPAT_LAYER = $prevCompat
-            }
-        }
-    }
-
     # -- A driverless nvidia-smi exits 0 listing no GPU, so require a "GPU <n>:" row. --
     # 124 means Invoke-NvidiaSmiBounded killed the probe; recorded so the banner skips a
     # second query.
@@ -8908,16 +8870,13 @@ main()
     function Test-OtherVendorAdapterPresent {
         param($Scan = $null)
         if ($null -eq $Scan) { $Scan = Invoke-BoundedVideoControllerScan }
-        # AMD evidence the AMD route finds without WMI (override, the installer's forwarded arch, HIP SDK,
-        # opted-in amd-smi) vetoes too.
+        # AMD evidence found without WMI (override, forwarded arch, HIP SDK) vetoes too.
         if ("$env:UNSLOTH_ROCM_GFX_ARCH".Trim() -or "$env:_UNSLOTH_ROCM_GFX_ARCH_HANDOFF".Trim()) { return $true }
         try {
             if (Get-Command hipinfo -CommandType Application -ErrorAction SilentlyContinue) { return $true }
             foreach ($hipEnv in @($env:HIP_PATH, $env:HIP_PATH_57, $env:ROCM_PATH)) {
                 if ($hipEnv -and (Test-Path -LiteralPath (Join-Path $hipEnv "bin\hipinfo.exe"))) { return $true }
             }
-            if ($env:UNSLOTH_ENABLE_AMD_SMI -match '^(?i)(1|true|yes|on)$' -and
-                (Get-Command amd-smi -ErrorAction SilentlyContinue)) { return $true }
         } catch {}
         # Same classification as the Intel route, which ignores PNP ID and status.
         if ($Scan.Ok) {
@@ -9081,8 +9040,13 @@ main()
         $mask = $env:CUDA_VISIBLE_DEVICES -replace '\s', ''
         return ($mask -eq '' -or $mask -eq '-1')
     }
+    # Unset, an earlier =1 remembered in the venv answers unless a backend is named; =0 clears it.
+    # Mirrors install_python_stack._rocm_torch_explicitly_requested and setup.ps1's copy.
     function Test-RocmTorchExplicitlyRequested {
-        return ("$env:UNSLOTH_FORCE_ROCM_TORCH".Trim() -match '^(?i)(1|true|yes|on)$')
+        $flag = "$env:UNSLOTH_FORCE_ROCM_TORCH".Trim()
+        if ($flag) { return ($flag -match '^(?i)(1|true|yes|on)$') }
+        $recorded = Get-Variable -Name RocmTorchRecorded -Scope Script -ValueOnly -ErrorAction Ignore
+        return (($recorded -eq $true) -and ("$env:UNSLOTH_TORCH_BACKEND".Trim() -match '^(?i)(rocm)?$'))
     }
     # install.sh get_torch_index_url on an NVIDIA host; "cuda-forced" = flag set but no AMD wheels.
     function Get-MixedHostTorchRoute {
@@ -9233,7 +9197,7 @@ main()
     # Declared with its neighbours, not inside the block below: the arms that read
     # it are outside that gate, so an NVIDIA host would leave it undefined.
     $ROCmUnsupportedGfxArch = $null
-    $_hipAllArches = @(); $_smiGfxTokens = @(); $_asicGfxTokens = @(); $amdAdapters = @()
+    $_hipAllArches = @(); $amdAdapters = @()
     # Mixed hosts are probed too (flag, mask, notice); a pin skips it, as in install.sh.
     $ProbeAmdBesideNvidia = $HasNvidiaSmi -and -not $SkipTorch -and
         [string]::IsNullOrWhiteSpace($env:UNSLOTH_TORCH_INDEX_URL) -and
@@ -9242,7 +9206,7 @@ main()
     $script:StudioMuteLines = $ProbeAmdBesideNvidia -and -not $nvMaskHidesAll -and -not (Test-RocmTorchExplicitlyRequested)
     try {
     if (-not $HasNvidiaSmi -or $ProbeAmdBesideNvidia) {
-        # Ignore the venv hipInfo.exe: an AMD wheel, not a HIP SDK, so amd-smi still auto-elevates.
+        # Ignore the venv hipInfo.exe: an AMD wheel, not a HIP SDK.
         function Test-HipinfoIsVenvInternal {
             param([AllowNull()][string]$HipinfoPath)
             if ([string]::IsNullOrWhiteSpace($HipinfoPath)) { return $false }
@@ -9340,57 +9304,8 @@ main()
                 }
             } catch {}
         }
-        # amd-smi pops an unsuppressable UAC prompt without HIP, so probe only with a SDK or opt-in.
-        $amdSmiOptOut = $env:UNSLOTH_ENABLE_AMD_SMI -match '^(?i)(0|false|no|off)$'
-        # Not for the notice-only probe: amd-smi can raise UAC, and hipinfo / WMI name the card.
-        $amdSmiAllowed = (-not $amdSmiOptOut) -and -not $script:StudioMuteLines -and ($HipSdkInstalled -or ($env:UNSLOTH_ENABLE_AMD_SMI -match '^(?i)(1|true|yes|on)$'))
-        if (-not $HasROCm -and $amdSmiAllowed) {
-            $amdSmiExe = Get-Command "amd-smi" -ErrorAction SilentlyContinue
-            if ($amdSmiExe) {
-                try {
-                    $smiOut = Invoke-AmdSmiNoElevate $amdSmiExe.Source @('list')
-                    if ($LASTEXITCODE -eq 0 -and $smiOut -match "(?im)^GPU\s*[:\[]\s*\d") {
-                        $HasROCm = $true
-                        # gfx tokens in enumeration order, picked via HIP_VISIBLE_DEVICES.
-                        # Beside NVIDIA (a ROCm route) HIP applies a CUDA mask too, as setup.ps1's Resolve-VisibleGpuIndex reads it.
-                        $_smiVisIdx = if ($env:HIP_VISIBLE_DEVICES -match '^\d') { [int]($env:HIP_VISIBLE_DEVICES -split ',')[0] } elseif ($env:ROCR_VISIBLE_DEVICES -match '^\d') { [int]($env:ROCR_VISIBLE_DEVICES -split ',')[0] } elseif ($ProbeAmdBesideNvidia -and $env:CUDA_VISIBLE_DEVICES -match '^\d') { [int]($env:CUDA_VISIBLE_DEVICES -split ',')[0] } else { 0 }
-                        # Attempt 1: newer amd-smi versions embed the gfx arch in list output.
-                        $_smiGfxTokens = @([regex]::Matches($smiOut, "(?i)\b(gfx\d+[a-z]?)\b") | ForEach-Object { $_.Groups[1].Value.ToLower() })
-                        # Market names, when this amd-smi prints them, indexed like the gfx
-                        # tokens above. Banner only; the arch that selects the wheel is never
-                        # taken from here.
-                        $_smiNames = @([regex]::Matches($smiOut, "(?im)Market.?Name\s*[:\|]\s*([^\r\n]+)") | ForEach-Object { $_.Groups[1].Value.Trim() })
-                        if ($_smiGfxTokens.Count -gt 0) {
-                            $ROCmGfxArch = if ($_smiVisIdx -lt $_smiGfxTokens.Count) { $_smiGfxTokens[$_smiVisIdx] } else { $_smiGfxTokens[0] }
-                            $ROCmGpuLabel = "AMD ROCm ($ROCmGfxArch)"
-                            if ($_smiNames.Count -eq $_smiGfxTokens.Count) {
-                                $ROCmGpuName = if ($_smiVisIdx -lt $_smiNames.Count) { $_smiNames[$_smiVisIdx] } else { $_smiNames[0] }
-                            }
-                        } else {
-                            # Attempt 2: 'static --asic' exposes the GFX target on ROCm 6+.
-                            $smiAsicOut = ""
-                            try { $smiAsicOut = Invoke-AmdSmiNoElevate $amdSmiExe.Source @('static','--asic') } catch {}
-                            $_asicGfxTokens = @([regex]::Matches($smiAsicOut, "(?i)\b(gfx\d+[a-z]?)\b") | ForEach-Object { $_.Groups[1].Value.ToLower() })
-                            $_asicNames = @([regex]::Matches($smiAsicOut, "(?im)Market.?Name\s*[:\|]\s*([^\r\n]+)") | ForEach-Object { $_.Groups[1].Value.Trim() })
-                            if ($_asicGfxTokens.Count -gt 0) {
-                                $ROCmGfxArch = if ($_smiVisIdx -lt $_asicGfxTokens.Count) { $_asicGfxTokens[$_smiVisIdx] } else { $_asicGfxTokens[0] }
-                                $ROCmGpuLabel = "AMD ROCm ($ROCmGfxArch)"
-                                if ($_asicNames.Count -eq $_asicGfxTokens.Count) {
-                                    $ROCmGpuName = if ($_smiVisIdx -lt $_asicNames.Count) { $_asicNames[$_smiVisIdx] } else { $_asicNames[0] }
-                                }
-                            } elseif ($_asicNames.Count -gt 0) {
-                                $ROCmGpuName = if ($_smiVisIdx -lt $_asicNames.Count) { $_asicNames[$_smiVisIdx] } else { $_asicNames[0] }
-                                $ROCmGpuLabel = "AMD ROCm ($ROCmGpuName)"
-                            } else {
-                                $ROCmGpuLabel = "AMD ROCm"
-                            }
-                        }
-                    }
-                } catch {}
-            }
-        }
         # This scan fills the LABEL the arch inference reads, so its gate is load-bearing:
-        # widening it turned a CPU install into a ROCm one on hosts amd-smi had already
+        # widening it turned a CPU install into a ROCm one on hosts hipinfo had already
         # claimed. CIM, not Get-WmiObject, which PowerShell 7 removed: the catch below is
         # silent, so a supported Radeon named only by Windows took the CPU path there, and
         # the report-only peer scan cannot undo that. Same class and fields as every other
@@ -9539,17 +9454,6 @@ main()
                     }
                 } catch {}
             }
-            if (-not $ROCmVersion -and $amdSmiAllowed) {
-                $amdSmiVer = Get-Command "amd-smi" -ErrorAction SilentlyContinue
-                if ($amdSmiVer) {
-                    try {
-                        $smiVerOut = Invoke-AmdSmiNoElevate $amdSmiVer.Source @('version')
-                        if ($LASTEXITCODE -eq 0 -and $smiVerOut -match 'ROCm version:\s*(\d+\.\d+)') {
-                            $ROCmVersion = $Matches[1]
-                        }
-                    } catch {}
-                }
-            }
         }
     }
     } finally { $script:StudioMuteLines = $false }
@@ -9621,7 +9525,7 @@ main()
     $MixedHostRoute = $null
     $MixedHostAmdArch = $null
     if ($ProbeAmdBesideNvidia) {
-        $_mixedArches = @(@($_hipAllArches) + @($_smiGfxTokens) + @($_asicGfxTokens) | Where-Object { $_ })
+        $_mixedArches = @(@($_hipAllArches) | Where-Object { $_ })
         if ($_mixedArches.Count -eq 0 -and $wmiAmdNames -and $nameArchTable -and -not $env:UNSLOTH_ROCM_GFX_ARCH) {
             # WMI-only: every adapter's inferred arch ("" when unmapped, so indexes line up), as setup.ps1 scores them.
             $_wmiArchAt = @(foreach ($n in $wmiAmdNames) { $a = ""; foreach ($row in $nameArchTable) { if ($n -match $row.P) { $a = $row.A; break } }; $a })
@@ -9646,8 +9550,8 @@ main()
             $ROCmGfxArch = $_mixedPicked; $ROCmGpuLabel = "AMD ROCm ($ROCmGfxArch)"; $ROCmGpuName = $null
             $AmdHasGpuWheels = $true
         }
-        # UNSLOTH_ROCM_GFX_ARCH names an arch, not a card: hipinfo, amd-smi or WMI must see one.
-        $_amdSeen = $HasROCm -or @($amdAdapters).Count -gt 0 -or @($_hipAllArches + $_smiGfxTokens + $_asicGfxTokens).Count -gt 0
+        # UNSLOTH_ROCM_GFX_ARCH names an arch, not a card: hipinfo or WMI must see one.
+        $_amdSeen = $HasROCm -or @($amdAdapters).Count -gt 0 -or @($_hipAllArches).Count -gt 0
         $MixedHostRoute = Get-MixedHostTorchRoute -AmdHasGpuWheels ($AmdHasGpuWheels -and $_amdSeen) `
             -ForceRocm (Test-RocmTorchExplicitlyRequested) -CudaMaskHidesNvidia $nvMaskHidesAll `
             -NoticeArch $(if ($_amdSeen) { Get-MixedHostNoticeArch -Arches (@($ROCmGfxArch) + @($_mixedArches)) })
@@ -9655,8 +9559,8 @@ main()
             $RocmTorchOverNvidia = $true
             $HasNvidiaSmi = $false
             if (Test-RocmTorchExplicitlyRequested) {
-                Write-StudioLine "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." -ForegroundColor Cyan
-                Write-StudioLine "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until this is unset and the installer re-run." -ForegroundColor Cyan
+                Write-StudioLine "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." -ForegroundColor Cyan
+                Write-StudioLine '[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with $env:UNSLOTH_FORCE_ROCM_TORCH = "0".' -ForegroundColor Cyan
             }
             if ($nvMaskHidesAll -and $null -eq $env:HIP_VISIBLE_DEVICES) { Write-CudaMaskHidesAmdWarning }
         } else {
@@ -9743,7 +9647,6 @@ main()
         # Above every AMD branch: true only when AMD gets no GPU wheel, so those would end on CPU.
         step "gpu" $IntelGpuDisplay "Green"
     } elseif ($HasROCm -and -not $ROCmUnsupportedGfxArch) {
-        # amd-smi can set $HasROCm with only a market name and no gfx arch.
         step "gpu" $ROCmGpuDisplay
         $hipSdkPath = if ($env:HIP_PATH) { $env:HIP_PATH } elseif ($env:ROCM_PATH) { $env:ROCM_PATH } else { "on system PATH" }
         substep "HIP SDK: $hipSdkPath"
@@ -10257,7 +10160,7 @@ main()
                         (-not [string]::IsNullOrWhiteSpace($env:UNSLOTH_TORCH_INDEX_FAMILY))
     $TorchIndexUrl = Get-TorchIndexUrl
     if ($MixedHostRoute -eq "cuda-forced") {
-        Write-StudioLine "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set, but no ROCm wheel index could be selected for this host." -ForegroundColor Yellow
+        Write-StudioLine "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host." -ForegroundColor Yellow
         Write-StudioLine "[WARN] Keeping the CUDA build rather than installing CPU PyTorch on a machine with a working NVIDIA GPU." -ForegroundColor Yellow
     } elseif ($MixedHostAmdArch -and (Get-TorchIndexLeafName $TorchIndexUrl) -match '^cu\d') {
         Write-MixedHostCudaNotice -Arch $MixedHostAmdArch
@@ -10548,8 +10451,8 @@ main()
 
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
-    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.11.12" }
-    $_unslothZooInstallSpec = "unsloth-zoo>=2026.11.12"
+    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.3" }
+    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.2"
     # typer 0.29 imports pydantic, so `unsloth studio setup` would hold pydantic_core's .pyd open while
     # the Studio requirements re-pin pydantic, and Windows refuses to replace a loaded .pyd.
     $_typerCapSpec = "typer<0.29"
@@ -11395,6 +11298,10 @@ sys.exit(2 if conflict else (0 if installed else 1))
         # touches torch. Empty = unknown; always assigned so a previous session value cannot leak.
         $env:UNSLOTH_INSTALLER_TORCH_TAG = if ($SkipTorch) { "" } else {
             [string](Get-ExpectedTorchFlavorTag -TorchIndexUrl $TorchIndexUrl -ROCmIndexUrl $ROCmIndexUrl)
+        }
+        # Carry a remembered UNSLOTH_FORCE_ROCM_TORCH=1 into the replacement venv; setup.ps1 and the pass read it there.
+        if ($script:RocmTorchRecorded -and (Test-Path -LiteralPath $VenvDir -PathType Container)) {
+            try { New-Item -ItemType File -Force -Path (Join-Path $VenvDir ".unsloth-rocm-torch-requested") | Out-Null } catch {}
         }
         # Windows on ARM: torchaudio pairing, prerelease flag and index. Not UNSLOTH_WOA_TORCH_INDEX_URL,
         # which a later run would read as a pin.

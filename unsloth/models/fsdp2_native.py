@@ -89,6 +89,10 @@ class FSDP2Config:
     # None = auto: frozen weights stay replicated if one GPU fits; else reshard all but last.
     reshard_after_forward: Optional[Union[bool, int]] = None
     cpu_offload: bool = False  # CPUOffloadPolicy
+    # With cpu_offload: last N decoder units (root stays on GPU); None = all; "auto" = the fewest that fit the GPU.
+    cpu_offload_units: Optional[Union[int, str]] = None
+    # With cpu_offload on a GPU mesh: False keeps CPU shards pageable (hosts capping pinned memory, e.g. WSL2).
+    cpu_offload_pin_memory: Optional[bool] = None
     mesh: Optional[object] = None  # DeviceMesh; None = 1-D over WORLD_SIZE
     # "cpu": shard on a CPU mesh (gloo) even with CUDA present (TrainingArguments(use_cpu = True)).
     device: Optional[Union[str, torch.device]] = None
@@ -130,12 +134,14 @@ class FSDP2Config:
     # Wrap `generate` so it runs inside native_fsdp2_unsharded (Unsloth's decode loops read layer weights
     # without calling the blocks; PeftModel.generate skips the root's hooks). Collective: every rank generates.
     wrap_generate: bool = True
+    # args.optim as the Trainer builds it after the bnb switch; only sizes the cpu_offload_units="auto" plan.
+    optim: Optional[str] = None
 
     @classmethod
     def from_env(cls):
         """Defaults, overridden by UNSLOTH_FSDP2_PARAM_DTYPE (bfloat16 / float16 / float32 / storage =
         gather each weight in its own dtype / auto = the default), UNSLOTH_FSDP2_REDUCE_DTYPE, UNSLOTH_FSDP2_RESHARD_AFTER_FORWARD
-        (0 / 1) and UNSLOTH_FSDP2_CPU_OFFLOAD (0 / 1)."""
+        (0 / 1), UNSLOTH_FSDP2_CPU_OFFLOAD (0 / 1) and UNSLOTH_FSDP2_CPU_OFFLOAD_PIN_MEMORY (0 / 1)."""
         config = cls()
         dtypes = {
             "bfloat16": torch.bfloat16,
@@ -165,6 +171,24 @@ class FSDP2Config:
         value = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD", "").strip().lower()
         if value:
             config.cpu_offload = value in ("1", "true", "yes", "on")
+        value = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_PIN_MEMORY", "").strip().lower()
+        if value and value != "auto":
+            config.cpu_offload_pin_memory = value not in ("0", "false", "no", "off")
+        value = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS", "").strip().lower()
+        if value == "auto":
+            config.cpu_offload_units = "auto"
+            config.cpu_offload = True
+        elif value and value != "all":
+            try:
+                units = int(value)
+            except ValueError:
+                raise ValueError(
+                    f"Unsloth: UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS={value} is not a number of units."
+                ) from None
+            if units < 0:
+                raise ValueError("Unsloth: UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS must be 0 or more.")
+            config.cpu_offload_units = units
+            config.cpu_offload = config.cpu_offload or units > 0
         value = os.environ.get("UNSLOTH_FSDP2_SHARD_FROZEN", "").strip().lower()
         if value and value != "auto":
             config.shard_frozen = value not in ("0", "false", "no", "off")
@@ -732,6 +756,270 @@ def _int8_params(model):
     return found
 
 
+def _integer_coded_params(model):
+    """Frozen integer-coded weights (zoo packed expert stacks, GGUF blocks) stay replicated: fully_shard
+    cannot shard integer tensors, and gathering would drop the subclass and its block scales."""
+    found = {
+        p
+        for p in model.parameters()
+        if not (p.is_floating_point() or p.is_complex())
+        and not _is_params4bit(p)
+        and not _is_int8_param(p)
+    }
+    return found
+
+
+PACKED_SHARD_STATS = {"params": 0, "bytes": 0}
+
+
+def _shard_packed_requested():
+    """1 shards every frozen packed weight it can, 0 none; unset: those sharded loading cut, plus GGUF blocks
+    and frozen FP8 weights that would not fit replicated."""
+    from .fsdp2_perf import _env_tristate
+    return _env_tristate("UNSLOTH_FSDP2_SHARD_PACKED")
+
+
+def _gguf_packed_codes(model):
+    """uint8 blocks of gguf_packed Linears and expert stacks. Other packed formats are not auto-sharded (NVFP4
+    reserved more sharded)."""
+    found = set()
+    for module in model.modules():
+        gguf_linear = getattr(module, "_unsloth_gguf_packed_linear", False) is True
+        for name, p in module._parameters.items():
+            if p is None:
+                continue
+            if (gguf_linear and name == "weight_packed") or getattr(
+                p, "packed_format", None
+            ) == "gguf":
+                found.add(p)
+    return found
+
+
+def _float8_packed_codes(model):
+    """Frozen float8 codes of transformers' fine-grained FP8 (FP8Linear / FP8Experts). Not e8m0 scales, nor
+    float8 scales beside integer codes (NVFP4 / MXFP4: not auto-sharded). torchao's Float8Tensor reports its high
+    precision dtype."""
+    codes = [t for t in _FLOAT8 if t != getattr(torch, "float8_e8m0fnu", None)]
+    found = set()
+    for module in model.modules():
+        params = [p for p in module._parameters.values() if p is not None]
+        if any(not (p.is_floating_point() or p.is_complex()) for p in params):
+            continue
+        for p in params:
+            if p.dtype in codes and not p.requires_grad and type(p).__name__ != "DTensor":
+                found.add(p)
+    return found
+
+
+# Sharding GGUF blocks adds an all-gather per unit and step (+5-7% on 2x T4 PCIe), so unset shards only above this
+# fraction of usable memory. Not higher: the estimate assumes batch 1, and an OOM loses the run.
+GGUF_SHARD_USABLE_FRACTION = 0.85
+
+
+def gguf_shard_packed_decision(requested, replicated_need_bytes, usable_bytes, world):
+    """An explicit `requested` wins; one rank or unknown memory keeps blocks whole."""
+    if requested is not None:
+        return bool(requested)
+    if world <= 1 or not usable_bytes or replicated_need_bytes is None:
+        return False
+    return replicated_need_bytes > GGUF_SHARD_USABLE_FRACTION * usable_bytes
+
+
+def _activation_bytes_estimate(model, itemsize = 2):
+    """One max_seq_length sequence: every layer's checkpoint plus one recomputed layer. Deliberately high (Unsloth
+    offloads checkpoints); where it dominates, sharding costs under 1% step time. 0 without a config."""
+    config = getattr(model, "config", None)
+    if config is not None and hasattr(config, "get_text_config"):
+        try:
+            config = config.get_text_config()
+        except Exception:
+            pass
+    values = [getattr(config, k, None) for k in ("hidden_size", "num_hidden_layers")]
+    if not all(isinstance(v, int) and v > 0 for v in values):
+        return 0
+    hidden, layers = values
+    intermediate = getattr(config, "intermediate_size", None)
+    intermediate = (
+        intermediate if isinstance(intermediate, int) and intermediate > 0 else 4 * hidden
+    )
+    tokens = getattr(model, "max_seq_length", None)
+    tokens = tokens if isinstance(tokens, int) and tokens > 0 else 2048
+    return tokens * itemsize * (hidden * layers + 16 * hidden + 4 * intermediate)
+
+
+def _gguf_replicated_need_bytes(
+    model,
+    gguf,
+    replicated,
+    units,
+    world,
+    gather_itemsize,
+    off_device = (),
+):
+    """Peak bytes per rank with `gguf` replicated: static weights, gathered units held at once, one dequantized
+    weight and its transpose, activations."""
+    from .fsdp2_perf import _static_bytes, sharded_prefetch_depths
+
+    whole = set(gguf) | set(replicated)
+    off_device = set(off_device)
+    static = 0
+    seen = set()
+    for p in model.parameters():
+        if id(p) in seen or id(p) in off_device:
+            continue
+        seen.add(id(p))
+        static += _static_bytes([p], 1 if p in whole else world)
+    gathered = 0
+    for unit in units:
+        gathered = max(
+            gathered,
+            sum(p.numel() for p in unit.parameters() if p not in whole and p.is_floating_point()),
+        )
+    depth = max(sharded_prefetch_depths())
+    static += (2 + depth) * gathered * gather_itemsize
+    dequant = 0
+    for module in model.modules():
+        if getattr(module, "_unsloth_gguf_packed_linear", False) is True:
+            dequant = max(dequant, module.in_features * module.out_features)
+    for p in gguf:
+        if p.dtype in _FLOAT8 and p.dim() >= 2:  # per expert for a stack
+            dequant = max(dequant, p.shape[-1] * p.shape[-2])
+    return static + 2 * 2 * dequant + _activation_bytes_estimate(model)
+
+
+def _gguf_packed_shard_by_capacity(
+    model,
+    candidates,
+    replicated,
+    units,
+    device,
+    dist,
+    mesh,
+    config_mesh,
+    param_dtype,
+    off_device = (),
+    extra = (),
+):
+    """All or none (sharded everywhere if any rank would not fit); load_in_fp8 `extra` is decided with GGUF."""
+    from .fsdp2_perf import _device_free_bytes, _resident_bytes
+
+    codes = _gguf_packed_codes(model)
+    fp8 = _float8_packed_codes(model)
+    extra = set(extra)
+    gguf = _shardable_packed_params(model, (codes | fp8) & set(candidates), units) | extra
+    if not gguf:
+        return set(), set()
+    has_gguf, has_fp8 = bool(gguf & codes), bool(gguf & (fp8 | extra))
+    what = (
+        "packed GGUF blocks and FP8 weights"
+        if has_gguf and has_fp8
+        else "packed GGUF blocks"
+        if has_gguf
+        else "frozen FP8 weights"
+    )
+    world = mesh.size(mesh.ndim - 1) if getattr(mesh, "ndim", 1) > 1 else mesh.size()
+    gather_itemsize = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
+    need = _gguf_replicated_need_bytes(
+        model, gguf, replicated, units, world, gather_itemsize, off_device = off_device
+    )
+    free = _device_free_bytes(device)
+    usable = None if free is None else free + _resident_bytes(list(model.parameters()), device)
+    fits = not gguf_shard_packed_decision(None, need, usable, world)
+    (fits,) = _agree_over_ranks(dist, device, [fits], config_mesh)
+    nbytes = sum(_float8_stored_bytes(p) or p.numel() * p.element_size() for p in gguf) / 2**30
+    estimate = f"estimated peak {need / 2**30:.2f} GiB per rank with them whole" + (
+        "" if usable is None else f", {usable / 2**30:.2f} GiB usable on this GPU"
+    )
+    if fits:
+        _print_rank0(
+            f"Unsloth: native FSDP2 keeps the {what} ({nbytes:.2f} GiB) whole on every rank: "
+            f"{estimate}. UNSLOTH_FSDP2_SHARD_PACKED=1 shards them (less memory, an all-gather per block)."
+        )
+        return set(), gguf
+    _print_rank0(
+        f"Unsloth: native FSDP2 shards the {what} ({nbytes:.2f} GiB) over the ranks since they "
+        f"would not fit whole: {estimate}. UNSLOTH_FSDP2_SHARD_PACKED=0 keeps them whole."
+    )
+    return gguf, gguf
+
+
+def _shardable_packed_params(model, candidates, units):
+    """Frozen packed weights FSDP2 can shard and gather back byte for byte within resharded units (see fsdp2_qlora)."""
+    if not candidates:
+        return set()
+    from .fsdp2_qlora import float_storage_survives_wrap, patch_fsdp2_params4bit
+
+    if not float_storage_survives_wrap(native = True) or not patch_fsdp2_params4bit()[0]:
+        return set()
+    inside = set()
+    for u in units:
+        if getattr(u, "_unsloth_reshard_after_forward", True) is False:
+            continue
+        inside.update(id(p) for p in u.parameters())
+    dispatch = torch.Tensor.__torch_dispatch__
+    picked = set()
+    for p in candidates:
+        cls = type(p)
+        if (
+            id(p) not in inside
+            or p.requires_grad
+            or (p.device.type == "meta" and not p.__dict__.get("_unsloth_fsdp2_pending"))
+            or p.dim() == 0
+            or not p.is_contiguous()
+            or not issubclass(cls, nn.Parameter)
+            or getattr(cls, "__torch_dispatch__", dispatch) is not dispatch
+            or type(p).__name__ == "DTensor"
+            or _is_params4bit(p)
+            or _is_int8_param(p)
+        ):
+            continue
+        picked.add(p)
+    return picked
+
+
+def _mark_packed_for_sharding(params):
+    from .fsdp2_qlora import PACKED_META
+
+    for p in params:
+        meta = {k: v for k, v in p.__dict__.items() if not k.startswith("_unsloth_fsdp2")}
+        p.__dict__[PACKED_META] = meta
+    PACKED_SHARD_STATS["params"] = len(params)
+    PACKED_SHARD_STATS["bytes"] = sum(p.numel() * p.element_size() for p in params)
+
+
+def _drop_packed_state_caches(model, params):
+    """`_unsloth_packed_state` holds the whole weight _releasing_packed frees; the next forward rebuilds it."""
+    for module in model.modules():
+        packed = module._parameters.get("weight_packed")
+        if packed is not None and packed in params:
+            module.__dict__.pop("_unsloth_packed_state", None)
+
+
+def _releasing_packed(fully_shard_fn, model, packed):
+    """Frees each whole packed weight once every holder has its shard; shard_model otherwise keeps them alive
+    until it returns (1.5x packed bytes at peak)."""
+    if not packed:
+        return fully_shard_fn
+    owners = {}
+    for owner in model.modules():
+        for name, p in owner._parameters.items():
+            if p is not None and p in packed:
+                owners.setdefault(id(p), (p, []))[1].append((owner, name))
+
+    def shard(module, **kwargs):
+        result = fully_shard_fn(module, **kwargs)
+        for key, (p, holders) in list(owners.items()):
+            if p.device.type != "meta" and all(o._parameters.get(n) is not p for o, n in holders):
+                storage = p.untyped_storage()
+                # Only a storage it owns alone: a view would free its neighbours, mmap cannot resize.
+                if storage.resizable() and storage.nbytes() == p.numel() * p.element_size():
+                    storage.resize_(0)
+                del owners[key]
+        return result
+
+    return shard
+
+
 def _placed_cuda_device(model, tensors, device):
     """A model already (partly) on CUDA shards onto this rank's GPU, cuda:LOCAL_RANK, not wherever its
     first weight sits: device_map = {"": 0} on every rank would put every rank's mesh on GPU 0 (NCCL
@@ -770,6 +1058,46 @@ def _placed_cuda_device(model, tensors, device):
     return target
 
 
+def _gloo_carries_cuda(backend):
+    backend = str(backend or "").strip().lower()
+    if ":" not in backend:
+        return backend == "gloo"
+    for entry in backend.split(","):
+        kind, _, name = entry.strip().partition(":")
+        if kind.strip() == "cuda":
+            return name.strip() == "gloo"
+    return False
+
+
+def _refuse_gloo_gpu_on_windows_rocm(device, backend = None):
+    """Windows ROCm has no NCCL / RCCL, so gloo carries GPU collectives and crashes the rank (0xC0000005)."""
+    if getattr(device, "type", None) != "cuda" or sys.platform != "win32":
+        return
+    if not getattr(torch.version, "hip", None):
+        return
+    flag = str(os.environ.get("UNSLOTH_FSDP2_ALLOW_WINDOWS_ROCM_GLOO", "")).strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return
+    import torch.distributed as dist
+
+    if dist.is_available() and dist.is_initialized():
+        try:
+            backend = dist.get_backend()
+        except Exception:
+            return
+    elif backend is None:
+        backend = "nccl" if dist.is_available() and dist.is_nccl_available() else "gloo"
+    if not _gloo_carries_cuda(backend):
+        return
+    raise RuntimeError(
+        "Unsloth: native FSDP2 (UNSLOTH_FSDP2=1) on Windows with ROCm torch has no NCCL / RCCL, so it "
+        "would run its collectives over gloo on GPU tensors, and torch's gloo crashes the process there "
+        "(access violation 0xC0000005 in ProcessGroupGloo). Train on one GPU without native FSDP2 "
+        "(unset UNSLOTH_FSDP2), or shard on the CPU with ACCELERATE_USE_CPU=1 / "
+        "TrainingArguments(use_cpu = True)."
+    )
+
+
 def _ensure_process_group(
     device,
     backend = None,
@@ -787,10 +1115,12 @@ def _ensure_process_group(
         backend = "nccl" if device.type == "cuda" and dist.is_nccl_available() else "gloo"
     if device.type == "cuda":
         torch.cuda.set_device(device)
-    kwargs = {"backend": backend}
+    kwargs = {}
     if timeout is not None:
         kwargs["timeout"] = timeout
-    dist.init_process_group(**kwargs)
+    from ..nccl_env import init_default_process_group
+
+    init_default_process_group(backend, device = device, **kwargs)
     return dist
 
 
@@ -799,14 +1129,18 @@ _NCCL2_WARNED = False
 _NCCL2_WARN_MAX_BYTES = 24 * 2**30
 
 
-def _torch_nccl2_is_default():
-    """torch 2.15 builds backend "nccl" as ProcessGroupNCCL2 unless TORCH_DIST_USE_NCCL2=0; 2.14 only
-    with TORCH_DIST_USE_NCCL2=1."""
+def _torch_minor():
     try:
         major, minor = (int(x) for x in torch.__version__.split(".")[:2])
     except Exception:
-        return False
-    return (major, minor) >= (2, 15)
+        return (0, 0)
+    return (major, minor)
+
+
+def _torch_nccl2_is_default():
+    """torch 2.15 builds backend "nccl" as ProcessGroupNCCL2 unless TORCH_DIST_USE_NCCL2=0; 2.14 only
+    with TORCH_DIST_USE_NCCL2=1."""
+    return _torch_minor() >= (2, 15)
 
 
 def _uses_nccl2(dist, device):
@@ -825,9 +1159,10 @@ def _uses_nccl2(dist, device):
         return True
     if name != "nccl":
         return False
-    # Mirrors torch's _register_builtin_nccl_backend.
+    # Mirrors torch's _register_builtin_nccl_backend. torch 2.16 OSS builds no legacy ProcessGroupNCCL
+    # (the name is an alias of ProcessGroupNCCL2), so TORCH_DIST_USE_NCCL2=0 no longer selects it.
     if _torch_nccl2_is_default():
-        return os.environ.get("TORCH_DIST_USE_NCCL2") != "0"
+        return _torch_minor() >= (2, 16) or os.environ.get("TORCH_DIST_USE_NCCL2") != "0"
     return os.environ.get("TORCH_DIST_USE_NCCL2", "").strip() == "1"
 
 
@@ -1419,6 +1754,153 @@ def _patch_accumulated_grad_guard():
     return True
 
 
+def _patch_mixed_dtype_accumulation_guard():
+    """Upcast fresh grads to accumulated float32 before reducing: torch asserts on dtype mixes (pytorch#196996)."""
+    try:
+        FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
+    except Exception:
+        return False
+    original = getattr(FSDPParamGroup, "post_backward", None)
+    if original is None or getattr(original, _PATCHED, False):
+        return original is not None
+
+    @functools.wraps(original)
+    def post_backward(self, *args, **kwargs):
+        if getattr(self, "reduce_grads", False):
+            params = [
+                p
+                for p in getattr(self, "fsdp_params", ())
+                if getattr(p, "_unsharded_param", None) is not None
+            ]
+            if any(getattr(p, "unsharded_accumulated_grad", None) is not None for p in params):
+                for p in params:
+                    if p.unsharded_accumulated_grad is None and p._unsharded_param.grad is not None:
+                        p.to_accumulated_grad_if_needed()
+        return original(self, *args, **kwargs)
+
+    setattr(post_backward, _PATCHED, True)
+    FSDPParamGroup.post_backward = post_backward
+    return True
+
+
+# Unrouted ModuleList experts get no grad, so ranks desync on reduce-scatter (torch 2.14 opt-in fix:
+# set_reduce_scatter_unused_params).
+_EXPERT_FQN = re.compile(r"(?:^|\.)experts\.\d+\.")
+FSDP2_UNUSED_ZERO_FILLS = [0]
+FSDP2_UNUSED_SKIPPED = [0]
+FSDP2_UNUSED_VOTES = [0]
+
+
+def _mark_expert_groups(model):
+    if os.environ.get("UNSLOTH_FSDP2_ZERO_UNUSED_EXPERTS", "1").strip().lower() in (
+        "0",
+        "false",
+        "off",
+    ):
+        return 0
+    experts = {
+        id(p) for n, p in model.named_parameters() if p.requires_grad and _EXPERT_FQN.search(n)
+    }
+    if not experts:
+        return 0
+    marked = 0
+    for module in model.modules():
+        get_state = getattr(module, "_get_fsdp_state", None)
+        state = get_state() if callable(get_state) else None
+        groups = getattr(state, "_fsdp_param_groups", None)
+        if groups is None:
+            groups = [getattr(state, "_fsdp_param_group", None)]
+        for group in groups:
+            if group is not None and any(
+                id(getattr(fp, "sharded_param", None)) in experts
+                for fp in getattr(group, "fsdp_params", ())
+            ):
+                group._unsloth_zero_unused = True
+                marked += 1
+    if marked:
+        _patch_zero_unused_expert_grads()
+    return marked
+
+
+def _unused_vote_enabled():
+    return os.environ.get("UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "off",
+        "no",
+    )
+
+
+def _vote_used_params(group, params):
+    """Per param: did any data-parallel rank produce a gradient (MAX all-reduce over the reduce-scatter and,
+    under HSDP, replicate groups). All True when UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE=0 or no group exists."""
+    if not params or not _unused_vote_enabled():
+        return [True] * len(params)
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_initialized():
+        return [True] * len(params)
+    flags = []
+    for p in params:
+        unsharded = getattr(p, "_unsharded_param", None)
+        flags.append(
+            unsharded is not None
+            and (
+                unsharded.grad is not None
+                or getattr(p, "unsharded_accumulated_grad", None) is not None
+            )
+        )
+    device = getattr(group, "device", None) or torch.device("cpu")
+    used = torch.tensor(flags, dtype = torch.int32, device = device)
+    mesh = getattr(group, "mesh_info", None)
+    shard = getattr(mesh, "reduce_scatter_process_group", None) or getattr(
+        mesh, "shard_process_group", None
+    )
+    pgs = [pg for pg in (shard, getattr(mesh, "replicate_process_group", None)) if pg is not None]
+    if not pgs:
+        return [True] * len(params)
+    for pg in pgs:
+        dist.all_reduce(used, op = dist.ReduceOp.MAX, group = pg)
+    FSDP2_UNUSED_VOTES[0] += 1
+    return [bool(u) for u in used.tolist()]
+
+
+def _patch_zero_unused_expert_grads():
+    try:
+        FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
+    except Exception:
+        return False
+    original = getattr(FSDPParamGroup, "post_backward", None)
+    if original is None or getattr(original, "_unsloth_zero_unused_patched", False):
+        return original is not None
+
+    @functools.wraps(original)
+    def post_backward(self, *args, **kwargs):
+        if getattr(self, "_unsloth_zero_unused", False) and getattr(self, "reduce_grads", False):
+            params = list(getattr(self, "fsdp_params", ()))
+            # A param no rank routed keeps grad None (AdamW skips it, as in one process); the vote keeps ranks agreed.
+            used = _vote_used_params(self, params)
+            for p, routed in zip(params, used):
+                unsharded = getattr(p, "_unsharded_param", None)
+                if (
+                    unsharded is None
+                    or not unsharded.requires_grad
+                    or unsharded.grad is not None
+                    or getattr(p, "unsharded_accumulated_grad", None) is not None
+                ):
+                    continue
+                if not routed:
+                    FSDP2_UNUSED_SKIPPED[0] += 1
+                    continue
+                unsharded.grad = torch.zeros_like(unsharded)
+                FSDP2_UNUSED_ZERO_FILLS[0] += 1
+        return original(self, *args, **kwargs)
+
+    post_backward._unsloth_zero_unused_patched = True
+    FSDPParamGroup.post_backward = post_backward
+    return True
+
+
 def _recompute_skips_input_cast(original):
     """torch < 2.13: FSDPState._pre_forward returns early for an activation-checkpoint recompute (training
     state PRE_BACKWARD) without the mixed precision cast of the forward inputs."""
@@ -1520,6 +2002,96 @@ def _large_root_embeddings(model, units, fraction):
         if sum(p.numel() for p in params) >= fraction * total:
             extra.append(module)
     return extra
+
+
+INPUT_EMBEDDING_SPLITS = [0]
+_SPLIT_COPY_ORIGINAL = "_unsloth_fsdp2_split_copy_original"
+
+
+def _split_input_embedding_requested(env_tristate):
+    forced = env_tristate("UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING")
+    if forced is not None:
+        return forced
+    # On by default: layer-major windows gather the split table once per step (see _layer_major_fsdp2).
+    return True
+
+
+def _trainable_input_embedding(model, units, fraction):
+    """The trainable, untied input embedding table (or PEFT's trained modules_to_save copy) in the root holding
+    >= `fraction` of all parameters, else None. The root stays gathered until the end of backward."""
+    if not fraction or fraction <= 0:
+        return None
+    embed, head = _io_embedding_modules(model)
+    if embed is None:
+        return None
+    candidates = [embed] if isinstance(embed, nn.Embedding) else []
+    if not candidates:
+        candidates = [
+            m
+            for m in embed.modules()
+            if isinstance(m, nn.Embedding)
+            and any(True for _ in m.parameters())
+            and all(p.requires_grad for p in m.parameters())
+        ]
+        if len(candidates) != 1:
+            return None
+    table = candidates[0]
+    params = list(table.parameters())
+    if [n for n, _ in table.named_parameters()] != ["weight"] or not params[0].requires_grad:
+        return None  # the unit skips its backward gather, so it may hold nothing but the table
+    if any(
+        type(p).__name__ == "DTensor" or isinstance(p, nn.parameter.UninitializedParameter)
+        for p in params
+    ):
+        return None  # tensor parallel (vocab parallel) or unmaterialized tables keep today's root placement
+    own = {id(p) for p in params}
+    for u in units:
+        if any(id(p) in own for p in u.parameters()):
+            return None
+    if head is not None and any(id(p) in own for p in head.parameters()):
+        return None  # tied: lm_head runs first in backward from the root
+    owners = {}
+    for module in model.modules():
+        for p in module.parameters(recurse = False):
+            if id(p) in own:
+                owners.setdefault(id(p), set()).add(id(module))
+    if any(len(v) > 1 for v in owners.values()):
+        return None
+    total = sum(p.numel() for p in model.parameters())
+    if total == 0 or sum(p.numel() for p in params) < fraction * total:
+        return None
+    return table
+
+
+def _maybe_row_shard_input_embedding(table, mesh, mp_policy, config):
+    """Row-shard the split input embedding when requested; every rank must decide alike (collectives)."""
+    from .fsdp2_row_embedding import (
+        install_row_sharded_embedding,
+        row_sharded_embedding_problem,
+        row_sharded_embedding_requested,
+    )
+
+    if not row_sharded_embedding_requested():
+        return False
+    # Partial offload keeps this unit on the GPU; unreadable FSDP2 state counts as offloaded.
+    params = [p for g in _param_groups_or_empty(table) for p in getattr(g, "fsdp_params", ())]
+    offloaded = bool(config.cpu_offload) and (
+        not params or any(getattr(p, "offload_to_cpu", True) for p in params)
+    )
+    problem = row_sharded_embedding_problem(table, mesh, cpu_offload = offloaded)
+    if problem is not None:
+        _print_rank0(
+            f"Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored for the input embedding: {problem}."
+        )
+        return False
+    lo, hi = install_row_sharded_embedding(
+        table, mesh, param_dtype = getattr(mp_policy, "param_dtype", None)
+    )
+    _print_rank0(
+        "Unsloth: native FSDP2 serves the trainable input embedding from each rank's rows (row sharded): no "
+        "whole-table all-gather in forward and no whole-table gradient in backward."
+    )
+    return True
 
 
 def _io_embedding_modules(model):
@@ -1657,7 +2229,36 @@ def _is_torchao_float8_weight(t):
     return not hasattr(type(t), "fsdp_pre_all_gather")
 
 
-def _float8_params(model):
+def _float8_stored_bytes(p):
+    from .fsdp2_perf import _float8_stored_bytes as stored
+    return stored(p)
+
+
+def _shard_world(mesh):
+    try:
+        return mesh.size(mesh.ndim - 1) if getattr(mesh, "ndim", 1) > 1 else mesh.size()
+    except Exception:
+        return 1
+
+
+def _shardable_float8_tensors(model, fp8, units, world):
+    """Shardable float8 params in resharding units; a unit kept gathered would only add the all-gather."""
+    fp8 = [p for p in fp8 if _is_torchao_float8_weight(p)]
+    if not fp8 or world <= 1:
+        return set()
+    try:
+        from .fsdp2_float8 import float8_shard_problem
+    except Exception:
+        return set()
+    inside = set()
+    for u in units:
+        if getattr(u, "_unsloth_reshard_after_forward", True) is False:
+            continue
+        inside.update(id(p) for p in u.parameters())
+    return {p for p in fp8 if id(p) in inside and float8_shard_problem(p, world) is None}
+
+
+def _float8_params(model, quiet = False):
     """FP8 weights: FSDP2's mixed precision would cast them to the gather dtype (a floating dtype), dropping
     the scale semantics, and a torchao Float8Tensor (load_in_fp8) cannot be sharded at all. Frozen ones stay
     replicated (every rank loads the same weights); trainable ones are refused."""
@@ -1675,10 +2276,10 @@ def _float8_params(model):
             f"Unsloth: native FSDP2 cannot shard trainable float8 parameters (e.g. {trainable[0]}); FSDP2's "
             "gather would cast them. Train LoRA on a frozen FP8 base, or load in 16-bit."
         )
-    if found:
+    if found and not quiet:
         _print_rank0(
             f"Unsloth: native FSDP2 keeps {len(found)} frozen float8 weights replicated (FSDP2 would cast them "
-            "to the gather dtype, or cannot shard torchao's Float8Tensor)."
+            "to the gather dtype, or cannot shard them)."
         )
     return {p for _, p in found}
 
@@ -1766,6 +2367,60 @@ def _agree_over_ranks(
     t = torch.tensor([1 if f else 0 for f in flags], dtype = torch.int32, device = device)
     ranks = mesh_all_reduce(t, mesh, dist)
     return [int(v) == ranks for v in t.tolist()]
+
+
+def _auto_cpu_offload_units(
+    model,
+    units,
+    layout,
+    ignored,
+    device,
+    dist,
+    mesh,
+    config_mesh,
+    param_dtype,
+    unit_reshard = None,
+    prefetch = (0, 0),
+    on_cpu = (),
+    optim = None,
+):
+    from .fsdp2_perf import auto_cpu_offload_units, optimizer_state_bytes
+
+    def agree(n):
+        t = torch.tensor([int(n)], dtype = torch.int64, device = device)
+        if config_mesh is None:
+            dist.all_reduce(t, op = dist.ReduceOp.MAX)
+        else:
+            for dim in range(config_mesh.ndim):
+                dist.all_reduce(t, op = dist.ReduceOp.MAX, group = config_mesh.get_group(dim))
+        return int(t.item())
+
+    world = mesh.size(mesh.ndim - 1) if mesh is not None else dist.get_world_size()
+    n, total, budget = auto_cpu_offload_units(
+        model,
+        units,
+        layout,
+        ignored,
+        device,
+        world,
+        param_dtype,
+        agree,
+        unit_reshard,
+        prefetch,
+        on_cpu,
+        optim,
+    )
+    budget_note = (
+        "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
+    )
+    if optimizer_state_bytes(model, optim) is not None:
+        budget_note += f", {optim} state"
+    _print_rank0(
+        "Unsloth: native FSDP2 CPU offload auto: "
+        + (f"the last {n} of {total} blocks" if n is not None else "every block and the root")
+        + f" ({budget_note}; UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION scales it)."
+    )
+    return n
 
 
 def _io_tables_agreed(
@@ -1890,6 +2545,10 @@ def _place_replicated(params, device):
                 f"{p.device}, not {device}. Load the model onto each rank's device first."
             )
         p.data = p.data.to(device)
+        if not (p.is_floating_point() or p.is_complex()):
+            for key, value in list(p.__dict__.items()):
+                if isinstance(value, torch.Tensor) and value.device != device:
+                    setattr(p, key, value.to(device))
         moved += 1
     return moved
 
@@ -1950,6 +2609,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             "wrap it again."
         )
     config = config or FSDP2Config.from_env()
+    # Scored outside lm_head.forward, where FSDP2 doesn't gather it: shard it dense.
+    for module in model.modules():
+        if getattr(module, "_unsloth_packed_lm_head", False):
+            from .gguf_packed_head import densify_packed_output_head
+            densify_packed_output_head(module, reason = "FSDP2 shards it")
     if config.units is not None:
         # Sharing is checked once the replicated set is known (ignored and, if replicated, frozen params).
         check_shard_units(model, list(config.units), ignored_params = None)
@@ -1998,6 +2662,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "weights (fast_inference), so sharding them would copy them, not free them."
             )
     device = _shard_device(model, config.device)
+    _refuse_gloo_gpu_on_windows_rocm(device, config.backend)
     dist = _ensure_process_group(device, config.backend, config.timeout)
     if device.type == "cuda":
         torch.cuda.set_device(device)
@@ -2014,7 +2679,9 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     offload_policy = None
     if config.cpu_offload:
         CPUOffloadPolicy = _fsdp_attr("CPUOffloadPolicy")
-        offload_policy = CPUOffloadPolicy(pin_memory = device.type == "cuda")
+        offload_policy = CPUOffloadPolicy(pin_memory = _offload_pin_memory(config, device))
+        if device.type == "cuda":
+            _install_offload_step_threads(None, True)  # also an optimizer built outside the Trainer
     from .fsdp2_perf import (
         _env_tristate,
         plan_fsdp2_layout,
@@ -2044,23 +2711,30 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         layout.replicate_frozen = False
         layout.root_only = False
         layout.reasons.append("replicate_frozen=False (fully_shard has no ignored_params)")
-    from .fsdp2_reduce import half_transport_enabled
+    from .fsdp2_reduce import half_transport_mode
 
-    # The opt-in 16-bit reduce transport changes which collective runs, so its switch rides this agreement.
-    layout.fits, layout.replicate_frozen, layout.root_only, layout.prefetch, half_transport = (
-        _agree_over_ranks(
-            dist,
-            device,
-            [
-                layout.fits,
-                layout.replicate_frozen,
-                layout.root_only,
-                layout.prefetch,
-                half_transport_enabled(),
-            ],
-            config.mesh,
-        )
+    transport_mode = half_transport_mode()
+    (
+        layout.fits,
+        layout.replicate_frozen,
+        layout.root_only,
+        layout.prefetch,
+        transport_allowed,
+        transport_forced,
+    ) = _agree_over_ranks(
+        dist,
+        device,
+        [
+            layout.fits,
+            layout.replicate_frozen,
+            layout.root_only,
+            layout.prefetch,
+            transport_mode != "off",
+            transport_mode == "on",
+        ],
+        config.mesh,
     )
+    half_transport = "on" if transport_forced else ("auto" if transport_allowed else "off")
     # reshard_after_forward is derived from `fits` (when not set by config / env): derive it again from
     # the agreed value, or a rank that fit alone keeps its blocks gathered while the others reshard, and
     # their backward collectives no longer match.
@@ -2088,11 +2762,35 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         if config.units is None
         else []
     )
+    input_table = None
+    if (
+        config.units is None
+        and not layout.root_only
+        and pp_stage is None
+        and layout.reshard_after_forward
+        and _split_input_embedding_requested(_env_tristate)
+    ):
+        input_table = _trainable_input_embedding(
+            model, units + extra_units, config.split_large_root_embeddings
+        )
+        if input_table is not None:
+            extra_units = [*extra_units, input_table]
+            embed = _io_embedding_modules(model)[0]
+            if embed is not input_table:
+                # Frozen modules_to_save original: _mostly_trainable_units must not count it against the root.
+                # Marked on the module since fully_shard replaces the parameter objects.
+                for m in embed.modules():
+                    params = list(m.parameters(recurse = False))
+                    if params and not any(p.requires_grad for p in params):
+                        m.__dict__[_SPLIT_COPY_ORIGINAL] = True
+    # io tables stay whole unless offload is "all"; "auto" may offload all, so split tables stay offloaded.
+    root_offloaded = config.cpu_offload and config.cpu_offload_units is None
+    split_offloaded = config.cpu_offload and not isinstance(config.cpu_offload_units, int)
     frozen_split = []
     if (
         extra_units
         and config.shard_frozen is not True
-        and not config.cpu_offload
+        and not split_offloaded
         and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not False
         and _supports_ignored_params(fully_shard)
     ):
@@ -2110,7 +2808,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         and not layout.root_only
         and not layout.replicate_frozen
         and config.shard_frozen is not True
-        and not config.cpu_offload
+        and not root_offloaded
         and pp_stage is None
         and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not False
         and _supports_ignored_params(fully_shard)
@@ -2170,7 +2868,8 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             can_ignore = config.replicate_minority_dtype and _supports_ignored_params(fully_shard),
         )
         ignored = set(ignored)
-        ignored.update(_float8_params(model))
+        float8 = _float8_params(model, quiet = True)
+        ignored.update(float8)
         int8 = _int8_params(model)
         if int8 and not _supports_ignored_params(fully_shard):
             raise RuntimeError(
@@ -2179,6 +2878,97 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "Upgrade torch, or load the model in 4-bit or 16-bit."
             )
         ignored.update(int8)
+        packed = _integer_coded_params(model)
+        if packed and not _supports_ignored_params(fully_shard):
+            raise RuntimeError(
+                "Unsloth: native FSDP2 keeps packed (NVFP4 / MXFP8 / MXFP4 / GGUF) weights replicated, "
+                f"which needs torch with fully_shard(ignored_params) (2.7+); this is torch {torch.__version__}. "
+                "Upgrade torch, or load the model in 16-bit or bitsandbytes 4-bit."
+            )
+        PACKED_SHARD_STATS.update(params = 0, bytes = 0)
+        shard_packed = _shard_packed_requested()
+        gguf_decided = set()
+        released_packed = set()
+        if shard_packed is not False and not layout.replicate_frozen and not layout.root_only:
+            # Frozen FP8 weights are packed codes too (their float8 scales ride along).
+            fp8 = {p for p in float8 if not p.requires_grad}
+            torchao_fp8 = _shardable_float8_tensors(
+                model, fp8, units + list(extra_units), _shard_world(mesh)
+            ) - set(config.ignored_params or ())
+            if config.shard_placement_fn is not None:
+                # ShardableFloat8Tensor only splits dim 0.
+                torchao_fp8 = {
+                    p for p in torchao_fp8 if getattr(config.shard_placement_fn(p), "dim", 0) == 0
+                }
+            fp8 = {p for p in fp8 if not _is_torchao_float8_weight(p)}
+            candidates = packed | fp8
+            if shard_packed is None:
+                # Chunks a sharded load kept are sharded whatever the estimate: decide (and count) the rest.
+                preloaded = {p for p in candidates if p.__dict__.get("_unsloth_fsdp2_pending")}
+                gguf, gguf_decided = _gguf_packed_shard_by_capacity(
+                    model,
+                    candidates - preloaded,
+                    (ignored | packed | set(tables)) - preloaded,
+                    units + list(extra_units),
+                    device,
+                    dist,
+                    mesh,
+                    config.mesh,
+                    param_dtype,
+                    off_device = {id(p) for m in cpu_tables for p in m.parameters()},
+                    extra = torchao_fp8,
+                )
+                candidates = {
+                    p for p in candidates if p in gguf or p.__dict__.get("_unsloth_fsdp2_pending")
+                }
+                torchao_fp8 = {p for p in torchao_fp8 if p in gguf}
+            if torchao_fp8:
+                from .fsdp2_float8 import make_float8_shardable
+
+                nbytes = sum(_float8_stored_bytes(p) or 0 for p in torchao_fp8)
+                make_float8_shardable(model, torchao_fp8)
+                ignored.difference_update(torchao_fp8)
+                announce = not torchao_fp8 <= gguf_decided
+                # Drop every reference to the old parameters: each holds its whole codes until wrapped.
+                gguf_decided = gguf_decided - torchao_fp8
+                float8 = float8 - torchao_fp8
+                gguf = None
+                if announce:
+                    _print_rank0(
+                        f"Unsloth: native FSDP2 shards {len(torchao_fp8)} frozen load_in_fp8 weights "
+                        f"({nbytes / 2**30:.2f} GiB) over the ranks, gathered code for code per unit "
+                        "(UNSLOTH_FSDP2_SHARD_PACKED=0 keeps them replicated)."
+                    )
+                torchao_fp8 = set()  # drop the old parameter objects: they hold the whole codes
+            sharded_packed = _shardable_packed_params(model, candidates, units + list(extra_units))
+            if sharded_packed:
+                from .fsdp2_qlora import nonfloat_param_guard
+
+                _mark_packed_for_sharding(sharded_packed)
+                _drop_packed_state_caches(model, sharded_packed)
+                released_packed = sharded_packed & _gguf_packed_codes(model)
+                stack.enter_context(nonfloat_param_guard())
+                packed = packed - sharded_packed
+                ignored.difference_update(sharded_packed)
+                if not sharded_packed <= gguf_decided:
+                    _print_rank0(
+                        f"Unsloth: native FSDP2 shards {len(sharded_packed)} frozen packed weights "
+                        f"({PACKED_SHARD_STATS['bytes'] / 2**30:.2f} GiB) over the ranks "
+                        "gathered byte for byte per unit (UNSLOTH_FSDP2_SHARD_PACKED=0 keeps them replicated)."
+                    )
+        float8 = {p for p in float8 if p in ignored}
+        if float8:
+            _print_rank0(
+                f"Unsloth: native FSDP2 keeps {len(float8)} frozen float8 weights replicated (FSDP2 would cast "
+                "them to the gather dtype, or cannot shard them)."
+            )
+        float8 = set()
+        if packed - gguf_decided:
+            _print_rank0(
+                f"Unsloth: native FSDP2 keeps {len(packed - gguf_decided)} frozen packed (integer-coded) weights "
+                "replicated (UNSLOTH_FSDP2_SHARD_PACKED=1 shards them where a unit reshards after forward)."
+            )
+        ignored.update(packed)
         ignored.update(
             tables
         )  # frozen lookup tables: whole on every rank, never sharded / gathered / reduced
@@ -2215,6 +3005,23 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     f"parameters replicated; this is torch {torch.__version__}."
                 )
             _place_replicated([p for p in replicated if id(p) not in on_cpu], device)
+        offload_units = config.cpu_offload_units if config.cpu_offload else None
+        if offload_units == "auto":
+            offload_units = _auto_cpu_offload_units(
+                model,
+                units,
+                layout,
+                ignored,
+                device,
+                dist,
+                mesh,
+                config.mesh,
+                param_dtype,
+                config.unit_reshard_after_forward,
+                (config.forward_prefetch or 0, config.backward_prefetch or 0),
+                on_cpu = {id(p) for m in cpu_tables for p in m.parameters()},
+                optim = config.optim,
+            )
         wrapped = shard_model_layout(
             model,
             units,
@@ -2222,9 +3029,12 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             layout,
             mesh = mesh,
             offload_policy = offload_policy,
+            offload_units = offload_units,
             ignored_params = ignored,
             extra_units = extra_units,
-            fully_shard_fn = functools.partial(_fully_shard, fully_shard),
+            fully_shard_fn = _releasing_packed(
+                functools.partial(_fully_shard, fully_shard), model, released_packed
+            ),
             reshard_last_block = config.reshard_last_block,
             unit_reshard_after_forward = config.unit_reshard_after_forward,
             forward_prefetch = config.forward_prefetch,
@@ -2246,7 +3056,9 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             and hasattr(model, "_set_unshard_async_op")
         ):
             # FSDP2's own all-gather stream pool cannot reuse compute-stream frees (OOMed a T4): gather on the
-            # current stream and keep overlap via explicit one-ahead prefetch.
+            # current stream and keep overlap via explicit prefetch. Two units ahead: one ahead left the PCIe
+            # all-gathers exposed on 2x T4 (Qwen3-8B 16-bit LoRA sharded: 21.0 -> 19.3 s/step at two, +0.36 GiB).
+            # UNSLOTH_FSDP2_PREFETCH_FWD / _BWD set the depths (1 = the previous one-ahead prefetch).
             model._set_unshard_async_op(True)
             if (
                 len(wrapped) > 1
@@ -2254,8 +3066,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 and not config.backward_prefetch
                 and not layout.prefetch
             ):
-                from .fsdp2_perf import apply_fsdp2_prefetch
-                apply_fsdp2_prefetch(wrapped, forward_depth = 1, backward_depth = 1)
+                from .fsdp2_perf import apply_fsdp2_prefetch, sharded_prefetch_depths
+                forward_depth, backward_depth = sharded_prefetch_depths()
+                apply_fsdp2_prefetch(
+                    wrapped, forward_depth = forward_depth, backward_depth = backward_depth
+                )
         model._unsloth_reshard_after_forward = False
     setattr(model, _NATIVE_FLAG, True)
     for param in model.parameters():
@@ -2267,24 +3082,53 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     model._unsloth_fsdp2_blocks = len(wrapped)
     model._unsloth_fsdp2_units = wrapped
     model._unsloth_fsdp2_extra_units = [u for u in extra_units if isinstance(u, FSDPModule)]
+    if (input_table is None or not isinstance(input_table, FSDPModule)) and _env_tristate(
+        "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING"
+    ):
+        _print_rank0(
+            "Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored: the model has no trainable, untied input "
+            "embedding in its own unit (sharded layout, UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING not 0)."
+        )
+    if input_table is not None and isinstance(input_table, FSDPModule):
+        input_table.__dict__["_unsloth_fsdp2_input_embedding_unit"] = True
+        if hasattr(input_table, "set_unshard_in_backward"):
+            # Embedding backward needs only ids + output grad (torchtitan's tok_embeddings).
+            input_table.set_unshard_in_backward(False)
+        INPUT_EMBEDDING_SPLITS[0] += 1
+        _maybe_row_shard_input_embedding(input_table, mesh, mp_policy, config)
     model._unsloth_fsdp2_root_only = layout.root_only
     if config.wrap_generate and pp_stage is None:  # a pipeline stage refuses generate itself
         _wrap_generate(model)
     model._unsloth_fsdp2_mp_policy = mp_policy
+    _wrap_zero_grad(model)
     model._unsloth_fsdp2_replicated = sum(1 for p in model.parameters() if p in replicated)
     # The replicated-gradient average and the media agreement run over this mesh's ranks only.
     model.__dict__["_unsloth_fsdp2_mesh"] = mesh
     _post_shard(model, units, device, root_only = layout.root_only)
+    if device.type != "cpu":
+        from .fsdp2_half_gather import install_half_gather
+        model._unsloth_fsdp2_half_gather = install_half_gather(
+            model,
+            param_dtype,
+            agree = lambda flag: _agree_over_ranks(dist, device, [flag], config.mesh)[0],
+        )
+        if model._unsloth_fsdp2_half_gather:
+            _print_rank0(
+                f"Unsloth: native FSDP2 all-gathers {model._unsloth_fsdp2_half_gather} float32 decoder Linear "
+                "weights as float16 under float16 autocast (half the bytes, bitwise the same training); "
+                "UNSLOTH_FSDP2_HALF_GATHER=0 turns it off."
+            )
+    _patch_accumulated_grad_guard()
+    _patch_mixed_dtype_accumulation_guard()
+    _mark_expert_groups(model)  # before half transport binds group.post_backward per instance
     from .fsdp2_reduce import install_half_transport_reduce
 
-    # Opt-in: 16-bit grads cross the wire and add in float32 (half the bytes); off by default.
     model._unsloth_fsdp2_half_transport = install_half_transport_reduce(
         [*wrapped, *model._unsloth_fsdp2_extra_units, model], enabled = half_transport
     )
     from .fsdp2_vision import install_vision_dummy
 
     install_vision_dummy(model)  # mixed image / text ranks
-    _patch_accumulated_grad_guard()
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
@@ -2302,6 +3146,10 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     note = ""
     if qlora is not None:
         note = f", {qlora.get('params4bit', 0)} 4-bit weights packed as {'/'.join(qlora.get('storage', []))}"
+    model._unsloth_fsdp2_cpu_offload_units = offload_units if config.cpu_offload else None
+    if config.cpu_offload and offload_units is not None:
+        offloaded = min(len(wrapped), offload_units) if not layout.root_only else 0
+        note += f", CPU offload of the last {offloaded} of {len(wrapped)} blocks (the rest and the root on the GPU)"
     if layout.fits:
         shape = (
             "trainable params in one root unit"
@@ -2501,6 +3349,9 @@ def native_full_state_dict(
         state = get_model_state_dict(model, options = options)
     if writer_rank != 0:
         state = _gather_to_writer(state, writer_rank)
+    from .fsdp2_float8 import plain_float8_state
+
+    state = plain_float8_state(state)
     if not trainable_only:
         # The tables, read from their own files where the full state dict is (never gathered): the writer, or
         # every rank without cpu_offload (full_state_dict then returns the whole state everywhere).
@@ -3241,6 +4092,9 @@ def _mostly_trainable_units(model):
         for child in unit.modules():
             if child is not unit and isinstance(child, FSDPModule):
                 nested.update(id(p) for p in child.parameters())
+        for child in unit.modules():
+            if child.__dict__.get(_SPLIT_COPY_ORIGINAL, False):
+                nested.update(id(p) for p in child.parameters(recurse = False))
         trainable = frozen = 0
         for p in unit.parameters():
             if id(p) in nested:
@@ -3253,6 +4107,167 @@ def _mostly_trainable_units(model):
         if trainable and trainable * 2 >= frozen:
             found.append(unit)
     return found
+
+
+def _fsdp_states(model):
+    seen, states = set(), []
+    for module in model.modules():
+        get = getattr(module, "_get_fsdp_state", None)
+        if get is None:
+            continue
+        try:
+            state = get()
+        except Exception:
+            continue
+        if state is not None and id(state) not in seen:
+            seen.add(id(state))
+            states.append(state)
+    return states
+
+
+def _groups_of(state):
+    groups = getattr(state, "_fsdp_param_groups", None)
+    if groups is None:  # torch <= 2.9: one group per state
+        group = getattr(state, "_fsdp_param_group", None)
+        groups = [] if group is None else [group]
+    return list(groups)
+
+
+def _idle_state():
+    try:
+        return _fsdp_private("_fsdp_common").TrainingState.IDLE
+    except Exception:
+        return None
+
+
+def _iteration_dirty(model):
+    """True when an aborted forward / backward left FSDP2 mid-iteration."""
+    idle = _idle_state()
+    for state in _fsdp_states(model):
+        ctx = getattr(state, "_state_ctx", None)
+        if ctx is not None and (
+            getattr(ctx, "post_backward_final_callback_queued", False)
+            or getattr(ctx, "iter_forward_root", None) is not None
+        ):
+            return True
+        for group in _groups_of(state):
+            if idle is not None and getattr(group, "_training_state", idle) != idle:
+                return True
+            for fsdp_param in getattr(group, "fsdp_params", ()):
+                if getattr(fsdp_param, "unsharded_accumulated_grad", None) is not None:
+                    return True
+                unsharded = getattr(fsdp_param, "_unsharded_param", None)
+                if getattr(unsharded, "grad", None) is not None:
+                    return True
+    return False
+
+
+def _reset_native_iteration(model):
+    """Drop an abandoned gradient accumulation window. Otherwise the root stays gathered (zero_grad
+    misses the sharded grads) and partial unsharded grads are reduced into the next step. torch's
+    reset_iter_state leaves those grads in place, so they are freed here too."""
+    states = _fsdp_states(model)
+    if not states:
+        return False
+    root = states[0]
+    reset = getattr(root, "_reset_iter_state", None)
+    done = False
+    if callable(reset) and _TORCH_RESET_ITER_STATE:
+        try:
+            reset()
+            done = True
+        except Exception:
+            done = False
+    idle = _idle_state()
+    for state in states:
+        if not done:
+            modules_to_run = getattr(state, "_modules_to_run_forward", None)
+            if modules_to_run is not None:
+                modules_to_run.clear()
+            if idle is not None:
+                state._training_state = idle
+        for group in _groups_of(state):
+            for fsdp_param in getattr(group, "fsdp_params", ()):
+                try:
+                    fsdp_param.unsharded_accumulated_grad = None
+                except AttributeError:  # torch 2.15+: a read-only view of the unsharded grad
+                    pass
+                unsharded = getattr(fsdp_param, "_unsharded_param", None)
+                if unsharded is not None:
+                    unsharded.grad = None
+            if done:
+                continue
+            gathered = getattr(group, "_all_gather_result", None)
+            work = getattr(gathered, "all_gather_work", None)
+            if callable(getattr(work, "wait", None)):
+                try:
+                    work.wait()  # an in-flight all-gather must not write into freed memory
+                except Exception:
+                    pass
+            for name in ("_all_gather_result", "_post_reduce_event", "_partial_reduce_output"):
+                if hasattr(group, name):
+                    setattr(group, name, None)
+            post_forward = getattr(group, "_post_forward_indices", None)
+            if post_forward is not None:
+                post_forward.clear()
+            if idle is not None:
+                group._training_state = idle
+            to_sharded = getattr(group, "_to_sharded", None)
+            try:
+                to_sharded() if callable(to_sharded) else group.reshard()
+            except Exception:
+                pass
+    if not done:
+        ctx = getattr(root, "_state_ctx", None)
+        if ctx is not None:
+            ctx.iter_forward_root = None
+            ctx.post_backward_final_callback_queued = False
+        comm = getattr(root, "_comm_ctx", None)
+        order = getattr(comm, "post_forward_order", None)
+        if order is not None:
+            order.clear()
+    FSDP2_GA_RESETS[0] += 1
+    return True
+
+
+# torch >= 2.13 ships FSDPModule.reset_iter_state; False forces the manual path (tests).
+_TORCH_RESET_ITER_STATE = True
+FSDP2_GA_RESETS = [0]
+
+
+def _wrap_zero_grad(model):
+    """zero_grad after an aborted step (auto_find_batch_size retry, caught error) resets it first.
+    Patched on the root's per-class FSDP subclass, native roots only."""
+    cls = type(model)
+    original = cls.zero_grad
+    if not getattr(original, _PATCHED, False):
+
+        @functools.wraps(original)
+        def zero_grad(self, *args, **kwargs):
+            if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
+                _reset_native_iteration(self)
+            return original(self, *args, **kwargs)
+
+        setattr(zero_grad, _PATCHED, True)
+        cls.zero_grad = zero_grad
+    # unsloth_zoo fast_grad_params binds an instance zero_grad on loaded models, shadowing the class patch.
+    # Rebound as a method of model so deepcopy rebinds it to the copy instead of resetting the original.
+    bound = model.__dict__.get("zero_grad")
+    inner = getattr(bound, "__func__", None)
+    if (
+        inner is not None
+        and getattr(bound, "__self__", None) is model
+        and not getattr(inner, _PATCHED, False)
+    ):
+
+        @functools.wraps(inner)
+        def instance_zero_grad(self, *args, **kwargs):
+            if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
+                _reset_native_iteration(self)
+            return inner(self, *args, **kwargs)
+
+        setattr(instance_zero_grad, _PATCHED, True)
+        model.__dict__["zero_grad"] = types.MethodType(instance_zero_grad, model)
 
 
 @contextlib.contextmanager
@@ -3281,6 +4296,12 @@ def _no_grad_sync(model):
     model.__dict__["_unsloth_ga_no_sync"] = True  # fsdp2_save._fsdp_grad_sync_deferred
     try:
         yield
+    except BaseException:
+        try:
+            _reset_native_iteration(model)
+        except Exception:
+            pass
+        raise
     finally:
         model.__dict__.pop("_unsloth_ga_no_sync", None)
         model.set_requires_gradient_sync(True)
@@ -3476,6 +4497,9 @@ def _install_accelerate_hooks():
         if native:
             _refuse_untrusted_accelerator(self, [optimizer] if _native_optimizer(optimizer) else [])
             _refuse_bnb_optimizer_instance(optimizer)
+            from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
+
+            prepare_torchao_dtensor_optimizer(optimizer)
         if native and _mixed_param_groups(optimizer):
             if getattr(_inner_optimizer(optimizer), "state", None):
                 # Split drops per-parameter state; a mixed group breaks foreach / fused steps.
@@ -3596,6 +4620,40 @@ def _host_state_gatherable(optimizer):
             state[key] = value
 
 
+def _wait_packed_state(state):
+    """Rebuild each packed (torchao) state whose inner tensors the full gather left as unwaited
+    AsyncCollectiveTensors: nothing waits them, and torch.load(weights_only = True) refuses the file."""
+    try:
+        from torch.distributed._functional_collectives import AsyncCollectiveTensor
+    except ImportError:
+        return 0
+    rebuilt = 0
+    for entry in ((state or {}).get("state") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        for key, value in list(entry.items()):
+            flatten = getattr(value, "__tensor_flatten__", None)
+            if (
+                not isinstance(value, torch.Tensor)
+                or flatten is None
+                or isinstance(value, AsyncCollectiveTensor)
+            ):
+                continue
+            names, attributes = flatten()
+            inner = {name: getattr(value, name) for name in names}
+            if not any(isinstance(t, AsyncCollectiveTensor) for t in inner.values()):
+                continue
+            inner = {
+                name: t.wait() if isinstance(t, AsyncCollectiveTensor) else t
+                for name, t in inner.items()
+            }
+            entry[key] = type(value).__tensor_unflatten__(
+                inner, attributes, value.shape, value.stride()
+            )
+            rebuilt += 1
+    return rebuilt
+
+
 def native_save_optimizer(
     model,
     optimizer,
@@ -3613,10 +4671,9 @@ def native_save_optimizer(
     from .fsdp2_save import _dist, _wait_for_writer, mesh_writer_rank
 
     writer_rank = mesh_writer_rank(model)
-    export = contextlib.nullcontext()
-    if writer_rank == 0:
-        from .fsdp2_bnb_optim import full_cpu_state_export
-        export = full_cpu_state_export(optimizer)
+    from .fsdp2_bnb_optim import full_cpu_state_export
+
+    export = full_cpu_state_export(optimizer, writer_rank)
     with export, _host_state_gatherable(optimizer):
         state = get_optimizer_state_dict(
             model,
@@ -3627,6 +4684,7 @@ def native_save_optimizer(
         )
         if writer_rank != 0:
             state = _gather_to_writer(state, writer_rank)
+    _wait_packed_state(state)
     dist = _dist()
     if should_save is None or writer_rank != 0:
         # Only the sub-mesh writer holds the state; a global-rank-0 should_save would write nothing.
@@ -3653,6 +4711,141 @@ def native_save_optimizer(
     return state
 
 
+def _has_shardable_optimizer_state(state):
+    """True if any per-parameter tensor is non-scalar (Adam moments, SGD momentum); `step` stays whole."""
+    for entry in (state.get("state") or {}).values():
+        values = entry.values() if isinstance(entry, dict) else (entry,)
+        if any(isinstance(v, torch.Tensor) and v.dim() > 0 for v in values):
+            return True
+    return False
+
+
+def _dense_packed_moments(state):
+    """(copy of `state` with packed (torchao) moments as float32, {name: {key: packed}})."""
+    entries = state.get("state") if isinstance(state, dict) else None
+    if not isinstance(entries, dict):
+        return state, {}
+    from .portable_resume import _dense
+
+    out, packed = None, {}
+    for name, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        for key, value in entry.items():
+            if not isinstance(value, torch.Tensor) or type(value) is torch.Tensor:
+                continue
+            dense = _dense(value)
+            if dense is value:
+                continue
+            if out is None:
+                out = dict(entries)
+            if out[name] is entry:
+                out[name] = dict(entry)
+            out[name][key] = dense
+            packed.setdefault(name, {})[key] = value
+    return (state if out is None else {**state, "state": out}), packed
+
+
+def _restore_packed_slices(root, optimizer, packed):
+    """Copy this rank's Shard(0) slice of each saved packed moment into its packed state: requantizing the
+    float32 copy moves the block scales. States torchao keeps float32 here keep the float32 load."""
+    if not packed:
+        return 0
+    from torch.distributed.tensor import DTensor
+
+    try:
+        from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+    except ImportError:
+        return 0
+    params = {}
+    for name, param in root.named_parameters(remove_duplicate = False):
+        params.setdefault(_clean_fqn(name), param)
+    restored = 0
+    for name, saved in packed.items():
+        param = params.get(name)
+        entry = optimizer.state.get(param) if param is not None else None
+        if not entry:
+            continue
+        for key, whole in saved.items():
+            target = entry.get(key)
+            local = target.to_local() if isinstance(target, DTensor) else target
+            if type(local) is not type(whole) or not hasattr(local, "__tensor_flatten__"):
+                continue
+            piece = whole
+            if isinstance(param, DTensor):
+                if not all(p.is_replicate() or p.is_shard(0) for p in param.placements):
+                    continue
+                shape, offset = compute_local_shape_and_global_offset(
+                    param.shape, param.device_mesh, param.placements
+                )
+                try:
+                    piece = whole[offset[0] : offset[0] + shape[0]]
+                except ValueError:  # not on a quantization block boundary
+                    continue
+            names, _ = local.__tensor_flatten__()
+            if any(getattr(local, n).shape != getattr(piece, n).shape for n in names):
+                continue
+            with torch.no_grad():
+                for n in names:
+                    getattr(local, n).copy_(getattr(piece, n))
+            restored += 1
+    return restored
+
+
+def _tensor_devices(values):
+    return {
+        v.device
+        for v in values
+        if isinstance(v, torch.Tensor) and v.dim() > 0 and v.device.type != "meta"
+    }
+
+
+def _distribute_like(value, target):
+    if not isinstance(value, torch.Tensor):
+        return value
+    if value.dim() == 0:
+        return value.cpu()
+    if target is None or not isinstance(target, torch.Tensor):
+        return value
+    from torch.distributed.tensor import DTensor, distribute_tensor
+
+    if isinstance(target, DTensor):
+        if isinstance(value, DTensor):
+            return value
+        return distribute_tensor(
+            value.detach().to(target.to_local().device), target.device_mesh, target.placements
+        )
+    return value.detach().to(target.device)
+
+
+def _model_tensors_by_fqn(root):
+    out = {}
+    for name, value in root.named_parameters(remove_duplicate = False):
+        out.setdefault(_clean_fqn(name), value)
+    for name, value in root.named_buffers(remove_duplicate = False):
+        out.setdefault(_clean_fqn(name), value)
+    return out
+
+
+def _mixed_device_model(root):
+    tensors = _model_tensors_by_fqn(root)
+    return tensors if len(_tensor_devices(tensors.values())) > 1 else None
+
+
+def _mixed_device_optimizer_state(root, optimizer):
+    from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
+
+    local = get_optimizer_state_dict(
+        root, optimizer, options = StateDictOptions(full_state_dict = False)
+    )
+    values = [
+        v
+        for entry in (local.get("state") or {}).values()
+        for v in (entry.values() if isinstance(entry, dict) else (entry,))
+    ]
+    return local if len(_tensor_devices(values)) > 1 else None
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -3673,26 +4866,105 @@ def native_load_optimizer(model, optimizer, path_or_state):
     inner = _inner_optimizer(optimizer)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
     state = as_named_state(root, inner, state)
+    # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
+    state, packed = _dense_packed_moments(state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
+    # Nothing to shard: torch's full-state load raises "Expected device to be set"; load it as local state.
+    full = _has_shardable_optimizer_state(state)
     # Torch refuses trainable params without state; requires_grad off keeps them stateless.
     try:
         for param in unstepped:
             param.requires_grad_(False)
+        local = _mixed_device_optimizer_state(root, inner) if full else None
+        if local is not None:
+            # torch's full load puts the whole state on one device: place each tensor like its local counterpart.
+            local_state = local.get("state") or {}
+            params = _model_tensors_by_fqn(root)
+
+            def _like(fqn, key, value):
+                # A saved key the fresh state lacks (AMSGrad's max_exp_avg_sq resumed with amsgrad = False):
+                # placed like a same-shape moment or the parameter, as _match_saved_optimizer_keys does.
+                entry = local_state.get(fqn) or {}
+                if key in entry or not isinstance(value, torch.Tensor) or value.dim() == 0:
+                    return entry.get(key)
+                return next(
+                    (
+                        t
+                        for t in (*entry.values(), params.get(fqn))
+                        if isinstance(t, torch.Tensor) and t.shape == value.shape
+                    ),
+                    None,
+                )
+
+            state = dict(state)
+            state["state"] = {
+                fqn: (
+                    {k: _distribute_like(v, _like(fqn, k, v)) for k, v in entry.items()}
+                    if isinstance(entry, dict)
+                    else entry
+                )
+                for fqn, entry in (state.get("state") or {}).items()
+            }
+            full = False
         set_optimizer_state_dict(
             root,
             inner,
             state,
-            options = StateDictOptions(full_state_dict = True),
+            options = StateDictOptions(full_state_dict = full),
         )
     finally:
         for param in unstepped:
             param.requires_grad_(True)
     for param in unstepped:
         inner.state.pop(param, None)
+    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
+
+    if _torchao_low_bit(inner):
+        # as_named_state dequantized torchao's moments: repack them, or it steps float32 Adam.
+        for param, entry in inner.state.items():
+            for key in _TORCHAO_MOMENTS.keys() & entry.keys():
+                value = entry[key]
+                if type(getattr(value, "_local_tensor", value)) is not torch.Tensor:
+                    continue
+                buffer = inner._new_buffer(param, _TORCHAO_MOMENTS[key])
+                if type(getattr(buffer, "_local_tensor", buffer)) is not torch.Tensor:
+                    buffer.copy_(value)
+                    entry[key] = buffer
+    _restore_packed_slices(root, inner, packed)
     _repack_legacy_lora_b_optimizer(inner)
     return state
+
+
+def _record_saved_group_origins(root, optimizer, state):
+    """Record each live group's saved group (by parameter name) for portable_resume.remap_scheduler_state."""
+    optimizer.__dict__.pop("_unsloth_portable_groups", None)
+    saved = state.get("param_groups") if isinstance(state, dict) else None
+    if not isinstance(saved, list) or not saved:
+        return None
+    group_of = {}
+    for index, group in enumerate(saved):
+        params = group.get("params") if isinstance(group, dict) else None
+        for name in params or []:
+            if isinstance(name, str):
+                group_of.setdefault(name, index)
+    if not group_of:
+        return None
+    names = {}
+    for name, param in root.named_parameters(remove_duplicate = False):
+        names.setdefault(id(param), []).append(_clean_fqn(name))
+    origin = []
+    for group in optimizer.param_groups:
+        index = next(
+            (group_of[n] for p in group["params"] for n in names.get(id(p), ()) if n in group_of),
+            None,
+        )
+        if index is None:
+            return None
+        origin.append(index)
+    optimizer.__dict__["_unsloth_portable_groups"] = (origin, len(saved))
+    return origin
 
 
 def _unstepped_optimizer_params(root, optimizer, state):
@@ -3750,23 +5022,30 @@ def _is_dcp_dir(path):
 
 
 def _dcp_group(root):
-    """(process group for torch.distributed.checkpoint, usable): the world (None) when the model's mesh
-    spans it, the mesh's own group for a 1-D sub-mesh. A multi-dimensional sub-mesh has no single
-    group, so the sharded paths are not used for it."""
+    """(DCP process group, usable): world (None) when all parameter meshes together span it, the group of
+    a 1-D sub-mesh holding every mesh, else unusable. FSDP2 x TP mixes dp and dp x tp meshes."""
     import torch.distributed as dist
 
     if not (dist.is_available() and dist.is_initialized()):
         return None, False
     from torch.distributed.tensor import DTensor
 
-    mesh = next(
-        (p.device_mesh for p in root.parameters() if isinstance(p, DTensor)),
-        None,
-    )
-    if mesh is None or mesh.size() == dist.get_world_size():
+    meshes = []
+    for p in root.parameters():
+        if isinstance(p, DTensor) and not any(p.device_mesh is m for m in meshes):
+            meshes.append(p.device_mesh)
+    if not meshes:
         return None, True
-    if mesh.ndim == 1:
-        return mesh.get_group(0), True
+    ranks = set()
+    for m in meshes:
+        ranks.update(m.mesh.flatten().tolist())
+    if len(ranks) == dist.get_world_size():
+        return None, True
+    largest = max(meshes, key = lambda m: m.size())
+    if largest.ndim == 1 and all(
+        set(m.mesh.flatten().tolist()) <= set(largest.mesh.flatten().tolist()) for m in meshes
+    ):
+        return largest.get_group(0), True
     return None, False
 
 
@@ -3842,12 +5121,37 @@ def _fsync_parent(path):
         os.close(fd)
 
 
+# Every shard file and its size, so a copy that lost or truncated one reads as incomplete (Studio's resume
+# check). dcp.load reads only `.metadata` and the shards it names.
+DCP_INVENTORY = "unsloth_dcp_files.json"
+
+
+def _write_dcp_inventory(temp):
+    import json
+
+    path = os.path.join(temp, DCP_INVENTORY)
+    files = {}
+    with os.scandir(temp) as entries:
+        for entry in entries:
+            if (
+                entry.is_file()
+                and entry.name != ".metadata"
+                and not entry.name.startswith(DCP_INVENTORY)
+            ):
+                files[entry.name] = entry.stat().st_size
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding = "utf-8") as f:
+        json.dump({"files": files}, f)
+    os.replace(tmp, path)
+
+
 def _commit_dcp_dir(temp, directory):
     """Swaps a fully written `temp` into `directory`: `directory` -> `.old`, `temp` -> `directory`,
     then `.old` and other temp leftovers go. At every point one complete copy exists, which
     _resolve_dcp_dir finds. Without `temp` a writer sharing this filesystem already swapped it."""
     if not os.path.isdir(temp):
         return
+    _write_dcp_inventory(temp)
     old, _ = _dcp_siblings(directory)
     if os.path.lexists(directory):
         if os.path.lexists(old):
@@ -4080,7 +5384,8 @@ def _match_saved_optimizer_keys(
         if not entry:
             del per_param[fqn]
             unstepped.append(fqn)
-    params = dict(root.named_parameters()) if root is not None else {}
+    # Keyed as get_optimizer_state_dict keys the state: a compiled submodule's `_orig_mod.` dropped.
+    params = {_clean_fqn(n): p for n, p in root.named_parameters()} if root is not None else {}
     for key in metadata:
         if key.startswith("state.") and "." in key[len("state.") :]:
             fqn = key[len("state.") :].rsplit(".", 1)[0]
@@ -4491,6 +5796,23 @@ def _check_checkpoint_tables(root, checkpoint):
         raise ValueError(error)
 
 
+def _converted_checkpoint_by_name(root, saved, unmatched):
+    names = {name for name, _ in root.named_parameters()} | set(root.state_dict().keys())
+    extra = [key for key in saved if key not in names]
+    if not extra:
+        return {}
+    try:
+        from ..import_fixes import converted_checkpoint_values
+    except Exception:
+        return {}
+    # Conversion needs 1-GPU shapes; EP local shards (tagged "_unsloth_ep") lack them, so they stay unmatched.
+    unmatched = {
+        name: t for name, t in unmatched.items() if getattr(t, "_unsloth_ep", None) is None
+    }
+    shapes = {name: tuple(tensor.shape) for name, tensor in unmatched.items()}
+    return converted_checkpoint_values(root, list(unmatched), extra, saved.__getitem__, shapes)
+
+
 def checkpoint_state_by_name(root, checkpoint):
     """(mapped, legacy_lora_b, is_adapter): a Trainer checkpoint's weights (PEFT adapter or full model, as
     save_model wrote them) keyed by `root`'s parameter / persistent buffer names, full (1-GPU) tensors on the
@@ -4535,6 +5857,7 @@ def checkpoint_state_by_name(root, checkpoint):
 
     mapped = {}
     missing = []
+    unmatched = {}
     # Persistent buffers too (e.g. DeepSeek's routing correction bias): the state dict holds them.
     tensors = list(root.named_parameters()) + _persistent_buffers(root)
     for name, param in tensors:
@@ -4557,9 +5880,16 @@ def checkpoint_state_by_name(root, checkpoint):
             if key is not None:
                 mapped[name] = saved[key]
                 break
+        if key is None:
+            unmatched[name] = param
         # A saved adapter must restore all its tensors, frozen (inactive) ones included.
         if key is None and (param.requires_grad or (owner is not None and owner in loaded)):
             missing.append(name)
+    if unmatched and not is_adapter and len(sources) == 1:
+        # transformers 5 full checkpoints hold the original per-expert layout; map back as the Trainer's resume does.
+        recovered = _converted_checkpoint_by_name(root, sources[0][1], unmatched)
+        mapped.update(recovered)
+        missing = [name for name in missing if name not in recovered]
     if absent:
         _print_rank0(
             f"Unsloth: native FSDP2 resume: {checkpoint} holds no weights for the inactive adapters "
@@ -4592,10 +5922,16 @@ def native_load_model_checkpoint(model, checkpoint):
         return n_loaded
     mapped, legacy_lora_b, is_adapter = checkpoint_state_by_name(root, checkpoint)
     n_loaded = len(mapped)  # set_model_state_dict may add entries to the dict it is given
+    tensors = _mixed_device_model(root)
+    if tensors is not None:
+        # torch's full load fails across devices (e.g. CPU input embedding): place each tensor like its parameter.
+        mapped = {
+            name: _distribute_like(value, tensors.get(name)) for name, value in mapped.items()
+        }
     set_model_state_dict(
         root,
         mapped,
-        options = StateDictOptions(full_state_dict = True, strict = False),
+        options = StateDictOptions(full_state_dict = tensors is None, strict = False),
     )
     repacked = _repack_legacy_lora_b(root, legacy_lora_b)
     if repacked:
@@ -4731,6 +6067,9 @@ def _install_trainer_hooks():
             _split_mixed_param_groups(getattr(optimizer, "optimizer", optimizer))
             # A bnb optimizer that cannot step local shards is refused here, not in step one.
             _refuse_bnb_optimizer_instance(optimizer)
+            from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
+
+            prepare_torchao_dtensor_optimizer(optimizer)
         return optimizer
 
     original_create_scheduler = Trainer.create_scheduler
@@ -4850,13 +6189,19 @@ def _install_trainer_hooks():
                 f"in {checkpoint} (node-local storage?); every rank must read the same checkpoint."
             )
         # Whichever format the checkpoint holds (the sharded directory when both are present).
-        native_load_optimizer(
+        loaded = native_load_optimizer(
             model,
             self.optimizer,
             os.path.join(checkpoint, _OPTIMIZER_DCP_DIR if sharded else _OPTIMIZER_NAME),
         )
+        from .portable_resume import remap_scheduler_state
+
+        # _split_mixed_param_groups can turn one saved group into two; the scheduler keeps one entry per saved group.
+        _record_saved_group_origins(_native_root(model), _inner_optimizer(self.optimizer), loaded)
         self.lr_scheduler.load_state_dict(
-            _resume_torch_load(os.path.join(checkpoint, _SCHEDULER_NAME))
+            remap_scheduler_state(
+                self.optimizer, _resume_torch_load(os.path.join(checkpoint, _SCHEDULER_NAME))
+            )
         )
 
     original_load_from_checkpoint = Trainer._load_from_checkpoint
@@ -4942,6 +6287,9 @@ def install_native_fsdp2_hooks():
     Trainer.save_model gathers collectively."""
     a = _install_accelerate_hooks()
     t = _install_trainer_hooks()
+    from .fsdp2_save import install_custom_object_save_unwrap
+
+    install_custom_object_save_unwrap()
     return a and t
 
 
@@ -5183,7 +6531,9 @@ _BNB_UNSUPPORTED = (
 def _swap_bnb_optimizer(training_args, cpu_shards = False):
     """bitsandbytes' optimizers step plain CUDA tensors; native FSDP2 parameters are DTensors. Adam /
     AdamW step the local shards instead, unless the shards sit on the CPU (CPU offload, a CPU mesh)
-    and this bitsandbytes cannot step CPU tensors: then the switch to torch's AdamW stays."""
+    and this bitsandbytes cannot step CPU tensors: then the switch to torch's AdamW stays. CPU-offloaded
+    shards also get their step's thread count sized (_install_offload_step_threads)."""
+    _install_offload_step_threads(training_args, cpu_shards)
     optim = getattr(training_args, "optim", None)
     if optim is None:
         return False
@@ -5251,6 +6601,133 @@ def _fused_cpu_adamw(
         training_args.optim = OptimizerNames("adamw_torch_fused")
     except Exception:
         training_args.optim = "adamw_torch_fused"
+    return True
+
+
+# torchrun (nproc > 1) and accelerate launch export OMP_NUM_THREADS=1, so the optimizer step over
+# CPU-offloaded shards runs on one core per rank. These hooks raise torch's intra-op threads for that
+# step only. The cap matches unsloth_zoo's CPU trainer.
+_OFFLOAD_STEP_HOOKS = None
+_OFFLOAD_THREAD_CAP = 16
+
+
+def _launcher_set_one_thread():
+    """OMP_NUM_THREADS=1 next to torchrun's (nproc > 1) or accelerate launch's markers is the launcher's
+    default, not the user's."""
+    if os.environ.get("OMP_NUM_THREADS", "").strip() != "1":
+        return False
+    if os.environ.get("MKL_NUM_THREADS", "").strip():
+        return False
+    try:
+        local = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
+    except ValueError:
+        local = 1
+    if os.environ.get("TORCHELASTIC_RUN_ID") and local > 1:
+        return True
+    return "ACCELERATE_MIXED_PRECISION" in os.environ
+
+
+def _offload_step_threads():
+    """Intra-op threads for an optimizer step over CPU-offloaded shards, or None to leave torch's pool
+    alone. UNSLOTH_CPU_THREADS sets the count. Otherwise only a launcher's OMP_NUM_THREADS=1 is
+    undone: a rank gets its share of the process's physical cores (split over the node's local ranks
+    unless the launcher bound each rank to its own CPUs), at most 16."""
+    explicit = os.environ.get("UNSLOTH_CPU_THREADS", "").strip()
+    if explicit:
+        try:
+            return max(1, int(explicit))
+        except ValueError:
+            return None
+    if not _launcher_set_one_thread():
+        return None
+    try:
+        local = max(1, int(os.environ.get("LOCAL_WORLD_SIZE", "1")))
+    except ValueError:
+        local = 1
+    cores, split = None, False
+    try:
+        from unsloth_zoo.cpu.runtime import cpu_compute_cores, _affinity_split_per_rank
+        cores = cpu_compute_cores()
+        split = bool(_affinity_split_per_rank(local))
+    except Exception:
+        pass
+    if cores is None:
+        try:
+            cores = len(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            cores = os.cpu_count() or 1
+        try:
+            # Logical CPUs: count one per physical core when SMT is on.
+            with open("/sys/devices/system/cpu/smt/active", encoding = "utf-8") as f:
+                if f.read().strip() == "1":
+                    cores = max(1, cores // 2)
+        except OSError:
+            pass
+    threads = min(_OFFLOAD_THREAD_CAP, cores if split else cores // local)
+    return threads if threads > 1 else None
+
+
+def _offload_step_pre_hook(optimizer, args, kwargs):
+    state = optimizer.__dict__
+    on_cpu = state.get("_unsloth_offload_on_cpu")
+    if on_cpu is None:
+        on_cpu = state["_unsloth_offload_on_cpu"] = _optimizer_on_cpu(optimizer)
+    if not on_cpu or state.get("_unsloth_offload_threads_prev") is not None:
+        return None
+    target = state.get("_unsloth_offload_threads")
+    if target is None:
+        target = state["_unsloth_offload_threads"] = _offload_step_threads() or 0
+    current = torch.get_num_threads()
+    # Only a launcher's single thread is raised; a user's torch.set_num_threads(n > 1) is kept.
+    if (
+        not target
+        or target == current
+        or (current != 1 and "UNSLOTH_CPU_THREADS" not in os.environ)
+    ):
+        return None
+    torch.set_num_threads(target)
+    state["_unsloth_offload_threads_prev"] = current
+    if not state.get("_unsloth_offload_threads_said"):
+        state["_unsloth_offload_threads_said"] = True
+        _print_rank0(
+            f"Unsloth: native FSDP2 steps the CPU-offloaded optimizer on {target} threads per rank "
+            f"(was {current}: torchrun / accelerate launch set OMP_NUM_THREADS=1); UNSLOTH_CPU_THREADS "
+            "sets the count."
+        )
+    return None
+
+
+def _offload_step_post_hook(optimizer, args, kwargs):
+    previous = optimizer.__dict__.pop("_unsloth_offload_threads_prev", None)
+    if previous is not None:
+        torch.set_num_threads(previous)
+
+
+def _offload_pin_memory(config, device):
+    if device.type != "cuda":
+        return False
+    return config.cpu_offload_pin_memory is None or bool(config.cpu_offload_pin_memory)
+
+
+def _install_offload_step_threads(training_args, cpu_shards):
+    """Size torch's thread pool around optimizer steps over CPU-offloaded shards (CPUOffloadPolicy on a
+    GPU mesh; a CPU Trainer sizes its own pool). Global optimizer hooks, installed once."""
+    global _OFFLOAD_STEP_HOOKS
+    if not cpu_shards or _OFFLOAD_STEP_HOOKS is not None:
+        return False
+    if _trainer_uses_cpu(training_args) or not torch.cuda.is_available():
+        return False
+    try:
+        from torch.optim.optimizer import (
+            register_optimizer_step_post_hook,
+            register_optimizer_step_pre_hook,
+        )
+    except ImportError:
+        return False
+    _OFFLOAD_STEP_HOOKS = (
+        register_optimizer_step_pre_hook(_offload_step_pre_hook),
+        register_optimizer_step_post_hook(_offload_step_post_hook),
+    )
     return True
 
 
@@ -5456,6 +6933,14 @@ def _bnb_probe_supports_local_shards(cls, kwargs):
     except Exception:
         return False
     return supports_local_shards(probe)
+
+
+def _planned_optim(training_args, optimizer_cls_and_kwargs = None):
+    # optimizer_cls_and_kwargs overrides args.optim in Trainer.create_optimizer: plan fp32 moments then.
+    optim = getattr(training_args, "optim", None)
+    if optim is None or optimizer_cls_and_kwargs:
+        return None
+    return str(getattr(optim, "value", optim))
 
 
 def _refuse_bnb_optimizer_cls(optimizer_cls_and_kwargs):
@@ -5730,6 +7215,213 @@ def _env_tensor_parallel_dp_mesh(model):
     return fsdp2_dp_mesh(model)
 
 
+def _native_mesh(model):
+    for p in model.parameters():
+        mesh = getattr(p, "device_mesh", None)
+        if mesh is not None:
+            return mesh
+    return None
+
+
+def _shard_frozen_model(trainer, model, policy, what):
+    model.requires_grad_(False)
+    config = FSDP2Config.from_env()
+    config.shard_frozen = True
+    config.fit_layout = False  # per-block units: a single root unit would gather the whole model
+    # no backward follows, so every unit reshards after forward, the last block included
+    config.reshard_after_forward = True
+    config.reshard_last_block = True
+    config.replicate_io_tables = False
+    config.wrap_generate = False
+    config.mesh = _native_mesh(policy)
+    if _trainer_uses_cpu(getattr(trainer, "args", None)):
+        config.device = "cpu"
+    sharded = shard_model(model, config)
+    if hasattr(sharded, "reshard"):
+        # Fused / chunked logprobs read lm_head after the forward: _hold_reference_root keeps the root gathered.
+        sharded._unsloth_ref_hold_root = 0
+        sharded.register_forward_hook(
+            lambda module, args, output: None if module._unsloth_ref_hold_root else module.reshard()
+        )
+    _print_rank0(
+        f"Unsloth: native FSDP2 sharded the frozen {what} model (UNSLOTH_FSDP2_SHARD_REF=1)."
+    )
+    return sharded
+
+
+def _frozen_model_refusal(model, trainer):
+    if getattr(model, "peft_config", None):
+        return "it is a PEFT model"
+    if any(getattr(m, "_unsloth_ref_offload_state", None) is not None for m in model.modules()):
+        return "UNSLOTH_OFFLOAD_REF_MODEL keeps it in host memory"
+    if os.environ.get("UNSLOTH_TP_SIZE") or os.environ.get("UNSLOTH_PP_SIZE"):
+        return "tensor / pipeline parallel"
+    if any(p.is_meta or not p.is_floating_point() for p in model.parameters()):
+        return "it has quantized or meta parameters"
+    return None
+
+
+def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
+    if not native_fsdp2_requested() or not _env_on("UNSLOTH_FSDP2_SHARD_REF", False):
+        return None
+    ref = getattr(trainer, attribute, None)
+    policy = getattr(trainer, "model", None)
+    if not isinstance(ref, nn.Module) or is_native_fsdp2(ref) or not is_native_fsdp2(policy):
+        return None
+    reason = None
+    if getattr(ref, "peft_config", None):
+        reason = "a PEFT reference"
+    elif getattr(getattr(trainer, "args", None), "sync_ref_model", False):
+        reason = "sync_ref_model updates the reference from the policy"
+    else:
+        reason = _frozen_model_refusal(ref, trainer)
+    if reason is not None:
+        _print_rank0(
+            f"Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the reference stays replicated: {reason}."
+        )
+        return None
+    sharded = _shard_frozen_model(trainer, ref, policy, "reference")
+    setattr(trainer, attribute, sharded)
+    return sharded
+
+
+_TEACHER_ATTRIBUTES = ("teacher_model", "teacher_models", "_unsloth_distillation_teacher")
+
+
+def _teacher_refusal(teacher, trainer):
+    if getattr(teacher, "_unsloth_adapter_off_teacher", False):
+        return 'teacher_model = "base" scores the student\'s own (already sharded) weights'
+    params = list(teacher.parameters())
+    if not params:
+        return "it holds no parameters of its own"
+    if any(hasattr(p, "device_mesh") for p in params):
+        return "it is already distributed"
+    devices = set((getattr(teacher, "hf_device_map", None) or {}).values())
+    if len(devices) > 1:
+        return "it is split over devices by device_map"
+    args = getattr(trainer, "args", None)
+    # Per-rank generated lengths differ, so sharded decode steps would not pair up.
+    if getattr(args, "seq_kd", False) or getattr(trainer, "seq_kd", False):
+        return "seq_kd generates from the teacher"
+    if getattr(trainer, "use_liger_gkd_loss", False):
+        return "use_liger_gkd_loss calls the teacher's decoder outside its root"
+    return _frozen_model_refusal(teacher, trainer)
+
+
+def native_fsdp2_shard_teachers(trainer):
+    if not native_fsdp2_requested() or not _env_on("UNSLOTH_FSDP2_SHARD_REF", False):
+        return []
+    policy = getattr(trainer, "model", None)
+    if not is_native_fsdp2(policy):
+        return []
+    done = {}
+
+    def shard(teacher):
+        if not isinstance(teacher, nn.Module) or is_native_fsdp2(teacher):
+            return teacher
+        if id(teacher) in done:
+            return done[id(teacher)]
+        reason = _teacher_refusal(teacher, trainer)
+        if reason is not None:
+            _print_rank0(
+                f"Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the teacher stays replicated: {reason}."
+            )
+            done[id(teacher)] = teacher
+            return teacher
+        done[id(teacher)] = sharded = _shard_frozen_model(trainer, teacher, policy, "teacher")
+        return sharded
+
+    for attribute in _TEACHER_ATTRIBUTES:
+        value = trainer.__dict__.get(attribute, None)
+        if isinstance(value, dict):
+            if sum(isinstance(m, nn.Module) for m in value.values()) > 1:
+                _print_rank0(
+                    "Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the teachers stay replicated: "
+                    "a teacher_model mapping scores each teacher only on ranks whose rows select it."
+                )
+                continue
+            for key in list(value):
+                value[key] = shard(value[key])
+        elif isinstance(value, nn.Module):
+            setattr(trainer, attribute, shard(value))
+    return [m for m in done.values() if is_native_fsdp2(m)]
+
+
+def wrap_native_fsdp2_shard_reference(trainer_cls):
+    original_init = trainer_cls.__init__
+    if getattr(original_init, "_unsloth_fsdp2_shard_ref", False):
+        return trainer_cls
+
+    @functools.wraps(original_init)
+    def init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        native_fsdp2_shard_reference(self)
+        native_fsdp2_shard_teachers(self)
+
+    init._unsloth_fsdp2_shard_ref = True
+    trainer_cls.__init__ = init
+    for name in _REF_SCORING_METHODS:
+        function = getattr(trainer_cls, name, None)
+        if callable(function) and not getattr(function, "_unsloth_fsdp2_shard_ref", False):
+            setattr(trainer_cls, name, _hold_reference_root(function))
+    return trainer_cls
+
+
+_REF_SCORING_METHODS = (
+    "_get_per_token_logps_and_entropies",
+    "_get_per_token_logps",
+    "compute_loss",
+    "_compute_loss",
+    "concatenated_forward",
+    "get_batch_loss_metrics",
+    "prediction_step",
+    "compute_ref_log_probs",
+    "compute_reference_log_probs",
+)
+
+
+def _held_frozen_models(trainer):
+    held = []
+    for attribute in ("ref_model",) + _TEACHER_ATTRIBUTES:
+        value = trainer.__dict__.get(attribute, None) if hasattr(trainer, "__dict__") else None
+        if value is None and attribute == "ref_model":
+            value = getattr(trainer, attribute, None)
+        for model in value.values() if isinstance(value, dict) else (value,):
+            if getattr(model, "_unsloth_ref_hold_root", None) is not None and not any(
+                model is m for m in held
+            ):
+                held.append(model)
+    return held
+
+
+def native_fsdp2_gather_frozen_root(model):
+    if getattr(model, "_unsloth_ref_hold_root", 0) and hasattr(model, "unshard"):
+        model.unshard()
+        return True
+    return False
+
+
+def _hold_reference_root(function):
+    @functools.wraps(function)
+    def wrapped(self, *args, **kwargs):
+        held = _held_frozen_models(self)
+        if not held:
+            return function(self, *args, **kwargs)
+        depths = [model._unsloth_ref_hold_root for model in held]
+        for model, depth in zip(held, depths):
+            model._unsloth_ref_hold_root = depth + 1
+        try:
+            return function(self, *args, **kwargs)
+        finally:
+            for model, depth in zip(held, depths):
+                model._unsloth_ref_hold_root = depth
+                if depth == 0:
+                    model.reshard()
+
+    wrapped._unsloth_fsdp2_shard_ref = True
+    return wrapped
+
+
 def native_fsdp2_trainer_setup(
     trainer = None,
     model = None,
@@ -5789,6 +7481,7 @@ def native_fsdp2_trainer_setup(
             )
         _swap_bnb_optimizer(training_args, _native_shards_on_cpu(model, training_args))
         config = FSDP2Config.from_env()
+        config.optim = _planned_optim(training_args, optimizer_cls_and_kwargs)
         if _trainer_uses_cpu(training_args):
             config.device = "cpu"  # the Trainer will run on the CPU: no GPU mesh
         _trainer_process_group(training_args, config)

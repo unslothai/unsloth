@@ -44,10 +44,8 @@ def gg(monkeypatch):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
-    try:
-        module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
-    except Exception as e:  # pragma: no cover - depends on the installed Triton
-        pytest.skip(f"grouped_gemm interface is unimportable here: {type(e).__name__}: {e}")
+    # An import error is a regression, not a skip.
+    module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
     getattr(module, "_PER_EXPERT_DW_FITS", {}).clear()
     yield module
     for name in list(sys.modules):

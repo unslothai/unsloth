@@ -87,8 +87,12 @@ def _innermost(optimizer):
 
 def _stock_classes():
     try:
+        import bitsandbytes
         import bitsandbytes.optim as bnb_optim
     except Exception:
+        return ()
+    if getattr(bitsandbytes, "__unsloth_shim__", False):
+        # Unsloth's bitsandbytes stand-in: its optimizers are torch ones with no 8-bit state.
         return ()
     names = ("Adam", "Adam8bit", "AdamW", "AdamW8bit")
     return tuple(
@@ -141,7 +145,7 @@ def _unsupported_args(optimizer):
 def _wrapped_instance(optimizer):
     """Why instance-level state rules out the fused update: bf16 stochastic rounding (and anything
     else) replacing update_step / init_state on the instance must see the real parameters, and the
-    state offloader and GRPO rollout parking (_unsloth_flat_disabled) move state between steps."""
+    state offloader moves state between steps; rollout parking holds it off only while parked."""
     if getattr(optimizer, "_unsloth_state_offloader", None) is not None:
         return "state offload"
     disabled = optimizer.__dict__.get("_unsloth_flat_disabled")

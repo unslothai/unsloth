@@ -279,7 +279,7 @@ def test_route_export_gguf_forwards_private(monkeypatch):
             captured.update(kwargs)
             return True, "ok", "/tmp/out"
 
-    async def _mock_supported():
+    async def _mock_supported(*_args, **_kwargs):
         return None
 
     monkeypatch.setattr(export_route, "_ensure_export_supported", _mock_supported)

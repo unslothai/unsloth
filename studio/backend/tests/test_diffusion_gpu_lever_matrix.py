@@ -525,14 +525,7 @@ def card_sim(p: GpuProfile, model: Any = "profile"):
         return to(self, *a, **k)
 
     dicts = (
-        g8._CUT_PLAN,
-        g8._CUT_FAMILY,
-        g8._CUT_RACES,
-        g8._CUT_DONE,
-        g8._CUT_CKEY,
-        g8._CUT_ROWS,
-        g8._CUT_ROWS_PENDING,
-        g8._CUT_LIVE,
+        *[v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)],
         cut._PROBED,
     )
     saved = [dict(d) for d in dicts]
@@ -718,6 +711,7 @@ def _race_schedule_cell(p: GpuProfile, renders: int = 4) -> dict:
             cfg = {"where": where, "serves_from_render": served}
             if where == "deferred":
                 cfg["b2b_bound"] = defer.max_renders()
+                cfg["per_render"] = defer.per_render()
             return lever(served > 0, cfg = cfg, why = None if served else "race_never_ran")
     finally:
         defer._reset_for_tests()
@@ -2813,7 +2807,7 @@ def test_incident_r7_19098_h3_video_auto_int8_on_sm89_and_sm86(key, monkeypatch)
         gate, cap = _h3_video_default_gate(PROFILES[key])
         assert cap == PROFILES[key].capability
         assert gate.auto and not gate.forced and gate.reason is None, gate
-        assert gate.exact_steps == h3.H3_INT8_EXACT_START_STEPS == 4, gate
+        assert gate.exact_steps == h3.H3_INT8_EXACT_START_STEPS == 2, gate
         # The replay bites: #19098's deny-list refuses Auto on sm89 (and only there).
         monkeypatch.setattr(h3, "H3_INT8_AUTO_OFF_ARCHS", frozenset({(8, 9)}))
         replay, _ = _h3_video_default_gate(PROFILES[key])
@@ -2884,22 +2878,22 @@ ARCH_KEYS = {
     "sm120": "rtx5090",
 }
 
-# H3 video default load: 4-step exact start on every arch (R7: never an arch deny-list); sm75 has no strided processor.
+# H3 video default load: 2-step exact start on every arch (R7: never an arch deny-list); sm75 has no strided processor.
 H3_VIDEO_EXACT_START_PER_ARCH = {
     "sm75": lever(False, cfg = {"kernel": "none", "steps": 0}, why = "inactive:no_strided_processor"),
-    "sm80": lever(True, cfg = {"kernel": "_native_flash", "steps": 4}),
-    "sm86": lever(True, cfg = {"kernel": "_native_cudnn", "steps": 4}),
-    "sm89": lever(True, cfg = {"kernel": "_native_flash", "steps": 4}),
-    "sm90": lever(True, cfg = {"kernel": "_native_cudnn", "steps": 4}),
-    "sm100": lever(True, cfg = {"kernel": "_native_cudnn", "steps": 4}),
-    "sm120": lever(True, cfg = {"kernel": "_native_cudnn", "steps": 4}),
+    "sm80": lever(True, cfg = {"kernel": "_native_flash", "steps": 2}),
+    "sm86": lever(True, cfg = {"kernel": "_native_cudnn", "steps": 2}),
+    "sm89": lever(True, cfg = {"kernel": "_native_flash", "steps": 2}),
+    "sm90": lever(True, cfg = {"kernel": "_native_cudnn", "steps": 2}),
+    "sm100": lever(True, cfg = {"kernel": "_native_cudnn", "steps": 2}),
+    "sm120": lever(True, cfg = {"kernel": "_native_cudnn", "steps": 2}),
 }
 
 
 @pytest.mark.parametrize("arch", sorted(ARCH_KEYS))
 def test_incident_r7_r8_h3_video_int8_attention_per_arch(arch, golden, monkeypatch):
     """R7 / R8: #19098's sm89 deny-list turned H3 Auto INT8 attention off on the Ada (-25%); #19344 restored it with a
-    4-step exact start (R8: 3090 -11%, Ada -5%). Replay: a #19098-shaped deny-list moves the cell."""
+    4-step exact start (R8: 3090 -11%, Ada -5%), now 2 steps. Replay: a #19098-shaped deny-list moves the cell."""
     from core.inference import video_minimax_h3_attn as h3
 
     p = PROFILES[ARCH_KEYS[arch]]
@@ -2907,9 +2901,9 @@ def test_incident_r7_r8_h3_video_int8_attention_per_arch(arch, golden, monkeypat
         gate, cap = _h3_video_default_gate(p)
         cells = probe_h3_video_attention(p)
     assert f"sm{cap[0]}{cap[1]}" == arch, cap
-    assert h3.H3_INT8_EXACT_START_STEPS == 4 and not h3.H3_INT8_AUTO_OFF_ARCHS
-    assert gate.auto and not gate.forced and gate.reason is None and gate.exact_steps == 4, gate
-    assert cells["minimax-h3.int8_attn_auto"] == lever(True, cfg = "exact_steps=4", why = "auto_race")
+    assert h3.H3_INT8_EXACT_START_STEPS == 2 and not h3.H3_INT8_AUTO_OFF_ARCHS
+    assert gate.auto and not gate.forced and gate.reason is None and gate.exact_steps == 2, gate
+    assert cells["minimax-h3.int8_attn_auto"] == lever(True, cfg = "exact_steps=2", why = "auto_race")
     want = H3_VIDEO_EXACT_START_PER_ARCH[arch]
     assert cells["minimax-h3.int8_exact_policy"] == want, (
         arch,
@@ -3063,7 +3057,7 @@ def test_incident_r5_18248_h3_video_int8_attention_auto_by_default():
             if p.vendor != "nvidia":
                 continue
             gate, _ = _h3_video_default_gate(p)
-            assert gate.auto and gate.exact_steps == 4, (key, gate)
+            assert gate.auto and gate.exact_steps == 2, (key, gate)
         # ROCm: the gate gets no CUDA capability and Auto does not race there (a documented CUDA-only limit).
         gate, cap = _h3_video_default_gate(PROFILES["gfx1151"])
         assert cap is None
@@ -3584,20 +3578,28 @@ def _huge_rows_on_cutlass(
 
 
 def test_incident_r8_19547_deferred_race_serves_back_to_back_renders(monkeypatch):
-    """R8, #19308 (fixed by #19547): the deferred image race never ran under back-to-back renders; it must serve
-    from render 2."""
+    from core.inference import diffusion_int8_cutlass_defer as defer
+
     p = PROFILES["rtx6000_ada"]
     with clean_policy_env(), mock_profile(p):
         cell = _race_schedule_cell(p)
+    # #21047 option 2: the render-end quota races this one shape
     assert cell == lever(
-        True, cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 1}
+        True,
+        cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 0, "per_render": 1},
     ), cell
-    from core.inference import diffusion_int8_cutlass_defer as defer
-
-    monkeypatch.setenv(defer.MAX_RENDERS_ENV, "0")
+    monkeypatch.setenv(defer.PER_RENDER_ENV, "0")
     with mock_profile(p):
-        before = _race_schedule_cell(p)
-    assert before["on"] is False and before["why"] == "race_never_ran", before
+        idle_only = _race_schedule_cell(p)
+    assert idle_only["on"] is False and idle_only["why"] == "race_never_ran", idle_only
+    monkeypatch.delenv(defer.PER_RENDER_ENV)
+    monkeypatch.setenv(defer.MAX_RENDERS_ENV, "1")
+    with mock_profile(p):
+        opt_in = _race_schedule_cell(p)
+    assert opt_in == lever(
+        True,
+        cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 1, "per_render": 1},
+    ), opt_in
 
 
 @pytest.mark.parametrize("key", ["rtx3090", "a100_40", "a100_80"])

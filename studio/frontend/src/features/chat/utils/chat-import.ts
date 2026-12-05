@@ -9,12 +9,14 @@ import {
   notifyChatHistoryUpdated,
   saveChatProject,
 } from "../api/chat-api";
+import { restoreAttachmentOriginals } from "../attachment-originals";
 import type { MessageRecord, ParsedConversation, ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "./chat-history-storage";
+import { writeBranchHead } from "./branch-head";
 import { COMBINED_CSV_HEADER } from "./csv-export";
 import { parseCsv } from "./csv-parse";
 import {
@@ -797,6 +799,7 @@ async function writeConversation(
     await deleteStoredChatThreads([threadId]).catch(() => {});
     throw error;
   }
+  if (conversation.branchHeadId) writeBranchHead(threadId, conversation.branchHeadId);
 }
 
 async function restoreBackupProjects(
@@ -876,6 +879,7 @@ export async function importConversationsFromSource(
         messageRecords.push(record);
         continue;
       }
+      if (isStudioChatBackup(record)) await restoreAttachmentOriginals(record);
       const conversations = isStudioChatBackup(record)
         ? studioBackupToConversations(
             record,

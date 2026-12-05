@@ -150,15 +150,22 @@ def _indexed_shards(model_dir: str) -> list:
     ]
 
 
-def mlx_shard_files(model_dir: str, config: Optional[dict] = None) -> list:
+def mlx_shard_files(
+    model_dir: str,
+    config: Optional[dict] = None,
+    *,
+    vision: Optional[bool] = None,
+) -> list:
     """The shards the package that would load this model actually reads."""
     names = [
         (os.path.basename(path), path)
         for path in glob.glob(os.path.join(model_dir, "*.safetensors"))
     ]
-    if config is None:
-        return [path for _, path in names]
-    if _builds_on_mlx_vlm(config):
+    if vision is None:
+        if config is None:
+            return [path for _, path in names]
+        vision = _builds_on_mlx_vlm(config)
+    if vision:
         return _indexed_shards(model_dir) or [
             path for name, path in names if name != "consolidated.safetensors"
         ]
@@ -341,6 +348,34 @@ def _safetensors_header(shard: str) -> dict:
         return json.loads(handle.read(length))
 
 
+def mlx_saved_16bit_dtype(model_dir: str, *, vision: bool) -> Optional[str]:
+    try:
+        with open(os.path.join(model_dir, "config.json"), encoding = "utf-8") as handle:
+            config = json.load(handle)
+        text_config = config.get("text_config") or {}
+        if any(
+            section.get(key)
+            for section in (config, text_config)
+            for key in ("quantization", "quantization_config")
+        ):
+            return None
+        dtypes = {
+            meta["dtype"]
+            for shard in mlx_shard_files(model_dir, vision = vision)
+            for name, meta in _safetensors_header(shard).items()
+            if name != "__metadata__"
+        }
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return None
+    # Loader recasts stray fp32 (norms, SSM state), so ignore them.
+    dtypes = dtypes & {"F16", "BF16"} if dtypes & {"F16", "BF16"} else dtypes
+    if len(dtypes) == 1:
+        (dtype,) = dtypes
+        if dtype in ("F16", "BF16"):
+            return _SAFETENSORS_DTYPES[dtype]
+    return None
+
+
 def _runtime_dtype():
     import mlx.core as mx
     chip = mx.device_info().get("device_name", "") or ""
@@ -461,11 +496,28 @@ def _unread_vision_bytes(model_dir: str, config: dict) -> int:
 def _builds_on_mlx_vlm(config: dict) -> bool:
     """Whether mlx-vlm builds the weights: on a vision route, or for a text model unsloth_zoo builds
     there because mlx-lm cannot; that one is still served as text."""
+    from core.inference.mlx_model_support import install_mlx_model_aliases
+
+    install_mlx_model_aliases()
     if _loads_as_vision(config):
         return True
     try:
         from unsloth_zoo.mlx.loader import _mlx_vlm_only_text_model
-        return bool(_mlx_vlm_only_text_model(config, config.get("model_type") or ""))
+        if _mlx_vlm_only_text_model(config, config.get("model_type") or ""):
+            return True
+    except Exception:
+        pass
+    # mlx-lm without qwen4_exp cannot build Qwen4 MoE, so its text load also runs on mlx-vlm.
+    try:
+        from core.inference.mlx_model_support import _lm_builds
+        from core.inference.mlx_qwen4_moe import QWEN4_MOE_MODEL_TYPES
+
+        if config.get("model_type") not in QWEN4_MOE_MODEL_TYPES or _lm_builds(config):
+            return False
+        from mlx_vlm.utils import get_model_and_args
+
+        get_model_and_args(config = dict(config))
+        return True
     except Exception:
         return False
 

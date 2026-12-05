@@ -52,13 +52,14 @@ import { StudioSpeechSynthesisAdapter } from "./adapters/studio-speech-synthesis
 import {
   ThreadAutosaveHandle,
   createOpenAIStreamAdapter,
-  findLatestUserAudioBase64,
+  hasUncountableChatAudio,
   findLatestUserVideoBase64,
   messagesContainImage,
   resolveProjectId,
 } from "./api/chat-adapter";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  confirmedChatMessageIds,
   getChatProject,
   streamChatCompletions,
   uploadChatAttachmentOriginal,
@@ -155,6 +156,7 @@ import {
   useResearchRunStore,
 } from "./stores/research-run-store";
 import { usePromptQueueUI } from "./stores/prompt-queue-ui-store";
+import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 import { ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
@@ -190,6 +192,7 @@ import {
   generationRecoveryMetadata,
   shouldPreserveGenerationMetadata,
   subscribeGenerationRecoveryTriggers,
+  appendRecoveredDelta,
 } from "./utils/chat-generation-recovery";
 import {
   beginSavedHistoryReconciliation,
@@ -212,8 +215,6 @@ import {
   notifyReplyFinished,
 } from "./utils/reply-finished-notification";
 import {
-  extractDeltaText,
-  markLiteralThinkTags,
   markPendingThinkTag,
   parseAssistantContent,
 } from "./utils/parse-assistant-content";
@@ -309,6 +310,7 @@ import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
+const unsettledHistoryAppendIds = new Set<string>();
 const pendingRunStartReadyByMessageId = new Map<
   string,
   Promise<string | undefined>
@@ -1635,7 +1637,12 @@ function scheduleGenerationRecovery(
       }
 
       for (const view of views) {
-        if (view.threadListItem().getState().remoteId !== threadId) continue;
+        const listItem = view.threadListItem().getState();
+        if (
+          listItem.remoteId !== threadId ||
+          listItem.id !== view.threads().getState().mainThreadId
+        )
+          continue;
         try {
           const exported = view.thread().export();
           const messages = exported.messages.map((item) =>
@@ -1804,12 +1811,7 @@ function scheduleGenerationRecovery(
                   cache_read_input_tokens?: unknown;
                 };
                 timings?: Record<string, unknown>;
-                choices?: Array<{
-                  delta?: {
-                    content?: unknown;
-                    reasoning_content?: unknown;
-                  };
-                }>;
+                choices?: Array<{ delta?: unknown }>;
                 context_truncated?: OpenAIChatChunk["context_truncated"];
                 quote_cut?: boolean;
               };
@@ -1927,35 +1929,18 @@ function scheduleGenerationRecovery(
               if (typeof chunk.usage?.completion_tokens === "number") {
                 completionTokens = chunk.usage.completion_tokens;
               }
-              const deltaRecord = chunk.choices?.[0]?.delta;
-              const reasoning =
-                typeof deltaRecord?.reasoning_content === "string"
-                  ? deltaRecord.reasoning_content
-                  : "";
-              const { text: delta, hasStructuredReasoning } = extractDeltaText(
-                deltaRecord?.content,
-              );
-              if (!parseThink && (reasoning || hasStructuredReasoning)) {
-                parseThink = true;
+              const wasParsing = parseThink;
+              const wasSplit = splitReasoningSeen;
+              ({ raw, reasoningOpen, parseThink, splitReasoningSeen } =
+                appendRecoveredDelta(
+                  { raw, reasoningOpen, parseThink, splitReasoningSeen },
+                  chunk.choices?.[0]?.delta,
+                ));
+              if (parseThink && !wasParsing) {
                 currentMetadata = { ...currentMetadata, parseThinkTags: true };
               }
-              // Marked as the live stream marks them, so a recovered reply parses the same way.
-              if (reasoning) {
-                if (!reasoningOpen) raw += "<think>";
-                raw += markLiteralThinkTags(reasoning);
-                reasoningOpen = true;
-                if (!splitReasoningSeen) {
-                  splitReasoningSeen = true;
-                  currentMetadata = { ...currentMetadata, splitReasoningSeen: true };
-                }
-              }
-              if (delta) {
-                if (reasoningOpen) raw += "</think>";
-                raw +=
-                  splitReasoningSeen && typeof deltaRecord?.content === "string"
-                    ? markLiteralThinkTags(delta)
-                    : delta;
-                reasoningOpen = false;
+              if (splitReasoningSeen && !wasSplit) {
+                currentMetadata = { ...currentMetadata, splitReasoningSeen: true };
               }
             }
           }
@@ -2391,7 +2376,11 @@ function trackHistoryAppend(
   write: Promise<void>,
 ): Promise<void> {
   pendingHistoryAppendByMessageId.set(messageId, write);
+  unsettledHistoryAppendIds.add(messageId);
   const cleanup = () => {
+    if (pendingHistoryAppendByMessageId.get(messageId) === write) {
+      unsettledHistoryAppendIds.delete(messageId);
+    }
     setTimeout(() => {
       if (pendingHistoryAppendByMessageId.get(messageId) === write) {
         pendingHistoryAppendByMessageId.delete(messageId);
@@ -2575,36 +2564,88 @@ function useStudioRuntimeAdapters(
   useEffect(() => registerLiveThreadView(aui), [aui]);
 
   useEffect(() => {
+    // aui.thread() is the visible chat, even in a hidden thread's hook.
+    const ownsVisibleThread = (): boolean => {
+      try {
+        return (
+          aui.threads().getState().mainThreadId ===
+          aui.threadListItem().getState().id
+        );
+      } catch {
+        return false;
+      }
+    };
     const recoverCurrentThread = (): Promise<boolean> | undefined => {
       const remoteId = aui.threadListItem().getState().remoteId;
-      if (!remoteId) return;
-      const generation = beginSavedHistoryReconciliation(remoteId);
-      let idsAtRead: Set<string> | undefined;
+      if (!remoteId || !ownsVisibleThread()) return;
+      let parentsAtRead: Map<string, string | null> | undefined;
       let runningAtRead = false;
+      const confirmedAtRead = confirmedChatMessageIds(remoteId);
       try {
-        runningAtRead = aui.thread().getState().isRunning;
-        idsAtRead = new Set(aui.thread().export().messages.map((item) => item.message.id));
+        const thread = aui.thread();
+        runningAtRead = thread.getState().isRunning;
+        parentsAtRead = new Map(thread.export().messages.map((item) => [item.message.id, item.parentId]));
+        if ([...parentsAtRead.keys()].some((id) => unsettledHistoryAppendIds.has(id))) {
+          return Promise.resolve(false);
+        }
       } catch {
-        idsAtRead = undefined;
+        parentsAtRead = undefined;
       }
-      // False only when the server copy was never read, so the remote watcher retries.
+      // After the append barrier, so a skipped recovery cannot supersede an in-flight read.
+      const generation = beginSavedHistoryReconciliation(remoteId);
       return readStoredChatMessages(remoteId)
-        .then(({ messages, fromBackend }) => {
+        .then(({ messages, fromBackend, backendMessages }) => {
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return true;
           }
           if (aui.threadListItem().getState().remoteId !== remoteId) {
             return true;
           }
+          if (!ownsVisibleThread()) return false;
           // A legacy browser copy served during an outage is older, not an external update.
           if (fromBackend) {
-            reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
+            if (backendMessages && parentsAtRead) {
+              const thread = aui.thread();
+              const current = thread.export().messages;
+              const state = thread.getState();
+              if (
+                runningAtRead || state.isRunning ||
+                state.messages.some((message) => message.composer?.isEditing) ||
+                useChatRuntimeStore.getState().editingMessageId != null ||
+                current.length !== parentsAtRead.size ||
+                current.some(({ message, parentId }) =>
+                  parentsAtRead.get(message.id) !== parentId ||
+                  unsettledHistoryAppendIds.has(message.id),
+                )
+              ) return false;
+            }
+            const applied = reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
               editingMessageId:
                 useChatRuntimeStore.getState().editingMessageId ?? null,
               toThreadMessage,
-              idsAtRead,
+              idsAtRead: parentsAtRead && new Set(parentsAtRead.keys()),
+              ...(backendMessages && parentsAtRead && {
+                topology: { messages: backendMessages, confirmedAtRead },
+              }),
               runningAtRead,
             });
+            if (applied) {
+              try {
+                const thread = aui.thread();
+                const speakingId = thread.getState().speech?.messageId;
+                if (speakingId && !thread.export().messages.some(({ message }) => message.id === speakingId)) {
+                  thread.stopSpeaking();
+                }
+              } catch {
+                // Playback already ended.
+              }
+            }
+            if (!applied && backendMessages && parentsAtRead) {
+              const currentIds = new Set(backendMessages.map(({ id }) => id));
+              for (const id of confirmedAtRead) {
+                if (parentsAtRead.has(id) && !currentIds.has(id)) return false;
+              }
+            }
           }
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return fromBackend;
@@ -2639,6 +2680,7 @@ function useStudioRuntimeAdapters(
     const unwatchRemote = watchRemoteHistory({
       threadId: () => aui.threadListItem().getState().remoteId ?? null,
       isIdle: () => {
+        if (!ownsVisibleThread()) return false;
         if (useChatRuntimeStore.getState().editingMessageId != null) {
           return false;
         }
@@ -3954,7 +3996,12 @@ function ThreadContextUsageRecount({
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const reasoningSettings = useChatRuntimeStore(currentContextUsageReasoningKey);
   const browserTools = useBrowserAgentStore(() => browserAgentToolsForTurn().join(","));
-  const promptSettings = useChatRuntimeStore((state) => currentContextUsageSettingsKey(state, browserTools));
+  const globalSystemPromptKey = useGlobalSystemPromptStore((s) =>
+    JSON.stringify([s.systemPrompt, s.systemVariables]),
+  );
+  const promptSettings = useChatRuntimeStore((state) =>
+    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey),
+  );
   const threadSettingsPending = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const threadLoading = useAuiState(({ thread }) => thread.isLoading);
   const savedUsage = useAuiState(({ thread }) => thread.messages.at(-1)?.metadata?.custom?.contextUsage);
@@ -4071,7 +4118,7 @@ function ThreadContextUsageRecount({
         loadedContextLength == null ||
         (!store.loadedIsGguf && !store.loadedIsMlx) ||
         messagesContainImage(messages) ||
-        findLatestUserAudioBase64(messages) ||
+        hasUncountableChatAudio(messages) ||
         findLatestUserVideoBase64(messages) ||
         (!store.loadedIsGguf && messages.some((message) => message.metadata?.custom?.contextTruncation))
       ) return;
@@ -4126,7 +4173,7 @@ function ThreadContextUsageRecount({
     if (
       localWindow != null &&
       !messagesContainImage(messages) &&
-      !findLatestUserAudioBase64(messages) &&
+      !hasUncountableChatAudio(messages) &&
       !findLatestUserVideoBase64(messages)
     ) {
       return;
@@ -4216,7 +4263,7 @@ function ThreadContextUsageRecount({
       !exact &&
       localWindow != null &&
       !messagesContainImage(messages) &&
-      !findLatestUserAudioBase64(messages) &&
+      !hasUncountableChatAudio(messages) &&
       !findLatestUserVideoBase64(messages);
     if (recount && (runActive || queuedPromptPending)) {
       store.setThreadContextUsage(activeThreadId, null);

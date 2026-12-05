@@ -427,6 +427,39 @@ def fp16_compile_explicit_only(target: Any) -> bool:
     return _is_float16(getattr(target, "dtype", None))
 
 
+# 0 keeps an unset speed mode `off` on a ROCm load that will never compile (no ROCm eager levers).
+ROCM_AUTO_EAGER_ENV = "UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER"
+
+
+def rocm_auto_eager(target: Any) -> bool:
+    """Unset speed on a dense never-compiling ROCm load runs `eager`, not `off`: `off` drops TunableOp, the MIOpen db
+    and the weight pitch. Only on TunableOp's ``TUNED_ARCHES``; never raises."""
+    if getattr(target, "backend", None) != "rocm":
+        return False
+    if (os.environ.get(ROCM_AUTO_EAGER_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        from . import diffusion_rocm_tunableop as rocm_tunableop  # noqa: PLC0415 - ROCm only
+        return rocm_tunableop._arch(getattr(target, "ordinal", None)) in rocm_tunableop.TUNED_ARCHES
+    except Exception:  # noqa: BLE001 - unknown arch keeps `off`
+        return False
+
+
+def unset_speed_on_rocm(
+    speed_mode: Optional[str], effective_speed: str, target: Any, *, deferred: bool, quantized: bool
+) -> str:
+    """Unset `off` with no deferred compile and no quantized denoiser becomes `eager` where ``rocm_auto_eager`` allows."""
+    if (
+        speed_mode is None
+        and effective_speed == SPEED_OFF
+        and not deferred
+        and not quantized
+        and rocm_auto_eager(target)
+    ):
+        return SPEED_EAGER
+    return effective_speed
+
+
 def family_compiles_regionally(family: Any) -> bool:
     """False only for an EMPTY ``_repeated_blocks`` Studio cannot supply; unknown reads True."""
     if getattr(family, "denoiser_attr", "transformer") != "transformer":
@@ -605,6 +638,13 @@ def apply_speed_optims(
     filter_reductions = compile_config.family_filters_reductions(family)
 
     if getattr(target, "backend", None) == "rocm":
+        try:
+            from . import diffusion_rocm_triton_conv3d  # noqa: PLC0415 - ROCm gfx11 only
+            applied["rocm_triton_conv3d"] = diffusion_rocm_triton_conv3d.install(
+                getattr(pipe, "vae", None), logger
+            )
+        except Exception as exc:  # noqa: BLE001 - optimisation only, MIOpen stays
+            _warn(logger, "rocm triton conv3d", exc)
         try:
             from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
             applied["rocm_weight_pitch"] = sum(
@@ -1465,6 +1505,15 @@ def _compile_repeated_blocks(
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "native int8 rotation + act quant", exc)
+        # arm the opaque CUTLASS op before the compile traces the Linears
+        try:
+            from .diffusion_int8_cutlass import install_traced as install_cutlass_traced
+            moved = offload_active if denoiser_offloaded is None else bool(denoiser_offloaded)
+            transformer._unsloth_cutlass_traced = install_cutlass_traced(
+                transformer, logger, device = onload_device if moved else None
+            )
+        except Exception as exc:  # noqa: BLE001
+            _warn(logger, "sm75 traced CUTLASS int8 GEMM", exc)
         # Patches run after the int8 GEMM swap; ConvRot sharing reads the swap's leftovers.
         _install_compile_patches(
             "pre_compile",
@@ -1630,12 +1679,38 @@ def _install_inductor_backports(logger: Any) -> bool:
         return False
 
 
+# Only DiTs whose prompt-length sources in diffusion_dynamic_text cover every length change.
+_AUTO_DYNAMIC_DENSE: frozenset[str] = frozenset({"QwenImage21Transformer2DModel"})
+AUTO_DYNAMIC_DENSE_ENV = "UNSLOTH_DIFFUSION_BF16_AUTO_DYNAMIC"
+
+
+def _auto_dynamic_dense(transformer: Any) -> bool:
+    if (os.environ.get(AUTO_DYNAMIC_DENSE_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return False
+    if type(transformer).__name__ not in _AUTO_DYNAMIC_DENSE:
+        return False
+    try:
+        from . import diffusion_dynamic_text
+        return diffusion_dynamic_text.supported() and bool(
+            diffusion_dynamic_text.sources_for(transformer)
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def compile_dynamic(transformer: Any, dynamic: Optional[bool]) -> Optional[bool]:
     """dynamic=True breaks torchao's per-row quant fusion on torch 2.12/2.13 unpatched; None is faster."""
     # Static kernels for video DiTs: dynamic shapes made LTX-2.3's QK-norm + RoPE ~3x slower.
     if transformer is not None and getattr(transformer, "_unsloth_compile_static", False):
         return False
     if dynamic and transformer is not None and _carries_torchao_weights(transformer):
+        return None
+    if dynamic and transformer is not None and _auto_dynamic_dense(transformer):
         return None
     return dynamic
 
@@ -1750,6 +1825,7 @@ class _CompileGuard:
             return eager(*args, **kwargs)
 
         guarded._unsloth_compile_guard = guard
+        guarded._unsloth_compiled = compiled
         return guarded
 
 

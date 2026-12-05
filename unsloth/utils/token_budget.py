@@ -177,6 +177,7 @@ def balance_step_indices(
     world_size = 1,
     cross_rank = True,
     lockstep = True,
+    padded = False,
 ):
     """Reorder one optimizer step's sampler output (`world_size * grad_accum * batch_size` indices).
 
@@ -197,6 +198,8 @@ def balance_step_indices(
         raise ValueError(f"expected {window} indices, got {len(indices)}")
     if ga * ws == 1:
         return list(indices)
+    if padded and bs > 1:
+        return _balance_padded_step(indices, lengths, bs, ga, ws, cross_rank, lockstep)
     rank_rows = [
         [indices[(g * ws + r) * bs + j] for g in range(ga) for j in range(bs)] for r in range(ws)
     ]
@@ -219,6 +222,55 @@ def balance_step_indices(
             base = (g * ws + r) * bs
             out[base : base + bs] = slot
     return out
+
+
+def _padded_cost(order, lengths, bs, ga, ws, lockstep):
+    cost = [
+        [
+            bs * max(lengths[i] for i in order[(g * ws + r) * bs : (g * ws + r + 1) * bs])
+            for g in range(ga)
+        ]
+        for r in range(ws)
+    ]
+    if lockstep:
+        return sum(max(cost[r][g] for r in range(ws)) for g in range(ga))
+    return max(sum(row) for row in cost)
+
+
+def _balance_padded_step(indices, lengths, bs, ga, ws, cross_rank, lockstep):
+    if cross_rank and ws > 1:
+        pools = [list(indices)]
+    else:
+        pools = [
+            [indices[(g * ws + r) * bs + j] for g in range(ga) for j in range(bs)]
+            for r in range(ws)
+        ]
+    rank_batches = []
+    for pool in pools:
+        ranked = sorted(pool, key = lambda i: (-lengths[i], i))
+        batches = [ranked[s : s + bs] for s in range(0, len(ranked), bs)]
+        if len(pools) > 1:
+            rank_batches.append(batches)
+            continue
+        costs = [bs * lengths[batch[0]] for batch in batches]
+        if lockstep:
+            groups = karmarkar_karp(costs, ws, equal_size = True)
+        else:
+            groups = equal_size_partition(costs, ws)
+        rank_batches = [
+            sorted((batches[p] for p in group), key = lambda b: (-lengths[b[0]], b))
+            for group in groups
+        ]
+    out = [None] * len(indices)
+    for r, batches in enumerate(rank_batches):
+        for g, batch in enumerate(batches):
+            base = (g * ws + r) * bs
+            out[base : base + bs] = batch
+    if _padded_cost(out, lengths, bs, ga, ws, lockstep) <= _padded_cost(
+        indices, lengths, bs, ga, ws, lockstep
+    ):
+        return out
+    return list(indices)
 
 
 def balance_label_steps(indices, label_counts, step_size):
@@ -247,7 +299,6 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
 
     With `label_counts`, `label_window` consecutive step windows are first regrouped by
     `balance_label_steps`; `balance_lengths` False then leaves each step's rows in that order.
-    `lockstep` is passed to `balance_step_indices`.
     """
 
     def __init__(
@@ -263,6 +314,7 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
         label_window = 1,
         balance_lengths = True,
         lockstep = True,
+        padded = False,
     ):
         self.sampler = sampler
         self.lengths = lengths
@@ -275,6 +327,7 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
         self.label_window = max(int(label_window), 1) if label_counts is not None else 1
         self.balance_lengths = bool(balance_lengths)
         self.lockstep = bool(lockstep)
+        self.padded = bool(padded)
 
     def __len__(self):
         return len(self.sampler)
@@ -295,6 +348,7 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
                     self.world_size,
                     self.cross_rank,
                     self.lockstep,
+                    getattr(self, "padded", False),
                 )
             )
         return out
@@ -508,6 +562,201 @@ def _dataset_lengths(dataset):
     return [len(ids) for ids in dataset["input_ids"]]
 
 
+class _ImageExtent:
+    __slots__ = ("size",)
+
+    def __init__(self, size):
+        self.size = (int(size[0]), int(size[1]))
+
+    def resize(self, size, *args, **kwargs):
+        return _ImageExtent(size)
+
+
+def _image_extent(image):
+    size = getattr(image, "size", None)
+    if hasattr(image, "getpixel") and isinstance(size, tuple) and len(size) == 2:
+        return size
+    if isinstance(image, Mapping):
+        image = image.get("bytes") or image.get("path")
+    if isinstance(image, bytearray):
+        image = bytes(image)
+    if isinstance(image, str) and (image.startswith("file://") or not os.path.isfile(image)):
+        return None
+    if not isinstance(image, (str, bytes)):
+        return None
+    try:
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(BytesIO(image) if isinstance(image, bytes) else image) as opened:
+            return tuple(opened.size)
+    except Exception:
+        return None
+
+
+def _vision_collator(trainer):
+    collator = getattr(trainer, "data_collator", None)
+    processor = getattr(collator, "processor", None)
+    if processor is None or not callable(getattr(processor, "_get_num_multimodal_tokens", None)):
+        return None
+    for name in ("_apply_chat_template", "_resize_images_inplace", "_select_messages_or_raw"):
+        if not callable(getattr(collator, name, None)):
+            return None
+    return collator
+
+
+def _collator_module_attr(collator, name):
+    import sys
+    for cls in type(collator).__mro__:
+        value = getattr(sys.modules.get(cls.__module__), name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _vision_row_parts(collator, example, smart_resize):
+    if getattr(collator, "formatting_func", None) is not None:
+        example = collator.formatting_func(example)
+    if not isinstance(example, Mapping) or ("prompt" in example and "completion" in example):
+        return None
+    if example.get("audio") is not None or example.get("videos") is not None:
+        return None
+    messages = collator._select_messages_or_raw(example)
+    if not isinstance(messages, (list, tuple)):
+        return None
+    if len(messages) != 0:
+        for name in (
+            "_validate_and_normalize_first_message",
+            "_collapse_assistant_content"
+            if getattr(collator, "assistant_single_content", False)
+            else None,
+            "_clean_none_keys",
+        ):
+            if name is not None and callable(getattr(collator, name, None)):
+                messages = getattr(collator, name)(messages)
+    text = collator._apply_chat_template(
+        messages, example = example, tokenize = False, add_generation_prompt = False
+    )
+    if not isinstance(text, str):
+        return None
+    extents = []
+    if example.get("images") is not None:
+        # Message images are snapped like process_vision_info's fetch_image (below); column images are not.
+        for image in example["images"]:
+            if image is None:
+                continue
+            extent = _image_extent(image)
+            if extent is None:
+                return None
+            extents.append(_ImageExtent(extent))
+    else:
+        factor = int(getattr(collator, "patch_size", 14)) * 2
+        for message in messages:
+            content = message.get("content") if isinstance(message, Mapping) else None
+            if not isinstance(content, (list, tuple)):
+                continue
+            for element in content:
+                kind = element.get("type") if isinstance(element, Mapping) else None
+                if kind == "video" or kind in ("audio", "input_audio"):
+                    return None
+                if kind not in ("image", "image_url"):
+                    continue
+                if "resized_height" in element and "resized_width" in element:
+                    height, width = element["resized_height"], element["resized_width"]
+                else:
+                    image = element.get("image", element.get("image_url"))
+                    if isinstance(image, Mapping) and "url" in image:
+                        image = image["url"]
+                    extent = _image_extent(image)
+                    if extent is None:
+                        return None
+                    width, height = extent
+                height, width = smart_resize(
+                    height,
+                    width,
+                    factor = factor,
+                    **{k: element[k] for k in ("min_pixels", "max_pixels") if k in element},
+                )
+                extents.append(_ImageExtent((width, height)))
+    extents = collator._resize_images_inplace(extents) or []
+    return text, [(extent.size[1], extent.size[0]) for extent in extents]
+
+
+_VISION_CALIBRATION_ROWS = 4
+
+
+def _estimated_vision_lengths(collator, dataset):
+    smart_resize = _collator_module_attr(collator, "smart_resize")
+    processor = collator.processor
+    tokenizer = getattr(processor, "tokenizer", processor)
+    if smart_resize is None or not callable(tokenizer):
+        return None
+    try:
+        rows = dataset
+        features = getattr(dataset, "features", None)
+        if isinstance(features, Mapping) and hasattr(dataset, "cast_column"):
+            for name, feature in features.items():
+                if type(feature).__name__ == "Image" and getattr(feature, "decode", False):
+                    rows = rows.cast_column(name, type(feature)(decode = False))
+        texts, sizes = [], []
+        for example in rows:
+            parts = _vision_row_parts(collator, example, smart_resize)
+            if parts is None:
+                return None
+            texts.append(parts[0])
+            sizes.append(parts[1])
+        if len(texts) != len(dataset):
+            return None
+        lengths = []
+        for start in range(0, len(texts), 1024):
+            encoded = tokenizer(texts[start : start + 1024], add_special_tokens = False)["input_ids"]
+            lengths.extend(len(ids) for ids in encoded)
+        counts = {}
+        unique = sorted({size for row in sizes for size in row})
+        if unique:
+            tokens = processor._get_num_multimodal_tokens(image_sizes = [list(s) for s in unique])
+            tokens = getattr(tokens, "num_image_tokens", None)
+            if tokens is None or len(tokens) != len(unique):
+                return None
+            counts = dict(zip(unique, (int(t) for t in tokens)))
+        raw = [n + sum(counts[size] for size in row) for n, row in zip(lengths, sizes)]
+    except Exception:
+        return None
+    max_length = getattr(collator, "max_seq_length", None)
+    truncate = bool(getattr(collator, "truncation", False)) and isinstance(max_length, int)
+    per_image = _vision_placeholder_offset(
+        collator, dataset, raw, sizes, max_length if truncate else None
+    )
+    estimates = [n + per_image * len(row) for n, row in zip(raw, sizes)]
+    if truncate and max_length > 0:
+        estimates = [min(n, max_length) for n in estimates]
+    return [max(int(n), 1) for n in estimates]
+
+
+def _vision_placeholder_offset(collator, dataset, raw, sizes, max_length):
+    offsets = []
+    for i in sorted(range(len(sizes)), key = lambda i: (raw[i], i)):
+        row = sizes[i]
+        if len(offsets) >= _VISION_CALIBRATION_ROWS:
+            break
+        if not row or (max_length is not None and raw[i] + 64 * len(row) >= max_length):
+            continue
+        try:
+            batch = (
+                collator._collate([dataset[i]])
+                if hasattr(collator, "_collate")
+                else collator([dataset[i]])
+            )
+            mask = batch.get("attention_mask")
+            exact = int(mask.sum()) if mask is not None else int(batch["input_ids"].shape[-1])
+        except Exception:
+            continue
+        offsets.append((exact - raw[i]) / len(row))
+    if not offsets:
+        return 0
+    offsets.sort()
+    return int(round(offsets[len(offsets) // 2]))
+
+
 def _supervised_count(
     labels,
     completion_mask,
@@ -650,8 +899,13 @@ def _exactness_blocker(trainer, step_loss = True):
     divides by the window's num_items_in_batch."""
     args = getattr(trainer, "args", None)
     optim = str(getattr(args, "optim", "")).lower()
-    # LOMO / AdaLomo and the *_layerwise optimizers update weights inside every backward.
-    if "lomo" in optim or "layerwise" in optim:
+    # LOMO / AdaLomo, the *_layerwise optimizers and the in-backward step (optimizers/auto_fit.py) update
+    # weights inside every backward.
+    if (
+        "lomo" in optim
+        or "layerwise" in optim
+        or getattr(trainer, "_unsloth_updates_in_backward", False)
+    ):
         return "this optimizer updates the weights on every backward"
     # NEFTune scales its noise by the forward's sequence length, which a split shortens.
     if getattr(args, "neftune_noise_alpha", None):
@@ -721,9 +975,14 @@ def _balance_dataloader(
     ):
         # DeepSpeed / accelerate FSDP stay opt-in.
         return False
-    # The labels mode regroups rows across steps (a data order change), so it does not need the
-    # within-step exactness guards; it then length-balances inside each step only when they pass.
-    balance_lengths = _exactness_blocker(trainer) is None and not _padded_batches(trainer)
+    # Vision collators pad every micro-batch, so those steps balance padded cost.
+    vision = _vision_collator(trainer)
+    padded = (
+        not getattr(vision, "padding_free", False)
+        if vision is not None
+        else _padded_batches(trainer)
+    )
+    balance_lengths = _exactness_blocker(trainer) is None and (not padded or vision is not None)
     if not labels_mode and not balance_lengths:
         return False
     # accelerate's DataLoaderDispatcher deals successive inner batches to ranks behind a plain BatchSampler.
@@ -752,12 +1011,17 @@ def _balance_dataloader(
     ):
         # group_by_length / batch_rebalance already pick their own order.
         return False
+    args = trainer.args
+    # Moving rows between ranks keeps the loss exact only when the token count is global.
+    cross_rank = world_size > 1 and bool(getattr(args, "average_tokens_across_devices", False))
+    if auto and not cross_rank:
+        return False
     dataset = getattr(dataloader, "dataset", None)
     lengths = _dataset_lengths(dataset)
-    if lengths is None:
-        return False
+    if lengths is None and vision is not None and balance_lengths and not labels_mode:
+        lengths = _estimated_vision_lengths(vision, dataset)
     label_counts = None
-    if labels_mode:
+    if lengths is not None and labels_mode:
         # TRL's collator applies completion_mask only with completion_only_loss; others are assumed to apply it.
         collator = getattr(trainer, "data_collator", None)
         label_counts = _dataset_label_counts(
@@ -765,14 +1029,14 @@ def _balance_dataloader(
             completion_only_loss = getattr(collator, "completion_only_loss", True) is not False,
         )
         if label_counts is None or len(label_counts) != len(lengths):
-            return False
+            lengths = None
+    # A length probe failing on one rank only would make the shards overlap (rows repeated and dropped).
+    if world_size > 1 and not _ranks_agree(lengths, label_counts):
+        return False
+    if lengths is None:
+        return False
     if keep_first_window and len(sampler) % (world_size * batch_sampler.batch_size) == 0:
         keep_first_window = False
-    args = trainer.args
-    # Moving rows between ranks keeps the loss exact only when the token count is global.
-    cross_rank = world_size > 1 and bool(getattr(args, "average_tokens_across_devices", False))
-    if auto and not cross_rank:
-        return False
     batch_sampler.sampler = TokenBalancedSampler(
         sampler,
         lengths,
@@ -785,8 +1049,32 @@ def _balance_dataloader(
         label_window = _label_window() if labels_mode else 1,
         balance_lengths = balance_lengths,
         lockstep = _lockstep_ranks(trainer),
+        padded = padded and vision is not None,
     )
     return True
+
+
+def _ranks_agree(lengths, label_counts):
+    """True when every process computed the same lengths (and label counts); also True outside torch.distributed."""
+    import hashlib
+
+    import torch.distributed as dist
+
+    if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() <= 1:
+        return True
+    if lengths is None:
+        mine = None
+    else:
+        digest = hashlib.sha256()
+        for values in (lengths, label_counts):
+            if values is not None:
+                values = torch.as_tensor(list(values), dtype = torch.int64, device = "cpu")
+                digest.update(values.numpy().tobytes())
+            digest.update(b"|")
+        mine = (len(lengths), digest.hexdigest())
+    everyone = [None] * dist.get_world_size()
+    dist.all_gather_object(everyone, mine)
+    return mine is not None and all(other == mine for other in everyone)
 
 
 def _lockstep_ranks(trainer):
@@ -1032,6 +1320,15 @@ def install_token_budget(trainer):
             *args,
             **kwargs,
         ):
+            if getattr(trainer, "__dict__", {}).get("_unsloth_pipeline_parallel") is not None:
+                # Pipeline parallel (models/pp_env.py) runs its own micro-batches and folds the gradient
+                # accumulation window: chunks of a batch would each flush or join that window as a short batch.
+                _note_once(
+                    trainer,
+                    "Unsloth: UNSLOTH_TOKEN_BUDGET not splitting: pipeline parallel runs each batch as its own "
+                    "micro-batches (UNSLOTH_PP_MICROBATCHES).",
+                )
+                return original_training_step(model, inputs, num_items_in_batch, *args, **kwargs)
             accelerator = getattr(trainer, "accelerator", None)
             distributed_type = str(getattr(accelerator, "distributed_type", "NO")).upper()
             # Only None (loss would be a per-chunk mean), plain or DDP: DeepSpeed and FSDP count micro-steps themselves.

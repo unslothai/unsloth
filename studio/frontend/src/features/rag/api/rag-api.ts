@@ -185,6 +185,28 @@ export async function listKnowledgeBaseDocuments(
   return data.documents ?? [];
 }
 
+const knowledgeBaseUploadsInFlight = new Map<string, number>();
+
+export const KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT =
+  "unsloth-knowledge-base-uploads-changed";
+
+export function noteKnowledgeBaseUpload(kbId: string, delta: number): void {
+  const next = (knowledgeBaseUploadsInFlight.get(kbId) ?? 0) + delta;
+  if (next > 0) {
+    knowledgeBaseUploadsInFlight.set(kbId, next);
+  } else {
+    knowledgeBaseUploadsInFlight.delete(kbId);
+  }
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT, { detail: { kbId } }),
+  );
+}
+
+export function knowledgeBaseUploadCount(kbId: string): number {
+  return knowledgeBaseUploadsInFlight.get(kbId) ?? 0;
+}
+
 export function uploadKnowledgeBaseDocument(
   kbId: string,
   file: UploadSource,
@@ -626,6 +648,26 @@ export async function listLinkedFolders(
 interface LinkedFolderMutationResult {
   linkedFolder: LinkedFolder;
   job: FolderSyncJob;
+}
+
+export interface ServerSourceFolder {
+  id: string;
+  displayName: string;
+}
+
+export function listServerSourceFolders(): Promise<{ folders: ServerSourceFolder[] }> {
+  return ragRequest("/server-source-folders");
+}
+
+export function createServerLinkedFolder(
+  scope: LinkedFolderScope,
+  serverFolderId: string,
+): Promise<LinkedFolderMutationResult> {
+  const parent = scope.type === "knowledge_base" ? "knowledge-bases" : "projects";
+  return ragRequest(`/${parent}/${encodeURIComponent(scope.id)}/server-linked-folders`, {
+    method: "POST",
+    body: { serverFolderId },
+  });
 }
 
 export function createLinkedFolder(

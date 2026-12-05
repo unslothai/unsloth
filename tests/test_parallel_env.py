@@ -23,6 +23,7 @@ _ENV = (
     "UNSLOTH_PP_MICROBATCHES",
     "UNSLOTH_PP_STAGES_PER_RANK",
     "UNSLOTH_PP_KEEP_REPLICA",
+    "UNSLOTH_EP_SIZE",
     "UNSLOTH_RETURN_LOGITS",
     "WORLD_SIZE",
 )
@@ -251,6 +252,56 @@ def test_parallelize_sets_the_flag_and_refuses_after_a_load(clean_env):
         tp_env._reset_env_layout()
 
 
+@pytest.mark.parametrize(
+    "first, second, changed",
+    [
+        (dict(tp = 2), dict(tp = 2, cp = 2), "cp 1 -> 2"),
+        (dict(tp = 2), dict(tp = 2, fsdp = True), "fsdp False -> True"),
+        (dict(tp = 2, cp = 2), dict(tp = 2, cp = 2, cp_backend = "ring"), "cp_backend None -> ring"),
+        (dict(ep = 2), dict(), "ep 2 -> 1"),
+        (dict(ep = 2), dict(ep = 4), "ep 2 -> 4"),
+        (dict(fsdp = True), dict(cp = 2, fsdp = False), "cp 1 -> 2"),
+        (dict(pp = 2), dict(pp = 2, pp_microbatches = 4), "pp_microbatches None -> 4"),
+    ],
+)
+def test_parallelize_after_a_load_refuses_any_layout_change(clean_env, first, second, changed):
+    """Every axis the load read, not only pp x tp; and an accepted repeat keeps the loaded layout."""
+    import os
+
+    import unsloth as u
+    from unsloth.models import ep_native, tp_env
+
+    clean_env.setenv("WORLD_SIZE", "4")
+    tp_env._reset_env_layout()
+    u.parallelize(**first)
+    loaded = tp_env.env_layout()  # what from_pretrained reads first
+    written = {key: os.environ.get(key) for key in _ENV}
+    with pytest.raises(RuntimeError, match = "must run before from_pretrained") as info:
+        u.parallelize(**second)
+    assert changed in str(info.value)
+    # Nothing was written: later readers still see the load's layout.
+    assert {key: os.environ.get(key) for key in _ENV} == written
+    assert ep_native.ep_env_size() == first.get("ep", 1)
+    # The same layout again is accepted and keeps the layout read at load, so a change after it is still refused.
+    u.parallelize(**first)
+    assert tp_env.env_layout() is loaded
+    with pytest.raises(RuntimeError, match = "must run before from_pretrained"):
+        u.parallelize(**second)
+
+
+def test_parallelize_before_a_load_can_still_change_the_layout(clean_env):
+    import unsloth as u
+    from unsloth.models import tp_env
+
+    clean_env.setenv("WORLD_SIZE", "4")
+    tp_env._reset_env_layout()
+    u.parallelize(ep = 2)
+    u.parallelize(tp = 2)
+    u.parallelize(tp = 2, cp = 2, fsdp = True)
+    layout = tp_env.env_layout()
+    assert (layout.tp, layout.cp, layout.fsdp2) == (2, 2, True)
+
+
 def test_interleaved1f1b_flag_translates_and_reads_into_the_layout(clean_env):
     from unsloth import parallel_env as pe
     from unsloth.models import tp_env
@@ -304,8 +355,11 @@ def test_interleaved1f1b_flag_translates_and_reads_into_the_layout(clean_env):
 
 def test_interleaved1f1b_is_refused_beside_another_axis():
     from unsloth import parallel_capabilities as caps
+
     caps.check(_q(pp = 2, pp_schedule = "interleaved1f1b"), cells = False)
-    for other in (dict(dp = 2), dict(tp = 2)):
+    # DDP-style dp replicas compose (test_pp_env_interleaved1f1b_with_ddp_replicas_matches_one_process).
+    caps.check(_q(pp = 2, pp_schedule = "interleaved1f1b", dp = 2, fsdp2 = False), cells = False)
+    for other in (dict(dp = 2, fsdp2 = True), dict(tp = 2)):
         with pytest.raises(
             NotImplementedError, match = r"^Unsloth: pp x schedule: interleaved1f1b with"
         ):
@@ -514,7 +568,6 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
         (dict(cp = 2, torch = (2, 6)), "cp x torch", "upgrade torch"),
         (dict(pp = 2, trainer = "grpo"), "pp x trainer", "drop pp"),
         (dict(pp = 2, packing = True), "pp x packing", "packing = False"),
-        (dict(tp = 2, packing = True), "tp x packing", "packing = False"),
         (dict(pp = 2, mode = "full"), "pp x mode", "use LoRA, or UNSLOTH_FSDP2=1"),
         (dict(tp = 2, vllm = True), "pp / tp x vLLM", "fast_inference = False"),
     ],
@@ -526,6 +579,22 @@ def test_every_refusal_names_its_axis_and_the_alternative(query, axis, instead):
         caps.check(_q(**query))
     message = str(info.value)
     assert message.startswith(f"Unsloth: {axis}: ") and f"Instead: {instead}" in message, message
+
+
+def test_tp_with_a_tensor_parallel_vllm_engine_is_16bit_lora_only():
+    from unsloth import parallel_capabilities as caps
+
+    caps.check(_q(trainer = "grpo", tp = 2, vllm = True, vllm_tp = True), cells = False)
+    caps.check(_q(trainer = "grpo", tp = 2, dp = 2, vllm = True, vllm_tp = True), cells = False)
+    for refused in (
+        dict(mode = "qlora"),
+        dict(mode = "full"),
+        dict(vllm_tp = False),
+    ):
+        query = dict(trainer = "grpo", tp = 2, vllm = True, vllm_tp = True)
+        query.update(refused)
+        with pytest.raises(NotImplementedError, match = "pp / tp x vLLM"):
+            caps.check(_q(**query), cells = False)
 
 
 @pytest.mark.parametrize(
@@ -540,6 +609,8 @@ def test_every_refusal_names_its_axis_and_the_alternative(query, axis, instead):
         dict(pp = 2, tp = 2, dp = 2, fsdp2 = True),
         dict(tp = 2, mode = "qlora"),
         dict(dp = 4, mode = "full", fsdp2 = True),
+        dict(tp = 2, packing = True),  # packed-row numerics: test_tp_packed_rows_gloo.py
+        dict(dp = 2, tp = 2, packing = True, fsdp2 = True),
     ],
 )
 def test_supported_cells_pass(query):
@@ -1674,6 +1745,9 @@ def test_pp_env_refuses_sft_loss_types_the_pipeline_skips():
     import trl
     from unsloth.models import pp_env
 
+    if "loss_type" not in getattr(trl.SFTConfig, "__dataclass_fields__", {}):
+        # Unsloth drops loss_type with a warning there, so there is nothing to refuse.
+        pytest.skip("TRL < 0.23 has no SFTConfig.loss_type")
     layout = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
     dft = trl.SFTConfig(output_dir = "unused", report_to = "none", loss_type = "dft")
     with pytest.raises(NotImplementedError, match = "loss_type"):

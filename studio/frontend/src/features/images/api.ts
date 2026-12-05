@@ -254,6 +254,8 @@ export interface DiffusionGenerateRequest {
   steps?: number;
   guidance?: number;
   seed?: number;
+  // `seed` was drawn here, not picked: the server may render this request in one batched call with others.
+  seed_is_random?: boolean;
   batch_size?: number;
   init_image?: string;
   mask_image?: string;
@@ -358,6 +360,7 @@ export interface GalleryImage {
   batch_size: number;
   generation_seconds?: number | null;
   generation_count?: number | null;
+  warmup_render?: boolean | null;
   model: string | null;
   // Repo id alone is not enough; recipes need quant, torchao, adapters, engine (seed varies).
   engine?: string | null;
@@ -484,8 +487,21 @@ export async function getDiffusionLoadProgress(
   );
 }
 
+/** Adds `preview=1` only from a visible page: the server skips all live-preview work for a render
+ *  no visible page polls, and resumes at the next poll that asks. */
+function withPreviewWatch(url: string): string {
+  if (globalThis.document?.visibilityState !== "visible") return url;
+  // The page's "Live preview" switch (usePersistedToggle): off mid-render stops the work, not only the display.
+  try {
+    if (globalThis.localStorage?.getItem("unsloth_images_live_preview_off") === "true") return url;
+  } catch {
+    // storage blocked: keep asking while visible
+  }
+  return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
+}
+
 export async function getGenerateProgress(): Promise<DiffusionGenerateProgress> {
-  return parseJson(await authFetch("/api/inference/images/generate-progress"));
+  return parseJson(await authFetch(withPreviewWatch("/api/inference/images/generate-progress")));
 }
 
 /** The budget edit never reached the server, so nothing may load on the old one. */

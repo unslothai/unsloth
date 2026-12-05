@@ -22,6 +22,7 @@ from typing import List
 from unsloth_zoo.utils import Version
 
 from .indexing import long_indexing
+from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from unsloth_zoo.log import logger
 from unsloth_zoo.temporary_patches.common import torch_compile
 
@@ -166,7 +167,7 @@ torchao_blockwise_gemm = _import_torchao_blockwise_gemm()
 
 # ROCm Triton fuses fp32 multiply + fp16 cast into v_fma_mixlo_f16, which drops -0.0 and rounds
 # differently from the torch loop, so the dequant kernels round to fp16 with integer ops there.
-_FP8_EXACT_F16_ROUND = torch.version.hip is not None
+_FP8_EXACT_F16_ROUND = _is_rocm_torch(torch)
 
 
 def _fp8_exact_f16_round(dtype):
@@ -265,6 +266,30 @@ def _is_transposed_view(x):
     )
 
 
+def _block_size_tag(t):
+    """block_size tagged on `t`, or on its base: `W.t()` is a view and keeps no Python attributes."""
+    tag = getattr(t, "block_size", None)
+    base = getattr(t, "_base", None)
+    return tag if tag is not None or base is None else getattr(base, "block_size", None)
+
+
+def _one_column_block_grid(weight, scale):
+    """[b0, b1] if `scale` is a (ceil(out / b0), 1) block grid of `weight` (in_features <= b1), else None.
+    Untagged, a scale as long as the weight's columns keeps the transposed per-row reading."""
+    if scale.ndim != 2 or scale.shape[1] != 1 or scale.numel() == 1 or weight.dim() != 2:
+        return None
+    tag = _block_size_tag(scale) or _block_size_tag(weight)
+    block = tag or (128, 128)
+    if len(block) != 2 or int(block[0]) <= 1:
+        return None
+    m, n = weight.shape
+    if scale.shape[0] == m or scale.shape[0] != -(-m // int(block[0])) or n > int(block[1]):
+        return None
+    if tag is None and scale.shape[0] == n:
+        return None
+    return [int(block[0]), int(block[1])]
+
+
 def _has_fbgemm_rowwise():
     try:
         return hasattr(torch.ops.fbgemm, "quantize_fp8_per_row") and hasattr(
@@ -305,7 +330,7 @@ def _scale_dequant_one_pass_ok(x, s, dtype):
         return False
     return (
         x.is_cuda
-        and torch.version.hip is None
+        and not _is_rocm_torch(torch)
         and x.dtype == torch.float8_e4m3fn
         and dtype in (torch.float16, torch.bfloat16, torch.float32)
         and x.dim() == 2
@@ -361,6 +386,9 @@ def weight_dequant(
     # Per-tensor scale: single value for entire weight matrix
     if s.numel() == 1:
         return _scale_mul(x, s.view(1, 1), dtype)
+    # Block scales with one column (in_features <= block_size[1]), not per-row scales.
+    elif (block := _one_column_block_grid(x, s)) is not None:
+        return _blockwise_weight_dequant_any_shape(x, s, block, dtype)
     # Row quantized weight: scale shape is (m, 1) or (n, 1)
     elif s.ndim == 2 and s.shape[1] == 1:
         if x.shape[0] == s.shape[0]:
@@ -379,6 +407,30 @@ def weight_dequant(
         )
 
 
+# Triton lowers fp32 -> e4m3 .to() on sm89 as rz -> f16 then rn -> e4m3 (double rounding, off torch's RNE near ties).
+_FP8_RN_CAST = not _is_rocm_torch(torch) and os.environ.get("UNSLOTH_FP8_RN_CAST", "1") != "0"
+
+
+def _fp8_rn_cast(tensor):
+    return _FP8_RN_CAST and tensor.device.type == "cuda"
+
+
+@triton.jit
+def _to_e4m3(x, RN_CAST: tl.constexpr):  # RN_CAST: one cvt.rn PTX, fixed per process
+    if RN_CAST:
+        packed = tl.inline_asm_elementwise(
+            "cvt.rn.satfinite.e4m3x2.f32 $0, $1, $1;",
+            constraints = "=h,f",
+            args = [x],
+            dtype = tl.uint16,
+            is_pure = True,
+            pack = 1,
+        )
+        return packed.to(tl.uint8).to(tl.float8e4nv, bitcast = True)
+    else:
+        return x.to(tl.float8e4nv)
+
+
 # Copied from huggingface.co/deepseek-ai/DeepSeek-V3 inference/kernel.py
 @triton.jit
 def act_quant_kernel(
@@ -387,6 +439,7 @@ def act_quant_kernel(
     s_ptr,
     BLOCK_SIZE: tl.constexpr,  # fp8 quant block size
     LONG_INDEXING: tl.constexpr = False,  # int64 offsets past 2**31
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
 ):
     pid = tl.program_id(axis = 0)
     if LONG_INDEXING:
@@ -398,8 +451,7 @@ def act_quant_kernel(
     # All-zero row: keep scale at 1 so LoRA's zero dY does not become NaN (a deviation from the original
     # implementation).
     s = 1.0 if s == 0 else s
-    y = x / s
-    y = y.to(y_ptr.dtype.element_ty)
+    y = _to_e4m3(x / s, RN_CAST)
     tl.store(y_ptr + offs, y)
     tl.store(s_ptr + pid, s)
 
@@ -423,7 +475,13 @@ def act_quant(x: torch.Tensor, block_size: int = 128) -> tuple[torch.Tensor, tor
 
     with _fp8_triton_device_context(x):
         act_quant_kernel[grid](
-            x, y, s, BLOCK_SIZE = block_size, LONG_INDEXING = long_indexing(x), enable_fp_fusion = True
+            x,
+            y,
+            s,
+            BLOCK_SIZE = block_size,
+            LONG_INDEXING = long_indexing(x),
+            RN_CAST = _fp8_rn_cast(x),
+            enable_fp_fusion = True,
         )
     return y, s
 
@@ -533,7 +591,7 @@ _FP8_TMA_GEMM = os.environ.get("UNSLOTH_FP8_TMA_GEMM", "1").strip().lower() not 
 _TL_OUT_DTYPES = {torch.bfloat16: tl.bfloat16, torch.float16: tl.float16, torch.float32: tl.float32}
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["M"])
 def _w8a8_block_fp8_matmul_tma(
     a_desc,
     b_desc,
@@ -585,7 +643,7 @@ def _w8a8_block_fp8_matmul_tma(
 def _fp8_tma_gemm_arch_at(index):
     # Measured on B200 only (2.2-2.4x over the pointer kernel at 8192-token training shapes): 4 stages
     # of 128 x 128 fp8 A and B tiles need 128 KB of shared memory, more than sm_120 / sm_89 have.
-    return torch.version.hip is None and torch.cuda.get_device_capability(index)[0] == 10
+    return not _is_rocm_torch(torch) and torch.cuda.get_device_capability(index)[0] == 10
 
 
 def _fp8_tma_gemm_disable(reason):
@@ -861,6 +919,7 @@ def _w8a8_block_fp8_small_m(
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
     SPLIT_K: tl.constexpr,  # split-K factor
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
 ):
     pid_n = tl.program_id(axis = 0)
     pid_k = tl.program_id(axis = 1)
@@ -882,7 +941,7 @@ def _w8a8_block_fp8_small_m(
         x = tl.load(x_ptrs + k0, mask = m_mask[:, None], other = 0.0).to(tl.float32)
         a_s = tl.max(tl.abs(x), axis = 1) / 448.0
         a_s = tl.where(a_s == 0, 1.0, a_s)
-        a = (x / a_s[:, None]).to(B.dtype.element_ty)
+        a = _to_e4m3(x / a_s[:, None], RN_CAST)
         b = tl.load(b_ptrs + k0, mask = n_mask[None, :], other = 0.0)
         b_s = tl.load(bs_ptrs + kb * stride_Bs_k, mask = n_mask, other = 0.0)
         accumulator += tl.dot(a, b) * a_s[:, None] * b_s[None, :]
@@ -998,6 +1057,7 @@ def fp8_block_small_m_linear(X, weight, weight_scale):
             BLOCK_SIZE_N = block_n,
             BLOCK_SIZE_K = 128,
             SPLIT_K = split_k,
+            RN_CAST = _fp8_rn_cast(X),
             num_warps = warps,
             num_stages = stages,
             enable_fp_fusion = True,
@@ -1050,7 +1110,7 @@ def _prefer_triton_block_matmul_at(device, M):
     # sm_89 (L4): torchao is 1.73x slower than the pointer kernel at K = 14336, a net loss per layer.
     # sm_100: above 64 rows w8a8_block_fp8_matmul_triton takes BLOCK_SIZE_M = 128 and the TMA kernel
     # (~2x torchao); at 64 rows or fewer it runs the pointer kernel, which torchao beats by 1.1-2.3x.
-    if device.type != "cuda" or torch.version.hip is not None:
+    if device.type != "cuda" or _is_rocm_torch(torch):
         return False
     index = device.index if device.index is not None else torch.cuda.current_device()
     if tuple(torch.cuda.get_device_capability(index)) == (8, 9):
@@ -1110,7 +1170,7 @@ def _triton_release():
 @functools.lru_cache(maxsize = None)
 def _fp8_gemv_miscompiles(device):
     # Triton 3.3 miscompiles this GEMV on Blackwell (garbage rows at BLOCK_N 4/8); 3.4 is exact.
-    if torch.version.hip is not None:
+    if _is_rocm_torch(torch):
         return False
     try:
         return torch.cuda.get_device_capability(device) >= (10, 0) and _triton_release() < (3, 4)
@@ -1122,7 +1182,7 @@ def _fp8_gemv_miscompiles(device):
 def _fp8_device_lacks_kernel(device):
     # A device's capability cannot change, so look it up once. Tests that simulate another
     # card must call _fp8_device_lacks_kernel.cache_clear().
-    if torch.version.hip is not None:
+    if _is_rocm_torch(torch):
         return not _rocm_fp8e4nv_kernel_supported(device)
     return torch.cuda.get_device_capability(device) < (8, 9)
 
@@ -1191,7 +1251,7 @@ _CUDA_NATIVE_BF16 = _native_bf16_per_device()
 
 
 def _bf16_skipped_by_inductor(tensor, dtype):
-    if dtype != torch.bfloat16 or not tensor.is_cuda or torch.version.hip is not None:
+    if dtype != torch.bfloat16 or not tensor.is_cuda or _is_rocm_torch(torch):
         return False
     index = tensor.device.index if tensor.device.index is not None else torch.cuda.current_device()
     return index < len(_CUDA_NATIVE_BF16) and not _CUDA_NATIVE_BF16[index]
@@ -1544,7 +1604,7 @@ def _fp8_block_gemv_weight_ok(weight, weight_scale):
 
 def can_use_fp8_block_gemv(X, weight, weight_scale):
     # Not validated on ROCm yet.
-    if not _FP8_BLOCK_GEMV or torch.version.hip is not None:
+    if not _FP8_BLOCK_GEMV or _is_rocm_torch(torch):
         return False
     cached = getattr(weight, "_unsloth_fp8_block_gemv", None)
     if cached is not None and cached[0] is weight_scale:
@@ -1848,6 +1908,7 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
         or n % block_size[1] != 0
         or block_size[0] != block_size[1]
         or kernel_fp8_unsupported
+        or not (weight.is_cuda or weight.device.type == "xpu")
     ):
         # Uneven tiling, rectangular blocks, or an uncompilable fp8 dtype: the triton kernel uses one
         # BLOCK_SIZE for both axes, so it mis-indexes when block_size[0] != [1].
@@ -1855,7 +1916,7 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
             weight.is_cuda
             and weight.dtype == torch.float8_e4m3fn
             and weight_scale.ndim == 2
-            and (torch.version.hip is None or _hip_bytes_dequant(weight.device, out_dtype))
+            and (not _is_rocm_torch(torch) or _hip_bytes_dequant(weight.device, out_dtype))
         ):
             return _e4m3fn_bytes_dequant(
                 weight, weight_scale, int(block_size[0]), int(block_size[1]), out_dtype
@@ -2084,7 +2145,7 @@ if hasattr(torch._dynamo, "assume_constant_result"):
 # 2.14 dispatches on out.dtype, where a bf16 detour would lose precision and overflow 65408..65504. Pre-releases keep it.
 _SCALED_MM_FP16_OUT_BROKEN = torch.__version__ < "2.14.0"
 # 2.10-2.13 rowwise CUTLASS writes bf16 bits without a bias; a zero fp16 bias makes it write fp16.
-_SCALED_MM_FP16_BIAS_OUT = torch.__version__ >= "2.10.0" and torch.version.hip is None
+_SCALED_MM_FP16_BIAS_OUT = torch.__version__ >= "2.10.0" and not _is_rocm_torch(torch)
 # torch < 2.10 and ROCm < 2.14 cannot write fp16 (bf16 detour overflows to inf), so fp16 dequantizes.
 _SCALED_MM_FP16_ZERO_BIAS = _SCALED_MM_FP16_OUT_BROKEN and _SCALED_MM_FP16_BIAS_OUT
 _SCALED_MM_FP16_DEQUANT_ONLY = _SCALED_MM_FP16_OUT_BROKEN and not _SCALED_MM_FP16_BIAS_OUT
@@ -2215,7 +2276,7 @@ def _fp8_unit_scale_epilogue(
     acc: torch.Tensor, x_scale: torch.Tensor, weight_scale: torch.Tensor, dtype: torch.dtype
 ) -> torch.Tensor:
     """(acc [M, N] * x_scale [M, 1]) * weight_scale [N, 1] in float32, rounded once to dtype."""
-    if acc.device.type != "cuda" or torch.version.hip is not None:
+    if acc.device.type != "cuda" or _is_rocm_torch(torch):
         return (acc * x_scale.float() * weight_scale.to(torch.float32).view(1, -1)).to(dtype)
     acc, x_scale, weight_scale = acc.contiguous(), x_scale.contiguous(), weight_scale.contiguous()
     out = torch.empty(acc.shape, device = acc.device, dtype = dtype)
@@ -2557,7 +2618,7 @@ def _fp8_rowwise_direct_route(X, weight, weight_scale):
         and weight.dtype == torch.float8_e4m3fn
         and weight.dim() == 2
         and weight_scale.dim() == 2
-        and torch.version.hip is None
+        and not _is_rocm_torch(torch)
     ):
         return None
     N, K = weight.shape
@@ -2903,7 +2964,7 @@ def _pick_fp8_block_quant_linear(block_forward):
     # Decode-sized calls take the GEMV whichever block GEMM was selected.
     if (
         block_forward is fp8_torch_block_quant_forward
-        and torch.version.hip is None
+        and not _is_rocm_torch(torch)
         and _SM_COUNTS
         and min(_SM_COUNTS) >= 100
     ):
@@ -2953,9 +3014,21 @@ def fp8_linear(
 ):
     # Transposed block view (LoRA_MLP backward's downW.t()): the block kernel re-orients rectangular scale grids
     # from the shapes, but a square grid (or non-square blocks) is ambiguous, so dequantize the stored layout.
-    if (
-        _is_transposed_view(weight)
-        and weight_scale.ndim == 2
+    transposed = _is_transposed_view(weight)
+    # One-column block grid (in_features <= block): dequantize with the resolved block size, since a view drops it.
+    stored = weight.t() if transposed else weight
+    one_column = _one_column_block_grid(stored, weight_scale)
+    if one_column is not None:
+        W = _blockwise_weight_dequant_any_shape(stored, weight_scale, one_column, X.dtype)
+        out = torch.matmul(X, W if transposed else W.t())
+        # Autocast returns its own dtype: add the bias in the wider of it and X.dtype (either alone can overflow
+        # fp16), then return X.dtype, where callers accumulate the LoRA term in place.
+        if bias is not None:
+            acc = torch.promote_types(out.dtype, X.dtype)
+            out = out.to(acc) + bias.to(acc)
+        return out if out.dtype == X.dtype else out.to(X.dtype)
+    if transposed and (
+        weight_scale.ndim == 2
         and weight_scale.shape[1] > 1
         and (
             weight_scale.shape[0] == weight_scale.shape[1]
@@ -2998,7 +3071,8 @@ def module_forward_patch(forward_function, scale_attr = "weight_scale"):
             and getattr(weight, "block_size", None) is None
             and getattr(weight_scale, "block_size", None) is None
         ):
-            weight.block_size = list(module_block_size)
+            # On the scale too: a weight view made under torch.compile loses the weight's tag.
+            weight.block_size = weight_scale.block_size = list(module_block_size)
         out = forward_function(X, weight, weight_scale)
         # The kernels take no bias, so a biased Linear (Qwen2-style q/k/v) adds it here; fbgemm keeps it fp32.
         bias = self._parameters.get("bias")
@@ -3040,23 +3114,34 @@ if FP8GroupedLinear is not None:
             out_per = W.shape[0] // n_groups
             xg = x.reshape(-1, n_groups, hidden).transpose(0, 1)
             y = torch.bmm(xg, W.view(n_groups, out_per, hidden).transpose(1, 2))
+            # Under autocast bmm runs in the autocast dtype, not x's: backward multiplies in the same dtype.
+            mm_dtype = y.dtype
             y = y.transpose(0, 1).reshape(*x.shape[:-2], n_groups, out_per)
             if bias is not None:
                 y = y + bias.view(n_groups, out_per)
             ctx.save_for_backward(weight, scale_inv)
             ctx.n_groups, ctx.out_per, ctx.x_shape = n_groups, out_per, x.shape
             ctx.dtype, ctx.has_bias, ctx.block_size = x.dtype, bias is not None, block_size
+            ctx.mm_dtype = mm_dtype
             return y
 
         @staticmethod
         def backward(ctx, grad_y):
             weight, scale_inv = ctx.saved_tensors
             ng, out_per, hidden = ctx.n_groups, ctx.out_per, ctx.x_shape[-1]
-            W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype).view(
-                ng, out_per, hidden
-            )
+            # Same weight bits as the forward (dequant to x.dtype, autocast to mm_dtype); fp32 or mm_dtype x is
+            # one rounding of the dequant's fp32 math, so decode straight to mm_dtype in one buffer.
+            if ctx.dtype == torch.float32 or ctx.dtype == ctx.mm_dtype:
+                W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.mm_dtype)
+            else:
+                W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype).to(
+                    ctx.mm_dtype
+                )
+            W = W.view(ng, out_per, hidden)
             gy = grad_y.reshape(-1, ng, out_per).transpose(0, 1)
-            grad_x = torch.bmm(gy, W).transpose(0, 1).reshape(ctx.x_shape)
+            grad_x = (
+                torch.bmm(gy.to(ctx.mm_dtype), W).transpose(0, 1).reshape(ctx.x_shape).to(ctx.dtype)
+            )
             grad_bias = gy.sum(1).reshape(-1) if ctx.has_bias else None
             return grad_x, None, None, None, None, grad_bias
 

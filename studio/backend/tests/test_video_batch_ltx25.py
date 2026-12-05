@@ -508,10 +508,7 @@ def test_auto_batches_a_two_stage_low_vram_ltx25_load_and_keeps_the_rest_serial(
     assert "Low VRAM" in video_batch.load_decline_reason(
         _state(memory_mode = "auto", offload_policy = "none")
     )
-    # The one-stage recipe's batch of 2 did not pass the quality gate.
-    monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, "0")
-    assert "one-stage" in video_batch.load_decline_reason(_state())
-    monkeypatch.delenv(video_ltx25.TWO_STAGE_ENV)
+    # The one-stage recipe passes the same gate at 2 and 4 clips (test_auto_batches_the_one_stage_recipe_too).
     # Auto runs only the gated sizes; force runs any.
     state = _state()
     assert video_batch.auto_size_decline(state, 1) is None
@@ -535,6 +532,53 @@ def test_auto_batches_a_two_stage_low_vram_ltx25_load_and_keeps_the_rest_serial(
     )
     monkeypatch.setenv(video_batch.ENV, "off")
     assert video_batch.load_decline_reason(_state()) == f"{video_batch.ENV}=off"
+
+
+def test_auto_batches_the_one_stage_recipe_too(monkeypatch):
+    from core.inference import video_ltx25
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    # One stage under Low VRAM, eager: the paired gate against a bf16 / fp32-attention reference passed at 2 and 4.
+    monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, "0")
+    state = _state()
+    assert video_batch.load_decline_reason(state) is None
+    assert video_batch.auto_size_decline(state, 2) is None
+    assert video_batch.auto_size_decline(state, 4) is None
+    assert "not 3" in video_batch.auto_size_decline(state, 3)
+    # Still Low VRAM only: a DiT kept on the card stays serial whatever the recipe.
+    assert "Low VRAM" in video_batch.load_decline_reason(
+        _state(memory_mode = "auto", offload_policy = "none")
+    )
+
+
+@pytest.mark.parametrize("two_stage", ["0", "1"])
+@pytest.mark.parametrize("backend", ["mps", "cpu"])
+def test_auto_keeps_a_low_vram_request_that_planned_resident_serial(
+    two_stage, backend, monkeypatch
+):
+    """Low VRAM on MPS / CPU plans no offload (resident, unmeasured): Auto stays serial, force batches."""
+    from core.inference import video_ltx25
+    from core.inference.diffusion_memory import DeviceMemory, plan_diffusion_memory
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, two_stage)
+    kind = "unified_memory" if backend == "mps" else "system_memory"
+    plan = plan_diffusion_memory(
+        target = types.SimpleNamespace(supports_model_cpu_offload = backend == "mps"),
+        device_memory = DeviceMemory(backend, backend, kind, 48 * 1024, 64 * 1024),
+        model_dense_mib = 40 * 1024,
+        runtime_headroom_mib = 4 * 1024,
+        companion_dense_mib = 20 * 1024,
+        text_encoder_dense_mib = 18 * 1024,
+        requested_mode = "low_vram",
+    )
+    assert plan.requested_mode == "low_vram" and plan.offload_policy == "none"
+    state = _state(memory_mode = plan.requested_mode, offload_policy = plan.offload_policy)
+    assert not video_batch.streamed_load(state)
+    assert "Low VRAM" in video_batch.load_decline_reason(state)
+    assert video_batch.load_decline_reason(_state()) is None
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.load_decline_reason(state) is None
 
 
 def test_the_batch_key_carries_the_audio_shift():
@@ -586,7 +630,10 @@ def test_auto_renders_an_ungated_batch_size_one_clip_at_a_time(monkeypatch, save
     backend = _backend(monkeypatch, calls)
     import dataclasses
 
-    backend._state = dataclasses.replace(backend._state, memory_mode = "low_vram")
+    # The measured placement: Low VRAM asked for, and the denoiser actually streamed.
+    backend._state = dataclasses.replace(
+        backend._state, memory_mode = "low_vram", offload_policy = "streaming"
+    )
     monkeypatch.delenv(video_batch.ENV)
     rows = [
         ("a cat on a sofa", 11, "t-0"),

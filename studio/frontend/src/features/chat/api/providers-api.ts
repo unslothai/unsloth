@@ -9,7 +9,7 @@ import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { ProviderCompactionMode } from "../utils/auto-compaction";
 
 
-export type ProviderAuthKind = "api_key" | "chatgpt_oauth";
+export type ProviderAuthKind = "api_key" | "chatgpt_oauth" | "github_oauth";
 export type ProviderAuthStatus =
   | "disconnected"
   | "connected"
@@ -55,6 +55,7 @@ export interface ProviderConfig {
   auth_status?: ProviderAuthStatus;
   models?: string[];
   available_models?: string[];
+  manual_models?: string[];
   max_output_tokens?: number | null;
   auto_compact_tokens?: number | null;
   auto_compact_percent?: number | null;
@@ -239,6 +240,7 @@ export async function createProviderConfig(payload: {
   apiType?: ConnectionApiType;
   models?: string[];
   availableModels?: string[];
+  manualModels?: string[];
   maxOutputTokens?: number | null;
   autoCompactTokens?: number | null;
   autoCompactPercent?: number | null;
@@ -260,6 +262,9 @@ export async function createProviderConfig(payload: {
         ...(payload.apiType === undefined ? {} : { api_type: payload.apiType }),
         models: payload.models ?? [],
         available_models: payload.availableModels ?? [],
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),
@@ -311,6 +316,7 @@ export async function updateProviderConfig(
     isEnabled?: boolean;
     models?: string[];
     availableModels?: string[];
+    manualModels?: string[];
     maxOutputTokens?: number | null;
     autoCompactTokens?: number | null;
     autoCompactPercent?: number | null;
@@ -336,6 +342,9 @@ export async function updateProviderConfig(
         ...(payload.availableModels === undefined
           ? {}
           : { available_models: payload.availableModels }),
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),
@@ -573,4 +582,38 @@ export async function disconnectCodexOAuth(providerId: string): Promise<void> {
   if (!response.ok) {
     throw new Error(await readFastApiError(response));
   }
+}
+
+
+export interface GitHubCopilotFlow {
+  flow_id: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+export async function startGitHubCopilot(providerId: string | null): Promise<GitHubCopilotFlow> {
+  return parseJsonOrThrow(await authFetch(`/api/providers/${providerId ?? "new"}/github/start`, { method: "POST" }));
+}
+
+export async function pollGitHubCopilot(providerId: string | null, flowId: string): Promise<{
+  status: "pending" | "connected" | "expired" | "denied";
+  interval?: number;
+  provider_id?: string;
+}> {
+  return parseJsonOrThrow(await authFetch(`/api/providers/${providerId ?? "new"}/github/flows/${flowId}/poll`, { method: "POST" }));
+}
+
+export async function cancelGitHubCopilot(
+  providerId: string | null,
+  flowId: string,
+): Promise<{ provider_id: string } | null> {
+  const response = await authFetch(`/api/providers/${providerId ?? "new"}/github/flows/${flowId}`, { method: "DELETE" });
+  return response.status === 204 ? null : parseJsonOrThrow(response);
+}
+
+export async function disconnectGitHubCopilot(providerId: string): Promise<void> {
+  const response = await authFetch(`/api/providers/${providerId}/github`, { method: "DELETE" });
+  if (!response.ok) await parseJsonOrThrow(response);
 }

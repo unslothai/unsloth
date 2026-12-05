@@ -4,6 +4,7 @@
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
+import { useRequestLogSplit } from "./request-log-split";
 import { apiMonitorTourSteps } from "./tour";
 
 import { Button } from "@/components/ui/button";
@@ -1142,6 +1143,7 @@ export function ApiMonitorPage(): ReactElement {
   const deferredQuery = useDeferredValue(query);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const split = useRequestLogSplit();
 
   const focusRequestId = useApiMonitorOverlayStore((s) => s.focusRequestId);
   const scrollToSelected = useRef(false);
@@ -1973,9 +1975,16 @@ export function ApiMonitorPage(): ReactElement {
             </div>
           ) : (
             <div
+              ref={split.ref}
               data-tour="api-log"
-              className="grid min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)] 4xl:grid-cols-[minmax(0,480px)_minmax(0,1fr)]"
+              style={split.style}
+              className="relative grid min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,var(--api-log-list-width))_minmax(0,1fr)]"
             >
+              <span
+                className="pointer-events-none absolute inset-y-0 left-0 z-10 w-[var(--api-log-list-width)] max-lg:hidden"
+              >
+                {split.handle}
+              </span>
               <div
                 ref={listRef}
                 onKeyDown={onListKeyDown}

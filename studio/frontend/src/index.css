@@ -14,18 +14,26 @@
 @source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
+/* Disabled controls keep pointer events (a click must not fall through and select the text behind), so hover skips them. */
+@custom-variant hover {
+	@media (hover: hover) {
+		&:hover:where(:not(:disabled)) {
+			@slot;
+		}
+	}
+}
 
 /* A clickable button's fill: the segmented toggles' track (.hub-tab-toggle in hub.css), so a filled
    button and a toggle are the same grey in both themes, panels included. No border. */
 @utility btn-fill {
 	background-color: color-mix(in srgb, var(--foreground) calc(5% * var(--contrast-wash-gain, 1)), transparent);
-	&:hover {
+	&:hover:where(:not(:disabled)) {
 		background-color: color-mix(in srgb, var(--foreground) calc(8% * var(--contrast-wash-gain, 1)), transparent);
 	}
 	&:where(.dark *) {
 		background-color: var(--hub-tab-track);
 	}
-	&:where(.dark *):hover {
+	&:where(.dark *):hover:where(:not(:disabled)) {
 		background-color: color-mix(in srgb, var(--foreground) calc(10% * var(--contrast-wash-gain, 1)), transparent);
 	}
 }
@@ -1816,6 +1824,11 @@ html.pointer-cursors
 	cursor: pointer;
 }
 
+/* Radix Presence pins fill-mode forwards only until a setTimeout(0): an unmount committed later flashes the surface back. */
+:is([data-state="closed"], [data-closed]:not([data-closed="false"])):is([class*="animate-out"], [class*="animate-collapsible-up"], [class*="animate-accordion-up"]) {
+	animation-fill-mode: forwards;
+}
+
 /* JS-driven springs are handled via MotionConfig in the provider.
    0s, not 0.01ms, on `*`: transition-property defaults to all, so a nonzero duration transitions
    every property of every element (Chromium: thousands of no-op scrollbar-color transitions per
@@ -1882,11 +1895,11 @@ html.dark.render-linux:not(.no-font-smoothing):not([data-chat-font]):not([data-u
 }
 
 /* WebKitGTK's compositor wobbles a rotating <svg> by a pixel or more when it sits off the device pixel grid;
-   turn its contents instead. CSS animates SVG children from WebKitGTK 2.40, which the app already needs. */
-html.tauri.render-linux svg.animate-spin {
+   turn its contents instead. Without compositing nothing wobbles, and turning the path re-lays out the icon every frame (#20376). */
+html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin {
 	animation: none;
 }
-html.tauri.render-linux svg.animate-spin > * {
+html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin > * {
 	animation: spin 1s linear infinite;
 	transform-box: view-box;
 	transform-origin: center;
@@ -3505,6 +3518,41 @@ html[data-chat-font] .aui-root {
 	.unsloth-composer-plus[data-pill-label]:not([data-state="open"]):hover::after {
 		content: attr(data-pill-label);
 		@apply pointer-events-none absolute bottom-[calc(100%+6px)] left-1/2 z-50 -translate-x-1/2 rounded-full bg-(--tooltip-bg) px-2.5 py-1.5 text-ui-11 font-medium leading-snug whitespace-nowrap text-(--tooltip-fg) shadow-(--tooltip-shadow);
+	}
+
+	.unsloth-composer-plus[data-hint] {
+		@apply bg-muted-foreground/15;
+		animation: composer-plus-hint 2s ease-out infinite;
+	}
+
+	.unsloth-composer-plus[data-hint]::after {
+		content: none !important;
+	}
+
+	@keyframes composer-plus-hint {
+		0% {
+			box-shadow: 0 0 0 0 color-mix(in oklab, var(--primary) 45%, transparent);
+		}
+		70%,
+		100% {
+			box-shadow: 0 0 0 10px color-mix(in oklab, var(--primary) 0%, transparent);
+		}
+	}
+
+	[data-model-picker-announcement] {
+		transition: opacity 200ms ease;
+	}
+
+	[data-model-picker-announcement][data-under-hint] {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.unsloth-composer-plus[data-hint] {
+			animation: none;
+			box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 45%, transparent);
+		}
 	}
 
 	.unsloth-composer-plus[data-state="open"] {
@@ -6983,34 +7031,115 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
   mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
   mask-position: 0 0, right;
   mask-repeat: no-repeat;
+  --thread-masked-header-offset: var(--thread-header-offset, -1.5rem);
+}
+/* Non-inheriting so per-frame dock writes restyle only the viewport, not every message. */
+@property --thread-composer-clip {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-bottom {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-left {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-right {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-radius {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-fade {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-tool-status-clip {
+	syntax: "*";
+	inherits: false;
+}
+@property --tool-status-mask-start {
+	syntax: "*";
+	inherits: false;
+}
+@property --tool-status-mask-end {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-reveal {
+	syntax: "<number>";
+	inherits: false;
+	initial-value: 1;
+}
+/* Share the queue's insets with the tool status immediately above it. */
+:where(.aui-composer-root, [data-queue-frame]) {
+  --prompt-queue-margin: --spacing(3);
+  --prompt-queue-padding: --spacing(1.5);
+  --prompt-queue-handle-width: --spacing(4);
+
+  @variant sm {
+    --prompt-queue-margin: --spacing(5);
+    --prompt-queue-padding: --spacing(2);
+  }
+
+  @variant pointer-coarse {
+    --prompt-queue-handle-width: --spacing(8);
+  }
+}
+
+[data-slot="composer-tool-status"]:has(+ [data-queue-frame]) {
+  /* Match the drag SVG's leading edge, including the wider touch target. */
+  padding-inline-start: calc(
+    var(--prompt-queue-margin) + 1px + var(--prompt-queue-padding)
+    + (var(--prompt-queue-handle-width) - --spacing(4)) / 2
+  );
+}
+
+/* The raised status is transparent. Fade the transcript before it can paint underneath the row. */
+html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
+  --tool-status-mask-end: calc(100% - var(--thread-tool-status-clip));
+  --tool-status-mask-start: calc(var(--tool-status-mask-end) - 12px);
+  --tool-status-header-offset: var(--thread-masked-header-offset, -1.5rem);
+  --thread-composer-reveal: 0;
+  mask-image:
+    linear-gradient(to bottom, transparent var(--tool-status-header-offset), #000 calc(var(--tool-status-header-offset) + 1.5rem), #000 var(--tool-status-mask-start), transparent var(--tool-status-mask-end)),
+    linear-gradient(#000, #000);
+  mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
+  mask-position: 0 0, right;
+  mask-repeat: no-repeat;
 }
 /* Masks the thread only inside the composer's rounded box; side strips and top-corner layers keep text beside it. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *) {
-  --clip: var(--thread-composer-clip, 0px);
   --fade: var(--thread-composer-fade, 0px);
   --radius: var(--thread-composer-radius, 0px);
-  --below: var(--thread-composer-bottom, 0px);
   mask-image:
-    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 calc(100% - var(--clip)), transparent calc(100% - var(--clip) + var(--fade))),
+    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 min(calc(100% - var(--thread-composer-clip, 0px)), var(--tool-status-mask-start, 100%)), transparent min(calc(100% - var(--thread-composer-clip, 0px) + var(--fade)), var(--tool-status-mask-end, 100%))),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     radial-gradient(circle at 100% 100%, transparent var(--radius), #000 calc(var(--radius) + 1px)),
-    radial-gradient(circle at 0 100%, transparent var(--radius), #000 calc(var(--radius) + 1px));
+    radial-gradient(circle at 0 100%, transparent var(--radius), #000 calc(var(--radius) + 1px)),
+    linear-gradient(#000, #000);
   mask-size:
     100% 100%,
     min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%,
-    var(--thread-composer-left, 0px) calc(var(--clip) - var(--below)),
-    var(--thread-composer-right, 0px) calc(var(--clip) - var(--below)),
-    var(--radius) var(--radius),
-    var(--radius) var(--radius);
+    calc(var(--thread-composer-left, 0px) * var(--thread-composer-reveal)) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
+    calc(var(--thread-composer-right, 0px) * var(--thread-composer-reveal)) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
+    calc(var(--radius) * var(--thread-composer-reveal)) var(--radius),
+    calc(var(--radius) * var(--thread-composer-reveal)) var(--radius),
+    min(var(--thread-scrollbar-gutter, 10px), var(--thread-composer-right, 0px)) var(--thread-composer-bottom, 0px);
   mask-position:
     0 0,
     right,
-    left 0 bottom var(--below),
-    right 0 bottom var(--below),
-    left var(--thread-composer-left, 0px) bottom calc(var(--clip) - var(--radius)),
-    right var(--thread-composer-right, 0px) bottom calc(var(--clip) - var(--radius));
+    left 0 bottom var(--thread-composer-bottom, 0px),
+    right 0 bottom var(--thread-composer-bottom, 0px),
+    left var(--thread-composer-left, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
+    right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
+    right bottom;
 }
 /* Compare's model bars take the wash; the page-colour pane fade would read as a band. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .compare-pane-header {
@@ -7334,14 +7463,12 @@ html[data-glass="liquid-3d"] {
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .149), rgb(255 255 255 / .02) 30%, transparent 55%, rgb(255 255 255 / .02) 80%, rgb(255 255 255 / .089));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .347);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .06), transparent 55%, transparent 75%, rgb(255 255 255 / .044));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .297), rgb(255 255 255 / .069) 62%, rgb(255 255 255 / .139));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .396), inset 0 -1px 0 rgb(255 255 255 / .149), inset 0 0 0 1px rgb(255 255 255 / .099);
 }
 html.dark[data-glass="liquid-3d"] {
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .059), rgb(255 255 255 / .01) 30%, transparent 55%, rgb(255 255 255 / .01) 80%, rgb(255 255 255 / .035));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .109);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .018), transparent 55%, transparent 75%, rgb(255 255 255 / .009));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .099), rgb(255 255 255 / .02) 62%, rgb(255 255 255 / .04));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .139), inset 0 -1px 0 rgb(255 255 255 / .03), inset 0 0 0 1px rgb(255 255 255 / .035);
 }
 /* The composer and files panel keep the full sheen. */
@@ -7357,14 +7484,12 @@ html[data-glass="liquid-3d"] :is(.unsloth-composer-surface, .unsloth-files-panel
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .165), rgb(255 255 255 / .022) 30%, transparent 55%, rgb(255 255 255 / .022) 80%, rgb(255 255 255 / .099));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .385), inset 0 0 0 1px color-mix(in srgb, var(--foreground) 9%, transparent);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .066), transparent 55%, transparent 75%, rgb(255 255 255 / .049));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .33), rgb(255 255 255 / .077) 62%, rgb(255 255 255 / .154));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .44), inset 0 -1px 0 rgb(255 255 255 / .165), inset 0 0 0 1px rgb(255 255 255 / .11);
 }
 html.dark[data-glass="liquid-3d"] :is(.unsloth-composer-surface, .unsloth-files-panel, .wallpaper-preview-composer, .toast-surface, .glass-card) {
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .066), rgb(255 255 255 / .011) 30%, transparent 55%, rgb(255 255 255 / .011) 80%, rgb(255 255 255 / .039));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .121);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .019), transparent 55%, transparent 75%, rgb(255 255 255 / .01));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .11), rgb(255 255 255 / .022) 62%, rgb(255 255 255 / .044));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .154), inset 0 -1px 0 rgb(255 255 255 / .033), inset 0 0 0 1px rgb(255 255 255 / .039);
 }
 /* The sheen fades a few percent of white out across half the surface. Chromium dithers that gradient smooth;
@@ -7455,10 +7580,6 @@ html[data-glass="liquid-3d"] .wallpaper-preview-composer::before {
   background: var(--glass-edge);
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   pointer-events: none;
-}
-html[data-glass="liquid-3d"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface .unsloth-composer-plus:not(:hover, [data-state="open"], :focus-visible) {
-  background-image: var(--glass-bead);
-  box-shadow: var(--glass-bead-rim);
 }
 html[data-glass="liquid-3d"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface :is(.composer-pill-btn, .unsloth-thinking-pill)[data-active="true"]:not([data-state="open"], :focus-visible) {
   background-image: linear-gradient(180deg, color-mix(in srgb, var(--primary) 20%, rgb(255 255 255 / .3)), color-mix(in srgb, var(--primary) 12%, rgb(255 255 255 / .072)));
@@ -7599,6 +7720,15 @@ html[data-glass] {
 html.dark[data-glass] {
   --glass-hover: rgb(255 255 255 / .1);
   --glass-hover-rim: inset 0 0 0 1px rgb(255 255 255 / .06);
+}
+/* Dark glass: lift the pickers' muted ink, still below the model names. */
+html[data-glass][data-glass-menus].dark :is(.unsloth-model-selector-menu, [data-composer-model-picker]) {
+  --panel-surface-fg-muted: #d6d6d9;
+  --muted-foreground: color-mix(
+    in oklab,
+    var(--panel-surface-fg-muted),
+    var(--contrast-target, transparent) var(--contrast-text-mix, 0%)
+  );
 }
 html[data-glass] { --glass-field: color-mix(in srgb, var(--background) 55%, transparent); }
 html.dark[data-glass] { --glass-field: rgb(255 255 255 / .07); }
@@ -7983,10 +8113,6 @@ html[data-glass][data-glass-menus][data-composer-outline="on"] :is([data-sonner-
 }
 html[data-glass][data-glass-menus][data-composer-outline="off"] :is([data-sonner-toast][data-styled="true"], .toast-surface, .glass-card) {
   --composer-shadow: none;
-}
-/* The corner rail scrolls only while its cards outgrow it (overlayRailScope): a scroller cuts WebKit's blur off from the page. */
-[data-overlay-rail]:not([data-rail-scrolls]) {
-  overflow: visible;
 }
 /* Layered: the liquid menu lift on .menu-soft-surface is a layered !important, which an unlayered one cannot beat. */
 @layer utilities {
