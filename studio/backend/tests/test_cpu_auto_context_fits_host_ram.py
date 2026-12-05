@@ -47,8 +47,14 @@ def _cpu_load(
     native = NATIVE,
     cpu_only_build = True,
     vulkan_lists_no_gpu = False,
+    total_mib = None,
     **load_kwargs,
 ):
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_host_memory_capacity_mib",
+        staticmethod(lambda: total_mib if total_mib is not None else available_mib),
+    )
     monkeypatch.setattr(
         LlamaCppBackend,
         "_binary_ships_no_gpu_backend",
@@ -76,8 +82,36 @@ def _cpu_load(
 
 
 def test_auto_on_a_roomy_cpu_host_does_not_reserve_the_whole_native_window(tmp_path, monkeypatch):
-    _backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 64 * 1024, n_ctx = 0)
+    # 36 GB of KV at the native 262144 against a 32 GB share of 64 GB: past the 65536 floor, short of native.
+    backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 64 * 1024, n_ctx = 0)
+    assert 65536 < ctx < NATIVE
+    need = WEIGHTS + COMPUTE + backend._estimate_kv_cache_bytes(ctx)
+    assert need <= 32 * 1024 * MIB
+
+
+def test_auto_on_a_16gb_cpu_host_keeps_the_65536_floor(tmp_path, monkeypatch):
+    # Weights + KV at 65536 (about 12 GB) already exceed half of 16 GB: no raise, the floor fitted to free RAM.
+    _backend, ctx = _cpu_load(
+        tmp_path, monkeypatch, available_mib = 15 * 1024, total_mib = 16 * 1024, n_ctx = 0
+    )
     assert ctx == 65536
+
+
+def test_auto_on_a_large_cpu_host_gets_the_native_window(tmp_path, monkeypatch):
+    _backend, ctx = _cpu_load(
+        tmp_path, monkeypatch, available_mib = 120 * 1024, total_mib = 128 * 1024, n_ctx = 0
+    )
+    assert ctx == NATIVE
+
+
+def test_the_raise_never_goes_below_the_old_floor_on_a_busy_host(tmp_path, monkeypatch):
+    # Little free RAM on a big box: the share is not the binding limit, free RAM is.
+    backend, ctx = _cpu_load(
+        tmp_path, monkeypatch, available_mib = 20 * 1024, total_mib = 256 * 1024, n_ctx = 0
+    )
+    assert ctx >= 65536
+    need = WEIGHTS + COMPUTE + backend._estimate_kv_cache_bytes(ctx)
+    assert need <= (20 * 1024 - _HOST_RAM_HEADROOM_MIB) * MIB
 
 
 def test_auto_on_a_small_cpu_host_fits_the_kv_cache_in_free_ram(tmp_path, monkeypatch):
@@ -139,7 +173,9 @@ def _paravirtual(monkeypatch):
 
 def test_auto_on_a_paravirtual_mac_is_sized_like_any_cpu_host(tmp_path, monkeypatch):
     _paravirtual(monkeypatch)
-    _backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 64 * 1024, n_ctx = 0)
+    _backend, ctx = _cpu_load(
+        tmp_path, monkeypatch, available_mib = 15 * 1024, total_mib = 16 * 1024, n_ctx = 0
+    )
     assert ctx == 65536
 
 
@@ -164,7 +200,8 @@ def test_a_vulkan_build_that_lists_no_hardware_gpu_is_sized_like_a_cpu_host(tmp_
     _backend, ctx = _cpu_load(
         tmp_path,
         monkeypatch,
-        available_mib = 64 * 1024,
+        available_mib = 15 * 1024,
+        total_mib = 16 * 1024,
         cpu_only_build = False,
         vulkan_lists_no_gpu = True,
         n_ctx = 0,

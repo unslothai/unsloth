@@ -4438,6 +4438,10 @@ _SPILLED_MOE_CTX_SHARE = 0.25
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
 _APPLE_AUTO_CTX = 65536
 
+# CPU-only Auto may go past _APPLE_AUTO_CTX toward the native window while weights + KV + compute stay
+# within this share of total RAM (the rest is the OS, the prompt cache and other apps).
+_CPU_AUTO_RAM_SHARE = 0.5
+
 # Must stay >= fit search floor or the Auto re-check flips --fit off (test pins it). amd-smi vs HIP VRAM totals differing over 10% are different scopes.
 _AMD_SMI_TOTAL_TOLERANCE = 0.10
 
@@ -31375,6 +31379,7 @@ class LlamaCppBackend:
                     ):
                         # -c is emitted, so --fit cannot shrink it to host RAM. An empty probe is not
                         # CPU-only (SYCL is never probed), and --rpc places KV on remote devices.
+                        _cpu_native_ctx = effective_ctx
                         effective_ctx = min(
                             effective_ctx,
                             _APPLE_AUTO_CTX if self._can_estimate_kv() else _FIT_MIN_CTX,
@@ -31382,28 +31387,50 @@ class LlamaCppBackend:
                         _host_avail_mib = self._available_system_memory_mib()
                         if _host_avail_mib is not None:
                             _host_budget_mib = _host_avail_mib - _HOST_RAM_HEADROOM_MIB
-                            effective_ctx = self._fit_context_to_vram(
-                                effective_ctx,
-                                _host_budget_mib,
-                                model_size_fit,
-                                cache_type_kv,
-                                min_ctx = _FIT_MIN_CTX,
-                                swa_full = swa_full,
-                                n_parallel = n_parallel,
-                                kv_unified = planned_kv_unified,
-                                n_ubatch = _effective_ubatch,
-                                flash_attn = planned_flash_attn,
-                                mtp_engaged = _mtp_reserves_gpu,
-                                mtp_overhead_fn = mtp_overhead_fn,
-                                compute_ctx_bytes_fn = _cc_bytes,
-                                budget_frac = 1.0,
-                                pooled = True,
-                                total_mib = None,
-                                ctx_checkpoints = _fit_ctx_checkpoints,
-                            )
+
+                            def _fit_host(ctx, budget_mib):
+                                return self._fit_context_to_vram(
+                                    ctx,
+                                    budget_mib,
+                                    model_size_fit,
+                                    cache_type_kv,
+                                    min_ctx = _FIT_MIN_CTX,
+                                    swa_full = swa_full,
+                                    n_parallel = n_parallel,
+                                    kv_unified = planned_kv_unified,
+                                    n_ubatch = _effective_ubatch,
+                                    flash_attn = planned_flash_attn,
+                                    mtp_engaged = _mtp_reserves_gpu,
+                                    mtp_overhead_fn = mtp_overhead_fn,
+                                    compute_ctx_bytes_fn = _cc_bytes,
+                                    budget_frac = 1.0,
+                                    pooled = True,
+                                    total_mib = None,
+                                    ctx_checkpoints = _fit_ctx_checkpoints,
+                                )
+
+                            effective_ctx = _fit_host(effective_ctx, _host_budget_mib)
                             # Weights over budget come back unfitted at the requested size.
                             if model_size_fit >= _host_budget_mib * 1024 * 1024:
                                 effective_ctx = min(effective_ctx, _FIT_MIN_CTX)
+                            # Past the 65536 floor only while weights + KV + compute stay inside a share
+                            # of total RAM: small models get their native window (Qwen3.5-0.8B 262144 is
+                            # 3 GB of KV on a 16 GB runner), large ones keep the floor fitted above.
+                            _host_total_mib = self._host_memory_capacity_mib()
+                            if (
+                                self._can_estimate_kv()
+                                and _cpu_native_ctx > effective_ctx
+                                and effective_ctx >= _APPLE_AUTO_CTX
+                                and _host_total_mib
+                            ):
+                                _share_budget_mib = min(
+                                    _host_budget_mib, int(_host_total_mib * _CPU_AUTO_RAM_SHARE)
+                                )
+                                if model_size_fit < _share_budget_mib * 1024 * 1024:
+                                    effective_ctx = max(
+                                        effective_ctx,
+                                        _fit_host(_cpu_native_ctx, _share_budget_mib),
+                                    )
 
                     # Prefer fewer serving slots on GPU over --fit on offload: extra --parallel
                     # slots past the pin budget make llama-server offload layers to host, collapsing
