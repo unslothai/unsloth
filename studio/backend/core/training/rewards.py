@@ -446,7 +446,7 @@ def _zip_markdowns(data: bytes) -> list[str]:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         entries = archive.infolist()
-    except (zipfile.BadZipFile, ValueError) as exc:
+    except (zipfile.BadZipFile, NotImplementedError, ValueError) as exc:
         raise RewardError("The file is not a valid ZIP archive.") from exc
     out: list[str] = []
     total = 0
@@ -466,10 +466,11 @@ def _zip_markdowns(data: bytes) -> list[str]:
                 with archive.open(info) as handle:
                     raw = handle.read(MAX_REWARD_MD_BYTES + 1)
                 text = raw.decode("utf-8")
-            except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError) as exc:
-                raise RewardError(f"'{info.filename}' could not be read from the ZIP.") from exc
             except UnicodeDecodeError as exc:
                 raise RewardError(f"'{info.filename}' is not UTF-8 text.") from exc
+            # A damaged member fails in whatever its codec raises (zlib.error, LZMAError, EOFError...).
+            except Exception as exc:
+                raise RewardError(f"'{info.filename}' could not be read from the ZIP.") from exc
             total += len(raw)
             if len(raw) > MAX_REWARD_MD_BYTES or total > MAX_REWARD_ZIP_BYTES:
                 raise RewardError(f"'{info.filename}' exceeds the 64 KB limit.")

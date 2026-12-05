@@ -123,6 +123,17 @@ def test_duplicates_aliases_and_junk_are_refused(user_root):
         rewards.import_reward_zip(b"not a zip")
 
 
+def test_a_corrupt_member_is_refused_not_a_server_error(client, user_root):
+    data = bytearray(_zip(("a/REWARD.md", _md("a", "type: length\nmax_chars: 10\n# " + "pad " * 200))))
+    # The compressed bytes follow the 30 byte local header and the member name.
+    start = 30 + len("a/REWARD.md")
+    data[start : start + 4] = b"\xff" * 4
+    response = client.post("/api/rewards/import-zip", content = bytes(data))
+    assert response.status_code == 400, response.text
+    assert "could not be read" in response.json()["detail"]
+    assert not user_root.exists() or not any(user_root.iterdir())
+
+
 def test_an_oversized_upload_is_refused_before_parsing(client, monkeypatch):
     import routes.rewards as route
 
