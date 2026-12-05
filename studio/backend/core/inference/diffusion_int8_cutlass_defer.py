@@ -13,9 +13,11 @@ wins is published before a waiting render is let in, and that render drops its C
 the winning kernels.
 
 A never-idle client still converges: each render's end races ``PER_RENDER_ENV`` (default 1; 0 = idle spells only),
-then more shapes while the next one should end within ``QUOTA_S_ENV`` seconds of the render's end (the last shape's
-time predicts the next): quick races (``cut.QUICK_RACE_ENV``) of FLUX.3 klein's four shapes take ~1 s each on an L4,
-so the second render waits once instead of four renders waiting 3-6 s each. 0 (or ``QUICK_RACE_ENV=0``) = one shape.
+then, for a job that opts in (``extend_quota``: the CUTLASS race of an image load), more of its shapes while the next
+should end within ``QUOTA_S_ENV`` seconds of the render's end (the last shape's time predicts the next). The second
+render waits once for the race, as before #21047, never past the budget; one shape per render (#21047) spread the
+waits over renders 2-7 (A100-40 FLUX.2 klein 4B: 2.0-3.9 s each, 0.66x the reference UI over 13 renders). Quick races
+(``cut.QUICK_RACE_ENV``) keep that one wait short. ``QUOTA_S_ENV=0`` (or ``QUICK_RACE_ENV=0``) = one shape per render.
 
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
 timing check (``cut.time_us`` / ``cut.time_sustained_us`` / ``cut.time_round_us`` check about every 25-50 ms of GPU
@@ -44,7 +46,8 @@ PER_RENDER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER"
 HUGE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_IDLE"
 RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 QUOTA_S_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_QUOTA_S"
-_QUOTA_S = 4.0
+# bounds the one wait: a whole-race drain held a 2048^2 Krea-2 request 72.8 s on A100-40GB (#21047)
+_QUOTA_S = 30.0
 _QUOTA_MAX_S = 60.0
 # Covers the route saving the image and a back-to-back client's next request.
 _IDLE_S = 2.0
