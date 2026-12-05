@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A trust_remote_code model saved under native FSDP2 keeps its own auto_map and modeling file.
-
-fully_shard swaps the model's class for torch's synthesized FSDP<Class> (module torch...._fully_shard). transformers'
-save_pretrained records `<module>.<Class>` of the instance in config.json's auto_map and copies that module's
-files, so the checkpoint named `_fully_shard.FSDPTinyRCForCausalLM` and shipped torch's FSDP sources instead of
-modeling_tinyrc.py: reloading it with trust_remote_code failed. One gloo rank, CPU."""
+"""A trust_remote_code model saved under native FSDP2 keeps its own auto_map and modeling file (fully_shard's
+FSDP<Class> used to land in auto_map, breaking reload). One gloo rank, CPU."""
 
 import multiprocessing
 import os
@@ -88,11 +84,9 @@ def _worker(port, code_dir, out_dir, result):
         want = {k: v.detach().clone() for k, v in model.state_dict().items()}
         native = _load_native()
         model = native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32))
-        # What Trainer.save_model does for a full finetune under native FSDP2.
         model.save_pretrained(out_dir, state_dict = native.native_full_state_dict(model))
-        torch.save(
-            want, os.path.join(code_dir, "want.pt")
-        )  # tensors through a Queue die with the rank
+        # tensors through a Queue die with the rank
+        torch.save(want, os.path.join(code_dir, "want.pt"))
         result.put({"class": type(model).__name__})
     except Exception as exc:
         import traceback

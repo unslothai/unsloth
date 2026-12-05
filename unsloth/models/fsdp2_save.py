@@ -73,8 +73,7 @@ def _fsdp_module_class():
 
 
 def _class_before_fully_shard(obj):
-    """fully_shard swaps a module's class for a synthesized FSDP<Class> defined in torch's _fully_shard module;
-    the class it came from, or None for anything else."""
+    """The class fully_shard replaced with its synthesized FSDP<Class>, else None."""
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None or not isinstance(obj, FSDPModule):
         return None
@@ -90,10 +89,8 @@ _CUSTOM_OBJECT_SAVE_FLAG = "_unsloth_fsdp2_original_class"
 
 
 def install_custom_object_save_unwrap():
-    """save_pretrained of a trust_remote_code model (`_auto_class` set) records `<module>.<Class>` in
-    config.json's auto_map and copies that module's files. Under FSDP2 the class is torch's FSDP<Class>, so the
-    checkpoint named `_fully_shard.FSDP<Class>` and shipped torch's FSDP sources instead of the model's code; hand
-    transformers a stand-in of the original class. Idempotent."""
+    """save_pretrained of a trust_remote_code model would record torch's FSDP<Class> in auto_map and copy torch's
+    sources: hand custom_object_save a stand-in of the original class. Idempotent."""
     try:
         import transformers.modeling_utils as mu
     except Exception:
@@ -107,9 +104,8 @@ def install_custom_object_save_unwrap():
     def custom_object_save(obj, *args, **kwargs):
         cls = _class_before_fully_shard(obj)
         if cls is not None:
-            stand_in = object.__new__(
-                cls
-            )  # only class attributes are read (__module__, __class__, _auto_class)
+            # custom_object_save reads only __module__, __class__ and _auto_class
+            stand_in = object.__new__(cls)
             stand_in.__dict__["_auto_class"] = getattr(obj, "_auto_class", None)
             obj = stand_in
         return current(obj, *args, **kwargs)
