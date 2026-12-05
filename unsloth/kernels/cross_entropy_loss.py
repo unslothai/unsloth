@@ -392,9 +392,8 @@ _cross_entropy_backward = triton.heuristics(
 )(_cross_entropy_backward)
 
 
-# A label outside [0, vocab) that is not -100 makes the kernels read another row's logit (or past the end of the
-# logits); F.cross_entropy rejects it. Checked with a device-side assert, so no host sync per call.
-# UNSLOTH_CE_CHECK_LABELS=0 skips the check.
+# Labels outside [0, vocab) other than -100 make the kernels read another row's logit; F.cross_entropy rejects them.
+# Device-side assert: no host sync. UNSLOTH_CE_CHECK_LABELS=0 skips it.
 _CE_CHECK_LABELS = os.environ.get("UNSLOTH_CE_CHECK_LABELS", "1") != "0"
 _ASSERT_ASYNC_MSG = "msg" in torch.ops.aten._assert_async.overloads()
 
