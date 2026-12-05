@@ -20199,7 +20199,7 @@ class LlamaCppBackend:
         """Device memory beyond the fitter's projection for the embedded MTP head a spilled Qwen4 keeps
         (_build_speculative_flags); 0 for every other load."""
         if (
-            spec_mode not in ("auto", "mtp")
+            spec_mode not in ("auto", "mtp", "mtp+ngram")
             or not getattr(self, "_nextn_predict_layers", None)
             or mtp_draft_path
             or _extra_args_set_spec_type(extra_args)

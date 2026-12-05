@@ -288,6 +288,8 @@ def test_the_spilled_qwen4_scratch_is_only_for_its_embedded_head():
     b._nextn_predict_layers = 1
     scratch = lc._SPILLED_MOE_MTP_SCRATCH_MIB
     assert b._spilled_mtp_scratch_mib("m.gguf", "auto", None, None) == scratch
+    assert b._spilled_mtp_scratch_mib("m.gguf", "mtp", None, None) == scratch
+    assert b._spilled_mtp_scratch_mib("m.gguf", "mtp+ngram", None, None) == scratch
     assert b._spilled_mtp_scratch_mib("m.gguf", "off", None, None) == 0
     assert b._spilled_mtp_scratch_mib("m.gguf", "auto", "draft.gguf", None) == 0
     assert b._spilled_mtp_scratch_mib("m.gguf", "auto", None, ["--spec-type", "none"]) == 0
