@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import ast
+import contextlib
 import functools
 import importlib
 import importlib.util
@@ -23,6 +24,7 @@ NAMES = (
     "_ASYNC_DISTILL_MM_OUT_DTYPE",
     "_async_distill_bf16_fp32_gemm",
     "_async_distill_fast_head",
+    "_async_distill_autocast_off",
     "_async_distill_head_logits",
     "_ASYNC_DISTILL_FP32_HEAD",
     "_patch_async_distill_head_matmul",
@@ -209,6 +211,7 @@ def _lift():
     logger = _Logger()
     space = {
         "torch": torch,
+        "contextlib": contextlib,
         "os": os,
         "inspect": inspect,
         "textwrap": textwrap,
