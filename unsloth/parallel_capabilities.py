@@ -335,12 +335,15 @@ RULES = (
     ),
     Rule(
         "ep x optimizer",
-        "Adafactor under expert parallel",
-        lambda q: q.ep > 1 and "adafactor" in q.optim,
-        "each rank holds only its experts' slice of an expert stack, and Adafactor scales every update by the "
-        "root mean square of the whole local tensor (and its relative step), so an expert's update would "
-        "depend on which experts share its rank and change with the ep size",
-        "adamw_torch / adamw_torch_fused / adamw_8bit / paged_adamw_8bit, or no expert parallel for Adafactor",
+        "Adafactor training the routed experts (expert LoRA or full finetuning) under expert parallel",
+        lambda q: q.ep > 1
+        and "adafactor" in q.optim
+        and (q.expert_lora or q.mode not in ("lora", "qlora")),
+        "each rank holds only its experts' slice of an expert stack, and Adafactor clips every update by the "
+        "root mean square of the whole local tensor (and with scale_parameter scales it by the tensor's), so "
+        "an expert's update would depend on which experts share its rank and change with the ep size",
+        "adamw_torch / adamw_torch_fused / adamw_8bit / paged_adamw_8bit, LoRA off the experts, or no expert "
+        "parallel for Adafactor",
     ),
     Rule(
         "fsdp2 x memory",
