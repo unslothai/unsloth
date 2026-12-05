@@ -153,7 +153,59 @@ def expert_stack_weight_fake_quantizer(base_config):
         return None
     if type(weight_config).__name__ in ("NVFP4FakeQuantizeConfig", "MXFakeQuantizeConfig"):
         return weight_config
-    return FakeQuantizerBase.from_config(weight_config)
+    quantizer = FakeQuantizerBase.from_config(weight_config)
+    _int4_export_value(quantizer)
+    return quantizer
+
+
+def _int4_export_values(w, group_size):
+    # _qat_lora_merged._int4_export_numerics: torchao's integer codes, scale and zero point rounded to w.dtype.
+    grouped = w.to(torch.float32).view(w.shape[0], -1, group_size)
+    max_val = torch.amax(grouped, dim = -1, keepdim = True)
+    min_val = torch.amin(grouped, dim = -1, keepdim = True)
+    scale = torch.clamp(max_val - min_val, min = 1e-6) / 15
+    zero_point = min_val + scale * 8
+    codes = torch.round((grouped - min_val) / scale).clamp(0, 15) - 8
+    out = codes * _round_to(scale, w.dtype) + _round_to(zero_point, w.dtype)
+    return out.view(w.shape).to(w.dtype)
+
+
+def _round_to(x, dtype):
+    """fp32 x rounded to dtype, kept fp32. Inductor drops a .to(bf16).to(fp32) pair unless emulate_precision_casts,
+    so bf16 rounds to nearest even on the bits."""
+    if dtype != torch.bfloat16:
+        return x.to(dtype).to(torch.float32)
+    b = x.view(torch.int32)
+    b = (b + (0x7FFF + ((b >> 16) & 1))) & -65536
+    return b.view(torch.float32)
+
+
+def _int4_export_value(quantizer):
+    """torchao's int4 (bf16 activation) fake quantizer dequantizes with fp32 scales, the export with bf16 ones
+    (about a third of bf16 weights one rounding step apart): forward the export's values, keep torchao's gradient."""
+    import types
+
+    config = getattr(quantizer, "config", None)
+    if not (
+        type(quantizer).__name__ == "Int4WeightFakeQuantizer"
+        and getattr(config, "activation_dtype", None) == torch.bfloat16
+        and isinstance(getattr(config, "group_size", None), int)
+        and hasattr(quantizer, "_bf16_activations_forward")
+    ):
+        return
+
+    def forward(self, w):
+        if not getattr(self, "enabled", True):
+            return w
+        if not (torch.is_grad_enabled() and w.requires_grad):
+            return _int4_export_values(w, self.config.group_size)
+        # Traceable (no autograd.grad in a backward): torchao's graph carries the gradient.
+        ref = self._bf16_activations_forward(w)
+        with torch.no_grad():
+            value = _int4_export_values(w, self.config.group_size)
+        return _STE.apply(ref, value)
+
+    quantizer.forward = types.MethodType(forward, quantizer)
 
 
 class ExpertStackFakeQuantize(torch.nn.Module):

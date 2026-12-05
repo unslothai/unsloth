@@ -1009,7 +1009,8 @@ def _read_gguf_string(path: str, wanted_key: str) -> Optional[str]:
     return result
 
 
-_INT_FORMATS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
+# GGUF scalar type id -> struct code; GGUF is little-endian, so every read prefixes "<".
+_INT_FORMATS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 10: "Q", 11: "q"}
 
 
 def _parse_gguf_split_count(path: str) -> Optional[int]:
@@ -1028,7 +1029,7 @@ def _parse_gguf_split_count(path: str) -> Optional[int]:
                 key = f.read(klen)
                 (vtype,) = struct.unpack("<I", f.read(4))
                 if key == b"split.count" and vtype in _INT_FORMATS:
-                    fmt = _INT_FORMATS[vtype]
+                    fmt = "<" + _INT_FORMATS[vtype]
                     return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
                 if not _skip_gguf_value(f, vtype):
                     return None
@@ -1191,9 +1192,6 @@ def read_gguf_chat_template(path: str) -> Optional[str]:
     if isinstance(template, str) and template.strip():
         return template
     return None
-
-
-_INT_FORMATS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 10: "Q", 11: "q"}
 
 
 def read_gguf_ints(path: str, wanted_keys) -> Dict[str, Any]:

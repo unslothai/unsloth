@@ -309,6 +309,10 @@ from .diffusion_memory import (
     release_for_decode,
     chained_restore,
     defer_resident_restore,
+    restore_in_background,
+    pause_background_restore,
+    take_background_restore,
+    te_yields_to_edit,
     take_deferred_restore,
     resident_group_mib,
     hook_resident_denoiser,
@@ -641,6 +645,7 @@ from .diffusion_transformer_quant import (
     nvfp4_gated_base,
     native_int8_act,
     rdna_auto_w8a8_reason,
+    rdna_eager_w8a8_reason,
     rdna_explicit_int8_reason,
     rdna_explicit_w8a8_reason,
     turing_auto_int8_reason,
@@ -3572,24 +3577,6 @@ def _defer_tiling_to_decode(
     return restore_all
 
 
-def _chain_restores(
-    first: Optional[Callable[[], None]], then: Optional[Callable[[], None]]
-) -> Optional[Callable[[], None]]:
-    """One restore running ``first`` (the later release) and then ``then``; None when both are None."""
-    if first is None:
-        return then
-    if then is None:
-        return first
-
-    def restore() -> None:
-        try:
-            first()
-        finally:
-            then()
-
-    return restore
-
-
 def _tile_for_verdict(
     pipe: Any,
     verdict: Any,
@@ -4155,6 +4142,16 @@ def _edit_vae_park_credit(
         return mib
     except Exception:  # noqa: BLE001 - unknown: the transformer streams as before
         return 0
+
+
+def _chain_restores(
+    first: Optional[Callable[[], None]], second: Optional[Callable[[], None]]
+) -> Optional[Callable[[], None]]:
+    if first is None:
+        return second
+    if second is None:
+        return first
+    return chained_restore(first, second)
 
 
 def _release_graphs_for_guard(
@@ -4787,8 +4784,10 @@ def _rocm_hosted_int8_route_reason(
     cpu_offload: bool,
 ) -> Optional[str]:
     """Why this load reads the hosted int8 ConvRot DiT as native W8A8 on ROCm, else None: the load's compiled RDNA
-    int8 gates (``rdna_explicit_int8``: explicit int8, pipeline, no forced offload, compiling speed tier) plus
-    ``rocm_image_hosted_int8_reason``. Never raises."""
+    int8 gates (``rdna_explicit_int8``: explicit int8, pipeline, no forced offload, compiling speed tier), or off Linux
+    with no compiled tier the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``; never speed off), plus
+    ``rocm_image_hosted_int8_reason``. Without the hosted file the eager tier keeps today's weight-only build (no
+    W8A8 quantise at load). Never raises."""
     try:
         from .diffusion_rocm_hosted_int8 import (
             rocm_image_hosted_int8_enabled,
@@ -4797,15 +4796,21 @@ def _rocm_hosted_int8_route_reason(
 
         if not rocm_image_hosted_int8_enabled() or kind != "pipeline" or fam is None:
             return None
+        # Before the eager readiness: its kernel probe must not run for AUTO / fp8 planning.
+        if normalize_transformer_quant(transformer_quant) != TQ_INT8:
+            return None
         if _memory_request_forces_offload(memory_mode, cpu_offload):
             return None
-        if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
-            SPEED_DEFAULT,
-            SPEED_MAX,
-        ):
-            return None
-        if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
-            return None
+        compiling = (
+            speed_mode is None or normalize_speed_mode(speed_mode) in (SPEED_DEFAULT, SPEED_MAX)
+        ) and compile_eligible(target, is_gguf = False, family = fam, probe = False)
+        if not compiling:
+            # No compiled tier (compile probe failed or switched off, speed_mode eager): only the eager RDNA Triton
+            # W8A8 tier reads the file (``rdna_eager_w8a8_reason``: off Linux, measured families); speed off never.
+            if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
+                return None
+            if rdna_eager_w8a8_reason(target, getattr(fam, "name", None)) is None:
+                return None
         return rocm_image_hosted_int8_reason(fam, transformer_quant, target)
     except Exception:  # noqa: BLE001 - unanswerable keeps the dense shards
         return None
@@ -5816,6 +5821,16 @@ class DiffusionBackend:
                 callback()
             except Exception:  # noqa: BLE001 - a listener never breaks the slot
                 pass
+
+    def _te_restore_busy(self) -> bool:
+        if (
+            self._loading is not None
+            or getattr(self, "_prelaunch", None)
+            or getattr(self, "_transition_owns_slot", False)
+        ):
+            return True
+        with self._slot_turn_changed:
+            return bool(self._slot_turns)
 
     def _gc_settle_busy(self) -> bool:
         """A generation or load is running, queued, or about to launch."""
@@ -7606,13 +7621,15 @@ class DiffusionBackend:
             )
             if local_files_only and pipeline_planned not in (None, PIPELINE_SEED_DECLINED):
                 # Offline: without cached released shards, suppressing the seed would leave nothing to assemble.
-                if not denoiser_prequant_cached(
-                    fam,
-                    pipeline_planned,
-                    base_repo = base,
-                    path_override = kwargs.get("transformer_prequant_path"),
-                    cache_dir = hub_cache_dir(),
-                ):
+                with self._rocm_native_read_scope(fam, kwargs, pipeline_planned):
+                    seed_cached = denoiser_prequant_cached(
+                        fam,
+                        pipeline_planned,
+                        base_repo = base,
+                        path_override = kwargs.get("transformer_prequant_path"),
+                        cache_dir = hub_cache_dir(),
+                    )
+                if not seed_cached:
                     pipeline_planned = None
             dit_prequant = (
                 None
@@ -8676,6 +8693,18 @@ class DiffusionBackend:
             logger.warning("diffusion.denoiser_prequant_plan_failed: %s", exc)
             return None
 
+    def _rocm_native_read_scope(self, fam: Any, kwargs: dict, scheme: Optional[str]) -> Any:
+        """``rocm_native_read_scope`` for the load's card (``gpu_ordinal``); inactive when unanswerable."""
+        from .diffusion_prequant import native_convrot_read
+        from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
+
+        try:
+            with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+                target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+        except Exception:  # noqa: BLE001
+            return native_convrot_read(False)
+        return rocm_native_read_scope(target, scheme)
+
     def _rocm_hosted_int8_seed(
         self,
         fam: Any,
@@ -8710,14 +8739,17 @@ class DiffusionBackend:
                 is None
             ):
                 return None
-            source = denoiser_prequant_source(
-                fam,
-                TQ_INT8,
-                base_repo = base,
-                path_override = transformer_prequant_path,
-                local_files_only = local_files_only,
-                cache_dir = hub_cache_dir(),
-            )
+            from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
+
+            with rocm_native_read_scope(target, TQ_INT8):
+                source = denoiser_prequant_source(
+                    fam,
+                    TQ_INT8,
+                    base_repo = base,
+                    path_override = transformer_prequant_path,
+                    local_files_only = local_files_only,
+                    cache_dir = hub_cache_dir(),
+                )
             # Hosted repos only (planning already checked their header against this base); never a local override.
             if (
                 source is None
@@ -8730,18 +8762,20 @@ class DiffusionBackend:
 
             # An int8-only mirror must not let planning drop dense shards for a refused file.
             convrot = rocm_convrot_source(source)
-            if (
-                convrot is None
-                or hosted_prequant_refusal(
-                    convrot,
-                    TQ_INT8,
-                    base = base,
-                    min_features = _planning_min_features(None),
-                    cache_dir = hub_cache_dir(),
-                    local_files_only = local_files_only,
+            with rocm_native_read_scope(target, TQ_INT8):
+                refusal = (
+                    None
+                    if convrot is None
+                    else hosted_prequant_refusal(
+                        convrot,
+                        TQ_INT8,
+                        base = base,
+                        min_features = _planning_min_features(None),
+                        cache_dir = hub_cache_dir(),
+                        local_files_only = local_files_only,
+                    )
                 )
-                is not None
-            ):
+            if convrot is None or refusal is not None:
                 return None
             memory = snapshot_device_memory(target)
             planned = self._seeded_pipeline_plan(
@@ -8842,27 +8876,28 @@ class DiffusionBackend:
             return None
         try:
             if planned:
+                from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
                 with diffusion_device_scope(kwargs.get("gpu_ordinal")):
-                    source = denoiser_prequant_source(
-                        fam,
-                        planned,
-                        base_repo = kwargs.get("base_repo"),
-                        path_override = kwargs.get("transformer_prequant_path"),
-                        local_files_only = bool(kwargs.get("local_files_only")),
-                        hf_token = hf_token,
-                        cache_dir = hub_cache_dir(),
-                    )
-                    # ROCm seeds only via the hosted ConvRot read: stage that file or none, never one it refuses.
-                    if (
-                        source is not None
-                        and planned == TQ_INT8
-                        and not dense_transformer_supported(
-                            self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                    target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                    with rocm_native_read_scope(target, planned):
+                        source = denoiser_prequant_source(
+                            fam,
+                            planned,
+                            base_repo = kwargs.get("base_repo"),
+                            path_override = kwargs.get("transformer_prequant_path"),
+                            local_files_only = bool(kwargs.get("local_files_only")),
+                            hf_token = hf_token,
+                            cache_dir = hub_cache_dir(),
                         )
-                    ):
-                        from .diffusion_rocm_hosted_int8 import rocm_convrot_source
-                        source = rocm_convrot_source(source)
-                return self._prequant_source_hub_entry(source, hf_token, scheme = planned)
+                        # ROCm seeds only via the hosted ConvRot read: stage that file or none, never one it refuses.
+                        if (
+                            source is not None
+                            and planned == TQ_INT8
+                            and not dense_transformer_supported(target)
+                        ):
+                            from .diffusion_rocm_hosted_int8 import rocm_convrot_source
+                            source = rocm_convrot_source(source)
+                        return self._prequant_source_hub_entry(source, hf_token, scheme = planned)
             raw = kwargs.get("transformer_quant")
             auto = raw is None or str(raw).strip().lower() in ("", "auto")
             # Speed=off forces an AUTO quant off (no prequant fetched); an explicit quant still takes it.
@@ -12205,8 +12240,12 @@ class DiffusionBackend:
                                     pipe_kwargs.update(seeded)
                                     if seeded:
                                         transformer_quant_engaged = pipeline_seed_scheme
-                                        transformer_quant_artifact = prequant_artifact_label(
-                                            denoiser_prequant_source(
+                                        from .diffusion_rocm_hosted_int8 import (
+                                            rocm_native_read_scope,
+                                        )
+
+                                        with rocm_native_read_scope(target, pipeline_seed_scheme):
+                                            seed_source = denoiser_prequant_source(
                                                 fam,
                                                 pipeline_seed_scheme,
                                                 base_repo = base,
@@ -12214,8 +12253,9 @@ class DiffusionBackend:
                                                 local_files_only = local_files_only,
                                                 hf_token = hf_token,
                                                 cache_dir = hub_cache_dir(),
-                                            ),
-                                            next(iter(seeded.values()), None),
+                                            )
+                                        transformer_quant_artifact = prequant_artifact_label(
+                                            seed_source, next(iter(seeded.values()), None)
                                         )
                                     else:
                                         # The plan was priced on the seed landing, so re-plan at bf16 without it.
@@ -17885,6 +17925,7 @@ class DiffusionBackend:
             restore_vae: Optional[Callable[[], None]] = None
             restore_vae_park: Optional[Callable[[], None]] = None
             restore_resident: Optional[Callable[[], None]] = None
+            te_bg_left: Optional[Callable[[], None]] = None
             bg = None
             # Kicked from the finally below: an offloaded denoiser's placement (restore_resident) must be back first.
             kick_bg = False
@@ -18540,6 +18581,28 @@ class DiffusionBackend:
                         guard_capture_gen = cuda_graph.capture_generation(_peak_device_index(state))
                     # groups an earlier oversized request streamed out stay out when this one streams them all too
                     carried_restore, extra_mib = take_deferred_restore(state.pipe, extra_mib)
+                    te_bg_left = take_background_restore(state.pipe)
+                    te_yield_mib = 0
+                    if (
+                        extra_mib > 0
+                        and (
+                            guard_condition_pixels > 0
+                            or guard_reference_pixels > 0
+                            or guard_unpriced_refs
+                        )
+                        and te_yields_to_edit(state.pipe)
+                    ):
+                        # Stream all yielding groups first: the guard then prices the card a streaming load holds.
+                        te_yield = release_resident_groups(
+                            state.pipe,
+                            resident_group_mib(state.pipe),
+                            logger,
+                            reason = "an edit (the encoder yields to it)",
+                            device = guard_target.torch_device,
+                            encoders_only = True,
+                        )
+                        te_yield_mib = int(getattr(te_yield, "released_mib", 0) or 0)
+                        te_bg_left = _chain_restores(te_bg_left, te_yield)
 
                     # The measured row the placement was sized from: the load's reserve, else the same row the plan read.
                     guard_flux3_denoise = _flux3_guard_denoise_mib(
@@ -18609,6 +18672,9 @@ class DiffusionBackend:
                             short = live_reference_shortfall_mib(
                                 state.pipe, reference_need, guard_target.torch_device
                             )
+                            if short is not None:
+                                # read after the yield: it already counts the encoder
+                                te_yield_mib = 0
                             # never looser than the activation guard below
                             if short is not None and short < extra_mib:
                                 fits = image_activation_verdict(
@@ -18629,6 +18695,8 @@ class DiffusionBackend:
                                         guard_vae_park_mib = 0
                                     else:
                                         extra_mib = 0
+                    if te_yield_mib:
+                        extra_mib = max(0, int(extra_mib) - te_yield_mib)
                     if (
                         extra_mib > 0
                         and guard_condition_pixels > 0
@@ -18672,6 +18740,36 @@ class DiffusionBackend:
                                 f"batch {guard_batch} does not fit beside the resident model "
                                 f"({fits.action}: {fits.message or 'no headroom left'})"
                             )
+                    residency = te_residency.of(state.pipe)
+                    if residency is not None and residency.resident_mib() > 0:
+                        # Encoder groups yield before a refusal: their pinned host copies make that cost only a stream.
+                        pre = image_activation_verdict(
+                            **{k: v for k, v in _guard_kwargs().items() if k != "logger"}
+                        )
+                        if pre.action == ACTIVATION_REFUSE:
+                            te_short = _area_reference_extra_mib(
+                                state.pipe,
+                                int(residency.resident_mib()),
+                                pre,
+                                guard_target.torch_device,
+                            )
+                            if te_short > 0:
+                                te_restore = release_resident_groups(
+                                    state.pipe,
+                                    int(residency.resident_mib())
+                                    if te_yields_to_edit(state.pipe)
+                                    else te_short,
+                                    logger,
+                                    reason = "a request the guard would refuse beside them",
+                                    device = guard_target.torch_device,
+                                    encoders_only = True,
+                                )
+                                if te_restore is not None:
+                                    restore_resident = (
+                                        te_restore
+                                        if restore_resident is None
+                                        else chained_restore(restore_resident, te_restore)
+                                    )
                     guard_kwargs = _guard_kwargs()
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger
@@ -19450,10 +19548,26 @@ class DiffusionBackend:
                 from .diffusion_krea2_text_cache import end_render as end_krea2_text_render
 
                 end_krea2_text_render(getattr(state, "pipe", None))
+                if te_bg_left is not None:
+                    restore_resident = (
+                        te_bg_left
+                        if restore_resident is None
+                        else chained_restore(restore_resident, te_bg_left)
+                    )
                 if restore_resident is not None:
                     try:
-                        if kick_bg or not defer_resident_restore(state.pipe, restore_resident):
+                        if kick_bg:
                             restore_resident()  # a background compile kicked below needs it back first
+                        elif restore_in_background(
+                            state.pipe,
+                            restore_resident,
+                            lock = self._generate_lock,
+                            busy = self._te_restore_busy,
+                            logger = logger,
+                        ):
+                            pass
+                        elif not defer_resident_restore(state.pipe, restore_resident):
+                            restore_resident()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
                 if kick_bg and bg is not None:
@@ -20061,6 +20175,7 @@ class DiffusionBackend:
         try:
             state = self._state
             pipe = getattr(state, "pipe", None) if state is not None else None
+            pause_background_restore(pipe)
             return te_residency.lend(
                 pipe, reason, logger = logger, at_least_mib = at_least_mib, need_mib = need_mib
             )

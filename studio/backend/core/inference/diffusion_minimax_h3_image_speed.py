@@ -28,6 +28,9 @@ COMPILE_ENV = "UNSLOTH_H3_IMAGE_COMPILE"
 QK_ROPE_ENV = "UNSLOTH_H3_IMAGE_QK_ROPE"
 # "0": the streamed tier's int8 Linears keep the stock dequantize + matmul path
 STREAMED_GEMM_ENV = "UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED"
+# "0": an fp16 load (sm75 / sm70) keeps the stock attention processors (no strided layout, fused q/k norm + RoPE or
+# forced INT8 attention)
+FP16_STRIDED_ENV = "UNSLOTH_H3_IMAGE_FP16_STRIDED"
 LEVERS_ATTR = "_unsloth_h3_speed_levers"
 _RESIDENT_PLACEMENTS = ("resident", "dit_resident")
 
@@ -38,6 +41,15 @@ def speed_enabled() -> bool:
 
 def streamed_gemm_enabled() -> bool:
     return (os.environ.get(STREAMED_GEMM_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def fp16_strided_enabled() -> bool:
+    return (os.environ.get(FP16_STRIDED_ENV) or "1").strip().lower() not in (
         "0",
         "off",
         "false",
@@ -285,7 +297,9 @@ def _install(
             fallback = h3_attention_backend(fallback, requested = None, target = target)
         except Exception:  # noqa: BLE001 - keep the generic pick
             pass
-    strided = not fp16_contract and _enabled(STRIDED_ATTN_ENV)
+    # fp16 contract: the strided processor reads q / k / v from each Linear's own forward (its float32 rescale
+    # kept), so only the shared QKV quant, which calls the int8 weights directly, stays off there
+    strided = _enabled(STRIDED_ATTN_ENV) and (not fp16_contract or fp16_strided_enabled())
     engaged = apply_attention_backend(
         pipe,
         backend,
@@ -301,16 +315,22 @@ def _install(
     from . import diffusion_int8_attention as int8_attention
 
     fused = engaged in ("_native_cudnn", "_native_flash")
+    # fp16 cards have no fused kernel to pin (cuDNN / flash SDPA need sm80): the strided layout calls native SDPA
+    # unwrapped, the kernel the stock processor reaches through diffusers, with the fused q/k norm + RoPE
+    native_default = (
+        fp16_contract and not engaged and pick not in ("native", "sdpa") and not _on_rocm(dev)
+    )
     # the env switch also engages over a default SDPA pick (sm75, gfx1151), with the stock q/k norm + RoPE
     int8_forced = int8_attention.mode(int8_policy) == "force"
     if (
-        (fused or int8_forced)
+        (fused or native_default or int8_forced)
         and strided
         and install_strided_attention(
             transformer,
             logger = logger,
-            qk_rope = image_qk_rope_enabled(resident) if fused else False,
+            qk_rope = image_qk_rope_enabled(resident) if (fused or native_default) else False,
             qk_rope_rounding = video_qk_rope_rounding(),
+            **({"shared_qkv": False, "native_default": native_default} if fp16_contract else {}),
         )
     ):
         levers.append("h3_strided_attn")
@@ -336,6 +356,16 @@ def _install(
             **({"policy": int8_policy} if int8_policy is not None else {}),
         ):
             levers.append("h3_int8_attention")
+    elif int8_forced and logger is not None:
+        logger.info(
+            "diffusion.minimax_h3_image: INT8 attention is On but kept off: the strided attention processors it "
+            "routes through are off (%s)",
+            f"{STRIDED_ATTN_ENV}=0"
+            if not _enabled(STRIDED_ATTN_ENV)
+            else f"{FP16_STRIDED_ENV}=0"
+            if not strided
+            else "no H3 attention module took them",
+        )
     if not compile_enabled():
         from .video_minimax_h3_rowmod import install as install_row_mod
         if install_row_mod(transformer, logger = logger):
