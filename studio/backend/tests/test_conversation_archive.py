@@ -4831,6 +4831,29 @@ def test_the_branch_seed_scores_an_in_order_run_not_a_set(conn):
     assert conversation_archive._occurrences(positions, branch[2:4]) == [1, 2]
 
 
+def test_a_tool_recap_resolves_past_an_older_turn_with_the_same_answer():
+    from core.inference.checkpoint import _restated
+
+    done = {"role": "assistant", "content": "Done."}
+    request = {"role": "user", "content": "Rotate the logs."}
+    call = _assistant_call("terminal", '{"command":"logrotate"}', id = "rotate")
+    result = {"role": "tool", "tool_call_id": "rotate", "content": "rotated " * 400}
+    branch = [
+        {"role": "user", "content": "Clear the cache."},
+        dict(done),
+        request,
+        call,
+        result,
+        done,
+    ]
+    copies = [copy for _, copy in _restated(branch, (2, 3, 4, 5))]
+    branch += [{"role": "user", "content": "Now compress them."}, *copies]
+
+    groups = list(conversation_archive._evicted_groups(copies, branch))
+
+    assert groups[0] == [copies[0]] and groups[1][1] is result
+
+
 @pytest.mark.parametrize("restated", [False, True, "with_exchange", "in_live_branch"])
 @pytest.mark.parametrize("retry_sibling", [False, True])
 def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(

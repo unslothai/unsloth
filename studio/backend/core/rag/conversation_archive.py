@@ -848,18 +848,23 @@ def _evicted_groups(
             and not exchange[-1].get("tool_calls")
         ):
             # A recap restates a tool turn in copies with its output elided, and the GGUF loop's live
-            # branch holds earlier recaps too: resolve by value to the first, original answer.
-            before = positions.get(id(group[0]), len(branch))
-            end = next((i for i in range(before) if branch[i] == exchange[-1]), None)
-            start = None if end is None else last_equal(group[0], end)
-            if (
-                start is not None
-                and end > start + 1
-                and all(
-                    message.get("role") in ("assistant", "tool")
-                    for message in branch[start + 1 : end]
-                )
-            ):
+            # branch holds earlier recaps too: resolve by value to the oldest matching turn.
+            source = next(
+                (
+                    (start, end)
+                    for end in range(positions.get(id(group[0]), len(branch)))
+                    if branch[end] == exchange[-1]
+                    and (start := last_equal(group[0], end)) is not None
+                    and end > start + 1
+                    and all(
+                        message.get("role") in ("assistant", "tool")
+                        for message in branch[start + 1 : end]
+                    )
+                ),
+                None,
+            )
+            if source is not None:
+                start, end = source
                 turn = group_turns(branch[start + 1 : end + 1])[-1]
                 if superseded is not None:
                     superseded.append((turn, turn[:-1]))
