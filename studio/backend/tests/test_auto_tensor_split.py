@@ -180,6 +180,16 @@ def test_a_rocm_build_on_the_same_pair_keeps_the_layer_launch(tmp_path, monkeypa
     assert _split_mode(cmd) != "tensor"
 
 
+def test_a_dflash_drafter_keeps_the_layer_launch(tmp_path, monkeypatch):
+    drafter = tmp_path / "dflash.gguf"
+    drafter.write_bytes(b"GGUF")
+    backend, cmd = _two_t4_launch(
+        tmp_path, monkeypatch, speculative_type = "dflash", dflash_draft_path = str(drafter)
+    )
+    assert _split_mode(cmd) != "tensor"
+    assert backend._auto_tensor_parallel is False
+
+
 def test_a_moe_on_the_same_pair_keeps_the_layer_launch(tmp_path, monkeypatch):
     backend, cmd = _two_t4_launch(tmp_path, monkeypatch, moe = True)
     assert backend.n_moe_layers > 0

@@ -29073,6 +29073,9 @@ class LlamaCppBackend:
                             or self._tensor_quant_kv_unsupported_binary(binary, _planned_cache_pair)
                             or (self._binary_key(binary), model_identifier)
                             in LlamaCppBackend._auto_tensor_split_failed
+                            # DFlash2 aborts under tensor (ggml-org/llama.cpp#27819); keep its drafter.
+                            or _spec_canon == "dflash"
+                            or bool(dflash_draft_path and _extra_args_set_spec_type(extra_args))
                         ),
                         smi_rows = nvidia_smi_rows,
                     )
