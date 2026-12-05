@@ -8617,6 +8617,31 @@ class _BackgroundHostCopy:
                 self.logger.warning("diffusion.memory: idle-time host copy stopped: %s", exc)
 
 
+def cheap_encoder_release_mib(pipe: Any) -> int:
+    """MiB of resident text-encoder groups an oversized request can free without any copy (every one holds its pinned
+    host copy), else 0. Freeing all of them gives the request the free memory a streamed encoder leaves."""
+    if not keep_resident_encoder_pins_enabled():
+        return 0
+    total = 0
+    try:
+        for name, module in (getattr(pipe, "components", {}) or {}).items():
+            if not str(name).startswith("text_encoder") or not getattr(
+                module, "_unsloth_resident_room", None
+            ):
+                continue
+            for group in _offload_groups(module) or []:
+                if not getattr(group, "_unsloth_resident", False):
+                    continue
+                if getattr(group, _HOST_DROPPED_ATTR, None) or not getattr(
+                    group, _PINNED_COPY_ATTR, False
+                ):
+                    return 0
+                total += int(getattr(group, "_unsloth_resident_bytes", 0) or 0)
+    except Exception:  # noqa: BLE001 - unknown: release only what the request needs
+        return 0
+    return total >> 20
+
+
 def start_host_copy_build(
     pipe: Any,
     *,

@@ -311,6 +311,7 @@ from .diffusion_memory import (
     defer_resident_restore,
     restore_in_background,
     start_host_copy_build,
+    cheap_encoder_release_mib,
     pause_background_restore,
     take_background_restore,
     te_yields_to_edit,
@@ -18694,6 +18695,9 @@ class DiffusionBackend:
                             # The guard credits a conditioned request nothing the load reserved: hook the resident
                             # transformer so this request can stream part of it.
                             hook_resident_denoiser(state.pipe, guard_target.torch_device, logger)
+                        # an encoder with pinned host copies frees whole for no copy: the request then runs with the
+                        # memory a streamed encoder leaves (no tighter decode beside part of it)
+                        extra_mib = max(int(extra_mib), cheap_encoder_release_mib(state.pipe))
                         restore_resident = release_resident_groups(state.pipe, extra_mib, logger)
                     if carried_restore is not None:
                         restore_resident = (

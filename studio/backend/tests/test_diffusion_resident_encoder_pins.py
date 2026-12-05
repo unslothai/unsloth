@@ -102,10 +102,8 @@ def test_the_load_still_drops_resident_copies_and_marks_the_idle_copy():
     # the load path is unchanged (no pinning of resident groups during the load)
     assert "pipe, module, onload, logger, fast = True, byte_cap = cap, lazy_resident = True" in src
     # the idle copy follows the pin rule's answer (``_streamed_pin_plan`` within ``_pin_budget_mib``)
-    assert (
-        "module._unsloth_idle_host_copy = bool(whole and keep_resident_encoder_pins_enabled())"
-        in src
-    )
+    assert "module._unsloth_idle_host_copy = bool(" in src
+    assert "whole and keep_resident_encoder_pins_enabled()" in src
     assert 'ekwargs["low_cpu_mem_usage"] = not pin_streamed[1]' in src
 
 
@@ -206,3 +204,29 @@ def test_no_idle_copy_without_the_mark_or_with_the_kill_switch(monkeypatch):
     pipe, _ = _copy_pipe(monkeypatch, [_Res(200)])
     monkeypatch.setenv(dm.KEEP_RESIDENT_ENCODER_PINS_ENV, "0")
     assert not dm.start_host_copy_build(pipe, lock = threading.Lock(), busy = lambda: False)
+
+
+def test_a_fully_copied_encoder_frees_whole_for_an_oversized_request(monkeypatch):
+    groups = [_Res(200), _Res(300)]
+    pipe, _ = _copy_pipe(monkeypatch, groups)
+    pipe.components["text_encoder"]._unsloth_resident_room = 500
+    assert (
+        dm.cheap_encoder_release_mib(pipe) == 0
+    )  # not copied yet: release only what the request needs
+    for g in groups:
+        setattr(g, dm._HOST_DROPPED_ATTR, None)
+        setattr(g, dm._PINNED_COPY_ATTR, True)
+    assert dm.cheap_encoder_release_mib(pipe) == 500
+    setattr(
+        groups[1], dm._PINNED_COPY_ATTR, False
+    )  # a pageable copy: a later re-pin would cost the request
+    assert dm.cheap_encoder_release_mib(pipe) == 0
+    setattr(groups[1], dm._PINNED_COPY_ATTR, True)
+    monkeypatch.setenv(dm.KEEP_RESIDENT_ENCODER_PINS_ENV, "0")
+    assert dm.cheap_encoder_release_mib(pipe) == 0
+
+
+def test_the_guard_releases_the_whole_copied_encoder():
+    import core.inference.diffusion as dif
+    src = inspect.getsource(dif)
+    assert "extra_mib = max(int(extra_mib), cheap_encoder_release_mib(state.pipe))" in src
