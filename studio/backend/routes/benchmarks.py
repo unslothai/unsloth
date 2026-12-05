@@ -30,6 +30,20 @@ _lease: Optional[dict[str, Any]] = None
 _loads_in_flight: dict[Optional[str], int] = {}
 
 
+def _redact_arg_text(text: str) -> str:
+    """Per token, since the text redactor drops everything after a path, the other args too. The
+    args were joined with spaces, so a path's tail past a space runs until the next flag."""
+    out: list[str] = []
+    in_path = False
+    for token in text.split(" "):
+        if in_path and not token.startswith("-"):
+            continue
+        redacted = redact_paths_in_text(token)
+        in_path = redacted != token
+        out.append(redacted)
+    return " ".join(out)
+
+
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
     status does, and any path in chat's saved settings (`--model-draft /...` in the extra args).
@@ -46,8 +60,7 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     out["model"] = ids["active_model"]
     if isinstance(run.get("base"), list):
         out["base"] = [
-            # Per token: the text redactor drops everything after a path, the other args too.
-            {**b, "value": " ".join(redact_paths_in_text(t) for t in b["value"].split(" "))}
+            {**b, "value": _redact_arg_text(b["value"])}
             if isinstance(b, dict) and isinstance(b.get("value"), str)
             else b
             for b in run["base"]
