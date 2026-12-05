@@ -362,3 +362,30 @@ def test_a_dropped_copy_anchors_where_the_copy_did():
     turn = {"role": "assistant", "content": _THOUGHT, "reasoning_content": _THOUGHT}
     cleaned = llama_cpp._drop_promoted_thought_echo([turn, {"role": "user", "content": "r"}])[0]
     assert llama_cpp._anchor_text(cleaned) == llama_cpp._anchor_text(turn) != ""
+
+
+def test_the_token_count_prices_the_thought_once(monkeypatch):
+    import asyncio
+
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_openai_auto_switch import _count_request, _count_tokens_backend
+    from routes import inference as inference_routes
+
+    _, counted = _count_tokens_backend(monkeypatch)
+    backend = inference_routes.get_llama_cpp_backend()
+    backend._preserve_thinking_default = True
+    backend._chat_template = _QWEN4_TEMPLATE
+    backend._chat_template_override = None
+    backend._without_promoted_thought_echo = LlamaCppBackend._without_promoted_thought_echo.__get__(
+        backend
+    )
+    payload = _count_request(
+        [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": _THOUGHT, "reasoning_content": _THOUGHT},
+            {"role": "user", "content": "go on"},
+        ]
+    )
+    asyncio.run(inference_routes.chat_count_tokens(payload, "tester"))
+    assistant = _assistant(counted["messages"])
+    assert assistant["reasoning_content"] == _THOUGHT and not assistant["content"]
