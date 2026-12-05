@@ -26,6 +26,10 @@ ROUTED = {
     "ademamix_32bit": 0,
 }
 FAMILIES = ("adam", "lion", "ademamix")
+# Lion / AdEMAMix take one launch per weight. Below this size a step is launch bound and bitsandbytes' own launch
+# is as cheap or cheaper, so smaller weights (LoRA adapters, norms, biases) keep bitsandbytes' kernel; bit for bit
+# the same result either way. UNSLOTH_OWN_8BIT_MIN_NUMEL=0 routes every size (read at import).
+MIN_PER_WEIGHT_NUMEL = int(os.environ.get("UNSLOTH_OWN_8BIT_MIN_NUMEL", str(1 << 20)))
 _SWITCH = {}
 _DECAY_ENV = "UNSLOTH_BNB_DECAY_AFTER_STEP"
 _ORIGINAL_32BIT = []
@@ -329,7 +333,7 @@ def _adam_8bit(a):
 
 
 def _lion_8bit(a):
-    if a.get("state2") is not None:
+    if a.get("state2") is not None or a["p"].numel() < MIN_PER_WEIGHT_NUMEL:
         return False
     p, g = a["p"], a["g"]
     operands = (a["state1"], a["qmap1"], a["absmax1"])
@@ -346,7 +350,12 @@ def _ademamix_8bit(a):
     p, g = a["p"], a["g"]
     # n % 256 != 0: bitsandbytes' slow-EMA absmax slot overlaps the fast EMA's last block, Unsloth keeps
     # absmax1[1, b]; stay on bitsandbytes so a weight never mixes layouts. is_compiling first: no shape guard.
-    if a.get("state2") is None or torch.compiler.is_compiling() or p.numel() % 256:
+    if (
+        a.get("state2") is None
+        or torch.compiler.is_compiling()
+        or p.numel() % 256
+        or p.numel() < MIN_PER_WEIGHT_NUMEL
+    ):
         return False
     operands = (a["state1"], a["state2"], a["qmap1"], a["qmap2"], a["absmax1"], a["absmax2"])
     kernels = _kernels_for(p, g, operands, "ademamix")
@@ -378,7 +387,7 @@ def _adam_32bit(a):
 
 
 def _lion_32bit(a):
-    if a.get("state2") is not None:
+    if a.get("state2") is not None or a["p"].numel() < MIN_PER_WEIGHT_NUMEL:
         return False
     p, g = a["p"], a["g"]
     kernels = _kernels_for(p, g, (a["state1"],), "lion")
@@ -396,7 +405,7 @@ def _lion_32bit(a):
 
 
 def _ademamix_32bit(a):
-    if a.get("state2") is None:
+    if a.get("state2") is None or a["p"].numel() < MIN_PER_WEIGHT_NUMEL:
         return False
     p, g = a["p"], a["g"]
     operands = (a["state1"], a["state2"])
