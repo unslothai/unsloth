@@ -12702,9 +12702,9 @@ def rl_trainer_paged_generation_fallback(function_name, function):
     if function_name != "__init__":
         return function
     return re.sub(
-        r"\n(\s+)self\.(use_transformers_paged|use_transformers_continuous_batching) = args\.\2\n",
+        r"\n(\s+)self\.(use_transformers_paged|use_transformers_continuous_batching) = args\.\2( or False)?\n",
         r"\n\1from unsloth.models.rl_replacements import _unsloth_paged_generation_supported\n"
-        r"\1self.\2 = _unsloth_paged_generation_supported(model, args.\2)\n",
+        r"\1self.\2 = _unsloth_paged_generation_supported(model, args.\2\3)\n",
         function,
         count = 1,
     )
@@ -12712,3 +12712,5 @@ def rl_trainer_paged_generation_fallback(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_paged_generation_fallback)
 RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_paged_generation_fallback)
+RL_FUNCTIONS["online_dpo_trainer"].append(rl_trainer_paged_generation_fallback)
+RL_FUNCTIONS["gold_trainer"].append(rl_trainer_paged_generation_fallback)
