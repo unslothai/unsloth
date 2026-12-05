@@ -210,6 +210,32 @@ def _fit_budget(cands: list, logger: Any = None) -> list:
     return [c for c in cands if c.component in keep]
 
 
+def fit_beside(
+    narrow: list,
+    cands: list,
+    logger: Any = None,
+) -> list:
+    """``narrow`` candidates that fit the budget left by ``cands`` (kept first): one over it would evict this load's
+    own staged entry while it is written."""
+    budget = _cache.max_cache_bytes()
+    if budget is None:
+        return narrow
+    used = sum(c.nbytes for c in cands)
+    keep = set()
+    for cand in sorted(narrow, key = lambda c: (-c.nbytes, c.component)):
+        if used + cand.nbytes > budget:
+            _log(
+                logger,
+                "info",
+                f"{cand.component}: not mapped ({cand.nbytes / 2**30:.1f} GiB would not fit the "
+                f"{budget / 2**30:.0f} GiB cache budget beside this load's other components)",
+            )
+            continue
+        used += cand.nbytes
+        keep.add(cand.component)
+    return [c for c in narrow if c.component in keep]
+
+
 def _load_class(library: str, class_name: str) -> Any:
     try:
         if library == "diffusers":

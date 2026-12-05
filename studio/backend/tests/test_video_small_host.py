@@ -559,6 +559,20 @@ def test_narrow_candidates_are_the_bf16_encoder_only(bf16_te_dir, pipe_dir):
     )  # same dtype: mapped already
 
 
+def test_narrow_candidates_fit_the_budget_left_by_the_staged_ones(monkeypatch):
+    from types import SimpleNamespace
+
+    gib = 1 << 30
+    dit = SimpleNamespace(component = "transformer", nbytes = int(9.3 * gib))
+    te = SimpleNamespace(component = "text_encoder", nbytes = int(12.5 * gib))
+    monkeypatch.setenv(CC._cache.ENV_MAX_GB, "40")
+    assert CC.fit_beside([te], [dit]) == [te]
+    # each fits alone, not both: the staged DiT keeps its entry, the encoder is not mapped
+    monkeypatch.setenv(CC._cache.ENV_MAX_GB, "20")
+    assert CC.fit_beside([te], [dit]) == []
+    assert CC.fit_beside([te], []) == [te]
+
+
 def test_narrow_cast_reads_bit_identical_to_the_dense_load(bf16_te_dir):
     cand = _narrow(bf16_te_dir)["text_encoder"]
     assert CC.save_from_source(cand) is not None

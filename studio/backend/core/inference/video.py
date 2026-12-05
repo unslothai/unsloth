@@ -4654,7 +4654,8 @@ def _read_cast_cache(
         if device is not None:
             from .video_small_host import fit_enabled
             if fit_enabled():
-                narrow = candidates(source, narrow = True, **cand_kwargs)
+                from .diffusion_cast_cache import fit_beside
+                narrow = fit_beside(candidates(source, narrow = True, **cand_kwargs), cands, logger)
         if not cands and not narrow:
             return []
         mapped: list = []
