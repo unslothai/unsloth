@@ -4954,6 +4954,8 @@ def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
 
 # Tokens per slot a reasoning model keeps on a spilled Auto load before default slots are cut.
 _REASONING_SLOT_CTX_FLOOR = 32768
+# Share of available host RAM a reasoning model's spill may take to reach that floor.
+_REASONING_SPILL_HOST_SHARE = 0.85
 
 
 def _reasoning_floor_slot_steps(n_parallel: int) -> list[int]:
@@ -30580,7 +30582,7 @@ class LlamaCppBackend:
                                 mtp_overhead_fn, \
                                 _mtp_eff_n_max
                             nonlocal _spilled_ctx_floor, max_available_ctx, _ctx_capped_for_vram
-                            nonlocal _ctx_before_fit
+                            nonlocal _ctx_before_fit, _spilled_moe_ctx_at
                             # Rank by the active pin fraction so the order matches the fit budget.
                             pin_fraction = _pin_fraction
                             # Max _reserve_at ask: a short card must not hide an iGPU that fits.
@@ -30813,6 +30815,57 @@ class LlamaCppBackend:
                                             max_available_ctx = max(
                                                 max_available_ctx or 0, _moe_ctx
                                             )
+                                        # A reasoning model's spill reaches the per-slot floor when host
+                                        # RAM holds what the GPUs cannot (more layers offload; the KV
+                                        # step may pick a smaller cache type to get there).
+                                        _floor_t = min(
+                                            _REASONING_SLOT_CTX_FLOOR,
+                                            _ctx_before_fit or _REASONING_SLOT_CTX_FLOOR,
+                                        )
+                                        if (
+                                            self._supports_reasoning
+                                            and not explicit_ctx
+                                            and gpu_memory_mode != "manual"
+                                            and not intent.cpu_fallback
+                                            and not tensor_parallel
+                                            and 0 < effective_ctx < _floor_t
+                                        ):
+                                            _floor_host_mib = self._available_system_memory_mib()
+                                            _floor_need_mib = (
+                                                _subset_ms(len(ranked), ranked)
+                                                + _kv_bytes(_floor_t)
+                                                + _mtp_bytes(_floor_t)
+                                                + _cc_bytes(_floor_t, len(ranked))
+                                            ) / (1024 * 1024) - _pool_budget_mib(
+                                                ranked, pin_fraction
+                                            )
+                                            if (
+                                                _floor_host_mib
+                                                and _floor_need_mib
+                                                <= _floor_host_mib * _REASONING_SPILL_HOST_SHARE
+                                            ):
+                                                if not quiet:
+                                                    logger.info(
+                                                        "Auto context for a spilled reasoning model: %d "
+                                                        "tokens (more layers offload to host RAM, which "
+                                                        "holds the %.1f GB the GPU cannot).",
+                                                        _floor_t,
+                                                        max(0.0, _floor_need_mib) / 1024,
+                                                    )
+                                                effective_ctx = _floor_t
+                                                max_available_ctx = max(
+                                                    max_available_ctx or 0, _floor_t
+                                                )
+                                            elif not quiet:
+                                                logger.info(
+                                                    "Context is limited to %d tokens on this GPU: host RAM "
+                                                    "cannot hold a %d-token spill of this reasoning model. "
+                                                    "A smaller quant (such as UD-Q3_K_XL or UD-IQ3_XXS) "
+                                                    "keeps %d+.",
+                                                    effective_ctx,
+                                                    _floor_t,
+                                                    _floor_t,
+                                                )
 
                         # Step the KV cache (f16, then q8_0, then q4_0) before the context shrinks: the first
                         # type whose Auto plan reaches the target wins, the cap sweep and fit below run at it.

@@ -176,6 +176,7 @@ def _spilled(
     from_default = True,
     n_ctx = 0,
     per_slot_gib = 1.0,
+    host_gib = 64,
 ):
     """33 GB on a 24 GB card; KV is 25 KiB a token (unified) plus ``per_slot_gib`` per slot."""
     backend, gguf = placement._moe_backend(
@@ -186,7 +187,7 @@ def _spilled(
     backend._estimate_kv_cache_bytes = lambda n, *a, n_parallel = 1, **k: int(n) * 25 * 1024 + int(
         per_slot_gib * GIB
     ) * int(n_parallel or 1)
-    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._available_system_memory_mib = lambda: host_gib * 1024
     backend._gguf_tensor_scan = lambda _path: (
         "qwen35moe",
         dict(spilled._TABLE_TENSORS),
@@ -259,13 +260,30 @@ def test_a_user_set_slot_count_is_never_touched(tmp_path, _moe_cache_host, moe):
     assert placement._launched(result, "--parallel") == "4", result["cmd"]
 
 
-@pytest.mark.parametrize("reasoning, slots", [(True, "1"), (False, "4")])
-def test_a_dense_spill_at_the_offload_floor(tmp_path, _moe_cache_host, reasoning, slots):
-    # The 8192 offload floor is per load: a reasoning model takes it on one slot.
-    backend, result = _spilled(tmp_path, moe = False, reasoning = reasoning)
-    assert placement._launched(result, "-c") == str(lc._AUTO_OFFLOAD_CTX), result["cmd"]
+@pytest.mark.parametrize(
+    "reasoning, host_gib, ctx, slots",
+    [
+        # Host RAM holds the spill: the reasoning model reaches the floor on one slot.
+        (True, 64, lc._REASONING_SLOT_CTX_FLOOR, "1"),
+        # It cannot: the offload floor stays, on one slot, and a smaller quant is named.
+        (True, 4, lc._AUTO_OFFLOAD_CTX, "1"),
+        (False, 64, lc._AUTO_OFFLOAD_CTX, "4"),
+    ],
+    ids = ["reasoning_fits", "reasoning_no_ram", "plain"],
+)
+def test_a_dense_spill_reaches_the_reasoning_floor_when_host_ram_holds_it(
+    tmp_path, _moe_cache_host, monkeypatch, capsys, reasoning, host_gib, ctx, slots
+):
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: host_gib * 1024)
+    )
+    backend, result = _spilled(tmp_path, moe = False, reasoning = reasoning, host_gib = host_gib)
+    assert placement._launched(result, "-c") == str(ctx), result["cmd"]
     assert placement._launched(result, "--parallel") == slots, result["cmd"]
     assert backend._slots_cut_for_host_ram is reasoning
+    # One clear line names the limit and a smaller quant, only when the floor is out of reach.
+    limited = "a smaller quant" in capsys.readouterr().out.lower()
+    assert limited is (reasoning and host_gib < 8)
 
 
 def test_an_explicit_context_keeps_the_default_slots(tmp_path, _moe_cache_host):
