@@ -693,14 +693,19 @@ class UnslothMuon(torch.optim.Optimizer):
         """Replay the stacked Newton-Schulz and weight update of a launch-bound group (LoRA) as one CUDA graph.
         Momentum and stack filling run eagerly (gradients move between steps); the first step of a layout runs
         the eager path, the second captures. False: not eligible, take the eager path."""
-        if not self.batched or self.distributed_ns or not _graph_enabled():
+        # Compiler and device checks first: a compiled CPU step must not guard on the environment switch.
+        if _compiling() or not self.batched or self.distributed_ns:
             return False
         device = params[0].device
         if device.type != "cuda" or torch.version.hip is not None:
             return False
-        if self.__dict__.get("_unsloth_state_offloader") is not None or _compiling():
+        if self.__dict__.get("_unsloth_state_offloader") is not None or not _graph_enabled():
             return False
         if torch.cuda.is_current_stream_capturing() or not _foreach_ok(params + grads + bufs):
+            return False
+        # One device, float32 weights (LoRA adapters): a half-precision weight would round the 0-dim learning rate
+        # factor to its own dtype in addcmul_, where eager add_(alpha = ...) keeps it in float32.
+        if any(t.device != device for t in grads) or any(p.dtype != torch.float32 for p in params):
             return False
         weight_decay = group["weight_decay"]
         key = (
@@ -720,14 +725,16 @@ class UnslothMuon(torch.optim.Optimizer):
         plan = plans.get(ids)
         if plan is None or plan.key != key:
             # First sight of this layout: run eagerly, capture on the next step if nothing moved.
-            plans.pop(ids, None)
+            _drop_plan(plans, ids)
             while len(plans) >= _GRAPH_MAX_PLANS:
-                plans.pop(next(iter(plans)))
+                _drop_plan(plans, next(iter(plans)))
             plans[ids] = _GraphPlan(key)
             return False
         if plan.failed:
             return False
-        if plan.graph is None and not plan.build(params, grads, bufs, self.ns_dtype):
+        if plan.graph is None and not plan.build(
+            params, grads, bufs, self.ns_dtype, _retained_bytes(plans)
+        ):
             return False
         momentum = group["momentum"]
         with torch.cuda.device(device):
@@ -903,8 +910,20 @@ _GRAPH_SEGMENT_BYTES = 32 << 20
 _GRAPH_MAX_BYTES = 64 << 20
 # Launch-bound groups only (LoRA adapters: 20 MiB at 0.6B, 90 MiB at 8B in bfloat16); full fine-tuning stays eager.
 _GRAPH_MAX_TOTAL_BYTES = 256 << 20
+_GRAPH_MAX_RETAINED_BYTES = 128 << 20
 _GRAPH_MAX_PLANS = 16
 _graph_warned = False
+
+
+def _retained_bytes(plans):
+    return sum(p.bytes for p in plans.values() if p.graph is not None)
+
+
+def _drop_plan(plans, key):
+    plan = plans.pop(key, None)
+    if plan is not None and plan.graph is not None:
+        # Its buffers may still be read by a replay queued on any stream: finish the device's work first.
+        torch.cuda.synchronize(plan.buffer.device)
 
 
 def _graph_enabled():
@@ -934,8 +953,9 @@ class _GraphPlan:
         self.key = key
         self.graph = None
         self.failed = False
+        self.bytes = 0
 
-    def build(self, params, grads, bufs, ns_dtype):
+    def build(self, params, grads, bufs, ns_dtype, retained = 0):
         layout = _chunk_layout(grads, ns_dtype)
         if len({str(c[6]) for c in layout}) != 1:
             self.failed = True
@@ -952,10 +972,13 @@ class _GraphPlan:
             size += numel
         biggest = max(sum(c[1] * c[2] * c[3] for c, _ in seg) for seg in segments)
         total = sum(c[1] * c[2] * c[3] for c in layout)
-        if biggest * itemsize > _GRAPH_MAX_BYTES or total * itemsize > _GRAPH_MAX_TOTAL_BYTES:
+        too_big = biggest * itemsize > _GRAPH_MAX_BYTES or total * itemsize > _GRAPH_MAX_TOTAL_BYTES
+        # Static buffers of every captured layout of this optimizer together stay under one segment cap.
+        if too_big or retained + biggest * itemsize > _GRAPH_MAX_RETAINED_BYTES:
             self.failed = True
             return False
         self.buffer = torch.empty(biggest, dtype = stack_dtype, device = device)
+        self.bytes = biggest * itemsize
         self.segments, self.chunks = [], []
         for seg in segments:
             views, buf_views, pieces, same_flags, stacks, chunks = [], [], [], [], [], []
@@ -991,7 +1014,8 @@ class _GraphPlan:
             )
         self.scalars = torch.ones(1 + len(self.chunks), dtype = torch.float32, device = device)
         self.host = [
-            torch.ones(1 + len(self.chunks), dtype = torch.float32).pin_memory() for _ in range(2)
+            torch.ones(1 + len(self.chunks), dtype = torch.float32, device = "cpu").pin_memory()
+            for _ in range(2)
         ]
         self.events = [None, None]
         self.flip = 0
@@ -1027,7 +1051,7 @@ class _GraphPlan:
         j, self.flip = self.flip, self.flip ^ 1
         if self.events[j] is not None:
             self.events[j].synchronize()
-        self.host[j].copy_(torch.tensor(values, dtype = torch.float64))
+        self.host[j].copy_(torch.tensor(values, dtype = torch.float64, device = "cpu"))
         self.scalars.copy_(self.host[j], non_blocking = True)
         if self.events[j] is None:
             self.events[j] = torch.cuda.Event()
@@ -1080,10 +1104,10 @@ class _GraphPlan:
                 _graph_warned = True
                 print(f"Unsloth: Muon CUDA graph capture failed ({exc}); stepping without it.")
             torch.cuda.synchronize(device)
-            # Segments already replayed are done; the failed one was filled, the rest are not.
-            for k, seg in enumerate(self.segments[done:]):
-                if k:
-                    self.fill(seg, grads, momentum, nesterov)
+            # Replayed segments are done. Refill the rest (the failure may have come before or inside a fill;
+            # filling only reads gradients and momentum, so it is safe to repeat) and step them eagerly.
+            for seg in self.segments[done:]:
+                self.fill(seg, grads, momentum, nesterov)
                 self._body(seg, ns, decay)
             self.segments = self.buffer = None
             return
