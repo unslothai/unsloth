@@ -2238,6 +2238,11 @@ export const ar = {
         timeFormatSystem: "افتراضي النظام",
         timeFormat12: "12 ساعة",
         timeFormat24: "24 ساعة",
+        timeZone: "المنطقة الزمنية",
+        timeZoneDescription: "اعرض الأوقات بالمنطقة الزمنية التي تختارها.",
+        timeZoneSystem: "افتراضي النظام",
+        timeZoneSearch: "ابحث عن منطقة زمنية",
+        timeZoneNoResults: "لا توجد مناطق زمنية مطابقة",
       },
       notifications: {
         sectionTitle: "الإشعارات",

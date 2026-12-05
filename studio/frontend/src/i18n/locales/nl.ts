@@ -2468,6 +2468,11 @@ export const nl = {
         timeFormatSystem: "Systeemstandaard",
         timeFormat12: "12-uurs",
         timeFormat24: "24-uurs",
+        timeZone: "Tijdzone",
+        timeZoneDescription: "Toon tijden in de tijdzone die je kiest.",
+        timeZoneSystem: "Systeemstandaard",
+        timeZoneSearch: "Tijdzones zoeken",
+        timeZoneNoResults: "Geen overeenkomende tijdzones",
       },
       notifications: {
         sectionTitle: "Meldingen",

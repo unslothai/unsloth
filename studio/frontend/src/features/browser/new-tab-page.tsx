@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
 import { ChevronDownStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -298,10 +298,11 @@ export function NewTabPage({ tabId }: { tabId: string }) {
     (shownPage + 1) * RECENTS_PER_PAGE,
   );
   const clock = useTimeFormat();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: clock is the trigger.
+  const zone = useTimeZone();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clock and zone are the triggers.
   const timeFormat = useMemo(
     () => new Intl.DateTimeFormat(locale, withTimeFormat({ timeStyle: "short" }, locale)),
-    [locale, clock],
+    [locale, clock, zone],
   );
   const dateFormat = useMemo(
     () => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }),

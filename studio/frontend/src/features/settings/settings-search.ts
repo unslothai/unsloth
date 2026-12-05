@@ -23,6 +23,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.appearance.language.spellCheck",
     "settings.general.display.title",
     "settings.general.display.timeFormat",
+    "settings.general.display.timeZone",
     "settings.general.notifications.sectionTitle",
     "settings.general.notifications.showLoadedModels",
     "settings.general.notifications.updateReminders",

@@ -51,6 +51,7 @@ import {
 } from "@/lib/spellcheck";
 import {
   TIME_FORMAT_STORAGE_KEY,
+  TIME_ZONE_STORAGE_KEY,
   type TimeFormat,
   setTimeFormat,
   useTimeFormat,
@@ -92,6 +93,7 @@ import { DesktopRepairControl } from "../components/desktop-repair-control";
 import { DesktopUpdateControl } from "../components/desktop-update-control";
 import { DocumentsRagSection } from "../components/documents-rag-section";
 import { LanguageSelect } from "../components/language-select";
+import { TimeZoneSelect } from "../components/time-zone-select";
 import {
   DOWNLOAD_DIR_STORAGE_KEY,
   TRANSPORT_MODE_STORAGE_KEY,
@@ -144,6 +146,7 @@ const PREFS_KEYS: string[] = [
   LOCALE_STORAGE_KEY,
   SPELLCHECK_STORAGE_KEY,
   TIME_FORMAT_STORAGE_KEY,
+  TIME_ZONE_STORAGE_KEY,
   // UI state
   "sidebar_pinned",
   "sidebar_width",
@@ -695,6 +698,12 @@ export function GeneralTab() {
               </SelectItem>
             </SelectContent>
           </Select>
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.display.timeZone")}
+          description={t("settings.general.display.timeZoneDescription")}
+        >
+          <TimeZoneSelect />
         </SettingsRow>
         <SettingsRow
           label={t("settings.appearance.language.spellCheck")}

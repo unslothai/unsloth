@@ -2276,6 +2276,11 @@ export const en = {
         timeFormatSystem: "System default",
         timeFormat12: "12-hour",
         timeFormat24: "24-hour",
+        timeZone: "Time zone",
+        timeZoneDescription: "Show times in the time zone you choose.",
+        timeZoneSystem: "System default",
+        timeZoneSearch: "Search time zones",
+        timeZoneNoResults: "No matching time zones",
       },
       notifications: {
         sectionTitle: "Notifications",
