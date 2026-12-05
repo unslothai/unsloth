@@ -173,24 +173,46 @@ def _as_id_set(ids):
 def zero_pad_embedding_rows(model, tokenizer):
     """Zero the tokenizer's pad row, except for an EOS id (stopping), an id the tokenizer adds to every
     input (#4984, harrier pools it) or an lm_head-tied embedding (pad logit 0 beats Gemma's negatives)."""
-    pad_token_id = getattr(tokenizer, "pad_token_id", None) if tokenizer is not None else None
-    if not isinstance(pad_token_id, int):
+    id_tokenizer = tokenizer
+    if not hasattr(id_tokenizer, "pad_token_id"):
+        id_tokenizer = getattr(tokenizer, "tokenizer", id_tokenizer)
+    pad_token_id = getattr(id_tokenizer, "pad_token_id", None) if id_tokenizer is not None else None
+    if not isinstance(pad_token_id, int) or isinstance(pad_token_id, bool) or pad_token_id < 0:
         return
     eos_ids = _as_id_set(getattr(tokenizer, "eos_token_id", None))
-    for config in (getattr(model, "config", None), getattr(model, "generation_config", None)):
+    inner_tokenizer = getattr(tokenizer, "tokenizer", None)
+    if inner_tokenizer is not tokenizer:
+        eos_ids |= _as_id_set(getattr(inner_tokenizer, "eos_token_id", None))
+    model_config = getattr(model, "config", None)
+    configs = [model_config, getattr(model, "generation_config", None)]
+    configs += [getattr(model_config, name, None) for name in ("text_config", "language_config")]
+    for config in configs:
         eos_ids |= _as_id_set(getattr(config, "eos_token_id", None))
     if pad_token_id in eos_ids or pad_token_id in _special_ids_added_on_encode(tokenizer):
         return
-    lm_head_weight = getattr(getattr(model, "lm_head", None), "weight", None)
+    heads = []
+    try:
+        heads.append(model.get_output_embeddings())
+    except Exception:
+        pass
+    heads.append(getattr(model, "lm_head", None))
+    heads.append(getattr(getattr(model, "language_model", None), "lm_head", None))
+    tied_ptrs = set()
+    for head in heads:
+        for weight in (
+            getattr(head, "weight", None),
+            getattr(getattr(head, "original_module", None), "weight", None),
+        ):
+            if isinstance(weight, torch.Tensor) and not weight.is_meta:
+                tied_ptrs.add(weight.data_ptr())
     with torch.no_grad():
         for module in model.modules():
             if (
                 type(module) is torch.nn.Embedding
                 and module.padding_idx == pad_token_id
                 and pad_token_id < module.weight.shape[0]
-                and (
-                    lm_head_weight is None or module.weight.data_ptr() != lm_head_weight.data_ptr()
-                )
+                and not module.weight.is_meta
+                and module.weight.data_ptr() not in tied_ptrs
             ):
                 module.weight[pad_token_id] = 0
 
