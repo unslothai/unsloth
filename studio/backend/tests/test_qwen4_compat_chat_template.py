@@ -10,6 +10,22 @@ from pathlib import Path
 import pytest
 
 transformers = pytest.importorskip("transformers")
+# Resolved at collection: under xdist, other files stub or purge transformers modules, and a later lazy
+# `from transformers import AutoTokenizer` then fails ("Could not import module 'AutoTokenizer'").
+_REAL_AUTO_TOKENIZER = transformers.AutoTokenizer
+_REAL_FAST_TOKENIZER = transformers.PreTrainedTokenizerFast
+
+
+@pytest.fixture(autouse = True)
+def _real_transformers(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr(transformers, "AutoTokenizer", _REAL_AUTO_TOKENIZER, raising = False)
+    monkeypatch.setattr(
+        transformers, "PreTrainedTokenizerFast", _REAL_FAST_TOKENIZER, raising = False
+    )
+
 
 TRAINER = Path(__file__).resolve().parents[1] / "core" / "training" / "trainer.py"
 TEMPLATE = (

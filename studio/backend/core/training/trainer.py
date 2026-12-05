@@ -562,9 +562,12 @@ def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
 
 
 def _tokenizer_import_error(name, hf_token, exc, kwargs):
+    import sys
+
+    # Already loaded by `from unsloth import ...` above; looked up, not imported, so no import side effects.
+    vision = sys.modules.get("unsloth.models.vision")
     try:
-        from unsloth.models.vision import _remote_tokenizer_import_error
-        error = _remote_tokenizer_import_error(
+        error = vision._remote_tokenizer_import_error(
             name,
             token = hf_token,
             cache_dir = kwargs.get("cache_dir"),
