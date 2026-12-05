@@ -211,3 +211,23 @@ def test_the_budget_keeps_an_inherited_draft_type_when_nothing_is_emitted(tmp_pa
     cmd = _launch_auto_spec(backend, gguf, cache_type_kv = "q4_0")["cmd"]
     assert "--spec-draft-type-k" not in cmd, cmd
     assert seen and all(k == "f32" and v is None for k, v in seen), seen
+
+
+def test_the_budget_does_not_mirror_an_asymmetric_env_main_pair(tmp_path, monkeypatch):
+    """The budget's heavier-axis env scalar must not price a mirror the launch never emits."""
+    for name in ("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_K", "q4_0")
+    monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_V", "q8_0")
+    backend, gguf = _mtp_backend(tmp_path)
+    seen = []
+    real = backend._estimate_mtp_overhead_bytes
+
+    def record(*args, **kwargs):
+        seen.append((kwargs.get("draft_cache_type_k"), kwargs.get("draft_cache_type_v")))
+        return real(*args, **kwargs)
+
+    backend._estimate_mtp_overhead_bytes = record
+    cmd = _launch_auto_spec(backend, gguf)["cmd"]
+    assert "--spec-draft-type-k" not in cmd, cmd
+    assert seen and all(k is None and v is None for k, v in seen), seen

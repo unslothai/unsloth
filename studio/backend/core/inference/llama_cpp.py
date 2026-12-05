@@ -29303,7 +29303,8 @@ class LlamaCppBackend:
                     _budget_draft_cache = (
                         _draft_cache_type_to_emit(
                             spec_draft_cache_type,
-                            cache_type_kv,
+                            # An env type is a heavier-axis scalar; the helper reads the real pair.
+                            None if _cache_type_from_env else cache_type_kv,
                             extra_args,
                             os.environ,
                             mirror = is_vulkan_backend,
