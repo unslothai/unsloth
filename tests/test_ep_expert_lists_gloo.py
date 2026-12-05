@@ -539,8 +539,10 @@ def _case_fused_lists_idle_rank(
     world,
     tmp,
     wide_out = False,
+    experts_only = False,
 ):
-    """Rank 1's experts (2, 3) are never routed: AdamW must skip them. wide_out: experts return a wider dtype than the input."""
+    """Rank 1's experts (2, 3) are never routed: AdamW must skip them. wide_out: experts return a wider dtype than the input.
+    experts_only: only expert LoRA trains, so the exchanged rows carry no grad."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -575,6 +577,9 @@ def _case_fused_lists_idle_rank(
                         if isinstance(out, tuple)
                         else out.to(args[0].dtype)
                     )
+        if experts_only:
+            for k, p in model.named_parameters():
+                p.requires_grad_("lora_" in k and ".experts." in k)
         return model, None
 
     def idle_factors(model):
@@ -974,9 +979,9 @@ def test_ep_gpt_oss_linear_lists_match_one_process(gc):
     _check(_spawn("_case_fused_lists", gc = gc), 2)
 
 
-@pytest.mark.parametrize("wide_out", [False, True])
-def test_ep_idle_rank_leaves_unrouted_list_experts_untouched_by_adamw(wide_out):
-    results = _spawn("_case_fused_lists_idle_rank", wide_out = wide_out)
+@pytest.mark.parametrize("wide_out, experts_only", [(False, False), (True, False), (False, True)])
+def test_ep_idle_rank_leaves_unrouted_list_experts_untouched_by_adamw(wide_out, experts_only):
+    results = _spawn("_case_fused_lists_idle_rank", wide_out = wide_out, experts_only = experts_only)
     assert all(r is not None and "error" not in r for r in results), results
     if any("skip" in r for r in results):
         pytest.skip(f"gpt-oss list experts unavailable: {results[0]['skip']}")

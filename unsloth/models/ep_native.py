@@ -864,6 +864,13 @@ def _ep_experts(shard, prior, hidden, index, weights):
         y_got = tpn._rows_add_(y_got, row, yc)
     elif no_grad:
         y_got = y_got + (got_x[:0].sum() + got_w[:0].sum()).to(y_got.dtype)
+        # Frozen inputs (experts-only LoRA): busy ranks still run the exchange backward through their experts.
+        if (
+            torch.is_grad_enabled()
+            and not y_got.requires_grad
+            and any(p.requires_grad for p in shard.leaf.parameters())
+        ):
+            y_got.requires_grad_()
     else:
         y_got = y_got + yc[:0].sum()
     (y_back,) = _Exchange.apply(recv, send, group, y_got)
