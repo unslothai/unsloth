@@ -10,7 +10,8 @@ it instead (``diffusion_native_hosted.load_native_from_hosted``, which refuses a
 
 Only a load whose runtime build would be W8A8 qualifies, since the hosted file is W8A8 only: an explicit int8 request on
 the compiled RDNA tier (``rdna_explicit_int8_reason``) for a family whose explicit or AUTO table measured W8A8
-(``rdna_explicit_w8a8`` / ``rdna_auto_w8a8``), or with ``UNSLOTH_NATIVE_INT8_ACT=1``. AUTO is never changed and
+(``rdna_explicit_w8a8`` / ``rdna_auto_w8a8``), or with ``UNSLOTH_NATIVE_INT8_ACT=1``; off Linux, with no compiled tier,
+the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``), which reads only this file and never quantises at load. AUTO is never changed and
 weight-only families keep the dense shards. Only the target card's measured archs take the route
 (``ROCM_IMAGE_HOSTED_INT8_ARCHS``, gfx1151): other RDNA3 / RDNA4 cards keep the at-load build. Kill switch
 ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``; ``UNSLOTH_NATIVE_INT8_ACT=0`` also keeps the old path. Torch-free at import."""
@@ -119,6 +120,7 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
             native_int8_act,
             normalize_transformer_quant,
             rdna_auto_w8a8_reason,
+            rdna_eager_w8a8_reason,
             rdna_explicit_int8_reason,
             rdna_explicit_w8a8_reason,
         )
@@ -128,7 +130,10 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
         name = getattr(fam, "name", None)
         if _hosted_convrot_file(fam) is None or not int8_convrot_enabled(name):
             return None
-        if rdna_explicit_int8_reason(target, name) is None:
+        # No compiled tier here (Windows: compile probe failed or switched off): the eager RDNA Triton tier reads it.
+        compiled = rdna_explicit_int8_reason(target, name) is not None
+        eager = None if compiled else rdna_eager_w8a8_reason(target, name)
+        if not compiled and eager is None:
             return None
         if not _target_arch_measured(target):
             return None
@@ -136,6 +141,8 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
 
         if int(int8_rotation_group() or 0) <= 0:
             return None
+        if eager is not None:
+            return eager
         return (
             rdna_explicit_w8a8_reason(target, name)
             or rdna_auto_w8a8_reason(target, name)
