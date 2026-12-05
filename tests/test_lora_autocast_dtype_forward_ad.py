@@ -57,7 +57,7 @@ def test_forward_ad_under_another_autocast_keeps_the_input_dtype(dtype, autocast
 
 @pytest.mark.parametrize("dtype, autocast_dtype", MIXES)
 def test_matmul_lora_under_another_autocast(dtype, autocast_dtype):
-    # Both LoRA orders: lora-first (the fused accumulate) and base-then-LoRA.
+    # bf16 with fused = True takes lora-first (the fused accumulate); fp16 and fused = False take base-then-LoRA.
     proj = _lora(dtype)
     W, A, B, s = (
         proj.base_layer.weight,
@@ -133,3 +133,58 @@ def test_compiled_forward_ad_keeps_the_lora_tangent(autocast_dtype):
     expected = dx.float() @ W.t()
     rel = ((tangent.float() - expected).norm() / expected.norm()).item()
     assert rel < 2e-2, rel
+
+
+def test_fp16_input_under_bf16_autocast_accumulates_before_narrowing():
+    # Base product 65536 (past fp16's range) and a LoRA term of -65024: PEFT adds them in the autocast dtype and gets
+    # 512, which fp16 holds. Narrowing the base product to fp16 first would give inf.
+    X = torch.tensor([[2.0]], dtype = torch.float16)
+    W = torch.tensor([[32768.0]], dtype = torch.float16)
+    A = torch.tensor([[1.0]], dtype = torch.float16)
+    B = torch.tensor([[-32512.0]], dtype = torch.float16)
+    for fused in (True, False):
+        with torch.no_grad(), torch.autocast("cpu", dtype = torch.bfloat16):
+            out = U.matmul_lora(X, W, None, A, B, 1.0, fused = fused)
+        assert out.dtype is torch.float16 and out.item() == 512.0, (fused, out)
+
+
+@pytest.mark.parametrize("dtype, autocast_dtype", MIXES)
+@pytest.mark.parametrize("fused", [True, False])
+def test_direct_matmul_lora_forward_ad_keeps_the_input_dtype(dtype, autocast_dtype, fused):
+    # Callers of matmul_lora outside fast_linear_forward get the same tangent dtype.
+    proj = _lora(dtype)
+    W, A, B = proj.base_layer.weight, proj.lora_A["default"].weight, proj.lora_B["default"].weight
+    x, dx = torch.randn(5, 64, dtype = dtype), torch.randn(5, 64, dtype = dtype)
+    with torch.no_grad(), torch.autocast("cpu", dtype = autocast_dtype), forward_ad.dual_level():
+        y = U.matmul_lora(forward_ad.make_dual(x, dx), W, None, A, B, 1.0, fused = fused)
+        primal, tangent = forward_ad.unpack_dual(y)
+    assert primal.dtype is dtype and tangent is not None and tangent.dtype is dtype
+    expected = dx.float() @ _effective_weight(proj).t()
+    rel = ((tangent.float() - expected).norm() / expected.norm()).item()
+    assert rel < 2e-2, rel
+
+
+def test_meta_lora_under_forward_ad():
+    # Meta has no autocast: is_autocast_enabled("meta") raises, so the dtype check must not ask.
+    proj = _lora(torch.bfloat16).to("meta")
+    x = torch.empty(2, 3, 64, dtype = torch.bfloat16, device = "meta")
+    with torch.no_grad(), forward_ad.dual_level():
+        y = U.fast_linear_forward(proj, forward_ad.make_dual(x, torch.empty_like(x)))
+    assert y.shape == (2, 3, 64) and y.dtype is torch.bfloat16
+
+
+def test_compiled_dense_projection_has_no_forward_ad_guard():
+    # A dense projection's graph must not recompile when the same call runs inside a dual_level().
+    from torch._dynamo.testing import CompileCounter
+
+    W = torch.randn(64, 64, dtype = torch.bfloat16)
+    x = torch.randn(4, 64, dtype = torch.bfloat16)
+    torch._dynamo.reset()
+    counter = CompileCounter()
+    f = torch.compile(lambda t: U.matmul_lora(t, W, None, None, None, None), backend = counter)
+    with torch.no_grad():
+        f(x)
+        with forward_ad.dual_level():
+            f(x)
+        f(x)
+    assert counter.frame_count == 1, counter.frame_count

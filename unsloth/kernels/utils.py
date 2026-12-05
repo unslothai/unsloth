@@ -2293,14 +2293,9 @@ def fast_linear_forward(
     forward_ad = not _is_compiling() and _forward_ad_active()
     if q_len != 1 or forward_ad:
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
-        fused = not _has_lora_dropout_module(proj)
-        if forward_ad and lora_A is not None and _lora_16bit_autocast_swap(X, W, W_quant):
-            # The result keeps X's dtype (matmul_lora); under an autocast to the other 16-bit dtype the tangents of
-            # the mixed operands would come back in fp32, so this route computes in X's dtype.
-            with torch.autocast(X.device.type, enabled = False):
-                result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S, fused = fused)
-        else:
-            result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S, fused = fused)
+        result = matmul_lora(
+            X, W, W_quant, lora_A, lora_B, lora_S, fused = not _has_lora_dropout_module(proj)
+        )
         # matmul_lora is bias-free; the q_len == 1 path below adds the base bias too.
         if bias is not None:
             result += bias
@@ -2430,10 +2425,22 @@ def _functorch_wrapped(*tensors):
     return check is not None and any(check(t) for t in tensors)
 
 
+def _autocast_available(device_type):
+    check = getattr(torch.amp.autocast_mode, "is_autocast_available", None)
+    if check is not None:
+        return check(device_type)
+    return device_type in ("cuda", "cpu", "xpu", "mps", "hpu", "xla")
+
+
 def _lora_16bit_autocast_swap(X, W, W_quant):
     """X in one 16-bit dtype, an autocast to the other, and a base weight in X's dtype."""
     half = (torch.float16, torch.bfloat16)
-    if X.dtype not in half or not _shim_autocast_mismatch(X):
+    # Meta and other devices without autocast raise in is_autocast_enabled.
+    if (
+        X.dtype not in half
+        or not _autocast_available(X.device.type)
+        or not _shim_autocast_mismatch(X)
+    ):
         return False
     if torch.get_autocast_dtype(X.device.type) not in half:
         return False
@@ -2545,11 +2552,11 @@ def addmm_(
         _HAS_ADDMM_OP
         and torch.compiler.is_compiling()
         and not torch.is_grad_enabled()
-        # The op has no forward-mode rule: under forward AD it would drop the update's tangent.
-        and not _forward_ad_active()
         and type(alpha) in (int, float)
         # The op returns nothing, so a subclass operand takes the method below, which returns its type.
         and not _lora_subclass(out, A, B)
+        # The op has no forward-mode rule: under forward AD it would drop the update's tangent.
+        and not _forward_ad_active()
     ):
         torch.ops.unsloth.addmm_(out, A, B, alpha, beta)
         return out
@@ -2678,6 +2685,28 @@ def matmul_lora(
     # converted before this call); _lora_fused_ok decides the rest.
     # fused_checked: the dtype the caller already ran _lora_fused_ok(W, W_quant, dtype) for, True.
     dtype = X.dtype
+    if (
+        A is not None
+        and not _is_compiling()
+        and _forward_ad_active()
+        and _lora_16bit_autocast_swap(X, W, W_quant)
+    ):
+        # The result keeps X's dtype; under an autocast to the other 16-bit dtype the tangents of the mixed operands
+        # would come back in fp32, so eager forward AD computes in X's dtype. Compiled code follows the autocast.
+        with torch.autocast(X.device.type, enabled = False):
+            return matmul_lora(
+                X,
+                W,
+                W_quant,
+                A,
+                B,
+                s,
+                out = out,
+                use_global_buffer = use_global_buffer,
+                XA = XA,
+                fused = fused,
+                fused_checked = fused_checked,
+            )
 
     if X.dim() == 3:
         batch, seq_len, d = X.shape
@@ -2805,8 +2834,9 @@ def matmul_lora(
                     # Functional addmm follows an autocast; the eager in-place route keeps X's dtype.
                     out = out.to(dtype)
         A = None
-    elif out is None and not _forward_ad_active() and _dequant_cache.traced_route(W, W_quant):
+    elif out is None and _dequant_cache.traced_route(W, W_quant) and not _forward_ad_active():
         # The opaque NF4 op has no forward-mode rule: under forward AD the dense route below keeps the tangent.
+        # Checked after the NF4 route, so a dense projection's graph gets no forward-AD guard.
         out = _dequant_cache.nf4_matmul(X, W, W_quant)
     else:
         W = _dequant_cache.dequantize(
@@ -2821,11 +2851,13 @@ def matmul_lora(
         if XA is None:
             XA = torch_matmul(X, A.to(dtype))
         # Under an autocast to another dtype the base GEMM and XA come back in that dtype, and the in-place addmm_
-        # is not autocast: the LoRA term and the result keep X's dtype, as fast_linear_forward's decode path does.
-        if out.dtype is not dtype:
+        # is not autocast: the LoRA term accumulates in the base GEMM's dtype (as PEFT adds it under autocast), then
+        # the result takes X's dtype, as fast_linear_forward's decode path does.
+        acc = out.dtype
+        if XA.dtype is not acc:
+            XA = XA.to(acc)
+        out = addmm_(out, XA, B.to(acc), alpha = s)
+        if acc is not dtype:
             out = out.to(dtype)
-        if XA.dtype is not dtype:
-            XA = XA.to(dtype)
-        out = addmm_(out, XA, B.to(dtype), alpha = s)
 
     return out.view(batch, seq_len, -1) if reshape else out
