@@ -1771,7 +1771,10 @@ def stream_module_list(
                 f"{need / 1e9:.1f} GB to pin exceeds the {max(0, int(max_pin_bytes)) / 1e9:.1f} GB the host plan "
                 "leaves for pinned copies"
             )
-        elif budget is not None and need + int(reserve_bytes) > int(budget) << 20:
+        elif budget is None:
+            # every other pin site reads an unreadable budget as "do not pin" (#13432)
+            refused = "the host pin budget is unreadable"
+        elif need + int(reserve_bytes) > int(budget) << 20:
             refused = (
                 f"{need / 1e9:.1f} GB to pin (+{int(reserve_bytes) / 1e9:.1f} GB reserved) exceeds the "
                 f"{budget / 1024:.1f} GiB host pin budget"
