@@ -20,6 +20,7 @@ import {
   CUSTOM_PROVIDER_DISPLAY_NAME,
   CUSTOM_PROVIDER_PRESETS,
   LEGACY_CUSTOM_PROVIDER_TYPE,
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
   connectionPickerValue,
   isCloudPresetProviderType,
   isDecisionConnection,
@@ -34,6 +35,10 @@ const POPULAR_PROVIDER_TYPES = [
   "openrouter",
   "deepseek",
 ];
+
+// Another Studio is a first-class setup, not an engine to launch, so it stays with the popular
+// presets rather than the local engines: pinned at the end of that group, just above Custom.
+const LEADING_PRESET_PROVIDER_TYPES = new Set([REMOTE_UNSLOTH_PROVIDER_TYPE]);
 
 // Niche or setup-heavy providers, folded away until asked for or searched.
 const EVEN_MORE_PROVIDER_TYPES = new Set([
@@ -78,13 +83,19 @@ export function buildConnectionGallery(
       name: preset.displayName as string,
     }),
   );
-  // Custom sits with the popular ones: most self-hosted setups end up on it.
-  popular.push({
-    providerType: LEGACY_CUSTOM_PROVIDER_TYPE,
-    name: CUSTOM_PROVIDER_DISPLAY_NAME,
-  });
+  popular.push(
+    ...presets.filter((item) =>
+      LEADING_PRESET_PROVIDER_TYPES.has(item.providerType),
+    ),
+    {
+      providerType: LEGACY_CUSTOM_PROVIDER_TYPE,
+      name: CUSTOM_PROVIDER_DISPLAY_NAME,
+    },
+  );
   const local = presets.filter(
-    (item) => !isCloudPresetProviderType(item.providerType),
+    (item) =>
+      !isCloudPresetProviderType(item.providerType) &&
+      !LEADING_PRESET_PROVIDER_TYPES.has(item.providerType),
   );
   const chat = registry.filter(
     (entry) =>

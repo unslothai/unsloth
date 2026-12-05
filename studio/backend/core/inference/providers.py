@@ -521,6 +521,23 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "supports_chat_template_kwargs": True,
         "hidden": True,
     },
+    "unsloth_studio": {
+        "display_name": "Remote Unsloth",
+        "base_url": "",
+        "default_models": [],
+        "supports_streaming": True,
+        "supports_vision": True,
+        "supports_tool_calling": True,
+        "studio_tools": True,
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        "model_list_mode": "remote",
+        "notes": (
+            "Another Unsloth Studio or Desktop on your LAN or behind HTTPS. Use a full access "
+            "sk-unsloth- API key from it; tools, MCP and RAG then run on that instance."
+        ),
+        "hidden": True,
+    },
     "lemonade": {
         "heals_text_tool_calls": True,
         "display_name": "AMD NPU (FastFlowLM)",
@@ -629,7 +646,12 @@ def get_base_url(provider_type: str) -> str | None:
 
 
 def provider_runs_local_tools(provider_type: str | None) -> bool:
-    """Unsloth's tools run on the host, so any provider that carries tool schemas and results qualifies."""
+    """True when Unsloth's own tool loop can drive this provider at all.
+
+    The flag means the provider carries tool schemas and results, not that they run here:
+    "unsloth_studio" qualifies too, and _proxy_to_external_provider relays its tool loop to the
+    peer when the peer advertises it, falling back to running them locally otherwise.
+    """
     # isinstance: a list/dict from the body would raise TypeError (500 instead of 400).
     if not isinstance(provider_type, str):
         return False

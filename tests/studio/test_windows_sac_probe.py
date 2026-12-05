@@ -1526,7 +1526,12 @@ def test_the_prepare_timestamp_is_read_back_culture_invariantly():
 def test_the_streamed_turns_opt_into_the_tool_control_frames(s, monkeypatch):
     """/v1/chat/completions emits a clean OpenAI stream for external clients"""
     backend = _text(REPO_ROOT / "studio" / "backend" / "routes" / "inference.py")
-    assert 'UI_STREAM_EVENTS_HEADER = "X-Unsloth-Events"' in backend
+    control_frames = _text(
+        REPO_ROOT / "studio" / "backend" / "core" / "inference" / "sse_control_frames.py"
+    )
+    assert 'UI_EVENTS_HEADER = "X-Unsloth-Events"' in control_frames
+    # One spelling only: the route used to re-alias it, which let the two drift apart.
+    assert "UI_STREAM_EVENTS_HEADER" not in backend
     chat_api = (
         REPO_ROOT / "studio" / "frontend" / "src" / "features" / "chat" / "api" / "chat-api.ts"
     )

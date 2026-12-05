@@ -85,6 +85,7 @@ class OAICompatTransport:
         # Always, as the local GGUF loop does: preserve_thinking hides earlier turns, never this turn's tool rounds.
         self.preserves_reasoning = client.provider_type in (
             "llama_cpp",
+            "unsloth_studio",
             "vllm",
             "minimax",
             "deepseek",
