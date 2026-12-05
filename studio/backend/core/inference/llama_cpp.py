@@ -5247,6 +5247,29 @@ def _restricted_cpu_count(affinity_count: Optional[int], logical: Optional[int])
     return min(allowed) if allowed else None
 
 
+def _small_smt_host_threads(extra_args: Optional[Iterable[str]] = None) -> Optional[int]:
+    """Every logical CPU on an unrestricted host with at most 2 physical cores and SMT, where llama.cpp's physical-core
+    default leaves the siblings idle; None elsewhere or with an explicit -C / --cpu-mask."""
+    args = [str(arg) for arg in extra_args] if extra_args else []
+    if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
+        return None
+    try:
+        import psutil
+        logical = psutil.cpu_count(logical = True)
+        physical = psutil.cpu_count(logical = False)
+    except Exception:
+        return None
+    if not logical or not physical or physical > 2 or logical <= physical:
+        return None
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            if len(os.sched_getaffinity(0)) < logical:
+                return None
+        except OSError:
+            return None
+    return int(logical)
+
+
 def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) -> Optional[int]:
     """Thread count for a launch that sets none, only on a restricted host (llama.cpp ignores the affinity mask and
     cgroup quota and would oversubscribe); None keeps llama.cpp's default, as does an explicit -C / --cpu-mask."""
@@ -34228,6 +34251,10 @@ class LlamaCppBackend:
                 launch_threads = (
                     min(2, thread_cap or 2) if _drop_full_offload_threads else n_threads
                 )
+                if launch_threads is None and not gpus and not _detected_gpus:
+                    # Manual placement empties gpus, so _detected_gpus is read too. Argv only: the spill
+                    # planner reads n_threads.
+                    launch_threads = _small_smt_host_threads(extra_args)
                 if not threads_overridden and launch_threads is not None and launch_threads > 0:
                     cmd.extend(["--threads", str(launch_threads)])
 
