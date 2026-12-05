@@ -1106,6 +1106,11 @@ def native_point(m: int) -> int:
 def native_served_kind(index: Any) -> str:
     try:
         from . import diffusion_native_quant as nq
+        from .diffusion_bg_compile import eager_forced
+
+        # a forced-eager render (Detailer crop, in-flight background compile) serves eager and never compiles here
+        if eager_forced():
+            return "eager"
         return "compiled" if nq.served_native_mm_ready(index) else "eager"
     except Exception:  # noqa: BLE001
         return "eager"
@@ -1409,7 +1414,11 @@ def traced_disabled() -> bool:
 def _traced_fallback(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
     import torch
 
-    if xq.is_cuda and not torch.cuda.is_current_stream_capturing():
+    capturing = True
+    if xq.is_cuda:
+        with torch.cuda.device(xq.device):
+            capturing = torch.cuda.is_current_stream_capturing()
+    if xq.is_cuda and not capturing:
         try:
             from . import diffusion_native_quant as nq
             mm = nq.served_native_mm(xq.device.index)

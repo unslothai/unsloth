@@ -94,12 +94,8 @@ def test_the_op_passes_opcheck_on_cpu():
     xs = torch.rand(40, 1, generator = g) * 0.02 + 1e-4
     wq = torch.randint(-127, 128, (48, 64), generator = g, dtype = torch.int8)
     ws = torch.rand(48, generator = g) * 0.002 + 1e-5
-    try:
-        want = cut.reference_native(xq, wq, xs.reshape(-1), ws, torch.float16)
-    except RuntimeError as exc:
-        if "int_mm" not in str(exc):
-            raise
-        pytest.skip(f"this CPU build has no int8 _int_mm: {exc}")
+    _cpu_int_mm_or_skip()
+    want = cut.reference_native(xq, wq, xs.reshape(-1), ws, torch.float16)
     assert torch.equal(op(xq, xs, wq, ws), want)
     torch.library.opcheck(op, (xq, xs, wq, ws))
 
@@ -161,6 +157,7 @@ def test_run_time_serves_the_plan_tile_and_never_races(monkeypatch):
 
 def test_run_time_without_a_tile_runs_the_compiled_epilogue(monkeypatch):
     monkeypatch.setattr(cut, "_traced_tile", lambda *a: None)
+    monkeypatch.setattr(torch.cuda, "device", lambda *a: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     ran = []
     monkeypatch.setattr(
@@ -456,3 +453,32 @@ def test_the_op_reads_only_armed_entries(monkeypatch):
     cut._TRACED_PLAN[(0, 48, 32)] = {4096: 4}
     assert cut._traced_tile(_Cuda(4176, 32), w, xs, ws) == 4
     assert cut._traced_tile(_Cuda(600, 32), w, xs[:600], ws) is None
+
+
+def _cpu_int_mm_or_skip():
+    try:
+        torch._int_mm(torch.zeros(32, 8, dtype = torch.int8), torch.zeros(8, 8, dtype = torch.int8))
+    except RuntimeError as exc:
+        pytest.skip(f"this CPU build has no int8 _int_mm: {exc}")
+
+
+def test_the_fallback_asks_the_operand_card_about_capture(monkeypatch):
+    cards = []
+
+    class _Dev:
+        def __init__(self, d):
+            cards.append(torch.device(d).index)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(torch.cuda, "device", _Dev)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    monkeypatch.setattr(cut, "native_mm", lambda *a: "eager")
+    x = _Cuda(64, 32)
+    x.device = torch.device("cuda", 1)
+    assert cut._traced_fallback(x, _Cuda(64, 1), _Cuda(48, 32), _Cuda(48)) == "eager"
+    assert cards == [1] and cut._TRACED_FALLBACK == [0, 1]

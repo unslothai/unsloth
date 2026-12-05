@@ -143,12 +143,8 @@ def test_native_mm_is_the_native_epilogue_bit_for_bit():
     w = torch.randint(-127, 128, (48, 64), generator = g, dtype = torch.int8)
     xs = torch.rand(40, generator = g) * 0.02 + 1e-4
     ws = torch.rand(48, generator = g) * 0.002 + 1e-5
-    try:
-        want = cut.reference_native(a, w, xs, ws, torch.float16)
-    except RuntimeError as exc:
-        if "int_mm" not in str(exc):
-            raise
-        pytest.skip(f"this CPU build has no int8 _int_mm: {exc}")
+    _cpu_int_mm_or_skip()
+    want = cut.reference_native(a, w, xs, ws, torch.float16)
     got = cut.native_mm(a, xs.reshape(-1, 1), w, ws)
     assert got.dtype == torch.float16 and torch.equal(got, want)
 
@@ -158,3 +154,20 @@ def test_served_native_mm_needs_a_card(monkeypatch):
     assert not nq.served_native_mm_ready(0)
     assert nq.served_native_mm(0) is None
     assert cut.native_served_kind(0) == "eager"
+
+
+def _cpu_int_mm_or_skip():
+    try:
+        torch._int_mm(torch.zeros(32, 8, dtype = torch.int8), torch.zeros(8, 8, dtype = torch.int8))
+    except RuntimeError as exc:
+        pytest.skip(f"this CPU build has no int8 _int_mm: {exc}")
+
+
+def test_a_forced_eager_render_races_the_eager_epilogue(monkeypatch):
+    from core.inference import diffusion_bg_compile as bg
+
+    monkeypatch.setattr(nq, "served_native_mm_ready", lambda index: True)
+    assert cut.native_served_kind(0) == "compiled"
+    with bg.force_eager():
+        assert cut.native_served_kind(0) == "eager"
+        assert cut._native_today(0)[0] == "eager"
