@@ -58,8 +58,13 @@ def _switched_off() -> bool:
     from .diffusion_native_quant import int8_act_disabled
     from .diffusion_native_w8a8_rdna import rdna_triton_disabled
     from .diffusion_rocm_hosted_int8 import rocm_image_hosted_int8_enabled
+    from .diffusion_prequant import NATIVE_CONVROT_READ_ENV
     from .diffusion_transformer_quant import INT8_CONVROT_ENV
 
+    if (os.environ.get(NATIVE_CONVROT_READ_ENV) or "").strip().lower() in _OFF:
+        from core._torchao_stub import is_stubbed
+        if is_stubbed("torchao"):
+            return True
     return (
         not rdna_h3_image_enabled()
         or int8_act_disabled()
@@ -69,10 +74,15 @@ def _switched_off() -> bool:
     )
 
 
-def rdna_h3_image_w8a8_reason(device: Any, dtype: Any = None) -> Optional[str]:
+def rdna_h3_image_w8a8_reason(
+    device: Any,
+    dtype: Any = None,
+    probe: bool = True,
+) -> Optional[str]:
     """Why an int8 MiniMax-H3-Image DiT on ``device`` reads the hosted INT8-ConvRot file as native W8A8 Linears on the
     RDNA Triton kernels, else None: a ROCm card of a measured arch, bf16 compute, every kill switch on, and the
-    kernels' own parity probe passed on that card (last: the only gate that touches the card). Never raises."""
+    kernels' own parity probe passed on that card (last: the only gate that touches the card). ``probe=False``
+    (preflight, before eviction) skips the probe; the load probes again. Never raises."""
     try:
         import torch
 
@@ -91,7 +101,7 @@ def rdna_h3_image_w8a8_reason(device: Any, dtype: Any = None) -> Optional[str]:
             return None
         from . import diffusion_native_w8a8_rdna as rdna
 
-        if not rdna.prepare(dev):
+        if probe and not rdna.prepare(dev):
             return None
         return RDNA_H3_IMAGE_W8A8_REASON
     except Exception:  # noqa: BLE001 - unanswerable keeps the torchao / bf16 answer

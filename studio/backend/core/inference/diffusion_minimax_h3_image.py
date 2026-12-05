@@ -4244,7 +4244,7 @@ def resolve_dit_scheme(
     # Not a bare import: on Windows ROCm torchao is Studio's stub, which imports but cannot quantize.
     if not torchao_quantize_importable():
         # an RDNA card reads the hosted INT8-ConvRot DiT without torchao (diffusion_minimax_h3_image_rdna)
-        if req == "int8" and _rdna_reason(dev) is not None:
+        if req == "int8" and _rdna_reason(dev, probe = False) is not None:
             return "int8", "int8 requested"
         return None, "torchao unavailable: bf16"
     if req == "fp8":
@@ -4336,9 +4336,13 @@ def _hosted_int8_reachable(
         return False
 
 
-def _rdna_reason(device: Any, dtype: Any = None) -> Optional[str]:
+def _rdna_reason(
+    device: Any,
+    dtype: Any = None,
+    probe: bool = True,
+) -> Optional[str]:
     from .diffusion_minimax_h3_image_rdna import rdna_h3_image_w8a8_reason
-    return rdna_h3_image_w8a8_reason(device, dtype)
+    return rdna_h3_image_w8a8_reason(device, dtype, probe = probe)
 
 
 _INT8_RATE_PROBES: dict = {}
@@ -4444,7 +4448,7 @@ def explicit_scheme_refusal(scheme: str, device: Any) -> Optional[str]:
         )
     dev = torch.device(device)
     if not torchao_quantize_importable() and not (
-        scheme == "int8" and _rdna_reason(dev) is not None
+        scheme == "int8" and _rdna_reason(dev, probe = False) is not None
     ):
         return (
             "torchao is not importable on this install, and MiniMax-H3-Image's int8 and fp8 weights "
@@ -6668,14 +6672,15 @@ def load_minimax_h3_image_pipeline(
     if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
         # the native Linears hold their codes as buffers, which the DiT streamers do not move
         rdna_reason = None
-        if scheme_reason == _rdna_auto_reason_text():
-            te_gb_now = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
-            scheme, scheme_reason = _auto_scheme_by_fit(
-                vram, plan_width, plan_height, host, te_gb_now, inflight
-            )
-            plan_args["dit_gb"] = dit_gb_for(scheme, table)
-            plan_args["h2d_gib_s"], plan_args["block_tops"] = link_measurements(device, scheme)
-            plan = plan_placement(te_gb = te_gb_now, **plan_args)
+    if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
+        # Auto took int8 for the native route only (fp16, a failed probe or a streamed placement drop it)
+        te_gb_now = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
+        scheme, scheme_reason = _auto_scheme_by_fit(
+            vram, plan_width, plan_height, host, te_gb_now, inflight
+        )
+        plan_args["dit_gb"] = dit_gb_for(scheme, table)
+        plan_args["h2d_gib_s"], plan_args["block_tops"] = link_measurements(device, scheme)
+        plan = plan_placement(te_gb = te_gb_now, **plan_args)
     logger.info(
         "diffusion.minimax_h3_image: dit=%s (%s) te=%s placement=%s reasons=%s",
         scheme or "bf16",
@@ -6857,6 +6862,17 @@ def load_minimax_h3_image_pipeline(
     check()
     if text_encoder is not None:
         plan = replan_for_encoder(plan, _module_gb(text_encoder), plan_args)
+        if stats.get("layout") == "hosted_native_w8a8_rdna" and plan.placement not in (
+            PLACE_RESIDENT,
+            PLACE_DIT_RESIDENT,
+        ):
+            # the DiT streamers do not move the native Linears' code buffers
+            free_module_storage(text_encoder)
+            raise RuntimeError(
+                "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and with the bf16 "
+                "encoder in its place the int8 DiT no longer fits on the card. Check the network or the Hugging "
+                "Face cache and load the model again, or load the DiT as bf16."
+            )
     pipe = MiniMaxH3ImagePipeline(
         transformer = transformer,
         vae = vae,

@@ -172,10 +172,20 @@ def test_explicit_int8_on_a_windows_rocm_card_needs_no_torchao(monkeypatch):
 
 
 def test_the_torchao_stub_keeps_refusing_int8_without_the_rdna_route(monkeypatch):
-    _fake_rocm(monkeypatch, probe = False)
+    _fake_rocm(monkeypatch, arch = "gfx1100")
     _stub_torchao(monkeypatch, True)
     assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = 100.0)[0] is None
     assert "torchao" in h3i.explicit_scheme_refusal("int8", "cuda")
+
+
+def test_preflight_never_runs_the_allocating_probe(monkeypatch):
+    """Preflight runs before eviction: a probe there could OOM on the old model's memory. The load probes."""
+    calls = []
+    _fake_rocm(monkeypatch, probe = False, calls = calls)
+    _stub_torchao(monkeypatch, True)
+    assert h3i.explicit_scheme_refusal("int8", "cuda") is None
+    assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = 100.0)[0] == "int8"
+    assert calls == []
 
 
 def test_auto_keeps_bf16_by_default_on_a_measured_rdna_card(monkeypatch):
@@ -463,6 +473,7 @@ def _pipeline(
     quant = "int8",
     torchao_loads = None,
     hub_lookups = None,
+    resolve = None,
 ):
     import _minimax_h3_image_tiny as tiny
 
@@ -485,7 +496,8 @@ def _pipeline(
     monkeypatch.setattr(
         h3i,
         "resolve_dit_scheme",
-        lambda req, **k: ("int8", "int8 requested") if req == "int8" else (None, "bf16"),
+        resolve
+        or (lambda req, **k: ("int8", "int8 requested") if req == "int8" else (None, "bf16")),
     )
     _stub_torchao(monkeypatch, not torchao)
     torchao_loads = [] if torchao_loads is None else torchao_loads
@@ -586,3 +598,67 @@ def test_an_nvidia_pipeline_load_makes_no_hosted_int8_hub_lookup(monkeypatch, re
         hub_lookups = hub_lookups,
     )
     assert hub_lookups == []
+
+
+def test_an_oom_in_the_kernel_probe_is_not_remembered(monkeypatch):
+    import core._torchao_stub as stub
+
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch_: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda torch_, ordinal: "gfx1151")
+    monkeypatch.setattr(rdna, "_triton_version_ok", lambda: True)
+    monkeypatch.setattr(rdna, "_kernels", lambda: object())
+    monkeypatch.setattr(rdna, "_ops", lambda: type("Ops", (), {"rotq": None, "mm": None})())
+    monkeypatch.setitem(rdna._STATE, "devices", {})
+    monkeypatch.setitem(rdna._STATE, "on", {})
+    runs = []
+
+    def probe(device):
+        runs.append(device)
+        if len(runs) == 1:
+            raise torch.cuda.OutOfMemoryError("HIP out of memory")
+        return None
+
+    monkeypatch.setattr(rdna, "_probe", probe)
+    dev = torch.device("cuda", 0)
+    assert rdna.prepare(dev) is False
+    assert rdna.prepare(dev) is True
+    assert len(runs) == 2
+
+
+def test_the_no_torchao_reader_opt_out_turns_the_route_off_under_the_stub(monkeypatch):
+    import core._torchao_stub as stub
+
+    calls = []
+    _fake_rocm(monkeypatch, calls = calls)
+    monkeypatch.setenv("UNSLOTH_ROCM_HOSTED_INT8_NO_TORCHAO", "0")
+    monkeypatch.setattr(stub, "is_stubbed", lambda name: name == "torchao")
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+    assert calls == []
+    # with a real torchao the switch governs nothing here
+    monkeypatch.setattr(stub, "is_stubbed", lambda name: False)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) == R.RDNA_H3_IMAGE_W8A8_REASON
+
+
+def test_an_opted_in_auto_without_the_route_keeps_the_fit_pick(monkeypatch, release, tmp_path):
+    """Auto took int8 for the native route; an fp16 load or a failed probe drops it, so the fit pick stands."""
+    monkeypatch.setattr(
+        R, "load_h3_image_rdna_transformer", lambda *a, **k: pytest.fail("RDNA read")
+    )
+    monkeypatch.setattr(h3i, "_auto_scheme_by_fit", lambda *a, **k: (None, "auto: bf16 fits"))
+    torchao_loads: list = []
+    pipe, _ = _pipeline(
+        monkeypatch,
+        release,
+        tmp_path,
+        reason = None,
+        quant = None,
+        torchao_loads = torchao_loads,
+        resolve = lambda req, **k: ("int8", R.RDNA_H3_IMAGE_AUTO_REASON),
+    )
+    report = pipe._unsloth_h3_report.as_dict()
+    assert report["transformer_quant"] == "bf16"
+    assert report["transformer_quant_reason"] == "auto: bf16 fits"
+    assert torchao_loads == []
