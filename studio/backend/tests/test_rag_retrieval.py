@@ -120,6 +120,18 @@ def test_retrieve_dense_round_trips(rag_conn, bow_embeddings):
     assert hits[0].dense_score is not None and hits[0].dense_score > 0.99
 
 
+def test_retrieve_hybrid_dense_mode_applies_min_score(monkeypatch):
+    hits = [
+        retrieval.Hit("high", 0.9, dense_score = 0.9),
+        retrieval.Hit("edge", 0.5, dense_score = 0.5),
+        retrieval.Hit("low", 0.2, dense_score = 0.2),
+    ]
+    monkeypatch.setattr(retrieval, "retrieve_dense", lambda *args, **kwargs: hits)
+
+    assert [h.chunk_id for h in retrieval.retrieve_hybrid(None, "kb", "q", mode = "dense", min_score = 0.5)] == ["high", "edge"]
+    assert retrieval.retrieve_hybrid(None, "kb", "q", mode = "dense", min_score = 0.0) == hits
+
+
 def test_filter_min_score_gates_dense_hits():
     hits = [
         retrieval.Hit("a", 1.0, dense_score = 0.9),
