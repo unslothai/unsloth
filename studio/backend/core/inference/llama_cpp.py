@@ -6229,6 +6229,8 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
+# CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
+_QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 
 
 _HF_CACHE_REPO_RE = re.compile(r"models--[^/\\]+--([^/\\]+)")
@@ -34495,7 +34497,22 @@ class LlamaCppBackend:
                         and not _sidecar_borrows_target_tensors(launch_mtp_draft_path)
                     )
                 )
+                # GPUs the model is split across: the selection, else a named --device, else every detected GPU.
+                _spec_split_gpus = len(
+                    gpu_indices if gpu_indices is not None else (_detected_gpus or ())
+                )
+                if not _gpu_ids_own_device_flags:
+                    _spec_named_devices = _extra_args_main_device(extra_args) or os.environ.get(
+                        "LLAMA_ARG_DEVICE"
+                    )
+                    if _spec_named_devices:
+                        _spec_split_gpus = _distinct_device_count(_spec_named_devices)
+                if _spec_split_gpus > 1 and _split_mode_confines_to_one_device(
+                    _spec_placement_extras, _spec_placement_env
+                ):
+                    _spec_split_gpus = 1
                 spec_flags = self._build_speculative_flags(
+                    split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
                     speculative_type = speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
@@ -38909,6 +38926,7 @@ class LlamaCppBackend:
         mtp_drafter_unloadable: bool = False,
         eagle3_draft_path: Optional[str] = None,
         mtp_trained: Optional[bool] = None,
+        split_across_gpus: bool = False,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
         flags: List[str] = []
@@ -39053,6 +39071,14 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
+            if (
+                split_across_gpus
+                and self._spec_drafter_kind == "mtp"
+                and _is_qwen4_family(
+                    (model_identifier, model_path), getattr(self, "_gguf_general_names", ())
+                )
+            ):
+                return _QWEN4_SPLIT_MTP_DRAFT_N_MAX
             return _mtp_default_draft_n_max(
                 bool(gpus),
                 (model_identifier, model_path),
