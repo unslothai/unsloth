@@ -3098,7 +3098,17 @@ def gguf_packed_block_swap_plan_kwargs(
     sizes = GgufPackedPlannerSizes(model, layer_bytes, dtype or torch.bfloat16)
     if sizes.sized_layers == 0:
         raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
-    return {"model": model, "hf_quantizer": sizes}
+    out = {"model": model, "hf_quantizer": sizes}
+    # No disk tier for packed loads (gguf_packed_no_disk_spill): size the count against host RAM at plan time,
+    # not halfway through the load.
+    try:
+        from unsloth_zoo.block_swap import host_offload_budget_bytes
+    except ImportError:
+        return out
+    budget = host_offload_budget_bytes()
+    if budget is not None:
+        out["max_host_bytes"] = int(budget)
+    return out
 
 
 def _check_architecture(arch, known):
