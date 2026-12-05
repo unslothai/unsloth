@@ -19,6 +19,8 @@ import core.inference.diffusion_native_w8a8_rdna as rdna
 import core.inference.diffusion_transformer_quant as tq
 import core.inference.rocm_bf16 as rocm_bf16
 
+_COMPILE_TIER_PROVEN = tq._rdna_compile_tier_proven
+
 _BACKEND = Path(__file__).resolve().parents[1]
 MEASURED = ("flux.3-klein", "qwen-image-2.1", "qwen-image")
 
@@ -217,7 +219,10 @@ def test_hosted_file_on_linux_without_a_compiled_tier_is_untouched(no_compiled_t
 
 
 def test_compiled_tier_keeps_its_own_reason(no_compiled_tier, monkeypatch):
+    from core.inference import diffusion_rocm_compile as rc
+
     monkeypatch.setattr(tq, "_rdna_compile_tier_proven", lambda target: True)
+    monkeypatch.setattr(rc, "rocm_block_compile_known", lambda device = None: True)
     assert "1.365 vs 1.418 s/step" in RH.rocm_image_hosted_int8_reason(
         _fam(*KLEIN), "int8", _target()
     )
@@ -256,3 +261,13 @@ def test_route_speed_eager_with_a_working_compile_reads_the_file(no_compiled_tie
     monkeypatch.setattr(D, "compile_eligible", lambda *a, **k: True)
     assert _route(speed_mode = "eager") is not None
     assert _route(speed_mode = "off") is None
+
+
+def test_eager_load_on_an_unprobed_card_never_runs_the_compile_probe(no_compiled_tier, monkeypatch):
+    from core.inference import diffusion_rocm_compile as rc
+
+    monkeypatch.setattr(tq, "_rdna_compile_tier_proven", _COMPILE_TIER_PROVEN)
+    monkeypatch.setattr(rc, "rocm_block_compile_known", lambda device = None: None)
+    assert _route(speed_mode = "eager") == tq.RDNA_EAGER_W8A8_REASON
+    assert RH.rocm_image_hosted_int8_reason(_fam(*KLEIN), "int8", _target()) is not None
+    assert no_compiled_tier["compile"] == []

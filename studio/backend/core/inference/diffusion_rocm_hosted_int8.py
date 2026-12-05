@@ -108,6 +108,14 @@ def rocm_native_read_scope(target: Any, scheme: Optional[str]) -> Any:
     return native_convrot_read(active)
 
 
+def _compile_answer_known(target: Any) -> bool:
+    try:
+        from .diffusion_rocm_compile import rocm_block_compile_known
+        return rocm_block_compile_known(getattr(target, "ordinal", None)) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: Any) -> Optional[str]:
     """Reason an explicit int8 request on this ROCm RDNA card reads the hosted ConvRot DiT as native
     W8A8, else None; callers still need a resident compiling-tier pipeline. Never raises."""
@@ -130,9 +138,13 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
         name = getattr(fam, "name", None)
         if _hosted_convrot_file(fam) is None or not int8_convrot_enabled(name):
             return None
-        # No compiled tier here (Windows: compile probe failed or switched off): the eager RDNA Triton tier reads it.
-        compiled = rdna_explicit_int8_reason(target, name) is not None
+        # An unprobed card tries the eager tier first: asking the compiled one would run the compile probe on an
+        # eager load (speed_mode eager). Linux never takes the eager tier, so it still asks the compiled one.
+        known = _compile_answer_known(target)
+        compiled = known and rdna_explicit_int8_reason(target, name) is not None
         eager = None if compiled else rdna_eager_w8a8_reason(target, name)
+        if eager is None and not known:
+            compiled = rdna_explicit_int8_reason(target, name) is not None
         if not compiled and eager is None:
             return None
         if not _target_arch_measured(target):
@@ -141,7 +153,7 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
 
         if int(int8_rotation_group() or 0) <= 0:
             return None
-        if eager is not None:
+        if not compiled:
             return eager
         return (
             rdna_explicit_w8a8_reason(target, name)
