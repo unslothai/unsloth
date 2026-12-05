@@ -87,7 +87,8 @@ def walk_to(page: Page, kind: str, entity: str, label: str) -> None:
 
 
 def talk(page: Page, message: str, expect: str) -> None:
-    page.keyboard.press("e")
+    # The 2D map reads E with Phaser's JustDown, which misses a key pressed and released within one frame.
+    page.keyboard.press("e", delay = 100)
     page.wait_for_selector("[data-testid=world-dialogue]")
     page.fill("[data-testid=world-say]", message)
     page.keyboard.press("Enter")
@@ -123,7 +124,7 @@ def play_world(page: Page) -> None:
     page.get_by_role("button", name = "Bye").click()
 
     walk_to(page, "items", "rod", "Pick up Lucky Rod")
-    page.keyboard.press("e")
+    page.keyboard.press("e", delay = 100)
     page.get_by_text("Picked up Lucky Rod").wait_for()
 
     walk_to(page, "npcs", "tom", "Talk to Old Tom")
@@ -430,7 +431,7 @@ def play_verbs_3d(page: Page) -> None:
     )
     page.wait_for_timeout(900)
     walk_near(page, lever["x"], lever["y"], "Use Lever")
-    page.keyboard.press("e")
+    page.keyboard.press("e", delay = 100)
     toast_seen(page, "The lever clicks and a door moves")
     shot(page, "verbs_map_lever")
     # Back in 3D the doors, chest and lever keep the state from both views: the key-opened door is no longer
