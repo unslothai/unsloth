@@ -4844,22 +4844,46 @@ def _kv_step_user_owned(
 
 
 def _kv_step_pick(
-    reach_at: Callable[[Optional[str]], int], target_ctx: int, types: Iterable[str]
+    reach_at: Callable[[Optional[str]], int],
+    target_ctx: int,
+    types: Iterable[str],
+    *,
+    spills_at: Optional[Callable[[Optional[str]], bool]] = None,
+    resident_floor: int = 0,
 ) -> tuple[Optional[str], list[tuple[str, int]]]:
     """First type (None = f16, then ``types`` in order) whose planned context reaches
     ``target_ctx``; else the first type with the largest planned context, so a step that buys
-    no context is never taken. Returns (type, [(type name, planned context), ...])."""
-    best_type: Optional[str] = None
-    best_ctx = -1
+    no context is never taken. Returns (type, [(type name, planned context), ...]).
+
+    With ``spills_at``: when that pick's plan spills weights to host RAM, the first type whose
+    plan stays on the GPU at ``resident_floor`` tokens or more (else at the pick's own context)
+    wins instead: removing the spill keeps the drafter and the decode speed the spill costs."""
+    order = (None, *types)
+    planned: dict[Optional[str], int] = {}
     reaches: list[tuple[str, int]] = []
-    for kv_type in (None, *types):
-        ctx = int(reach_at(kv_type) or 0)
-        reaches.append((kv_type or "f16", ctx))
+
+    def ctx_at(kv_type: Optional[str]) -> int:
+        if kv_type not in planned:
+            planned[kv_type] = int(reach_at(kv_type) or 0)
+            reaches.append((kv_type or "f16", planned[kv_type]))
+        return planned[kv_type]
+
+    picked: Optional[str] = None
+    best_ctx = -1
+    for kv_type in order:
+        ctx = ctx_at(kv_type)
         if ctx >= target_ctx:
-            return kv_type, reaches
+            picked = kv_type
+            break
         if ctx > best_ctx:
-            best_type, best_ctx = kv_type, ctx
-    return best_type, reaches
+            picked, best_ctx = kv_type, ctx
+    if spills_at is None or not spills_at(picked):
+        return picked, reaches
+    need = min(resident_floor, planned[picked]) if resident_floor > 0 else planned[picked]
+    for kv_type in order[order.index(picked) + 1 :]:
+        if ctx_at(kv_type) >= need and not spills_at(kv_type):
+            return kv_type, reaches
+    return picked, reaches
 
 
 def _extra_args_main_cache_type_for_budget(extra_args: Optional[Iterable[str]]) -> Optional[str]:
@@ -30949,6 +30973,10 @@ class LlamaCppBackend:
                                 _ctx_capped_for_vram,
                             )
 
+                            # Whether each type's walk left weights on the host (--fit on): the KV step
+                            # prefers a type whose plan stays on the GPU (_kv_step_pick).
+                            _kv_step_spilled: dict[Optional[str], bool] = {}
+
                             def _kv_step_reach(kv_type: Optional[str]) -> int:
                                 """The context Auto's walk plans at ``kv_type`` (None = the current type), side-effect free."""
                                 nonlocal cache_type_kv, _scratch_cache_type_kv
@@ -30964,6 +30992,7 @@ class LlamaCppBackend:
                                 )
                                 try:
                                     _auto_walk(quiet = True)
+                                    _kv_step_spilled[kv_type] = bool(use_fit)
                                     return effective_ctx
                                 finally:
                                     (
@@ -30979,7 +31008,17 @@ class LlamaCppBackend:
                                     cache_type_kv, _scratch_cache_type_kv = _kv_step_base_types
 
                             _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
-                                _kv_step_reach, _kv_step_target, _kv_step_types
+                                _kv_step_reach,
+                                _kv_step_target,
+                                _kv_step_types,
+                                # A reasoning model keeps its per-slot floor on the GPU before it
+                                # spills; any other model only for a step that costs no context.
+                                spills_at = lambda _t: _kv_step_spilled.get(_t, False),
+                                resident_floor = (
+                                    _REASONING_SLOT_CTX_FLOOR
+                                    if self._supports_reasoning and not explicit_ctx
+                                    else 0
+                                ),
                             )
                             if _kv_step_chosen is not None:
                                 cache_type_kv = _scratch_cache_type_kv = _kv_step_chosen

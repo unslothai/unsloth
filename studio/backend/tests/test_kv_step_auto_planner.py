@@ -504,3 +504,39 @@ def test_a_reload_with_the_reported_settings_still_steps(tmp_path):
     assert first.effective_cache_type_kv == "q4_0"
     _second, cmd = _plan(tmp_path / "second", 30, cache_type_kv = first.cache_type_kv)
     assert _kv(cmd) == ("q4_0", "q4_0"), cmd
+
+
+def test_the_kv_step_prefers_a_type_that_keeps_the_floor_on_the_gpu():
+    # Qwen3.8-27B on a 15 GB T4: f16 reaches the 32K floor only by spilling (MTP off, 6.8 tok/s),
+    # q8_0 still spills (8.7), q4_0 holds 32K on the GPU with MTP (13.1, 8K f16 with MTP: 14.2).
+    plans = {None: 32768, "q8_0": 32768, "q4_0": 36864}
+    spills = {None: True, "q8_0": True, "q4_0": False}
+    pick = lambda **kw: lc._kv_step_pick(  # noqa: E731
+        plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get, **kw
+    )
+    assert pick(resident_floor = 32768)[0] == "q4_0"
+    # Without the reasoning floor the resident type must keep the pick's own context: here it does.
+    assert pick()[0] == "q4_0"
+    # A resident type under the floor never wins over the spilled plan.
+    plans["q4_0"] = 24576
+    assert pick(resident_floor = 32768)[0] is None
+    # No spill information: today's pick.
+    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"))[0] is None
+
+
+def test_the_kv_step_keeps_a_pick_that_does_not_spill():
+    plans = {None: 65536, "q8_0": 131072, "q4_0": 131072}
+    spills = {None: True, "q8_0": False, "q4_0": False}
+    # q8_0 reaches the target on the GPU: the plain pick already, unchanged.
+    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] == "q8_0"
+    # A target reached by f16 on the GPU is never stepped.
+    spills[None] = False
+    plans[None] = 131072
+    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] is None
+
+
+def test_a_non_reasoning_model_never_trades_context_for_residency():
+    # Without the floor, a resident type must keep the spilled pick's context.
+    plans = {None: 131072, "q8_0": 98304, "q4_0": 120000}
+    spills = {None: True, "q8_0": False, "q4_0": False}
+    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] is None
