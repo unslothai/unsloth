@@ -5131,6 +5131,32 @@ class _UnslothVllmFrozenSync:
 
 
 _UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
+# vLLM loaders for these walk per-expert checkpoint names only: transformers 5's fused
+# mlp.experts.gate_up_proj / down_proj raise KeyError there, so the experts go back to checkpoint form.
+_UNSLOTH_VLLM_PER_EXPERT_LOADERS = frozenset(
+    (
+        "deepseek_v2",
+        "deepseek_v3",
+        "deepseek_v32",
+        "glm4_moe_lite",
+        "glm_moe_dsa",
+        "kimi_k2",
+        "kimi_k25",
+        "longcat_flash",
+    )
+)
+
+
+def _unsloth_vllm_per_expert_loader(model):
+    config = getattr(model, "config", None)
+    types = {getattr(config, "model_type", None)}
+    get_text_config = getattr(config, "get_text_config", None)
+    if callable(get_text_config):
+        try:
+            types.add(getattr(get_text_config(), "model_type", None))
+        except Exception:
+            pass
+    return not _UNSLOTH_VLLM_PER_EXPERT_LOADERS.isdisjoint(types)
 
 
 def _unsloth_vllm_checkpoint_reverter(model):
@@ -5162,10 +5188,13 @@ def _unsloth_vllm_checkpoint_reverter(model):
                 continue
         renamings = [c for c in reverse if isinstance(c, WeightRenaming)]
         converters = [c for c in reverse if isinstance(c, WeightConverter)]
-        if renamings:
-            reverter = (base, renamings, converters)
+        # Fused experts keep their checkpoint name stem, so no renaming flags them here.
+        split = bool(converters) and _unsloth_vllm_per_expert_loader(base)
+        if renamings or split:
+            reverter = (base, renamings, converters, split)
             if all(
                 _unsloth_vllm_checkpoint_name(reverter, name) == name
+                and not (split and _unsloth_vllm_converter_of(reverter, name, name))
                 for name, _ in base.named_parameters()
             ):
                 reverter = None
@@ -5184,6 +5213,20 @@ def _unsloth_vllm_checkpoint_name(reverter, name):
     return name
 
 
+def _unsloth_vllm_converter_of(reverter, name, checkpoint_name):
+    if checkpoint_name == name and not reverter[3]:
+        return None
+    return next(
+        (
+            c
+            for c in reverter[2]
+            for key in (name, checkpoint_name)
+            if c.rename_source_key(key)[1] is not None
+        ),
+        None,
+    )
+
+
 def _unsloth_vllm_checkpoint_names(
     model,
     items,
@@ -5194,7 +5237,7 @@ def _unsloth_vllm_checkpoint_names(
     if reverter is None:
         yield from items
         return
-    base, _, converters = reverter
+    base = reverter[0]
     from transformers.core_model_loading import revert_weight_conversion
 
     def revert(group):
@@ -5216,17 +5259,7 @@ def _unsloth_vllm_checkpoint_names(
             yield from revert(pending)
             pending = {}
         checkpoint_name = _unsloth_vllm_checkpoint_name(reverter, name)
-        converter = None
-        if checkpoint_name != name:
-            converter = next(
-                (
-                    c
-                    for c in converters
-                    for key in (name, checkpoint_name)
-                    if c.rename_source_key(key)[1] is not None
-                ),
-                None,
-            )
+        converter = _unsloth_vllm_converter_of(reverter, name, checkpoint_name)
         if converter is None:
             yield checkpoint_name, tensor, param
         elif len(converter.source_patterns) == 1:
