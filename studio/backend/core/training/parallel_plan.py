@@ -468,9 +468,61 @@ def _gguf_dense_blocks(tensors: dict) -> set:
     return dense
 
 
+# Core's GGUF_ARCH_LOAD_HOOKS tables: left in the GGUF and bound to a FrozenTableStore (host RAM / disk / GPU).
+_GGUF_FROZEN_TABLES = {
+    "deepseek41": ("per_layer_token_embd.weight",),
+    "qwen4exp": ("per_layer_token_embd.weight",),
+}
+# Auto's on-GPU size threshold; mirrors unsloth_zoo's frozen_table_store._SMALL_TABLE_BYTES.
+_SMALL_TABLE_BYTES = 256 << 20
+
+
+def _frozen_table_mode() -> str:
+    return os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+
+
+def _gguf_table_slices(architecture: Optional[str], path: str, n_bytes: int) -> list:
+    """Packed bytes of each FrozenTableStore the load binds: DeepSeek-V4.1 binds one per engram layer's rows."""
+    if architecture != "deepseek41":
+        return [n_bytes]
+    from utils.models.gguf_metadata import read_gguf_ints
+
+    prefix = "deepseek41.ple."
+    kv = read_gguf_ints(
+        path, [prefix + k for k in ("layers", "ngram_size", "heads_per_ngram", "head_vocab_sizes")]
+    )
+    try:
+        layers, sizes = len(kv[prefix + "layers"]), kv[prefix + "head_vocab_sizes"]
+        per_layer = (kv[prefix + "ngram_size"] - 1) * kv[prefix + "heads_per_ngram"]
+    except (KeyError, TypeError):
+        return [n_bytes]
+    total = sum(sizes)
+    if not layers or per_layer <= 0 or len(sizes) != per_layer * layers or not total:
+        return [n_bytes]
+    return [
+        n_bytes * sum(sizes[i * per_layer : (i + 1) * per_layer]) // total for i in range(layers)
+    ]
+
+
+def _gguf_table_gpu_bytes(architecture: Optional[str], path: str, tensors: dict) -> dict:
+    """{table tensor: packed bytes its stores put on the GPU}. Auto's under-5%-of-free-VRAM rule is unknowable
+    here, so such a store counts as off the GPU, as in Studio's HF estimate."""
+    mode = _frozen_table_mode()
+    placement = {}
+    for name in _GGUF_FROZEN_TABLES.get(architecture or "", ()):
+        if name in tensors:
+            slices = _gguf_table_slices(architecture, path, tensors[name][1])
+            placement[name] = sum(
+                b for b in slices if mode == "gpu" or (mode == "auto" and b <= _SMALL_TABLE_BYTES)
+            )
+    return placement
+
+
 def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
     """Bytes a gguf_packed load holds, from the header of every shard, by Core's gguf_layer_bytes rule:
-    quantized block tensors stay packed, the rest (embeddings, lm_head, F32 / F16 / BF16) costs at least 16 bit."""
+    quantized block tensors stay packed, the rest (embeddings, lm_head, F32 / F16 / BF16) costs at least 16 bit.
+    A frozen n-gram / engram table costs its packed bytes on the GPU, nothing when the store keeps it off the GPU,
+    and is not counted as model parameters."""
     from pathlib import Path
 
     from utils.models.model_config import colocated_split_shards
@@ -479,7 +531,10 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
     if not complete or not shards:
         return None
     try:
-        key = tuple((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in shards)
+        key = (
+            tuple((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in shards),
+            _frozen_table_mode(),
+        )
     except OSError:
         return None
     if key in _GGUF_SIZES:
@@ -507,7 +562,15 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                     len(dims),
                 )
         dense = _gguf_dense_blocks(tensors)
+        from utils.models.gguf_metadata import read_gguf_architecture
+
+        tables = _gguf_table_gpu_bytes(
+            read_gguf_architecture(str(shards[0])), str(shards[0]), tensors
+        )
         for name, (elements, n_bytes, ggml_type, _rank) in tensors.items():
+            if name in tables:
+                sizes["held_bytes"] += tables[name]
+                continue
             packed = (
                 _GGUF_BLOCK.match(name)
                 and ggml_type not in _GGUF_UNPACKED_TYPES
@@ -735,6 +798,20 @@ def _parse_spec(raw: str, world: int) -> dict:
             f"The layout {raw!r} uses {dp * model_ranks} GPUs; this run has {world}.",
         )
     sizes["dp"] = dp
+    translate = getattr(env, "translate", None)
+    if translate is not None and sizes["ep"] > 1:
+        # Core's launch-time ep divisibility check, so the run is refused before any spawn. Its other refusals
+        # (ep x tp / pp / fsdp) are left to _core_check, which names them parallel_unsupported with a hint.
+        try:
+            translate(spec, environ = {"WORLD_SIZE": str(world)})
+        except ValueError as exc:
+            if "must divide" in str(exc):
+                raise ParallelPlanError(
+                    "parallel_world_mismatch",
+                    CUSTOM,
+                    f"The layout {raw!r} splits the experts over ep={sizes['ep']} GPUs, which must divide the "
+                    f"{dp * sizes['cp']} data-parallel GPUs; this run has {world}.",
+                ) from None
     sizes["fsdp"] = bool(spec.get("fsdp")) or int(spec.get("dp_shard", 1) or 1) > 1
     sizes["cp_backend"] = spec.get("cp_backend")
     sizes["pp_schedule"] = spec.get("pp_schedule")

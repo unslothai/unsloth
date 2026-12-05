@@ -87,7 +87,7 @@ if triton is not None:
         OFFSET,  # P[0]'s index in its weight: an expert slice draws the noise the whole stack would.
         DECAY,
         ALPHA,
-        BLOCK: tl.constexpr,
+        BLOCK: tl.constexpr,  # elements per program, fixed at _BLOCK
     ):
         i = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         valid = i < N
@@ -396,8 +396,10 @@ def _own_8bit():
         except ImportError:
             import importlib.util
 
-            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "own_8bit.py")
-            spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_for_sr", path)
+            spec = importlib.util.spec_from_file_location(
+                "_unsloth_own_8bit_for_sr",
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "own_8bit.py"),
+            )
             own_8bit = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(own_8bit)
         _OWN_8BIT.append(own_8bit)
@@ -1699,10 +1701,14 @@ def _wrap_torchao(optimizer, tracked, seed):
     devices = sorted({p.device.index or 0 for p in params if p.device.type == "cuda"})
 
     def step(self, closure = None):
-        # The furthest step any weight reached (torchao keeps it on the CPU): a weight left without a gradient
-        # on later steps does not hold the draws back.
-        count = max((_step_of(self, p) for p in params if self.state.get(p)), default = 0)
-        draw = (int(seed) + 0x5EED + count * 2654435761) & 0x7FFFFFFFFFFFFFFF
+        # Furthest step among the stepped weights (an idle weight does not hold the draws back). A subset step
+        # (in-backward tier) mixes in its first weight's position; a full step starts at 0, so its seed is unchanged.
+        current = [p for group in self.param_groups for p in group["params"] if id(p) in tracked]
+        count = max((_step_of(self, p) for p in current if self.state.get(p)), default = 0)
+        first = tracked[id(current[0])] if current else 0
+        draw = (
+            int(seed) + 0x5EED + count * 2654435761 + first * 0x9E3779B97F4A7C15
+        ) & 0x7FFFFFFFFFFFFFFF
         with torch.random.fork_rng(devices = devices):
             torch.random.default_generator.manual_seed(draw)
             for index in devices:

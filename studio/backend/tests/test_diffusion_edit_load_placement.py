@@ -211,7 +211,6 @@ def test_the_encoders_give_way_down_to_none(q21, monkeypatch):
 
 
 def test_the_free_memory_room_covers_the_edit_so_text_to_image_keeps_the_encoder(q21, monkeypatch):
-    """Tester R12 (Qwen-Image-2.1, 16 GiB): the flat room cannot cover the edit, the free-room encoder groups can."""
     monkeypatch.delenv(dm.EDIT_WIDE_TE_COVER_ENV, raising = False)
     budget, total = 13407, 16376
     plan = _plan(budget, total)
