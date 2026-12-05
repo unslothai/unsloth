@@ -837,13 +837,7 @@ def _evicted_groups(
     def last_equal(message: dict, before: int) -> Optional[int]:
         return next((i for i in range(before - 1, -1, -1) if branch[i] == message), None)
 
-    turns: Optional[dict[tuple, list[tuple[int, int]]]] = None
-
-    def turn_key(request: dict, exchange: list[dict]) -> tuple:
-        ids = tuple(
-            message.get("tool_call_id") for message in exchange if message.get("role") == "tool"
-        )
-        return _message_key(request), _message_key(exchange[-1]), ids
+    recaps: Optional[dict[str, list[tuple[int, int]]]] = None
 
     def recapped_turn(
         request: dict, exchange: list[dict], before: int
@@ -851,11 +845,10 @@ def _evicted_groups(
         """The request and answer positions of the turn this recap restates, before ``before``."""
         from core.inference.checkpoint import _restated
 
-        nonlocal turns
-        if turns is None:
-            # Keyed by request, answer and the last exchange's call ids, so repeated requests and
-            # replies ("Continue.", "Done.") do not make every older turn a candidate.
-            turns = {}
+        nonlocal recaps
+        if recaps is None:
+            # Each tool turn under the exact form a recap restates it in, so a lookup never scans.
+            recaps = {}
             for start, message in enumerate(branch):
                 if message.get("role") != "user":
                     continue
@@ -868,20 +861,17 @@ def _evicted_groups(
                 while call > start and branch[call].get("role") == "tool":
                     call -= 1
                 if end < len(branch) and branch[end].get("role") == "assistant" and call > start:
-                    key = turn_key(message, branch[call : end + 1])
-                    turns.setdefault(key, []).append((start, end))
-        for start, end in turns.get(turn_key(request, exchange), ()):
-            if end >= before:
-                break
-            call = end - len(exchange) + 1
-            # The exact recap transform: a rerun with other calls or outputs is a new turn.
-            if (
-                call > start
-                and [copy for _, copy in _restated(branch, (start, *range(call, end + 1)))][1:]
-                == exchange
-            ):
-                return start, end
-        return None
+                    span = (start, *range(call, end + 1))
+                    key = _message_key([copy for _, copy in _restated(branch, span)])
+                    recaps.setdefault(key, []).append((start, end))
+        return next(
+            (
+                (start, end)
+                for start, end in recaps.get(_message_key([request, *exchange]), ())
+                if end < before
+            ),
+            None,
+        )
 
     groups = group_turns(evicted)
     index = 0

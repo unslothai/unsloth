@@ -4890,16 +4890,17 @@ def test_a_rerun_with_a_reused_call_id_and_the_same_output_keeps_its_own_command
 
 
 @pytest.mark.parametrize("request_text", ["Step {}.", "Continue."])
-def test_recap_resolution_stays_linear_in_a_long_tool_history(request_text):
+@pytest.mark.parametrize("call_id", ["call-{}", "call_0"])
+def test_recap_resolution_stays_linear_in_a_long_tool_history(request_text, call_id):
     import time
 
     branch = []
     for turn in range(1200):
-        id = f"call-{turn}"
+        id = call_id.format(turn)
         branch += [
             {"role": "user", "content": request_text.format(turn)},
-            _assistant_call("terminal", "{}", id = id),
-            {"role": "tool", "tool_call_id": id, "content": "ok"},
+            _assistant_call("terminal", json.dumps({"step": turn}), id = id),
+            {"role": "tool", "tool_call_id": id, "content": f"ok {turn}"},
             {"role": "assistant", "content": "Done."},
         ]
 
