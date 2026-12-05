@@ -260,10 +260,20 @@ function simulateRun(
         queue.push(doc.nodes.find((x) => x.id === e.target) as FlowNode);
     }
   }
+  // Like the engine, a targeted run covers only the targets and the nodes that feed them.
+  const need = new Set(targets);
+  const stack = [...need];
+  while (stack.length) {
+    const id = stack.pop();
+    for (const e of doc.edges) {
+      if (e.kind !== "data" || e.target !== id || need.has(e.source)) continue;
+      need.add(e.source);
+      stack.push(e.source);
+    }
+  }
   const runnable = order
     .filter(
-      (n) =>
-        !specs[n.type]?.player && (!targets || targets.length === 0 || true),
+      (n) => !specs[n.type]?.player && (need.size === 0 || need.has(n.id)),
     )
     .slice(0, 60);
   emit("run.started", null);
