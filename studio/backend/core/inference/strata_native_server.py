@@ -34,13 +34,16 @@ def supervise(argv):
             return 0
         if launcher.returncode:
             return launcher.returncode
-        # A successful launch returns after the listener is ready.
+        # A successful launch returns once the listener is ready; tolerate a transient failed connect.
+        misses = 0
         while not stop.wait(1):
             try:
                 with socket.create_connection(("127.0.0.1", port), timeout = 3):
-                    pass
+                    misses = 0
             except OSError:
-                return 1
+                misses += 1
+                if misses >= 3:
+                    return 1
         return 0
     finally:
         pending = []
@@ -53,8 +56,10 @@ def supervise(argv):
                 pass
         try:
             subprocess.run(
-                [*prefix, "launch", "--stop"], stdin = subprocess.DEVNULL, timeout = 40, check = True
+                [*prefix, "launch", "--stop"], stdin = subprocess.DEVNULL, timeout = 40, check = False
             )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
         finally:
             for process in reversed(pending):
                 try:
