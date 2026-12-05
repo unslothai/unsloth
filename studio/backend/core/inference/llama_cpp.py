@@ -8384,6 +8384,14 @@ def _argv_loads_pinned(argv: Iterable[str], env: Optional[Mapping[str, str]] = N
     return bool(reserves_ram and not mlock and not direct_io)
 
 
+def _moe_cache_host_expert_bytes(expert_bytes: int, shortfall_bytes: Optional[float]) -> int:
+    """Routed-expert bytes an expert-cache load keeps in host RAM: what the fit leaves on the CPU
+    (its VRAM shortfall, capped at every expert), or every expert when the shortfall is unpriced."""
+    if not expert_bytes or expert_bytes <= 0 or shortfall_bytes is None:
+        return max(0, int(expert_bytes or 0))
+    return int(min(expert_bytes, max(0.0, float(shortfall_bytes))))
+
+
 def _moe_cache_dropped_by_mmap(
     fit_load_mode: Optional[str],
     requested_load_mode: Optional[str],
@@ -32942,6 +32950,18 @@ class LlamaCppBackend:
                     if _moe_cache_candidate:
                         # Frees no host RAM: experts and cache must fit pinned, counted once.
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+                        # The fitted layers keep their experts on the GPU: the cache serves, and the host pins, only
+                        # the experts the fit left on the CPU (the shortfall), not every routed expert.
+                        _moe_host_short = None
+                        # Qwen4 only for now: the other cache models' plans stay as measured.
+                        if self._moe_cache_on_any_spill(model_path):
+                            try:
+                                _moe_host_short = _fitter_vram_shortfall()
+                            except Exception as e:
+                                logger.debug(f"MoE cache host share unpriceable ({e})")
+                        _moe_host_expert_bytes = _moe_cache_host_expert_bytes(
+                            _moe_expert_bytes, _moe_host_short
+                        )
                         _moe_prompt_cache_bytes = _prompt_cache_host_bytes(
                             cache_ram,
                             _fit_extras,
@@ -32957,10 +32977,12 @@ class LlamaCppBackend:
                                 **{
                                     **_fit_load_mode_kwargs,
                                     "model_size": max(
-                                        1, _fit_load_mode_kwargs["model_size"] - _moe_expert_bytes
+                                        1,
+                                        _fit_load_mode_kwargs["model_size"]
+                                        - _moe_host_expert_bytes,
                                     ),
                                     "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
-                                    + _moe_expert_bytes
+                                    + _moe_host_expert_bytes
                                     + _moe_prompt_cache_bytes,
                                     "announce": False,
                                 }
@@ -32976,14 +32998,15 @@ class LlamaCppBackend:
                                         **_fit_load_mode_kwargs,
                                         "model_size": max(
                                             1,
-                                            _fit_load_mode_kwargs["model_size"] - _moe_expert_bytes,
+                                            _fit_load_mode_kwargs["model_size"]
+                                            - _moe_host_expert_bytes,
                                         ),
                                         "host_only_bytes": max(
                                             0,
                                             _fit_load_mode_kwargs["host_only_bytes"]
                                             - _moe_table_bytes,
                                         )
-                                        + _moe_expert_bytes
+                                        + _moe_host_expert_bytes
                                         + _moe_prompt_cache_bytes,
                                         "announce": False,
                                     }
@@ -32995,8 +33018,8 @@ class LlamaCppBackend:
                         if not _moe_cache_ram_ok:
                             logger.info(
                                 "MoE cache: system RAM cannot hold the %.1f GB of routed "
-                                "experts pinned; launching without --moe-cache-mib.",
-                                _moe_expert_bytes / (1024**3),
+                                "experts left on the CPU pinned; launching without --moe-cache-mib.",
+                                _moe_host_expert_bytes / (1024**3),
                             )
                         elif (
                             _moe_cache_dropped_by_mmap(
@@ -33008,14 +33031,16 @@ class LlamaCppBackend:
                                 _pin_for_cache_kwargs := {
                                     **_fit_load_mode_kwargs,
                                     "model_size": max(
-                                        1, _fit_load_mode_kwargs["model_size"] - _moe_expert_bytes
+                                        1,
+                                        _fit_load_mode_kwargs["model_size"]
+                                        - _moe_host_expert_bytes,
                                     ),
                                     # The table is read lazily: it leaves the pinned copy.
                                     "host_only_bytes": max(
                                         0,
                                         _fit_load_mode_kwargs["host_only_bytes"] - _moe_table_bytes,
                                     )
-                                    + _moe_expert_bytes,
+                                    + _moe_host_expert_bytes,
                                     "lazy_read_bytes": _fit_load_mode_kwargs.get(
                                         "lazy_read_bytes", 0
                                     )
@@ -33087,7 +33112,7 @@ class LlamaCppBackend:
                             )
                         if _moe_cache_candidate and _moe_cache_ram_ok:
                             _cache_fit["model_size"] = max(
-                                1, _cache_fit["model_size"] - _moe_expert_bytes
+                                1, _cache_fit["model_size"] - _moe_host_expert_bytes
                             )
                             _cache_fit["host_only_bytes"] = (
                                 max(
@@ -33095,7 +33120,7 @@ class LlamaCppBackend:
                                     _cache_fit["host_only_bytes"]
                                     - (_moe_table_bytes if _moe_cache_lazy_table else 0),
                                 )
-                                + _moe_expert_bytes
+                                + _moe_host_expert_bytes
                             )
                         _planned_cache_ram = self._sized_cache_ram_mib(
                             _cache_fit,
@@ -34789,7 +34814,7 @@ class LlamaCppBackend:
                             "MoE cache: reading the %.1f GB lookup table lazily so system "
                             "RAM can pin the %.1f GB of routed experts.",
                             _moe_table_bytes / (1024**3),
-                            _moe_expert_bytes / (1024**3),
+                            _moe_host_expert_bytes / (1024**3),
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
                     cmd.extend(self._moe_cache_flags)

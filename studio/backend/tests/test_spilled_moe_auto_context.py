@@ -672,3 +672,13 @@ def test_qwen4_pins_only_together_with_the_expert_cache(
     else:
         assert not placement._has_moe_cache(cmd), cmd
         assert _flag(cmd, "--load-mode") != "none", cmd
+
+
+def test_the_expert_cache_pins_only_the_experts_the_fit_leaves_on_the_cpu():
+    host = lc._moe_cache_host_expert_bytes
+    assert host(20 * GIB, 8 * GIB) == 8 * GIB
+    # Capped at every expert, never negative, and every expert when the fit is unpriced.
+    assert host(20 * GIB, 30 * GIB) == 20 * GIB
+    assert host(20 * GIB, -1.0) == 0
+    assert host(20 * GIB, None) == 20 * GIB
+    assert host(0, 8 * GIB) == 0
