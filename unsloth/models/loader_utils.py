@@ -3093,8 +3093,7 @@ def _unsloth_compressed_tensors_fp8_apply(
     fn,
     recurse = True,
 ):
-    """A routed compressed-tensors FP8 Linear: model.half() / .to(dtype) keep the FP8 codes and their scale in the
-    checkpoint dtypes (a 16-bit cast doubles the codes and can overflow the scale); device moves still apply."""
+    """Dtype casts keep FP8 codes and scale (a 16-bit cast doubles codes, can overflow scale); device moves apply."""
     quant = {
         name: self._parameters.pop(name)
         for name in ("weight", "weight_scale")
@@ -3213,7 +3212,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
                 quant[name] = self._parameters.pop(name)
         try:
             super()._apply(fn, recurse)
-            # A scalar (0-d) global scale has no [:0] slice: probe the target device with an empty tensor.
+            # 0-d scales have no [:0] slice: probe the target device with an empty tensor.
             moved = {}
             for name, param in quant.items():
                 device = fn(param.data.new_empty(0)).device
@@ -3224,7 +3223,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
                 )
             quant.update(moved)
         finally:
-            # Registered back whatever failed above: a failed move never drops a quantization tensor.
+            # Restore quantization tensors even if the move fails.
             self._parameters.update(quant)
         # The compute dtype follows the cast (model.half() dequantizes to fp16 from then on).
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
