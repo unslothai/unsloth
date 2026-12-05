@@ -10,6 +10,8 @@ import { startChatBackgroundSync } from "@/features/chat-background/sync";
 // eslint-disable-next-line no-restricted-imports
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 // eslint-disable-next-line no-restricted-imports
+import { useGlobalSystemPromptStore } from "@/features/chat/stores/global-system-prompt-store";
+// eslint-disable-next-line no-restricted-imports
 import { usePlusMenuPrefsStore } from "@/features/chat/stores/plus-menu-prefs-store";
 import {
   accountTransitionPending,
@@ -142,6 +144,10 @@ function sections(): Record<keyof Pending, Section> {
       apply: (remote) => setSpellCheck(remote as boolean),
       subscribe: subscribeSpellCheck,
     },
+    globalSystemPrompt: storeSection(
+      "globalSystemPrompt",
+      useGlobalSystemPromptStore,
+    ),
   };
 }
 
