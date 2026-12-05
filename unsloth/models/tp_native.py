@@ -2362,6 +2362,9 @@ def expert_shard_problem(
         b is not None for b in leaf._buffers.values()
     ):
         return "expert submodules / buffers"
+    # Merged QAT-LoRA masters are full [E, ...] tensors, not sliced by expert: the stacks stay replicated.
+    if leaf.__dict__.get("_unsloth_qat_lora_merged_stacks"):
+        return "merged QAT-LoRA expert masters"
     stacks = expert_stacks(leaf)
     if not stacks:
         return f"no fused expert stack of {E} experts"
@@ -2535,9 +2538,14 @@ class _ExpertShard:
         self.frozen = {}
 
 
+def _qat_quantize_stack():
+    from .qat_expert_stacks import _quantize_stack
+    return _quantize_stack
+
+
 @contextlib.contextmanager
 def _expert_locals(shard):
-    saved = []
+    saved, quantized = [], []
     try:
         for owner, name in shard.swaps:
             current = owner._parameters.get(name)
@@ -2553,8 +2561,16 @@ def _expert_locals(shard):
                 local = cached[1]
             owner._parameters[name] = local
             saved.append((owner, name, current))
+            # Full-finetuning QAT: fake quantize local experts per expert (exact); the pre-hook skips DTensor stacks.
+            hooks = owner.__dict__.get("_unsloth_qat_expert_hooks")
+            if hooks and name in hooks:
+                q, t = hooks[name]
+                owner.__dict__[name] = _qat_quantize_stack()(local, q, t)
+                quantized.append((owner, name))
         yield
     finally:
+        for owner, name in quantized:
+            owner.__dict__.pop(name, None)
         for owner, name, current in reversed(saved):
             owner._parameters[name] = current
 
@@ -7178,6 +7194,26 @@ def _ckpt_path(directory, rank):
     return os.path.join(directory, _CKPT_DIR, f"rank{rank:05d}.pt")
 
 
+# The rank set a resume needs: a checkpoint missing any listed rank file reads as incomplete (Studio's check).
+RANK_INVENTORY = "ranks.json"
+
+
+def _write_rank_inventory(directory, subdir):
+    import json
+    import os
+
+    import torch.distributed as dist
+
+    if dist.is_initialized() and dist.get_rank() != 0:
+        return
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    path = os.path.join(directory, subdir, RANK_INVENTORY)
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding = "utf-8") as f:
+        json.dump({"world": world, "files": [f"rank{r:05d}.pt" for r in range(world)]}, f)
+    os.replace(tmp, path)
+
+
 def _atomic_torch_save(obj, path):
     """torch.save via a same-directory temp file, so a failed write leaves the previous file whole."""
     import os
@@ -7442,6 +7478,7 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
             _atomic_torch_save(scheduler.state_dict(), os.path.join(output_dir, SCHEDULER_NAME))
+        _write_rank_inventory(output_dir, _CKPT_DIR)
 
     _agree_write(write)
 
@@ -7757,7 +7794,7 @@ def _check_same_tp_batch(inputs, tp_mesh):
         or not (dist.is_available() and dist.is_initialized())
     ):
         return
-    from ..context_parallel import batch_digest
+    from ..batch_digest import batch_digest
 
     digests = [None] * tp_mesh.size()
     dist.all_gather_object(digests, batch_digest(inputs), group = tp_mesh.get_group())

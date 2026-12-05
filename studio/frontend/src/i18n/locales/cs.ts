@@ -4986,6 +4986,7 @@ export const cs = {
         ademamix8bit: "AdEMAMix 8bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineární",

@@ -44,8 +44,7 @@ def _x2(
 
 def _plan(layer, small, large):
     cut._NATIVE_PLAN[(None, int(layer.weight_q.shape[0]), int(layer.weight_q.shape[1]))] = {
-        min(cut._RACE_M): small,
-        max(cut._RACE_M): large,
+        m: small if m < cut._NATIVE_LARGE_M else large for m in cut._NATIVE_RACE_M
     }
 
 
@@ -303,7 +302,7 @@ def test_the_fused_forward_routes_through_the_cutlass_path(monkeypatch):
 
 def _two_plans(layer):
     shape = (int(layer.weight_q.shape[0]), int(layer.weight_q.shape[1]))
-    plan = {min(cut._RACE_M): 2, max(cut._RACE_M): 4}
+    plan = {m: 2 if m < cut._NATIVE_LARGE_M else 4 for m in cut._NATIVE_RACE_M}
     cut._NATIVE_PLAN[(None, *shape)] = dict(plan)
     cut._NATIVE_PLAN[(1, 64, 64)] = dict(plan)  # another device / shape
     return {k: dict(v) for k, v in cut._NATIVE_PLAN.items()}
