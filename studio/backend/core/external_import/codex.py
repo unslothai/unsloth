@@ -125,7 +125,11 @@ def _records(path: Path, seen: frozenset[Path] = frozenset()) -> list[tuple[str,
     tagged = []
     for index, record in enumerate(own):
         raw_ordinal = record.get("ordinal")
-        ordinal = raw_ordinal if isinstance(raw_ordinal, int) and not isinstance(raw_ordinal, bool) else index
+        ordinal = (
+            raw_ordinal
+            if isinstance(raw_ordinal, int) and not isinstance(raw_ordinal, bool)
+            else index
+        )
         tagged.append((origin, ordinal, record))
     base = _meta(path).get("history_base")
     if not isinstance(base, dict):

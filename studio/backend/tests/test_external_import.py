@@ -1444,7 +1444,12 @@ def test_codex_cyclic_history_bases_terminate_and_keep_both_tails(codex_home):
 
 def test_codex_null_ordinals_and_non_int_cuts_do_not_crash(codex_home):
     base = _write(
-        codex_home / "sessions" / "2026" / "09" / "22" / "rollout-2026-09-22T12-00-00-nullbase.jsonl",
+        codex_home
+        / "sessions"
+        / "2026"
+        / "09"
+        / "22"
+        / "rollout-2026-09-22T12-00-00-nullbase.jsonl",
         [
             x_line(
                 "session_meta",
@@ -1500,12 +1505,7 @@ def test_codex_null_ordinals_and_non_int_cuts_do_not_crash(codex_home):
         assert f"{name} tail" in texts
 
     messages = codex.read_transcript(
-        codex_home
-        / "sessions"
-        / "2026"
-        / "09"
-        / "23"
-        / "rollout-2026-09-23T12-00-00-intcut.jsonl",
+        codex_home / "sessions" / "2026" / "09" / "23" / "rollout-2026-09-23T12-00-00-intcut.jsonl",
         "t",
         "intcut",
     ).messages
