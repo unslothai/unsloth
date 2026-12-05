@@ -500,7 +500,7 @@ def test_sm86_small_shapes_use_their_own_heuristic_cache(monkeypatch):
     build binds there) nor leaves the fake RTX 3090's answers in the real CUDA cache."""
     ops = pytest.importorskip("bitsandbytes.backends.cuda.ops")
     if not hasattr(ops, "_gpu_dispatch_props"):
-        pytest.skip("bitsandbytes without the sm86 heuristic")
+        pytest.skip(reason = "bitsandbytes < 0.50 has no sm86 heuristic (_gpu_dispatch_props)")
     monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", lambda *a: False)
     before = ops._gemm_4bit_use_custom_cuda.cache_info().currsize
     with pytest.MonkeyPatch.context() as mp:
