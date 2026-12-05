@@ -83,8 +83,7 @@ def test_m_code_equals_the_compare_loop_with_ties_and_zero_rows():
 
 
 def test_level_codes_compile_as_one_graph_and_match_the_loops():
-    # The CPU fast paths read tensor values (range / finite checks); a compiled call keeps the compare loops' one
-    # graph instead of a graph break per chunk.
+    # The fast paths' value checks would graph-break; compiled calls must take the loops.
     lv, mids = A._table()[32:48], A._table()[16:31]
     g = torch.Generator().manual_seed(2)
     r = torch.randn(64, A.BLOCK, generator = g)

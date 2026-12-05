@@ -95,7 +95,7 @@ def _sr_level(s, n, lv):
     rises with c, so the count is the last such c: estimate c = 15 + 3 * log2(s / n), then correct it by exact
     comparisons, instead of 15 full-size compares (the CPU / torch path cost)."""
     # n * lv[c] subnormal (n < 2 ** -121) can be several levels off the estimate; n inf / nan keeps the loop too.
-    # Under torch.compile the loop is one graph; the range check below reads a tensor value (a graph break).
+    # The range check reads a tensor value: a graph break under torch.compile, so compiled calls take the loop.
     if (
         s.device.type != "cpu"
         or torch.compiler.is_compiling()
