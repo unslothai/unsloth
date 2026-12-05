@@ -52,6 +52,11 @@ PER_RENDER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER"
 HUGE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_IDLE"
 RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 FIRST_WAIT_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S"
+RENDER_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RENDER_CHECK"
+# render check (``verify``): renders timed per side, renders the release may wait for its Triton side, margin to keep
+_CHECK_RENDERS = 2
+_CHECK_HOLD_MAX = 4
+_CHECK_MARGIN = 0.005
 _FIRST_WAIT_S = 4.0
 # consecutive give-ways of an eager job's units before each render waits for one of them
 _PACE_YIELDS = 2
@@ -325,9 +330,90 @@ def eager(index: Any, owner: Any = None) -> bool:
 
 
 def _eager_left() -> bool:
-    """Caller holds ``_COND``: an eager job is still queued, finalizer included: its winners stay staged until the
-    finalizer applied the stored step vetoes, so no render records graphs on a vetoed tile."""
-    return any(job.eager for job in _JOBS.values())
+    """Caller holds ``_COND``: an eager job is still queued, finalizer included (its winners stay staged until the
+    finalizer applied the stored step vetoes), or the render check (``verify``) still times renders on Triton."""
+    return any(job.eager for job in _JOBS.values()) or _check_holds()
+
+
+def render_check_enabled() -> bool:
+    raw = (os.environ.get(RENDER_CHECK_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+# The render check of an eager race's winners: renders of one kind (``render_begin``'s ``key``) timed on the Triton
+# kernel, then on the winners once their CUDA graphs re-recorded; ``fn(keep, triton_s, cutlass_s)`` once.
+_CHECK: dict = {
+    "on": False,
+    "fn": None,
+    "phase": "",
+    "t": {},
+    "c": {},
+    "held": 0,
+    "key": None,
+    "t0": None,
+    "skip": True,
+}
+
+
+def _check_clear() -> None:
+    _CHECK.update(on = False, fn = None, phase = "", t = {}, c = {}, held = 0, key = None, t0 = None, skip = True)
+
+
+def verify(fn: Callable[[bool, float, float], Any]) -> bool:
+    """Arm the render check of the eager race just scheduled: its winners are released only after ``_CHECK_RENDERS``
+    renders of one kind ran on the Triton kernel (at most ``_CHECK_HOLD_MAX`` renders past the race), and kept only
+    if ``_CHECK_RENDERS`` renders of that kind on them run faster. Per-shape timings (short or sustained) picked tiles
+    an RTX 4090 ran slower inside the render: FLUX.2 klein 4B INT8 0.615 s per image on Triton, 0.77-0.83 s on the
+    quick race's winners, 0.715 s on the full race's. False with ``RENDER_CHECK_ENV=0``."""
+    if not render_check_enabled():
+        return False
+    with _COND:
+        _check_clear()
+        _CHECK.update(on = True, fn = fn, phase = "t")
+    return True
+
+
+def _check_holds() -> bool:
+    """Caller holds ``_COND``: staged winners wait for the Triton side of the render check."""
+    if (
+        not _CHECK["on"]
+        or _CHECK["phase"] != "t"
+        or not _STATE["staged"]
+        or _CHECK["held"] >= _CHECK_HOLD_MAX
+    ):
+        return False
+    return not any(len(v) >= _CHECK_RENDERS for v in _CHECK["t"].values())
+
+
+def _check_end(busy: Optional[Callable[[], bool]]) -> Optional[tuple]:
+    """Caller holds ``_COND``, outermost render end: time it; returns (fn, keep, triton_s, cutlass_s) once decided."""
+    if not _CHECK["on"]:
+        return None
+    key, t0, skip = _CHECK["key"], _CHECK["t0"], _CHECK["skip"]
+    _CHECK.update(key = None, t0 = None, skip = True)
+    if (
+        _CHECK["phase"] == "t"
+        and _STATE["staged"]
+        and not any(job.eager and job.units for job in _JOBS.values())
+    ):
+        _CHECK["held"] += 1  # the race is done and its release waited for this render
+    try:
+        busy_now = bool(busy is not None and busy())
+    except Exception:  # noqa: BLE001
+        busy_now = True
+    if key is None or t0 is None or skip or busy_now:
+        return None
+    side = _CHECK[_CHECK["phase"]]
+    side.setdefault(key, []).append(time.perf_counter() - t0)
+    if _CHECK["phase"] == "t":
+        return None
+    tri, cut_ = _CHECK["t"].get(key) or [], _CHECK["c"][key]
+    if len(tri) < _CHECK_RENDERS or len(cut_) < _CHECK_RENDERS:
+        return None
+    t_s, c_s = sorted(tri)[len(tri) // 2], sorted(cut_)[len(cut_) // 2]
+    fn = _CHECK["fn"]
+    _check_clear()
+    return fn, c_s < t_s * (1.0 - _CHECK_MARGIN), t_s, c_s
 
 
 def _first_wait_job() -> Optional[_Job]:
@@ -420,9 +506,10 @@ def _log_drain(drained: Optional[tuple]) -> None:
         )
 
 
-def render_begin(cancel: Any = None) -> bool:
+def render_begin(cancel: Any = None, key: Any = None) -> bool:
     """A render starts: waits for a unit in flight, or the whole race if ``_starved``, until ``cancel`` or
-    ``_WAIT_MAX_S``. Returns True once if winners landed since the last render began (re-record CUDA graphs)."""
+    ``_WAIT_MAX_S``. Returns True once if winners landed since the last render began (re-record CUDA graphs).
+    ``key``: the render's kind for the render check (``verify``; None = not timed, e.g. no CUDA graphs)."""
     drained = None
     gave_up = False
     entered = time.perf_counter()
@@ -522,6 +609,15 @@ def render_begin(cancel: Any = None) -> bool:
         refresh = False
         if _STATE["active"] == 1:  # a nested pass never drops the outer render's graphs
             refresh, _STATE["refresh"] = _STATE["refresh"], False
+            if _CHECK["on"]:
+                if refresh and _CHECK["phase"] == "t" and not _eager_left():
+                    _CHECK["phase"] = (
+                        "c"  # this render re-records on the released winners: the next ones are timed
+                    )
+                # neither the load's first render (compiles, records graphs) nor one that re-records them is timed
+                _CHECK.update(
+                    key = key, t0 = time.perf_counter(), skip = refresh or not _STATE["rendered"]
+                )
         loggers = [job.logger for job in _JOBS.values() if job.logger is not None]
         if not loggers and _STATE["job"] is not None and _STATE["job"].logger is not None:
             loggers = [_STATE["job"].logger]
@@ -568,7 +664,21 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
     """A render ended: the race may start once idle (``idle_seconds``), or now if ``_starved``."""
     drained = None
     hooks: list = []
+    checked = None
     with _COND:
+        if _STATE["active"] <= 1:
+            checked = _check_end(busy)
+            if (
+                _CHECK["on"]
+                and _STATE["staged"]
+                and not _STATE["running"]
+                and not _quota_units()
+                and not _eager_left()
+            ):
+                _STATE["staged"], _STATE["refresh"] = (
+                    False,
+                    True,
+                )  # the render check's Triton side is done
         if _STATE["active"] <= 1 and _AFTER_RENDER:
             hooks, _AFTER_RENDER[:] = [fn for _o, fn in _AFTER_RENDER], []
     for fn in hooks:
@@ -595,6 +705,12 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
             _ensure_worker()
         _COND.notify_all()
     _log_drain(drained)
+    if checked is not None:
+        fn, keep, t_s, c_s = checked
+        try:
+            fn(keep, t_s, c_s)
+        except Exception as exc:  # noqa: BLE001 - a hook never fails the render
+            _STATUS["error"] = f"{type(exc).__name__}: {exc}"
 
 
 class _UnitStop:
@@ -871,6 +987,7 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             while _STATE["job"] is flying and time.perf_counter() < deadline:
                 _COND.wait(0.5)
         if owner is None:
+            _check_clear()
             _STATE["refresh"] = False
             _STATE["staged"] = False
             _STATE["quota"] = 0

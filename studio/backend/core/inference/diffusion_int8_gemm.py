@@ -1774,8 +1774,10 @@ def _plan_or_defer(
             after = partial(_defer_after_then_step, index, owner, logger),
             owner = owner,
         )
-        # quick, resumable races between renders: no render waits on them (``defer.eager``)
-        defer.eager(index, owner)
+        # quick, resumable races between renders: no render waits on them (``defer.eager``); their winners stay
+        # only if the renders run faster on them (``defer.verify``)
+        if defer.eager(index, owner):
+            defer.verify(partial(_render_verdict, index, logger))
         if logger is not None:
             logger.info(
                 "diffusion.int8_gemm: CUTLASS race of %d weight shape(s) on cuda:%d runs after the first image; "
@@ -2733,6 +2735,58 @@ def _empty_cache_outside_capture():
     finally:
         if torch.cuda.empty_cache is empty_cache:
             torch.cuda.empty_cache = real
+
+
+def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlass_s: float) -> None:
+    """``defer.verify``'s verdict: renders on the eager race's winners ran ``cutlass_s`` against ``triton_s`` on the
+    Triton kernel (median per render). Slower: every CUTLASS entry of the plan goes back to the Triton kernel, the
+    large-row ones stored as a step veto (``_step_apply`` re-applies it to a later load that serves those tiles)."""
+    from . import diffusion_int8_cutlass_defer as defer
+
+    if keep:
+        if logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: renders on cuda:%d keep the CUTLASS race's winners (%.3f s per render vs "
+                "%.3f s on the Triton kernel)",
+                index,
+                cutlass_s,
+                triton_s,
+            )
+        return
+    plan = _CUT_PLAN.get(index) or {}
+    losers = [
+        (k_, b) for k_, entry in plan.items() for b, tile in entry.items() if tile is not None
+    ]
+    if not losers:
+        return
+    try:
+        mix = _step_mix(index)
+        if mix:
+            sig = _step_sig(mix)
+            verdict = {
+                "keep": False,
+                "ratio": round(cutlass_s / triton_s, 4) if triton_s else None,
+                "us": [],
+                "mhz": [],
+                "w": [],
+                "render_s": [round(cutlass_s, 4), round(triton_s, 4)],
+            }
+            _step_store(index, mix, sig, verdict)
+            _CUT_STEP[index] = dict(verdict, sig = sig, how = "render check")
+    except Exception:  # noqa: BLE001 - the plan still goes back below
+        pass
+    _step_back(index, losers)
+    defer.request_refresh()
+    if logger is not None:
+        logger.info(
+            "diffusion.int8_gemm: %d weight shape(s) on cuda:%d go back to the Triton kernel: renders on the CUTLASS "
+            "race's winners ran %.3f s against %.3f s on Triton (%s=0 keeps them)",
+            len({k_ for k_, _ in losers}),
+            index,
+            cutlass_s,
+            triton_s,
+            defer.RENDER_CHECK_ENV,
+        )
 
 
 def _defer_after(index: int, owner: Any = None) -> int:
