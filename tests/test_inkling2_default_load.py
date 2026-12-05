@@ -395,7 +395,7 @@ def test_offline_needs_the_released_weights_cached(monkeypatch, cached, expected
     monkeypatch.setattr(
         huggingface_hub,
         "try_to_load_from_cache",
-        lambda *_a, **_k: "/cache/index.json" if cached else None,
+        lambda repo, *_a, **_k: "/cache/index.json" if cached and repo == MINI else None,
     )
 
     @idl.inkling2_default_load_scope

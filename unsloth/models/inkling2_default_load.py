@@ -199,7 +199,10 @@ def _released_weights_reachable(local_files_only) -> bool:
         from huggingface_hub import try_to_load_from_cache
     except Exception:
         return False
-    for repo in _INKLING2_RELEASED:
+    for repo in (
+        "thinkingmachines/Inkling-2-Mini",
+        "unsloth/Inkling-2-Mini",
+    ):  # cache dirs keep Hub casing
         try:
             if isinstance(try_to_load_from_cache(repo, "model.safetensors.index.json"), str):
                 return True
