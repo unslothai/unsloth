@@ -30,6 +30,7 @@ import {
   initialRivals,
   queuedCall,
   offerAction,
+  outOfActions,
   playTurn,
   takeDeal as runDeal,
   plotKey,
@@ -236,7 +237,8 @@ export function RivalsPanel({
     const r = runDeal(board, s, deal.fid, deal.action);
     setNote(r.ok ? "" : (r.why ?? ""));
     if (r.ok) onChange(r.state);
-    setDeal(null);
+    // Out of actions: the deal stays on the button for a day the player can take it.
+    if (r.ok || !outOfActions(s, pid)) setDeal(null);
   };
 
   const button = (a: RivalAction, label = describe(board, a)) => {

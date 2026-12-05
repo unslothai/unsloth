@@ -410,6 +410,13 @@ test("AI proposals to the player run through the same gate when accepted", () =>
   tired = R.act(B, tired, "us", { kind: "build", building: "farm" }).state;
   tired = R.act(B, tired, "us", { kind: "claim" }).state;
   assert.equal(tired.factions.us.actionsLeft, 0);
+  assert.equal(R.outOfActions(s, "us"), false);
+  assert.equal(R.outOfActions(tired, "us"), true);
+  assert.equal(
+    R.outOfActions({ ...tired, over: { winner: null, reason: "" } }, "us"),
+    false,
+    "a finished game has nothing left to wait for",
+  );
   const worn = R.acceptOffer(B, tired, offer.id);
   assert.equal(worn.ok, false, "accepting costs an action");
   assert.ok(
