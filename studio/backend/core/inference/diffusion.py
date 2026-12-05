@@ -7412,13 +7412,20 @@ class DiffusionBackend:
         return bool(bg is not None and bg.compiling())
 
     @contextmanager
-    def _int8_defer_render(self, cancel: Any = None):
+    def _int8_defer_render(
+        self,
+        cancel: Any = None,
+        kind: Any = None,
+    ):
         """The deferred CUTLASS race (diffusion_int8_cutlass_defer) runs only between renders: this render waits for a
         race unit in flight (one weight shape), re-records its CUDA graphs once winners landed, and lets the race go
-        on once it ends and Studio stays idle."""
+        on once it ends and Studio stays idle. ``kind``: renders of one kind the race's render check compares (only
+        with CUDA graphs, whose re-record is what switches kernels)."""
         batch_idle_race.render_begin()
         try:
-            refresh = int8_defer.render_begin(cancel = cancel)
+            state = self._state
+            graphs = bool(getattr(state, "cuda_graphs", ())) if state is not None else False
+            refresh = int8_defer.render_begin(cancel = cancel, key = kind if graphs else None)
         except BaseException:
             batch_idle_race.render_end()
             raise
@@ -17884,7 +17891,21 @@ class DiffusionBackend:
                     stance_rows, width, height, guidance, steps
                 ),
             ),
-            self._int8_defer_render(cancel),
+            self._int8_defer_render(
+                cancel,
+                kind = (
+                    stance_rows,
+                    width,
+                    height,
+                    steps,
+                    guidance,
+                    init_image is not None,
+                    mask_image is not None,
+                    bool(reference_images),
+                    upscale,
+                    _hires_pass is not None,
+                ),
+            ),
         ):
             # Wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)

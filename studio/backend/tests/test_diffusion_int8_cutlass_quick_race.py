@@ -34,6 +34,7 @@ def _clean(monkeypatch):
         defer.RACE_IDLE_ENV,
         "UNSLOTH_DIFFUSION_INT8_CUTLASS_QUICK_RACE",
         "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S",
+        "UNSLOTH_DIFFUSION_INT8_CUTLASS_RENDER_CHECK",
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "600")  # no idle spell: only render ends race
@@ -484,3 +485,105 @@ def test_a_shape_longer_than_the_budget_still_finishes(monkeypatch):
     assert max(waits[done + 1 :]) < 0.05
     # all the waits together: the three shapes once plus the first wait's 0.2 s budget (and check slices)
     assert sum(waits) < 3 * 0.35 + 0.2 + 0.25, waits
+
+
+def _kernel_client(
+    renders,
+    triton_s,
+    cutlass_s,
+    kinds = None,
+    gap_s = 0.01,
+):
+    """A back-to-back client whose renders take ``triton_s`` until a refresh re-records them on the race's winners,
+    ``cutlass_s`` after, and ``triton_s`` again after a later refresh (the render check sent them back).
+    Returns [(refresh, kernel the render ran)]."""
+    out, on_cutlass = [], False
+    for i in range(renders):
+        refresh = defer.render_begin(key = (kinds[i % len(kinds)] if kinds else "1024x1024x4"))
+        if refresh:
+            on_cutlass = not on_cutlass
+        time.sleep(cutlass_s if on_cutlass else triton_s)
+        defer.render_end()
+        out.append((refresh, "cutlass" if on_cutlass else "triton"))
+        time.sleep(gap_s)
+    return out
+
+
+def _eager_race(monkeypatch, verdicts):
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "4")
+    log: list = []
+    defer.schedule(
+        0, _units(2, 0.02, log), None, before = lambda: True, after = lambda: None, owner = "a"
+    )
+    assert defer.eager(0, "a")
+    assert defer.verify(
+        lambda keep, t_s, c_s: verdicts.append((keep, t_s, c_s))
+        or (None if keep else defer.request_refresh())
+    )
+    return log
+
+
+def test_winners_slower_inside_the_render_go_back_to_triton(monkeypatch):
+    """RTX 4090, FLUX.2 klein 4B INT8: 0.615 s per image on Triton, 0.77-0.83 s once the race's winners were
+    recorded. The winners are released only after two Triton renders, timed over two renders, and sent back."""
+    verdicts: list = []
+    _eager_race(monkeypatch, verdicts)
+    got = _kernel_client(10, 0.06, 0.09)
+    kernels = [k for _, k in got]
+    # render 1 (cold), renders 2-3 timed on Triton, render 4 re-records, renders 5-6 timed on the winners
+    assert kernels[:4] == ["triton", "triton", "triton", "cutlass"], got
+    assert len(verdicts) == 1 and verdicts[0][0] is False, verdicts
+    assert 0.05 < verdicts[0][1] < 0.08 and verdicts[0][2] > verdicts[0][1] * 1.2
+    assert kernels[-3:] == ["triton"] * 3, got  # re-recorded back on Triton
+
+
+def test_winners_faster_inside_the_render_are_kept(monkeypatch):
+    verdicts: list = []
+    _eager_race(monkeypatch, verdicts)
+    got = _kernel_client(10, 0.09, 0.06)
+    assert len(verdicts) == 1 and verdicts[0][0] is True, verdicts
+    assert [k for _, k in got][-5:] == ["cutlass"] * 5 and [r for r, _ in got].count(True) == 1
+
+
+def test_renders_of_another_kind_do_not_hold_the_winners_back_for_long(monkeypatch):
+    """Every render a different size: no two Triton renders of one kind, so the winners go out after
+    ``_CHECK_HOLD_MAX`` renders, unchecked, as before the render check."""
+    verdicts: list = []
+    _eager_race(monkeypatch, verdicts)
+    got = _kernel_client(10, 0.03, 0.03, kinds = list(range(10)))
+    first = next(i for i, (r, _) in enumerate(got) if r)
+    assert first <= 2 + defer._CHECK_HOLD_MAX, got
+    assert verdicts == []
+
+
+def test_a_render_without_a_kind_is_not_timed_and_the_switch_stops_the_check(monkeypatch):
+    monkeypatch.setenv(defer.RENDER_CHECK_ENV, "0")
+    assert not defer.verify(lambda *a: None)
+    monkeypatch.delenv(defer.RENDER_CHECK_ENV)
+    verdicts: list = []
+    _eager_race(monkeypatch, verdicts)
+    out = []
+    for _ in range(8):
+        out.append(defer.render_begin())  # no kind: e.g. a render without CUDA graphs
+        time.sleep(0.02)
+        defer.render_end()
+        time.sleep(0.01)
+    assert verdicts == [] and out.count(True) == 1
+    assert out.index(True) <= 2 + defer._CHECK_HOLD_MAX
+
+
+def test_the_render_verdict_sends_every_cutlass_entry_back(monkeypatch):
+    refreshed = []
+    monkeypatch.setattr(defer, "request_refresh", lambda: refreshed.append(True))
+    monkeypatch.setattr(g8, "_step_store", lambda *a: None)
+    for d in _cut_dicts():
+        d.pop(5, None)
+    try:
+        g8._CUT_PLAN[5] = {("k1",): {512: 3, 4608: 7}, ("k2",): {512: None, 4608: 2}}
+        g8._render_verdict(5, None, True, 0.6, 0.55)
+        assert refreshed == [] and g8._CUT_PLAN[5][("k1",)][4608] == 7
+        g8._render_verdict(5, None, False, 0.615, 0.8)
+        assert refreshed == [True] and g8._CUT_PLAN.get(5, {}) == {}
+    finally:
+        for d in _cut_dicts():
+            d.pop(5, None)
