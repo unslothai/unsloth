@@ -123,7 +123,7 @@ def _bnb_usable():
 
 
 def _bnb_decays_after_step():
-    """bitsandbytes <= 0.50 decays the weight after the Adam / AdEMAMix step (before its #2040); the stand-in then
+    """bitsandbytes <= 0.50 decays the weight after the Adam / AdEMAMix step (before its decay order change); the stand-in then
     runs with UNSLOTH_BNB_DECAY_AFTER_STEP=1 so the two compare bit for bit (0.375 after, 0.25 first)."""
     probe = (
         "import torch, bitsandbytes.functional as F; d = 'cuda';"
@@ -701,7 +701,7 @@ print("OUT " + json.dumps(out))
 
 @pytest.mark.skipif(not NVIDIA, reason = "the PTX path; ROCm runs the same order through IEEE ops")
 def test_decay_before_step_matches_torch_adamw():
-    # torch.optim.AdamW, bitsandbytes >= 0.51 (#2040): p * (1 - lr * wd) + step, the decay on the old weight
+    # torch.optim.AdamW, bitsandbytes >= 0.51: p * (1 - lr * wd) + step, the decay on the old weight
     first = run(DECAY_ORDER)
     assert first["decay_first"] is True
     engaged = first.pop("engaged")
