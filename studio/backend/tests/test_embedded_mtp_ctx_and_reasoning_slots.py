@@ -152,6 +152,27 @@ def test_default_slots_still_shrink_before_the_context(tmp_path):
     assert placement._launched(result, "-c") == "8192"
 
 
+@pytest.mark.parametrize(
+    "cands, goal, slots",
+    [
+        # One slot reaches more context than two: context first keeps one.
+        ([(2, 47872), (1, 53760)], 131072, 1),
+        # Two slots cost no context: keep them.
+        ([(3, 40000), (2, 53760), (1, 53760)], 131072, 2),
+        # Two slots already reach the target: keep them.
+        ([(2, 140000), (1, 150000)], 131072, 2),
+        # No goal (switch off, or nothing to aim for): the most slots that hold the drafter.
+        ([(2, 47872), (1, 53760)], 0, 2),
+    ],
+)
+def test_the_drafter_slot_cut_keeps_context_first(cands, goal, slots):
+    assert lc._mtp_slot_pick(cands, goal) == slots
+
+
+def test_the_context_first_slot_pick_has_a_switch():
+    assert lc._MTP_SLOTS_CTX_FIRST_ENV == "UNSLOTH_MTP_SLOTS_CTX_FIRST"
+
+
 # Rule B: per-slot context floor for a reasoning model on a spilled load.
 
 
