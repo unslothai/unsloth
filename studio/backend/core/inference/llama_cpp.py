@@ -25546,8 +25546,10 @@ class LlamaCppBackend:
         tokenizer_match = _UNKNOWN_TOKENIZER_RE.search(output or "")
         if tokenizer_match and not is_ollama:
             kind = "pre-tokenizer" if tokenizer_match.group(1) else "tokenizer"
+            build = LlamaCppBackend._installed_release_tag(binary)
+            installed = f"llama.cpp ({_short(build)})" if build else "llama.cpp"
             return (
-                f"The installed llama.cpp does not recognise this GGUF's {kind} "
+                f"The installed {installed} does not recognise this GGUF's {kind} "
                 f"('{_short(tokenizer_match.group(2))}'), so the model is newer than this "
                 "llama.cpp build; the file and memory are not the problem. Update llama.cpp from "
                 "Settings > About > Engines (Check for updates, then Update), or run "
@@ -26199,6 +26201,22 @@ class LlamaCppBackend:
             "Vision model failed to start (llama-server crashed with "
             "--mmproj), and the text-only retry also failed: " + detail
         )
+
+    @staticmethod
+    def _installed_release_tag(binary: Optional[str]) -> Optional[str]:
+        """The prebuilt's release tag (e.g. 'b12858-mix-86f7dbf') from its install marker, so a
+        user can compare it with the newest one Settings offers. None for a source build or any
+        error; never reads the network."""
+        if not binary:
+            return None
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+
+            marker = read_install_marker(binary) or {}
+            tag = marker.get("release_tag") or marker.get("tag")
+        except Exception:
+            return None
+        return tag.strip() if isinstance(tag, str) and tag.strip() else None
 
     @staticmethod
     def _output_has_nonprojector_diagnostic(output: str) -> bool:
