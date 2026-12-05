@@ -31,6 +31,7 @@ import sys
 import textwrap
 import warnings
 import weakref
+import contextlib
 from contextlib import contextmanager
 from unsloth_zoo.compiler import create_new_function
 from unsloth_zoo.log import logger
@@ -7135,7 +7136,8 @@ def _async_distill_mm_fp32(a, b):
         except torch.cuda.OutOfMemoryError:
             raise
         except RuntimeError as e:
-            _ASYNC_DISTILL_MM_FAILED.append(e)
+            # The reason only: the exception's traceback would keep the failed call's tensors alive.
+            _ASYNC_DISTILL_MM_FAILED.append(f"{type(e).__name__}: {e}")
             logger.info(
                 f"Unsloth: bf16 -> fp32 lm_head matmul failed, using TRL's fp32 matmul: {e}"
             )
@@ -7182,10 +7184,20 @@ def _async_distill_fast_head(hidden, weight):
     )
 
 
+def _async_distill_autocast_off(device_type):
+    # meta (shape-only runs) and other devices without autocast refuse an autocast context, even a disabled one.
+    available = getattr(getattr(torch.amp, "autocast_mode", None), "is_autocast_available", None)
+    if available is not None and not available(device_type):
+        return contextlib.nullcontext()
+    return torch.autocast(device_type = device_type, enabled = False)
+
+
 def _async_distill_head_logits(hidden_chunk, lm_head_weight):
     if not _async_distill_fast_head(hidden_chunk, lm_head_weight):
-        return hidden_chunk.float() @ lm_head_weight.float().t()
-    with torch.autocast(device_type = hidden_chunk.device.type, enabled = False):
+        # fp32 as the line reads, also under an enclosing autocast (the UNSLOTH_ASYNC_DISTILL_FP32_HEAD reference).
+        with _async_distill_autocast_off(hidden_chunk.device.type):
+            return hidden_chunk.float() @ lm_head_weight.float().t()
+    with _async_distill_autocast_off(hidden_chunk.device.type):
         return _AsyncDistillHeadLogits.apply(hidden_chunk, lm_head_weight)
 
 
