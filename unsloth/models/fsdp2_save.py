@@ -72,6 +72,53 @@ def _fsdp_module_class():
         return None
 
 
+def _class_before_fully_shard(obj):
+    """fully_shard swaps a module's class for a synthesized FSDP<Class> defined in torch's _fully_shard module;
+    the class it came from, or None for anything else."""
+    FSDPModule = _fsdp_module_class()
+    if FSDPModule is None or not isinstance(obj, FSDPModule):
+        return None
+    for cls in type(obj).__mro__[1:]:
+        if cls is FSDPModule or issubclass(cls, FSDPModule):
+            continue
+        if not cls.__module__.startswith("torch."):
+            return cls
+    return None
+
+
+_CUSTOM_OBJECT_SAVE_FLAG = "_unsloth_fsdp2_original_class"
+
+
+def install_custom_object_save_unwrap():
+    """save_pretrained of a trust_remote_code model (`_auto_class` set) records `<module>.<Class>` in
+    config.json's auto_map and copies that module's files. Under FSDP2 the class is torch's FSDP<Class>, so the
+    checkpoint named `_fully_shard.FSDP<Class>` and shipped torch's FSDP sources instead of the model's code; hand
+    transformers a stand-in of the original class. Idempotent."""
+    try:
+        import transformers.modeling_utils as mu
+    except Exception:
+        return False
+    current = mu.__dict__.get("custom_object_save")
+    if current is None or getattr(current, _CUSTOM_OBJECT_SAVE_FLAG, False):
+        return current is not None
+    import functools
+
+    @functools.wraps(current)
+    def custom_object_save(obj, *args, **kwargs):
+        cls = _class_before_fully_shard(obj)
+        if cls is not None:
+            stand_in = object.__new__(
+                cls
+            )  # only class attributes are read (__module__, __class__, _auto_class)
+            stand_in.__dict__["_auto_class"] = getattr(obj, "_auto_class", None)
+            obj = stand_in
+        return current(obj, *args, **kwargs)
+
+    setattr(custom_object_save, _CUSTOM_OBJECT_SAVE_FLAG, True)
+    mu.custom_object_save = custom_object_save
+    return True
+
+
 def _dtensor_class():
     try:
         from torch.distributed.tensor import DTensor

@@ -6209,6 +6209,9 @@ def install_native_fsdp2_hooks():
     Trainer.save_model gathers collectively."""
     a = _install_accelerate_hooks()
     t = _install_trainer_hooks()
+    from .fsdp2_save import install_custom_object_save_unwrap
+
+    install_custom_object_save_unwrap()
     return a and t
 
 
