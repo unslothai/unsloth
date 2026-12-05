@@ -169,3 +169,98 @@ def test_merged_stack_state_deepcopies():
     )
     state.installed = weakref.ref(owner.gate_up_proj)
     assert copy.deepcopy(state).installed is None
+
+
+def test_writer_export_scope_does_not_reach_a_standalone_bake_on_another_thread(monkeypatch):
+    # Another thread's bake must stay in place so its optimizer keeps updating the live parameter.
+    import threading
+
+    _fake_quantize(monkeypatch)
+    entered, done = threading.Event(), threading.Event()
+    errors = []
+
+    def writer():
+        try:
+            with fsdp2_save._module_tree_kept(torch.nn.Module()):
+                entered.set()
+                assert done.wait(30)
+        except BaseException as e:
+            errors.append(e)
+            entered.set()
+
+    other = _Experts()
+    original = other.gate_up_proj
+    optimizer = torch.optim.SGD(other.parameters(), lr = 0.1)
+    qes._install_hooks(other, "gate_up_proj", object(), False)
+    thread = threading.Thread(target = writer)
+    thread.start()
+    try:
+        assert entered.wait(30)
+        assert qes.bake_trainable_expert_stacks(other) == 1
+    finally:
+        done.set()
+        thread.join(30)
+    assert not errors
+    assert other.gate_up_proj is original  # baked in place, not swapped
+    before = other.gate_up_proj.detach().clone()
+    other.gate_up_proj.sum().backward()
+    optimizer.step()
+    assert torch.allclose(other.gate_up_proj.detach(), before - 0.1)
+
+
+def test_writer_export_scope_bakes_into_copies_on_its_own_thread(monkeypatch):
+    _fake_quantize(monkeypatch)
+    model = torch.nn.Module()
+    model.experts = _Experts()
+    original = model.experts.gate_up_proj
+    kept = original.detach().clone()
+    qes._install_hooks(model.experts, "gate_up_proj", object(), False)
+    with fsdp2_save._module_tree_kept(model):
+        assert qes.bake_trainable_expert_stacks(model) == 1
+        assert model.experts._parameters["gate_up_proj"] is not original
+        assert torch.equal(model.experts._parameters["gate_up_proj"], kept * 2)
+    assert model.experts.gate_up_proj is original and torch.equal(original, kept)
+
+
+def test_torchao_export_estimate_counts_baked_expert_copies_in_full(monkeypatch, gloo_world):
+    # Baked expert stacks count twice in full, the rest 1.5x.
+    import contextlib
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import Shard, distribute_tensor
+
+    _fake_quantize(monkeypatch)
+    mesh = init_device_mesh("cpu", (1,))
+    model = torch.nn.Module()
+    model.experts = _Experts()
+    model.experts.gate_up_proj = torch.nn.Parameter(
+        distribute_tensor(model.experts.gate_up_proj.detach(), mesh, [Shard(0)])
+    )
+    model.proj = torch.nn.Linear(8, 8, bias = False)
+    model.proj.weight = torch.nn.Parameter(
+        distribute_tensor(model.proj.weight.detach(), mesh, [Shard(0)])
+    )
+    qes._install_hooks(model.experts, "gate_up_proj", object(), False)
+    expert_bytes = 4 * 8 * 8 * 4
+    linear_bytes = 8 * 8 * 4
+
+    seen = []
+
+    @contextlib.contextmanager
+    def gathered(model, **kwargs):
+        yield True
+
+    monkeypatch.setattr(fsdp2_save, "_dist", lambda: None)
+    monkeypatch.setattr(fsdp2_save, "mesh_writer_rank", lambda model: 0)
+    monkeypatch.setattr(fsdp2_save, "fsdp2_gathered", gathered)
+    monkeypatch.setattr(
+        fsdp2_save, "_host_ram_refusal", lambda method, need, what = None: seen.append(need)
+    )
+    fsdp2_save.fsdp2_export_on_writer(
+        model,
+        lambda: "exported",
+        "save_pretrained_torchao",
+        offload_to_cpu = True,
+        offload_4bit = True,
+        converts_in_place = True,
+    )
+    assert seen == [2 * expert_bytes + linear_bytes + linear_bytes // 2]
