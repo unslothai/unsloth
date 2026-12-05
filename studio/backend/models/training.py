@@ -670,8 +670,8 @@ class TrainingStartRequest(BaseModel):
             "default",
             description = (
                 "LoRA base weights, quantized while a 16-bit checkpoint loads. 'default' keeps load_in_4bit "
-                "(QLoRA or 16-bit LoRA). 'fp8' / 'fp8_block': load_in_fp8 = True / 'block' (NVIDIA compute "
-                "capability 9.0+). 'fp8_lora': float8_training = 'fp8_lora', a 16-bit base whose frozen GEMMs "
+                "(QLoRA or 16-bit LoRA). 'fp8' / 'fp8_block': load_in_fp8 = True / 'block' (Unsloth's FP8 "
+                "upload of the model where one exists, else quantized on the fly on compute capability 9.0+). 'fp8_lora': float8_training = 'fp8_lora', a 16-bit base whose frozen GEMMs "
                 "run in fp8 (compute capability 8.9+). 'nvfp4' / 'mxfp4': load_in_4bit = 'nvfp4' / 'mxfp4' "
                 "(W4A16). Any choice but 'default' replaces the 4-bit load (load_in_4bit must be false or left out)"
             ),
