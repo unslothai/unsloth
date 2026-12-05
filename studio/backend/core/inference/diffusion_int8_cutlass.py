@@ -584,6 +584,10 @@ def _store_tiles(index: int, fam: int, ok: tuple) -> None:
         pass
 
 
+# card -> {tile: probe passed} of a probe a quick unit stopped part way
+_PROBE_PARTIAL: dict = {}
+
+
 def probed_tiles(index: int) -> tuple:
     if index in _PROBED:
         return _PROBED[index]
@@ -599,7 +603,15 @@ def probed_tiles(index: int) -> tuple:
                 pairs = _scale_dtypes(fam)
                 ooms = _alloc_failures(index)
                 probe_ooms = _PROBE_OOMS[0]
-                ok = tuple(t for t in range(len(tiles(fam))) if _probe_tile(index, fam, t, pairs))
+                # a quick unit gives way to a render between tiles and keeps the tiles it probed (``quick_on``)
+                part = _PROBE_PARTIAL.setdefault(index, {})
+                for t in range(len(tiles(fam))):
+                    if t not in part:
+                        if quick_on():
+                            _race_check()
+                        part[t] = _probe_tile(index, fam, t, pairs)
+                _PROBE_PARTIAL.pop(index, None)
+                ok = tuple(t for t in range(len(tiles(fam))) if part.get(t))
                 failed = [t for t in range(len(tiles(fam))) if t not in ok]
                 # Drop a tile for good only if its failure repeats and nothing else failed.
                 repeated = not any(_probe_tile(index, fam, t, pairs) for t in failed)
@@ -610,6 +622,8 @@ def probed_tiles(index: int) -> tuple:
                     return ok  # out of memory: not kept in this process either, the next call probes again
                 if repeated and ooms is not None and after == ooms:
                     _store_tiles(index, fam, ok)
+    except RaceYield:
+        raise
     except Exception:  # noqa: BLE001
         ok = ()
     _PROBED[index] = ok

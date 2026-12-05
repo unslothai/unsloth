@@ -350,3 +350,33 @@ def test_a_stopped_quick_unit_keeps_its_finished_race_points(monkeypatch):
     finally:
         for d in (g8._CUT_PLAN, g8._CUT_DONE, g8._CUT_RACES, g8._CUT_CKEY, g8._CUT_FAMILY):
             d.pop(0, None)
+
+
+def test_a_quick_unit_gives_way_inside_the_first_tile_probe(monkeypatch):
+    """A fresh card's first unit probes every tile first (1.2 s on A100-40, not stoppable: render 2 waited 1176 ms).
+    It now gives way between tiles and keeps the tiles it probed."""
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = None: (8, 0))
+    monkeypatch.setattr(cut, "library", lambda: object())
+    monkeypatch.setattr(cut, "tiles", lambda fam: ((1,), (2,), (3,)))
+    monkeypatch.setattr(cut, "_stored_tiles", lambda index, fam: None)
+    monkeypatch.setattr(cut, "_store_tiles", lambda *a: None)
+    monkeypatch.setattr(cut, "_alloc_failures", lambda index: 0)
+    probed = []
+    monkeypatch.setattr(cut, "_probe_tile", lambda index, fam, t, pairs: probed.append(t) or t != 1)
+    cut._PROBED.pop(9, None)
+    cut._PROBE_PARTIAL.pop(9, None)
+    fire = iter([False, True])
+    try:
+        with cut.quick_scope(), cut.race_stop(lambda: next(fire, True)):
+            with pytest.raises(cut.RaceYield):
+                cut.probed_tiles(9)
+        assert probed == [0] and 9 not in cut._PROBED
+        assert cut.probed_tiles(9) == (0, 2) and probed == [
+            0,
+            1,
+            2,
+            1,
+        ]  # the failed tile is probed again, as before
+    finally:
+        cut._PROBED.pop(9, None)
+        cut._PROBE_PARTIAL.pop(9, None)
