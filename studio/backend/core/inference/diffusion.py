@@ -4796,6 +4796,9 @@ def _rocm_hosted_int8_route_reason(
 
         if not rocm_image_hosted_int8_enabled() or kind != "pipeline" or fam is None:
             return None
+        # Before the eager readiness: its kernel probe must not run for AUTO / fp8 planning.
+        if normalize_transformer_quant(transformer_quant) != TQ_INT8:
+            return None
         if _memory_request_forces_offload(memory_mode, cpu_offload):
             return None
         compiling = (

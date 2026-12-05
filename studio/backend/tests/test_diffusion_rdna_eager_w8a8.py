@@ -271,3 +271,20 @@ def test_eager_load_on_an_unprobed_card_never_runs_the_compile_probe(no_compiled
     assert _route(speed_mode = "eager") == tq.RDNA_EAGER_W8A8_REASON
     assert RH.rocm_image_hosted_int8_reason(_fam(*KLEIN), "int8", _target()) is not None
     assert no_compiled_tier["compile"] == []
+
+
+@pytest.mark.parametrize("requested", [None, "auto", "fp8", "off"])
+def test_route_never_probes_the_eager_kernels_for_other_requests(no_compiled_tier, requested):
+    assert (
+        D._rocm_hosted_int8_route_reason(
+            _fam(*KLEIN),
+            _target(),
+            requested,
+            kind = "pipeline",
+            speed_mode = "eager",
+            memory_mode = None,
+            cpu_offload = False,
+        )
+        is None
+    )
+    assert no_compiled_tier["prepare"] == []
