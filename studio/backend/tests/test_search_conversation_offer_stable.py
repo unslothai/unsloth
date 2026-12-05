@@ -35,7 +35,9 @@ def _payload(**overrides):
 @pytest.fixture
 def saved_thread(monkeypatch):
     archived = {"yes": False}
-    monkeypatch.setattr(routes_mod, "_thread_has_conversation_archive", lambda _tid: archived["yes"])
+    monkeypatch.setattr(
+        routes_mod, "_thread_has_conversation_archive", lambda _tid: archived["yes"]
+    )
     monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: bool(thread_id))
     monkeypatch.setattr(routes_mod, "_enabled_agent_skills", lambda: [])
     monkeypatch.setattr(routes_mod, "_memory_tool_requested", lambda payload: False)
@@ -43,7 +45,12 @@ def saved_thread(monkeypatch):
     return archived
 
 
-def _select(payload, *, tools_on = True, **kwargs):
+def _select(
+    payload,
+    *,
+    tools_on = True,
+    **kwargs,
+):
     return asyncio.run(
         routes_mod._select_request_tools(payload, tools_on = tools_on, mcp_allowed = False, **kwargs)
     )
@@ -53,7 +60,12 @@ def _names(tools):
     return [tool["function"]["name"] for tool in tools]
 
 
-def _rendered(tools, *, checkpoint_fitted = False, payload = None):
+def _rendered(
+    tools,
+    *,
+    checkpoint_fitted = False,
+    payload = None,
+):
     """The two prompt pieces the selection decides: the tools block and the system nudge."""
     nudge = routes_mod._apply_compaction_nudge(
         "base.", tools, checkpoint_fitted = checkpoint_fitted, payload = payload
