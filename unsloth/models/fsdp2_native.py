@@ -774,7 +774,7 @@ PACKED_SHARD_STATS = {"params": 0, "bytes": 0}
 
 def _shard_packed_requested():
     """1 shards every frozen packed weight it can, 0 none; unset: those sharded loading cut, plus GGUF blocks
-    that would not fit replicated."""
+    and frozen FP8 weights that would not fit replicated."""
     from .fsdp2_perf import _env_tristate
     return _env_tristate("UNSLOTH_FSDP2_SHARD_PACKED")
 
@@ -792,6 +792,17 @@ def _gguf_packed_codes(model):
                 p, "packed_format", None
             ) == "gguf":
                 found.add(p)
+    return found
+
+
+def _float8_packed_codes(model):
+    """Frozen plain float8 weights (transformers' fine-grained FP8: FP8Linear / FP8Experts codes, e.g. a
+    pre-quantized Qwen/Qwen4-35B-A3B-FP8): gathered byte for byte like GGUF blocks, their float32 block scales
+    stay replicated. torchao's Float8Tensor reports its high precision dtype and is not one of them."""
+    found = set()
+    for p in model.parameters():
+        if p.dtype in _FLOAT8 and not p.requires_grad and type(p).__name__ != "DTensor":
+            found.add(p)
     return found
 
 
@@ -865,6 +876,11 @@ def _gguf_replicated_need_bytes(
     for module in model.modules():
         if getattr(module, "_unsloth_gguf_packed_linear", False) is True:
             dequant = max(dequant, module.in_features * module.out_features)
+    for p in gguf:
+        if (
+            p.dtype in _FLOAT8 and p.dim() >= 2
+        ):  # one dequantized FP8 weight (an expert's, for a stack)
+            dequant = max(dequant, p.shape[-1] * p.shape[-2])
     return static + 2 * 2 * dequant + _activation_bytes_estimate(model)
 
 
@@ -883,9 +899,19 @@ def _gguf_packed_shard_by_capacity(
     """All or none, sharded everywhere if any rank would not fit. Returns (to shard, decided on)."""
     from .fsdp2_perf import _device_free_bytes, _resident_bytes
 
-    gguf = _shardable_packed_params(model, _gguf_packed_codes(model) & set(candidates), units)
+    codes = _gguf_packed_codes(model)
+    fp8 = _float8_packed_codes(model)
+    gguf = _shardable_packed_params(model, (codes | fp8) & set(candidates), units)
     if not gguf:
         return set(), set()
+    has_gguf, has_fp8 = bool(gguf & codes), bool(gguf & fp8)
+    what = (
+        "packed GGUF blocks and FP8 weights"
+        if has_gguf and has_fp8
+        else "packed GGUF blocks"
+        if has_gguf
+        else "frozen FP8 weights"
+    )
     world = mesh.size(mesh.ndim - 1) if getattr(mesh, "ndim", 1) > 1 else mesh.size()
     gather_itemsize = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
     need = _gguf_replicated_need_bytes(
@@ -901,12 +927,12 @@ def _gguf_packed_shard_by_capacity(
     )
     if fits:
         _print_rank0(
-            f"Unsloth: native FSDP2 keeps the packed GGUF blocks ({nbytes:.2f} GiB) whole on every rank: "
+            f"Unsloth: native FSDP2 keeps the {what} ({nbytes:.2f} GiB) whole on every rank: "
             f"{estimate}. UNSLOTH_FSDP2_SHARD_PACKED=1 shards them (less memory, an all-gather per block)."
         )
         return set(), gguf
     _print_rank0(
-        f"Unsloth: native FSDP2 shards the packed GGUF blocks ({nbytes:.2f} GiB) over the ranks since they "
+        f"Unsloth: native FSDP2 shards the {what} ({nbytes:.2f} GiB) over the ranks since they "
         f"would not fit whole: {estimate}. UNSLOTH_FSDP2_SHARD_PACKED=0 keeps them whole."
     )
     return gguf, gguf

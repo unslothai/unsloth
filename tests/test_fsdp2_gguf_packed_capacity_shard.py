@@ -235,3 +235,97 @@ def test_releasing_packed_frees_whole_bytes_once_every_holder_swapped():
     shard(model.d)
     shard(model.e)
     assert base.untyped_storage().size() == 64 and mapped.untyped_storage().size() == 16
+
+
+_FP8 = getattr(torch, "float8_e4m3fn", None)
+
+
+def _fp8_toy(rows = 256, cols = 256):
+    """Fine-grained FP8 layers as transformers' FP8Linear stores them: float8 codes + float32 block scales."""
+    model = nn.Module()
+    model.layers = nn.ModuleList()
+    for _ in range(2):
+        block = nn.Module()
+        block.proj = nn.Linear(cols, rows, bias = False)
+        block.proj.weight = nn.Parameter(torch.zeros(rows, cols, dtype = _FP8), requires_grad = False)
+        block.proj.weight_scale_inv = nn.Parameter(
+            torch.ones(rows // 128, cols // 128), requires_grad = False
+        )
+        block.lora = nn.Linear(cols, 4, bias = False)  # trainable
+        model.layers.append(block)
+    model.config = types.SimpleNamespace(
+        hidden_size = cols, num_hidden_layers = 2, vocab_size = 1000, intermediate_size = 512
+    )
+    model.max_seq_length = 128
+    return model
+
+
+def _fp8_capacity(
+    native,
+    model,
+    monkeypatch,
+    free,
+    fraction = None,
+):
+    perf = sys.modules["unsloth.models.fsdp2_perf"]
+    monkeypatch.setattr(perf, "_device_free_bytes", lambda device = None: free)
+    monkeypatch.setattr(native, "_agree_over_ranks", lambda dist, device, flags, mesh = None: flags)
+    monkeypatch.setattr(native, "_shardable_packed_params", lambda model, cands, units: set(cands))
+    if fraction is not None:
+        monkeypatch.setattr(native, "GGUF_SHARD_USABLE_FRACTION", fraction)
+    mesh = types.SimpleNamespace(ndim = 1, size = lambda dim = None: 2)
+    codes = {b.proj.weight for b in model.layers}
+    frozen_fp8 = {p for p in model.parameters() if p.dtype == _FP8 and not p.requires_grad}
+    return codes, native._gguf_packed_shard_by_capacity(
+        model,
+        frozen_fp8,
+        set(),
+        list(model.layers),
+        torch.device("cpu"),
+        None,
+        mesh,
+        None,
+        torch.float32,
+    )
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_float8_packed_codes_are_the_frozen_fp8_weights_only():
+    native, _ = _modules()
+    model = _fp8_toy()
+    got = native._float8_packed_codes(model)
+    assert {id(p) for p in got} == {
+        id(b.proj.weight) for b in model.layers
+    }  # not the scales, not LoRA
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_capacity_shards_fine_grained_fp8_when_it_would_not_fit(monkeypatch, capsys):
+    # A pre-quantized FP8 checkpoint (Qwen/Qwen4-35B-A3B-FP8: ~36 GiB of codes) would otherwise stay whole on
+    # every rank with UNSLOTH_FSDP2_SHARD_PACKED unset, so 2 GPUs of 24 GiB could not hold it.
+    native, _ = _modules()
+    model = _fp8_toy()
+    codes, (shard, decided) = _fp8_capacity(native, model, monkeypatch, free = 0, fraction = 1e-6)
+    assert shard == decided == codes
+    assert "shards the frozen FP8 weights" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_capacity_keeps_fine_grained_fp8_whole_when_it_fits(monkeypatch, capsys):
+    native, _ = _modules()
+    model = _fp8_toy()
+    codes, (shard, decided) = _fp8_capacity(native, model, monkeypatch, free = 64 * GiB)
+    assert shard == set() and decided == codes
+    assert "keeps the frozen FP8 weights" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_replicated_need_counts_one_dequantized_fp8_weight(monkeypatch):
+    native, _ = _modules()
+    model = _fp8_toy(rows = 256, cols = 512)
+    codes = native._float8_packed_codes(model)
+    units = list(model.layers)
+    with_codes = native._gguf_replicated_need_bytes(model, codes, set(), units, 2, 4)
+    whole = sum(p.numel() for p in codes)
+    # FP8 codes held whole, plus one bf16 dequantized weight and its transpose
+    assert with_codes >= whole + 2 * 2 * 256 * 512
