@@ -742,7 +742,12 @@ class UnslothMuon(torch.optim.Optimizer):
             decay = 1 - lr * weight_decay
             alphas = [-_adjust_lr(lr, group["adjust_lr_fn"], (c[2], c[3])) for c in plan.chunks]
             plan.set_scalars([decay] + alphas)
-            ns = (group["ns_coefficients"], group["ns_steps"], group["eps"], self.ns_fp16_accumulate)
+            ns = (
+                group["ns_coefficients"],
+                group["ns_steps"],
+                group["eps"],
+                self.ns_fp16_accumulate,
+            )
             plan.step(grads, momentum, group["nesterov"], ns, weight_decay != 0)
         _bump_versions(params)
         return True
@@ -955,7 +960,14 @@ class _GraphPlan:
         self.failed = False
         self.bytes = 0
 
-    def build(self, params, grads, bufs, ns_dtype, retained = 0):
+    def build(
+        self,
+        params,
+        grads,
+        bufs,
+        ns_dtype,
+        retained = 0,
+    ):
         layout = _chunk_layout(grads, ns_dtype)
         if len({str(c[6]) for c in layout}) != 1:
             self.failed = True
@@ -1091,7 +1103,9 @@ class _GraphPlan:
                         _orthogonalize_owned([X.clone()], ns[0], ns[1], ns[2], chunk[4], ns[3])
                 current.wait_stream(side)
                 graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(graph, pool = pool, stream = side, capture_error_mode = "thread_local"):
+                with torch.cuda.graph(
+                    graph, pool = pool, stream = side, capture_error_mode = "thread_local"
+                ):
                     self._body(seg, ns, decay)
                 seg["graph"] = graph
                 graph.replay()

@@ -10,13 +10,15 @@ import torch
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
-    "unsloth.optimizers.muon_graph_under_test", os.path.join(_ROOT, "unsloth", "optimizers", "muon.py")
+    "unsloth.optimizers.muon_graph_under_test",
+    os.path.join(_ROOT, "unsloth", "optimizers", "muon.py"),
 )
 M = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(M)
 
 _skip = pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None, reason = "CUDA graphs on NVIDIA GPUs"
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason = "CUDA graphs on NVIDIA GPUs",
 )
 
 
@@ -27,7 +29,15 @@ def needs_cuda(fn):
 def _lora_shapes(layers = 2, r = 16):
     shapes = []
     for _ in range(layers):
-        for out, inp in ((256, 128), (64, 128), (64, 128), (128, 256), (384, 128), (384, 128), (128, 384)):
+        for out, inp in (
+            (256, 128),
+            (64, 128),
+            (64, 128),
+            (128, 256),
+            (384, 128),
+            (384, 128),
+            (128, 384),
+        ):
             shapes += [(r, inp), (out, r)]
     return shapes
 
@@ -38,7 +48,8 @@ _EXPERTS = [(8, 32, 64), (5, 32, 64), (32, 64), (64, 32), (3, 64, 32)]
 def _params(shapes, dtype, device):
     g = torch.Generator().manual_seed(0)
     return [
-        torch.nn.Parameter((torch.randn(s, generator = g, device = "cpu") * 0.02).to(dtype).to(device)) for s in shapes
+        torch.nn.Parameter((torch.randn(s, generator = g, device = "cpu") * 0.02).to(dtype).to(device))
+        for s in shapes
     ]
 
 
@@ -49,7 +60,16 @@ def _grads(params, step):
         p.grad = torch.randn(p.shape, generator = g, device = "cpu").to(p.dtype).to(p.device)
 
 
-def _run(monkeypatch, shapes, dtype, graph, device = "cuda", steps = 6, reload_at = None, **kw):
+def _run(
+    monkeypatch,
+    shapes,
+    dtype,
+    graph,
+    device = "cuda",
+    steps = 6,
+    reload_at = None,
+    **kw,
+):
     monkeypatch.setenv("UNSLOTH_MUON_CUDA_GRAPH", "1" if graph else "0")
     params = _params(shapes, dtype, device)
     opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02, **kw)
@@ -129,7 +149,9 @@ def test_default_cuda_device_context_still_captures(monkeypatch):
 
 
 @needs_cuda
-@pytest.mark.parametrize("stack_bytes, segment_bytes", [(None, None), (1 << 14, None), (None, 1 << 14)])
+@pytest.mark.parametrize(
+    "stack_bytes, segment_bytes", [(None, None), (1 << 14, None), (None, 1 << 14)]
+)
 def test_graph_expert_stacks_and_segments(monkeypatch, stack_bytes, segment_bytes):
     if stack_bytes:
         monkeypatch.setattr(M, "_MAX_STACK_BYTES", stack_bytes)
@@ -162,13 +184,17 @@ def test_graph_recaptures_after_state_reload_and_bumps_versions(monkeypatch):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(torch.cuda.device_count() < 2 or torch.version.hip is not None, reason = "two NVIDIA GPUs")
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2 or torch.version.hip is not None, reason = "two NVIDIA GPUs"
+)
 def test_group_over_two_devices_stays_eager(monkeypatch):
     shapes = _lora_shapes(1)
 
     def run(graph):
         monkeypatch.setenv("UNSLOTH_MUON_CUDA_GRAPH", "1" if graph else "0")
-        params = [p.to(f"cuda:{i % 2}") for i, p in enumerate(_params(shapes, torch.float32, "cpu"))]
+        params = [
+            p.to(f"cuda:{i % 2}") for i, p in enumerate(_params(shapes, torch.float32, "cpu"))
+        ]
         params = [torch.nn.Parameter(p) for p in params]
         opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02)
         for step in range(3):
@@ -190,5 +216,7 @@ def test_big_groups_stay_eager(monkeypatch):
 
 
 def test_cpu_never_builds_a_graph(monkeypatch):
-    _, opt, captured = _run(monkeypatch, _lora_shapes(1), torch.float32, True, device = "cpu", steps = 3)
+    _, opt, captured = _run(
+        monkeypatch, _lora_shapes(1), torch.float32, True, device = "cpu", steps = 3
+    )
     assert captured == 0 and not opt.__dict__.get("_muon_graphs")
