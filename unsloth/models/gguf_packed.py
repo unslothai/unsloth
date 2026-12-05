@@ -828,16 +828,19 @@ class UnslothGGUFLinear(nn.Linear):
             _set_type_tag(self)
         return result
 
-    def _load_from_state_dict(self, *args, **kwargs):
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
         codes = self.__dict__.get("_unsloth_gguf_int8_codes")
         before = self._parameters.get("weight_packed")
         version = _packed_version(before)
-        result = super()._load_from_state_dict(*args, **kwargs)
+        result = super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
         if codes is None:
             return result
         after = self._parameters.get("weight_packed")
-        if after is before and _packed_version(after) == version:
-            # An adapter-only load (PEFT) leaves the packed base as it was: the codes still hold.
+        # An adapter-only load (PEFT) leaves the packed base as it was: the codes still hold. Inference tensors
+        # have no version counter, so only an absent key proves that for them.
+        if prefix + "weight_packed" not in state_dict or (
+            after is before and version is not None and _packed_version(after) == version
+        ):
             return result
         self.__dict__.pop("_unsloth_gguf_int8_codes", None)
         self.__dict__.pop("_unsloth_packed_state", None)

@@ -548,3 +548,15 @@ def test_dgrad_accum_fallback_accumulates_in_one_addmm(fake):
     out = st.dgrad_accum(dY, m.weight_packed, delta.clone())
     torch.testing.assert_close(out, delta.clone().addmm_(dY, w), rtol = 0, atol = 0)
     assert fake.calls == []
+
+
+def test_inference_mode_reload_requantizes(fake):
+    # Inference tensors have no version counter: a reload of the packed key must still drop the old codes.
+    with torch.inference_mode():
+        src, dst = _packed_linear(), _packed_linear()
+        src.weight_packed.zero_()
+    dst.mxfp4_quant_state()._codes()
+    with torch.inference_mode():
+        dst.load_state_dict(src.state_dict())
+    wq, _ = dst.mxfp4_quant_state()._codes()
+    assert torch.count_nonzero(wq) == 0 and fake.calls == ["quantize", "quantize"]
