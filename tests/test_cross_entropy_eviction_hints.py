@@ -25,9 +25,9 @@ from unsloth.kernels import rope_embedding as rope_mod
 
 _SIGNATURE = {
     "logits_ptr": "*bf16",
-    "loss_ptr": "*fp32",
-    "logsumexp_ptr": "*fp32",
-    "logsumexp_others_ptr": "*fp32",
+    "label_logits_ptr": "*fp32",
+    "chunk_max_ptr": "*fp32",
+    "sum_others_ptr": "*fp32",
     "labels_ptr": "*i64",
 }
 
