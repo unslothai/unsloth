@@ -3933,12 +3933,10 @@ _MEASURED_DENSE_BF16_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
     "flux.1": (3581, 23800),
     # Not seeded: FLUX.2-klein-4B's 2446 used a tiled decode; Qwen-Image-2.1's 5486 was recorded resident, unstreamed.
 }
-# Dense bf16, compiled tiers: worst recorded whole-render peak at 1024x1024 with the text encoders streamed (what a
-# learned peak holds). family -> ({tier: peak MiB}, largest loaded DiT MiB it covers). Read only when the flat plan
-# already keeps the transformer resident, so it sizes how much of the encoders stays beside it; under "0" too.
+# Dense bf16 compiled tiers, 1024^2, encoders streamed: family -> ({tier: worst whole-render peak MiB}, largest DiT MiB
+# covered). Read only beside a resident transformer, to size the encoders kept there.
 _MEASURED_DENSE_BF16_TIER_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
-    # Qwen-Image-2.1, Colab A100-SXM4-40GB, default tier, 25 steps: 3104 / 3113 (one image), 3060 / 3212 (a request
-    # of four); DiT 13572 MiB. A returning load placed the whole 15535 MiB encoder resident from those.
+    # A100-SXM4-40GB, 25 steps, worst of one image and a request of four
     "qwen-image-2.1": ({"default": 3212}, 13600),
 }
 
