@@ -16,7 +16,7 @@ import core.inference.diffusion_cuda_graph as cg
 
 def _cuda():
     if not torch.cuda.is_available():
-        pytest.skip("needs CUDA")
+        pytest.skip("CUDA graph capture needs a CUDA device")
 
 
 class _Denoiser(torch.nn.Module):

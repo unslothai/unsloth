@@ -402,7 +402,7 @@ def _capturing(device: Any = None):
     card = _capture_card(device)
     seen = _retired_pools_seen()
     with _CAPTURE_IDLE:
-        # Counted while it waits: background device reads (device_read_outside_capture) let it enter first.
+        # Background device reads let a waiting capture enter first.
         _CAPTURES_WAITING[0] += 1
         try:
             for _ in range(_ENTRY_SETTLE_TRIES):
@@ -500,20 +500,15 @@ def synchronize_outside_capture(device: Any = None, *, refuse: bool = False) -> 
     drain_deferred_releases()
 
 
-# Captures waiting to enter in ``_capturing``: a background device read waits for them, so a run of short reads
-# cannot hold a capture off until it gives up and the step runs eager.
+# Captures waiting in ``_capturing``: reads yield to them, so back-to-back reads cannot starve a capture.
 _CAPTURES_WAITING = [0]
 
 
 @contextlib.contextmanager
 def device_read_outside_capture(device: Any = None):
-    """A background thread's whole device read (device sync, side-stream copy, stream sync) with no capture recording.
-
-    Waits out every recording and every capture waiting to enter, then holds captures off until the body ends: a
-    capture that enters meanwhile waits for it. ``synchronize_outside_capture`` alone guards only the sync; the copy
-    and stream sync after it ran beside the first render's recording, which they invalidated on Windows (sm120).
-    Raises ``CaptureRefused`` before any CUDA call when a recording outlasts ``RETIRED_FLUSH_WAIT_S``: the caller
-    drops its read rather than break that recording. Under this thread's own hold or recording it reads at once."""
+    """Hold captures off for a background thread's whole device read (sync, side-stream copy, stream sync): a copy
+    beside a recording invalidated it on sm120 Windows. Raises ``CaptureRefused`` before any CUDA call when a
+    recording outlasts ``RETIRED_FLUSH_WAIT_S``, so the caller drops the read."""
     torch = _torch()
     if _OUTSIDE_LOCAL.recording or _OUTSIDE_LOCAL.lock_held or _OUTSIDE_LOCAL.device_held:
         _sync_device(torch, device)
@@ -1139,7 +1134,7 @@ _EXHAUSTED_LOGGED = False
 
 
 def _stream_capturing(stream: Any) -> Optional[bool]:
-    """Whether ``stream`` is in a stream capture (an invalidated one included); None when unreadable."""
+    """None when unreadable."""
     try:
         torch = _torch()
         with torch.cuda.stream(stream):
@@ -1149,17 +1144,13 @@ def _stream_capturing(stream: Any) -> Optional[bool]:
 
 
 def capture_stream_idle(stream: Any) -> bool:
-    """Before a capture begins on ``stream``: True when nothing records there yet. Only then may a failure of this
-    capture end the stream's capture (``retire_failed_capture(stream = ...)``): otherwise it is another one's."""
+    """Read before a capture begins: only then may its failure end the stream's capture, else it is another one's."""
     return stream is not None and _stream_capturing(stream) is False
 
 
 def end_open_capture(graph: Any, stream: Any) -> bool:
-    """End a failed recording that is still open on ``stream``; True when the stream no longer captures.
-
-    A capture_end that never reached cudaStreamEndCapture (another stream was current at the exit, or the exit was
-    skipped) leaves the stream capturing: every later launch on it, and every device sync, then fails with
-    cudaErrorStreamCapture*, so the eager retry fails too. The graph this hands back is discarded."""
+    """End a failed recording still open on ``stream`` (capture_end refused: another stream was current), else every
+    later launch and device sync fails. True when the stream no longer captures."""
     if stream is None:
         return False
     if not _stream_capturing(stream):
@@ -1173,9 +1164,8 @@ def end_open_capture(graph: Any, stream: Any) -> bool:
 
 
 def settle_after_failed_capture(device: Any = None) -> Optional[str]:
-    """After a failed recording, before its eager retry: a device sync and a launch that must complete, so an error
-    the recording left pending on this thread surfaces (and is cleared) here, not in the render. Returns why the card
-    still fails (the eager retry would fail the same way), else None. Never inside this thread's own recording."""
+    """Before the eager retry: surface and clear an error the failed recording left pending. Returns why the card
+    still fails, else None."""
     if recording_here():
         return None
     torch = _torch()
@@ -1188,11 +1178,9 @@ def settle_after_failed_capture(device: Any = None) -> Optional[str]:
             _sync_device(torch, device)
             del probe
             return None
-        except (
-            RuntimeError
-        ) as exc:  # CUDA errors: the first failing check clears a pending one; retry
+        except RuntimeError as exc:  # the first failing check clears a pending CUDA error
             last = exc
-        except Exception:  # noqa: BLE001 - not a CUDA failure (no probe possible here): nothing to settle
+        except Exception:  # noqa: BLE001
             return None
     text = str(last).splitlines()[0] if str(last) else ""
     return f"{type(last).__name__}: {text}"
@@ -1205,8 +1193,7 @@ def retire_failed_capture(
     stream: Any = None,
 ) -> None:
     """Caller must stop handing pool to captures; a recording begun elsewhere (already recording) is not ours to end, so only abandon our own.
-    ``stream``: the capture stream, passed only when ``capture_stream_idle`` held before this capture began; a recording
-    still open there is ended first (else the stream stays capturing and every eager retry fails)."""
+    ``stream``: passed only when ``capture_stream_idle`` held before the capture; a recording still open there is ended."""
     begun_elsewhere = exc is not None and "already recording" in str(exc)
     if stream is not None and not begun_elsewhere:
         end_open_capture(graph, stream)
@@ -2769,7 +2756,6 @@ class GraphedForward:
                 _restore_stream(stream_before)
                 if "already recording" not in str(exc):
                     _heal_generators()  # before anything eager draws from the CUDA RNG
-                    # An error the recording left pending must not fail the eager retry (0131: sm120 Windows).
                     unsettled = settle_after_failed_capture()
                     if unsettled is not None and self.logger is not None:
                         self.logger.warning(
@@ -3083,7 +3069,6 @@ class GraphedForward:
             if card is None:
                 card = torch.cuda.current_device()
             capture_stream = _capture_stream(card)
-            # Read before the recording: a failure may end only a capture this one began.
             own_stream = None
             try:
                 # _capturing hands back any retired pool first, so the no-flush re-record never records beside one.

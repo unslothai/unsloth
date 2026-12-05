@@ -693,8 +693,7 @@ class _Reader:
             return tensor.to("cpu")
         from .diffusion_cuda_graph import device_read_outside_capture
 
-        # The write runs beside the first render: the device sync, the copy and its stream sync all stay outside its
-        # CUDA graph capture (any of them inside one can invalidate it).
+        # The write runs beside the first render: keep the whole read outside its CUDA graph capture.
         with device_read_outside_capture(tensor.device):
             stream = self.streams.get(tensor.device.index)
             if stream is None:
