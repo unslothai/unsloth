@@ -105,6 +105,48 @@ def test_local_files_only_sizes_the_cached_snapshot(clean, tmp_path, layout):
     assert _bytes(auto, tensors) == 4 * 2**20
 
 
+_ADAPTER_KEY = "base_model.model.model.layers.0.mlp.up_proj.lora_A.weight"
+
+
+def test_local_files_only_sizes_a_cached_hub_adapter(clean, tmp_path):
+    """A PEFT adapter repo holds adapter_model.safetensors only: sized, not "could not size"."""
+    from safetensors.torch import save_file
+
+    _, _, auto = clean
+    cache = str(tmp_path / "cache")
+    base = os.path.join(cache, "models--org--adapter")
+    snap = os.path.join(base, "snapshots", "0" * 40)
+    os.makedirs(snap)
+    os.makedirs(os.path.join(base, "refs"))
+    with open(os.path.join(base, "refs", "main"), "w") as f:
+        f.write("0" * 40)
+    save_file({_ADAPTER_KEY: torch.zeros(4, 4096)}, os.path.join(snap, "adapter_model.safetensors"))
+    tensors = auto._checkpoint_tensors("org/adapter", cache_dir = cache, local_files_only = True)
+    assert [k for k, _, _ in tensors] == [_ADAPTER_KEY]
+
+
+def test_hub_adapter_is_sized_from_adapter_model(clean):
+    """get_safetensors_metadata refuses a repo without model.safetensors or its index."""
+    mp, _, auto = clean
+    import huggingface_hub
+
+    files = {"adapter_model.safetensors", "adapter_config.json"}
+
+    def file_exists(self, repo_id, filename, **kwargs):
+        return filename in files
+
+    mp.setattr(huggingface_hub.HfApi, "file_exists", file_exists)
+
+    def parse_safetensors_file_metadata(repo, filename, **kwargs):
+        assert (repo, filename) == ("org/adapter", "adapter_model.safetensors")
+        info = types.SimpleNamespace(dtype = "F32", shape = [4, 4096])
+        return types.SimpleNamespace(tensors = {_ADAPTER_KEY: info})
+
+    mp.setattr(huggingface_hub, "parse_safetensors_file_metadata", parse_safetensors_file_metadata)
+    tensors = auto._checkpoint_tensors("org/adapter")
+    assert [k for k, _, _ in tensors] == [_ADAPTER_KEY]
+
+
 def test_hub_subfolder_is_sized_from_its_index(clean, tmp_path):
     mp, _, auto = clean
     import huggingface_hub
