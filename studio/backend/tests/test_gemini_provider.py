@@ -445,11 +445,31 @@ def test_new_gemini_thinking_floor(monkeypatch, model, kwargs):
         "gemini-4-hydrogen",
         "gemini-4-pro",
         "gemini-4.1-flash",
+        # #21372: Google rejects presencePenalty on these; keep minimal thinking intact.
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
     ],
 )
 def test_new_gemini_rejects_presence_penalty(monkeypatch, model):
     body = _capture_body(monkeypatch, model = model, presence_penalty = 0.5)["body"]
     assert "presencePenalty" not in body["generationConfig"]
+
+
+def test_gemini_35_flash_still_forwards_presence_penalty(monkeypatch):
+    """Non-lite 3.5 Flash is not in the no-penalty set (#21372)."""
+    body = _capture_body(monkeypatch, model = "gemini-3.5-flash", presence_penalty = 0.5)["body"]
+    assert body["generationConfig"]["presencePenalty"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+)
+def test_gemini_no_penalty_models_keep_minimal_thinking(monkeypatch, model):
+    """Omitting presencePenalty must not coerce thinkingLevel minimal → low (#21372)."""
+    body = _capture_body(monkeypatch, model = model, reasoning_effort = "minimal")["body"]
+    assert body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "minimal"
 
 
 @pytest.mark.parametrize("requested,expected", [(8192, 4096), (1024, 1024)])
