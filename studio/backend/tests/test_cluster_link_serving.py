@@ -205,6 +205,21 @@ def test_removed_workers_are_skipped_and_their_relay_closed(relays, gone):
     assert sorted(relays.removed) == sorted(gone)
 
 
+def test_a_removed_last_worker_is_no_longer_reported_unreachable():
+    from core.inference import cluster_ux
+
+    cs.state()
+    cs.LINK_DROPPED["desk"] = "cannot reach node-a at 192.168.1.20:50070: Connect call failed"
+    assert "desk was not reachable" in cluster_ux.dropped_worker_notice()
+    # `unsloth cluster remove` on the only worker: nothing is paired, so no load refreshes the nodes.
+    FakeRegistry.peers = [peer("node-a", "desk", FP_A, removed = True)]
+    assert not cs.configured()
+    assert cluster_ux.dropped_worker_notice() is None
+    with pytest.raises(cs.ClusterConfigError):
+        cs.load_nodes(verify = False)
+    assert not cs.LINK_DROPPED
+
+
 def test_a_worker_without_an_address_is_dropped_with_a_reason():
     FakeRegistry.peers = [peer("node-a", "desk", FP_A, addrs = ())]
     with pytest.raises(cs.ClusterConfigError, match = "desk: no known address"):
@@ -541,6 +556,24 @@ def test_native_tls_falls_back_to_the_relay_never_plaintext(
     assert node.transport == "link" and node.endpoint.startswith("127.0.0.1:")
     assert (calls["native"], calls["close"]) == (asked, closed)
     assert "node-a" not in cs._NATIVE
+
+
+def test_a_live_native_session_is_not_dialled_again(monkeypatch, relays):
+    calls = _offer_native(monkeypatch, relays)
+    cs.load_nodes()
+    # The worker now serves this master on its TLS port. Its rpc-server takes one client and listens
+    # with a backlog of 1: every further dial waits in that queue, and the third one times out.
+    relays.statuses["node-a"]["busy"] = True
+    relays.statuses["node-a"]["native"]["active"] = True
+    for _ in range(3):
+        node = {n.node_id: n for n in cs.load_nodes()}["node-a"]
+        assert node.transport == "native_tls"
+    assert calls["dialled"] == [("192.168.1.20", 50053)]
+    assert calls["close"] == []
+    # A worker that left native mode (its agent restarted) is dialled again.
+    relays.statuses["node-a"]["native"]["active"] = False
+    cs.load_nodes()
+    assert calls["dialled"] == [("192.168.1.20", 50053)] * 2
 
 
 def test_the_tls_port_is_dialled_for_real(monkeypatch):

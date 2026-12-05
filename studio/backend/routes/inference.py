@@ -18401,11 +18401,11 @@ def _with_load_warning(response, warning: Optional[str]):
     )
 
 
-def _with_cluster_summary(response):
+def _with_cluster_summary(response, request = None):
     """Name the machines a split load landed on, for the loaded toast."""
     if not isinstance(response, LoadResponse):
         return response
-    summary = _cluster_ux("split_summary")
+    summary = _cluster_ux("split_summary", request)
     return response.model_copy(update = {"cluster_summary": summary}) if summary else response
 
 
@@ -18571,7 +18571,7 @@ async def _run_tracked_load_model_impl(
             note_model_unloaded()
             raise HTTPException(status_code = 409, detail = "Model load cancelled")
         # After after_load: it drops a split the launched server does not carry.
-        response = _with_cluster_summary(response)
+        response = _with_cluster_summary(response, request)
         response = _with_token_rejected_warning(response, token_rejections)
         _remember_hub_access_warning(response, token_rejections)
         return response

@@ -1211,6 +1211,11 @@ def _go_native(relays: Any, peer: Any, status: Dict[str, Any], host: str) -> Opt
         port = 0
     if not 0 < port < 65536:
         return None
+    if offer.get("active") and _NATIVE.get(peer.node_id) == port:
+        # Dialled when this grant was made. The worker's rpc-server takes one client and queues the
+        # rest (backlog 1): dials during a live session pile up until one times out, and closing
+        # the grant for that would cut the session.
+        return port
     if not _native_port_open(host, port):
         # A firewall in front of the TLS port must not cost a worker whose relay works.
         logger.info(
@@ -1301,6 +1306,7 @@ def _link_nodes(verify: bool = True) -> List[Node]:
     for node_id in set(_UNVERIFIED) - {p.node_id for p in workers}:
         _UNVERIFIED.pop(node_id, None)
     if not workers:
+        LINK_DROPPED.clear()  # nobody is paired, so nobody is left out
         return []
     from studio.cluster_link import AGENT_PORT_DEFAULT
 

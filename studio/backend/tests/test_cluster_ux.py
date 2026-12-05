@@ -62,6 +62,17 @@ def test_a_pass_through_load_does_not_claim_the_served_split(monkeypatch, bypass
     assert cluster_ux.split_summary() is None
 
 
+def test_an_alongside_load_response_does_not_claim_the_served_split(monkeypatch):
+    backend = _loaded_split(monkeypatch)
+    alongside = _request(model_path = "/models/other.gguf", alongside = True)
+    run(ss.before_load(alongside, 4))
+    # after_load clears the pass-through flag and keeps the served split's plan.
+    run(ss.after_load(backend, 4))
+    response = routes.LoadResponse.model_construct(cluster_summary = None)
+    assert routes._with_cluster_summary(response, alongside).cluster_summary is None
+    assert routes._with_cluster_summary(response, _request()).cluster_summary == _SPLIT
+
+
 def test_lost_connection_names_the_workers_of_the_split(monkeypatch):
     assert routes._friendly_error(httpx.ReadError("gone")) == routes._LOST_CONNECTION_MSG
     _loaded_split(monkeypatch)

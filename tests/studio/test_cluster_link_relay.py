@@ -632,6 +632,17 @@ def test_the_rpc_port_lock_admits_one_holder_at_a_time():
     agent_mod._unlock(agent_mod._lock_rpc_port(50999))  # free again once released
 
 
+def test_a_taken_native_port_names_its_own_flag():
+    held = agent_mod._lock_rpc_port(50997)
+    try:
+        with pytest.raises(RuntimeError, match = "different --rpc-port"):
+            agent_mod._lock_rpc_port(50997)
+        with pytest.raises(RuntimeError, match = "different --native-port"):
+            agent_mod._lock_rpc_port(50997, "--native-port")
+    finally:
+        agent_mod._unlock(held)
+
+
 @_SKIP_NT
 def test_an_rpc_server_left_on_another_port_is_reaped_but_never_a_foreign_process(tmp_path, procs):
     # A killed agent (no PDEATHSIG) left its rpc-server; the next agent starts on another --rpc-port.

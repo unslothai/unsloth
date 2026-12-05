@@ -115,7 +115,7 @@ def _die_with_agent_launch() -> Tuple[List[str], Optional[Callable[[], None]]]:
     return [], None
 
 
-def _lock_rpc_port(port: int) -> int:
+def _lock_rpc_port(port: int, flag: str = "--rpc-port") -> int:
     fd = os.open(str(run_dir() / f"rpc-server-{port}.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         lock_fd(fd, blocking = False)
@@ -123,7 +123,7 @@ def _lock_rpc_port(port: int) -> int:
         os.close(fd)
         raise RuntimeError(
             f"another `unsloth worker` already runs ggml-rpc-server on port {port}; stop it or "
-            "start this one with a different --rpc-port"
+            f"start this one with a different {flag}"
         ) from None
     return fd
 
@@ -334,7 +334,7 @@ class Agent:
                     wanted and await asyncio.to_thread(native.binary_supports_tls, self.rpc_binary)
                 )
                 if self.native_available:
-                    self._native_port_lock = _lock_rpc_port(self.native_port)
+                    self._native_port_lock = _lock_rpc_port(self.native_port, "--native-port")
                     native.write_allowlist(native.allowlist_path(self.native_port), [])
                 self._reap_stale_rpc()
             except (RuntimeError, OSError):
