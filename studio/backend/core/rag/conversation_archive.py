@@ -168,6 +168,16 @@ def _text_of(content, *, include_tool_calls: bool = False) -> str:
     return "" if content is None else str(content)
 
 
+def _dropped_answer_copy(message: dict) -> str:
+    """The thought of a reasoning-only reply whose answer copy was emptied for replay: what the user was shown."""
+    if message.get("role") != "assistant" or message.get("tool_calls"):
+        return ""
+    if message.get("content") not in ("", None):
+        return ""
+    reasoning = message.get("reasoning_content")
+    return reasoning if isinstance(reasoning, str) else ""
+
+
 def _probe_text(message: dict) -> str:
     """Matches render_turn's order: text after a tool call flushes the pending calls first."""
     chunks: list[str] = []
@@ -219,11 +229,7 @@ def _probe_text(message: dict) -> str:
             if value:
                 calls.append(str(value))
     flush()
-    text = "\n".join(chunks)
-    if not text.strip() and message.get("role") == "assistant" and not message.get("tool_calls"):
-        # Same fallback as _render_turn, so a dropped answer copy stays on the live branch.
-        return str(message.get("reasoning_content") or "")
-    return text
+    return "\n".join(chunks) or _dropped_answer_copy(message)
 
 
 def _is_injected(message: dict) -> bool:
@@ -260,9 +266,8 @@ def _render_turn(group: list[dict]) -> tuple[str, str | None]:
             continue
         text = _text_of(message.get("content")).strip()
         calls = message.get("tool_calls") or []
-        if not text and not calls and role == "assistant":
-            # A reasoning-only reply whose answer copy was dropped for replay; the thought is what was shown.
-            text = str(message.get("reasoning_content") or "").strip()
+        if not text:
+            text = _dropped_answer_copy(message).strip()
         if calls:
             # Index bounded tool arguments, not names: the command run is searchable, as is assistant text.
             for call in calls:
@@ -1702,7 +1707,8 @@ def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict
     """Splits stored tool-call parts into wire form; pass sanitise_assistant=False for request messages."""
     wire: list[dict] = []
     for message in messages:
-        content = with_attachments(message)
+        # Matched against stored rows, which keep the answer copy the request dropped.
+        content = _dropped_answer_copy(message) or with_attachments(message)
         parts = content if isinstance(content, list) else None
         # Drop reasoning parts: _probe_text would render them inline and the turn matches no seat.
         if parts is not None and any(

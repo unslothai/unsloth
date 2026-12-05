@@ -325,3 +325,40 @@ def test_the_archived_thought_stays_on_the_live_branch():
     ]
     document = [{"text": render_turn(group)}]
     assert _document_matches_one_run(document, branch_message_texts(group), len(group))
+
+
+def test_a_dropped_copy_keeps_its_rows_compaction_boundary():
+    # Stored rows keep the copy; the request's emptied answer must still find its row.
+    checkpoint = {"fits": True, "checkpoint": True, "boundary_messages": 2}
+    stored = [
+        {"id": "u1", "parentId": None, "role": "user", "content": "q1"},
+        {"id": "a1", "parentId": "u1", "role": "assistant", "content": "Done."},
+        {"id": "u2", "parentId": "a1", "role": "user", "content": "q2"},
+        {
+            "id": "a2",
+            "parentId": "u2",
+            "role": "assistant",
+            "content": [
+                {"type": "reasoning", "text": _THOUGHT},
+                {"type": "text", "text": _THOUGHT},
+            ],
+            "metadata": {"custom": {"contextTruncation": checkpoint}},
+        },
+    ]
+    branch = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "Done."},
+        {"role": "user", "content": "q2"},
+        {"role": "assistant", "content": _THOUGHT, "reasoning_content": _THOUGHT},
+        {"role": "user", "content": "q3"},
+    ]
+    assert [s.recorded for s in llama_cpp._compaction_branch_states(stored, branch)] == [2]
+    cleaned = llama_cpp._drop_promoted_thought_echo(branch)
+    assert cleaned[3]["content"] == ""
+    assert [s.recorded for s in llama_cpp._compaction_branch_states(stored, cleaned)] == [2]
+
+
+def test_a_dropped_copy_anchors_where_the_copy_did():
+    turn = {"role": "assistant", "content": _THOUGHT, "reasoning_content": _THOUGHT}
+    cleaned = llama_cpp._drop_promoted_thought_echo([turn, {"role": "user", "content": "r"}])[0]
+    assert llama_cpp._anchor_text(cleaned) == llama_cpp._anchor_text(turn) != ""

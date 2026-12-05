@@ -1760,6 +1760,9 @@ _ANCHOR_TEXT_CHARS = 200
 def _anchor_text(message: dict) -> str:
     """Tool-call messages have empty content, so fall back to tool_calls; otherwise the rebase silently fails and evicts a live message per deleted one."""
     text = _archive_message_text(message.get("content"))
+    if not text and not message.get("tool_calls") and message.get("content") in ("", None):
+        # A dropped answer copy anchors on its thought, as it did before the copy was dropped.
+        text = _archive_message_text(message.get("reasoning_content") or "")
     if text:
         return text[:_ANCHOR_TEXT_CHARS]
     parts = []
