@@ -16,7 +16,8 @@ the graph and its StaticCache are kept for the next call of the same batch (keep
 UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING=1), a returned or caller-owned cache, and parameter / adapter / quant
 changes drop them. UNSLOTH_DECODE_GENERIC_GRAPHS=0
 disables; _VALIDATE_ALL=1 checks every replay (debug); batches over UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ
-(64) decode eagerly; UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP=0 drops graphs at the end of every call."""
+(64) decode eagerly; UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP=0 drops graphs at the end of every call;
+UNSLOTH_DECODE_SLIDING_RING=0 keeps transformers' rolling full sliding window (see _ring_update)."""
 
 import collections
 import collections.abc
@@ -817,6 +818,8 @@ class _State:
         self.active = False
         self.unreplayed = 0
         self.call_stop = None
+        # Sliding layers this call writes as a ring (_enable_ring); put back in order by end().
+        self.ring_layers = []
 
     def clear(self):
         self.graphs.clear()
@@ -870,6 +873,8 @@ def begin(model):
     state.active = True
     state.unreplayed = 0
     state.call_stop = None
+    _unrotate_layers(state)
+    _ring_scope(True)
     if state.hook is not None:
         # Only needed between calls: no per-step hook while this call decodes.
         state.hook.remove()
@@ -885,6 +890,11 @@ def end(model, keep = False):
     if state is None:
         return
     state.active = False
+    try:
+        # A returned, caller-owned or kept cache leaves the call in position order.
+        _unrotate_layers(state)
+    finally:
+        _ring_scope(False)
     cache = model.__dict__.pop("_unsloth_generic_call_cache", None)
     length = model.__dict__.pop("_unsloth_generic_call_len", None)
     if (
@@ -1414,9 +1424,12 @@ def _window_fills(cache, q_len):
 
 
 def _window_state(cache):
-    """Per sliding layer: whether its window is full (it rolls) or still filling (writes at the counter)."""
+    """Per sliding layer: whether its window is full (it rolls, or "ring": written in place, _ring_update)
+    or still filling (writes at the counter)."""
     return tuple(
-        _host_counter(layer) >= layer.max_cache_len
+        "ring"
+        if _ring_on(layer, _host_counter(layer))
+        else _host_counter(layer) >= layer.max_cache_len
         for layer in cache.layers
         if type(layer) in _SLIDING_LAYERS
     )
@@ -1513,6 +1526,130 @@ def _graphable_rolls():
             cls.update = original
 
 
+# A full static sliding window as a ring: each one-token step writes its row over the oldest slot at a device
+# index and advances it (O(1) rows), where transformers rolls the whole window by one and copies it back (two
+# full-window copies per K and V per layer per token). Attention over a full window is order-free here: keys
+# carry their rotary position from before caching, and the mask admits every slot once the window lies past
+# the prompt (prompt padding is the only masked position a decode step can reach), so a ring starts at
+# _RING_FROM = prompt length + window; it is not used for chunked attention (positional mask inside the window).
+# Results equal the rolled cache up to summation order. Any other step (multi-token, filling) and the end of the
+# call put the window back in position order first, so transformers and callers only ever see an ordered cache.
+_RING_FROM = "_unsloth_ring_from"
+_RING = "_unsloth_ring"
+_RING_LOCK = threading.Lock()
+_RING_PATCHED = []
+_RING_USERS = [0]
+
+
+def _ring_wanted():
+    return os.environ.get("UNSLOTH_DECODE_SLIDING_RING", "1") != "0"
+
+
+def _ring_on(layer, count):
+    start = layer.__dict__.get(_RING_FROM)
+    return type(start) is int and type(count) is int and count >= start
+
+
+def _unrotate(layer):
+    """Back to position order (slot 0 oldest) and the ring index to 0; device ops only."""
+    ring = layer.__dict__.get(_RING)
+    if not isinstance(ring, torch.Tensor):
+        return
+    for t in (getattr(layer, "keys", None), getattr(layer, "values", None)):
+        if isinstance(t, torch.Tensor) and t.dim() == 4:
+            size = t.shape[-2]
+            order = torch.remainder(torch.arange(size, device = t.device) + ring, size)
+            t.copy_(t.index_select(-2, order))
+    ring.zero_()
+
+
+def _unrotate_layers(state):
+    layers, state.ring_layers = state.ring_layers, []
+    for layer in layers:
+        layer.__dict__.pop(_RING_FROM, None)
+        _unrotate(layer)
+
+
+def _ring_update(original, counter):
+    graphable = _graphable_update(original, counter)
+
+    def update(self, key_states, value_states, *args, **kwargs):
+        count = self.__dict__.get(counter)
+        ring = self.__dict__.get(_RING)
+        if isinstance(ring, torch.Tensor) and _ring_on(self, count):
+            if key_states.shape[-2] == 1 and getattr(self, "is_initialized", False):
+                self.__dict__[counter] = count + 1
+                self.keys.index_copy_(2, ring, key_states)
+                self.values.index_copy_(2, ring, value_states)
+                ring.add_(1).remainder_(self.max_cache_len)
+                return self.keys, self.values
+            # transformers' multi-token full-window step reads the window in position order.
+            _unrotate(self)
+        return graphable(self, key_states, value_states, *args, **kwargs)
+
+    update._unsloth_graphable_roll = True
+    update._unsloth_ring = True
+    return update
+
+
+def _ring_scope(enter):
+    """Rolling sliding classes take _ring_update while any generate() call is in its graph scope."""
+    with _RING_LOCK:
+        if enter:
+            _RING_USERS[0] += 1
+            if _RING_USERS[0] > 1 or not _ring_wanted():
+                return
+            for cls, counter in _rolling_classes():
+                original = cls.__dict__.get("update")
+                if original is None or getattr(original, "_unsloth_graphable_roll", False):
+                    continue
+                cls.update = _ring_update(original, counter)
+                _RING_PATCHED.append((cls, original))
+            return
+        _RING_USERS[0] = max(_RING_USERS[0] - 1, 0)
+        if _RING_USERS[0] == 0:
+            while _RING_PATCHED:
+                cls, original = _RING_PATCHED.pop()
+                cls.update = original
+
+
+def _ring_model_ok(model):
+    config = getattr(model, "config", None)
+    if config is None:
+        return False
+    try:
+        config = config.get_text_config()
+    except Exception:
+        pass
+    if getattr(config, "attention_chunk_size", None) is not None:
+        return False
+    return "chunked_attention" not in (getattr(config, "layer_types", None) or ())
+
+
+def _enable_ring(state, model, cache, kwargs):
+    """First decode step of a call: its rolling sliding layers become rings past prompt + window."""
+    if not _RING_PATCHED or not _ring_model_ok(model):
+        return
+    mask = kwargs.get("attention_mask")
+    if isinstance(mask, torch.Tensor) and mask.dim() != 2:
+        # A caller-built mask may mask any slot.
+        return
+    patched = {cls for cls, _ in _RING_PATCHED}
+    for layer in cache.layers:
+        if type(layer) not in patched or not getattr(layer, "is_initialized", False):
+            continue
+        count = _host_counter(layer)
+        keys = getattr(layer, "keys", None)
+        if count is None or not isinstance(keys, torch.Tensor) or keys.dim() != 4:
+            continue
+        ring = layer.__dict__.get(_RING)
+        if not isinstance(ring, torch.Tensor) or ring.device != keys.device:
+            with G._no_inference_tensors():
+                ring = layer.__dict__[_RING] = torch.zeros(1, dtype = torch.long, device = keys.device)
+        layer.__dict__[_RING_FROM] = count + layer.max_cache_len
+        state.ring_layers.append(layer)
+
+
 def _host_state(cache):
     """Non-tensor scalar attributes of the cache and its layers."""
     out = []
@@ -1556,6 +1693,14 @@ def _snapshot(cache, rows = True):
                 # A transformers rolling layer's one-token step drops slot 0 and shifts the rest down by one:
                 # keeping slot 0 undoes it with one layer's temporary, not a copy of every window held at once.
                 rolls = type(layer) in rolling
+                ring = layer.__dict__.get(_RING)
+                if isinstance(ring, torch.Tensor) and _ring_on(layer, count):
+                    # A ring step writes one row at the ring index and advances it.
+                    saved = ring.clone()
+                    for t in (layer.keys, layer.values):
+                        device.append((t, (saved, t.index_select(-2, saved)), "ring"))
+                    device.append((ring, saved, False))
+                    continue
                 for t in (getattr(layer, "keys", None), getattr(layer, "values", None)):
                     if isinstance(t, torch.Tensor):
                         one = rolls and t.dim() == 4
@@ -1568,7 +1713,9 @@ def _restore(snapshot):
     for layer, name, value in host:
         layer.__dict__[name] = value
     for live, saved, rolled in device:
-        if rolled:
+        if rolled == "ring":
+            live.index_copy_(-2, saved[0], saved[1])
+        elif rolled:
             live.copy_(torch.cat((saved, live[..., :-1, :]), dim = -2))
         else:
             live.copy_(saved)
@@ -2034,6 +2181,8 @@ def decode_step(
     reason = _cache_reason(full_cache)
     cache = _self_attention_cache(full_cache)
     cross = _cross_attention_layers(full_cache)
+    if state.step == 1 and reason is None and cache is not None:
+        _enable_ring(state, model, cache, kwargs)
     if reason is None:
         reason = _window_reason(cache, 1)
     if reason is None and KV.needs_growth(cache, 1):
