@@ -522,6 +522,19 @@ def test_deeply_nested_yaml_is_a_400_not_a_500(client):
     assert response.status_code == 400, response.text
 
 
+# 500 groups overflow re's parser; 400 pass it and overflow regex's, which does the scoring.
+@pytest.mark.parametrize("depth", [400, 500])
+def test_deeply_nested_regex_groups_are_a_400_not_a_500(client, depth):
+    pattern = "(" * depth + "a" + ")" * depth
+    assert len(pattern) < rewards.MAX_PATTERN_CHARS
+    raw = _md("deep", f"type: regex\npattern: '{pattern}'")
+    with pytest.raises(rewards.RewardError, match = "nested too deeply"):
+        rewards.parse_reward_markdown(raw)
+    assert client.post("/api/rewards", json = {"markdown": raw}).status_code == 400
+    preview = {"rewards": [{"markdown": raw}], "completion": "a"}
+    assert client.post("/api/rewards/preview", json = preview).status_code == 400
+
+
 def test_a_currency_sign_does_not_cost_a_correct_answer(user_root):
     specs = {r["name"]: r for r in rewards.list_rewards()}
     numeric, exact = specs["numeric-close"]["rule"], specs["exact-answer"]["rule"]
