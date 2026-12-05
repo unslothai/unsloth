@@ -1039,7 +1039,7 @@ class UnslothTrainer:
         if not self._offload_layers:
             return {}
         # A fixed count loads to host only onto one card (core raises on a multi-GPU map); get_peft_model swaps it there.
-        # A DDP rank's map is pinned to its own card by Core (prepare_device_map), so every rank loads to host alike.
+        # Under DDP Core pins each rank's map to its own card (prepare_device_map).
         if (
             self._offload_layers != "auto"
             and device_map in ("unsloth_balanced", "balanced")

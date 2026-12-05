@@ -222,7 +222,6 @@ def detect_host(max_age_s: float = 5.0) -> dict:
         "pins_gpu_ids": _mask_takes_gpu_ids(),
         "transformers": _transformers_version(),
         "torch": _torch_version(),
-        # DDP + offload_layers streams one host copy per rank (Core's parallel_auto._offload_plan).
         "host_available_gb": _host_available_gb(),
     }
     with _HOST_LOCK:
@@ -685,9 +684,7 @@ def _offload_layers(request: dict):
 
 
 def _offload_refusal(mode: str, sizes: Optional[dict] = None) -> Optional[str]:
-    """Why `mode` cannot stream layers from host RAM. Every DDP rank swaps the same layers (Core's
-    _block_swap_for_trainer_backend keeps them out of DDP's sync); FSDP2 and expert parallel refuse block swap
-    (Core's RULES) and no tensor / pipeline / context parallel run has swapped layers yet."""
+    """Why `mode` cannot stream layers from host RAM: only DDP can (Core's RULES refuse FSDP2 / EP block swap)."""
     if mode == DDP:
         return None
     if mode == CUSTOM and sizes is not None:
@@ -1072,8 +1069,7 @@ def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tupl
     return (ep, round(ep_need, 2)) if _fits(ep_need, gpus) else (None, None)
 
 
-# Core's parallel_auto streamed-DDP limits: at most half the weights over the budget, host RAM per rank 1.5x the
-# streamed bytes plus 4 GiB.
+# Core's parallel_auto streamed-DDP limits.
 _OFFLOAD_MAX_SHARE = 0.5
 _OFFLOAD_HOST_FACTOR = 1.5
 _OFFLOAD_HOST_RESERVE_GB = 4.0
@@ -1293,9 +1289,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         world = len(gpus)
         largest = max(gpus, key = lambda g: (g["free_gb"], -g["index"]))
         if offload is not None:
-            # Core's UNSLOTH_PARALLEL=auto with offload_layers (parallel_auto.py): a count takes DDP, as FSDP2
-            # refuses block swap; "auto" takes DDP when the model fits, or when at most half its weights stream
-            # from host RAM and the host holds one streamed copy per rank. Otherwise one process, as before.
+            # Mirrors Core's parallel_auto._offload_plan; otherwise one process, as before.
             ddp = bool(core.get(DDP)) and model.get("mode") != "full"
             if ddp:
                 try:
