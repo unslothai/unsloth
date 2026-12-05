@@ -533,6 +533,7 @@ def test_the_spilled_context_never_costs_the_ubatch_raise(
 def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
 ):
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # The cache serves the experts the larger compute buffer evicts, so neither gives way.
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
     for sub in ("off", "auto"):
@@ -568,6 +569,7 @@ def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_ho
 def test_the_raise_is_priced_at_the_loads_own_context(
     tmp_path, _moe_cache_host, monkeypatch, n_ctx, ubatch
 ):
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # Qwen4's context scratch grows with micro-batch x context (about 6 bytes per pair): at a 1M
     # context the 2048 buffer leaves no room for the dense weights, at the Auto context it fits.
     monkeypatch.setattr(
@@ -577,3 +579,194 @@ def test_the_raise_is_priced_at_the_loads_own_context(
     )
     _backend, cmd = _spilled_moe(tmp_path, n_ctx = n_ctx)
     assert placement._ubatch_values(cmd) == ubatch, cmd
+
+
+@pytest.mark.parametrize(
+    "before, after, floor_applies, serves",
+    [
+        (0.82, 0.42, False, True),
+        (0.82, 0.40, False, False),
+        # A raise crossing a spilled MTP head's floor is refused; one starting below it is not.
+        (0.82, 0.42, True, False),
+        (0.69, 0.48, True, False),
+        (0.90, 0.60, True, True),
+        (0.45, 0.30, True, True),
+        (None, 0.5, True, False),
+        (0.8, None, False, False),
+    ],
+)
+def test_the_cache_serves_a_raise_only_while_the_drafter_stays(
+    monkeypatch, before, after, floor_applies, serves
+):
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
+    assert (
+        lc._moe_cache_serves_raise_share(before, after, mtp_floor_applies = floor_applies) is serves
+    )
+
+
+def _spilled_mtp_moe(
+    tmp_path,
+    *,
+    identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+    **load_kwargs,
+):
+    backend, gguf = placement._moe_backend(tmp_path, size_gib = 33, memory = [(0, 19_000, 32_000)])
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+        backend._nextn_predict_layers = 1
+        backend._n_kv_heads = 4
+        backend._n_heads = 24
+        backend._embedding_length = 2048
+        backend._kv_key_length = 256
+        backend._kv_value_length = 256
+        backend._full_attention_interval = 4
+        backend._ssm_inner_size = 4096
+        backend._ssm_state_size = 128
+        backend._ssm_group_count = 16
+        backend._ssm_conv_kernel = 4
+
+    backend._read_gguf_metadata = read_qwen4exp
+    backend._context_length = 1048576
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
+    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._gguf_tensor_scan = lambda _path: ("qwen4exp", dict(_TABLE_TENSORS), 20 * GIB)
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(placement._CACHE_CAPS_ON)
+    caps.update(
+        {
+            "mtp_token": "draft-mtp",
+            "spec_draft_n_max_flag": "--spec-draft-n-max",
+            "supports_fit_target": True,
+        }
+    )
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    load_kwargs.setdefault("n_ctx", 32768)
+    cmd = placement._launch(backend, gguf, model_identifier = identifier, **load_kwargs)["cmd"]
+    return backend, cmd
+
+
+@pytest.mark.parametrize(
+    "load_kwargs, ubatch",
+    [
+        # Full raise drops the resident share 69% -> 48%, under the 50% floor: the smaller 1536 stays.
+        (dict(), "1536"),
+        (dict(speculative_type = "off"), "2048"),
+        (dict(spec_draft_n_max = 2), "2048"),
+        (dict(extra_args = ["--spec-draft-n-max", "1"]), "2048"),
+        (dict(identifier = "unsloth/Qwen3.8-Flash-Next-GGUF"), "2048"),
+    ],
+    ids = ["auto_mtp", "spec_off", "named_depth", "extras_depth", "not_qwen4"],
+)
+def test_a_cache_served_raise_never_drops_a_spilled_mtp_head(
+    tmp_path, _moe_cache_host, monkeypatch, load_kwargs, ubatch
+):
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
+    placement._ubatch_sized_compute_buffer(monkeypatch, 4.0)
+    _backend, cmd = _spilled_mtp_moe(tmp_path, **load_kwargs)
+    assert placement._has_moe_cache(cmd), cmd
+    assert placement._ubatch_values(cmd) == [ubatch], cmd
+
+
+@pytest.mark.parametrize(
+    "head_gib, spill_ub, resident",
+    [
+        # Without draft-mtp the head's blocks never load, so Auto drops the drafter for a full fit.
+        (2, "auto", True),
+        (2, "off", True),
+        (0, "auto", False),
+    ],
+    ids = ["head_freed", "head_freed_no_raise", "no_head_bytes"],
+)
+def test_a_qwen4_drafter_gives_way_to_a_full_fit(
+    tmp_path, _moe_cache_host, monkeypatch, head_gib, spill_ub, resident
+):
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_unloaded_nextn_bytes",
+        lambda self, _path, experts_only = False: int(head_gib * GIB * (0.9 if experts_only else 1)),
+    )
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", spill_ub)
+    real = placement._moe_backend
+    monkeypatch.setattr(
+        placement,
+        "_moe_backend",
+        lambda tmp_path, *, size_gib, memory, moe = True: real(
+            tmp_path, size_gib = size_gib, memory = [(0, 28_000, 48_000)], moe = moe
+        ),
+    )
+    _backend, cmd = _spilled_mtp_moe(tmp_path)
+    if resident:
+        assert _flag(cmd, "--fit") == "off", cmd
+        assert _flag(cmd, "--spec-type") != "draft-mtp", cmd
+        assert not placement._has_moe_cache(cmd), cmd
+        assert placement._ubatch_values(cmd) == (["1536"] if spill_ub == "auto" else []), cmd
+    else:
+        assert _flag(cmd, "--fit") == "on", cmd
+        assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+        assert _flag(cmd, "--spec-draft-n-max") == "1", cmd
+
+
+@pytest.mark.parametrize(
+    "free_mib, spec, n_max, ubatch",
+    [
+        # ~44%: the head stands down before the raise is priced, so the full 2048 is served.
+        (14_000, "none", None, "2048"),
+        (16_000, "draft-mtp", "1", "1536"),
+    ],
+    ids = ["below_floor", "above_floor"],
+)
+def test_a_spilled_qwen4_head_is_decided_before_the_raise(
+    tmp_path, _moe_cache_host, monkeypatch, free_mib, spec, n_max, ubatch
+):
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
+    placement._ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    real = placement._moe_backend
+    monkeypatch.setattr(
+        placement,
+        "_moe_backend",
+        lambda tmp_path, *, size_gib, memory, moe = True: real(
+            tmp_path, size_gib = size_gib, memory = [(0, free_mib, 32_000)], moe = moe
+        ),
+    )
+    _backend, cmd = _spilled_mtp_moe(tmp_path)
+    assert _flag(cmd, "--spec-type") == spec, cmd
+    assert _flag(cmd, "--spec-draft-n-max") == n_max, cmd
+    assert placement._ubatch_values(cmd) == [ubatch], cmd
+    assert placement._has_moe_cache(cmd), cmd
+
+
+def test_studios_spill_rule_values():
+    assert lc._MOE_SPILL_CACHE_MIN_KEPT == 1 - lc._MOE_SPILL_UB_MAX_RESIDENT_LOSS
+    assert lc._SPILLED_MOE_MTP_MIN_RESIDENT_SHARE <= 0.32
+    assert lc._moe_cache_serves_raise_share(0.82, 0.42) is False
+    assert lc._moe_cache_serves_raise_share(0.82, 0.75) is True
+
+
+@pytest.mark.parametrize("spill_ub, ubatch", [("auto", "1536"), ("on", "2048")])
+def test_a_raise_the_residency_rule_allows_still_keeps_a_spilled_mtp_head(
+    tmp_path, _moe_cache_host, monkeypatch, spill_ub, ubatch
+):
+    # Full raise lands at ~49%, under the 50% floor: Auto keeps the head and 1536; forced 'on' keeps 2048.
+    monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE", 0.5)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", spill_ub)
+    placement._ubatch_sized_compute_buffer(monkeypatch, 0.3)
+    real = placement._moe_backend
+    monkeypatch.setattr(
+        placement,
+        "_moe_backend",
+        lambda tmp_path, *, size_gib, memory, moe = True: real(
+            tmp_path, size_gib = size_gib, memory = [(0, 15_500, 32_000)], moe = moe
+        ),
+    )
+    _backend, cmd = _spilled_mtp_moe(tmp_path)
+    assert placement._ubatch_values(cmd) == [ubatch], cmd
+    if spill_ub == "auto":
+        assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+        assert _flag(cmd, "--spec-draft-n-max") == "1", cmd
