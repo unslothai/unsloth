@@ -1115,6 +1115,14 @@ def _fsdp2_cpu_offload_fit(model: dict, host: dict, gpus: list) -> Optional[dict
     fixed = shard - states
     if states <= 0 or fixed < 0:
         return None
+    sm = _sm(gpus) if any(g.get("sm") is not None for g in gpus) else host.get("sm")
+    if host.get("device") != "rocm" and (sm is None or sm < 8):
+        # No bfloat16: Core upcasts full fine-tuning weights to float32 (models/vision.py "Float16 full finetuning
+        # uses more memory"), so weights and gradients cost twice the 16-bit estimate.
+        weights = model.get("weights_gb")
+        if not isinstance(weights, (int, float)) or weights <= 0:
+            return None
+        states += 2 * weights / world
     free = min(g["free_gb"] for g in gpus)
     budget = _fsdp2_offload_fraction() * free
     held = states - budget

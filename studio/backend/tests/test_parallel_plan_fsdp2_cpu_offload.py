@@ -38,6 +38,7 @@ def _host(
     ram = 64.0,
     free = 14.5,
     fsdp2 = True,
+    sm = 8,
 ):
     return {
         "platform": "linux",
@@ -45,11 +46,12 @@ def _host(
         "distributed_backend": "nccl",
         "multi_process_reason": None,
         "gpus": [
-            {"index": i, "name": "Tesla T4", "total_gb": 14.7, "free_gb": free} for i in range(n)
+            {"index": i, "name": "GPU", "total_gb": 14.7, "free_gb": free, "sm": sm}
+            for i in range(n)
         ],
         "core": {"ddp": True, "fsdp2": fsdp2, "tp": True, "pp": True, "cp": True, "ep": True},
         "torch": (2, 9),
-        "sm": 7,
+        "sm": sm,
         "transformers": (5, 0),
         "host_available_gb": ram,
     }
@@ -75,7 +77,7 @@ def _model(
     }
 
 
-# 2x T4 at 14.5 GB free: need 30 = 28 GB of weights, gradients and optimizer state + 2 GB per GPU, so a shard is
+# 2 bfloat16 GPUs at 14.5 GB free: need 30 = 28 GB of weights, gradients and optimizer state + 2 GB per GPU, so a shard is
 # 14 + 2 = 16 GB (over 0.9 x 14.5). Core keeps 0.6 x 14.5 = 8.7 GB of shards per GPU: 5.3 GB per GPU on host, and
 # host RAM must hold 2 x (1.5 x 5.3 + 4) = 23.9 GB.
 _BIG = (30.0, 16.0)
@@ -90,6 +92,18 @@ def test_auto_plans_fsdp2_cpu_offload_when_shards_do_not_fit():
     assert any("host RAM" in note for note in plan["notes"]), plan
     # The panel's per-GPU figure is what stays on the GPU: 2 GB + the 8.7 GB budget.
     assert plan["estimate"]["per_gpu_gb"]["fsdp2"] == pytest.approx(10.7), plan
+
+
+def test_float16_gpus_charge_float32_weights_and_gradients():
+    # No bfloat16 (T4): Core trains full fine-tuning in float32, so 2 x 7.5 GB more over 2 GPUs: 21.5 GB per GPU,
+    # 12.8 GB of it on host, so host RAM must hold 2 x (1.5 x 12.8 + 4) = 46.4 GB.
+    assert pp.plan({"parallel_mode": "auto"}, _host(ram = 40.0), _model(*_BIG))["mode"] == "fsdp2"
+    t4 = pp.plan({"parallel_mode": "auto"}, _host(ram = 40.0, sm = 7), _model(*_BIG))
+    assert t4["mode"] == "layer_split" and t4["env"] == {}, t4
+    ok = pp.plan({"parallel_mode": "auto"}, _host(ram = 47.0, sm = 7), _model(*_BIG))
+    assert ok["mode"] == "fsdp2" and "12.8 GB per GPU in host RAM" in ok["reason"], ok
+    unknown = dict(_model(*_BIG), weights_gb = None)
+    assert pp.plan({"parallel_mode": "auto"}, _host(sm = 7), unknown)["mode"] == "layer_split"
 
 
 def test_low_host_ram_keeps_layer_split():
