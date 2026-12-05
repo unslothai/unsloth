@@ -16358,6 +16358,11 @@ class DiffusionBackend:
                 mib = prepare_streamed_encoder_(
                     module, dtype, keep_mapping = False, stored_dtype = stored
                 )
+                try:
+                    # diffusion_offload_prefetch.capture_refusal: its streamed groups never replay from a graph
+                    module._unsloth_small_host_mapped = True
+                except Exception:  # noqa: BLE001
+                    pass
                 info["components"][name] = (
                     f"{MAPPED_DENOISER_PREFIX} {decision.storage_dtypes[name]}, layerwise cast to "
                     f"{str(dtype).replace('torch.', '')} ({mib} MiB)"

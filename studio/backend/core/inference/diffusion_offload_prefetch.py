@@ -1354,6 +1354,8 @@ def capture_refusal(module: Any) -> Optional[str]:
     pf = module_prefetcher(module)
     if pf is None:
         return "block streaming without the event-fenced prefetch (its stream waits are host synchronizations)"
+    if getattr(module, "_unsloth_small_host_mapped", False):
+        return "the small-host route casts this memory-mapped denoiser per call (graph replay produced NaN on a T4)"
     try:
         from .diffusion_memory import _offload_groups
         for group in _offload_groups(module):

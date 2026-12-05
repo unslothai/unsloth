@@ -3962,14 +3962,14 @@ _MEASURED_SMALL_HOST_INT8_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
 
 
 # Small-host dense DiT (stored bf16 weights memory-mapped, every Linear cast per call; transformer_quant none on a small
-# host), encoders streamed, 1024^2: family -> ({speed tier: worst whole-render MiB above the resident weights and the
-# prefetch window}, largest loaded DiT MiB it covers). "0" = the flat plan.
-# Qwen-Image-2.1 Turbo, T4 fp16, 8 steps: unseeded, the flat 8 GiB/MP reserve kept 2755 of 13572 MiB resident and
-# every step re-read ~11 GB (134-229 s an image). Kept 9411 / 10659 MiB: 37 s an image, a request of two images
-# included; 12323 MiB ran out of memory with 562 MiB beside weights and window. 1536 places the 9411 MiB tier.
+# host), encoders streamed, 1024^2: family -> ({speed tier: worst whole-render MiB above the resident weights, prefetch
+# window included, the scale learned peaks record}, largest loaded DiT MiB it covers). "0" = the flat plan.
+# Qwen-Image-2.1 Turbo, T4 fp16, 8 steps: unseeded, the flat 8 GiB/MP reserve kept 2755 of 13572 MiB resident and the
+# rest was re-read every step, from the file once pinned host RAM ran out (134-293 s an image). Learned peak 2006-2071
+# MiB with 9411 MiB kept (25 of 35 groups, 32-37 s an image); 12323 MiB kept ran out of memory. 2560 keeps 9411.
 MEASURED_ACTIVATION_SMALL_HOST_DENSE_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_SMALL_HOST_DENSE"
 _MEASURED_SMALL_HOST_DENSE_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
-    "qwen-image-2.1": ({"default": 1536}, 13700),
+    "qwen-image-2.1": ({"default": 2560}, 13700),
 }
 
 
@@ -5590,7 +5590,11 @@ def _refine_plan_from_loaded_weights(
                         or headroom,
                     )
                 streamed_room = min(
-                    _streamed_dit_room_mib(memory, streamed_headroom, priced_other, window), dit
+                    # the small-host dense seed already holds the window (the learned scale)
+                    _streamed_dit_room_mib(
+                        memory, streamed_headroom, priced_other, 0 if small_host_dense else window
+                    ),
+                    dit,
                 )
                 phase_reserve = None
                 # small-host dense: sized from the whole render (its seed has no phase split)

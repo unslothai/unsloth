@@ -106,10 +106,11 @@ def test_kaggle_t4_keeps_most_of_the_dense_dit_resident(pipe):
     # at least 2.5x the flat room: the streamed rest then fits the 5183 MiB of pinnable host RAM the load had
     assert resident >= 2.5 * MAIN_T4_RESIDENT
     assert DIT - resident <= 5183
-    # and never past free memory: resident + VAE + its reserved peak + the prefetch window + the slack
+    # and never past free memory: resident + VAE + its reserved peak (prefetch window included) + the slack
     headroom = placed.estimates["measured_runtime_headroom_mib"]
     slack = dm._resident_dit_slack_mib(placed.device_memory)
-    assert resident + OTHER + headroom + WINDOW + slack <= KAGGLE_T4[0]
+    assert headroom >= WINDOW + 750  # the measured 2006-2071 MiB held the 1248 MiB window
+    assert resident + OTHER + headroom + slack <= KAGGLE_T4[0]
     assert placed.offload_policy == dm.OFFLOAD_GROUP and placed.stream_text_encoders
     assert (
         placed.stream_transformer
@@ -125,8 +126,41 @@ def test_the_t4_placement_is_sized_from_the_small_host_dense_seed(pipe):
     assert placed.estimates["measured_runtime_headroom_mib"] == want
     assert placed.estimates["measured_small_host_dense"] is True
     slack = dm._resident_dit_slack_mib(placed.device_memory)
-    assert placed.resident_transformer_mib == min(DIT, KAGGLE_T4[0] - slack - OTHER - want - WINDOW)
+    assert placed.resident_transformer_mib == min(DIT, KAGGLE_T4[0] - slack - OTHER - want)
+    # the 25 groups (9411 MiB) the Kaggle / Colab T4 runs kept
+    assert 9411 <= placed.resident_transformer_mib < 9411 + 377
     assert not placed.resident_text_encoder_mib  # the encoders keep streaming
+
+
+def test_a_returning_load_keeps_the_placement_after_its_learned_peak(pipe):
+    from core.inference import diffusion_measured_peaks as peaks
+
+    _, first = _place(pipe, *KAGGLE_T4)
+    quant = pipe._unsloth_peak_identity[1]
+    # what the T4 renders recorded (streamed scale: the prefetch window included)
+    assert peaks.record(
+        family = "qwen-image-2.1",
+        quant = quant,
+        speed_mode = "default",
+        width = 1024,
+        height = 1024,
+        peak_mib = 2071,
+        device_name = None,
+    )
+    _, again = _place(pipe, *KAGGLE_T4)
+    assert again.resident_transformer_mib == first.resident_transformer_mib
+    # a learned peak above the seed still lowers it
+    assert peaks.record(
+        family = "qwen-image-2.1",
+        quant = quant,
+        speed_mode = "default",
+        width = 1024,
+        height = 1024,
+        peak_mib = 4000,
+        device_name = None,
+    )
+    _, higher = _place(pipe, *KAGGLE_T4)
+    assert higher.resident_transformer_mib < first.resident_transformer_mib
 
 
 def test_the_request_guard_streams_groups_only_past_the_seed(pipe):
@@ -190,9 +224,9 @@ def test_card_classes_never_lose_residency_and_stay_within_free(pipe, monkeypatc
         return
     headroom = head.estimates["measured_runtime_headroom_mib"]
     if head.estimates.get("stream_window_mib") is not None:
-        # partial: free less the slack, the VAE, the reserved peak and the prefetch window
+        # partial: free less the slack, the VAE and the reserved peak (prefetch window included)
         slack = dm._resident_dit_slack_mib(head.device_memory)
-        assert _resident(head) + OTHER + headroom + WINDOW + slack <= free
+        assert _resident(head) + OTHER + headroom + slack <= free
     else:
         # the whole DiT fits the planner's own budget beside its reserved peak and base overhead
         budget = head.estimates["safe_device_budget_mib"]
@@ -205,3 +239,16 @@ def test_large_cards_keep_the_resident_dit(pipe):
         flat, placed = _place(pipe, *CARDS[card])
         assert placed is flat and _resident(placed) == DIT
         assert "measured_small_host_dense" not in placed.estimates
+
+
+def test_a_mapped_small_host_denoiser_never_replays_its_streamed_groups_from_a_graph(monkeypatch):
+    import core.inference.diffusion_offload_prefetch as op
+
+    monkeypatch.setattr(op, "module_prefetcher", lambda module: object())
+    mapped = torch.nn.Linear(2, 2)
+    mapped._unsloth_small_host_mapped = True
+    assert "small-host" in (op.capture_refusal(mapped) or "")
+    src = (__import__("pathlib").Path(dm.__file__).parent / "diffusion.py").read_text(
+        encoding = "utf-8"
+    )
+    assert "module._unsloth_small_host_mapped = True" in src
