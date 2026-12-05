@@ -1065,8 +1065,14 @@ class TransformersUpgradeCheckResponse(BaseModel):
     )
     requires_trust_remote_code: bool = Field(
         False,
+        description = "Whether the repo ships code a load would run (any auto_map), so the "
+        "remote-code consent applies.",
+    )
+    custom_code_fallback: Optional[bool] = Field(
+        None,
         description = "Whether the model can load on the CURRENT transformers through its own "
-        "repo code, so a declined (or unavailable) install still has a path forward.",
+        "repo code, so a declined (or unavailable) install still has a path forward. A tokenizer- "
+        "or processor-only auto_map cannot build a missing architecture.",
     )
     latest_tier_active: bool = Field(
         False,
@@ -1127,6 +1133,11 @@ class ValidateModelResponse(BaseModel):
     requires_trust_remote_code: bool = Field(
         False,
         description = "Whether the model defaults require trust_remote_code to be enabled for loading.",
+    )
+    custom_code_fallback: Optional[bool] = Field(
+        None,
+        description = "With requires_transformers_upgrade: whether the model's own repo code can "
+        "load it on the current transformers instead of installing.",
     )
     requires_security_review: bool = Field(
         False,

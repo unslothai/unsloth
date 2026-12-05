@@ -763,6 +763,36 @@ def test_eager_route_equals_the_stock_eager_maths(eager_cr, monkeypatch, bias, g
     assert torch.equal(m._forward_cuda_eager(x), stock)
 
 
+@pytest.mark.parametrize("bias", [True, False])
+def test_eager_route_chunks_write_one_output_without_a_cat(eager_cr, monkeypatch, bias):
+    import torch
+
+    from core.inference import diffusion_native_quant as nq
+
+    cr = eager_cr
+    m = _linear(bias = bias)
+    x = _x(240).reshape(4, 60, 512)  # 8 chunks
+    cr._STATE["gemm"] = {None: False}  # the cuBLAS _int_mm branch, the one that chunks
+    whole = m._forward_cuda_eager(x)
+    stock = m._forward_int_mm(m._rotate(x))
+    seen = []
+    real = m._int_mm_from_q
+    monkeypatch.setattr(
+        m, "_int_mm_from_q", lambda q, s, d: seen.append(q.shape[0]) or real(q, s, d)
+    )
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 512 * 17 * 2)
+    cat = torch.cat
+    cats = []
+    monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
+    got = m._forward_cuda_eager(x)
+    assert len(seen) > 1 and sum(seen) == 240
+    assert not cats
+    assert got.dtype == x.dtype and got.shape == (4, 60, 96)
+    assert torch.equal(got, whole) and torch.equal(got, stock)
+    monkeypatch.setenv(nq.NATIVE_INT8_OUT_BUFFER_ENV, "0")
+    assert torch.equal(m._forward_cuda_eager(x), whole) and cats
+
+
 def test_eager_gate(eager_cr, monkeypatch):
     import torch
 

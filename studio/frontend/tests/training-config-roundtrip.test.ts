@@ -257,3 +257,17 @@ test("saving and reloading a config keeps the early stopping patience", () => {
   importConfig("training:\n  eval_steps: 0.1\n");
   assert.equal(useTrainingConfigStore.getState().earlyStoppingPatience, 4);
 });
+
+test("saving and reloading a config keeps the GGUF int8 base choice", () => {
+  seedTunedModelDefaults();
+  useTrainingConfigStore.setState({ ggufInt8Base: "on" });
+  const saved = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+  useTrainingConfigStore.setState({ ggufInt8Base: "auto" });
+  importConfig(saved);
+  assert.equal(useTrainingConfigStore.getState().ggufInt8Base, "on");
+
+  importConfig("training:\n  gguf_int8_base: maybe\n");
+  assert.equal(useTrainingConfigStore.getState().ggufInt8Base, "on");
+  importConfig("training:\n  gguf_int8_base: OFF\n");
+  assert.equal(useTrainingConfigStore.getState().ggufInt8Base, "off");
+});

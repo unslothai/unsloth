@@ -4643,6 +4643,7 @@ export const ko = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4678,6 +4679,9 @@ export const ko = {
       offloadLayersTooltip: "디코더 레이어를 시스템 RAM에 두고 각 레이어를 실행 직전에 GPU로 전송해, VRAM보다 큰 모델을 LoRA로 학습합니다. 자동은 필요한 만큼만, 숫자는 정확히 그만큼 오프로드합니다. 그래디언트 체크포인팅이 필요합니다.",
       offloadOff: "끄기",
       offloadAuto: "자동",
+      ggufInt8Base: "GGUF int8 베이스",
+      ggufInt8BaseTooltip: "GGUF 파일에서 LoRA: 고정된 베이스 가중치를 int8로 실행해 학습을 빠르게 합니다. 가중치당 약 1바이트의 VRAM을 추가로 사용합니다. 자동은 더 빠르게 측정되었고 복사본이 여유 VRAM에 들어가는 경우 켭니다.",
+      ggufInt8On: "켜기",
       offloadCount: "개수",
       offloadVramBudget: "VRAM 예산 (GiB)",
       offloadVramBudgetTooltip: "이 학습이 쓸 수 있는 최대 VRAM입니다. 자동은 그 안에 맞도록 레이어를 오프로드하고, 두 학습이 카드 하나를 나눠 쓸 수 있습니다. 비우면 카드 전체를 씁니다.",
