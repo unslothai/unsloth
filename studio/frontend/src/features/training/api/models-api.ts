@@ -99,6 +99,8 @@ export interface ModelConfigResponse {
   max_position_embeddings?: number | null;
   model_size_bytes?: number | null;
   bnb_4bit?: boolean;
+  training_gguf_file?: string | null;
+  training_gguf_quant?: string | null;
 }
 
 // laya: a Laya checkpoint. clef: Cloudflare Clef. llm: a text or vision LLM trained with a Clef decision head.

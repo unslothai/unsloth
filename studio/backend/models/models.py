@@ -48,6 +48,11 @@ class ModelCheckpoints(BaseModel):
         "None for non-adapter runs. A None VALUE means unverified (e.g. "
         "full_state without a weight-header probe).",
     )
+    gguf_base: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "For a run trained on a GGUF: the GGUF's repo (None outside the HF cache), file name "
+        "and quant; None otherwise.",
+    )
 
 
 class CheckpointListResponse(BaseModel):
@@ -129,6 +134,11 @@ class ModelDetails(BaseModel):
     bnb_4bit: bool = Field(
         False, description = "Whether the checkpoint the worker loads is bitsandbytes 4-bit"
     )
+    training_gguf_file: Optional[str] = Field(
+        None,
+        description = "For a cached GGUF repo: the .gguf (path inside the snapshot) a LoRA run would train",
+    )
+    training_gguf_quant: Optional[str] = Field(None, description = "That GGUF's quant, e.g. Q4_K_M")
 
 
 class LoRAInfo(BaseModel):

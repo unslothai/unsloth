@@ -180,3 +180,130 @@ def test_train_page_plan_ignores_a_path_outside_the_repo_cache(client, gguf_dir,
         },
     )
     assert seen == [None]
+
+
+def _write_table_gguf(path, architecture):
+    writer = gguf.GGUFWriter(str(path), architecture)
+    writer.add_block_count(1)
+    rng = np.random.default_rng(0)
+    for name, shape in (
+        ("token_embd.weight", (VOCAB, HIDDEN)),
+        ("blk.0.attn_q.weight", (HIDDEN, HIDDEN)),
+        ("per_layer_token_embd.weight", (VOCAB * 8, HIDDEN)),
+    ):
+        data = rng.standard_normal(shape).astype(np.float32)
+        writer.add_tensor(name, gguf.quants.quantize(data, Q8), raw_dtype = Q8)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+@pytest.mark.parametrize("architecture", ["qwen4exp", "deepseek41"])
+def test_a_frozen_table_off_the_gpu_is_not_planned_as_gpu_memory(
+    tmp_path, monkeypatch, architecture
+):
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    path = _write_table_gguf(tmp_path / f"{architecture}-Q8_0.gguf", architecture)
+    q8_row = HIDDEN // 32 * 34
+    table_bytes = VOCAB * 8 * q8_row
+    rest = VOCAB * HIDDEN * 2 + HIDDEN * q8_row  # token_embd at 16 bit, the block packed
+
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    off = parallel_plan.gguf_packed_sizes(str(path))
+    assert off["held_bytes"] == rest
+    assert off["elements"] == VOCAB * HIDDEN + HIDDEN * HIDDEN
+
+    # On the GPU the store holds the packed rows, never a 16-bit copy.
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "gpu")
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + table_bytes
+
+    # auto keeps a table up to 256 MiB on the GPU, and plans a larger one off it.
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "auto")
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + table_bytes
+    monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", table_bytes - 1)
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest
+
+
+def test_another_architectures_per_layer_embedding_is_still_gpu_memory(tmp_path, monkeypatch):
+    # Gemma 4 loads per_layer_token_embd as an ordinary embedding.
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    path = _write_table_gguf(tmp_path / "gemma4-Q8_0.gguf", "gemma4")
+    sizes = parallel_plan.gguf_packed_sizes(str(path))
+    assert (
+        sizes["held_bytes"]
+        == VOCAB * HIDDEN * 2 + HIDDEN * (HIDDEN // 32 * 34) + VOCAB * 8 * HIDDEN * 2
+    )
+
+
+def test_the_frozen_table_list_matches_cores_gguf_load_hooks():
+    import ast
+    import os
+
+    source = open(
+        os.path.join(
+            os.path.dirname(__file__), "..", "..", "..", "unsloth", "models", "gguf_packed_archs.py"
+        ),
+        encoding = "utf-8",
+    ).read()
+    tree = ast.parse(source)
+    constants = {
+        node.targets[0].id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Constant)
+    }
+    hooks = next(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and getattr(node.targets[0], "id", None) == "GGUF_ARCH_LOAD_HOOKS"
+    )
+    core = {}
+    for key, value in zip(hooks.keys, hooks.values):
+        names = tuple(
+            constants[e.id] if isinstance(e, ast.Name) else e.value for e in value.elts[0].elts
+        )
+        if any("token_embd" in n for n in names):
+            core[key.value] = names
+    assert core == parallel_plan._GGUF_FROZEN_TABLES
+
+
+def test_auto_places_each_deepseek_engram_store_by_its_own_slice(tmp_path, monkeypatch):
+    # Core binds one store per engram layer; auto sizes each slice, not the whole tensor.
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "auto")
+    path = tmp_path / "deepseek41-Q8_0.gguf"
+    writer = gguf.GGUFWriter(str(path), "deepseek41")
+    writer.add_block_count(1)
+    writer.add_array("deepseek41.ple.layers", [0, 1])
+    writer.add_uint32("deepseek41.ple.ngram_size", 2)
+    writer.add_uint32("deepseek41.ple.heads_per_ngram", 2)
+    writer.add_array("deepseek41.ple.head_vocab_sizes", [VOCAB, VOCAB, 2 * VOCAB, 4 * VOCAB])
+    rng = np.random.default_rng(0)
+    for name, shape in (
+        ("token_embd.weight", (VOCAB, HIDDEN)),
+        ("blk.0.attn_q.weight", (HIDDEN, HIDDEN)),
+        ("per_layer_token_embd.weight", (VOCAB * 8, HIDDEN)),
+    ):
+        data = rng.standard_normal(shape).astype(np.float32)
+        writer.add_tensor(name, gguf.quants.quantize(data, Q8), raw_dtype = Q8)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    q8_row = HIDDEN // 32 * 34
+    rest = VOCAB * HIDDEN * 2 + HIDDEN * q8_row
+    layer0, layer1 = 2 * VOCAB * q8_row, 6 * VOCAB * q8_row
+
+    # Both slices fit under the threshold while the whole tensor does not: both stores sit on the GPU.
+    monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", layer1)
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + layer0 + layer1
+    # Only the smaller slice fits.
+    monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", layer1 - 1)
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + layer0

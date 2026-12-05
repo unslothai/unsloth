@@ -60,8 +60,8 @@ AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
 # a time (force runs any size).
 AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
-# Auto splits only families whose batched rows are byte-identical to solo renders: Wan 2.2 TI2V-5B yes, LTX-2.5 no.
-SPLIT_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
+# Auto splits waiting clips into sizes it admits (3 = 2 + 1, 7 = 4 + 2 + 1) instead of one job rendering them serially.
+SPLIT_FAMILIES = frozenset({"wan2.2-ti2v-5b", LTX25_FAMILY})
 SPLIT_ENV = "UNSLOTH_VIDEO_BATCH_SPLIT"
 # (width, height, frames, fewest steps) the gates ran at; other shapes stay serial on Auto (speedup and
 # byte-identity are shape dependent). Unlisted families have no shape gate.

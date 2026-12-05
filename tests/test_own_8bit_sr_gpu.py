@@ -168,3 +168,52 @@ def test_fused_stochastic_rounding():
     for kind, row in out["unbiased"].items():
         assert row["neighbours"], (kind, row)
         assert row["max_z"] < 6.0, (kind, row)
+
+
+PAGED_ORDER = r"""
+import json, os
+import torch
+import unsloth  # noqa: F401
+import bitsandbytes as bnb
+import bitsandbytes.functional as F
+from unsloth.optimizers.bf16_stochastic_rounding import enable_bf16_stochastic_rounding
+dev = "cuda"
+# the installed bitsandbytes' own order: one float32 step with lr = wd = 0.5 from p = g = 1 (0.375 after, 0.25 first)
+p, g = torch.ones(1, device = dev), torch.ones(1, device = dev)
+s1, s2 = torch.zeros(1, device = dev), torch.zeros(1, device = dev)
+F.optimizer_update_32bit.__wrapped__("adam", g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5) \
+    if hasattr(F.optimizer_update_32bit, "__wrapped__") else \
+    F.optimizer_update_32bit("adam", g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5)
+out = {"native": p.item()}
+for n in (1024, 4096):  # 32-bit state, 8-bit state
+    w = torch.nn.Parameter(torch.ones(n, device = dev, dtype = torch.bfloat16))
+    w.grad = torch.ones_like(w)
+    opt = bnb.optim.PagedAdamW8bit([w], lr = 0.5, weight_decay = 0.5)
+    enable_bf16_stochastic_rounding(opt, seed = 3407)
+    opt.step()
+    out[str(n)] = sorted(set(w.float().tolist()))
+    out[f"fused_{n}"] = opt.__dict__.get("_unsloth_sr_bnb_fused_steps", 0)
+print("OUT " + json.dumps(out))
+"""
+
+
+def test_paged_fused_sr_follows_the_installed_decay_order():
+    # paged optimizers skip the routed step; the one-pass SR kernel must still use the installed order
+    pytest.importorskip("bitsandbytes")
+    env = dict(os.environ, UNSLOTH_BNB_SHIM = "0")
+    env.pop("UNSLOTH_BNB_DECAY_AFTER_STEP", None)
+    proc = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(PAGED_ORDER)],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 600,
+        cwd = REPO,
+    )
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-8000:]
+    out = json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
+    native = round(out["native"], 3)
+    assert native in (0.375, 0.25), out
+    for n in ("1024", "4096"):
+        assert out[n] == [native], out
+        assert out[f"fused_{n}"] > 0, out
