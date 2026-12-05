@@ -737,8 +737,18 @@ def _wrap_encode_prompt(
             _warn(logger, "store", exc)
         return result
 
+    def is_cached(*args: Any, **kwargs: Any) -> bool:
+        """Whether a call with these arguments is answered here, without reaching the encoder."""
+        if fresh_only():
+            return False
+        try:
+            return cache.contains(make_key(args, kwargs)[0])
+        except Exception:  # noqa: BLE001 - unkeyable calls reach the encoder
+            return False
+
     cached_encode_prompt.__signature__ = signature
     cached_encode_prompt.__wrapped__ = encode
+    cached_encode_prompt.is_cached = is_cached
     setattr(pipe, name, cached_encode_prompt)
     return True
 
