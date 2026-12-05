@@ -701,7 +701,10 @@ def _executed_call_sites(messages: list[dict]) -> "dict[tuple[int, str], object]
 
 
 def compact_completed_tool_arguments(
-    messages: list[dict], *, protect_last: int = 0, free_chars: Optional[int] = None
+    messages: list[dict],
+    *,
+    protect_last: int = 0,
+    free_chars: Optional[int] = None,
 ) -> tuple[list[dict], int]:
     """Rewrites only the replayed copy, leaving the stored thread and tool arguments byte-identical;
     only answered calls; protect_last keeps trailing messages unchanged. `free_chars` takes the

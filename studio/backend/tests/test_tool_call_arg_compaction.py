@@ -927,7 +927,9 @@ def _three_completed_calls(body_chars = 6000):
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [
-                    _call(call_id, path = f"p{index}.html", old_string = "", new_string = "z" * body_chars)
+                    _call(
+                        call_id, path = f"p{index}.html", old_string = "", new_string = "z" * body_chars
+                    )
                 ],
             }
         )

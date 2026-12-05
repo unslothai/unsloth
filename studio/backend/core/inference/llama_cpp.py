@@ -1727,9 +1727,7 @@ def _compaction_headroom_tokens(
 
 
 def _compaction_change_note(
-    before: list[dict],
-    after: list[dict],
-    count_prefix: Callable[[list[dict]], int],
+    before: list[dict], after: list[dict], count_prefix: Callable[[list[dict]], int]
 ) -> str:
     """Where a compaction first changed the prompt: llama-server re-processes everything after it."""
     index = first_changed_message(before, after)
