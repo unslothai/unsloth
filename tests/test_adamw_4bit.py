@@ -615,8 +615,6 @@ def _seed_parity_run(
     plan,
     offload_chunk_bytes = None,
 ):
-    """Three steps of AdamW4bit (stochastic rounding into bf16) over four weights; `plan` lists, per call, the weights
-    whose gradient is present (the others are hidden, as optimizers/state_offload.py's chunked step hides them)."""
     g = torch.Generator().manual_seed(0)
     shapes = [(64, 256), (128, 256), (256, 128), (64, 512)]
     weights = [(torch.randn(s, generator = g) * 0.02).to(dtype) for s in shapes]
@@ -635,15 +633,11 @@ def _seed_parity_run(
 
 
 def test_seed_index_ignores_weights_without_a_gradient():
-    """Survey 26 S26-14: the rounding seed counted only weights with a gradient, so a step over a subset (state
-    offload's chunks hide the other chunks' gradients; a weight left without one, e.g. an idle expert) seeded later
-    weights like earlier ones: 76% of the bf16 weights of chunk 2 differed from the unchunked step. Seeds follow
-    each weight's position among all weights, so every split steps bit for bit like one call."""
+    """Survey S26-14 regression: rounding seeds must count all weights, not just those with a gradient."""
     full = _seed_parity_run("cpu", torch.bfloat16, [[0, 1, 2, 3]])
     for plan in ([[0, 1], [2, 3]], [[0], [1, 2], [3]], [[3], [2], [1], [0]]):
         split = _seed_parity_run("cpu", torch.bfloat16, plan)
         assert all(torch.equal(a, b) for a, b in zip(full, split)), plan
-    # Weight 1 never gets a gradient: the weights after it round as they do when it has one.
     skipped = _seed_parity_run("cpu", torch.bfloat16, [[0, 2, 3]])
     assert torch.equal(skipped[1], _seed_parity_run("cpu", torch.bfloat16, [[]])[1])
     assert all(torch.equal(full[i], skipped[i]) for i in (0, 2, 3))
@@ -651,7 +645,7 @@ def test_seed_index_ignores_weights_without_a_gradient():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_state_offload_chunks_step_like_one_call():
-    """The real chunked step (chunk_bytes small enough for one weight's state per chunk) against the plain step."""
+    """64 KiB is small enough that each chunk holds one weight's state."""
     full = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]])
     chunked = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]], offload_chunk_bytes = 64 << 10)
     assert all(torch.equal(a, b) for a, b in zip(full, chunked))
