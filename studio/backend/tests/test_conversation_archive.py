@@ -4831,7 +4831,7 @@ def test_the_branch_seed_scores_an_in_order_run_not_a_set(conn):
     assert conversation_archive._occurrences(positions, branch[2:4]) == [1, 2]
 
 
-@pytest.mark.parametrize("restated", [False, True, "with_exchange"])
+@pytest.mark.parametrize("restated", [False, True, "with_exchange", "in_live_branch"])
 @pytest.mark.parametrize("retry_sibling", [False, True])
 def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(
     conn, retry_sibling, restated
@@ -4849,7 +4849,7 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
     followup = {"role": "user", "content": "Implement that plan."}
     branch = [question, *first, call, result, answer, followup]
     fitted = [dict(question), dict(answer), followup] if restated else [question, answer, followup]
-    if restated == "with_exchange":
+    if restated in ("with_exchange", "in_live_branch"):
         from core.inference.checkpoint import _restated
         branch[4] = {**result, "content": "Deployment log. " + "x" * 2000}
         fitted = [*(copy for _, copy in _restated(branch, (0, 3, 4, 5))), followup]
@@ -4867,7 +4867,9 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
         )
     shared = dict(branch_messages = branch, thread_id = THREAD, style = "inline", recall_done = True)
     _archive_and_recall(fitted, branch, **shared)
-    _archive_and_recall([followup], fitted, **shared)
+    # The GGUF loop's live branch also holds the first reset's recap copies.
+    live = [*branch, *fitted[:-1]] if restated == "in_live_branch" else branch
+    _archive_and_recall([followup], fitted, **{**shared, "branch_messages": live})
     recalled = conversation_archive.recall(THREAD, "ZQX-9915", branch_messages = branch)
     chunk = next(c for c in recalled[0].split("<chunk ") if "ZQX-9915" in c)
     assert "Deployment log." in chunk and "Queue." not in chunk
