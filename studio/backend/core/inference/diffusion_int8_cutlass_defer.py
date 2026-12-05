@@ -15,8 +15,10 @@ the winning kernels.
 A never-idle client still converges: each render's end races ``PER_RENDER_ENV`` (default 1; 0 = idle spells only).
 The CUTLASS race of an image load instead runs eagerly (``eager``, quick races ``cut.QUICK_RACE_ENV``): its units start
 as soon as a render has ended (no idle threshold, no quota), give way to the next render as idle-spell units do, and keep
-the race points they finished (``_cutlass_plan``), so a back-to-back client's gaps (~1 s each) finish the race while no
-render waits on it. Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
+the race points they finished (``_cutlass_plan``). The render after the first image waits for them once, at most
+``FIRST_WAIT_ENV`` seconds from the first image's end (default 4: FLUX.3 klein's quick race and tile probe take ~3 s on
+an L4); a back-to-back HTTP client's ~0.14 s gaps alone finished the race only after 13 renders. Past the budget the
+rest runs between renders and no render waits on it. Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
 made renders 2-7 wait 2.0-3.9 s each on A100-40 (FLUX.2 klein 4B INT8: 0.66x the reference UI over 13 renders).
 
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
@@ -45,6 +47,9 @@ MAX_RENDERS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_MAX_RENDERS"
 PER_RENDER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER"
 HUGE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_IDLE"
 RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
+FIRST_WAIT_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S"
+_FIRST_WAIT_S = 4.0
+_FIRST_WAIT_MAX_S = 60.0
 # Covers the route saving the image and a back-to-back client's next request.
 _IDLE_S = 2.0
 _IDLE_MAX_S = 600.0
@@ -119,6 +124,18 @@ def huge_idle() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
+def first_wait_seconds() -> float:
+    """How long the render after the first image may wait for an eager race, from that image's end; 0 = never."""
+    raw = (os.environ.get(FIRST_WAIT_ENV) or "").strip()
+    try:
+        value = float(raw) if raw else _FIRST_WAIT_S
+    except ValueError:
+        value = _FIRST_WAIT_S
+    if value != value:  # NaN
+        value = _FIRST_WAIT_S
+    return max(0.0, min(_FIRST_WAIT_MAX_S, value))
+
+
 def race_idle() -> bool:
     """Whether every idle-spell unit gives way to a render (``unit_stop``), not only the 16384-row ones."""
     raw = (os.environ.get(RACE_IDLE_ENV) or "").strip().lower()
@@ -150,6 +167,7 @@ class _Job:
         "drain",
         "promote_after",
         "eager",
+        "waited",
     )
 
     def __init__(
@@ -165,6 +183,8 @@ class _Job:
         self.index = index
         # its units start right after a render ends and give way to the next one (``eager``)
         self.eager = False
+        # the render after the first image already waited for it (``first_wait_seconds``)
+        self.waited = False
         self.owner = owner
         self.drain = drain
         # idle-only job: becomes a drain job once this many renders ran back to back with it pending (0 = never)
@@ -295,6 +315,18 @@ def _eager_left() -> bool:
     return any(job.eager and job.units for job in _JOBS.values())
 
 
+def _first_wait_job() -> Optional[_Job]:
+    """Caller holds ``_COND``: the eager job the next render waits for once (a render has ended since it was queued)."""
+    if not _STATE["rendered"] or not first_wait_seconds():
+        return None
+    return next((j for j in _JOBS.values() if j.eager and not j.waited and j.units), None)
+
+
+def _job_left(job: _Job) -> bool:
+    """Caller holds ``_COND``: ``job`` has units or its finalizer queued, or one of them running."""
+    return any(j is job for j in _JOBS.values()) or _STATE["job"] is job
+
+
 def _eager_jobs() -> bool:
     """Caller holds ``_COND``: an eager job is queued (units or its finalizer)."""
     return any(job.eager for job in _JOBS.values())
@@ -361,7 +393,20 @@ def render_begin(cancel: Any = None) -> bool:
     drained = None
     gave_up = False
     entered = time.perf_counter()
+    first_waited = False
     with _COND:
+        job = _first_wait_job() if not _STATE["active"] else None
+        if job is not None:
+            # still idle to the race: its units run on and do not give way until it ends or the budget does
+            job.waited = True
+            budget = (_STATE["last_end"] or entered) + first_wait_seconds()
+            while (
+                _job_left(job)
+                and time.perf_counter() < budget
+                and not (cancel is not None and cancel.is_set())
+            ):
+                first_waited = True
+                _COND.wait(min(_WAIT_POLL_S, max(0.0, budget - time.perf_counter())))
         _STATE["active"] += 1
         # an idle-spell unit in flight stops at its next timing check (``unit_stop``); a quota unit runs to the end
         flying = ("quota" if _STATE["trickle"] else "idle") if _STATE["running"] else None
@@ -419,6 +464,7 @@ def render_begin(cancel: Any = None) -> bool:
             _STATE["gave_up"] = True
             _STATUS["gave_up"] += 1
             gave_up = True
+        waited = waited or first_waited
         waited_ms = (time.perf_counter() - entered) * 1000.0
         if waited:
             _STATUS["waits"] += 1
@@ -436,6 +482,8 @@ def render_begin(cancel: Any = None) -> bool:
             waited_ms,
             "the whole race"
             if draining
+            else "the race's one wait after the first image"
+            if first_waited
             else ("an idle-spell unit in flight" if flying == "idle" else "its quota unit"),
         )
     if gave_up and loggers:

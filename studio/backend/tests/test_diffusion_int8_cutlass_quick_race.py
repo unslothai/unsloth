@@ -33,6 +33,7 @@ def _clean(monkeypatch):
         defer.PER_RENDER_ENV,
         defer.RACE_IDLE_ENV,
         "UNSLOTH_DIFFUSION_INT8_CUTLASS_QUICK_RACE",
+        "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S",
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "600")  # no idle spell: only render ends race
@@ -220,9 +221,10 @@ def _client(renders, render_s, gap_s):
     return out
 
 
-def test_no_render_waits_on_an_eager_race_and_it_still_finishes():
+def test_no_render_waits_on_an_eager_race_and_it_still_finishes(monkeypatch):
     """Four 0.15 s shapes, renders of 0.3 s with 0.25 s gaps (a back-to-back client's ~1 s gaps, scaled): every render
     starts within one timing slice, the race finishes between renders, graphs re-record once."""
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0")  # #21598's schedule: no render waits
     log: list = []
     defer.schedule(
         0, _units(4, 0.15, log), None, before = lambda: True, after = lambda: None, owner = "a"
@@ -237,7 +239,8 @@ def test_no_render_waits_on_an_eager_race_and_it_still_finishes():
     assert st["state"] == "done" and st["trickled"] == 0 and st["waits"] <= len(got)
 
 
-def test_a_render_arriving_mid_shape_stops_it_and_the_shape_runs_again():
+def test_a_render_arriving_mid_shape_stops_it_and_the_shape_runs_again(monkeypatch):
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0")  # #21598's schedule: no render waits
     log: list = []
     defer.schedule(0, _units(1, 0.5, log), None, before = lambda: True, after = lambda: None, owner = "a")
     assert defer.eager(0, "a")
@@ -380,3 +383,47 @@ def test_a_quick_unit_gives_way_inside_the_first_tile_probe(monkeypatch):
     finally:
         cut._PROBED.pop(9, None)
         cut._PROBE_PARTIAL.pop(9, None)
+
+
+def test_the_render_after_the_first_image_waits_once_for_the_whole_quick_race(monkeypatch):
+    """Back-to-back HTTP gaps (~0.14 s) finished the race only after 13 renders: render 2 now waits for it once (four
+    0.15 s shapes), the shapes run to the end without giving way, and no later render waits."""
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "4")
+    log: list = []
+    defer.schedule(
+        0, _units(4, 0.15, log), None, before = lambda: True, after = lambda: None, owner = "a"
+    )
+    assert defer.eager(0, "a")
+    got = _client(6, 0.05, 0.02)
+    waits = [w for w, _ in got]
+    assert 0.5 < waits[1] < 1.5, waits  # the whole race, once
+    assert max(waits[2:]) < 0.05 and log == [0, 1, 2, 3]
+    assert (
+        got[1][1] is True and [r for _, r in got].count(True) == 1
+    )  # render 2 re-records on the winners
+    assert defer.status()["yields"] == 0
+
+
+def test_the_wait_ends_at_the_budget_and_the_rest_never_makes_a_render_wait(monkeypatch):
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0.4")
+    log: list = []
+    defer.schedule(
+        0, _units(6, 0.15, log), None, before = lambda: True, after = lambda: None, owner = "a"
+    )
+    assert defer.eager(0, "a")
+    got = _client(10, 0.1, 0.2)
+    waits = [w for w, _ in got]
+    assert (
+        waits[1] < 0.4 + 0.08
+    ), waits  # the budget counts from the first image's end, plus one check slice
+    assert max(waits[2:]) < 0.08, waits
+    assert sorted(log) == list(range(6))
+
+
+def test_no_budget_keeps_the_no_wait_schedule(monkeypatch):
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0")
+    log: list = []
+    defer.schedule(0, _units(2, 0.3, log), None, before = lambda: True, after = lambda: None, owner = "a")
+    assert defer.eager(0, "a")
+    got = _client(2, 0.05, 0.02)
+    assert max(w for w, _ in got) < 0.08
