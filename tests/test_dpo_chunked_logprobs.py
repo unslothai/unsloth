@@ -61,6 +61,7 @@ CONSTANTS = (
     "_DPO_CF_START",
     "_DPO_CF_CHOSEN",
     "_DPO_CF_CE",
+    "_DPO_CF_LD",
     "_KTO_FORWARD",
     "_KTO_LOGPS",
 )
@@ -264,6 +265,55 @@ def _dataset():
     )
 
 
+def _completion_logps(trainer, model, batch):
+    """Full-logits float64 log-probs of every next token in TRL's flushed layout, and the completion mask."""
+    from trl.trainer.utils import flush_left
+
+    cb = trainer.concatenated_inputs(batch, padding_value = 0)
+    input_ids = torch.cat((cb["prompt_input_ids"], cb["completion_input_ids"]), dim = 1)
+    attention_mask = torch.cat(
+        (cb["prompt_attention_mask"], cb["completion_attention_mask"]), dim = 1
+    )
+    completion = torch.cat(
+        (torch.zeros_like(cb["prompt_attention_mask"]), cb["completion_attention_mask"]), dim = 1
+    )
+    attention_mask, input_ids, completion = flush_left(attention_mask, input_ids, completion)
+    logits = model(input_ids = input_ids, attention_mask = attention_mask).logits
+    logps = torch.log_softmax(logits[:, :-1].double(), dim = -1)
+    logps = logps.gather(-1, input_ids[:, 1:, None]).squeeze(-1)
+    return logps, completion[:, 1:].bool()
+
+
+def _trl1_ld_logps(trainer, model, batch):
+    logps, mask = _completion_logps(trainer, model, batch)
+    pos = mask.cumsum(dim = 1)
+    lens = mask.sum(dim = 1)
+    n = lens.shape[0] // 2
+    shared = torch.minimum(lens[:n], lens[n:]).repeat(2).unsqueeze(1)
+    front = (logps * (mask & (pos <= shared))).sum(dim = 1)
+    rear = (logps * (mask & (pos > shared))).sum(dim = 1)
+    out = front + trainer.args.ld_alpha * rear
+    return out[:n], out[n:]
+
+
+def _trl1_ld_trainer(cls):
+    def concatenated_forward(
+        self,
+        model,
+        batch,
+        is_ref_model = False,
+    ):
+        out = cls.concatenated_forward(self, model, batch, is_ref_model = is_ref_model)
+        if self.args.ld_alpha is not None and not is_ref_model:
+            # Legacy TRL splits LD-DPO at absolute positions; TRL 1.x counts within the completion.
+            chosen, rejected = _trl1_ld_logps(self, model, batch)
+            out["chosen_logps"] = chosen.to(out["chosen_logps"].dtype)
+            out["rejected_logps"] = rejected.to(out["rejected_logps"].dtype)
+        return out
+
+    return type("TRL1LDDPOTrainer", (cls,), {"concatenated_forward": concatenated_forward})
+
+
 def _run(
     dpo_mod,
     forward,
@@ -301,6 +351,8 @@ def _run(
         cls = type(
             "PatchedDPOTrainer", (_stock(dpo_mod, "DPOTrainer"),), {"concatenated_forward": forward}
         )
+    elif cfg_kwargs.get("ld_alpha") is not None:
+        cls = _trl1_ld_trainer(cls)
     cfg = dpo_mod.DPOConfig(
         output_dir = str(REPO / ".pytest_dpo_chunked"),
         per_device_train_batch_size = 4,
@@ -383,6 +435,45 @@ def test_matches_trl(env, case):
     print(
         f"{case}: loss {loss.item():.6f} vs {base_loss.item():.6f}, worst rel grad diff {worst:.2e}, calls {trainer._unsloth_dpo_chunked_calls}"
     )
+
+
+@pytest.mark.parametrize("padding_free", [False, True])
+def test_ld_dpo_counts_from_the_completion_start(env, padding_free):
+    # _dataset row 0 has a prompt as long as its shorter completion: an absolute-position split scores it 0.
+    dpo_mod, forward = env
+    if "ld_alpha" not in dpo_mod.DPOConfig.__dataclass_fields__:
+        pytest.skip(reason = "this TRL has no ld_alpha field")
+    cfg = {"loss_type": "sigmoid", "ld_alpha": 0.5, "padding_free": padding_free}
+    trainer, _, _, _ = _run(dpo_mod, forward, cfg, chunked = True)
+    # padding_free keeps TRL's logits path, which takes the same rewritten split.
+    assert (getattr(trainer, "_unsloth_dpo_chunked_calls", 0) == 0) == padding_free
+    batch = next(iter(trainer.get_train_dataloader()))
+    out = trainer.concatenated_forward(trainer.model, batch)
+    with torch.no_grad():
+        want = _trl1_ld_logps(trainer, trainer.model, batch)
+    got = (out["chosen_logps"].double(), out["rejected_logps"].double())
+    torch.testing.assert_close(got, want, rtol = 1e-4, atol = 1e-4)
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize("key", ["rpo_alpha", "sft"])
+def test_nll_keeps_completion_token_id_zero(env, key, hidden):
+    # Qwen3's "!" is token 0, which legacy TRL's ignore_index=0 dropped from the RPO / SFT NLL.
+    dpo_mod, forward = env
+    if key == "sft" and "loss_weights" not in dpo_mod.DPOConfig.__dataclass_fields__:
+        pytest.skip(reason = "this TRL has no multi-loss DPO")
+    cfg = {"rpo_alpha": 0.5} if key == "rpo_alpha" else {"loss_type": ["sigmoid", "sft"]}
+    trainer, _, _, _ = _run(dpo_mod, forward, cfg, chunked = True, honour = hidden)
+    assert (getattr(trainer, "_unsloth_dpo_chunked_calls", 0) > 0) == hidden
+    batch = next(iter(trainer.get_train_dataloader()))
+    batch["chosen_input_ids"][batch["chosen_attention_mask"].bool()] = 0
+    out = trainer.concatenated_forward(trainer.model, batch)
+    with torch.no_grad():
+        logps, mask = _completion_logps(trainer, trainer.model, batch)
+        n = logps.shape[0] // 2
+        want = -logps[:n][mask[:n]].mean()
+    assert torch.isfinite(out["nll_loss"]), out["nll_loss"]
+    torch.testing.assert_close(out["nll_loss"].double(), want, rtol = 1e-4, atol = 1e-4)
 
 
 def test_forward_without_flag_keeps_trl_math(env):
@@ -546,7 +637,8 @@ def test_rewrite_applies_across_trl(tag):
     assert patched != source
     compile(textwrap.dedent(patched), tag, "exec")
     assert patched.count("_unsloth_dpo_hidden") >= 5
-    assert "_unsloth_dpo_nll(_unsloth_dpo_chosen_logps, chosen_labels)" in patched
+    assert "_unsloth_dpo_chosen_mask," in patched
+    assert "ignore_index=0" not in patched
     assert ns["dpo_trainer_chunked_logprobs"]("concatenated_forward", patched) == patched
 
 
