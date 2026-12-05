@@ -567,6 +567,63 @@ class TestBudget:
         assert calls == [*earlier, "https://images.example/new.webp"], calls
         assert len(_image_urls(backend.dispatched[-1]["messages"])) == cap + 2
 
+    @pytest.mark.parametrize("api", ["/v1/chat/completions", "/v1/messages", "/v1/responses"])
+    def test_earlier_turns_do_not_spend_the_url_cap(self, monkeypatch, api):
+        # After a restart or the cache TTL, every image of a long thread is uncached again.
+        calls = []
+
+        def _fetch(url, *_a, **_k):
+            calls.append(url)
+            return "image/webp", _webp_b64()
+
+        monkeypatch.setattr(external_provider, "safe_fetch_remote_image_sync", _fetch)
+        backend = _VisionGguf()
+        urls = [
+            f"https://images.example/{i}.webp"
+            for i in range(inference_route._REMOTE_IMAGE_MAX_COUNT + 1)
+        ]
+        image = {
+            "/v1/chat/completions": lambda u: {"type": "image_url", "image_url": {"url": u}},
+            "/v1/messages": lambda u: {"type": "image", "source": {"type": "url", "url": u}},
+            "/v1/responses": lambda u: {"type": "input_image", "image_url": u},
+        }[api]
+        text = "input_text" if api == "/v1/responses" else "text"
+        turns = []
+        for u in urls:
+            turns.append({"role": "user", "content": [image(u), {"type": text, "text": "and?"}]})
+            turns.append({"role": "assistant", "content": "ok"})
+        turns.append({"role": "user", "content": "compare them all"})
+        key = "input" if api == "/v1/responses" else "messages"
+        body = {"model": "test/model.gguf", "max_tokens": 16, "stream": False, key: turns}
+
+        r = _client(monkeypatch, backend).post(api, json = body)
+
+        assert r.status_code == 200, r.text
+        assert calls == urls, calls
+
+    def test_earlier_turns_have_their_own_url_cap(self, monkeypatch):
+        # The client writes the history: faked earlier turns must not fetch without bound.
+        calls = []
+        monkeypatch.setattr(
+            external_provider,
+            "safe_fetch_remote_image_sync",
+            lambda url, *_a, **_k: calls.append(url) or ("image/webp", _webp_b64()),
+        )
+        turns = []
+        for i in range(inference_route._REMOTE_IMAGE_MAX_HISTORY_COUNT + 1):
+            url = f"https://images.example/h{i}.webp"
+            turns.append(
+                {"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}
+            )
+            turns.append({"role": "assistant", "content": "ok"})
+        turns.append({"role": "user", "content": "compare them all"})
+        body = {"model": "test/model.gguf", "max_tokens": 16, "stream": False, "messages": turns}
+
+        r = _client(monkeypatch, _VisionGguf()).post("/v1/chat/completions", json = body)
+
+        assert r.status_code == 400 and "earlier turns" in r.text, r.text
+        assert len(calls) == inference_route._REMOTE_IMAGE_MAX_HISTORY_COUNT
+
     def test_a_cached_url_still_spends_the_byte_budget(self, monkeypatch):
         b64 = _webp_b64()
         monkeypatch.setattr(

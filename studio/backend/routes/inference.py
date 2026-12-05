@@ -46648,6 +46648,8 @@ _REMOTE_IMAGE_MAX_BYTES = 10 * 1024 * 1024
 _REMOTE_IMAGE_REQUEST_BUDGET_BYTES = 32 * 1024 * 1024
 # Bound DNS, connection and redirect work independently of response size.
 _REMOTE_IMAGE_MAX_COUNT = 8
+# Earlier turns' uncached URLs (after a restart or the cache TTL): a client writes the history, so bound them too.
+_REMOTE_IMAGE_MAX_HISTORY_COUNT = 32
 # Wall-clock budget shared by every remote image fetch in one request.
 _REMOTE_IMAGE_REQUEST_DEADLINE_S = 60.0
 
@@ -46814,10 +46816,23 @@ def _remember_remote_image(url: str, data_url: str, size: int) -> None:
 class _RemoteImageFetches:
     """One request's remote image budget: bytes, URL count and a shared deadline."""
 
-    def __init__(self):
+    def __init__(self, messages):
         self.remaining_bytes = _REMOTE_IMAGE_REQUEST_BUDGET_BYTES
         self.remaining_fetches = _REMOTE_IMAGE_MAX_COUNT
+        self.remaining_history_fetches = _REMOTE_IMAGE_MAX_HISTORY_COUNT
         self.deadline: Optional[float] = None
+        # Earlier turns' URLs were counted when first sent; they spend their own, larger cap.
+        self.new_urls = set()
+        for message in reversed(messages):
+            plain = message if isinstance(message, dict) else message.model_dump()
+            if plain.get("role") == "assistant":
+                break
+            if isinstance(plain.get("content"), list):
+                self.new_urls.update(
+                    (part.get("image_url") or {}).get("url")
+                    for part in plain["content"]
+                    if isinstance(part, dict) and part.get("type") == "image_url"
+                )
 
     def inline(self, url: str) -> str:
         """Return a remote image as a data URL; llama-server's bare base64 form is returned as is."""
@@ -46831,17 +46846,27 @@ class _RemoteImageFetches:
                 raise HTTPException(status_code = 400, detail = _REMOTE_IMAGE_FETCH_REFUSAL)
             self.remaining_bytes -= cached[1]
             return cached[0]
+        new = url in self.new_urls
+        left = self.remaining_fetches if new else self.remaining_history_fetches
         # A zero max_bytes value means no limit to some fetch callers.
-        if self.remaining_bytes <= 0 or self.remaining_fetches <= 0:
+        if self.remaining_bytes <= 0 or left <= 0:
             raise HTTPException(
                 status_code = 400,
                 detail = (
-                    f"Too many remote image URLs in one request (max {_REMOTE_IMAGE_MAX_COUNT})."
-                    if self.remaining_fetches <= 0
+                    (
+                        f"Too many remote image URLs in one request (max {_REMOTE_IMAGE_MAX_COUNT})."
+                        if new
+                        else "Too many uncached remote image URLs in earlier turns "
+                        f"(max {_REMOTE_IMAGE_MAX_HISTORY_COUNT})."
+                    )
+                    if left <= 0
                     else _REMOTE_IMAGE_FETCH_REFUSAL
                 ),
             )
-        self.remaining_fetches -= 1
+        if new:
+            self.remaining_fetches -= 1
+        else:
+            self.remaining_history_fetches -= 1
         if self.deadline is None:
             self.deadline = time.monotonic() + _REMOTE_IMAGE_REQUEST_DEADLINE_S
         data_url, spent = _inline_remote_image_url(url, scheme, self.remaining_bytes, self.deadline)
@@ -46852,7 +46877,7 @@ class _RemoteImageFetches:
 
 def _inline_request_remote_images(payload) -> None:
     """Replace a chat request's remote image URLs with fetched data URLs, in place."""
-    fetches = _RemoteImageFetches()
+    fetches = _RemoteImageFetches(payload.messages)
     for message in payload.messages:
         if not isinstance(message.content, list):
             continue
@@ -46909,7 +46934,7 @@ def _inline_served_remote_images(payload, several: bool) -> None:
     images_on_turn = _images_in_last_user_message(payload.messages)
     if not several and images_on_turn + int(_legacy_image_is_distinct(payload)) > 1:
         return  # The caller refuses it as "one image per message".
-    fetches = _RemoteImageFetches()
+    fetches = _RemoteImageFetches(payload.messages)
     for part in _served_remote_parts(payload.messages, several):
         part.image_url.url = fetches.inline(part.image_url.url)
 
@@ -46917,7 +46942,7 @@ def _inline_served_remote_images(payload, several: bool) -> None:
 def _normalize_openai_image_parts_for_llama(openai_messages: list[dict], on_image = None) -> bool:
     """Fetches and normalizes image URLs in place, calling on_image per image; returns whether any image was seen; raises HTTP 400 on fetch or decode failure"""
     has_image = False
-    fetches = _RemoteImageFetches()
+    fetches = _RemoteImageFetches(openai_messages)
     for msg in openai_messages:
         content = msg.get("content")
         if not isinstance(content, list):
