@@ -90,7 +90,9 @@ def gloo_world():
     import torch.distributed as dist
 
     if not dist.is_available():
-        pytest.skip("torch.distributed unavailable")
+        pytest.skip(
+            reason = "this torch build has no torch.distributed (the DTensor case needs a gloo world)"
+        )
     if dist.is_initialized():
         yield
         return
