@@ -9763,6 +9763,8 @@ class LlamaCppBackend:
         self._serial_load_lock = threading.RLock()
         # Serialises respawns so many generations on a killed server trigger one reload (_respawn_if_dead).
         self._respawn_lock = threading.Lock()
+        # Windows HIP build dirs whose children crashed in HIP graphs; their launches get GGML_CUDA_DISABLE_GRAPHS=1 (#20432).
+        self._hip_graphs_off_dirs: set[str] = set()
         # load_model clears _cancel_event, so a racing respawn needs this to survive the clear.
         self._unload_epoch = 0
         # Set during binary swaps; load_model() rejects fast so no server starts from a half-swapped binary.
@@ -26138,6 +26140,35 @@ class LlamaCppBackend:
         """Windows STATUS_HEAP_CORRUPTION (3221226356): the heap manager aborted the child on bad host memory."""
         return returncode is not None and (returncode & 0xFFFFFFFF) == cls._STATUS_HEAP_CORRUPTION
 
+    # hipGraphLaunch crashes on Windows ROCm surface as heap corruption, access violation or a stack overrun (#20432).
+    _HIP_GRAPH_CRASH_CODES = frozenset({0xC0000374, 0xC0000005, 0xC0000409})
+
+    @classmethod
+    def _hip_graph_crash_dir(cls, proc, env: Optional[Mapping[str, str]]) -> Optional[str]:
+        """Lib dir of a Windows HIP child that crashed with HIP graphs on, else None."""
+        code = getattr(proc, "returncode", None)
+        if sys.platform != "win32" or code is None or env is None:
+            return None
+        if (code & 0xFFFFFFFF) not in cls._HIP_GRAPH_CRASH_CODES:
+            return None
+        if "GGML_CUDA_DISABLE_GRAPHS" in env:  # ggml reads presence
+            return None
+        args = getattr(proc, "args", None)
+        binary = args[0] if isinstance(args, (list, tuple)) and args else None
+        if not binary:
+            return None
+        try:
+            lib_dir = _llama_lib_dir(str(binary))
+            if not any(lib_dir.glob("ggml-hip.dll")):
+                return None
+        except OSError:
+            return None
+        return os.path.normcase(str(lib_dir))
+
+    def _crashed_child_env(self, proc) -> Optional[Mapping[str, str]]:
+        launched = getattr(self, "_process_env", None)
+        return launched[1] if launched and launched[0] is proc else None
+
     @staticmethod
     def _is_abort_exit(returncode: Optional[int]) -> bool:
         """Windows CRT abort() exit 3 from GGML_ASSERT (MSVC); not a POSIX signal or NTSTATUS."""
@@ -34781,6 +34812,16 @@ class LlamaCppBackend:
                     )
                 # After the scrub, which drops an inherited LLAMA_API_KEY.
                 env.update(_key_env)
+                if (
+                    os.path.normcase(str(_llama_lib_dir(binary)))
+                    in getattr(self, "_hip_graphs_off_dirs", ())
+                    and "GGML_CUDA_DISABLE_GRAPHS" not in env
+                ):
+                    env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
+                    logger.info(
+                        "This llama.cpp build crashed in HIP graphs earlier this session; "
+                        "set GGML_CUDA_DISABLE_GRAPHS=1."
+                    )
                 # Records what the child will run (env plus last-wins argv, load-mode pair included: none holds an anonymous copy) so user --mlock and --no-mmap count.
                 self._record_memory_state(
                     list(_mem_managed) + list(_load_mode_managed) + list(_mem_extras), env
@@ -40845,7 +40886,19 @@ class LlamaCppBackend:
                 if proc.poll() is None:
                     logger.debug("Generation error but llama-server is alive; keeping MTP.")
                     return
-                if not sidecar_oom:
+                graphs_dir = (
+                    None
+                    if sidecar_oom
+                    else self._hip_graph_crash_dir(proc, self._crashed_child_env(proc))
+                )
+                if graphs_dir is not None:
+                    logger.warning(
+                        "llama-server exited mid-generation with MTP speculative decoding "
+                        "(exit 0x%08X, a known HIP graphs crash on Windows ROCm); reloading "
+                        "with MTP and GGML_CUDA_DISABLE_GRAPHS=1.",
+                        proc.returncode & 0xFFFFFFFF,
+                    )
+                elif not sidecar_oom:
                     logger.warning(
                         "llama-server exited mid-generation with MTP speculative "
                         "decoding (%s); reloading without speculative decoding.",
@@ -40872,6 +40925,26 @@ class LlamaCppBackend:
                             return
                         unload_epoch = self._unload_epoch
                         dropped_draft = self._mtp_draft_path or self._mtp_draft_suppressed_path
+                    if graphs_dir is not None:
+                        # Same plan, MTP kept; a second crash finds the variable set and drops MTP.
+                        self._hip_graphs_off_dirs.add(graphs_dir)
+                        with _automatic_recovery_load():
+                            started = bool(self.load_model(snapshot))
+                        if not started:
+                            logger.info("HIP-graphs-off reload stopped before it was ready.")
+                            return
+                        with self._lock:
+                            undo_reload = (
+                                self._cancel_event.is_set() or self._unload_epoch != unload_epoch
+                            )
+                        if undo_reload:
+                            logger.info(
+                                "HIP-graphs-off reload undone: the model was unloaded during reload."
+                            )
+                            self.unload_model()
+                            return
+                        logger.info("Reloaded with MTP and HIP graphs off after the crash.")
+                        return
                     # llama.cpp appends spec types, so strip them from extras.
                     _ea = list(snapshot.extra_args or ())
                     fallback_extra_args = snapshot.extra_args
@@ -42046,6 +42119,14 @@ class LlamaCppBackend:
                 )
                 if self._died_of_gpu_oom(proc):
                     self._note_gpu_oom_strike(intent)
+                graphs_dir = self._hip_graph_crash_dir(proc, self._crashed_child_env(proc))
+                if graphs_dir is not None:
+                    self._hip_graphs_off_dirs.add(graphs_dir)
+                    logger.warning(
+                        "Exit 0x%08X is a known HIP graphs crash on Windows ROCm; respawning "
+                        "with GGML_CUDA_DISABLE_GRAPHS=1.",
+                        proc.returncode & 0xFFFFFFFF,
+                    )
                 try:
                     with _automatic_recovery_load():
                         started = bool(self.load_model(intent))
