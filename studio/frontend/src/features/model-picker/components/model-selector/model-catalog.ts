@@ -1459,12 +1459,19 @@ export const HOST_IMAGE_QUANT_LADDER: readonly string[] = ["Q6_K"];
 export const HOST_IMAGE_QUANT_LADDER_BY_REPO: Readonly<Record<string, readonly string[]>> = {
   "unsloth/flux.2-klein-4b-gguf": ["Q8_0"],
 };
-/** A rung needs room for this many copies of its weights: the text encoder, VAE and activations ride beside the
- *  denoiser (FLUX.2 klein 4B Q8_0 on CPU: 4.0 GiB weights, 10.1 GiB peak RSS with the BF16 encoder mmapped). */
+/** Without a listed download footprint, a rung needs room for this many copies of its weights: the text encoder,
+ *  VAE and activations ride beside the denoiser (FLUX.2 klein 4B Q8_0 on CPU: 4.0 GiB weights, 10.1 GiB peak RSS). */
 export const HOST_IMAGE_QUANT_HEADROOM = 2;
 
-/** The first ladder rung (per repo, else the shared ladder) with headroom for its weights twice over, else null (the
- *  caller keeps the repo default). */
+/** Memory a ladder rung must fit comfortably: its download footprint, which already counts the text encoder and VAE
+ *  (klein Q8_0: 12.7 GB listed vs 10.1 GiB peak RSS), else its weights x HOST_IMAGE_QUANT_HEADROOM. */
+export function hostImageQuantNeedBytes(variant: GgufVariantSizes): number {
+  const footprint = variant.download_size_bytes ?? 0;
+  return footprint > variant.size_bytes ? footprint : variant.size_bytes * HOST_IMAGE_QUANT_HEADROOM;
+}
+
+/** The first ladder rung (per repo, else the shared ladder) that fits with headroom (`hostImageQuantNeedBytes`), else
+ *  null (the caller keeps the repo default). */
 export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string }>(
   variants: readonly T[],
   fitOf: (sizeBytes: number) => GgufFitClass,
@@ -1477,8 +1484,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
     const variant = variants.find(
       (candidate) => candidate.quant.toUpperCase() === rung,
     );
-    const size = variant ? ggufVariantFitSizeBytes(variant) : 0;
-    if (variant && size > 0 && ggufFitIsComfortable(fitOf(size * HOST_IMAGE_QUANT_HEADROOM))) {
+    if (variant && variant.size_bytes > 0 && ggufFitIsComfortable(fitOf(hostImageQuantNeedBytes(variant)))) {
       return variant;
     }
   }

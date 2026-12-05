@@ -112,3 +112,20 @@ test("a repo without a ladder rung keeps today's pick", () => {
   const only = [quant("Q4_0", 2.3), quant("Q4_K_M", 2.42), quant("BF16", 7.22)];
   assert.deepEqual(recommended(only, "someone/x-GGUF", cpuHost(24)), ["Q4_K_M"]);
 });
+
+test("a listed download footprint (encoder + VAE included) is the room a rung needs, not twice it", () => {
+  // As the picker lists them: Z-Image-Turbo Q6_K 13.8 GB and klein Q8_0 12.7 GB with their companions.
+  const withFootprint = (rows: typeof zimage, footprints: Record<string, number>) =>
+    rows.map((row) => ({ ...row, download_size_bytes: (footprints[row.quant] ?? 0) * 1e9 }));
+  const z = withFootprint(zimage, { Q6_K: 13.8, Q8_0: 15.6, Q4_K_M: 12.2 });
+  const k = withFootprint(klein, { Q8_0: 12.7, Q6_K: 11.8, Q4_K_M: 11.0 });
+  // 13.8 GB = 12.85 GiB fits 0.7 x 19 = 13.3 GiB; twice it (25.7) would have needed 37 GiB free.
+  assert.deepEqual(recommended(z, ZIMAGE, cpuHost(19)), ["Q6_K"]);
+  assert.deepEqual(recommended(z, ZIMAGE, cpuHost(18)), ["Q4_K_M"]);
+  // 12.7 GB = 11.83 GiB fits 0.7 x 17 = 11.9.
+  assert.deepEqual(recommended(k, KLEIN, cpuHost(17)), ["Q8_0"]);
+  assert.deepEqual(recommended(k, KLEIN, cpuHost(16)), ["Q4_K_M"]);
+  // A 32 GB Mac (unified, 0.7 x 32 = 22.4 GiB) takes both.
+  assert.deepEqual(recommended(z, ZIMAGE, macHost(32)), ["Q6_K"]);
+  assert.deepEqual(recommended(k, KLEIN, macHost(32)), ["Q8_0"]);
+});
