@@ -24,6 +24,7 @@ import { Switch } from "@/components/ui/switch";
 import {
   loadLanAccess,
   publishLanUrls,
+  restartLanAccess,
   startLanAccess,
   stopLanAccess,
   updateLanAccessAddresses,
@@ -55,7 +56,13 @@ import QRCode from "react-qr-code";
 import { SettingsRow } from "./settings-row";
 import { UrlPill } from "./url-pill";
 
-type LanAccessOperation = "start" | "stop" | "auto" | "port" | "addresses";
+type LanAccessOperation =
+  | "start"
+  | "stop"
+  | "restart"
+  | "auto"
+  | "port"
+  | "addresses";
 type PortMode = "automatic" | "custom";
 type AddressMode = "automatic" | "chosen";
 
@@ -362,15 +369,13 @@ export function LanAccessSection() {
   };
 
   const start = () => perform("start", startLanAccess);
-  const stop = () =>
-    perform(
-      "stop",
-      stopLanAccess,
-      lanAccessStopDisconnectsOrigin(
-        status?.urls ?? [],
-        typeof window === "undefined" ? "" : window.location.origin,
-      ),
-    );
+  const disconnectsThisOrigin = lanAccessStopDisconnectsOrigin(
+    status?.urls ?? [],
+    typeof window === "undefined" ? "" : window.location.origin,
+  );
+  const stop = () => perform("stop", stopLanAccess, disconnectsThisOrigin);
+  const restart = () =>
+    perform("restart", restartLanAccess, disconnectsThisOrigin);
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateLanAccessAutoStart(enabled));
 
@@ -454,17 +459,28 @@ export function LanAccessSection() {
             </p>
           </div>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          variant={stopAction ? "outline" : "dark"}
-          // Top edge on the h2's cap top (text-base at leading 1.5; Hellix: 0.372em).
-          className="mt-[calc(var(--text-base)*0.372)] shrink-0"
-          onClick={stopAction ? stop : start}
-          disabled={actionDisabled}
-        >
-          {actionLabel}
-        </Button>
+        <div className="mt-[calc(var(--text-base)*0.372)] flex shrink-0 items-center gap-2">
+          {stopAction ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={restart}
+              disabled={actionDisabled}
+            >
+              {busy === "restart" ? "Restarting…" : "Restart"}
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant={stopAction ? "outline" : "dark"}
+            onClick={stopAction ? stop : start}
+            disabled={actionDisabled}
+          >
+            {actionLabel}
+          </Button>
+        </div>
       </div>
 
       <StatusMessage
@@ -552,7 +568,7 @@ export function LanAccessSection() {
           <>
             <SettingsRow
               label="Addresses"
-              description="Automatic uses every address this machine has, public ones included. Choose limits it to the ones you tick, like a Tailscale address. Stop LAN access to change it; save before starting."
+              description="Automatic uses every address this machine has, public ones included, and picks up new ones (for example a VPN that connects later). Choose limits it to the ones you tick, like a Tailscale address. Stop LAN access to change it; save before starting."
               below={
                 <span
                   id={addressErrorId}
