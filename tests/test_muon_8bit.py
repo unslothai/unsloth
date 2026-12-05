@@ -406,3 +406,41 @@ def test_state_offload_resume_keeps_8bit_state_on_the_host():
     for p, q in zip(params, params2):
         assert torch.equal(p, q)
         assert opt2.state[q]["momentum_q"].device.type == "cpu"
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_resume_never_widens_the_int8_momentum(monkeypatch, dtype):
+    # torch's load casts saved moments to the weight dtype: the int8 codes must not pass through it (a full-precision
+    # copy of every parameter's momentum at once, 2-4x the 8-bit state, before the int8 restore).
+    first = _params(dtype, "cpu")
+    opt = _opt(first, momentum_8bit = True)
+    for step in range(2):
+        _set_grads(first, step)
+        opt.step()
+    saved = copy.deepcopy(opt.state_dict())
+    resumed = [torch.nn.Parameter(p.detach().clone()) for p in first]
+    opt2 = _opt(resumed, momentum_8bit = True)
+    real = torch.optim.Optimizer._process_value_according_to_param_policy
+    widened = []
+
+    def policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        out = real(param, value, param_id, param_groups, key)
+        if key == "momentum_q" and out.is_floating_point():
+            widened.append(out.dtype)
+        return out
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(policy)
+    )
+    opt2.load_state_dict(saved)
+    assert widened == []
+    for p, q in zip(first, resumed):
+        assert opt2.state[q]["momentum_q"].dtype == torch.int8
+        assert torch.equal(opt.state[p]["momentum_q"], opt2.state[q]["momentum_q"])
+        assert torch.equal(opt.state[p]["momentum_absmax"], opt2.state[q]["momentum_absmax"])
