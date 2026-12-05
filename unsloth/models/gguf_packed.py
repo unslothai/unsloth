@@ -31,6 +31,7 @@ import re
 import threading
 import types
 import warnings
+import weakref
 
 import torch
 from torch import nn
@@ -1052,8 +1053,14 @@ def _packed_version(packed):
     return packed._version
 
 
+# Layers holding int8 codes or an eligibility decision: with none alive, for_inference skips the model scan.
+_GGUF_INT8_MARKED = weakref.WeakSet()
+
+
 def drop_gguf_int8_codes(model):
     """Free the int8 codes and eligibility (decode runs packed; for_training prepares again)."""
+    if not _GGUF_INT8_MARKED:
+        return
     for module in model.modules():
         if (
             "_unsloth_gguf_int8_ok" in module.__dict__
@@ -1062,6 +1069,7 @@ def drop_gguf_int8_codes(model):
             module.__dict__.pop("_unsloth_gguf_int8_codes", None)
             module.__dict__.pop("_unsloth_gguf_int8_ok", None)
             module.__dict__.pop("_unsloth_packed_state", None)
+            _GGUF_INT8_MARKED.discard(module)
 
 
 def _gguf_int8_wanted(module):
@@ -1129,6 +1137,7 @@ def prepare_gguf_int8(model):
             and _gguf_int8_refusal(base) is None
         )
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
+        _GGUF_INT8_MARKED.add(base)
         if ok:
             bases.append(base)
     if not bases:
@@ -1245,6 +1254,7 @@ class GgufInt8PackedState(GgufPackedState):
                 del w
             codes = (packed, version, wq, ws)
             self.module.__dict__["_unsloth_gguf_int8_codes"] = codes
+            _GGUF_INT8_MARKED.add(self.module)
         return codes[2], codes[3]
 
     def _int8(self, X):
