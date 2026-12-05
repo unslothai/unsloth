@@ -389,10 +389,18 @@ def test_a_split_raise_with_room_on_both_cards_is_kept(tmp_path, _inkling_host):
 
 @pytest.mark.parametrize(
     "extra_args, ubatch",
-    [([], ["2048"]), (["-ts", "1,1"], ["2048"]), (["-ts", "7,3"], []), (["-ts", "1,1,1"], [])],
-    ids = ["free_split", "even", "uneven", "mismatched"],
+    [
+        ([], ["2048"]),
+        (["-ts", "1,1"], []),
+        (["--device", "CUDA1,CUDA0"], []),
+        (["-sm", "row"], []),
+        (["-ot", "exps=CUDA1"], []),
+        (["-mg", "1"], []),
+    ],
+    ids = ["free_split", "tensor_split", "device", "split_mode", "gpu_override", "main_gpu"],
 )
-def test_a_split_raise_prices_the_users_tensor_split(tmp_path, _inkling_host, extra_args, ubatch):
+def test_a_user_placement_on_two_cards_keeps_512(tmp_path, _inkling_host, extra_args, ubatch):
+    """Studio prices the free-memory split only; a user placement it cannot price keeps 512."""
     _backend, cmd = _inkling_launch(
         tmp_path,
         memory = [(0, 18_000, 24_000), (1, 18_000, 24_000)],
@@ -402,27 +410,30 @@ def test_a_split_raise_prices_the_users_tensor_split(tmp_path, _inkling_host, ex
     assert _ubatch_values(cmd) == ubatch, cmd
 
 
-def test_an_inherited_tensor_split_is_priced(tmp_path, _inkling_host, monkeypatch):
-    monkeypatch.setenv("LLAMA_ARG_TENSOR_SPLIT", "7,3")
+@pytest.mark.parametrize(
+    "name, value",
+    [("LLAMA_ARG_TENSOR_SPLIT", "7,3"), ("LLAMA_ARG_DEVICE", "CUDA1,CUDA0")],
+)
+def test_an_inherited_placement_keeps_512(tmp_path, _inkling_host, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
     _backend, cmd = _inkling_launch(
         tmp_path, memory = [(0, 18_000, 24_000), (1, 18_000, 24_000)], **_TWO_CARDS
     )
     assert _ubatch_values(cmd) == [], cmd
 
 
-def test_a_reordered_selection_prices_the_split_in_child_order(tmp_path, _inkling_host):
-    """gpu_ids=[1,0] launches GPU 1 first, so -ts 2,3 puts 60% of the weights on GPU 0."""
+def test_a_single_card_gpu_override_keeps_the_raise(tmp_path, _inkling_host):
     _backend, cmd = _inkling_launch(
         tmp_path,
-        memory = [(0, 16_000, 24_000), (1, 22_000, 24_000)],
-        gpu_ids = [1, 0],
-        extra_args = ["-ts", "2,3"],
-        **_TWO_CARDS,
+        arch = "qwen4exp",
+        model_identifier = _QWEN4_ID,
+        memory = [(0, 40_000, 48_000)],
+        extra_args = ["-ot", "exps=CUDA0"],
     )
-    assert _ubatch_values(cmd) == [], cmd
+    assert _ubatch_values(cmd) == ["2048"], cmd
 
 
-def test_context_scratch_is_priced_whole_on_the_smaller_share(tmp_path, _inkling_host, monkeypatch):
+def test_context_scratch_is_priced_whole_on_every_card(tmp_path, _inkling_host, monkeypatch):
     """Each card holds a full copy of the context scratch, whatever its share of the layers."""
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -437,6 +448,5 @@ def test_context_scratch_is_priced_whole_on_the_smaller_share(tmp_path, _inkling
         raise_cost_mib = 1024,
         n_ctx = 196_608,
         memory = [(0, 32_000, 48_000), (1, 14_000, 24_000)],
-        extra_args = ["-ts", "16,7"],
     )
     assert _ubatch_values(cmd) == [], cmd
