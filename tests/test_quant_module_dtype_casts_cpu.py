@@ -183,3 +183,107 @@ def test_fp8_lora_base_leaves_fp64_alone_and_runs_on_torch_without_device_autoca
 
         monkeypatch.setattr(torch, "is_autocast_enabled", old_api)
         assert FL._autocast_dtype_for(torch.zeros(2)) == torch.bfloat16
+
+
+def _ct_fp8_with_bf16_scale(monkeypatch, code, scale):
+    pytest.importorskip("compressed_tensors.compressors")
+    model = _routed_ct_fp8(monkeypatch)
+    lin = model.lin
+    lin.weight = torch.nn.Parameter(
+        torch.full((16, 32), code).to(torch.float8_e4m3fn), requires_grad = False
+    )
+    lin.weight_scale = torch.nn.Parameter(
+        torch.full((16, 1), scale, dtype = torch.bfloat16), requires_grad = False
+    )
+    return model
+
+
+@pytest.mark.parametrize(
+    "code, scale, cast",
+    [(1.125, 0.1, "half"), (1.125, 0.1, "float"), (448.0, 146.0, "half"), (1.125, 0.1, "bfloat16")],
+)
+def test_routed_fp8_merge_rounds_once_to_the_compute_dtype(monkeypatch, code, scale, cast):
+    # The real compressed-tensors decompressor decodes in the scale's dtype: a bf16 scale must not round the merged
+    # weight to bf16 first (1.125 * 0.1 moved 3 fp16 ulps; 448 * 146 = 65408 became inf in fp16).
+    from unsloth.models import loader_utils
+
+    model = _ct_fp8_with_bf16_scale(monkeypatch, code, scale)
+    getattr(model, cast)()
+    lin = model.lin
+    want = (lin.weight.double() * lin.weight_scale.double()).to(lin.bias.dtype)
+    loader_utils._dequantize_routed_linear_(lin)
+    assert lin.weight.dtype == lin.bias.dtype
+    assert torch.equal(lin.weight, want), (lin.weight[0, 0].item(), want[0, 0].item())
+    assert bool(torch.isfinite(lin.weight).all())
+    lin(torch.randn(2, 32, dtype = lin.bias.dtype))
+
+
+def _ct_nvfp4(global_scale):
+    ct_quant = pytest.importorskip("compressed_tensors.quantization")
+    pytest.importorskip("compressed_tensors.compressors")
+    torch.manual_seed(0)
+    lin = _nvfp4_linear(())
+    lin.weight_global_scale.data.fill_(global_scale)
+    lin.bias = torch.nn.Parameter(torch.zeros(8, dtype = torch.bfloat16), requires_grad = False)
+    lin._unsloth_nvfp4_dtype = torch.bfloat16
+    lin.quantization_scheme = ct_quant.QuantizationScheme(
+        targets = ["Linear"],
+        format = "nvfp4-pack-quantized",
+        weights = ct_quant.QuantizationArgs(
+            num_bits = 4,
+            type = "float",
+            strategy = "tensor_group",
+            group_size = 16,
+            symmetric = True,
+            dynamic = False,
+        ),
+    )
+    return lin
+
+
+@pytest.mark.parametrize("cast", ["half", "float", "bfloat16"])
+@pytest.mark.parametrize("global_scale", [1.0, 3.7])
+def test_nvfp4_merge_after_a_cast_is_one_dtype_and_rounds_once(cast, global_scale):
+    from unsloth.kernels.nvfp4 import nvfp4_dequantize
+    from unsloth.models import loader_utils
+
+    lin = _ct_nvfp4(global_scale)
+    getattr(lin, cast)()
+    fp32 = nvfp4_dequantize(
+        lin.weight_packed, lin.weight_scale, lin.weight_global_scale, torch.float32
+    )
+    loader_utils._dequantize_routed_linear_(lin)
+    assert lin.weight.dtype == lin.bias.dtype
+    if cast != "bfloat16":  # bf16 keeps compressed-tensors' own decode, as a full load gives
+        assert torch.equal(lin.weight, fp32.to(lin.bias.dtype))
+    lin(torch.randn(2, 32, dtype = lin.bias.dtype))
+
+
+def test_routed_layers_move_and_cast_under_a_meta_default_device(monkeypatch):
+    lin = _nvfp4_linear(())
+    model = _routed_ct_fp8(monkeypatch)
+    with torch.device("meta"):
+        lin.cpu()
+        model.to("cpu")
+        model.half()
+    assert (
+        lin.weight_packed.device.type == "cpu"
+        and model.lin._unsloth_ct_compute_dtype == torch.float16
+    )
+
+
+def test_routed_fp8_layers_sharing_a_weight_still_share_it_after_a_move(monkeypatch):
+    model = _routed_ct_fp8(monkeypatch)
+    other = _routed_ct_fp8(monkeypatch).lin
+    other.weight = model.lin.weight
+    other.weight_scale = model.lin.weight_scale
+    model.other = other
+    tag = model.lin.weight
+    model._apply(
+        lambda t: t.clone()
+    )  # a move to another device of the same kind (cuda:0 -> cuda:1)
+    assert (
+        model.lin.weight is model.other.weight
+        and model.lin.weight_scale is model.other.weight_scale
+    )
+    assert model.lin.weight is tag and model.lin.weight.dtype == torch.float8_e4m3fn
