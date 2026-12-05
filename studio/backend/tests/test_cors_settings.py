@@ -78,6 +78,7 @@ def _preflight(middleware, origin):
         ("https://bücher.example", "https://xn--bcher-kva.example"),
         ("https://faß.example", "https://xn--fa-hia.example"),
         ("*", None),
+        ("https://*.example.test", None),
         ("null", None),
         ("localhost:3000", None),
         ("tauri://localhost", None),
@@ -115,6 +116,15 @@ def test_allow_loopback_admits_any_local_port_only():
         "http://evil.example",
     ):
         assert _preflight(middleware, origin).status_code == 400
+
+
+def test_env_list_only_reports_exact_browser_origins(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_CORS_ORIGINS", "https://a.example/, https://b.example")
+    middleware = _middleware()
+    assert _preflight(middleware, "https://b.example").status_code == 200
+    assert _preflight(middleware, "https://a.example").status_code == 400
+    assert cors_settings.env_origins() == ["https://b.example"]
+    assert [item["origin"] for item in cors_settings.blocked_origins()] == ["https://a.example"]
 
 
 def test_a_refused_origin_is_offered_once_then_disappears_when_admitted():

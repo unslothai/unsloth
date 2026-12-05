@@ -58,6 +58,7 @@ def normalize_origin(value: Any) -> Optional[str]:
     if (
         scheme not in _DEFAULT_PORTS
         or not host
+        or "*" in host
         or parts.username is not None
         or parts.password is not None
     ):
@@ -89,8 +90,9 @@ def env_origins() -> list[str]:
     """Origins from UNSLOTH_CORS_ORIGINS; host_policy admits them, Settings only shows them."""
     found: list[str] = []
     for entry in os.environ.get("UNSLOTH_CORS_ORIGINS", "").split(","):
-        origin = normalize_origin(entry)
-        if origin is not None and origin not in found:
+        origin = entry.strip()
+        # The startup middleware compares configured origins to the browser header verbatim.
+        if normalize_origin(origin) == origin and origin not in found:
             found.append(origin)
     return found
 
