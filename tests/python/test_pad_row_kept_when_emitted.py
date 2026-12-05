@@ -213,8 +213,11 @@ def test_no_tokenizer_or_pad_is_a_no_op():
     assert _zeroed(model) == []
 
 
-
-def _vlm_model(padding_idx = 5, tied = True, text_eos = None):
+def _vlm_model(
+    padding_idx = 5,
+    tied = True,
+    text_eos = None,
+):
     import types
 
     torch = pytest.importorskip("torch")
