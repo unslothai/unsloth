@@ -527,12 +527,10 @@ def choose_shared_graph(
         shared = len(mixes) > _SHARED_GRAPH_MIXES or _GRAPHS_PER_MIX * len(mixes) > budget
     else:
         shared = _SHARED_GRAPH_MODE == "on"
-    # A layer shares only if every Linear in it can run the shared ops (CUDA, supported type, reference kernels
-    # off): one per-type Linear keeps the layer compiling per mix, so it keeps its static parameter guards too.
+    # A layer shares if some Linear in it can run the shared ops (CUDA, supported type, reference kernels off);
+    # the others keep their per-type path (_set_type_tag), so a fixed fallback projection does not veto its siblings.
     layer_shared = {
-        id(layer): shared
-        and bool(linears[id(layer)])
-        and all(_shared_eligible(m) for m in linears[id(layer)])
+        id(layer): shared and any(_shared_eligible(m) for m in linears[id(layer)])
         for layer in layers
     }
     shared = any(layer_shared.values())
@@ -813,8 +811,10 @@ class UnslothGGUFLinear(nn.Linear):
         result = super()._apply(fn, *args, **kwargs)
         if dtype.is_floating_point:
             self.compute_dtype = dtype
-        # Moved tensors lose their dynamic-dim marks.
-        _mark_type_dims(self)
+        # Eligibility follows the device (a Linear built on CPU and moved to CUDA can share now); moved tensors also
+        # lose their dynamic-dim marks, which _set_type_tag re-applies.
+        if "weight_packed" in self._parameters:
+            _set_type_tag(self)
         return result
 
     def extra_repr(self):

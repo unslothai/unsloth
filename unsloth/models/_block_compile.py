@@ -1874,10 +1874,11 @@ def _choose_gguf_shared_graph(compiled_layers, kinds):
             n_shared = sum(
                 bool(layer.__dict__.get("_unsloth_gguf_shared_graph")) for layer in group
             )
+            # Eligibility, not a graph count: layer kinds (full / sliding attention) still compile separately.
             note = (
-                "one compiled graph serves them all."
+                "every layer runs the type-independent GGUF ops."
                 if n_shared == len(group)
-                else f"{n_shared} of {len(group)} layers share one compiled graph."
+                else f"{n_shared} of {len(group)} layers run the type-independent GGUF ops."
             )
             _rank0_note(
                 ("gguf_shared_graph", cls.__name__),
