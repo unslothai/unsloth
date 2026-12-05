@@ -829,6 +829,7 @@ def _evicted_groups(
     branch: Optional[list[dict]],
     superseded: Optional[list] = None,
 ):
+    from core.inference.checkpoint import _RESTATED_RESULT
     from core.inference.context_window import group_turns
 
     branch = list(branch or ())
@@ -846,66 +847,13 @@ def _evicted_groups(
         at = bisect.bisect_left(found, before)
         return found[at - 1] if at else None
 
-    recaps: Optional[dict[str, list[tuple[int, int]]]] = None
-
-    def recapped_turn(
-        request: dict, exchange: list[dict], before: int
-    ) -> Optional[tuple[int, int]]:
-        from core.inference.checkpoint import _restated
-
-        nonlocal recaps
-        if recaps is None:
-            # Each tool turn under the exact form a recap restates it in, so a lookup never scans.
-            recaps = {}
-            for start, message in enumerate(branch):
-                if message.get("role") != "user":
-                    continue
-                end = start + 1
-                while end < len(branch) and (
-                    branch[end].get("role") == "tool" or branch[end].get("tool_calls")
-                ):
-                    end += 1
-                call = end - 1
-                while call > start and branch[call].get("role") == "tool":
-                    call -= 1
-                if end < len(branch) and branch[end].get("role") == "assistant" and call > start:
-                    span = (start, *range(call, end + 1))
-                    key = _message_key([copy for _, copy in _restated(branch, span)])
-                    recaps.setdefault(key, []).append((start, end))
-        return next(
-            (
-                (start, end)
-                for start, end in recaps.get(_message_key([request, *exchange]), ())
-                if end < before
-            ),
-            None,
-        )
-
-    groups = group_turns(evicted)
-    index = 0
-    while index < len(groups):
-        group = groups[index]
-        index += 1
-        exchange = groups[index] if index < len(groups) else []
-        if (
-            len(group) == 1
-            and group[0].get("role") == "user"
-            and exchange
-            and exchange[0].get("tool_calls")
-            and exchange[-1].get("role") == "assistant"
-            and not exchange[-1].get("tool_calls")
+    for group in group_turns(evicted):
+        # A recap's elided exchange: the reset that wrote it already archived the original turn.
+        if any(
+            message.get("role") == "tool" and message.get("content") == _RESTATED_RESULT
+            for message in group
         ):
-            # Recap copies elide the output and may already be on the GGUF loop's live branch.
-            source = recapped_turn(group[0], exchange, positions.get(id(group[0]), len(branch)))
-            if source is not None:
-                start, end = source
-                turn = group_turns(branch[start + 1 : end + 1])[-1]
-                if superseded is not None:
-                    superseded.append((turn, turn[:-1]))
-                index += 1
-                yield group
-                yield turn
-                continue
+            continue
         # Adjacent only once tool exchanges are dropped; archive the branch's answer.
         if (
             len(group) == 2
