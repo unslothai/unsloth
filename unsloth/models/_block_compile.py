@@ -3791,6 +3791,8 @@ def _wrap(
             return _inline(self, hidden_states, args, kwargs, mode)
         if _experts_decision_stale(self):
             _experts_outside(self, hidden_states)
+        if not self.__dict__.get("_unsloth_block_moe_warm", False):
+            _warm_moe_configs(self, hidden_states)
         if _gdn_setup_pending(self):
             _prepare_gdn(self, hidden_states)
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
@@ -4275,6 +4277,49 @@ def _experts_may_move(layer):
         ):
             return True
     return False
+
+
+def _warm_moe_configs(layer, hidden_states):
+    """Settle zoo's Triton MoE kernel configs eagerly, before the first trace. Set lazily by the
+    experts' first call, they made the first compiled call trace a different graph than every later
+    one (one experts forward recompile per run). One eager token through each experts module settles
+    them, as zoo does for DeepSeek V4.1."""
+    layer.__dict__["_unsloth_block_moe_warm"] = True
+    if not isinstance(hidden_states, torch.Tensor):
+        return
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import get_forward_moe_backend
+
+        backend = get_forward_moe_backend().__globals__
+        if backend["select_moe_backend"]() != "unsloth_triton":
+            return
+        triton_forward = backend["forward_triton_grouped_gemm"]
+    except Exception:
+        return
+    for block in layer.modules():
+        experts = _experts_of(block.__dict__.get("_modules", {}).get("experts"))
+        if experts is None or getattr(experts, "_unsloth_moe_configs", None) is not None:
+            continue
+        gate = getattr(block, "gate", None)
+        top_k = getattr(gate, "top_k", None) or getattr(block, "top_k", None)
+        hidden_dim = getattr(experts, "hidden_dim", None)
+        weight = getattr(experts, "gate_up_proj", None)
+        if not top_k or not hidden_dim or not isinstance(weight, torch.Tensor):
+            continue
+        device = weight.device
+        try:
+            with torch.no_grad():
+                triton_forward(
+                    experts,
+                    torch.zeros(1, int(hidden_dim), device = device, dtype = hidden_states.dtype),
+                    torch.zeros(1, int(top_k), device = device, dtype = torch.long),
+                    torch.zeros(1, int(top_k), device = device, dtype = hidden_states.dtype),
+                )
+        except torch.OutOfMemoryError:
+            raise
+        except Exception:
+            # Not ours to fail the step over: the first traced call then sets them as before.
+            pass
 
 
 def _eager_setup_pending(layer):

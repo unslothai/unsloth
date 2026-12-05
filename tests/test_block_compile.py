@@ -122,6 +122,94 @@ def test_batch_change_does_not_recompile(monkeypatch, dynamic_batch):
         assert extra >= 1  # the control: without the batch mark the batch change recompiles
 
 
+@torch.compiler.disable
+def _toy_moe_tune(width):
+    return float(width) / 8
+
+
+class ToyMoeExperts(torch.nn.Module):
+    """zoo's Triton MoE forward: kernel configs set on the first call, by a compiler-disabled tuner."""
+
+    def __init__(self):
+        super().__init__()
+        self.hidden_dim = 8
+        self.gate_up_proj = torch.nn.Parameter(torch.randn(8, 8))
+
+    def forward(self, x):
+        if not hasattr(self, "_unsloth_moe_configs"):
+            self._unsloth_moe_configs = None
+        if self._unsloth_moe_configs is None:
+            self._unsloth_moe_configs = _toy_moe_tune(x.shape[-1])
+        return (x @ self.gate_up_proj) * self._unsloth_moe_configs
+
+
+def test_moe_configs_settle_before_the_first_trace(monkeypatch):
+    """Configs set inside the first compiled call recompiled the experts forward once per run (Qwen4)."""
+    M = _load()
+    from torch._dynamo.testing import CompileCounter
+
+    counter = CompileCounter()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(fn, backend = counter, fullgraph = False, dynamic = None),
+    )
+    warmed = []
+    # zoo's moe_utils: the backend resolver's globals carry the selector and the Triton forward.
+    zoo = {"__name__": "unsloth_zoo.temporary_patches.moe_utils"}
+    exec("def forward_moe_backend(self, *args):\n    return None\n", zoo)
+
+    def triton_forward(experts, x, index, weights):
+        warmed.append((experts, tuple(x.shape), tuple(index.shape)))
+        return experts(x)
+
+    zoo.update(
+        select_moe_backend = lambda: "unsloth_triton", forward_triton_grouped_gemm = triton_forward
+    )
+    fake = types.ModuleType(zoo["__name__"])
+    fake.get_forward_moe_backend = lambda: zoo["forward_moe_backend"]
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+    torch._dynamo.reset()
+
+    class ToyMoeBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate = types.SimpleNamespace(top_k = 2)
+            self.experts = ToyMoeExperts()
+
+    class ToyMoeDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.mlp = ToyMoeBlock()
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+            **kwargs,
+        ):
+            return hidden_states + self.mlp.experts(hidden_states)
+
+    M._wrap(ToyMoeDecoderLayer, {})
+    layers = [ToyMoeDecoderLayer().train() for _ in range(2)]
+
+    def step():
+        for layer in layers:
+            x = torch.randn(2, 16, 8, requires_grad = True)
+            layer(x, attention_mask = torch.ones(2, 1, 16, 16)).sum().backward()
+
+    step()
+    first = counter.frame_count
+    step()
+    torch._dynamo.reset()
+    assert counter.frame_count == first  # no recompile once the configs exist
+    # Once per experts module, one token, before its layer's first compiled call.
+    assert warmed == [(layer.mlp.experts, (1, 8), (1, 2)) for layer in layers]
+
+
 class _MaskDecoderLayer(torch.nn.Module):
     """SDPA over a mask that transformers drops (None) for an unpadded micro batch."""
 
