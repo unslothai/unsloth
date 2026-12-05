@@ -134,6 +134,7 @@ class ToyMoeExperts(torch.nn.Module):
         super().__init__()
         self.hidden_dim = 8
         self.gate_up_proj = torch.nn.Parameter(torch.randn(8, 8))
+        self.down_proj = torch.nn.Parameter(torch.randn(8, 8))
 
     def forward(self, x):
         if not hasattr(self, "_unsloth_moe_configs"):
@@ -141,6 +142,22 @@ class ToyMoeExperts(torch.nn.Module):
         if self._unsloth_moe_configs is None:
             self._unsloth_moe_configs = _toy_moe_tune(x.shape[-1])
         return (x @ self.gate_up_proj) * self._unsloth_moe_configs
+
+
+def _fake_zoo_triton_backend(monkeypatch, triton_forward):
+    # zoo's moe_utils: the backend resolver's globals carry the selector and the Triton forward.
+    zoo = {"__name__": "unsloth_zoo.temporary_patches.moe_utils"}
+    exec("def forward_moe_backend(self, *args):\n    return None\n", zoo)
+    zoo.update(
+        select_moe_backend = lambda: "unsloth_triton",
+        forward_triton_grouped_gemm = triton_forward,
+        _gate_up_is_interleaved = lambda experts: "GptOss" in type(experts).__name__,
+    )
+    fake = types.ModuleType(zoo["__name__"])
+    fake.get_forward_moe_backend = lambda: zoo["forward_moe_backend"]
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
 
 
 def test_moe_configs_settle_before_the_first_trace(monkeypatch):
@@ -156,22 +173,12 @@ def test_moe_configs_settle_before_the_first_trace(monkeypatch):
         lambda fn, **kwargs: real_compile(fn, backend = counter, fullgraph = False, dynamic = None),
     )
     warmed = []
-    # zoo's moe_utils: the backend resolver's globals carry the selector and the Triton forward.
-    zoo = {"__name__": "unsloth_zoo.temporary_patches.moe_utils"}
-    exec("def forward_moe_backend(self, *args):\n    return None\n", zoo)
 
     def triton_forward(experts, x, index, weights):
         warmed.append((experts, tuple(x.shape), tuple(index.shape)))
         return experts(x)
 
-    zoo.update(
-        select_moe_backend = lambda: "unsloth_triton", forward_triton_grouped_gemm = triton_forward
-    )
-    fake = types.ModuleType(zoo["__name__"])
-    fake.get_forward_moe_backend = lambda: zoo["forward_moe_backend"]
-    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
-        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
-    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+    _fake_zoo_triton_backend(monkeypatch, triton_forward)
     torch._dynamo.reset()
 
     class ToyMoeBlock(torch.nn.Module):
@@ -208,6 +215,30 @@ def test_moe_configs_settle_before_the_first_trace(monkeypatch):
     assert counter.frame_count == first  # no recompile once the configs exist
     # Once per experts module, one token, before its layer's first compiled call.
     assert warmed == [(layer.mlp.experts, (1, 8), (1, 2)) for layer in layers]
+
+
+def test_moe_warmup_skips_experts_the_triton_forward_does_not_take(monkeypatch):
+    """Quantized stacks are dequantized and interleaved gate_up runs the loop before Triton: no raw warm-up."""
+    M = _load()
+    warmed = []
+    _fake_zoo_triton_backend(monkeypatch, lambda experts, *args: warmed.append(experts))
+
+    class GptOssExperts(ToyMoeExperts):
+        pass
+
+    packed = ToyMoeExperts()
+    packed.gate_up_proj = torch.nn.Parameter(
+        torch.zeros(8, 8, dtype = torch.uint8), requires_grad = False
+    )
+    plain = ToyMoeExperts()
+    layer = torch.nn.Module()
+    for i, experts in enumerate((GptOssExperts(), packed, plain)):
+        block = torch.nn.Module()
+        block.gate = types.SimpleNamespace(top_k = 2)
+        block.experts = experts
+        layer.add_module(f"block{i}", block)
+    M._warm_moe_configs(layer, torch.randn(2, 4, 8))
+    assert warmed == [plain]
 
 
 class _MaskDecoderLayer(torch.nn.Module):

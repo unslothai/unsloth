@@ -4280,10 +4280,8 @@ def _experts_may_move(layer):
 
 
 def _warm_moe_configs(layer, hidden_states):
-    """Settle zoo's Triton MoE kernel configs eagerly, before the first trace. Set lazily by the
-    experts' first call, they made the first compiled call trace a different graph than every later
-    one (one experts forward recompile per run). One eager token through each experts module settles
-    them, as zoo does for DeepSeek V4.1."""
+    """Settle zoo's Triton MoE kernel configs with one eager token before the first trace: set lazily inside it,
+    they made the first compiled call differ from every later one (one experts recompile per run)."""
     layer.__dict__["_unsloth_block_moe_warm"] = True
     if not isinstance(hidden_states, torch.Tensor):
         return
@@ -4294,20 +4292,31 @@ def _warm_moe_configs(layer, hidden_states):
         if backend["select_moe_backend"]() != "unsloth_triton":
             return
         triton_forward = backend["forward_triton_grouped_gemm"]
+        interleaved = backend["_gate_up_is_interleaved"]
     except Exception:
         return
     for block in layer.modules():
         experts = _experts_of(block.__dict__.get("_modules", {}).get("experts"))
         if experts is None or getattr(experts, "_unsloth_moe_configs", None) is not None:
             continue
-        gate = getattr(block, "gate", None)
-        top_k = getattr(gate, "top_k", None) or getattr(block, "top_k", None)
+        top_k = getattr(getattr(block, "gate", None), "top_k", None) or getattr(
+            block, "top_k", None
+        )
         hidden_dim = getattr(experts, "hidden_dim", None)
-        weight = getattr(experts, "gate_up_proj", None)
-        if not top_k or not hidden_dim or not isinstance(weight, torch.Tensor):
+        if not top_k or not hidden_dim:
             continue
-        device = weight.device
         try:
+            # Only plain 16 / 32-bit stacks reach the Triton forward as is; quantized ones are dequantized first.
+            if interleaved(experts):
+                continue
+            weights = [getattr(experts, name, None) for name in ("gate_up_proj", "down_proj")]
+            if not all(
+                type(w) in (torch.Tensor, torch.nn.Parameter)
+                and w.dtype in (torch.bfloat16, torch.float16, torch.float32)
+                for w in weights
+            ):
+                continue
+            device = weights[0].device
             with torch.no_grad():
                 triton_forward(
                     experts,
@@ -4318,8 +4327,7 @@ def _warm_moe_configs(layer, hidden_states):
         except torch.OutOfMemoryError:
             raise
         except Exception:
-            # Not ours to fail the step over: the first traced call then sets them as before.
-            pass
+            pass  # the first traced call then sets them as before
 
 
 def _eager_setup_pending(layer):
