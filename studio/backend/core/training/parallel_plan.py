@@ -1306,7 +1306,12 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                     "full copy (DDP), offloading layers only as you asked.",
                     _spec_for(DDP, world, None),
                 )
-            if ddp and isinstance(offload, int) and not isinstance(offload, bool):
+            # Core loads only dense / bitsandbytes layers to host (parallel_auto._checkpoint_block_swap_refusal).
+            streams = model.get("quant_method") in (None, "bitsandbytes") and not (
+                model.get("quant_method") == "bitsandbytes"
+                and "falcon_h1" in str(model.get("family") or "")
+            )
+            if ddp and streams and isinstance(offload, int) and not isinstance(offload, bool):
                 return _result(
                     DDP,
                     gpus,
@@ -1314,7 +1319,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                     "GPU trains a copy (DDP); FSDP2 cannot stream layers.",
                     _spec_for(DDP, world, None),
                 )
-            if ddp and not (host.get("pins_gpu_ids", True) and _fits(need, [largest])):
+            if ddp and streams and not (host.get("pins_gpu_ids", True) and _fits(need, [largest])):
                 over = need - min(g["free_gb"] for g in gpus) * _FIT_MARGIN
                 weights = model.get("weights_gb")
                 ram = host.get("host_available_gb")

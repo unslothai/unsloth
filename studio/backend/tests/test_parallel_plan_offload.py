@@ -192,6 +192,28 @@ def test_auto_with_offload_streams_under_ddp_within_cores_limits():
     assert alone["mode"] == "single", alone
 
 
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {"quant_method": "gptq"},
+        {"quant_method": "fp8"},
+        {"quant_method": "bitsandbytes", "family": "falcon_h1"},
+    ],
+)
+def test_checkpoints_core_cannot_load_to_host_keep_one_process(facts):
+    # Core turns offload_layers = "auto" into 0 for these loads, so a streamed rank would load whole and OOM.
+    for offload, need in (("auto", 16.0), (8, 20.0)):
+        model = _model(need = need, weights = 12.0, **facts)
+        plan = pp.plan({"parallel_mode": "auto", "offload_layers": offload}, _host(ram = 64.0), model)
+        assert plan["launcher"] == "single_process", (facts, offload, plan)
+    plan = pp.plan(
+        {"parallel_mode": "auto", "offload_layers": "auto"},
+        _host(ram = 64.0),
+        _model(need = 16.0, weights = 12.0, quant_method = "bitsandbytes"),
+    )
+    assert plan["mode"] == "ddp", plan
+
+
 def test_model_facts_carry_the_weight_size(monkeypatch):
     from utils.hardware import hardware as hw
 
