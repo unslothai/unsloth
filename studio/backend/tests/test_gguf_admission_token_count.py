@@ -611,3 +611,207 @@ def test_cancel_during_stream_admission_exits_tracker(monkeypatch):
             await asyncio.gather(task, return_exceptions = True)
 
     asyncio.run(scenario())
+
+
+def _unstated_payload():
+    payload = _payload()
+    payload.max_tokens = None
+    return payload
+
+
+def _wire_estimate(backend, payload, conversation):
+    return inference._openai_llama_admission_enforced_max_tokens(
+        payload, request = None, llama_backend = backend, conversation = conversation
+    )
+
+
+def test_the_wire_bound_is_never_priced_below_the_model_count():
+    """A share of 10000: the estimate reads this numeric prompt at about half its real count,
+    and a bound priced from it permits prompt + output past the share the lease was charged."""
+    backend = _backend(9000)
+    payload = _unstated_payload()
+    estimated = _wire_estimate(backend, payload, payload.messages)
+    assert 9000 + estimated > 10000, "the estimate alone must overrun, or this pins nothing"
+    counted = inference._openai_llama_admission_enforced_max_tokens(
+        payload,
+        request = None,
+        llama_backend = backend,
+        conversation = payload.messages,
+        counted_prompt_tokens = 9000,
+    )
+    assert 9000 + counted < 10000
+    charged = inference._openai_llama_admission_tokens(
+        payload, budget = 30000, capacity = 3, context_window = 30000, counted_prompt_tokens = 9000
+    )
+    assert 9000 + counted <= charged
+    # An estimate above the count still wins: the bound only ever tightens.
+    assert (
+        inference._openai_llama_admission_enforced_max_tokens(
+            payload,
+            request = None,
+            llama_backend = backend,
+            conversation = payload.messages,
+            counted_prompt_tokens = 1,
+        )
+        == estimated
+    )
+
+
+def test_tool_round_bound_follows_the_count_the_lease_was_charged(monkeypatch):
+    async def scenario():
+        queue = LlamaAdmissionQueue("recost-wire")
+        monkeypatch.setattr(inference, "get_llama_admission_queue", lambda _: queue)
+        backend = _backend(9000)
+        payload = _unstated_payload()
+        reservation, _ = await inference._reserve_counted_gguf_chat(
+            request = None,
+            llama_backend = backend,
+            payload = payload,
+            messages = payload.messages,
+            tool_loop = True,
+        )
+        lease = reservation.lease_nowait()
+        assert lease is not None
+        try:
+            bound = inference._openai_llama_admission_recost(
+                reservation,
+                payload.messages,
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                count_prepared_prompt = True,
+            )
+            assert bound is not None
+            assert 9000 + bound <= queue.snapshot().committed == 10000
+        finally:
+            lease.release()
+
+    asyncio.run(scenario())
+
+
+def test_final_answer_bound_counts_the_prompt_without_the_catalogue(monkeypatch):
+    """The ledger charges the catalogue on every round; the final answer sends none, so its
+    bound is counted without it rather than losing a catalogue of output."""
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {}}}]
+
+    async def scenario():
+        queue = LlamaAdmissionQueue("recost-final")
+        monkeypatch.setattr(inference, "get_llama_admission_queue", lambda _: queue)
+        backend = _backend(9000)
+        backend.count_chat_tokens = Mock(
+            side_effect = lambda _messages, tools = None, **_: 9000 if tools else 8000
+        )
+        payload = _unstated_payload()
+        reservation, _ = await inference._reserve_counted_gguf_chat(
+            request = None,
+            llama_backend = backend,
+            payload = payload,
+            messages = payload.messages,
+            injected_tools = tools,
+            tool_loop = True,
+        )
+        lease = reservation.lease_nowait()
+        assert lease is not None
+        try:
+            round_bound = inference._openai_llama_admission_recost(
+                reservation,
+                payload.messages,
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                injected_tools = tools,
+                wire_tools = tools,
+                count_prepared_prompt = True,
+            )
+            final_bound = inference._openai_llama_admission_recost(
+                reservation,
+                payload.messages,
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                injected_tools = tools,
+                wire_tools = None,
+                count_prepared_prompt = True,
+            )
+            assert (
+                round_bound == 10000 - 9000 - inference._OPENAI_LLAMA_ADMISSION_WIRE_RESERVE_TOKENS
+            )
+            assert (
+                final_bound == 10000 - 8000 - inference._OPENAI_LLAMA_ADMISSION_WIRE_RESERVE_TOKENS
+            )
+        finally:
+            lease.release()
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_count_leaves_the_bound_on_the_estimate(monkeypatch):
+    """A failed count returns the whole pool, which is a ledger fallback and not a prompt size:
+    priced as one it would floor every reply at a single token."""
+
+    async def scenario():
+        queue = LlamaAdmissionQueue("recost-failed-count")
+        monkeypatch.setattr(inference, "get_llama_admission_queue", lambda _: queue)
+        backend = _backend(0)
+        payload = _unstated_payload()
+        counted: dict = {}
+        reservation, _ = await inference._reserve_counted_gguf_chat(
+            request = None,
+            llama_backend = backend,
+            payload = payload,
+            messages = payload.messages,
+            tool_loop = True,
+            counted_into = counted,
+        )
+        assert counted == {"prompt_tokens": 30000}
+        lease = reservation.lease_nowait()
+        assert lease is not None
+        try:
+            bound = inference._openai_llama_admission_recost(
+                reservation,
+                payload.messages,
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                count_prepared_prompt = True,
+            )
+            assert bound == _wire_estimate(backend, payload, payload.messages) > 1
+        finally:
+            lease.release()
+
+    asyncio.run(scenario())
+
+
+def test_the_plain_reservation_hands_back_the_count_it_charged(monkeypatch):
+    async def scenario():
+        queue = LlamaAdmissionQueue("counted-into")
+        monkeypatch.setattr(inference, "get_llama_admission_queue", lambda _: queue)
+        backend = _backend(9000)
+        payload = _unstated_payload()
+        counted: dict = {}
+        reservation, _ = await inference._reserve_counted_gguf_chat(
+            request = None,
+            llama_backend = backend,
+            payload = payload,
+            messages = payload.messages,
+            counted_into = counted,
+        )
+        lease = reservation.lease_nowait()
+        assert lease is not None
+        lease.release()
+        assert counted == {"prompt_tokens": 9000}
+
+    asyncio.run(scenario())
+
+
+def test_the_plain_generator_is_bound_by_the_count_it_was_charged():
+    """Source pin: the plain path reads the count admission took, at dispatch and after a fit."""
+    import inspect
+
+    source = inspect.getsource(inference.produce_openai_chat_completions)
+    assert source.count("counted_into = _gguf_plain_counted") == 2
+    assert (
+        '_gguf_counted_allowance(\n                        gguf_messages, _gguf_plain_counted["prompt_tokens"]'
+        in source
+    )
+    assert "return _gguf_counted_allowance(fitted, _counted)" in source

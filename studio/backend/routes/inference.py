@@ -2640,9 +2640,13 @@ def _openai_llama_admission_enforced_max_tokens(
     conversation = None,
     prompt_tokens: Optional[int] = None,
     capacity: Optional[int] = None,
+    counted_prompt_tokens: Optional[int] = None,
 ) -> Optional[int]:
     """Enforce the reserved output allowance on the finalized conversation. None when accounting is
-    off, media is unpriceable, or the caller stated a cap below the window."""
+    off, media is unpriceable, or the caller stated a cap below the window.
+
+    ``counted_prompt_tokens`` is the tokenizer's count where the lease was charged one; the
+    bound is never priced below it."""
     share = _openai_llama_admission_share(request, llama_backend, capacity = capacity)
     if share is None:
         return None
@@ -2674,6 +2678,10 @@ def _openai_llama_admission_enforced_max_tokens(
         )
     if prompt_tokens is None:
         return None
+    if counted_prompt_tokens is not None:
+        # The estimate reads ASCII at four characters a token and digits run near one, so a
+        # bound priced below the count permits more output than the lease was charged for.
+        prompt_tokens = max(prompt_tokens, counted_prompt_tokens)
     return _openai_llama_admission_wire_output_bound(
         share = share,
         prompt_tokens = prompt_tokens,
@@ -2857,6 +2865,7 @@ async def _reserve_counted_gguf_chat(
     messages,
     injected_tools = None,
     tool_loop: bool = False,
+    counted_into: Optional[dict] = None,
 ):
     config = llama_admission_config_from_env()
     if not (config.enabled and config.kv_budget):
@@ -2879,6 +2888,9 @@ async def _reserve_counted_gguf_chat(
         _openai_llama_admission_budget(llama_backend),
     ):
         counted = _openai_llama_admission_budget(llama_backend)
+    if counted_into is not None:
+        # For the wire bound, which must not be priced below what the lease was charged.
+        counted_into["prompt_tokens"] = counted
     return _openai_llama_admission_reserve(
         request = request,
         llama_backend = llama_backend,
@@ -2999,6 +3011,21 @@ def _openai_llama_admission_recost(
             markup = _openai_llama_admission_markup(llama_backend),
             vision = vision,
         )
+        # Where the ledger took the tokenizer's count, the bound takes it too. The final answer
+        # sends no catalogue, so it is counted without the one the ledger charges.
+        wire_counted_tokens = None
+        if count_prepared_prompt:
+            wire_counted_tokens = (
+                prompt_tokens
+                if wire_tools is not None or not injected_tools
+                else _count_gguf_admission_prompt(
+                    llama_backend, payload, conversation, None, cancel_event = cancel_event
+                )
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                raise LlamaAdmissionCancelled("stopped while the round was being counted")
+            if not 0 < wire_counted_tokens < budget:
+                wire_counted_tokens = None  # no count: that figure is the whole pool
         # Reading "Max" literally here would put the run back on the whole cache at its
         # first round boundary.
         share = max(1, budget // max(1, capacity))
@@ -3033,6 +3060,7 @@ def _openai_llama_admission_recost(
             conversation = conversation,
             prompt_tokens = wire_prompt_tokens,
             capacity = capacity,
+            counted_prompt_tokens = wire_counted_tokens,
         )
     except (LlamaAdmissionRecostRefused, LlamaAdmissionCancelled):
         raise
@@ -32810,14 +32838,31 @@ async def produce_openai_chat_completions(
             conversation = gguf_messages,
         )
 
-        def _gguf_refit_allowance(fitted) -> Optional[int]:
-            """Reprice after truncation so the plain path does not retain the pre-fit one-token floor."""
+        # The count the lease was charged with, once admission has taken it.
+        _gguf_plain_counted: dict = {}
+
+        def _gguf_counted_allowance(conversation, counted) -> Optional[int]:
+            _pool = _openai_llama_admission_budget(llama_backend) or 0
             return _openai_llama_admission_enforced_max_tokens(
                 payload,
                 request = request,
                 llama_backend = llama_backend,
-                conversation = fitted,
+                conversation = conversation,
+                # At or past the pool the figure is the failed count's fallback, not a count.
+                counted_prompt_tokens = (
+                    counted if type(counted) is int and 0 < counted < _pool else None
+                ),
             )
+
+        def _gguf_refit_allowance(fitted) -> Optional[int]:
+            """Reprice after truncation so the plain path does not retain the pre-fit one-token floor."""
+            _counted = _gguf_plain_counted.get("prompt_tokens")
+            if _counted is not None and fitted != gguf_messages:
+                # The fit changed the prompt, so the opening count no longer describes it.
+                _counted = _count_gguf_admission_prompt(
+                    llama_backend, payload, fitted, cancel_event = cancel_event
+                )
+            return _gguf_counted_allowance(fitted, _counted)
 
         def gguf_generate(choice_index: int = 0):
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
@@ -32829,7 +32874,13 @@ async def produce_openai_chat_completions(
                 top_k = payload.top_k,
                 min_p = payload.min_p,
                 max_tokens = effective_max_tokens,
-                admission_output_allowance = _admission_output_allowance,
+                admission_output_allowance = (
+                    _admission_output_allowance
+                    if _gguf_plain_counted.get("prompt_tokens") is None
+                    else _gguf_counted_allowance(
+                        gguf_messages, _gguf_plain_counted["prompt_tokens"]
+                    )
+                ),
                 on_prompt_fitted = _gguf_refit_allowance,
                 repetition_penalty = payload.repetition_penalty,
                 presence_penalty = payload.presence_penalty,
@@ -32871,6 +32922,7 @@ async def produce_openai_chat_completions(
                     request = request,
                     llama_backend = llama_backend,
                     payload = payload,
+                    counted_into = _gguf_plain_counted,
                 )
             except LlamaAdmissionQueueFull as exc:
                 _tracker.__exit__(None, None, None)
@@ -33223,6 +33275,7 @@ async def produce_openai_chat_completions(
                     request = request,
                     llama_backend = llama_backend,
                     payload = payload,
+                    counted_into = _gguf_plain_counted,
                 )
             except LlamaAdmissionQueueFull as exc:
                 _llama_admission_log(
