@@ -11,6 +11,7 @@ import {
   OFF_LEVEL,
   type PickerRow,
   RECOMMENDED_TAB,
+  canUpdateGgufVariant,
   chooseQuant,
   dedupeRows,
   downloadedQuants,
@@ -29,10 +30,14 @@ import {
   pickerWidth,
   pickerZoomOut,
   repoSection,
+  quantUpdateCachePath,
+  rowUpdatableVariant,
   sectionsHaveRows,
+  showsUpdateTag,
   sliderLevels,
   sliderValue,
   sortConnectedRows,
+  withRemoteUpdates,
 } from "../src/components/assistant-ui/composer-model-picker/picker-model.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -899,7 +904,7 @@ test("a per-quant delete reconciles quant favorites and settings keep the vision
   assert.match(picker, /ggufMeta\(row, variant, onDisk, isGguf, hasVision\)/);
   assert.match(
     picker,
-    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*\)/,
+    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*reserveMenu,\s*\)/,
   );
   assert.match(picker, /!mlx,\s*hasVision \?\? row\.gguf\?\.has_vision,\s*\)/);
 });
@@ -1999,5 +2004,185 @@ test("each pinned quant of a repo with two loaded quants is its own loaded copy"
       ["Q8_0", true, q8.id],
       ["Q2_K", false, undefined],
     ],
+  );
+});
+
+test("canUpdateGgufVariant enables Hub updates for Discover GGUF and cached GGUF rows only", () => {
+  const updatable = { update_available: true };
+  const current = { update_available: false };
+
+  assert.equal(
+    canUpdateGgufVariant({ kind: "gguf", format: "gguf" }, updatable),
+    true,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, updatable),
+    true,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, updatable, false),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "mlx" }, updatable),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "checkpoint" }, updatable),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "localGguf", format: "gguf" }, updatable),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "local", format: "gguf" }, updatable),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "gguf", format: "gguf" }, current),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, undefined),
+    false,
+  );
+});
+
+test("rowUpdatableVariant picks an unambiguous updatable quant for repo and favorite rows", () => {
+  const q4 = { quant: "Q4_K_M", update_available: false };
+  const q4xl = { quant: "UD-Q4_K_XL", update_available: true };
+  const q8 = { quant: "Q8_0", update_available: true };
+
+  assert.equal(rowUpdatableVariant([q4xl]), q4xl);
+  assert.equal(rowUpdatableVariant([q4, q4xl]), q4xl);
+  assert.equal(rowUpdatableVariant([q4xl, q8]), undefined);
+  assert.equal(rowUpdatableVariant([q4]), undefined);
+  assert.equal(rowUpdatableVariant([]), undefined);
+
+  assert.equal(rowUpdatableVariant([q4, q4xl], "ud-q4_k_xl"), q4xl);
+  assert.equal(rowUpdatableVariant([q4xl, q8], "Q8_0"), q8);
+  assert.equal(rowUpdatableVariant([q4, q4xl], "Q4_K_M"), undefined);
+});
+
+test("Discover and multi-quant model picker rows wire Update into their three-dot menus", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /canUpdateGgufVariant\(row, variant, isGguf\) && variant/,
+  );
+  assert.match(
+    picker,
+    /const rowHasUpdate = showsUpdateTag\(row, updateCandidates\);/,
+  );
+  assert.match(
+    picker,
+    /const rowUpdateVariant = rowUpdatableVariant\(\s*updateCandidates,\s*row\.favoriteQuant,\s*\);/,
+  );
+  assert.match(picker, /update=\{updateFor\(row, rowUpdateVariant\)\}/);
+  assert.match(
+    picker,
+    /const quantUpdate = onDisk \? updateFor\(row, variant, isGguf\) : undefined;/,
+  );
+  assert.match(
+    picker,
+    /\(onDisk && canUpdateGgufVariant\(row, variant, isGguf\)\)/,
+  );
+});
+
+test("a Discover or favorite row tags an update only when its menu can run it", () => {
+  const q4 = { quant: "Q4_K_M", update_available: true };
+  const q8 = { quant: "Q8_0", update_available: true };
+  const current = { quant: "Q6_K", update_available: false };
+
+  assert.equal(showsUpdateTag({ kind: "hub" }, [q4, q8]), false);
+  assert.equal(showsUpdateTag({ kind: "hub" }, [q4, current]), true);
+  assert.equal(showsUpdateTag({ kind: "hub" }, [current]), false);
+  assert.equal(
+    showsUpdateTag({ kind: "gguf", favoriteQuant: "Q6_K" }, [q4, current]),
+    false,
+  );
+  assert.equal(
+    showsUpdateTag({ kind: "gguf", favoriteQuant: "Q4_K_M" }, [q4, q8]),
+    true,
+  );
+  // The repo row lists its quants, each with its own Update.
+  assert.equal(showsUpdateTag({ kind: "gguf" }, [q4, q8]), true);
+});
+
+test("an update writes to the copy it updates, not the Download to folder", () => {
+  const repo = { cache_path: "/cache/a/models--o--r" };
+  assert.equal(
+    quantUpdateCachePath(
+      { cache_ref: "ref:1", cache_path: "/cache/b/models--o--r" },
+      repo,
+    ),
+    "ref:1",
+  );
+  assert.equal(
+    quantUpdateCachePath({ cache_path: "/cache/b/models--o--r" }, repo),
+    "/cache/b/models--o--r",
+  );
+  assert.equal(quantUpdateCachePath({}, repo), "/cache/a/models--o--r");
+  assert.equal(quantUpdateCachePath({}, { cache_path: "" }), undefined);
+
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const start = picker.slice(
+    picker.indexOf("const startUpdate = async"),
+    picker.indexOf("const updateFor ="),
+  );
+  assert.match(
+    start,
+    /quantUpdateCachePath\(\s*variant,\s*cachedGgufById\.get\(repoId\.toLowerCase\(\)\),?\s*\)/,
+  );
+  assert.match(
+    start,
+    /\.\.\.\(updateCachePath \? \{ updateCachePath \} : \{ downloadDir: null \}\)/,
+  );
+});
+
+test("a Hub listing's update flags mark the disk list a collapsed row reads", () => {
+  const q4 = { quant: "Q4_K_M", update_available: false, size_bytes: 1 };
+  const q8 = { quant: "Q8_0", update_available: false, size_bytes: 2 };
+  const onDisk = [q4, q8];
+
+  const marked = withRemoteUpdates(onDisk, [
+    { quant: "q4_k_m", update_available: true },
+    { quant: "F16", update_available: true },
+  ]);
+  assert.deepEqual(marked, [{ ...q4, update_available: true }, q8]);
+  assert.equal(withRemoteUpdates(onDisk, [{ quant: "Q8_0" }]), onDisk);
+  assert.equal(withRemoteUpdates(marked, [{ quant: "Q4_K_M", update_available: true }]), marked);
+
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /const deviceKey =\s*row\.kind === "hub" \? cachedGgufKeyOf\(row\.id\) : undefined;\s*if \(deviceKey && !mlx\) \{\s*noteRemoteUpdates\(deviceKey, list, epoch\);/,
+  );
+});
+
+test("Hub update flags found before the disk read survive its arrival", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /remote\?\.epoch === epoch\s*\?\s*withRemoteUpdates\(list, remote\.listed\)\s*:\s*list/,
+  );
+  assert.match(picker, /remoteUpdates\.current\.set\(key, \{/);
+  // A listing requested before an inventory change (an update finishing) is dropped.
+  assert.match(
+    picker,
+    /offerAbort\.current = abort;\s*const epoch = quantsEpochRef\.current;/,
+  );
+  assert.match(
+    picker,
+    /epoch: object,\s*\) => \{\s*if \(quantsEpochRef\.current !== epoch\) \{\s*return;/,
   );
 });
