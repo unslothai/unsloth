@@ -772,6 +772,14 @@ def _gemv_env():
     return _GEMV_ENV
 
 
+def _gemv_declined(X, packed, scale, global_scale):
+    from .utils import _shim_rows_declined
+    return _shim_rows_declined(X) or any(
+        type(t) is not torch.Tensor and type(t) is not torch.nn.Parameter
+        for t in (packed, scale, global_scale)
+    )
+
+
 def _gemv_ok(X, packed, scale, global_scale):
     if _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
         return False
@@ -794,6 +802,10 @@ def _gemv_ok(X, packed, scale, global_scale):
         if _GEMV_OLD_TRITON:
             cap = min(cap, _GEMV_OLD_TRITON_MAX_ROWS)
     if not (0 < rows <= cap):
+        return False
+    # The raw launch reads data pointers: fake / functional / proxy-traced tensors, forward AD and functorch take
+    # the dispatched route, and their launcher rejection is never remembered as a broken tile.
+    if _gemv_declined(X, packed, scale, global_scale):
         return False
     if _GEMV_BROKEN and _gemv_key(X, rows, packed, scale, global_scale) in _GEMV_BROKEN:
         return False
