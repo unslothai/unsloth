@@ -19734,6 +19734,10 @@ class LlamaCppBackend:
         return bounded
 
     def _moe_cache_on_any_spill(self, model_path: Optional[str]) -> bool:
+        """Qwen4 takes the expert cache at any spilled share (see _MOE_CACHE_ANY_SPILL_ARCH)."""
+        return self._is_qwen4_model(model_path)
+
+    def _is_qwen4_model(self, model_path: Optional[str]) -> bool:
         """Qwen4 by name among qwen4exp models: model id, path or GGUF general.name."""
         arch = getattr(self, "_architecture", None)
         if arch is None:
@@ -31325,7 +31329,7 @@ class LlamaCppBackend:
                     # under the occupancy cap with 256 MiB free.
                     _res_arch = getattr(self, "_architecture", None)
                     # qwen4exp is shared with Qwen3.8-Flash-Next; the 2048 figures are Qwen4's.
-                    if _res_arch == "qwen4exp" and not self._moe_cache_on_any_spill(model_path):
+                    if _res_arch == "qwen4exp" and not self._is_qwen4_model(model_path):
                         _res_arch = None
                     _, _res_label, _res_env = _RESIDENT_MOE_UBATCH.get(
                         _res_arch or "", (None, "MoE", None)
