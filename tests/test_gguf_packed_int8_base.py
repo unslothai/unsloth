@@ -229,15 +229,22 @@ def test_refusal_needs_out_features_multiple_of_8(monkeypatch):
     monkeypatch.setattr(int8_lora, "int8_lora_supported", lambda device: None)
     packed = types.SimpleNamespace(dim = lambda: 2, is_cuda = True, device = "cuda")
 
-    def layer(out_features):
+    def layer(out_features, dtype = torch.float16):
         return types.SimpleNamespace(
             _parameters = {"weight_packed": packed},
             input_permutation = None,
             shape = (out_features, 256),
+            compute_dtype = dtype,
         )
 
     assert gp._gguf_int8_refusal(layer(256)) is None
     assert gp._gguf_int8_refusal(layer(132)) is not None
+    capability = [(7, 5)]
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability[0])
+    assert gp._gguf_int8_refusal(layer(256, torch.bfloat16)) == "bf16 on sm_75"
+    assert gp._gguf_int8_refusal(layer(256)) is None
+    capability[0] = (8, 9)
+    assert gp._gguf_int8_refusal(layer(256, torch.bfloat16)) is None
 
 
 def test_fake_tensors_keep_the_packed_path(monkeypatch):

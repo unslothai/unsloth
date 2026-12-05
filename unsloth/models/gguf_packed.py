@@ -937,7 +937,12 @@ def _gguf_int8_refusal(module):
         return f"{out_features} x {in_features} does not tile the int8 kernels"
     if max(in_features, out_features) > _i8._INT32_SAFE_REDUCE:
         return "reduction wider than the int32-safe width"
-    return _i8.int8_lora_supported(packed.device)
+    why = _i8.int8_lora_supported(packed.device)
+    if why is None and module.compute_dtype is torch.bfloat16:
+        if tuple(torch.cuda.get_device_capability(packed.device)) == (7, 5):
+            # T4 has no bf16 (Unsloth trains fp16 there); a compiled bf16 call reaches a raw Triton launch.
+            return "bf16 on sm_75"
+    return why
 
 
 def _int8_kernels():
