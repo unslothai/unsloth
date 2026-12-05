@@ -6,6 +6,7 @@ table, kill switch, cuBLAS under CUDA graph capture, and fp64 parity with the cu
 
 import importlib.util
 import os
+import sys
 
 import pytest
 import torch
@@ -21,6 +22,8 @@ def _load():
         "_test_muon_half_gram_muon", os.path.join(_OPT, "muon.py")
     )
     module = importlib.util.module_from_spec(spec)
+    # Registered like an import: torch.compile resolves a traced function's globals through sys.modules.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
