@@ -120,3 +120,32 @@ def test_an_empty_gpu_probe_on_a_gpu_build_is_not_sized_against_host_ram(tmp_pat
         tmp_path, monkeypatch, available_mib = 8 * 1024, cpu_only_build = False, n_ctx = 0
     )
     assert ctx == NATIVE
+
+
+# Intel macOS VMs (GitHub macos-15-intel): the paravirtual Metal pin turns Auto into manual/0, and the CPU-only
+# sizing was skipped for "manual", so Auto launched the native 262144 window (27B IQ2: 16.6 GB of KV on a 14 GB
+# runner, 657 s load, 0.6 tok/s).
+def _paravirtual(monkeypatch):
+    import core.inference.llama_cpp as llama_cpp
+    monkeypatch.setattr(llama_cpp, "_metal_device_is_paravirtual", lambda: True)
+
+
+def test_auto_on_a_paravirtual_mac_is_sized_like_any_cpu_host(tmp_path, monkeypatch):
+    _paravirtual(monkeypatch)
+    _backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 64 * 1024, n_ctx = 0)
+    assert ctx == 65536
+
+
+def test_auto_on_a_small_paravirtual_mac_fits_the_kv_cache_in_free_ram(tmp_path, monkeypatch):
+    _paravirtual(monkeypatch)
+    available_mib = 8 * 1024
+    backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = available_mib, n_ctx = 0)
+    assert _FIT_MIN_CTX <= ctx < 65536
+    need = WEIGHTS + COMPUTE + backend._estimate_kv_cache_bytes(ctx)
+    assert need <= (available_mib - _HOST_RAM_HEADROOM_MIB) * MIB
+
+
+def test_an_explicit_context_on_a_paravirtual_mac_is_launched_as_asked(tmp_path, monkeypatch):
+    _paravirtual(monkeypatch)
+    _backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 8 * 1024, n_ctx = 131072)
+    assert ctx == 131072

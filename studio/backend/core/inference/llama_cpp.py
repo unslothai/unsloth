@@ -31273,7 +31273,12 @@ class LlamaCppBackend:
 
                     elif (
                         not explicit_ctx
-                        and gpu_memory_mode != "manual"
+                        # The paravirtual Metal pin rewrites Auto to manual/0 (Intel macOS VMs reach here, not the
+                        # Apple budget branch); without this they launched the native window, unsized to RAM.
+                        and (
+                            gpu_memory_mode != "manual"
+                            or (_paravirtual_cpu_forced and not _caller_owns_budget)
+                        )
                         and effective_ctx > 0
                         and (_arch_gate_forced_cpu or self._binary_ships_no_gpu_backend(binary))
                         and not (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
