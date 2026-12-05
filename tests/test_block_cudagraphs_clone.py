@@ -235,6 +235,9 @@ def test_param_grad_hook_stops_copying_once_graphs_are_off():
     assert copied is not None and copied.data_ptr() != grad.data_ptr()
     torch.testing.assert_close(copied, grad)
     bc._graphs_off("shapes", "graphs off")
+    # A graphed backward may still be pending until the pool is released.
+    assert hook(grad).data_ptr() != grad.data_ptr()
+    bc._CUDAGRAPH_STATE["release"] = "done"
     assert hook(grad) is None
 
 
@@ -248,6 +251,18 @@ def test_graphs_off_removes_the_param_grad_hooks(monkeypatch):
     assert step(32) == {"plain"}
     assert "_unsloth_block_grad_hooks" not in layer.__dict__
     assert not any(p._backward_hooks for p in layer.parameters())
+
+
+def test_graphs_off_keeps_the_param_grad_hooks_while_a_backward_is_pending(monkeypatch):
+    # An earlier graphed forward whose backward has not run yet still replays into the pool.
+    step = _cap_layer_step(monkeypatch)
+    monkeypatch.setattr(bc, "_release_graph_pool", lambda: None)
+    assert step(16) == {"graphs"}
+    assert step(24) == {"graphs"}
+    assert step(32) == {"plain"}
+    layer = step.layer
+    assert layer.__dict__.get("_unsloth_block_grad_hooks")
+    assert all(p._backward_hooks for p in layer.parameters())
 
 
 def test_preallocated_grads_are_accumulated_in_place(monkeypatch):

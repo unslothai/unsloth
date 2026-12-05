@@ -1052,8 +1052,8 @@ def _pool_grad_hook(param):
     ref = weakref.ref(param)
 
     def hook(grad):
-        # Graphs off: nothing replays into the pool, so the gradient is already fresh memory.
-        if _CUDAGRAPH_STATE["off"] is not None:
+        # Pool released (graphs off, no graphed backward pending): the gradient is fresh memory.
+        if _CUDAGRAPH_STATE["release"] == "done":
             return None
         p = ref()
         if p is None or p.grad is not None:
@@ -3712,7 +3712,10 @@ def _wrap(
                     if _CUDAGRAPH_STATE["off"] is not None:
                         if _CUDAGRAPH_STATE["release"] is None:
                             _release_graph_pool()
-                        if "_unsloth_block_grad_hooks" in self.__dict__:
+                        if (
+                            _CUDAGRAPH_STATE["release"] == "done"
+                            and "_unsloth_block_grad_hooks" in self.__dict__
+                        ):
                             _drop_param_grad_hooks(self)
                     region = fast(kwargs) if plain is compiled else plain
                     return region(self, hidden_states, *args, **kwargs)
