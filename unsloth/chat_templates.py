@@ -3113,8 +3113,10 @@ def to_sharegpt(
     conversation_extension = 1,         Combines this many convos into 1
     """
     if "conversations" in dataset.column_names:
-        convo = dataset[0]["conversations"]
-        if type(convo) is list:
+        first_row = next(iter(dataset), None)
+        if first_row is None:
+            return dataset
+        if type(first_row["conversations"]) is list:
             raise TypeError("Unsloth: Your dataset is probably already in ShareGPT format!")
 
     if merged_prompt:
