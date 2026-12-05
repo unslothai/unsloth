@@ -85,12 +85,7 @@ def _linear(x, weight, quant_state, bias):
             return _traced_linear(x, weight, quant_state, bias)
         return _apply(_NF4Linear, x, weight, quant_state, bias)
     K = x.shape[-1]
-    if (
-        x.numel() == K
-        and quant_state.dtype is not torch.float32
-        # Raw-pointer GEMV: a TorchFunctionMode, a dispatch mode or a fake / subclass weight dequantizes instead.
-        and (torch.compiler.is_compiling() or not _U._shim_rows_declined(x, weight))
-    ):
+    if x.numel() == K and quant_state.dtype is not torch.float32:
         N = quant_state.shape[0]
         out = _U.fast_gemv(x.reshape(1, 1, K), weight, quant_state)
         if bias is not None:

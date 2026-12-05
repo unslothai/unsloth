@@ -2279,7 +2279,7 @@ def fast_linear_forward(
     if q_len != 1 or forward_ad:
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
         fused = not _has_lora_dropout_module(proj)
-        if forward_ad and _lora_16bit_autocast_swap(X, W, W_quant):
+        if forward_ad and lora_A is not None and _lora_16bit_autocast_swap(X, W, W_quant):
             # The result keeps X's dtype (matmul_lora); under an autocast to the other 16-bit dtype the tangents of
             # the mixed operands would come back in fp32, so this route computes in X's dtype.
             with torch.autocast(X.device.type, enabled = False):
@@ -2330,13 +2330,7 @@ def fast_linear_forward(
             out = fp8_linear(X, W, W_quant)
     elif type(W_quant) is Int4QuantState:
         out = _int4_matmul(X, W, W_quant, out = out)
-    elif (
-        bsz == 1
-        and q_len == 1
-        and _quant_state_dtype(W_quant) != torch_float32
-        # Raw-pointer kernel: a TorchFunctionMode, a dispatch mode or a fake / subclass weight dequantizes instead.
-        and (_is_compiling() or not _shim_rows_declined(X, W))
-    ):
+    elif bsz == 1 and q_len == 1 and _quant_state_dtype(W_quant) != torch_float32:
         # The 4bit gemv kernels are fp16/bf16 only.
         out = fast_gemv(X, W, W_quant, out = out)
     elif (
@@ -2796,7 +2790,8 @@ def matmul_lora(
                     # Functional addmm follows an autocast; the eager in-place route keeps X's dtype.
                     out = out.to(dtype)
         A = None
-    elif out is None and _dequant_cache.traced_route(W, W_quant):
+    elif out is None and not _forward_ad_active() and _dequant_cache.traced_route(W, W_quant):
+        # The opaque NF4 op has no forward-mode rule: under forward AD the dense route below keeps the tangent.
         out = _dequant_cache.nf4_matmul(X, W, W_quant)
     else:
         W = _dequant_cache.dequantize(

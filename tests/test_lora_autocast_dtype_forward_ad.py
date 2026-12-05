@@ -2,10 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 """fast_linear_forward on a PEFT LoRA projection with the input in one 16-bit dtype and an autocast to the other:
 decode under forward-mode AD (the dense route) and prefill return the input dtype, as the decode path does, with a
-correct tangent; and the one-row GEMV callers read no raw pointer under a TorchFunctionMode or of a fake weight."""
-
-from types import SimpleNamespace
-from unittest.mock import patch
+correct tangent, eager and compiled."""
 
 import pytest
 import torch
@@ -78,71 +75,14 @@ def test_matmul_lora_under_another_autocast(dtype, autocast_dtype):
         assert rel < 2e-2, (fused, rel)
 
 
-def _one_row_projection():
-    import bitsandbytes as bnb
-
-    x = torch.randn(1, 1, 64, dtype = torch.float16)
-    w = bnb.nn.Params4bit(torch.zeros(64 * 64 // 2, 1, dtype = torch.uint8), requires_grad = False)
-    q = SimpleNamespace(dtype = x.dtype, shape = (64, 64))
-    w.quant_state = q
-    proj = torch.nn.Module()
-    proj.weight = w
-    proj.bias = None
-    return x, w, q, proj
-
-
-def test_one_row_callers_read_no_pointer_under_a_function_mode():
-    pytest.importorskip("bitsandbytes")
-    from torch.overrides import TorchFunctionMode
-
-    from unsloth.kernels import bnb_override
-
-    class _Observe(TorchFunctionMode):
-        def __torch_function__(
-            self,
-            func,
-            types,
-            args = (),
-            kwargs = None,
-        ):
-            if func is torch.Tensor.data_ptr:
-                raise AssertionError("data_ptr under a TorchFunctionMode")
-            return func(*args, **(kwargs or {}))
-
-    x, w, q, proj = _one_row_projection()
-    launches = []
-
-    def gemv(*args, **kwargs):
-        launches.append(1)
-        raise AssertionError("one-row GEMV launched")
-
-    calls = (
-        lambda: U.fast_linear_forward(proj, x),
-        lambda: bnb_override._linear(x, w, q, None),
-    )
-    with (
-        torch.no_grad(),
-        patch.object(U, "_fast_gemv_bnb", gemv),
-        patch.object(
-            U, "fast_dequantize", lambda W, *a, **k: torch.zeros(64, 64, dtype = torch.float16)
-        ),
-        patch.object(
-            U,
-            "_dequant_cache",
-            SimpleNamespace(
-                dequantize = lambda W, *a, **k: torch.zeros(64, 64, dtype = torch.float16),
-                traced_route = lambda *a, **k: False,
-            ),
-        ),
-    ):
-        for call in calls:
-            with _Observe():
-                call()
-    assert launches == []
-    # Outside a mode the GEMV still runs.
-    with torch.no_grad(), patch.object(U, "_fast_gemv_bnb", gemv):
-        with pytest.raises(AssertionError, match = "GEMV launched"):
-            bnb_override._linear(x, w, q, None)
+def test_plain_linear_keeps_the_autocast_under_forward_ad():
+    # No adapter: the base GEMM follows the autocast, as torch does.
+    base = torch.nn.Linear(64, 64, bias = False, dtype = torch.bfloat16).requires_grad_(False)
+    x, dx = torch.randn(2, 1, 64, dtype = torch.bfloat16), torch.randn(2, 1, 64, dtype = torch.bfloat16)
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.float16), forward_ad.dual_level():
+        y = U.fast_linear_forward(base, forward_ad.make_dual(x, dx))
+        primal, tangent = forward_ad.unpack_dual(y)
+    assert primal.dtype is torch.float16 and tangent.dtype is torch.float16
 
 
 @pytest.mark.parametrize("q_len", [1, 3])
