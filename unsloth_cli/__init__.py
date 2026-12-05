@@ -107,6 +107,7 @@ _COMMAND_ORDER = (
     "start",
     "mcp",
     "connect",
+    "settings",
 )
 
 # Only a real dispatch loads command modules on first use; help, version, completion and library
@@ -135,6 +136,7 @@ if _load_every_command:
     from unsloth_cli.commands.eval import evaluate as eval_command
     from unsloth_cli.commands.doctor import doctor
     from unsloth_cli.commands.mcp import mcp_app
+    from unsloth_cli.commands.settings import settings_app
     from unsloth_cli.commands.studio import run as studio_run, _LlamaPassthroughCommand
 
 # Always eager: `unsloth studio run` is the command Desktop starts the backend with.
@@ -278,6 +280,7 @@ _LAZY_COMMANDS = (
     "start",
     "mcp",
     "connect",
+    "settings",
 )
 _ACTIVE_LAZY_COMMANDS = () if _windows_studio_mutation_entry else _LAZY_COMMANDS
 
@@ -330,6 +333,13 @@ def _register_command(app, name):
             name = "connect",
             hidden = True,
             help = "Deprecated alias for `unsloth start`.",
+        )
+    elif name == "settings":
+        from unsloth_cli.commands.settings import settings_app
+        app.add_typer(
+            settings_app,
+            name = "settings",
+            help = "Export and import Unsloth Studio settings across installations.",
         )
     elif name == "run":
         from unsloth_cli.commands.studio import run as studio_run, _LlamaPassthroughCommand
@@ -414,6 +424,7 @@ _LAZY_ATTRIBUTES = {
     "eval_command": ("unsloth_cli.commands.eval", "evaluate"),
     "doctor": ("unsloth_cli.commands.doctor", "doctor"),
     "mcp_app": ("unsloth_cli.commands.mcp", "mcp_app"),
+    "settings_app": ("unsloth_cli.commands.settings", "settings_app"),
     "studio_run": ("unsloth_cli.commands.studio", "run"),
     "studio_app": ("unsloth_cli.commands.studio", "studio_app"),
     "_LlamaPassthroughCommand": ("unsloth_cli.commands.studio", "_LlamaPassthroughCommand"),
