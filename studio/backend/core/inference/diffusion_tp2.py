@@ -1449,6 +1449,12 @@ def _tp_plan(plan: Any, record: dict) -> Any:
         secondary_components = None,
         layer_split = None,
         fallback_plan = None,
+        # the shards take the second card: nothing parks beside them there
+        **(
+            {"parked_ordinal": None, "parked_components": None}
+            if hasattr(plan, "parked_ordinal")
+            else {}
+        ),
         reasons = tuple(plan.reasons)
         + (f"denoiser tensor parallel over {', '.join(record['devices'])}",),
     )
