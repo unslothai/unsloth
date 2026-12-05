@@ -887,9 +887,7 @@ def test_plain_save_push_qualifies_repo_id_and_forwards_revision(tmp_path, monke
 
     monkeypatch.setattr(save, "_save_mtp_head_beside_adapter", _write_bare_adapter_head)
     model, _ = _wrapped_adapter(torch)
-    model.save_pretrained(
-        str(tmp_path), push_to_hub = True, repo_id = "my-model", revision = "exp"
-    )
+    model.save_pretrained(str(tmp_path), push_to_hub = True, repo_id = "my-model", revision = "exp")
     assert uploads[0]["repo_id"] == "alice/my-model"
     assert uploads[0]["revision"] == "exp"
 

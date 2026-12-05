@@ -281,6 +281,7 @@ def _wrap_save_pretrained(model):
         if push and files:
             # transformers uploaded the folder before the head existed; send the head files after it.
             from huggingface_hub import HfApi
+
             repo_id = kwargs.get("repo_id") or os.path.basename(
                 os.path.normpath(os.fspath(save_directory))
             )
