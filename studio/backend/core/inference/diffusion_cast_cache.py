@@ -168,9 +168,6 @@ def _narrow_cast_bytes(
     want: str,
     keep_in_fp32: Iterable = (),
 ) -> Optional[int]:
-    """Bytes at ``want`` (``F16``) if a floating tensor is the other 16-bit dtype and every one is 16 or 32 bit, else
-    None; 16-bit ``keep_in_fp32`` tensors count widened. The small-host route writes these from the source one tensor
-    at a time so the load maps the file."""
     from .video_small_host import _keep_regex
 
     other = {"F16": "BF16", "BF16": "F16"}.get(want)
@@ -224,8 +221,7 @@ def fit_beside(
     cands: list,
     logger: Any = None,
 ) -> list:
-    """``narrow`` candidates that fit the budget left by ``cands`` (kept first): one over it would evict this load's
-    own staged entry while it is written."""
+    """``narrow`` candidates that fit the budget left by ``cands``: one over it would evict this load's staged entry."""
     budget = _cache.max_cache_bytes()
     if budget is None:
         return narrow
@@ -267,8 +263,7 @@ def candidates(
     logger: Any = None,
     narrow: bool = False,
 ) -> list:
-    """Fp32-shard components at source that load at float16 or bfloat16; local reads only, never raises.
-    ``narrow``: instead, the bf16-shard components that load at float16 (video small-host route only)."""
+    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises."""
     if not enabled() or not source:
         return []
     out: list = []
@@ -998,8 +993,7 @@ class _ShardReader:
 
 
 def _source_names(cand: CastCandidate) -> tuple[Optional[list], dict]:
-    """``([(name, dtype, shape)], {name: shard})`` a ``from_pretrained(torch_dtype = cand.dtype)`` load would hold, from
-    an empty-weights instance of the class (diffusers; a narrow transformers candidate) and the shard headers; (None, {}) when they disagree."""
+    """(name, dtype, shape) list and name -> shard map of a ``cand.dtype`` load; (None, {}) when class and headers disagree."""
     import torch
 
     from accelerate import init_empty_weights
@@ -1014,8 +1008,7 @@ def _source_names(cand: CastCandidate) -> tuple[Optional[list], dict]:
         and cand.dtype == torch.float16
         and cand.parts.get("from") == "bfloat16"
     ):
-        # A bf16 encoder loading at float16 (narrow candidate), whose dense conversion is the large one. transformers
-        # keeps _keep_in_fp32_modules wide at float16, as listed here.
+        # transformers keeps _keep_in_fp32_modules wide at float16, as listed below.
         config = cand.cls.config_class.from_pretrained(folder)
         with init_empty_weights():
             model = cand.cls(config)

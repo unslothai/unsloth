@@ -2,10 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Stages cast-cache misses too big for host RAM onto the card, same bits;
-UNSLOTH_VIDEO_SMALL_HOST=0 turns off, =1 stages every miss that fits the card.
-When the rest of the load still overruns host RAM, a bf16 encoder converted to float16 is written to the cast cache
-from its shards and mapped (same bits); a plan that still does not fit refuses before the load.
-UNSLOTH_VIDEO_SMALL_HOST_FIT=0 turns both off."""
+UNSLOTH_VIDEO_SMALL_HOST=0 turns off, =1 stages every miss that fits the card;
+UNSLOTH_VIDEO_SMALL_HOST_FIT=0 turns off the bf16 mapping and refusal."""
 
 from __future__ import annotations
 
@@ -61,7 +59,7 @@ def loaded_mib(cand: Any) -> Optional[int]:
 
     parts = getattr(cand, "parts", None) or {}
     keep = _keep_regex(parts.get("keep_in_fp32"))
-    # a bf16 source loading at float16 (diffusion_cast_cache narrow candidate): kept modules widen to fp32
+    # bf16 source loading at float16 (narrow): kept modules widen to fp32
     narrow = parts.get("from") == "bfloat16"
     total = 0
     for shard in getattr(cand, "shards", None) or ():
@@ -96,15 +94,10 @@ class StagePlan:
     available_mib: Optional[int] = None
     reserve_mib: int = 0
     skipped: dict = field(default_factory = dict)
-    # component -> MiB of it placed on the card when it is staged split across the card and host RAM
     split: dict = field(default_factory = dict)
-    # MiB the same load converts in host RAM outside the cast cache (a bf16 encoder cast to fp16)
     others_mib: int = 0
-    # of those, the components written to the cast cache from their shards and mapped instead
     backed: tuple = ()
-    # MiB of converted weights the plan leaves in host RAM (None: not priced)
     host_mib: Optional[int] = None
-    # why the load cannot fit host RAM even so (only when asked to refuse)
     refusal: Optional[str] = None
 
 
@@ -122,11 +115,7 @@ def plan_stage(
     refuse: bool = False,
     label: str = "this model",
 ) -> StagePlan:
-    """Stage largest misses first until the rest fits host RAM; a miss over the card is split
-    card-then-host (when the rest fits) only if in source_castable (None = all), else skipped (and cast
-    from its shards). others_mib is priced; ``backable`` ({component: MiB} within others_mib) are
-    then written from their shards and mapped, largest first, while the rest overruns host RAM.
-    ``refuse``: a plan whose host RAM still overruns carries a refusal."""
+    """Stage largest misses until the rest fits host RAM; then map ``backable`` while it still overruns."""
     if disabled:
         return StagePlan(False, f"{SMALL_HOST_ENV}=0")
     sizes = {k: int(v) for k, v in misses.items() if v is not None}
@@ -365,9 +354,7 @@ def stage_misses(
     narrow: Iterable = (),
     label: str = "this model",
 ) -> list:
-    """Stages cands a dense load would not fit, returning them plus the ``narrow`` candidates (bf16 encoders loading at
-    float16, priced inside others_mib) written or found in the cast cache to be mapped instead; never raises except on
-    cancel and HostRamRefusal (the load cannot fit host RAM even so; before it, unless the host RAM check is off)."""
+    """Stage the cands a dense load would not fit; cast the ``narrow`` ones to map; raises HostRamRefusal if still short."""
     if (not cands and not narrow) or device is None:
         return []
     try:

@@ -457,9 +457,7 @@ def test_a_transformers_encoder_over_the_card_is_not_split_planned():
     assert plan.stage == ("transformer",)
 
 
-# Wan2.2-TI2V-5B on a standard Colab T4 (12.9 GB host, 10944 MiB available at load, measured on main 43c450c9ee): the
-# fp32 DiT stages on the card (9558 MiB at fp16), but the bf16 UMT5 still converted 10836 MiB to fp16 in host RAM and
-# the load was OOM-killed. Its float16 cast is now written from the shards and mapped.
+# Wan2.2-TI2V-5B on a Colab T4 (measured on main 43c450c9ee): its bf16 UMT5 converted 10836 MiB in host RAM; OOM-killed.
 WAN5B_T4 = {"transformer": 9558}
 WAN5B_TE_MIB = 10836
 WAN5B_TE_LOADED_MIB = 11414
@@ -480,14 +478,12 @@ def test_wan5b_on_a_standard_t4_maps_the_encoder_and_fits():
 
 
 def test_wan5b_plan_on_main_left_the_encoder_in_host_ram_and_now_refuses():
-    """Without a mapped encoder the plan main returned (stage the DiT, engaged) overruns host RAM: it refuses."""
     plan = VS.plan_stage(
         WAN5B_T4, others_mib = WAN5B_TE_MIB, refuse = True, label = "Wan2.2 TI2V 5B", **T4_HOST
     )
     assert plan.stage == ("transformer",) and plan.host_mib == WAN5B_TE_MIB
     assert plan.refusal is not None and "Wan2.2 TI2V 5B" in plan.refusal
     assert "UNSLOTH_DIFFUSION_HOST_RAM_CHECK=0" in plan.refusal and "ComfyUI" not in plan.refusal
-    # refuse=False (kill switch / check off): main's plan, unchanged
     old = VS.plan_stage(WAN5B_T4, others_mib = WAN5B_TE_MIB, **T4_HOST)
     assert old.engaged and old.stage == ("transformer",) and old.refusal is None
 
@@ -531,7 +527,6 @@ def test_mapping_only_when_the_host_is_short(available):
 
 @pytest.fixture
 def bf16_te_dir(pipe_dir):
-    """The tiny Wan pipeline with its UMT5 stored in bf16, as Wan2.2-TI2V-5B ships it."""
     te = pipe_dir / "text_encoder"
     for f in te.glob("*.safetensors*"):
         f.unlink()
@@ -550,13 +545,11 @@ def _dense_te(pipe_dir):
 
 
 def test_narrow_candidates_are_the_bf16_encoder_only(bf16_te_dir, pipe_dir):
-    assert set(_cands(bf16_te_dir)) == {"transformer"}  # default candidates unchanged
+    assert set(_cands(bf16_te_dir)) == {"transformer"}
     narrow = _narrow(bf16_te_dir)
     assert set(narrow) == {"text_encoder"} and narrow["text_encoder"].parts["from"] == "bfloat16"
     bf16 = {"vae": torch.float32, "default": torch.bfloat16}
-    assert (
-        CC.candidates(bf16_te_dir, torch_dtype = bf16, narrow = True) == []
-    )  # same dtype: mapped already
+    assert CC.candidates(bf16_te_dir, torch_dtype = bf16, narrow = True) == []
 
 
 def test_narrow_candidates_fit_the_budget_left_by_the_staged_ones(monkeypatch):
@@ -567,7 +560,6 @@ def test_narrow_candidates_fit_the_budget_left_by_the_staged_ones(monkeypatch):
     te = SimpleNamespace(component = "text_encoder", nbytes = int(12.5 * gib))
     monkeypatch.setenv(CC._cache.ENV_MAX_GB, "40")
     assert CC.fit_beside([te], [dit]) == [te]
-    # each fits alone, not both: the staged DiT keeps its entry, the encoder is not mapped
     monkeypatch.setenv(CC._cache.ENV_MAX_GB, "20")
     assert CC.fit_beside([te], [dit]) == []
     assert CC.fit_beside([te], []) == [te]
@@ -581,10 +573,8 @@ def test_narrow_cast_reads_bit_identical_to_the_dense_load(bf16_te_dir):
     _identical(hit, _dense_te(bf16_te_dir))
     assert hit.encoder.block[0].layer[1].DenseReluDense.wo.weight.dtype == torch.float32
     assert hit.shared.weight.dtype == torch.float16
-    # the cached file already holds every tensor at its loaded dtype: the load casts nothing
     header = CC._shard_header(str(Path(CC._cache._entry(cand.key))))
     loaded = dict(hit.state_dict())
-    # budgeted size = written size, kept-fp32 `wo` counted wide
     assert cand.nbytes == sum(
         e["data_offsets"][1] - e["data_offsets"][0]
         for e in header.values()
@@ -613,7 +603,6 @@ def test_wan5b_t4_reader_stages_the_dit_and_maps_the_encoder(bf16_te_dir, monkey
     )
     assert calls == [("transformer", "cuda")] and missed == []
     _identical(pipe_kwargs["text_encoder"], _dense_te(bf16_te_dir))
-    # second load: both casts cached, nothing staged or written, the encoder is still mapped
     calls.clear()
     pipe_kwargs = {"torch_dtype": dict(FP16_DEFAULT), "cache_dir": None, "local_files_only": True}
     V._read_cast_cache(
@@ -639,7 +628,7 @@ def test_wan5b_t4_reader_refuses_when_the_encoder_cannot_be_written(bf16_te_dir,
         V._read_cast_cache(
             pipe_kwargs, source = str(bf16_te_dir), revision = None, base = None, device = "cuda"
         )
-    monkeypatch.setenv(SH.HOST_RAM_CHECK_ENV, "0")  # try anyway: loads as on main
+    monkeypatch.setenv(SH.HOST_RAM_CHECK_ENV, "0")
     V._read_cast_cache(
         pipe_kwargs, source = str(bf16_te_dir), revision = None, base = None, device = "cuda"
     )

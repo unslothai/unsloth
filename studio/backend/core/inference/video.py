@@ -4632,9 +4632,7 @@ def _read_cast_cache(
     device: Any = None,
     label: str = "this model",
 ) -> list:
-    """Inject cached float16 / bfloat16 casts into ``pipe_kwargs``; returns the unserved candidates. Never raises,
-    except HostRamRefusal. ``device``: a miss whose dense conversion would not fit host RAM is first staged there, and
-    a bf16 encoder converted beside it is written from its shards and mapped (``video_small_host``)."""
+    """Inject cached fp16/bf16 casts into ``pipe_kwargs``; returns unserved candidates. Never raises, except HostRamRefusal."""
     from .video_small_host import HostRamRefusal
     try:
         from .diffusion_cast_cache import candidates, read_all
