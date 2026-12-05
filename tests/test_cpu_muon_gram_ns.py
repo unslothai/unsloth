@@ -129,6 +129,28 @@ def test_cpu_bf16_detection(monkeypatch):
         assert muon._detect_cpu_bf16_matmul() is False
 
 
+def test_linux_arm_bf16_detection_reads_cpuinfo(monkeypatch, tmp_path):
+    import builtins
+    import platform
+    import sys
+
+    fake = tmp_path / "cpuinfo"
+    real_open = builtins.open
+    monkeypatch.setattr(
+        builtins,
+        "open",
+        lambda path, *a, **k: real_open(fake if path == "/proc/cpuinfo" else path, *a, **k),
+    )
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(sys, "platform", "linux")
+    for body, want in (
+        (b"model name\t: \xff\xfe\nFeatures\t: fp asimd bf16 i8mm\n", True),
+        (b"Features\t: fp asimd i8mm\n", False),
+    ):
+        fake.write_bytes(body)
+        assert muon._detect_cpu_bf16_matmul() is want
+
+
 @pytest.mark.parametrize("steps", [10, 15, 30])
 def test_gram_stays_bounded_on_low_rank_with_many_steps(steps, monkeypatch):
     # Without restarts the Gram recurrence went inf / nan by step 10 on rank-deficient gradients.
