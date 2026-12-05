@@ -4185,7 +4185,7 @@ def _experts_outside(
     mode = os.environ.get("UNSLOTH_BLOCK_MOE", "auto")
     if mode == "inside":
         return
-    for _, module in layer.named_modules():
+    for name, module in layer.named_modules():
         if getattr(module, "_unsloth_block_outside", False):
             continue
         experts = _experts_of(module)
@@ -4210,14 +4210,15 @@ def _experts_outside(
         module.forward = torch.compiler.disable(module.forward)
         for inner in module.modules():
             inner._unsloth_block_outside = True
-        _mark_outside_block(layer, module)
+        _mark_outside_block(layer, name)
 
 
 # Dynamo's cache is per code object, shared by every layer of a class. A layer whose experts run outside
-# breaks its graph at the MoE block call, so that entry guards only the block's type, never the experts:
-# a layer with its experts inside passes it too. A checkpoint recompute that finds such an entry compiled
-# after its forward runs it and saves other tensors than the forward did (CheckpointError, #21369). The
-# block of a layer with outside experts gets its own subclass, so every entry's type guard tells them apart.
+# breaks its graph at the call into the child holding them, so that entry guards only that child's type,
+# never the experts: a layer with its experts inside passes it too. A checkpoint recompute that finds such
+# an entry compiled after its forward runs it and saves other tensors than the forward did (CheckpointError,
+# #21369). The layer's child on the path to outside experts (the MoE block, or the experts themselves when
+# the layer holds them directly) gets its own subclass, so every entry's type guard tells them apart.
 _OUTSIDE_BLOCK_CLASSES = {}
 
 
@@ -4233,19 +4234,22 @@ def _outside_block_class(cls):
         )
         globals()[qualname] = sub
         _OUTSIDE_BLOCK_CLASSES[cls] = sub
+        if not _ISOLATE_RECOMPILES:
+            # One shared cache limit (torch < 2.13): each placement doubles a class's entries.
+            config = torch._dynamo.config
+            limit = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+            if len(_OUTSIDE_BLOCK_CLASSES) == 1 and hasattr(config, limit):
+                setattr(config, limit, 2 * getattr(config, limit))
     return sub
 
 
-def _mark_outside_block(layer, experts):
-    for block in layer.modules():
-        if block is layer or block is experts:
-            continue
-        if not any(child is experts for child in block._modules.values()):
-            continue
-        cls = type(block)
-        if "_unsloth_outside_of" not in cls.__dict__:
-            block.__class__ = _outside_block_class(cls)
+def _mark_outside_block(layer, experts_name):
+    child = layer._modules.get(experts_name.split(".", 1)[0]) if experts_name else None
+    if child is None:
         return
+    cls = type(child)
+    if "_unsloth_outside_of" not in cls.__dict__:
+        child.__class__ = _outside_block_class(cls)
 
 
 def _experts_may_move(layer):

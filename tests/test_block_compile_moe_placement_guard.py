@@ -63,6 +63,42 @@ class ToyLayer(nn.Module):
         return x + self.mlp(torch.sin(self.pre(x))) * 0.5
 
 
+class FlatLayer(nn.Module):
+    """Experts held by the layer itself (Gemma4TextDecoderLayer's layout)."""
+
+    def __init__(self):
+        super().__init__()
+        self.pre = nn.Linear(16, 16)
+        self.experts = ToyExperts()
+        self.post = nn.Linear(16, 16)
+
+    def forward(self, x):
+        h = torch.sin(self.pre(x))
+        return x + torch.tanh(self.post(self.experts(h) + h))
+
+
+class DeepBlock(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.inner = ToyMoeBlock()
+        self.out = nn.Linear(16, 16)
+
+    def forward(self, x):
+        return self.out(self.inner(x))
+
+
+class DeepLayer(nn.Module):
+    """Experts two modules below the layer."""
+
+    def __init__(self):
+        super().__init__()
+        self.pre = nn.Linear(16, 16)
+        self.mlp = DeepBlock()
+
+    def forward(self, x):
+        return x + self.mlp(torch.sin(self.pre(x))) * 0.5
+
+
 def _move_out(M, monkeypatch, layer):
     monkeypatch.setenv("UNSLOTH_BLOCK_MOE", "outside")
     M._experts_outside(layer)
@@ -70,7 +106,7 @@ def _move_out(M, monkeypatch, layer):
 
 
 def _train(layers, lengths = (8, 8, 11, 13)):
-    compiled = torch.compile(ToyLayer.forward, backend = "aot_eager")
+    compiled = torch.compile(type(layers[0]).forward, backend = "aot_eager")
     for n in lengths:
         x = torch.randn(1, n, 16, requires_grad = True)
         h = x
@@ -115,43 +151,53 @@ def test_outside_block_pickles_and_copies(monkeypatch):
     torch.testing.assert_close(restored(x), layer.mlp(x))
 
 
-def test_experts_directly_under_layer_leave_the_layer_class(monkeypatch):
+def test_flat_and_deep_layouts_split_the_layers_child(monkeypatch):
     M = _load()
-
-    class FlatLayer(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.experts = ToyExperts()
-
-        def forward(self, x):
-            return self.experts(x)
-
-    layer = FlatLayer()
-    _move_out(M, monkeypatch, layer)
-    assert type(layer) is FlatLayer
-    assert layer.experts._unsloth_block_outside
+    flat = FlatLayer()
+    _move_out(M, monkeypatch, flat)
+    assert type(flat) is FlatLayer
+    assert type(flat.experts) is not ToyExperts and isinstance(flat.experts, ToyExperts)
+    assert flat.experts._unsloth_block_outside
+    deep = DeepLayer()
+    _move_out(M, monkeypatch, deep)
+    # The layer's own child is the one its graph breaks at: that one is split.
+    assert type(deep.mlp) is not DeepBlock and isinstance(deep.mlp, DeepBlock)
+    assert type(deep.mlp.inner) is ToyMoeBlock
 
 
-def test_mixed_placement_recompute_matches_forward(monkeypatch):
+@pytest.mark.parametrize("layer_cls", [ToyLayer, FlatLayer, DeepLayer])
+def test_mixed_placement_recompute_matches_forward(monkeypatch, layer_cls):
     """Layer 0 keeps its experts in the graph, layer 1 runs them outside. A new sequence length
-    recompiles; layer 1's newer entry stops at the MoE block call, and layer 0's recompute must not
-    take it (it would save other tensors than layer 0's forward: CheckpointError)."""
+    recompiles; layer 1's newer entry stops at the call into the child holding the experts, and
+    layer 0's recompute must not take it (it would save other tensors than layer 0's forward:
+    CheckpointError)."""
     M = _load()
     torch.manual_seed(0)
-    layers = [ToyLayer(), ToyLayer()]
+    layers = [layer_cls(), layer_cls()]
     _move_out(M, monkeypatch, layers[1])
     _train(layers)
     for layer in layers:
         assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in layer.parameters())
 
 
-def test_mixed_placement_without_split_class_is_the_bug(monkeypatch):
+@pytest.mark.parametrize("layer_cls", [ToyLayer, FlatLayer, DeepLayer])
+def test_mixed_placement_without_split_class_is_the_bug(monkeypatch, layer_cls):
     """Control: the same run with the placement hidden from the guards raises the CheckpointError."""
     M = _load()
-    monkeypatch.setattr(M, "_mark_outside_block", lambda layer, experts: None)
+    monkeypatch.setattr(M, "_mark_outside_block", lambda layer, name: None)
     torch.manual_seed(0)
-    layers = [ToyLayer(), ToyLayer()]
+    layers = [layer_cls(), layer_cls()]
     _move_out(M, monkeypatch, layers[1])
-    assert type(layers[1].mlp) is ToyMoeBlock
     with pytest.raises(Exception, match = "different metadata|CheckpointError"):
         _train(layers)
+
+
+def test_shared_cache_limit_doubles_once(monkeypatch):
+    M = _load()
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(M, "_ISOLATE_RECOMPILES", False)
+    monkeypatch.setattr(config, name, 8)
+    _move_out(M, monkeypatch, ToyLayer())
+    _move_out(M, monkeypatch, FlatLayer())
+    assert getattr(config, name) == 16
