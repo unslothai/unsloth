@@ -14,6 +14,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+"""CPU: QAT on 3-D MoE expert stacks under tensor / expert parallel and FSDP2 (one process, gloo world of 1)."""
+
 import os
 import types
 import weakref
@@ -52,13 +54,16 @@ def test_writer_keeps_fake_quantizing_expert_stacks_after_an_fsdp2_torchao_expor
     qes._install_hooks(model.experts, "gate_up_proj", object(), False)
     with fsdp2_save._module_tree_kept(model):
         assert qes.bake_trainable_expert_stacks(model) == 1
-    assert set(model.experts.__dict__[qes._HOOKS]) == {"gate_up_proj"}
+    assert set(model.experts.__dict__[qes._HOOKS]) == {
+        "gate_up_proj"
+    }  # the other ranks still have theirs
 
 
 def test_host_master_merged_qat_stacks_stay_replicated_under_ep_and_tp():
     block = torch.nn.Module()
     block.experts = _Experts()
-    assert tpn.expert_shard_problem(block, 2) is None
+    assert tpn.expert_shard_problem(block, 2) is None  # control: a plain fused stack shards
+    # merged QAT-LoRA with its master on the host: no buffer, the master lives in __dict__
     block.experts.__dict__[merged._PLAN] = {"gate_up_proj": object()}
     block.experts.__dict__[merged._MASTER + "gate_up_proj"] = torch.zeros(4, 8, 8)
     assert tpn.expert_shard_problem(block, 2) is not None
@@ -77,7 +82,8 @@ def test_refresh_reinstalls_r_after_fsdp2_puts_its_parameter_back(monkeypatch):
         lambda adapter, residual = False: calls.append(adapter) or torch.ones(4, 8, 8),
     )
     assert state.refresh() is True
-    assert state.refresh() is False
+    assert state.refresh() is False  # unchanged adapter and slot: no work
+    # FSDP2 reshard -> unshard: its own parameter (the step-0 R) is back in the slot under the same key
     owner._parameters["gate_up_proj"] = torch.nn.Parameter(
         torch.zeros(4, 8, 8), requires_grad = False
     )
@@ -90,9 +96,7 @@ def gloo_world():
     import torch.distributed as dist
 
     if not dist.is_available():
-        pytest.skip(
-            reason = "this torch build has no torch.distributed (the DTensor case needs a gloo world)"
-        )
+        pytest.skip("torch.distributed unavailable")
     if dist.is_initialized():
         yield
         return
@@ -126,4 +130,40 @@ def test_full_finetune_qat_under_tp_quantizes_the_local_experts(monkeypatch, glo
     owner(torch.zeros(2, 8), None, None)
     (w,) = seen
     assert not tpn._is_dtensor(w) and torch.equal(w, full * 2)
-    assert "gate_up_proj" not in owner.__dict__
+    assert "gate_up_proj" not in owner.__dict__  # nothing left shadowing the parameter
+
+
+def test_fsdp2_torchao_export_never_writes_the_writers_live_expert_weights(monkeypatch):
+    # A replicated (ignored_params) or aliased stack is the writer's own training parameter: the bake must not
+    # overwrite it, while the export still reads the baked values.
+    _fake_quantize(monkeypatch)
+    model = torch.nn.Module()
+    model.experts = _Experts()
+    live = model.experts.gate_up_proj
+    before = live.detach().clone()
+    qes._install_hooks(model.experts, "gate_up_proj", object(), False)
+    with fsdp2_save._module_tree_kept(model):
+        qes.bake_trainable_expert_stacks(model)
+        assert torch.equal(model.experts.state_dict()["gate_up_proj"], before * 2)
+    assert model.experts.gate_up_proj is live and torch.equal(live, before)
+
+
+def test_single_process_bake_still_writes_in_place(monkeypatch):
+    _fake_quantize(monkeypatch)
+    experts = _Experts()
+    live = experts.gate_up_proj
+    before = live.detach().clone()
+    qes._install_hooks(experts, "gate_up_proj", object(), False)
+    qes.bake_trainable_expert_stacks(experts)
+    assert experts.gate_up_proj is live and torch.equal(live, before * 2)
+
+
+def test_merged_stack_state_deepcopies():
+    import copy
+
+    owner = _Experts()
+    state = merged._MergedStack(
+        owner, "gate_up_proj", types.SimpleNamespace(merged = False), object(), False
+    )
+    state.installed = weakref.ref(owner.gate_up_proj)
+    assert copy.deepcopy(state).installed is None

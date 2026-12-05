@@ -2538,6 +2538,11 @@ class _ExpertShard:
         self.frozen = {}
 
 
+def _qat_quantize_stack():
+    from .qat_expert_stacks import _quantize_stack
+    return _quantize_stack
+
+
 @contextlib.contextmanager
 def _expert_locals(shard):
     saved, quantized = [], []
@@ -2559,10 +2564,8 @@ def _expert_locals(shard):
             # Full-finetuning QAT: fake quantize local experts per expert (exact); the pre-hook skips DTensor stacks.
             hooks = owner.__dict__.get("_unsloth_qat_expert_hooks")
             if hooks and name in hooks:
-                from .qat_expert_stacks import _quantize_stack
-
                 q, t = hooks[name]
-                owner.__dict__[name] = _quantize_stack(local, q, t)
+                owner.__dict__[name] = _qat_quantize_stack()(local, q, t)
                 quantized.append((owner, name))
         yield
     finally:

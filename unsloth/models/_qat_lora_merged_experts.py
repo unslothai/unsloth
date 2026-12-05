@@ -437,6 +437,12 @@ class _MergedStack:
         self.key = None
         self.installed = None
 
+    def __getstate__(self):
+        # pickle / deepcopy: a weakref does not copy; the copy refreshes on its first forward.
+        state = dict(self.__dict__)
+        state["installed"] = None
+        return state
+
     @property
     def master(self):
         name = _MASTER + self.attr

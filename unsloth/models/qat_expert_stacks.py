@@ -641,12 +641,17 @@ def raise_if_export_cannot_use_trained_stacks(model):
         )
 
 
+try:
+    from torch.distributed.tensor import DTensor as _DTensor
+except Exception:
+    _DTensor = None
+
+# Set by fsdp2_save._module_tree_kept: bake_trainable_expert_stacks swaps in baked copies instead of writing in place.
+_BAKE_OUT_OF_PLACE = []
+
+
 def _is_dtensor(t):
-    try:
-        from torch.distributed.tensor import DTensor
-    except Exception:
-        return False
-    return isinstance(t, DTensor)
+    return _DTensor is not None and isinstance(t, _DTensor)
 
 
 def _install_hooks(owner, attr, quantizer, transposed):
@@ -862,7 +867,15 @@ def bake_trainable_expert_stacks(model):
             if p is None:
                 continue
             with torch.no_grad():
-                p.data.copy_(_quantize_stack(p.detach(), q, t))
+                baked_value = _quantize_stack(p.detach(), q, t)
+                if _BAKE_OUT_OF_PLACE:
+                    # FSDP2 writer export: the live parameter may be the rank's own replicated or aliased storage;
+                    # put the baked copy in the slot, the caller puts the original back.
+                    owner._parameters[name] = torch.nn.Parameter(
+                        baked_value, requires_grad = p.requires_grad
+                    )
+                else:
+                    p.data.copy_(baked_value)
             baked += 1
         plan.clear()  # the forward hooks read this plan: empty = no-ops
     return baked
