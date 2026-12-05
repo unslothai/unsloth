@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Another program named uv on PATH (a cargo crate's binary, #21474) answers --version with
+"""A different program named uv on PATH (a cargo crate's binary, #21474) answers --version with
 "uv 1.2.3", so the version check alone took it for astral's uv and `uv venv` then failed. The
 installer and setup now ask it for --help, leave it alone, and use a pinned uv beside Studio."""
 
@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,9 @@ def _install_version_check() -> str:
         [
             _function(INSTALL_SH, "version_ge"),
             re.search(r"^UV_MIN_VERSION=.*$", INSTALL_SH, re.M).group(0),
+            _function(INSTALL_SH, "_uv_signal_target"),
+            _function(INSTALL_SH, "_uv_probe_terminate"),
+            _function(INSTALL_SH, "_uv_probe_exec"),
             _function(INSTALL_SH, "_uv_is_astral"),
             _function(INSTALL_SH, "_uv_version_ok"),
         ]
@@ -112,7 +116,7 @@ def _install_uv_dir(
     home: Path,
     studio: Path,
     path: str,
-    env = None,
+    env: dict[str, str] | None = None,
 ) -> dict[str, str]:
     block = _between(INSTALL_SH, '_STUDIO_UV_DIR=""\n', "if ! command -v uv >/dev/null 2>&1 || ")
     script = f"""
@@ -122,7 +126,7 @@ _STUDIO_KEEPS_TOOLS=false
 STUDIO_HOME='{studio}'
 {block}
 echo "uvdir=$_STUDIO_UV_DIR"
-echo "foreign=$_UV_ON_PATH_FOREIGN"
+echo "foreign=$_UV_PATH_FOREIGN"
 echo "stale=$_STUDIO_UV_STALE"
 echo "uv=$(command -v uv || true)"
 """
@@ -165,6 +169,88 @@ def test_astral_uv_on_path_keeps_the_default_layout(tmp_path):
     assert (found["uvdir"], found["foreign"]) == ("", "")
 
 
+@needs_sh
+def test_a_copy_left_beside_studio_is_kept_fresh(tmp_path):
+    # PATH has astral's uv again, but Studio still puts its own copy first at runtime.
+    home = tmp_path / "home"
+    studio = home / ".unsloth" / "studio"
+    astral = _astral_uv(tmp_path / "local bin")
+    path = f"{astral.parent}:{BASE_PATH}"
+    _astral_uv(studio / "uv", "0.13.3")
+    found = _install_uv_dir(home, studio, path)
+    assert (found["uvdir"], found["stale"]) == (f"{studio}/uv", "true")
+    _astral_uv(studio / "uv")
+    found = _install_uv_dir(home, studio, path)
+    assert (found["stale"], found["uv"]) == ("false", f"{studio}/uv/uv")
+
+
+def _install_final_check(path: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    check = _between(
+        INSTALL_SH, "# Whatever installed uv above, the one that runs next", "\n_configure_uv_cache"
+    )
+    script = f"""
+set -e
+{_install_version_check()}
+tauri_log() {{ :; }}
+step() {{ echo "step=$2"; }}
+substep() {{ :; }}
+{check}
+echo "uv=$(command -v uv)"
+"""
+    return subprocess.run(
+        ["sh", "-c", script], capture_output = True, text = True, env = {"PATH": path, **env}
+    )
+
+
+@needs_sh
+def test_install_never_goes_on_with_the_other_program(tmp_path):
+    other = _other_uv(tmp_path / "cargo bin")
+    mine = _astral_uv(tmp_path / "mine")
+    path = f"{other.parent}:{BASE_PATH}"
+    # astral's script installed into a UV_INSTALL_DIR that is not on PATH.
+    done = _install_final_check(
+        path, {"_UV_PATH_FOREIGN": str(other), "UV_INSTALL_DIR": str(mine.parent)}
+    )
+    assert (done.returncode, done.stdout.strip().splitlines()[-1]) == (0, f"uv={mine}")
+    # Nowhere to find astral's uv: stop with a clear message, not at `uv venv`.
+    done = _install_final_check(path, {"_UV_PATH_FOREIGN": str(other)})
+    assert done.returncode == 1
+    assert f"step=the uv at {other} is a different program" in done.stdout
+
+
+def _slow_help_uv(directory: Path, body: str) -> Path:
+    directory.mkdir(parents = True, exist_ok = True)
+    uv = directory / "uv"
+    uv.write_text(
+        f'#!/bin/sh\ncase "$1" in --help) {body} ;; *) echo "uv 0.13.5" ;; esac\nexit 0\n'
+    )
+    uv.chmod(0o755)
+    return uv
+
+
+@needs_bash
+@pytest.mark.parametrize("script", ["install", "setup"])
+def test_the_help_probe_is_bounded(tmp_path, script):
+    hangs = _slow_help_uv(tmp_path / "hangs", "sleep 30")
+    # A child that keeps stdout open: the hang a $() capture would wait on.
+    lingers = _slow_help_uv(
+        tmp_path / "lingers", 'echo "  venv  Create a virtual environment"; sleep 30 &'
+    )
+    helpers = _install_version_check() if script == "install" else _setup_helpers()
+    check = "_uv_is_astral" if script == "install" else "_setup_uv_is_astral"
+    body = f"""
+{helpers}
+for uv in '{hangs}' '{lingers}'; do
+    if {check} "$uv"; then echo "$uv=astral"; else echo "$uv=other"; fi
+done
+"""
+    env = {"PATH": BASE_PATH, "_UV_PROBE_SECONDS": "2", "_SETUP_PROBE_SECONDS": "2"}
+    started = time.monotonic()
+    found = _run("bash", body, env)
+    assert time.monotonic() - started < 20
+    assert found == {str(hangs): "other", str(lingers): "astral"}
+
+
 def test_studio_uv_dir_is_never_written_to_a_shell_profile():
     # In the user's shells it would shadow their own program named uv; Studio finds it itself.
     persist = _between(
@@ -181,7 +267,7 @@ def test_install_offline_error_names_the_other_program():
         'if [ "$_uv_refreshed" = false ] && [ "$_uv_present_before" = false ]; then',
         "exit 1",
     )
-    assert "$_UV_ON_PATH_FOREIGN is a different program named uv" in failure
+    assert "the uv at $_UV_PATH_FOREIGN is a different program" in failure
 
 
 # ── studio/setup.sh (what `unsloth studio update` runs) ──
@@ -204,7 +290,7 @@ def _setup_helpers() -> str:
 def _setup_path_probe(
     studio: Path,
     path: str,
-    env = None,
+    env: dict[str, str] | None = None,
 ) -> dict[str, str]:
     block = _between(
         SETUP_SH,

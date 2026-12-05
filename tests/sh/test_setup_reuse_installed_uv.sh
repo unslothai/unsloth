@@ -61,7 +61,7 @@ printf '%s\n' "$PS_FINDER" | grep -q '^function Find-InstalledUv {' || {
 
 fake_uv() {  # fake_uv <dir> [exit code] [version]
     # It prints a version because the finder reads one; a silent stand-in would be refused. --help
-    # lists venv as astral's does, since another program named uv is refused too (#21474).
+    # lists venv as astral's does, since a different program named uv is refused too (#21474).
     mkdir -p "$1"
     printf '#!/bin/sh\nif [ "$1" = --help ]; then echo "  venv  Create a virtual environment"; exit 0; fi\necho "uv %s (0123456 2026-01-01)"\nexit %s\n' "${3:-0.13.5}" "${2:-0}" > "$1/uv"
     chmod +x "$1/uv"
@@ -130,12 +130,12 @@ for shell in sh bash; do
     chmod +x "$NOTUV/uv"
     assert_eq "$shell: a binary that runs but does not answer as uv is not reused" \
         "none" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NOTUV" "$shell" "$PROBE")"
-    # Another program named uv that answers --version like uv (a cargo crate, #21474).
+    # A different program named uv that answers --version like uv (a cargo crate, #21474).
     OTHERUV="$CASE/other uv"
     mkdir -p "$OTHERUV"
     printf '#!/bin/sh\ncase "$1" in --help) echo "Usage: uv [OPTIONS] [NEW_VERSION]" ;; *) echo "uv 1.4.2" ;; esac\nexit 0\n' > "$OTHERUV/uv"
     chmod +x "$OTHERUV/uv"
-    assert_eq "$shell: another program named uv that answers --version like uv is not reused" \
+    assert_eq "$shell: a different program named uv that answers --version like uv is not reused" \
         "none" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$OTHERUV" "$shell" "$PROBE")"
 
     DUP="$CASE/one dir"

@@ -327,12 +327,12 @@ _setup_probe_on_signal() {
     kill -s "$1" "$$" 2>/dev/null || :
 }
 
-# Bounded --version probe; output goes to a file so lingering children cannot hold a pipe.
+# Bounded --version probe ($3 asks another flag); output goes to a file so lingering children cannot hold a pipe.
 _setup_probe_version() {
     _supe_secs="${_SETUP_PROBE_SECONDS:-20}"
     _supe_out="${2:-/dev/null}"
     if command -v timeout >/dev/null 2>&1 && timeout -k 1 5 true >/dev/null 2>&1; then
-        timeout -k 5 "$_supe_secs" "$1" --version >"$_supe_out" 2>/dev/null </dev/null
+        timeout -k 5 "$_supe_secs" "$1" "${3:---version}" >"$_supe_out" 2>/dev/null </dev/null
         _supe_rc=$?
         if [ "$_supe_rc" -eq 137 ]; then _supe_rc=124; fi
         return $_supe_rc
@@ -340,7 +340,7 @@ _setup_probe_version() {
     _supe_monitor=off
     case "$-" in *m*) _supe_monitor=on ;; esac
     [ "$_supe_monitor" = on ] || set -m 2>/dev/null || :
-    "$1" --version >"$_supe_out" 2>/dev/null </dev/null &
+    "$1" "${3:---version}" >"$_supe_out" 2>/dev/null </dev/null &
     _supe_pid=$!
     [ "$_supe_monitor" = on ] || set +m 2>/dev/null || :
     # Signal a group only if it differs from setup's own group.
@@ -2879,16 +2879,20 @@ _SETUP_UV_TOO_OLD=""
 # compromised emSign CAs (GHSA-hq85-5cpj-mr62).
 _SETUP_UV_MIN_VERSION="0.13.4"
 
-# Mirrors _uv_is_astral in install.sh: another program named uv (#21474) can answer --version
-# with "uv 1.2.3", but only astral's lists the venv subcommand. Asked only of a uv that already
-# answered --version within the probe ceiling.
+# Mirrors _uv_is_astral in install.sh: a different program named uv (#21474) can answer --version
+# with "uv 1.2.3", but only astral's lists the venv subcommand. Through the bounded probe and a file,
+# not $(): a child holding the pipe open would hang `unsloth studio update`.
 _setup_uv_is_astral() {
-    _suia_help=$("$1" --help 2>/dev/null </dev/null) || { unset _suia_help; return 1; }
-    case "$_suia_help" in
-        *"Create a virtual environment"*) unset _suia_help; return 0 ;;
-    esac
-    unset _suia_help
-    return 1
+    # No temp file: no way to ask safely, so trust it as before this check.
+    _suia_file=$(mktemp 2>/dev/null) || return 0
+    _suia_rc=1
+    if _setup_probe_version "$1" "$_suia_file" --help \
+       && grep -q 'Create a virtual environment' "$_suia_file" 2>/dev/null; then
+        _suia_rc=0
+    fi
+    rm -f "$_suia_file" 2>/dev/null || :
+    unset _suia_file
+    return $_suia_rc
 }
 
 _setup_uv_version_at_least() {
@@ -3019,7 +3023,7 @@ elif [ -n "$STAGE_ROOT" ]; then
 elif {
     [ -n "${_SETUP_UV_TOO_OLD:-}" ] || _SETUP_UV_TOO_OLD="$_SETUP_UV_PATH_OLD"
     if [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
-        step "uv" "$_SETUP_UV_PATH_FOREIGN is a different program named uv; installing the pinned release beside Studio"
+        step "uv" "the uv at $_SETUP_UV_PATH_FOREIGN is a different program; installing the pinned release beside Studio"
     elif [ -n "${_SETUP_UV_TOO_OLD:-}" ]; then
         step "uv" "the uv at $_SETUP_UV_TOO_OLD is older than $_SETUP_UV_MIN_VERSION; installing the pinned release"
     elif [ -n "${_SETUP_UV_PROBE_MISS:-}" ]; then
@@ -3052,7 +3056,7 @@ if [ "$USE_UV" = true ] && [ -n "$_SETUP_UV_PATH_FOREIGN" ] && ! _setup_uv_is_as
         export PATH
     else
         USE_UV=false
-        step "uv" "using pip: $_SETUP_UV_PATH_FOREIGN is a different program named uv"
+        step "uv" "using pip: the uv at $_SETUP_UV_PATH_FOREIGN is a different program"
     fi
 fi
 # Still on a uv below the floor: its bundled roots trust the compromised emSign CA, so the OS store
