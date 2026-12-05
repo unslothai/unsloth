@@ -139,3 +139,24 @@ def test_the_snapshot_guard_uses_the_shared_validator():
 
     assert "_shared_is_valid_repo_id(snapshot_repo_id)" in guard
     assert "not _is_valid_repo_id(snapshot_repo_id)" not in guard
+
+
+def test_the_train_page_is_told_which_cached_quant_a_gguf_run_trains(cache_root, bicodec_subdirs):
+    snapshot = _snapshot(cache_root, _GGUF)
+    for name in ("Qwen3.5-0.8B-Q4_K_M.gguf", "Qwen3.5-0.8B-Q8_0.gguf", "mmproj-F16.gguf"):
+        (snapshot / name).write_bytes(b"GGUF" + b"\x00" * 64)
+    from utils.models.gguf_training import resolve_training_gguf
+
+    trained = resolve_training_gguf(_GGUF, None, str(snapshot))
+    expected = (trained.rsplit("/", 1)[-1], trained.rsplit("-", 1)[-1][: -len(".gguf")])
+    for local_path in (str(snapshot), str(snapshot.parent.parent)):
+        assert models_routes._training_gguf_choice(_GGUF, True, local_path) == expected
+    assert expected[1] in ("Q4_K_M", "Q8_0")
+    assert models_routes._training_gguf_choice(_GGUF, False, str(snapshot)) == (None, None)
+
+
+def test_a_safetensors_repo_has_no_training_gguf(cache_root, bicodec_subdirs):
+    snapshot = _snapshot(cache_root, _PLAIN)
+    _write_model(snapshot)
+
+    assert models_routes._training_gguf_choice(_PLAIN, True, str(snapshot)) == (None, None)

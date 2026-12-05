@@ -6433,6 +6433,38 @@ def _unsloth_patch_tree_recurrent(original):
     return patch_tree_recurrent
 
 
+# TRL >= 1.20 routes these models' own layers along each sample's tree path, under sdpa / eager, not its tree kernel.
+# The flag: whether that routing also holds on an Unsloth-loaded model (Qwen4-Exp / Qwen4-MoE leak under FastModel).
+_ASYNC_GRPO_TRL_TREE_ROUTERS = (
+    ("trl.kernels.tree_qwen4_exp", "patch_tree_qwen4_exp", False),
+    ("trl.kernels.tree_inkling2", "patch_tree_inkling2", True),
+)
+
+
+def _async_grpo_unsloth_loaded(model):
+    # Set by Unsloth's loaders (the config stamp also survives a save + stock reload: refused, as before).
+    return (
+        getattr(model, "_unsloth_owned_model", False) is True
+        or hasattr(model, "_unsloth_user_float32")
+        or getattr(getattr(model, "config", None), "unsloth_version", None) is not None
+    )
+
+
+def _async_grpo_mark_tree_routed(original, unsloth_loaded_ok = False):
+    @functools.wraps(original)
+    def router(model, *args, **kwargs):
+        routed = original(model, *args, **kwargs)
+        candidates = [model, getattr(model, "get_base_model", lambda: None)()]
+        candidates = [c for c in candidates if c is not None]
+        if routed and (unsloth_loaded_ok or not any(map(_async_grpo_unsloth_loaded, candidates))):
+            for candidate in candidates:
+                candidate._unsloth_trl_tree_routed = True
+        return routed
+
+    router._unsloth_tree_routed = True
+    return router
+
+
 def _unsloth_async_grpo_lm_head(
     original,
     flag,
@@ -6470,6 +6502,11 @@ def _unsloth_async_grpo_lm_head(
             attn = str(getattr(config, "_attn_implementation", None) or "")
             if tree_attention is not None and attn == tree_attention:
                 # TRL's own tree attention routes every segment along its path; it runs only on its GPU kernel.
+                return
+            if getattr(model, "_unsloth_trl_tree_routed", False) or getattr(
+                target, "_unsloth_trl_tree_routed", False
+            ):
+                # TRL routed this model's own layers along each sample's path: no position_ids resets to test.
                 return
             if "flash" in attn and not is_vlm:
                 # Varlen flash attention reads sequence boundaries from position_ids, as TRL expects; TRL builds
@@ -7153,6 +7190,14 @@ def _patch_async_distill_head_matmul(module):
 _ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
     "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
 )
+# Same branch: `(sum) * 0.0` is NaN once an fp16 sum overflows; an empty slice's sum is 0 and stays connected.
+_ASYNC_DISTILL_EMPTY_TEACHER_LOSS = (
+    (
+        "loss = (hidden_states.sum() + lm_head_weight.sum()) * 0.0",
+        "loss = hidden_states[:0].sum() + lm_head_weight[:0].sum()",
+    ),
+    ("loss = loss + lm_head_bias.sum() * 0.0", "loss = loss + lm_head_bias[:0].sum()"),
+)
 
 
 def _patch_async_distill_teacher_stats(trainer_class):
@@ -7169,6 +7214,9 @@ def _patch_async_distill_teacher_stats(trainer_class):
         _ASYNC_DISTILL_EMPTY_TEACHER_STATS,
         "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers, dtype = torch.float32)",
     )
+    for old, new in _ASYNC_DISTILL_EMPTY_TEACHER_LOSS:
+        if source.count(old) == 1:
+            source = source.replace(old, new)
     namespace = {}
     exec(
         compile(source, f"<unsloth {compute_loss.__qualname__}>", "exec"),
@@ -7245,6 +7293,18 @@ def patch_trl_async_grpo():
         )
     elif callable(getattr(async_module, "patch_tree_gdn", None)):
         async_module.patch_tree_gdn = _unsloth_patch_tree_gdn(async_module.patch_tree_gdn)
+    for module_name, function_name, unsloth_loaded_ok in _ASYNC_GRPO_TRL_TREE_ROUTERS:
+        try:
+            kernel_module = importlib.import_module(module_name)
+        except Exception:
+            continue
+        router = getattr(kernel_module, function_name, None)
+        if callable(router) and not getattr(router, "_unsloth_tree_routed", False):
+            setattr(
+                kernel_module,
+                function_name,
+                _async_grpo_mark_tree_routed(router, unsloth_loaded_ok),
+            )
     tree_attention = getattr(async_module, "TREE_ATTENTION", None)
     for name, flag in heads:
         setattr(

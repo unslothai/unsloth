@@ -2032,6 +2032,32 @@ def _trainable_input_embedding(model, units, fraction):
     return table
 
 
+def _maybe_row_shard_input_embedding(table, mesh, mp_policy, config):
+    """Row-shard the split input embedding when requested; every rank must decide alike (collectives)."""
+    from .fsdp2_row_embedding import (
+        install_row_sharded_embedding,
+        row_sharded_embedding_problem,
+        row_sharded_embedding_requested,
+    )
+
+    if not row_sharded_embedding_requested():
+        return False
+    problem = row_sharded_embedding_problem(table, mesh, cpu_offload = bool(config.cpu_offload))
+    if problem is not None:
+        _print_rank0(
+            f"Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored for the input embedding: {problem}."
+        )
+        return False
+    lo, hi = install_row_sharded_embedding(
+        table, mesh, param_dtype = getattr(mp_policy, "param_dtype", None)
+    )
+    _print_rank0(
+        "Unsloth: native FSDP2 serves the trainable input embedding from each rank's rows (row sharded): no "
+        "whole-table all-gather in forward and no whole-table gradient in backward."
+    )
+    return True
+
+
 def _io_embedding_modules(model):
     """(input embedding, output embedding) modules, None where the model has none."""
     found = []
@@ -2952,12 +2978,20 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     model._unsloth_fsdp2_blocks = len(wrapped)
     model._unsloth_fsdp2_units = wrapped
     model._unsloth_fsdp2_extra_units = [u for u in extra_units if isinstance(u, FSDPModule)]
+    if (input_table is None or not isinstance(input_table, FSDPModule)) and _env_tristate(
+        "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING"
+    ):
+        _print_rank0(
+            "Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored: the model has no trainable, untied input "
+            "embedding in its own unit (sharded layout, UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING not 0)."
+        )
     if input_table is not None and isinstance(input_table, FSDPModule):
         input_table.__dict__["_unsloth_fsdp2_input_embedding_unit"] = True
         if hasattr(input_table, "set_unshard_in_backward"):
             # Embedding backward needs only ids + output grad (torchtitan's tok_embeddings).
             input_table.set_unshard_in_backward(False)
         INPUT_EMBEDDING_SPLITS[0] += 1
+        _maybe_row_shard_input_embedding(input_table, mesh, mp_policy, config)
     model._unsloth_fsdp2_root_only = layout.root_only
     if config.wrap_generate and pp_stage is None:  # a pipeline stage refuses generate itself
         _wrap_generate(model)
@@ -4881,23 +4915,30 @@ def _is_dcp_dir(path):
 
 
 def _dcp_group(root):
-    """(process group for torch.distributed.checkpoint, usable): the world (None) when the model's mesh
-    spans it, the mesh's own group for a 1-D sub-mesh. A multi-dimensional sub-mesh has no single
-    group, so the sharded paths are not used for it."""
+    """(DCP process group, usable): world (None) when all parameter meshes together span it, the group of
+    a 1-D sub-mesh holding every mesh, else unusable. FSDP2 x TP mixes dp and dp x tp meshes."""
     import torch.distributed as dist
 
     if not (dist.is_available() and dist.is_initialized()):
         return None, False
     from torch.distributed.tensor import DTensor
 
-    mesh = next(
-        (p.device_mesh for p in root.parameters() if isinstance(p, DTensor)),
-        None,
-    )
-    if mesh is None or mesh.size() == dist.get_world_size():
+    meshes = []
+    for p in root.parameters():
+        if isinstance(p, DTensor) and not any(p.device_mesh is m for m in meshes):
+            meshes.append(p.device_mesh)
+    if not meshes:
         return None, True
-    if mesh.ndim == 1:
-        return mesh.get_group(0), True
+    ranks = set()
+    for m in meshes:
+        ranks.update(m.mesh.flatten().tolist())
+    if len(ranks) == dist.get_world_size():
+        return None, True
+    largest = max(meshes, key = lambda m: m.size())
+    if largest.ndim == 1 and all(
+        set(m.mesh.flatten().tolist()) <= set(largest.mesh.flatten().tolist()) for m in meshes
+    ):
+        return largest.get_group(0), True
     return None, False
 
 
@@ -4973,12 +5014,37 @@ def _fsync_parent(path):
         os.close(fd)
 
 
+# Every shard file and its size, so a copy that lost or truncated one reads as incomplete (Studio's resume
+# check). dcp.load reads only `.metadata` and the shards it names.
+DCP_INVENTORY = "unsloth_dcp_files.json"
+
+
+def _write_dcp_inventory(temp):
+    import json
+
+    path = os.path.join(temp, DCP_INVENTORY)
+    files = {}
+    with os.scandir(temp) as entries:
+        for entry in entries:
+            if (
+                entry.is_file()
+                and entry.name != ".metadata"
+                and not entry.name.startswith(DCP_INVENTORY)
+            ):
+                files[entry.name] = entry.stat().st_size
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding = "utf-8") as f:
+        json.dump({"files": files}, f)
+    os.replace(tmp, path)
+
+
 def _commit_dcp_dir(temp, directory):
     """Swaps a fully written `temp` into `directory`: `directory` -> `.old`, `temp` -> `directory`,
     then `.old` and other temp leftovers go. At every point one complete copy exists, which
     _resolve_dcp_dir finds. Without `temp` a writer sharing this filesystem already swapped it."""
     if not os.path.isdir(temp):
         return
+    _write_dcp_inventory(temp)
     old, _ = _dcp_siblings(directory)
     if os.path.lexists(directory):
         if os.path.lexists(old):

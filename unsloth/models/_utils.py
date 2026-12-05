@@ -7565,6 +7565,16 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         )
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
     check_layout(layout, type(trainer), model, training_args, cp_backend = backend)
+    from ..parallel_capabilities import refuse_ep_shard_unaware_optimizer
+
+    # A prebuilt Muon / Adafactor would step this rank's expert slices as whole parameters.
+    refuse_ep_shard_unaware_optimizer(
+        layout,
+        type(trainer),
+        model,
+        training_args,
+        _prebuilt_optimizer(trainer, init, args, kwargs),
+    )
 
 
 def _pipeline_parallel_env_refusals(

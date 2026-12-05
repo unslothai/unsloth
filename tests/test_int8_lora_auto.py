@@ -247,24 +247,32 @@ def test_kernel_support_is_checked_on_the_models_gpu(geforce, monkeypatch):
     assert seen == [torch.device("cuda", 1)]
 
 
-def test_split_placements_are_not_one_device():
-    from torch._subclasses.fake_tensor import FakeTensorMode
+class _PlacedParameter:
+    def __init__(self, device):
+        self.device = torch.device(device)
 
-    with FakeTensorMode():
-        model = torch.nn.Sequential(
-            torch.nn.Embedding(8, 8, device = "cuda:0"),
-            torch.nn.Linear(8, 8, device = "cuda:1", dtype = torch.bfloat16),
-        )
-        host_embedding = torch.nn.Sequential(
-            torch.nn.Embedding(8, 8), torch.nn.Linear(8, 8, device = "cuda:1", dtype = torch.bfloat16)
-        )
-        host_linear = torch.nn.Sequential(
-            torch.nn.Embedding(8, 8, device = "cuda:1"), torch.nn.Linear(8, 8, dtype = torch.bfloat16)
-        )
-        same = torch.nn.Sequential(
-            torch.nn.Embedding(8, 8, device = "cuda:1"),
-            torch.nn.Linear(8, 8, device = "cuda:1", dtype = torch.bfloat16),
-        )
+
+def _placed(*layers):
+    """A model whose parameters report the given devices without allocating there: CPU-only torch builds
+    (the CPU CI shards) cannot create a CUDA tensor, not even under FakeTensorMode."""
+    model = torch.nn.Sequential(*(layer for layer, _ in layers))
+    for layer, device in layers:
+        for name in list(layer._parameters):
+            layer._parameters[name] = _PlacedParameter(device)
+    return model
+
+
+def test_split_placements_are_not_one_device():
+    def embedding():
+        return torch.nn.Embedding(8, 8, device = "meta")
+
+    def linear():
+        return torch.nn.Linear(8, 8, bias = False, dtype = torch.bfloat16, device = "meta")
+
+    model = _placed((embedding(), "cuda:0"), (linear(), "cuda:1"))
+    host_embedding = _placed((embedding(), "cpu"), (linear(), "cuda:1"))
+    host_linear = _placed((embedding(), "cuda:1"), (linear(), "cpu"))
+    same = _placed((embedding(), "cuda:1"), (linear(), "cuda:1"))
     assert _REAL_SINGLE_CUDA_DEVICE(model) is None
     # offload_embedding moves the input embedding to host RAM before this runs: still one GPU.
     assert _REAL_SINGLE_CUDA_DEVICE(host_embedding) == torch.device("cuda", 1)

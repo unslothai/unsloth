@@ -225,10 +225,36 @@ def _frames(saved, video_id):
 # ---- numerics on a tiny real pipeline ----------------------------------------------------------
 
 
+def _frames_are_exact_here() -> bool:
+    """arm64 torch rounds float32 GEMMs by batch size, so a batched clip's final frames can differ from its solo
+    render in the last bits there; x86 gives the same bytes."""
+    import platform
+    return platform.machine().lower() in ("x86_64", "amd64")
+
+
 def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, saved):
+    import torch
+
     backend = _backend(monkeypatch)
+    first_inputs: dict = {}
+    real_forward = type(backend._state.pipe.transformer).forward
+    render = [None]
+
+    def _record(self, hidden_states, *args, **kwargs):
+        # The first denoiser call's latents and prompt embeddings come from the seed and the unbatched text
+        # encoder, before any batched GEMM: they must match a solo render bit for bit on every CPU.
+        first_inputs.setdefault(
+            render[0],
+            (hidden_states.detach().clone(), kwargs["encoder_hidden_states"].detach().clone()),
+        )
+        return real_forward(self, hidden_states, *args, **kwargs)
+
+    monkeypatch.setattr(type(backend._state.pipe.transformer), "forward", _record)
+    render[0] = "solo-cat"
     _solo(backend, "a cat on a sofa", 11, "solo-cat")
+    render[0] = "solo-dog"
     _solo(backend, "a dog in the snow", 22, "solo-dog")
+    render[0] = "batch"
     decodes: list = []
     vae = backend._state.pipe.vae
     real_decode = type(vae).decode
@@ -239,11 +265,10 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
 
     monkeypatch.setattr(type(vae), "decode", _decode)
     rows_seen: list = []
-    real_forward = type(backend._state.pipe.transformer).forward
 
     def _forward(self, hidden_states, *args, **kwargs):
         rows_seen.append(int(hidden_states.shape[0]))
-        return real_forward(self, hidden_states, *args, **kwargs)
+        return _record(self, hidden_states, *args, **kwargs)
 
     monkeypatch.setattr(type(backend._state.pipe.transformer), "forward", _forward)
     encoder_rows: list = []
@@ -254,9 +279,19 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
     # The text encoder saw one prompt per call (each clip's prompt and negative prompt), as in a solo render.
     assert encoder_rows == [1, 1, 1, 1]
 
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-    assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    batch_latents, batch_prompts = first_inputs["batch"]
+    for row, solo in enumerate(("solo-cat", "solo-dog")):
+        solo_latents, solo_prompts = first_inputs[solo]
+        assert torch.equal(
+            batch_latents[row : row + 1], solo_latents
+        ), f"{solo}: seed noise differs"
+        assert torch.equal(
+            batch_prompts[row : row + 1], solo_prompts
+        ), f"{solo}: prompt embedding differs"
     assert (_frames(saved, "solo-cat") != _frames(saved, "solo-dog")).any()
+    if _frames_are_exact_here():
+        assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
+        assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
     # One denoiser call per step and guidance branch holds both clips; each clip decodes alone.
     assert rows_seen and set(rows_seen) == {2}
     assert decodes == [1, 1]
@@ -1122,6 +1157,7 @@ def _burst(
     monkeypatch,
     entries,
     arrivals = None,
+    family = "wan2.2-ti2v-5b",
 ):
     """Returns the denoise groups in start order; ``arrivals`` maps a group index to clips queued while it renders."""
     from core.inference import video_queue
@@ -1153,7 +1189,7 @@ def _burst(
 
     def _seal():
         forming.clear()
-        state = types.SimpleNamespace(family = types.SimpleNamespace(name = "wan2.2-ti2v-5b"))
+        state = types.SimpleNamespace(family = types.SimpleNamespace(name = family))
         if video_batch.auto_size_decline(state, len(groups[-1])):
             groups[-1:] = [[clip] for clip in groups[-1]]
         return len(groups[-1])
@@ -1245,10 +1281,10 @@ def test_force_the_kill_switch_and_unsplit_families_keep_todays_batches(monkeypa
     assert routes._batch_mates(head, ordered) == mates
     monkeypatch.delenv(video_batch.ENV)
     monkeypatch.setattr(
-        routes, "_batch_shape", lambda entry: (("ltx-2.5", 768, 512, 49), 8, (), False)
+        routes, "_batch_shape", lambda entry: (("wan2.2-t2v-a14b", 1280, 720, 81), 40, (), False)
     )
     assert routes._batch_mates(head, ordered) == mates
-    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+    assert video_batch.admitted_rows("wan2.2-t2v-a14b", 3) == 3
     monkeypatch.setenv(video_batch.MAX_ENV, "3")
     monkeypatch.setattr(
         routes, "_batch_shape", lambda entry: (("wan2.2-ti2v-5b", 960, 544, 33), 12, (), False)
@@ -1266,3 +1302,53 @@ def test_a_split_pair_is_still_declined_on_a_card_auto_has_not_admitted(monkeypa
     monkeypatch.setattr(video_batch, "AUTO_SIZES", {"wan2.2-ti2v-5b": frozenset({4})})
     assert video_batch.admitted_rows("wan2.2-ti2v-5b", 3) == 1
     assert video_batch.admitted_rows("wan2.2-ti2v-5b", 5) == 4
+
+
+def _ltx_clips(count, accounts = "abcdefgh"):
+    clips = _clips(count, accounts)
+    for clip in clips:
+        clip.clip_key = ("ltx-2.5", 768, 512, 49)
+        clip.steps = 8
+    return clips
+
+
+@pytest.mark.parametrize(
+    "count, groups",
+    [
+        (1, [["c0"]]),
+        (2, [["c0", "c1"]]),
+        (3, [["c0", "c1"], ["c2"]]),
+        (4, [["c0", "c1", "c2", "c3"]]),
+        (7, [["c0", "c1", "c2", "c3"], ["c4", "c5"], ["c6"]]),
+    ],
+)
+def test_ltx25_waiting_clips_split_into_the_sizes_auto_batches(monkeypatch, count, groups):
+    """LTX-2.5 batches 2 or 4 clips on Auto: 3 waiting run as the pair Auto already admits plus one, not 1, 1, 1."""
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
+    assert _burst(monkeypatch, _ltx_clips(count), family = "ltx-2.5") == groups
+
+
+def test_ltx25_admits_only_the_sizes_its_quality_gate_passed(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
+    for waiting, rows in {1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 7: 4}.items():
+        assert video_batch.admitted_rows("ltx-2.5", waiting) == rows, waiting
+
+
+def test_ltx25_clip_left_over_pairs_with_a_late_arrival_and_the_kill_switch_keeps_todays_rule(
+    monkeypatch,
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
+    late = _ltx_clips(1, "z")[0]
+    late.id = "late"
+    groups = _burst(monkeypatch, _ltx_clips(3), arrivals = {0: [late]}, family = "ltx-2.5")
+    assert groups == [["c0", "c1"], ["c2", "late"]]
+    # Off: all 3 go to one job, whose size 3 Auto declines, so they render one at a time.
+    monkeypatch.setenv(video_batch.SPLIT_ENV, "off")
+    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+    assert _burst(monkeypatch, _ltx_clips(3), family = "ltx-2.5") == [["c0"], ["c1"], ["c2"]]
+    monkeypatch.delenv(video_batch.SPLIT_ENV)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.admitted_rows("ltx-2.5", 3) == 3

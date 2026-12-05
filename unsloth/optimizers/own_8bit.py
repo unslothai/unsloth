@@ -7,15 +7,50 @@ import os
 
 import torch
 
-__all__ = ["own_8bit_enabled", "patch_bitsandbytes_optimizers", "ROUTED"]
+__all__ = [
+    "own_8bit_enabled",
+    "patch_bitsandbytes_optimizers",
+    "match_installed_decay_order",
+    "ROUTED",
+]
 
 _MARK = "_unsloth_own_8bit"
-ROUTED = {"8bit": 0, "32bit": 0, "multi_tensor": 0}
+ROUTED = {
+    "8bit": 0,
+    "32bit": 0,
+    "multi_tensor": 0,
+    "lion_8bit": 0,
+    "lion_32bit": 0,
+    "ademamix_8bit": 0,
+    "ademamix_32bit": 0,
+}
+FAMILIES = ("adam", "lion", "ademamix")
+_SWITCH = {}
+_DECAY_ENV = "UNSLOTH_BNB_DECAY_AFTER_STEP"
+_ORIGINAL_32BIT = []
+_DECAY_ORDER = []
+_LION_DECAY = []
 
 
-def own_8bit_enabled():
-    value = os.environ.get("UNSLOTH_OWN_8BIT_OPTIM", "1").strip().lower()
-    return value not in ("0", "false", "no", "off")
+def _enabled_families():
+    """UNSLOTH_OWN_8BIT_OPTIM: 1 (default) routes every family, 0 none, or a comma-separated list of
+    families ("adam,lion") routes those. Read per call."""
+    raw = os.environ.get("UNSLOTH_OWN_8BIT_OPTIM", "1")
+    families = _SWITCH.get(raw)
+    if families is None:
+        value = raw.strip().lower()
+        if value in ("0", "false", "no", "off"):
+            families = frozenset()
+        elif value in ("1", "true", "yes", "on", ""):
+            families = frozenset(FAMILIES)
+        else:
+            families = frozenset(x.strip() for x in value.split(",")) & frozenset(FAMILIES)
+        _SWITCH[raw] = families
+    return families
+
+
+def own_8bit_enabled(family = "adam"):
+    return family in _enabled_families()
 
 
 _STAND_IN = []
@@ -32,8 +67,121 @@ def _stand_in():
 _PLAIN = (torch.Tensor, torch.nn.Parameter)
 
 
-def _kernels_for(p, g, tensors):
-    if torch.compiler.is_compiling() or not own_8bit_enabled():
+def _native_32bit():
+    # bitsandbytes' own optimizer_update_32bit, under the routing wrapper if it is installed
+    if _ORIGINAL_32BIT:
+        return _ORIGINAL_32BIT[0]
+    import sys
+
+    fn = getattr(sys.modules.get("bitsandbytes.functional"), "optimizer_update_32bit", None)
+    return getattr(fn, "__wrapped__", fn) if getattr(fn, _MARK, False) else fn
+
+
+def _installed_decay_order(device):
+    """Which side of the step an installed bitsandbytes' CUDA Adam decays the weight on: "after" (<= 0.50) or
+    "first" (#2040, as torch.optim.AdamW; a version string cannot tell: builds just before and after it share one).
+    One 1-element float32 step on bitsandbytes' own kernel gives 0.375 or 0.25. "retry" while that cannot run now
+    (a CUDA graph capture on that device, out of memory), "unknown" when it cannot run at all."""
+    update = _native_32bit()
+    if update is None:
+        return "unknown"
+    if _tracing():
+        return "retry"
+    try:
+        with torch.cuda.device(device):
+            if torch.cuda.is_current_stream_capturing():
+                return "retry"
+            f32 = dict(device = device, dtype = torch.float32)
+            p, g = torch.ones(1, **f32), torch.ones(1, **f32)
+            s1, s2 = torch.zeros(1, **f32), torch.zeros(1, **f32)
+            update("adam", g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5)
+            value = p.item()
+    except torch.cuda.OutOfMemoryError:
+        return "retry"
+    except Exception:
+        return "retry" if _tracing() else "unknown"
+    if abs(value - 0.375) < 1e-3:
+        return "after"
+    if abs(value - 0.25) < 1e-3:
+        return "first"
+    return "unknown"  # neither order (NaN, inf, an unchanged weight): never route
+
+
+def _tracing():
+    """torch.compile / FakeTensorMode: the probe's tensors would not run, so its result means nothing yet."""
+    if torch.compiler.is_compiling():
+        return True
+    try:
+        from torch._guards import detect_fake_mode
+        return detect_fake_mode() is not None
+    except Exception:
+        return False
+
+
+def match_installed_decay_order(device):
+    """True once Unsloth's Adam kernels follow the installed bitsandbytes' decay order (probed once per process; sets
+    UNSLOTH_BNB_DECAY_AFTER_STEP=1 for the old order unless already set). False: keep bitsandbytes' own kernel for
+    this step (order not known yet, or never knowable)."""
+    if not _DECAY_ORDER:
+        order = _installed_decay_order(device)
+        if order == "retry":
+            return False
+        _DECAY_ORDER.append(order)
+        if order == "after":
+            os.environ.setdefault(_DECAY_ENV, "1")
+        import sys
+
+        for name in (
+            "unsloth.kernels.adam8bit_blockwise",
+            "unsloth.optimizers.bf16_stochastic_rounding",
+        ):
+            reset = getattr(sys.modules.get(name), "reset_decay_order", None)
+            if reset is not None:
+                reset()
+    return _DECAY_ORDER[0] in ("after", "first")
+
+
+def _installed_lion_decay(device):
+    """How an installed bitsandbytes' 32-bit Lion applies weight decay: "decoupled" (0.50+, p * (1 - lr * wd), as its
+    8-bit kernel and Unsloth's) or "l2" (<= 0.49: wd * p added to the gradient). One 1-element float32 step with a zero
+    gradient gives 0.75 or 0.5. "retry" while that cannot run now, "unknown" when it cannot run at all."""
+    update = _native_32bit()
+    if update is None:
+        return "unknown"
+    if _tracing():
+        return "retry"
+    try:
+        with torch.cuda.device(device):
+            if torch.cuda.is_current_stream_capturing():
+                return "retry"
+            f32 = dict(device = device, dtype = torch.float32)
+            p, g, s1 = torch.ones(1, **f32), torch.zeros(1, **f32), torch.zeros(1, **f32)
+            update("lion", g, p, s1, 0.9, 0.0, 1, 0.5, None, 0.99, weight_decay = 0.5)
+            value = p.item()
+            return "decoupled" if value == 0.75 else ("l2" if value == 0.5 else "unknown")
+    except torch.cuda.OutOfMemoryError:
+        return "retry"
+    except Exception:
+        return "unknown"
+
+
+def _lion_decoupled(device):
+    """True when the installed bitsandbytes' 32-bit Lion decays the weight as Unsloth's kernel does (probed once)."""
+    if not _LION_DECAY:
+        decay = _installed_lion_decay(device)
+        if decay == "retry":
+            return False
+        _LION_DECAY.append(decay)
+    return _LION_DECAY[0] == "decoupled"
+
+
+def _kernels_for(
+    p,
+    g,
+    tensors,
+    family = "adam",
+):
+    if torch.compiler.is_compiling() or not own_8bit_enabled(family):
         return None
     if type(p) not in _PLAIN or type(g) not in _PLAIN or p.device.type != "cuda":
         return None
@@ -52,7 +200,14 @@ def _kernels_for(p, g, tensors):
         return None
     if p.dtype is torch.bfloat16 and not stand_in._bf16_triton_ok(p.device):
         return None
-    return stand_in._triton_kernels(p.device)
+    if family == "adam":
+        kernels = stand_in._triton_kernels(p.device)
+    else:
+        kernels = stand_in._lion_ademamix_kernels(p.device)
+    # AdEMAMix follows the installed decay order; Lion takes the same gate
+    if kernels is not None and not match_installed_decay_order(p.device):
+        return None
+    return kernels
 
 
 def _scalar(value):
@@ -95,52 +250,134 @@ def _binder(original):
     return bind
 
 
+def _contiguous(*tensors):
+    return all(t.is_contiguous() for t in tensors)
+
+
+def _adam_8bit(a):
+    if a.get("state2") is None:
+        return False
+    p, g = a["p"], a["g"]
+    operands = (a["state1"], a["state2"], a["qmap1"], a["qmap2"], a["absmax1"], a["absmax2"])
+    kernels = _kernels_for(p, g, operands, "adam")
+    return (
+        kernels is not None
+        and operands[0].dtype == torch.uint8
+        and _contiguous(*operands[:2])
+        and _run_kernel(
+            kernels,
+            kernels.adam_8bit_blockwise_step,
+            (p, g, *operands, _step_int(a["step"]), _scalar(a["lr"]), a["beta1"], a["beta2"], a["eps"],
+             _scalar(a.get("weight_decay", 0.0)), _scalar(a.get("gnorm_scale", 1.0))),
+        )
+    )  # fmt: skip
+
+
+def _lion_8bit(a):
+    if a.get("state2") is not None:
+        return False
+    p, g = a["p"], a["g"]
+    operands = (a["state1"], a["qmap1"], a["absmax1"])
+    kernels = _kernels_for(p, g, operands, "lion")
+    return kernels is not None and _run_kernel(
+        kernels,
+        kernels.lion_8bit_blockwise_step,
+        (p, g, *operands, _step_int(a["step"]), _scalar(a["lr"]), a["beta1"], a["beta2"],
+         _scalar(a.get("weight_decay", 0.0)), _scalar(a.get("gnorm_scale", 1.0))),
+    )  # fmt: skip
+
+
+def _ademamix_8bit(a):
+    p, g = a["p"], a["g"]
+    # n % 256 != 0: bitsandbytes' slow-EMA absmax slot overlaps the fast EMA's last block, Unsloth keeps
+    # absmax1[1, b]; stay on bitsandbytes so a weight never mixes layouts. is_compiling first: no shape guard.
+    if a.get("state2") is None or torch.compiler.is_compiling() or p.numel() % 256:
+        return False
+    operands = (a["state1"], a["state2"], a["qmap1"], a["qmap2"], a["absmax1"], a["absmax2"])
+    kernels = _kernels_for(p, g, operands, "ademamix")
+    return kernels is not None and _run_kernel(
+        kernels,
+        kernels.ademamix_8bit_blockwise_step,
+        (p, g, *operands, _step_int(a["step"]), _scalar(a["lr"]), a["beta1"], a["beta2"],
+         a.get("beta3", 0.0), a.get("alpha", 0.0), a["eps"], _scalar(a.get("weight_decay", 0.0)),
+         _scalar(a.get("gnorm_scale", 1.0))),
+    )  # fmt: skip
+
+
+def _adam_32bit(a):
+    if a.get("state2") is None:
+        return False
+    p, g = a["p"], a["g"]
+    operands = (a["state1"], a["state2"])
+    kernels = _kernels_for(p, g, operands, "adam")
+    return (
+        kernels is not None
+        and all(t.dtype == torch.float32 and t.is_contiguous() for t in operands)
+        and _run_kernel(
+            kernels,
+            kernels.adam_32bit_step,
+            (p, g, *operands, _step_int(a["step"]), _scalar(a["lr"]), a["beta1"], a["beta2"], a["eps"],
+             _scalar(a.get("weight_decay", 0.0)), _scalar(a.get("gnorm_scale", 1.0))),
+        )
+    )  # fmt: skip
+
+
+def _lion_32bit(a):
+    if a.get("state2") is not None:
+        return False
+    p, g = a["p"], a["g"]
+    kernels = _kernels_for(p, g, (a["state1"],), "lion")
+    if kernels is None or (
+        _scalar(a.get("weight_decay", 0.0)) > 0.0 and not _lion_decoupled(p.device)
+    ):
+        # bitsandbytes <= 0.49 32-bit Lion adds wd * p to the gradient
+        return False
+    return _run_kernel(
+        kernels,
+        kernels.lion_32bit_step,
+        (p, g, a["state1"], _step_int(a["step"]), _scalar(a["lr"]), a["beta1"], a.get("beta2", 0.0),
+         _scalar(a.get("weight_decay", 0.0)), _scalar(a.get("gnorm_scale", 1.0))),
+    )  # fmt: skip
+
+
+def _ademamix_32bit(a):
+    if a.get("state2") is None:
+        return False
+    p, g = a["p"], a["g"]
+    operands = (a["state1"], a["state2"])
+    kernels = _kernels_for(p, g, operands, "ademamix")
+    return kernels is not None and _run_kernel(
+        kernels,
+        kernels.ademamix_32bit_step,
+        (p, g, *operands, _step_int(a["step"]), _scalar(a["lr"]), a["beta1"], a.get("beta2", 0.0),
+         a.get("beta3", 0.0), a.get("alpha", 0.0), a["eps"], _scalar(a.get("weight_decay", 0.0)),
+         _scalar(a.get("gnorm_scale", 1.0))),
+    )  # fmt: skip
+
+
+# optimizer_name -> (route, ROUTED key). Other names (momentum, rmsprop, adagrad, lamb, lars) stay on bitsandbytes.
+_ROUTES_8BIT = {
+    "adam": (_adam_8bit, "8bit"),
+    "lion": (_lion_8bit, "lion_8bit"),
+    "ademamix": (_ademamix_8bit, "ademamix_8bit"),
+}
+_ROUTES_32BIT = {
+    "adam": (_adam_32bit, "32bit"),
+    "lion": (_lion_32bit, "lion_32bit"),
+    "ademamix": (_ademamix_32bit, "ademamix_32bit"),
+}
+
+
 def _route_8bit_blockwise(original):
     bind = _binder(original)
 
     @functools.wraps(original)
     def optimizer_update_8bit_blockwise(*args, **kwargs):
         a = bind(args, kwargs)
-        if a is None:
-            return original(*args, **kwargs)
-        if (
-            a.get("optimizer_name") == "adam"
-            and not a.get("skip_zeros", False)
-            and a.get("state2") is not None
-        ):
-            p, g = a["p"], a["g"]
-            operands = (
-                a["state1"],
-                a["state2"],
-                a["qmap1"],
-                a["qmap2"],
-                a["absmax1"],
-                a["absmax2"],
-            )
-            kernels = _kernels_for(p, g, operands)
-            if (
-                kernels is not None
-                and operands[0].dtype == torch.uint8
-                and operands[0].is_contiguous()
-                and operands[1].is_contiguous()
-                and _run_kernel(
-                    kernels,
-                    kernels.adam_8bit_blockwise_step,
-                    (
-                        p,
-                        g,
-                        *operands,
-                        _step_int(a["step"]),
-                        _scalar(a["lr"]),
-                        a["beta1"],
-                        a["beta2"],
-                        a["eps"],
-                        _scalar(a.get("weight_decay", 0.0)),
-                        _scalar(a.get("gnorm_scale", 1.0)),
-                    ),
-                )  # fmt: skip
-            ):
-                ROUTED["8bit"] += 1
+        if a is not None and not a.get("skip_zeros", False):
+            step, counter = _ROUTES_8BIT.get(a.get("optimizer_name"), (None, None))
+            if step is not None and step(a):
+                ROUTED[counter] += 1
                 return None
         return original(*args, **kwargs)
 
@@ -150,42 +387,20 @@ def _route_8bit_blockwise(original):
 
 def _route_32bit(original):
     bind = _binder(original)
+    if not _ORIGINAL_32BIT:
+        _ORIGINAL_32BIT.append(original)
 
     @functools.wraps(original)
     def optimizer_update_32bit(*args, **kwargs):
         a = bind(args, kwargs)
-        if a is None:
-            return original(*args, **kwargs)
         if (
-            a.get("optimizer_name") == "adam"
-            and a.get("state2") is not None
+            a is not None
             and not a.get("skip_zeros", False)
             and (a.get("unorm_vec") is None or not a.get("max_unorm", 0.0) > 0.0)
         ):
-            p, g = a["p"], a["g"]
-            operands = (a["state1"], a["state2"])
-            kernels = _kernels_for(p, g, operands)
-            if (
-                kernels is not None
-                and all(t.dtype == torch.float32 and t.is_contiguous() for t in operands)
-                and _run_kernel(
-                    kernels,
-                    kernels.adam_32bit_step,
-                    (
-                        p,
-                        g,
-                        *operands,
-                        _step_int(a["step"]),
-                        _scalar(a["lr"]),
-                        a["beta1"],
-                        a["beta2"],
-                        a["eps"],
-                        _scalar(a.get("weight_decay", 0.0)),
-                        _scalar(a.get("gnorm_scale", 1.0)),
-                    ),
-                )  # fmt: skip
-            ):
-                ROUTED["32bit"] += 1
+            step, counter = _ROUTES_32BIT.get(a.get("optimizer_name"), (None, None))
+            if step is not None and step(a):
+                ROUTED[counter] += 1
                 return None
         return original(*args, **kwargs)
 
@@ -211,7 +426,12 @@ def _route_step(base2, base8):
                 self.check_overrides()
                 self.to_gpu()
                 self.initialized = True
-            if _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
+            device = next(
+                (p.device for g in self.param_groups for p in g["params"] if p.is_cuda), None
+            )
+            if (
+                device is None or match_installed_decay_order(device)
+            ) and _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
                 ROUTED["multi_tensor"] += 1
                 return loss
         base8.step(self)

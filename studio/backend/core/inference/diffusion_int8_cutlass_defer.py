@@ -14,6 +14,12 @@ the winning kernels.
 
 A never-idle client still converges: each render's end races ``PER_RENDER_ENV`` (default 1; 0 = idle spells only).
 
+A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
+timing check (``cut.time_us`` / ``cut.time_sustained_us`` / ``cut.time_round_us`` check about every 25-50 ms of GPU
+work), nothing of the stopped race is published or stored, and it runs again in a later idle spell. Back-to-back
+renders keep the schedule above unchanged: a render's own quota unit still runs to the end. ``RACE_IDLE_ENV=0``: only
+16384-row units (``HUGE_IDLE_ENV``) give way, and the whole-step check ignores renders after ``_STEP_YIELDS`` tries.
+
 Only image loads arm it (``allow``); each arm is an owner, and its queued shapes and finalizer belong to it
 (``cancel(owner = ...)`` on a failed load, ``cancel()`` on unload). ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` races at
 load, as before."""
@@ -32,6 +38,8 @@ DEFER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER"
 IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_IDLE_S"
 MAX_RENDERS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_MAX_RENDERS"
 PER_RENDER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER"
+HUGE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_IDLE"
+RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 # Covers the route saving the image and a back-to-back client's next request.
 _IDLE_S = 2.0
 _IDLE_MAX_S = 600.0
@@ -100,6 +108,18 @@ def per_render() -> int:
     return max(0, value)
 
 
+def huge_idle() -> bool:
+    """Whether 16384-row races run only in idle spells (as a render's quota unit, each made the next render wait)."""
+    raw = (os.environ.get(HUGE_IDLE_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def race_idle() -> bool:
+    """Whether every idle-spell unit gives way to a render (``unit_stop``), not only the 16384-row ones."""
+    raw = (os.environ.get(RACE_IDLE_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
 def idle_seconds() -> float:
     raw = (os.environ.get(IDLE_ENV) or "").strip()
     try:
@@ -123,6 +143,7 @@ class _Job:
         "won",
         "cancelled",
         "drain",
+        "promote_after",
     )
 
     def __init__(
@@ -133,10 +154,13 @@ class _Job:
         before: Callable,
         after: Callable,
         drain: bool = True,
+        promote_after: int = 0,
     ) -> None:
         self.index = index
         self.owner = owner
         self.drain = drain
+        # idle-only job: becomes a drain job once this many renders ran back to back with it pending (0 = never)
+        self.promote_after = promote_after
         # callables, one weight shape each: False = retried after _RETRY_S, an int = shapes whose winner it published
         self.units: list = []
         self.logger = logger
@@ -180,6 +204,8 @@ _STATUS: dict = {
     "drains": 0,
     "trickled": 0,
     "gave_up": 0,
+    "yields": 0,  # idle-spell units that gave way to a render
+    "max_wait_ms": 0.0,  # longest wait of a render on the race
     "error": None,
 }
 
@@ -207,17 +233,18 @@ def schedule(
     after: Callable,
     owner: Any = None,
     drain: bool = True,
+    promote_after: int = 0,
 ) -> None:
     """Queue ``units`` (one weight shape each) for card ``index`` under ``owner`` (default: this context's
     ``current_owner``); ``before()`` runs once ahead of them, ``after()`` once they are done (not after a cancel).
-    ``drain = False``: idle spells only, never drained into a back-to-back render."""
+    ``drain = False``: idle spells only, until ``promote_after`` (> 0) renders ran back to back with it pending."""
     if owner is None:
         owner = current_owner() or 0
     key = (index, owner) if drain else (index, owner, "idle")
     with _COND:
         job = _JOBS.get(key)
         if job is None:
-            job = _JOBS[key] = _Job(index, owner, logger, before, after, drain)
+            job = _JOBS[key] = _Job(index, owner, logger, before, after, drain, promote_after)
             job.units.append(before)
         elif after is not job.after:
             job.after = _chain(job.after, after)
@@ -292,8 +319,11 @@ def render_begin(cancel: Any = None) -> bool:
     ``_WAIT_MAX_S``. Returns True once if winners landed since the last render began (re-record CUDA graphs)."""
     drained = None
     gave_up = False
+    entered = time.perf_counter()
     with _COND:
         _STATE["active"] += 1
+        # an idle-spell unit in flight stops at its next timing check (``unit_stop``); a quota unit runs to the end
+        flying = ("quota" if _STATE["trickle"] else "idle") if _STATE["running"] else None
         waited = False
         deadline = time.perf_counter() + _WAIT_MAX_S
 
@@ -348,13 +378,25 @@ def render_begin(cancel: Any = None) -> bool:
             _STATE["gave_up"] = True
             _STATUS["gave_up"] += 1
             gave_up = True
+        waited_ms = (time.perf_counter() - entered) * 1000.0
         if waited:
             _STATUS["waits"] += 1
+            _STATUS["max_wait_ms"] = max(_STATUS["max_wait_ms"], round(waited_ms, 1))
         refresh = False
         if _STATE["active"] == 1:  # a nested pass never drops the outer render's graphs
             refresh, _STATE["refresh"] = _STATE["refresh"], False
         loggers = [job.logger for job in _JOBS.values() if job.logger is not None]
+        if not loggers and _STATE["job"] is not None and _STATE["job"].logger is not None:
+            loggers = [_STATE["job"].logger]
     _log_drain(drained)
+    if waited and loggers:
+        loggers[0].info(
+            "diffusion.int8_gemm: render waited %.0f ms on the deferred CUTLASS race (%s)",
+            waited_ms,
+            "the whole race"
+            if draining
+            else ("an idle-spell unit in flight" if flying == "idle" else "its quota unit"),
+        )
     if gave_up and loggers:
         loggers[0].warning(
             "diffusion.int8_gemm: the deferred CUTLASS race did not finish within %.0f s; this render runs on the "
@@ -403,6 +445,9 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
             _STATE["busy"] = busy
         if _JOBS and not _STATE["active"]:
             _STATE["ended"] += 1
+            for job in _JOBS.values():
+                if not job.drain and 0 < job.promote_after <= _STATE["ended"]:
+                    job.drain = True  # a never-idle client still converges
             if _starved():
                 drained = _arm_drain()
             elif _drain_jobs() and not _STATE["gave_up"] and not _busy():
@@ -411,6 +456,44 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
             _ensure_worker()
         _COND.notify_all()
     _log_drain(drained)
+
+
+class _UnitStop:
+    """``cut.race_stop`` predicate of one idle-spell unit: ``idle_unit_should_yield`` (never during an opt-in drain,
+    whose render waits for the race), remembering that it fired."""
+
+    __slots__ = ("fired",)
+
+    def __init__(self) -> None:
+        self.fired = False
+
+    def __call__(self) -> bool:
+        if _STATE["drain"] or not idle_unit_should_yield():
+            return False
+        if not self.fired:
+            self.fired = True
+            job = _STATE["job"]
+            if job is None or not job.cancelled:  # an unload's stop is no yield
+                with _COND:
+                    _STATUS["yields"] += 1
+        return True
+
+
+def unit_stop() -> Optional[_UnitStop]:
+    """The running unit's stop (``cut.race_stop``): idle-spell units under ``race_idle``. None for a render's quota
+    unit or a drain, which its render waits for: they run to the end and time exactly as before (a stop adds syncs
+    inside the sustained timings)."""
+    if not race_idle() or _STATE["trickle"] or _STATE["drain"]:
+        return None
+    return _UnitStop()
+
+
+def idle_unit_should_yield() -> bool:
+    """Idle units yield to a render that began or a cancel; a quota unit never does: its render waits on it."""
+    job = _STATE["job"]
+    if job is not None and job.cancelled:
+        return True
+    return bool(_STATE["active"]) and not _STATE["trickle"]
 
 
 def should_yield(renders: bool = True) -> bool:
@@ -511,10 +594,21 @@ def _worker() -> None:
                 _finish(job)
                 continue
             result: Any = True
+            yields = _STATUS["yields"]
+            t0 = time.perf_counter()
             try:
                 result = unit()
             except Exception as exc:  # noqa: BLE001 - a failed shape keeps the Triton path
                 _STATUS["error"] = f"{type(exc).__name__}: {exc}"
+            took = time.perf_counter() - t0
+            if result is False and _STATUS["yields"] != yields and job.logger is not None:
+                job.logger.info(
+                    "diffusion.int8_gemm: a deferred CUTLASS race unit on cuda:%s gave way to a render after %.2f s; "
+                    "nothing of it was stored, it runs again in a later idle spell (%s=0 runs it to the end)",
+                    job.index,
+                    took,
+                    RACE_IDLE_ENV,
+                )
             with _COND:
                 _STATE["running"] = False
                 _STATE["job"] = None
@@ -660,5 +754,7 @@ def _reset_for_tests() -> None:
             drains = 0,
             trickled = 0,
             gave_up = 0,
+            yields = 0,
+            max_wait_ms = 0.0,
             error = None,
         )
