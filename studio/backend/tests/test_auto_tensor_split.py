@@ -256,6 +256,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tensor_parallel import _loaded_backend, _target_state  # noqa: E402
 
 
+@pytest.mark.parametrize("reload_kwargs", [{}, {"n_ctx": 8192}])
+def test_a_tensor_request_clears_the_auto_mark(tmp_path, monkeypatch, reload_kwargs):
+    backend, _cmd = _two_t4_launch(tmp_path, monkeypatch)
+    assert backend._auto_tensor_parallel is True
+    backend._wait_for_vram_settle = lambda *_a, **_kw: None
+    # Adopted ({}) or reloaded (new context) by the toggle, the server is no longer Auto's,
+    # so turning the toggle off later must reload instead of reusing it.
+    kwargs = {"n_ctx": 4096, "tensor_parallel": True, **reload_kwargs}
+    _launch(backend, tmp_path / "model.gguf", **kwargs)
+    assert backend._tensor_parallel is True
+    assert backend._auto_tensor_parallel is False
+
+
 @pytest.mark.parametrize("auto", [True, False])
 def test_an_identical_repeat_reuses_an_auto_tensor_server(auto):
     backend = _loaded_backend(True)

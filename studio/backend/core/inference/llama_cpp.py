@@ -28698,6 +28698,8 @@ class LlamaCppBackend:
                     planned_flash_attn = _replanned_flash_attn(tensor_parallel)
                 # Auto ratio is set only on the auto tensor branch; reset so a manual load cannot carry it forward.
                 self._gpu_memory_mode = gpu_memory_mode
+                # Only this load's own Auto pick may set it again.
+                self._auto_tensor_parallel = False
                 # Reset before the branch so an earlier launch's recorded drop cannot excuse this one.
                 self._arch_gate_dropped_tensor_split = None
                 self._arch_gate_dropped_tensor_parallel = False
@@ -29067,10 +29069,12 @@ class LlamaCppBackend:
                         shared_gpus = _shared_gpus,
                         refused = bool(
                             _tp_arch_refused
-                            or self._tensor_split_aborts(
+                            or LlamaCppBackend._tensor_split_aborts(
                                 binary, model_identifier, _planned_cache_pair
                             )
-                            or self._tensor_quant_kv_unsupported_binary(binary, _planned_cache_pair)
+                            or LlamaCppBackend._tensor_quant_kv_unsupported_binary(
+                                binary, _planned_cache_pair
+                            )
                             or (self._binary_key(binary), model_identifier)
                             in LlamaCppBackend._auto_tensor_split_failed
                             # DFlash2 aborts under tensor (ggml-org/llama.cpp#27819); keep its drafter.
@@ -39605,6 +39609,9 @@ class LlamaCppBackend:
         self._record_matching_gpu_request(
             list(intent.gpu_ids) if intent.gpu_ids is not None else None
         )
+        if _effective_tensor_parallel(candidate_extra_args, intent.tensor_parallel):
+            # Adopted by a tensor request: no longer Auto's own pick.
+            self._auto_tensor_parallel = False
         return True
 
     def _hand_added_projector_since_launch(self, extra_args: list) -> bool:
