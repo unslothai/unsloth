@@ -1689,10 +1689,21 @@ def _sized(
             for tower, checkpoint in zip(facts["widths"], _config_widths(config))
         )
         chunk = prefill_chunk or loaded_chunk
-        drafted = (0, (), 0) if drafter is None else _drafter_sizing(config, dtype, drafter)
     except Exception as exc:
         logger.debug(
             "MLX estimate could not size %s (%s): %s", model_dir, config.get("model_type"), exc
+        )
+        return None
+    try:
+        drafted = (0, (), 0) if drafter is None else _drafter_sizing(config, dtype, drafter)
+    except Exception as exc:
+        # The load itself sized; say why its drafter goes unpriced, which auto otherwise reports as no reason.
+        logger.warning(
+            "MLX estimate could not price the drafter %s beside %s (%s): %s",
+            drafter[0],
+            model_dir,
+            config.get("model_type"),
+            exc,
         )
         return None
     return _MlxSizing(
