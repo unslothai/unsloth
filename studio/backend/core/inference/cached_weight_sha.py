@@ -274,9 +274,8 @@ def file_sha256(path: str) -> Optional[str]:
 
 
 def file_matches_sha256(path: str, expected: str) -> bool:
-    """True only when ``path``'s bytes hash to ``expected``. A record answers only when its size, mtime_ns,
-    inode and device all still match and its digest is ``expected``; anything else (no, corrupt or other
-    record, a file that changed while hashing) hashes again. Never raises."""
+    """True iff ``path`` hashes to ``expected``; a record answers only on equal size, mtime_ns, inode, device
+    and digest, else it hashes again (a file changing mid-hash is not recorded). Never raises."""
     expected = str(expected or "").lower()
     if len(expected) != 64:
         return False
