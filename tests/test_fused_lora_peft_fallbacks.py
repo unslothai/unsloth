@@ -7,7 +7,7 @@ The fused Functions compute base(X) + S * lora_B(lora_A(dropout(X))) [+ bias] wi
 X's dtype. A PEFT LoRA variant (its own forward), a disabled or merged adapter (base layer only: the
 fused backward has no LoRA weights to use), a trainable base weight (its gradient) and an autocast dtype
 other than X's (the in-place LoRA accumulation is not autocast) used to run fused anyway, training plain
-LoRA, dropping gradients or crashing. Each is checked against PEFT run in float64 (CPU) / float32 (CUDA).
+LoRA, dropping gradients or crashing. Each is checked against PEFT run in float64 (CPU) / float32 (GPU).
 A disabled or merged adapter with no gradient needed (the DPO / GRPO reference forward) stays fused.
 """
 
@@ -20,23 +20,25 @@ import pytest
 import torch
 import unsloth  # noqa: F401
 
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_triton_accelerator, real_accelerator_type
 from unsloth.kernels import fast_lora
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fused_lora_dropout_bias import H, PATHS, TARGETS, _Block, _peft_block, _Spy  # noqa: E402
+
+DEVICE = real_accelerator_type() or "cpu"
 
 CONFIGS = [(0.0, False), (0.3, False), (0.0, True), (0.3, True)]
 
 
 def _paths(device):
     # The SwiGLU kernels are Triton.
-    return ["o", "qkv"] + (["mlp"] if device == "cuda" else [])
+    return ["o", "qkv"] + (["mlp"] if device != "cpu" else [])
 
 
 CASES = [("cpu", torch.float64, path) for path in _paths("cpu")]
-if has_real_cuda():
-    CASES += [("cuda", torch.float32, path) for path in _paths("cuda")]
+if has_real_triton_accelerator():
+    CASES += [(DEVICE, torch.float32, path) for path in _paths(DEVICE)]
 
 
 def _run(
@@ -165,7 +167,7 @@ def test_trainable_base_weight_gets_its_gradient(
     assert any("base_layer.weight" in name for name in ref[2])
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA autocast")
+@pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU autocast")
 @pytest.mark.parametrize("path", _paths("cuda"))
 @pytest.mark.parametrize("dropout,lora_bias", CONFIGS)
 @pytest.mark.parametrize(
@@ -179,12 +181,12 @@ def test_trainable_base_weight_gets_its_gradient(
 def test_autocast_dtype_other_than_input_runs_peft(
     monkeypatch, path, dropout, lora_bias, x_dtype, autocast_dtype
 ):
-    model, block = _peft_block("cuda", torch.bfloat16, dropout, lora_bias)
-    X0 = torch.randn(2, 5, H, device = "cuda", dtype = x_dtype)
+    model, block = _peft_block(DEVICE, torch.bfloat16, dropout, lora_bias)
+    X0 = torch.randn(2, 5, H, device = DEVICE, dtype = x_dtype)
     _assert_falls_back_to_peft(monkeypatch, model, block, path, X0, autocast_dtype)
 
 
-@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if has_real_cuda() else []))
+@pytest.mark.parametrize("device", ["cpu"] + ([DEVICE] if has_real_triton_accelerator() else []))
 @pytest.mark.parametrize("dropout,lora_bias", CONFIGS)
 def test_eligible_configs_still_fuse(monkeypatch, device, dropout, lora_bias):
     # Frozen base, one enabled adapter, no variant: fused, including under autocast in X's own dtype.
@@ -260,7 +262,9 @@ def _dequantize_then_linear(self, x):
     return torch.nn.functional.linear(x, W.to(x.dtype))
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "bitsandbytes 4-bit needs CUDA")
+@pytest.mark.skipif(
+    not has_real_triton_accelerator(), reason = "bitsandbytes 4-bit needs CUDA, ROCm or XPU"
+)
 @pytest.mark.parametrize("path", _paths("cuda"))
 def test_disabled_adapter_without_grad_on_4bit_base_stays_fused(monkeypatch, path):
     bnb = pytest.importorskip("bitsandbytes")
@@ -288,7 +292,7 @@ def test_disabled_adapter_without_grad_on_4bit_base_stays_fused(monkeypatch, pat
             self.act_fn = torch.nn.SiLU()
 
     torch.manual_seed(3407)
-    base = _Block4bit().to("cuda")
+    base = _Block4bit().to(DEVICE)
     cfg = LoraConfig(
         r = 4, lora_alpha = 8, lora_dropout = 0.1, target_modules = TARGETS, init_lora_weights = False
     )
@@ -300,7 +304,7 @@ def test_disabled_adapter_without_grad_on_4bit_base_stays_fused(monkeypatch, pat
     assert getattr(block.o_proj.base_layer.weight, "quant_state", None) is not None
     model.train()
     model.base_model.disable_adapter_layers()
-    X = torch.randn(2, 7, H, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(2, 7, H, device = DEVICE, dtype = torch.bfloat16)
     spy = _Spy(monkeypatch)
     with torch.no_grad():
         fused = PATHS[path][0](block)(X)

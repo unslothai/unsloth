@@ -7,6 +7,7 @@ from __future__ import annotations
 
 _REAL_ACCELERATOR: bool | None = None
 _REAL_CUDA: bool | None = None
+_REAL_TYPE: str | None = None
 
 
 def _ask(probe) -> bool:
@@ -18,12 +19,12 @@ def _ask(probe) -> bool:
 
 
 def _record() -> None:
-    """Fill both caches in one pass, so the pre-spoof call primes CUDA and accelerator answers together."""
-    global _REAL_ACCELERATOR, _REAL_CUDA
+    """Fill every cache in one pass, so the pre-spoof call primes all the answers together."""
+    global _REAL_ACCELERATOR, _REAL_CUDA, _REAL_TYPE
     try:
         import torch
     except Exception:
-        _REAL_ACCELERATOR, _REAL_CUDA = False, False
+        _REAL_ACCELERATOR, _REAL_CUDA, _REAL_TYPE = False, False, ""
         return
     _REAL_CUDA = _ask(lambda: hasattr(torch, "cuda") and torch.cuda.is_available())
     _REAL_ACCELERATOR = (
@@ -31,6 +32,14 @@ def _record() -> None:
         or _ask(lambda: hasattr(torch, "xpu") and torch.xpu.is_available())
         or _ask(lambda: hasattr(torch, "accelerator") and torch.accelerator.is_available())
     )
+    _REAL_TYPE = ""
+    if _REAL_CUDA:
+        _REAL_TYPE = "cuda"  # NVIDIA and ROCm alike, on any torch
+    elif _REAL_ACCELERATOR:
+        try:
+            _REAL_TYPE = torch.accelerator.current_accelerator().type
+        except Exception:
+            pass  # torch < 2.6 has no torch.accelerator
 
 
 def has_real_accelerator() -> bool:
@@ -45,3 +54,15 @@ def has_real_cuda() -> bool:
     if _REAL_CUDA is None:
         _record()
     return _REAL_CUDA
+
+
+def real_accelerator_type() -> str:
+    """The real accelerator's torch device type ("cuda" on NVIDIA and ROCm, "xpu"), or ""."""
+    if _REAL_TYPE is None:
+        _record()
+    return _REAL_TYPE
+
+
+def has_real_triton_accelerator() -> bool:
+    """A real device Unsloth's Triton kernels target: NVIDIA or AMD (both "cuda") or Intel XPU."""
+    return real_accelerator_type() in ("cuda", "xpu")

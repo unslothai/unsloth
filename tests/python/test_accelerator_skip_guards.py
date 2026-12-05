@@ -101,9 +101,9 @@ def _skipif_calls(tree: ast.AST):
                 yield decorator
 
 
-# has_real_accelerator() for any device, has_real_cuda() when cuda is named; see
-# _satisfying_gates.
-_REAL_PROBES = ("has_real_accelerator", "has_real_cuda")
+# has_real_accelerator() for any device, has_real_cuda() when cuda is named,
+# has_real_triton_accelerator() for the Triton kernels' devices; see _satisfying_gates.
+_REAL_PROBES = ("has_real_accelerator", "has_real_cuda", "has_real_triton_accelerator")
 
 
 def _is_real_accelerator_call(node: ast.AST) -> bool:
@@ -273,10 +273,11 @@ _SURVIVES_THE_SPOOF_PROBE = textwrap.dedent(
     sys.path.insert(0, {tests_root!r})
     sys.path.insert(0, {shared_dir!r})
 
-    from real_accelerator import has_real_accelerator, has_real_cuda
+    from real_accelerator import has_real_accelerator, has_real_cuda, real_accelerator_type
 
     before = has_real_accelerator()
     before_cuda = has_real_cuda()
+    before_type = real_accelerator_type()
 
     import _zoo_aggressive_cuda_spoof as spoof
 
@@ -289,6 +290,8 @@ _SURVIVES_THE_SPOOF_PROBE = textwrap.dedent(
         "after": has_real_accelerator(),
         "before_cuda": before_cuda,
         "after_cuda": has_real_cuda(),
+        "before_type": before_type,
+        "after_type": real_accelerator_type(),
         "spoof_patched_is_available": bool(torch.cuda.is_available()),
     }}))
     """
@@ -331,6 +334,10 @@ def test_the_recorded_answer_survives_the_spoof():
     assert verdict["after_cuda"] == verdict["before_cuda"], (
         "has_real_cuda() moved after the spoof was applied. It is the gate for the tests that "
         f"name cuda, so it is the one the spoof most directly targets: {verdict}"
+    )
+    assert verdict["after_type"] == verdict["before_type"], (
+        "real_accelerator_type() moved after the spoof was applied; the kernel tests put "
+        f"their tensors on it, so they would land on a device that is not there: {verdict}"
     )
     assert not (verdict["before_cuda"] and not verdict["before"]), (
         "has_real_cuda() is true where has_real_accelerator() is false, so the narrow probe is "

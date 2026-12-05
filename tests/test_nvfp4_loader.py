@@ -8,8 +8,15 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("compressed_tensors")
 
+from real_accelerator import (
+    has_real_triton_accelerator,
+    real_accelerator_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
+
+DEVICE = real_accelerator_type() or "cpu"
+
 pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "NVFP4 routing needs CUDA weights"
+    not has_real_triton_accelerator(), reason = "NVFP4 routing needs CUDA, ROCm or XPU weights"
 )
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -40,7 +47,7 @@ def ckpt(tmp_path_factory):
 def _load_raw(path, arch):
     from transformers import AutoModelForCausalLM, AutoModelForImageTextToText
     cls = AutoModelForCausalLM if arch == "qwen3" else AutoModelForImageTextToText
-    return cls.from_pretrained(path, device_map = "cuda", dtype = torch.bfloat16)
+    return cls.from_pretrained(path, device_map = DEVICE, dtype = torch.bfloat16)
 
 
 def _module(model, name):
@@ -61,7 +68,8 @@ def test_fixture_decompresses_to_the_packed_weights(ckpt, arch):
     from unsloth.kernels.nvfp4 import nvfp4_dequantize
 
     ref = fx.dequant_nvfp4_reference(packed, scale, gs)
-    assert torch.equal(nvfp4_dequantize(packed.cuda(), scale.cuda(), gs.cuda()).cpu(), ref)
+    got = nvfp4_dequantize(packed.to(DEVICE), scale.to(DEVICE), gs.to(DEVICE))
+    assert torch.equal(got.cpu(), ref)
     model = _load_raw(path, arch)
     module = _module(model, name)
     assert (
@@ -97,12 +105,12 @@ def test_nvfp4_layers_stay_packed_and_run_w4a16(ckpt, arch, monkeypatch):
         if kind == "fp8":
             assert module.weight.dtype == torch.bfloat16
     with torch.no_grad():
-        model(input_ids = torch.randint(0, 1000, (2, 8), device = "cuda"))
+        model(input_ids = torch.randint(0, 1000, (2, 8), device = DEVICE))
     for name in nvfp4:
         module = _module(model, name)
         assert module.weight_packed.dtype == torch.uint8 and module.weight.dtype == torch.uint8
         assert module.weight.quant_state.shape == (module.out_features, module.in_features)
-        x = torch.randn(3, module.in_features, device = "cuda", dtype = torch.bfloat16)
+        x = torch.randn(3, module.in_features, device = DEVICE, dtype = torch.bfloat16)
         W = nvfp4_dequantize(
             module.weight_packed, module.weight_scale, module.weight_global_scale, torch.bfloat16
         )
@@ -121,7 +129,7 @@ def test_dtype_casts_keep_the_nvfp4_storage_dtypes(ckpt, monkeypatch):
     loader_utils._prepare_compressed_tensors_model(model)
     module = _module(model, next(n for n, k in kinds.items() if k == "nvfp4"))
     dtypes = {n: p.dtype for n, p in module.named_parameters()}
-    x = torch.randn(3, module.in_features, device = "cuda", dtype = torch.float16)
+    x = torch.randn(3, module.in_features, device = DEVICE, dtype = torch.float16)
     with torch.no_grad():
         module.weight_global_scale.fill_(1e5)
         want = module(x)
@@ -192,7 +200,7 @@ def test_dora_reads_the_dense_routed_weight(ckpt, kind, monkeypatch):
     magnitude = lora.lora_magnitude_vector["default"].weight
     delta = lora.get_delta_weight("default").float()
     assert torch.allclose(magnitude.float(), (W + delta).norm(dim = 1), rtol = 1e-2)
-    out = model(input_ids = torch.randint(0, 1000, (1, 8), device = "cuda")).logits
+    out = model(input_ids = torch.randint(0, 1000, (1, 8), device = DEVICE)).logits
     assert torch.isfinite(out).all()
 
 
@@ -215,12 +223,12 @@ def test_saved_checkpoint_reloads_with_plain_transformers(ckpt, merge, tmp_path,
             if "lora_B" in n:
                 torch.nn.init.normal_(p, std = 0.02)
         model = model.merge_and_unload()
-    ids = torch.randint(0, 1000, (1, 16), device = "cuda")
+    ids = torch.randint(0, 1000, (1, 16), device = DEVICE)
     with torch.no_grad():
         want = model(input_ids = ids).logits.float()
     model.save_pretrained(str(tmp_path / "out"))
     reloaded = AutoModelForCausalLM.from_pretrained(
-        str(tmp_path / "out"), device_map = "cuda", dtype = torch.bfloat16
+        str(tmp_path / "out"), device_map = DEVICE, dtype = torch.bfloat16
     )
     with torch.no_grad():
         got = reloaded(input_ids = ids).logits.float()
@@ -250,7 +258,7 @@ def test_svd_style_lora_inits_see_the_dense_base(ckpt, init, monkeypatch):
     )
     base = _module(model, "base_model.model." + name).get_base_layer()
     assert type(base) is torch.nn.Linear and base.weight.dtype == torch.bfloat16
-    out = model(input_ids = torch.randint(0, 1000, (1, 8), device = "cuda")).logits
+    out = model(input_ids = torch.randint(0, 1000, (1, 8), device = DEVICE)).logits
     assert torch.isfinite(out).all()
 
 
@@ -272,7 +280,7 @@ def test_lora_ga_preprocess_sees_the_dense_base(ckpt, monkeypatch):
         init_lora_weights = "lora_ga",
         lora_ga_config = LoraGAConfig(),
     )
-    ids = torch.randint(0, 1000, (1, 8), device = "cuda")
+    ids = torch.randint(0, 1000, (1, 8), device = DEVICE)
 
     def train_step():
         model(input_ids = ids, labels = ids).loss.backward()
@@ -301,12 +309,12 @@ def test_corda_preprocess_sees_the_dense_base(ckpt, monkeypatch):
         init_lora_weights = "corda",
         corda_config = CordaConfig(),
     )
-    ids = torch.randint(0, 1000, (1, 64), device = "cuda")
+    ids = torch.randint(0, 1000, (1, 64), device = DEVICE)
 
     def run_model():
         # CorDA's covariance hook squeezes a batch of one.
         for _ in range(4):
-            model(input_ids = torch.randint(0, 1000, (1, 64), device = "cuda"))
+            model(input_ids = torch.randint(0, 1000, (1, 64), device = DEVICE))
 
     corda.preprocess_corda(model, config, run_model = run_model)
     assert _module(model, name).weight.dtype == torch.bfloat16
@@ -475,7 +483,7 @@ def test_float8_lora_adapters_are_upcast_on_every_peft():
     import unsloth  # noqa: F401
     from peft import LoraConfig, get_peft_model
 
-    base = torch.nn.Sequential(torch.nn.Linear(32, 32, bias = False)).cuda()
+    base = torch.nn.Sequential(torch.nn.Linear(32, 32, bias = False)).to(DEVICE)
     base[0].weight.data = base[0].weight.data.to(torch.float8_e4m3fn)
     model = get_peft_model(base, LoraConfig(r = 4, target_modules = ["0"]))
     dtypes = {n: p.dtype for n, p in model.named_parameters()}
@@ -487,7 +495,7 @@ def test_float8_lora_adapters_are_upcast_on_every_peft():
 
     with tempfile.TemporaryDirectory() as d:
         model.save_pretrained(d)
-        fresh = torch.nn.Sequential(torch.nn.Linear(32, 32, bias = False)).cuda()
+        fresh = torch.nn.Sequential(torch.nn.Linear(32, 32, bias = False)).to(DEVICE)
         fresh[0].weight.data = fresh[0].weight.data.to(torch.float8_e4m3fn)
-        fresh = PeftModel.from_pretrained(fresh, d, torch_device = "cuda")
+        fresh = PeftModel.from_pretrained(fresh, d, torch_device = DEVICE)
     assert all(p.dtype == torch.float32 for n, p in fresh.named_parameters() if "lora_" in n)

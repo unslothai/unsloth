@@ -15,13 +15,14 @@ import pytest
 import torch
 import unsloth  # noqa: F401
 
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_triton_accelerator, real_accelerator_type
 from unsloth.kernels import fast_lora
 
 H, I = 64, 96
 TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 
-DEVICES = ["cpu"] + (["cuda"] if has_real_cuda() else [])
+DEVICE = real_accelerator_type() or "cpu"
+DEVICES = ["cpu"] + ([DEVICE] if has_real_triton_accelerator() else [])
 
 
 class _Block(torch.nn.Module):
@@ -87,7 +88,7 @@ def _skip_triton_on_cpu(device, path):
 
 
 def _rng_state(device):
-    return torch.cuda.get_rng_state() if device == "cuda" else torch.get_rng_state()
+    return torch.get_rng_state() if device == "cpu" else getattr(torch, device).get_rng_state()
 
 
 def _run(fn, model, X0, seed, device):
@@ -267,9 +268,9 @@ def test_kill_switch_restores_the_peft_fallback(monkeypatch, dropout, lora_bias,
     X = torch.randn(2, 5, H)
     fast_lora.apply_lora_qkv(block, X)
     fast_lora.apply_lora_o(block, X)
-    if has_real_cuda():
-        model, block = _peft_block("cuda", torch.float32, dropout, lora_bias)
-        fast_lora.apply_lora_mlp_swiglu(block, X.cuda())
+    if has_real_triton_accelerator():
+        model, block = _peft_block(DEVICE, torch.float32, dropout, lora_bias)
+        fast_lora.apply_lora_mlp_swiglu(block, X.to(DEVICE))
     assert spy.calls == []
 
 

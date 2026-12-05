@@ -20,7 +20,11 @@ import shutil
 
 import pytest
 from llama_patch_isolation import restore_llama_patches  # noqa: F401
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import (
+    has_real_cuda,
+    has_real_triton_accelerator,
+    real_accelerator_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 import torch
 from torch import nn
 
@@ -65,6 +69,8 @@ except Exception:
 
 from unsloth.models.compressed_tensors_bnb import _transformers_supports_weight_converters
 
+DEVICE = real_accelerator_type() or "cpu"
+
 pytestmark = pytest.mark.usefixtures("restore_llama_patches")
 
 HAS_CONVERTERS = _transformers_supports_weight_converters()
@@ -79,12 +85,14 @@ needs_zoo_packed_save = pytest.mark.skipif(
     not HAS_ZOO_PACKED_SAVE, reason = "needs unsloth-zoo's packed-module save support"
 )
 
-DEVICES = ["cpu"] + (["cuda"] if has_real_cuda() else [])
+DEVICES = ["cpu"] + ([DEVICE] if has_real_triton_accelerator() else [])
 
 
 def _cuda_amp_dtype():
     # CUDA autocast refuses bf16 below sm_80 (T4), where Unsloth trains in fp16.
-    return torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
+    if DEVICE == "cuda" and torch.cuda.get_device_capability() < (8, 0):
+        return torch.float16
+    return torch.bfloat16
 
 
 _E2M1 = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
@@ -176,10 +184,10 @@ def test_torch_fp16_decode_rounds_once_for_every_finite_scale(device):
     assert torch.equal(got.view(torch.int16), want.view(torch.int16))
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
+@pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU")
 def test_zoo_kernel_and_torch_path_agree():
     packed, scale = _random_packed(256, 512, low = 1, high = 254)
-    packed, scale = packed.cuda(), scale.cuda()
+    packed, scale = packed.to(DEVICE), scale.to(DEVICE)
     blocks = packed.view(256, 16, 16)
     for dtype in (torch.bfloat16, torch.float16):
         a = dequantize_mxfp4_packed(packed, scale, dtype)
@@ -223,20 +231,20 @@ def test_forward_and_input_gradient_are_exact_and_save_only_packed_bytes(device,
     assert module.weight_packed.grad is None and not module.weight_packed.requires_grad
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
+@pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU")
 def test_autocast_runs_the_matmul_in_the_autocast_dtype():
     amp = _cuda_amp_dtype()
     packed, scale = _random_packed(64, 64)
-    module = make_mxfp4_packed_linear(64, 64, device = "cuda")
+    module = make_mxfp4_packed_linear(64, 64, device = DEVICE)
     module.weight_packed.data.copy_(packed)
     module.weight_scale.data.copy_(scale)
     if amp == torch.float16:
         module.weight_scale.data.clamp_(118, 126)  # fp16's range: the decode stays finite and exact
-    ref = nn.Linear(64, 64, bias = False, device = "cuda", dtype = torch.float32)
+    ref = nn.Linear(64, 64, bias = False, device = DEVICE, dtype = torch.float32)
     ref.weight.data.copy_(module.dequantize_weight(torch.float32))
-    x = torch.randn(4, 64, device = "cuda", requires_grad = True)
+    x = torch.randn(4, 64, device = DEVICE, requires_grad = True)
     x2 = x.detach().clone().requires_grad_()
-    with torch.autocast("cuda", dtype = amp):
+    with torch.autocast(DEVICE, dtype = amp):
         ya, yb = module(x), ref(x2)
     assert ya.dtype == yb.dtype == amp
     assert torch.equal(ya, yb)
@@ -559,11 +567,11 @@ def test_dtype_casts_keep_the_packed_bytes_and_set_the_decode_dtype():
     assert torch.equal(module.weight.float(), module.dequantize_weight(torch.bfloat16).float())
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
+@pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU")
 def test_device_move_carries_bytes_and_scales():
-    module = _filled(32, 64).cuda()
-    assert module.weight_packed.is_cuda and module.weight_scale.is_cuda
-    assert module.weight.is_cuda
+    module = _filled(32, 64).to(DEVICE)
+    assert module.weight_packed.device.type == DEVICE and module.weight_scale.device.type == DEVICE
+    assert module.weight.device.type == DEVICE
 
 
 def test_fast_lora_paths_get_the_packed_bytes_and_a_decoder_not_a_16bit_weight():
@@ -625,7 +633,7 @@ def _mlp_lora_pair(
             peft.LoraConfig(
                 r = 8, lora_alpha = 16, target_modules = ["gate_proj", "up_proj", "down_proj"]
             ),
-        ).cuda()
+        ).to(DEVICE)
         g = torch.Generator().manual_seed(5)
         with torch.no_grad():
             for name, param in sorted(model.named_parameters()):
@@ -635,7 +643,7 @@ def _mlp_lora_pair(
     return models
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
+@pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU")
 @pytest.mark.parametrize("rows", [8, 256])
 def test_fused_lora_mlp_on_a_packed_base_matches_the_dense_base(rows):
     """8 rows run the fused MXFP4 GEMM (bf16-rounding-level), 256 decode for cuBLAS (bit-exact)."""
@@ -644,12 +652,12 @@ def test_fused_lora_mlp_on_a_packed_base_matches_the_dense_base(rows):
     amp = _cuda_amp_dtype()
     packed, dense = _mlp_lora_pair(64, 128, amp)
     x = torch.randn(
-        1, rows, 64, device = "cuda", generator = torch.Generator("cuda").manual_seed(0)
+        1, rows, 64, device = DEVICE, generator = torch.Generator(DEVICE).manual_seed(0)
     ).to(amp)
     results = []
     for mlp in (packed, dense):
         xa = x.clone().requires_grad_()
-        with torch.autocast("cuda", dtype = amp):
+        with torch.autocast(DEVICE, dtype = amp):
             y = apply_lora_mlp_swiglu(mlp, xa, inplace = False)
             y = y + apply_lora_o(
                 type("O", (), {"o_proj": mlp.down_proj})(), y.new_ones(1, rows, 128) * 0.01
@@ -670,14 +678,14 @@ def test_fused_lora_mlp_on_a_packed_base_matches_the_dense_base(rows):
         assert all(rel(a, b) < 3e-2 for a, b in zip(la, lb))
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
+@pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU")
 @pytest.mark.parametrize("rows", [1, 3, 64, 65, 300])
 @pytest.mark.parametrize("bias", [False, True])
 def test_packed_linear_forward_backward_close_to_the_dense_decode_on_cuda(rows, bias):
-    module = _filled(96, 160, bias = bias).cuda()
+    module = _filled(96, 160, bias = bias).to(DEVICE)
     module.weight_scale.data.clamp_(118, 126)
     dense = module.dequantize_weight()
-    x = torch.randn(rows, 160, device = "cuda", generator = torch.Generator("cuda").manual_seed(1)).to(
+    x = torch.randn(rows, 160, device = DEVICE, generator = torch.Generator(DEVICE).manual_seed(1)).to(
         torch.bfloat16
     )
     xa, xb = x.clone().requires_grad_(), x.clone().requires_grad_()
@@ -882,7 +890,7 @@ def _lora_losses(model, steps = 3):
     model.train()
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr = 1e-2)
     torch.manual_seed(1)
-    ids = torch.randint(0, 256, (2, 24), device = "cuda:0")
+    ids = torch.randint(0, 256, (2, 24), device = f"{DEVICE}:0")
     losses = []
     for _ in range(steps):
         loss = model(input_ids = ids, labels = ids).loss
@@ -894,7 +902,7 @@ def _lora_losses(model, steps = 3):
 
 
 needs_gpu_loader_any = [
-    pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device"),
+    pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU"),
     pytest.mark.skipif(
         not HAS_CT
         or not hasattr(__import__("transformers"), "__version__")
@@ -903,7 +911,7 @@ needs_gpu_loader_any = [
     ),
 ]
 needs_gpu_loader = [
-    pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device"),
+    pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU"),
     pytest.mark.skipif(
         not (HAS_CT and HAS_CONVERTERS),
         reason = "needs compressed-tensors and the transformers 5 loader",
@@ -940,7 +948,7 @@ def test_mxfp4_checkpoint_stays_packed_and_matches_its_bf16_decode(
         p.dtype == torch.uint8 for n, p in model_a.named_parameters() if "weight_packed" in n
     )
     model_b, _ = FastLanguageModel.from_pretrained(bf16_dir, load_in_4bit = False, **kw)
-    ids = torch.randint(0, 256, (1, 16), device = "cuda:0")
+    ids = torch.randint(0, 256, (1, 16), device = f"{DEVICE}:0")
     import unsloth.models.mxfp4_compressed_linear as mcl
 
     with torch.no_grad():
@@ -993,7 +1001,7 @@ def test_full_and_merged_saves_reload_in_plain_transformers(tmp_path, monkeypatc
     model, tokenizer = FastLanguageModel.from_pretrained(
         packed_dir, max_seq_length = 64, dtype = torch.bfloat16, load_in_4bit = False
     )
-    ids = torch.randint(0, 256, (1, 16), device = "cuda:0")
+    ids = torch.randint(0, 256, (1, 16), device = f"{DEVICE}:0")
     with torch.no_grad():
         base_logits = model(input_ids = ids).logits
     full = str(tmp_path / "full")
@@ -1074,7 +1082,7 @@ def test_an_explicit_decompress_request_keeps_the_stock_route(request_kwargs, tm
     packed_dir, bf16_dir = _write_tiny_mxfp4_llama(str(tmp_path))
     assert install_compressed_tensors_keep_packed()
     # GPU when present: an earlier FastLanguageModel load patches Llama's forward.
-    device = "cuda:0" if has_real_cuda() else "cpu"
+    device = f"{DEVICE}:0" if has_real_triton_accelerator() else "cpu"
     model = AutoModelForCausalLM.from_pretrained(
         packed_dir,
         dtype = torch.bfloat16,
@@ -1123,7 +1131,7 @@ def test_the_sixteen_bit_route_decodes_in_the_load_dtype(tmp_path):
 
     packed_dir, _ = _write_tiny_mxfp4_llama(str(tmp_path))
     assert install_compressed_tensors_keep_packed()
-    device = "cuda:0" if has_real_cuda() else "cpu"
+    device = f"{DEVICE}:0" if has_real_triton_accelerator() else "cpu"
     model = AutoModelForCausalLM.from_pretrained(
         packed_dir, dtype = torch.float16, device_map = {"": device}
     )
@@ -1238,7 +1246,7 @@ def test_a_partly_merged_bitsandbytes_route_model_saves_and_reloads(tmp_path):
             if "lora_B" in name:
                 param.normal_(0, 0.05)
     unloaded = model.merge_and_unload()
-    ids = torch.randint(0, 256, (1, 16), device = "cuda:0")
+    ids = torch.randint(0, 256, (1, 16), device = f"{DEVICE}:0")
     with torch.no_grad():
         want = unloaded(input_ids = ids).logits
     out = str(tmp_path / "unloaded")

@@ -5,10 +5,16 @@
 
 import pytest
 import torch
+from real_accelerator import (
+    has_real_triton_accelerator,
+    real_accelerator_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
-if not torch.cuda.is_available() or torch.version.hip is not None:
+DEVICE = real_accelerator_type() or "cpu"
+
+if not has_real_triton_accelerator() or torch.version.hip is not None:
     pytest.skip(
-        "Triton cross entropy kernels under torch.compile need an NVIDIA CUDA device",
+        "Triton cross entropy kernels under torch.compile need a CUDA or XPU device (not ROCm)",
         allow_module_level = True,
     )
 
@@ -25,11 +31,15 @@ def test_compiled_grads_match_the_fp64_reference(vocab, fullgraph, dynamic):
         # torch 2.6 Dynamo also rejects bool() of the symbolic softcap int; checked from 2.10 on.
         pytest.skip("dynamic=True Triton cross entropy is checked on torch 2.10+")
     torch._dynamo.reset()
-    generator = torch.Generator(device = "cuda").manual_seed(vocab)
+    generator = torch.Generator(device = DEVICE).manual_seed(vocab)
     # sm75 (T4) has no bf16 Triton under torch.compile.
-    dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
-    logits = torch.randn(2, 5, vocab, device = "cuda", generator = generator).to(dtype)
-    labels = torch.randint(0, vocab, (2, 5), device = "cuda", generator = generator)
+    dtype = (
+        torch.float16
+        if DEVICE == "cuda" and torch.cuda.get_device_capability()[0] < 8
+        else torch.bfloat16
+    )
+    logits = torch.randn(2, 5, vocab, device = DEVICE, generator = generator).to(dtype)
+    labels = torch.randint(0, vocab, (2, 5), device = DEVICE, generator = generator)
     labels[0, 1] = -100
     reference = logits.double().requires_grad_(True)
     n_items = (labels != -100).sum()
