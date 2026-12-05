@@ -1,22 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Default precision for the released Inkling 2 checkpoints when the caller passes no precision flag.
-
-``load_in_4bit`` defaults to True, which maps ``thinkingmachines/Inkling-2-Mini`` to the pre-quantized
-``unsloth/Inkling-2-Mini-unsloth-bnb-4bit``: its experts are an NF4 re-quantization of the released NVFP4 ones and
-start about 0.009 higher in held-out loss. Training on the released weights is more accurate, and the bf16 load is not
-slower (RTX PRO 6000 96 GB, LoRA attention + experts, 2 runs each):
-
-- bf16 dequant (``load_in_16bit``): 4.14 s/step, held-out loss 0.8169 -> 0.7751
-- packed NVFP4 (``UNSLOTH_INKLING2_PACKED_EXPERTS=1``, ``load_in_4bit = False``): 4.60 s/step, 0.8165 -> 0.7738
-- NF4 pre-quant (the old default): 4.23 s/step, 0.826 -> 0.779
-
-So with no explicit flag, the load picks bf16 when the weights plus training headroom fit in the device's free memory,
-else the packed NVFP4 experts where this transformers / unsloth_zoo can keep them packed, else NF4 as before. Any
-explicit precision request (``load_in_4bit = True`` passed, ``load_in_8bit``, ``load_in_16bit``, ``load_in_fp8``, a
-``quantization_config``, full finetuning, vLLM) keeps the old behaviour. ``UNSLOTH_INKLING2_DEFAULT_LOAD`` overrides
-the pick: ``auto`` (default), ``16bit``, ``packed`` or ``4bit`` (the old default).
-"""
+"""Default precision for released Inkling 2 checkpoints when no precision flag is passed: bf16 if the weights plus
+headroom fit free device memory, else packed NVFP4 experts where supported, else the NF4 copy. Measured on RTX PRO
+6000 with LoRA: held-out loss 0.775 bf16, 0.774 packed, 0.779 NF4; step time 4.14 s bf16, 4.60 s packed, 4.23 s NF4."""
 
 import contextvars
 import functools
@@ -46,25 +32,21 @@ _ALIASES = {
     "4": "4bit",
 }
 
-# Released Inkling 2 repos (lowercase) -> (bf16 dequantized bytes, packed NVFP4 checkpoint bytes). Mini: 26.8B
-# parameters (24 layers x 128 experts x 3 x 2304 x 1152 = 24.5B in experts); the released safetensors total 19.53 GB.
+# Released repos (lowercase) -> (bf16 bytes = 2 x 26.8B params, packed NVFP4 checkpoint bytes).
 _INKLING2_RELEASED = {
     "thinkingmachines/inkling-2-mini": (53_600_000_000, 19_530_000_000),
     "unsloth/inkling-2-mini": (53_600_000_000, 19_530_000_000),
 }
-# Free memory kept on top of the weights for LoRA weights, optimizer states, activations and logits. The NF4 Mini run
-# on an A100-40 peaked at 34.9 GB with 15.6 GB of weights (19.3 GB on top); 24 GiB leaves margin over that.
+# Headroom above the weights for training state; 24 GiB covers the 19.3 GB an NF4 Mini run used on an A100-40.
 INKLING2_DEFAULT_LOAD_HEADROOM_BYTES = 24 * 1024**3
 
-# None outside a load; the pick ("16bit" / "packed" / "4bit" / "explicit") once the outermost from_pretrained made it.
+# None outside a load, "" until the outermost from_pretrained decides, then the pick.
 _PICK = contextvars.ContextVar("unsloth_inkling2_default_load", default = None)
-# The device whose free memory proved the pick fits, while the load runs.
 _FIT_DEVICE = contextvars.ContextVar("unsloth_inkling2_default_load_device", default = None)
 
 
 def inkling2_default_load_scope(fn):
-    """Scope the pick to the outermost from_pretrained: the FastModel delegation inside FastLanguageModel sees the
-    pick already made (and the flags it implied), and the packed-experts opt-in ends with the call."""
+    """Scope the pick to the outermost from_pretrained; nested delegations reuse it."""
 
     @functools.wraps(fn)
     def _wrapper(*args, **kwargs):
@@ -82,7 +64,6 @@ def inkling2_default_load_scope(fn):
 
 
 def inkling2_auto_packed_experts() -> bool:
-    """True while a load runs on the packed NVFP4 experts this module picked."""
     return _PICK.get() == "packed"
 
 
@@ -106,7 +87,6 @@ def pick_inkling2_default_load(
     packed_requested: bool = False,
     headroom_bytes: int = INKLING2_DEFAULT_LOAD_HEADROOM_BYTES,
 ) -> str:
-    """Pure decision: "16bit", "packed" or "4bit". ``free_bytes`` None (no usable accelerator / unknown) keeps 4bit."""
     if override == "4bit":
         return "4bit"
     if override == "16bit":
@@ -133,9 +113,7 @@ def _packed_supported() -> bool:
 
 
 def _device_free_bytes() -> Optional[int]:
-    """Free memory of the device this rank loads on; None without a CUDA / ROCm device or below sm80 (no bf16).
-    Under a distributed launch the minimum over ranks, so every rank picks the same load; None if no process
-    group is up yet."""
+    """Free bytes on this device (None: no CUDA/ROCm, sm<80, or no process group when distributed); min over ranks."""
     try:
         import torch
 
@@ -165,8 +143,7 @@ def _device_free_bytes() -> Optional[int]:
 
 
 def inkling2_default_load_device_map(device_map):
-    """Pin an automatic placement to the probed card for a packed pick: transformers sizes the meta experts as bf16,
-    so "sequential" / "auto" would spill layers to the CPU although the packed weights fit."""
+    """Packed pick: pin auto placement to the probed card, since transformers sizes experts as bf16 and spills."""
     index = _FIT_DEVICE.get()
     if _PICK.get() != "packed" or index is None or not isinstance(device_map, str):
         return device_map
@@ -190,9 +167,8 @@ def resolve_inkling2_default_load(
     free_bytes = None,
     packed_supported = None,
 ):
-    """Returns ``(load_in_4bit, load_in_16bit)``, changed only for a released Inkling 2 repo loaded with no explicit
-    precision flag. Call before the model name is mapped."""
-    if _PICK.get() not in ("",):  # outside a load, or already decided by an outer from_pretrained
+    """(load_in_4bit, load_in_16bit) for a released Inkling 2 repo with no precision flag; call before name mapping."""
+    if _PICK.get() not in ("",):
         return load_in_4bit, load_in_16bit
     key = str(model_name).strip().rstrip("/").lower() if model_name is not None else ""
     sizes = _INKLING2_RELEASED.get(key)

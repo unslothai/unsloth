@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Default load of the released Inkling 2 checkpoints: with no precision flag, bf16 experts when they fit with training
-headroom, else the packed NVFP4 experts where supported, else the NF4 copy as before. Explicit flags never change.
-CPU only: device free memory is faked."""
 
 import pytest
 
@@ -29,14 +26,14 @@ def _clean_env(monkeypatch):
 @pytest.mark.parametrize(
     "free_gib, packed_ok, expected",
     [
-        (95.0, True, "16bit"),  # RTX PRO 6000 96 GB
-        (79.0, True, "16bit"),  # H100 / A100 80 GB
-        (73.0, True, "packed"),  # 53.6 GB of bf16 weights + 24 GiB does not fit
-        (47.0, True, "packed"),  # L40S / A6000 48 GB
-        (47.0, False, "4bit"),  # no packed loader (transformers 4.x / older zoo)
-        (39.5, True, "4bit"),  # A100 40 GB keeps NF4 (measured 34.9 GB peak there)
-        (14.5, True, "4bit"),  # T4
-        (None, True, "4bit"),  # no CUDA device / below sm80
+        (95.0, True, "16bit"),
+        (79.0, True, "16bit"),
+        (73.0, True, "packed"),
+        (47.0, True, "packed"),
+        (47.0, False, "4bit"),
+        (39.5, True, "4bit"),
+        (14.5, True, "4bit"),
+        (None, True, "4bit"),
     ],
 )
 def test_pick_by_free_memory(free_gib, packed_ok, expected):
@@ -84,7 +81,7 @@ def _resolve(
     packed_ok = True,
     **flags,
 ):
-    """One from_pretrained scope; returns (flags, packed experts enabled inside the load)."""
+    """Run one from_pretrained scope; returns what the load saw: flags, packed, nested."""
     seen = {}
 
     @idl.inkling2_default_load_scope
@@ -96,7 +93,6 @@ def _resolve(
             name, load_in_4bit, free_bytes = free, packed_supported = packed_ok, **args
         )
         seen["packed"] = inkling2_packed.inkling2_packed_experts_enabled()
-        # A nested FastModel delegation does not decide again.
         seen["nested"] = idl.inkling2_default_load_scope(
             lambda: idl.resolve_inkling2_default_load(
                 name, True, free_bytes = free, packed_supported = packed_ok
@@ -119,7 +115,6 @@ def test_resolve_default(free_gib, flags, packed, capsys):
     out = capsys.readouterr().out
     assert ("bf16 experts" in out) == (flags == (False, True))
     assert ("packed as released NVFP4" in out) == packed
-    # The packed opt-in ends with the load.
     assert inkling2_packed.inkling2_packed_experts_enabled() is False
 
 
@@ -131,7 +126,7 @@ def test_released_aliases(name):
 @pytest.mark.parametrize(
     "name, flags",
     [
-        ("unsloth/Inkling-2-Mini-unsloth-bnb-4bit", {}),  # the 4bit copy named directly
+        ("unsloth/Inkling-2-Mini-unsloth-bnb-4bit", {}),
         ("unsloth/Llama-3.2-1B-Instruct", {}),
         (MINI, {"load_in_4bit": False}),
         (MINI, {"load_in_8bit": True}),
@@ -187,12 +182,11 @@ class _Resolved(Exception):
         ({}, 95, (False, True, False)),
         ({}, 60, (False, False, True)),
         ({}, 30, (True, False, False)),
-        ({"load_in_4bit": True}, 95, (True, False, False)),  # explicit request
+        ({"load_in_4bit": True}, 95, (True, False, False)),
         ({"load_in_16bit": True, "load_in_4bit": False}, 30, (False, True, False)),
     ],
 )
 def test_from_pretrained_wiring(monkeypatch, cls_name, kwargs, free_gib, expected):
-    """The real from_pretrained up to the name mapping: get_model_name sees the picked flags."""
     monkeypatch.setattr(idl, "_device_free_bytes", lambda: free_gib * GiB)
     monkeypatch.setattr(idl, "_packed_supported", lambda: True)
     monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)  # a CPU host has no usable bitsandbytes
@@ -236,13 +230,13 @@ def _probe(free, index = 0):
             "unsloth",
             None,
             {"": 1},
-        ),  # transformers would size the experts as bf16 and spill to CPU
+        ),
         (47, "auto", None, {"": 1}),
-        (47, {"": 0}, None, {"": 0}),  # a placement the caller chose
+        (47, {"": 0}, None, {"": 0}),
         (47, "cuda:0", None, "cuda:0"),
-        (95, "unsloth", None, "unsloth"),  # bf16: the meta sizes are the real ones
-        (30, "unsloth", None, "unsloth"),  # NF4
-        (30, "unsloth", "1", "unsloth"),  # packed requested, fit not proven
+        (95, "unsloth", None, "unsloth"),
+        (30, "unsloth", None, "unsloth"),
+        (30, "unsloth", "1", "unsloth"),
     ],
 )
 def test_packed_pick_pins_automatic_placement(monkeypatch, free_gib, device_map, env, expected):
@@ -259,7 +253,6 @@ def test_packed_pick_pins_automatic_placement(monkeypatch, free_gib, device_map,
     _load()
     assert seen["map"] == expected
     assert idl._FIT_DEVICE.get() is None
-    # Outside a load nothing changes.
     assert idl.inkling2_default_load_device_map("unsloth") == "unsloth"
 
 

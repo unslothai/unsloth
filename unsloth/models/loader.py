@@ -1755,7 +1755,6 @@ class FastLanguageModel(FastLlamaModel):
             if _wants_bnb:
                 kwargs.pop("quantization_config", None)
 
-        # Released Inkling 2 with no precision flag: bf16 / packed NVFP4 experts when they fit, else the NF4 copy.
         load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
             model_name,
             load_in_4bit,
@@ -2826,7 +2825,6 @@ class FastModel(FastBaseModel):
                         break
         raise_if_fast_inference_under_fsdp2(fast_inference)
 
-        # Released Inkling 2 with no precision flag: bf16 / packed NVFP4 experts when they fit, else the NF4 copy.
         load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
             model_name,
             load_in_4bit,

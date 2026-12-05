@@ -52,7 +52,7 @@ def inkling2_packed_experts_enabled() -> bool:
         "yes",
     ):
         return True
-    # The default load of a released checkpoint picked them (inkling2_default_load), for this load only.
+    # Or the default load of a released checkpoint picked them, for this load only.
     from .inkling2_default_load import inkling2_auto_packed_experts
 
     return inkling2_auto_packed_experts()
