@@ -1210,3 +1210,69 @@ def test_a_compact_device_maps_through_the_planned_mask(monkeypatch):
     # The parent's numbering: ROCm0 is the discrete card; the child's mask [1]: ROCm0 is the APU.
     assert backend._lazy_auto_resolves_off(**common) is False
     assert backend._lazy_auto_resolves_off(**common, child_gpu_order = [1]) is True
+
+
+# Qwen4-35B-A3B UD-Q4_K_XL, read from the GGUF header: 33.75 GiB with a 10.73 GiB per-layer table.
+QWEN4_35B_TOTAL = 36_239_364_384
+QWEN4_35B_NAMED = {
+    PLE: 11_520_258_048,
+    "token_embd.weight": 286_064_640,
+    "output.weight": 417_177_600,
+}
+# Two 32 GiB R9700s and a Ryzen APU, as ROCm reports them on Windows (APU total published as 0).
+_TWO_DGPUS_AND_AN_APU = [(0, 32_473, 32_624), (1, 32_473, 32_624), (2, 35_926, 0)]
+
+
+def _qwen4_beside_an_apu(tmp_path, monkeypatch, *, size = QWEN4_35B_TOTAL, **kwargs):
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {2}))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_resolve_visible_physical_ids", staticmethod(lambda: [0, 1, 2])
+    )
+    stub = placement._moe_backend
+
+    def real_apu_check(*args, **kw):
+        backend, gguf = stub(*args, **kw)
+        backend._amd_apu_wants_unified_memory = LlamaCppBackend._amd_apu_wants_unified_memory
+        return backend, gguf
+
+    monkeypatch.setattr(placement, "_moe_backend", real_apu_check)
+    return _cache_launch(
+        tmp_path,
+        size_gib = size / GIB,
+        memory = _TWO_DGPUS_AND_AN_APU,
+        ram_gib = 62,
+        expert_gib = 20.44,
+        lazy = QWEN4_35B_NAMED,
+        arch = "qwen4exp",
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("n_ctx", [0, 65_536, 104_192])
+def test_auto_keeps_qwen4_on_one_card_beside_an_apu(tmp_path, _moe_cache_host, monkeypatch, n_ctx):
+    """The tables stay in host RAM on a dGPU-only pick, so 23 GiB of weights fit one 32 GiB card."""
+    backend, cmd = _qwen4_beside_an_apu(
+        tmp_path, monkeypatch, **({"n_ctx": n_ctx} if n_ctx else {})
+    )
+    assert _arg(cmd, "--fit") == "off", cmd
+    assert backend._child_gpu_physical_ids == (0,)
+
+
+@pytest.mark.parametrize("card", [0, 1])
+def test_a_picked_card_beside_an_apu_does_not_pay_for_the_tables(
+    tmp_path, _moe_cache_host, monkeypatch, card
+):
+    """An APU the pick leaves out does not put the lookup tables in VRAM."""
+    backend, cmd = _qwen4_beside_an_apu(tmp_path, monkeypatch, gpu_ids = [card], n_ctx = 104_192)
+    assert _arg(cmd, "--fit") == "off", cmd
+    assert _arg(cmd, "-ngl") == "-1", cmd
+    assert backend._child_gpu_physical_ids == (card,)
+
+
+def test_a_model_too_big_for_one_card_still_splits_over_the_dgpus(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    """12 GiB more weights than one card holds once the tables are off: two dGPUs, still no APU."""
+    backend, cmd = _qwen4_beside_an_apu(tmp_path, monkeypatch, size = QWEN4_35B_TOTAL + 12 * GIB)
+    assert _arg(cmd, "--fit") == "off", cmd
+    assert backend._child_gpu_physical_ids == (0, 1)
