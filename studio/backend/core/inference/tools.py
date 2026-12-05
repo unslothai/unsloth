@@ -15131,7 +15131,7 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     )
 
 
-def cached_mcp_tools() -> tuple[list[dict], bool]:
+def cached_mcp_tools(*, inventory: dict | None = None) -> tuple[list[dict], bool]:
     """Reads only cached MCP schemas so a background count never probes servers; complete is False for an uncached server not in cool-off; callers must decline."""
     servers = _enabled_mcp_servers(mcp_servers_db.list_servers())
     if not stdio_mcp_enabled():
@@ -15147,7 +15147,20 @@ def cached_mcp_tools() -> tuple[list[dict], bool]:
             continue
         payload = [public_tool(server, tool) for tool in payload]
         listed.append((server, payload, _mcp_specs_for_server(server, payload)))
-    return _mcp_listing(listed), complete
+    active = _mcp_listing(listed)
+    if inventory is not None:
+        names = {spec["function"]["name"] for spec in active}
+        inventory.update(
+            active_names = sorted(names),
+            servers = [server.get("display_name") or server["id"] for server, _, _ in listed],
+            deferred_names = [
+                spec["function"]["name"]
+                for _, _, specs in listed
+                for spec in specs
+                if spec["function"]["name"] not in names
+            ],
+        )
+    return active, complete
 
 
 async def _discover_mcp_tools(server: dict) -> list[dict]:

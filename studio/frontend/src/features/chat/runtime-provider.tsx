@@ -3937,7 +3937,7 @@ function ActiveBranchRegistrar({
   return null;
 }
 
-// The header meter sits outside AssistantRuntimeProvider, so the count is published upward.
+// Publish the compaction count to the chat page alongside the other header meter inputs.
 // Same set the thread renders notices for, so the meter never disagrees with the transcript.
 function CompactionCountRegistrar({
   onCountChange,
