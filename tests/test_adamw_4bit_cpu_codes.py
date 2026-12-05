@@ -82,6 +82,29 @@ def test_m_code_equals_the_compare_loop_with_ties_and_zero_rows():
     assert torch.equal(A._nf4_code(r, rmax[:, None], mids), _nf4_loop(r, rmax[:, None], mids))
 
 
+def test_level_codes_compile_as_one_graph_and_match_the_loops():
+    # The fast paths' value checks would graph-break; compiled calls must take the loops.
+    lv, mids = A._table()[32:48], A._table()[16:31]
+    g = torch.Generator().manual_seed(2)
+    r = torch.randn(64, A.BLOCK, generator = g)
+    rmax = r.abs().amax(1)[:, None]
+    s = torch.rand(64 * A.BLOCK, generator = g)
+    n = s.view(-1, A.BLOCK).amax(1).repeat_interleave(A.BLOCK)
+
+    def codes(s, n, r, rmax):
+        return A._sr_level(s, n, lv), A._nf4_code(r, rmax, mids)
+
+    torch._dynamo.reset()
+    try:
+        explain = torch._dynamo.explain(codes)(s, n, r, rmax)
+        got = torch.compile(codes, fullgraph = True, backend = "eager")(s, n, r, rmax)
+    finally:
+        torch._dynamo.reset()
+    assert explain.graph_break_count == 0, explain.break_reasons
+    assert torch.equal(torch.where(n > 0, got[0], torch.zeros_like(got[0])), _sr_loop(s, n, lv))
+    assert torch.equal(got[1], _nf4_loop(r, rmax, mids))
+
+
 def _native_available():
     try:
         from unsloth_zoo.cpu import stochastic_rounding_native as native
