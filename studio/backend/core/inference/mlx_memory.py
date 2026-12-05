@@ -602,6 +602,51 @@ def _whole_model(config: dict, dtype):
         model = model_class(args_class.from_dict(config))
     model.set_dtype(dtype)
     model.eval()
+    return _weightless(model)
+
+
+@functools.cache
+def _weightless_class(base: type) -> type:
+    return type(f"_Weightless{base.__name__}", (base,), {})
+
+
+def _weightless(model):
+    """``model`` with each floating matrix a zero-stride broadcast of one row (of one matrix for a stack), so a
+    forward that evaluates anyway (a Metal kernel's first-use check reads ``.item()``) holds activations, not a
+    random copy of the checkpoint: unquantized, Qwen4-35B's n-gram table and experts alone are about 107 GB.
+    Shapes, dtypes and ``nbytes`` stay those of the built model; integer buffers (n-gram moduli) keep their values.
+
+    Its embeddings leave the exact-type fast paths (the fused Qwen4 runtime's windowed n-gram gather reads
+    whole shards through ``memoryview`` and binds them contiguous) for MLX's own strided gather."""
+    import mlx.core as mx
+    import mlx.nn as nn
+    from mlx.utils import tree_flatten, tree_unflatten
+
+    for _, module in model.named_modules():
+        if type(module) is nn.Embedding:
+            module.__class__ = _weightless_class(nn.Embedding)
+    shared = {}
+
+    def stand_in(shape, dtype):
+        # A matrix of a stack (experts), whose gathered matmuls bind it without a contiguous copy; else a row.
+        # Not constant, so a first-use check comparing two kernels on it is not trivially equal.
+        block = tuple(shape[-2:] if len(shape) > 2 else shape[-1:])
+        if (block, dtype) not in shared:
+            size = 1
+            for width in block:
+                size *= width
+            shared[(block, dtype)] = ((mx.arange(size) % 7 - 3) * 0.01).astype(dtype).reshape(block)
+        return mx.broadcast_to(shared[(block, dtype)], shape)
+
+    stand_ins = [
+        (name, stand_in(value.shape, value.dtype))
+        for name, value in tree_flatten(model.parameters())
+        if isinstance(value, mx.array)
+        and value.ndim >= 2
+        and mx.issubdtype(value.dtype, mx.floating)
+    ]
+    if stand_ins:
+        model.update(tree_unflatten(stand_ins))
     return model
 
 
@@ -617,7 +662,7 @@ def _probe_models(config: dict, dtype):
             model = build()
             model.set_dtype(dtype)
             model.eval()
-            return model
+            return _weightless(model)
 
         return _build
 

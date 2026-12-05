@@ -257,6 +257,141 @@ def test_drafter_sizing_materializes_no_target_weights(monkeypatch, packs, fused
     assert grown <= 2 * weight_bytes < target, (grown, weight_bytes, target)
 
 
+@pytest.fixture(scope = "module")
+def wide_pack(tmp_path_factory):
+    """A tiny pack whose n-gram table and experts dwarf a short probe's activations, as Qwen4-35B's do (160M x 128
+    n-gram rows, 40 x 256 experts): what a probe that materialized its random target would read stands out."""
+    env = pytest.MonkeyPatch()
+    env.setenv(Q.FUSED_ENV, "0")
+    Q.patch_qwen4_moe()
+    path = tmp_path_factory.mktemp("qwen4_mtp_wide") / "vlm"
+    mx.random.seed(5)
+    np.random.seed(5)
+    _save_tiny_mlx_vlm(
+        path,
+        ngram_vocab_size_base = 200003,
+        num_experts = 64,
+        moe_intermediate_size = 128,
+        vocab_size = 4096,
+    )
+    _add_mtp_head(path)
+    env.undo()
+    return path
+
+
+def _evaluating_probes(monkeypatch):
+    """Sizing probes whose forwards end evaluated, as on Metal: the fused runtime's first-use kernel checks
+    (``mx.array_equal(...).item()``) and its n-gram gather (``memoryview`` of whole shards) force evaluation
+    whatever ``weightless_forward`` defers. CPU MLX takes none of those paths, so the probed caches are evaluated
+    here before they are measured."""
+    from core.inference import mlx_memory
+
+    entries = mlx_memory._entries
+
+    def evaluated(cache, *args, **kwargs):
+        mx.eval([leaf.state for entry in cache for leaf in mlx_memory._sub_caches(entry)])
+        return entries(cache, *args, **kwargs)
+
+    monkeypatch.setattr(mlx_memory, "_entries", evaluated)
+
+
+def _peak_of(run):
+    import gc
+
+    gc.collect()
+    mx.clear_cache()
+    mx.reset_peak_memory()
+    base = mx.get_active_memory()
+    out = run()
+    return out, mx.get_peak_memory() - base
+
+
+def test_weightless_towers_hold_no_weights(monkeypatch, wide_pack):
+    """Evaluating every parameter of a sizing tower reads one row per matrix, not a random copy of the checkpoint;
+    integer buffers (the n-gram moduli) keep their values and embeddings leave the exact-type fast paths."""
+    from core.inference import mlx_memory
+
+    _serve(monkeypatch, True)
+    config = json.loads((wide_pack / "config.json").read_text())
+    for build in (
+        lambda: mlx_memory._whole_model(config, mx.bfloat16),
+        *(b for b, _, _ in mlx_memory._probe_models(config, mx.bfloat16)),
+    ):
+        tower = build()
+        logical = sum(v.nbytes for _, v in tree_flatten(tower.parameters()))
+        _, grown = _peak_of(lambda: mx.eval(tower.parameters()))
+        assert logical > 32 * 2**20 and grown < logical / 50, (grown, logical)
+        assert not any(type(m) is nn.Embedding for _, m in tower.named_modules())
+        moduli = [
+            m.ngram_heads_vocab_sizes
+            for _, m in tower.named_modules()
+            if hasattr(m, "ngram_heads_vocab_sizes")
+        ]
+        assert moduli and all(bool((x > 1).all()) for x in moduli)
+
+
+def test_mtp_sizing_peak_stays_near_the_target_probe_when_forwards_evaluate(monkeypatch, wide_pack):
+    """MTP on prices the drafter beside the target (``_drafter_sizing``), MTP off prices the target alone
+    (``_probe``). With forwards that evaluate, both stay under half the checkpoint and MTP on within a small factor
+    of MTP off; a random-weight sizing target read about the checkpoint's size per probe (0219: 185.9 GiB on Metal)."""
+    from core.inference import mlx_memory
+
+    _serve(monkeypatch, True)
+    _evaluating_probes(monkeypatch)
+    config = json.loads((wide_pack / "config.json").read_text())
+    checkpoint = sum(f.stat().st_size for f in wide_pack.glob("*.safetensors"))
+    source = (str(wide_pack), True)
+    # CPU MLX gathers experts in float32 only. The first calls build kernels and first-use caches.
+    mlx_memory._probe(config, mx.float32, mlx_memory._PROBE_LONG, None)
+    mlx_memory._drafter_sizing(config, mx.float32, source)
+    _, off = _peak_of(lambda: mlx_memory._probe(config, mx.float32, mlx_memory._PROBE_LONG, None))
+    (weight_bytes, plan, _), on = _peak_of(
+        lambda: mlx_memory._drafter_sizing(config, mx.float32, source)
+    )
+    assert weight_bytes > 0 and plan
+    assert off < checkpoint / 2 and on < checkpoint / 2, (off, on, checkpoint)
+    assert on <= 1.5 * off + 2 * weight_bytes, (on, off, weight_bytes)
+
+
+def test_engine_mtp_load_peak_stays_near_the_plain_load(monkeypatch, wide_pack):
+    """Studio's MLX engine loads the pack with MTP off, then auto, its sizing probes evaluating as on Metal: the
+    drafter attaches and the auto load, which prices it, peaks within a small factor of the plain load."""
+    import gc
+
+    from core.inference import mlx_inference as MI
+    from core.inference import mlx_memory
+    from utils.models.model_config import ModelConfig
+
+    _serve(monkeypatch, True)
+    _evaluating_probes(monkeypatch)
+    # CPU MLX gathers experts in float32 only.
+    monkeypatch.setattr(mlx_memory, "_runtime_dtype", lambda: mx.float32)
+    if not mx.metal.is_available():
+        # CPU MLX reports no Metal budget, and an unpriced drafter never attaches under auto.
+        monkeypatch.setattr(MI, "mlx_memory_budget", lambda **_: 64 * 2**30)
+
+    def load(mode):
+        backend = MI.MLXInferenceBackend()
+        _, peak = _peak_of(
+            lambda: backend.load_model(
+                ModelConfig.from_identifier(str(wide_pack)),
+                max_seq_length = 2048,
+                speculative_type = mode,
+            )
+        )
+        kind = dict(backend.models.get(backend.active_model_name, {})).get("spec_drafter_kind")
+        backend.unload_model(backend.active_model_name)
+        del backend
+        gc.collect()
+        return peak, kind
+
+    load("off")  # builds kernels and prices the target, which later loads of the pack reuse
+    off, plain = load("off")
+    on, kind = load("auto")
+    assert (plain, kind) == (None, "mtp")
+    assert on <= 1.25 * off, (on, off)
+
+
 def test_mtp_quantization_entries_are_drafter_relative():
     quantization = {
         "group_size": 64,
