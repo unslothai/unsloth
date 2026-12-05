@@ -453,4 +453,4 @@ def test_sm86_setup_turns_on_only_for_geforce(monkeypatch, name, on):
     assert _setup(monkeypatch, False, None, (8, 6))[0] is on
     if on:
         monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
-        assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == (16, True, False)
+        assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == (16, True, True)

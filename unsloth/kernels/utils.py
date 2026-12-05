@@ -1682,11 +1682,12 @@ def _gemv_rows_cap(device):
 # gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
 # fuses (its dequantize fallback is slower than ours). Faster memory loses: sm120 at 1.8 TB/s decodes 6-12% slower,
-# RTX 4090 too at 16 rows. sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too; A10 / A40 / RTX A6000 unmeasured.
+# RTX 4090 too at 16 rows. sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses;
+# A10 / A40 / RTX A6000 unmeasured.
 # Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice).
 _BNB_GEMM_4BIT_ARCH_RULES = {
     (7, 5): (16, False, False),
-    (8, 6): (16, True, False),
+    (8, 6): (16, True, True),
     (8, 9): (64, True, True),
 }
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
