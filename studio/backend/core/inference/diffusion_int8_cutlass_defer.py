@@ -13,6 +13,11 @@ wins is published before a waiting render is let in, and that render drops its C
 the winning kernels.
 
 A never-idle client still converges: each render's end races ``PER_RENDER_ENV`` (default 1; 0 = idle spells only).
+The CUTLASS race of an image load instead runs eagerly (``eager``, quick races ``cut.QUICK_RACE_ENV``): its units start
+as soon as a render has ended (no idle threshold, no quota), give way to the next render as idle-spell units do, and keep
+the race points they finished (``_cutlass_plan``), so a back-to-back client's gaps (~1 s each) finish the race while no
+render waits on it. Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
+made renders 2-7 wait 2.0-3.9 s each on A100-40 (FLUX.2 klein 4B INT8: 0.66x the reference UI over 13 renders).
 
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
 timing check (``cut.time_us`` / ``cut.time_sustained_us`` / ``cut.time_round_us`` check about every 25-50 ms of GPU
@@ -144,6 +149,7 @@ class _Job:
         "cancelled",
         "drain",
         "promote_after",
+        "eager",
     )
 
     def __init__(
@@ -157,6 +163,8 @@ class _Job:
         promote_after: int = 0,
     ) -> None:
         self.index = index
+        # its units start right after a render ends and give way to the next one (``eager``)
+        self.eager = False
         self.owner = owner
         self.drain = drain
         # idle-only job: becomes a drain job once this many renders ran back to back with it pending (0 = never)
@@ -257,6 +265,39 @@ def schedule(
         _STATUS.update(state = "pending", done_at = None, error = None)
         _STATUS["shapes"] += len(units)
         _COND.notify_all()
+
+
+def eager(index: Any, owner: Any = None) -> bool:
+    """Run the job of ``index`` / ``owner`` (default: this context's) eagerly: idle-spell units with no idle threshold
+    and no render quota, so no render waits on it (a unit in flight stops at its next timing check). False (and the
+    job keeps its schedule) with ``cut.QUICK_RACE_ENV=0`` or ``RACE_IDLE_ENV=0``."""
+    try:
+        from . import diffusion_int8_cutlass as cut
+        if not (cut.quick_race_enabled() and race_idle()):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    if owner is None:
+        owner = current_owner() or 0
+    with _COND:
+        job = _JOBS.get((index, owner))
+        if job is None:
+            return False
+        job.eager, job.drain, job.promote_after = True, False, 0
+        if not _drain_jobs():
+            _STATE["quota"] = 0
+        _COND.notify_all()
+    return True
+
+
+def _eager_left() -> bool:
+    """Caller holds ``_COND``: an eager job still has units (its winners stay staged until it is done)."""
+    return any(job.eager and job.units for job in _JOBS.values())
+
+
+def _eager_jobs() -> bool:
+    """Caller holds ``_COND``: an eager job is queued (units or its finalizer)."""
+    return any(job.eager for job in _JOBS.values())
 
 
 def _chain(first: Callable, then: Callable) -> Callable:
@@ -529,11 +570,19 @@ def _idle_left() -> Optional[float]:
         return None
     if _busy():
         return 1.0
+    if _eager_jobs():
+        # an eager job runs as soon as a render ended (a yielded unit retries after ``_RETRY_S``)
+        return max(0.0, _STATE["retry_at"] - time.perf_counter())
     since = time.perf_counter() - (_STATE["last_end"] or 0.0)
     left = max(0.0, idle_seconds() - since)
     if left and _STATE["quota"] > 0 and _drain_jobs():
         return max(0.0, _STATE["retry_at"] - time.perf_counter())
     return left
+
+
+def _eager_ready() -> bool:
+    """Caller holds ``_COND``: an eager job has a unit to run now (retries of a yielded unit wait ``_RETRY_S``)."""
+    return _eager_jobs() and time.perf_counter() >= _STATE["retry_at"]
 
 
 def _on_quota() -> bool:
@@ -560,6 +609,14 @@ def _worker() -> None:
                     (k for k, j in _JOBS.items() if j.drain or not (_STATE["drain"] or trickle)),
                     next(iter(_JOBS)),
                 )
+                if (
+                    not (_STATE["drain"] or trickle)
+                    and not _JOBS[key].eager
+                    and _eager_ready()
+                    and time.perf_counter() - (_STATE["last_end"] or 0.0) < idle_seconds()
+                ):
+                    # inside the idle threshold only an eager job may run
+                    key = next(k for k, j in _JOBS.items() if j.eager)
                 job = _JOBS[key]
                 if not job.units:
                     _JOBS.pop(key)
@@ -588,7 +645,7 @@ def _worker() -> None:
                 _STATE["running"] = True
                 _STATE["job"] = job
                 _STATE["trickle"] = trickle
-                if not trickle and _STATE["staged"]:
+                if not trickle and _STATE["staged"] and not job.eager and not _eager_left():
                     _STATE["staged"], _STATE["refresh"] = False, True
             if unit is None:
                 _finish(job)
@@ -622,7 +679,9 @@ def _worker() -> None:
                             _STATUS["trickled"] -= 1
                         if not trickle:
                             _STATE["last_end"] = time.perf_counter() - idle_seconds() + _RETRY_S
-                        _STATE["retry_at"] = time.perf_counter() + _RETRY_S
+                        # an eager unit that gave way runs again as soon as that render ends
+                        yielded = job.eager and _STATUS["yields"] != yields
+                        _STATE["retry_at"] = time.perf_counter() + (0.0 if yielded else _RETRY_S)
                     else:
                         if unit is not job.before:
                             _STATUS["raced"] += 1
@@ -631,11 +690,11 @@ def _worker() -> None:
                             # Published with the winner, before a render waiting on this unit is let in.
                             job.won += won
                             _STATUS["won"] += won
-                            if trickle:
+                            if trickle or job.eager:
                                 _STATE["staged"] = True
                             else:
                                 _STATE["refresh"] = True
-                    if _STATE["staged"] and not _quota_units():
+                    if _STATE["staged"] and not _quota_units() and not _eager_left():
                         _STATE["staged"], _STATE["refresh"] = False, True
                 _COND.notify_all()
     finally:
@@ -666,7 +725,7 @@ def _finish(job: _Job) -> None:
             _STATE["job"] = None
             _STATE["trickle"] = False
             cancelled = job.cancelled
-            if _STATE["staged"] and not _quota_units():
+            if _STATE["staged"] and not _quota_units() and not _eager_left():
                 _STATE["staged"], _STATE["refresh"] = False, True
             if not cancelled and not _JOBS:
                 _STATE["drain"] = False
@@ -716,7 +775,7 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             _STATE["ended"] = 0
             _STATE["drain"] = False
             _STATE["gave_up"] = False
-        elif _STATE["staged"] and not _quota_units():
+        elif _STATE["staged"] and not _quota_units() and not _eager_left():
             _STATE["staged"], _STATE["refresh"] = False, True
         if had and not _JOBS and _STATUS["state"] in ("pending", "running"):
             _STATUS["state"] = "cancelled"
