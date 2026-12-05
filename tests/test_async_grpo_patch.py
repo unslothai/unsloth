@@ -603,8 +603,6 @@ def _engine(
 def test_engine_spanning_ranks_is_refused_before_any_server_starts(
     fast_inference_trl, engine, spans
 ):
-    # TRL runs the rollout worker on the main process only: the other ranks' engines never step, and an
-    # expert / tensor parallel engine's every step waits on them.
     mod, _ = fast_inference_trl
     peft = _fast_inference_peft(CausalLM(FastBackbone()))
     peft.vllm_engine = _engine(**engine)

@@ -6830,8 +6830,6 @@ def _check_async_grpo_fast_inference(
 ):
     spans = _async_grpo_engine_spans_ranks(model)
     if spans is not None:
-        # TRL builds the rollout worker and its client on the main process only, so only rank 0's engine would
-        # get requests, and each of its steps waits on the other ranks' engines, which never step: a hang.
         raise ValueError(
             f"Unsloth: AsyncGRPOTrainer generates on the main process only, but this fast_inference vLLM engine is "
             f"{spans}: every generate step needs all of those ranks, so training would hang. Use GRPOTrainer, "
