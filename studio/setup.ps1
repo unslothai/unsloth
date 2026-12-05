@@ -9917,7 +9917,9 @@ $CanReuseLlamaBuild = (Test-PathQuiet $LlamaServerBin "Leaf") -and -not $NeedReb
 if ($CanReuseLlamaBuild -and $NeedLlamaSourceBuild -and -not $LocalLlamaCppLinked) {
     $CanReuseLlamaBuild = Test-LlamaTreeStillHealthy $LlamaCppDir
 }
+# Not when the build tools were declined: the rebuild could not run, and the working build would be reported unavailable.
 if ($CanReuseLlamaBuild -and $NeedLlamaSourceBuild -and -not $LocalLlamaCppLinked -and `
+    -not $script:LlamaBuildToolsDeclined -and `
     (Test-LlamaRpcNeedsRebuild -SourceDir $LlamaCppDir -BuildDir $BuildDir)) {
     substep "the existing source build predates ggml-rpc-server; rebuilding once to add it"
     $CanReuseLlamaBuild = $false

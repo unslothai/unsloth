@@ -718,6 +718,68 @@ def test_windows_finds_a_moved_build_and_rebuilds_it_once(tmp_path, where, rpc_o
     assert f"<{expected}>" in result.stdout, result.stdout
 
 
+@pytest.mark.skipif(not PWSH_AVAILABLE, reason = "needs pwsh")
+@pytest.mark.parametrize("declined", [True, False], ids = ["tools-declined", "tools-present"])
+def test_windows_keeps_a_working_build_when_the_rpc_rebuild_cannot_run(tmp_path, declined):
+    """A moved pre-RPC build is rebuilt only when a build can run. With the build tools declined the
+    old llama-server still works, so it must be reused, not reported as unavailable."""
+    tree = tmp_path / "llama.cpp"
+    build = tree / "build"
+    (build / "bin" / "Release").mkdir(parents = True)
+    server = build / "bin" / "Release" / "llama-server.exe"
+    server.write_text("binary")
+    (tree / "tools" / "rpc").mkdir(parents = True)
+    (tree / "tools" / "rpc" / "CMakeLists.txt").write_text(
+        "add_executable(ggml-rpc-server x.cpp)\n"
+    )
+    staged = tmp_path / "llama.cpp.build.77" / "build"
+    (build / "CMakeCache.txt").write_text(
+        f"CMAKE_CACHEFILE_DIR:INTERNAL={staged.as_posix()}\nGGML_CUDA:BOOL=OFF\n"
+    )
+    text = _ps1()
+    start = text.index("$CanReuseLlamaBuild = (Test-PathQuiet $LlamaServerBin")
+    block = text[start : text.index("} elseif (-not $HasGitForBuild) {", start)] + "}\n"
+    stubs = (
+        "function Test-PathQuiet { param([string]$Path, [string]$PathType = 'Any')\n"
+        "  if ($PathType -eq 'Leaf') { return (Test-Path -LiteralPath $Path -PathType Leaf) }\n"
+        "  return (Test-Path -LiteralPath $Path) }\n"
+        "function Test-LlamaTreeStillHealthy { param($d) return $true }\n"
+        'function step { param($a, $b, $c) Write-Output "step: $a $b" }\n'
+        'function substep { param($a, $b) Write-Output "substep: $a" }\n'
+        "function Write-StudioLine { param($a) }\n"
+        "function Get-LlamaBuildJobs { return 1 }\n"
+        "function Ensure-BuildToolsForLlamaSourceBuild { }\n"
+    )
+    script = (
+        stubs
+        + _ps1_functions(
+            "Get-LlamaRpcServerTarget",
+            "Test-LlamaBuildRelocated",
+            "Test-LlamaRpcNeedsRebuild",
+            "Backfill-LlamaRpcServer",
+        )
+        + f"\n$LlamaCppDir = '{tree}'; $BuildDir = '{build}'; $LlamaServerBin = '{server}'"
+        + "\n$NeedRebuild = $false; $RequestedLlamaTag = 'b12966'; $NeedLlamaSourceBuild = $true"
+        + "\n$LocalLlamaCppLinked = $false; $HasGitForBuild = $true; $HasCmakeForBuild = $true"
+        + "\n$script:LlamaCppDegraded = $false"
+        + f"\n$script:LlamaBuildToolsDeclined = ${'true' if declined else 'false'}\n"
+        + block
+        + "\nWrite-Output ('<' + $CanReuseLlamaBuild + '/' + $script:LlamaCppDegraded + '>')\n"
+    )
+    result = run_pwsh(
+        [PWSH, "-NoProfile", "-Command", script], capture_output = True, text = True, timeout = 60
+    )
+    if declined:
+        assert result.returncode == 0, result.stderr
+        assert "<True/False>" in result.stdout, result.stdout
+        assert "already built" in result.stdout, result.stdout
+        assert "UNSLOTH_LLAMA_FORCE_COMPILE=1" in result.stdout, result.stdout
+    else:
+        # The build itself is past the extracted block; the decision to rebuild is what matters.
+        assert "rebuilding once to add it" in result.stdout, result.stdout
+        assert "already built" not in result.stdout, result.stdout
+
+
 def test_the_windows_reuse_decision_rebuilds_a_moved_pre_rpc_tree() -> None:
     text = _ps1()
     gate = text.index("(Test-LlamaRpcNeedsRebuild -SourceDir $LlamaCppDir -BuildDir $BuildDir)")
