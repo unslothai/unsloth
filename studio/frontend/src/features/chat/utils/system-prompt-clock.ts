@@ -1,21 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * The instant {{$date}}, {{$time}} and {{$now}} resolve to in a chat's instructions.
- *
- * The system prompt opens the prompt, so a value that changes every second changes the prompt
- * near its first tokens on every message, and llama-server re-processes the whole conversation
- * instead of reusing its cache. Each chat keeps one instant until it is an hour old or the local
- * date changes, so a chat re-processes at most once an hour and {{$date}} stays exact.
- */
+// {{$date}}/{{$time}}/{{$now}} resolve to one instant per chat, refreshed hourly or on a new local
+// date: a per-second value changes the prompt's first tokens and defeats llama-server's prompt cache.
 
 export const SYSTEM_PROMPT_CLOCK_REFRESH_MINUTES = 60;
 
-/** Minutes a chat keeps its instant; "0" resolves on every send, as before. */
+// "0" resolves on every send.
 export const SYSTEM_PROMPT_CLOCK_MINUTES_KEY = "unsloth_system_prompt_clock_minutes";
 
-// Bounds memory across many chats; an evicted chat just takes a fresh instant.
 const MAX_PINNED_THREADS = 256;
 
 const pinnedByThread = new Map<string, number>();
@@ -30,7 +23,7 @@ function refreshMinutes(): number {
       }
     }
   } catch {
-    // Storage can be unavailable (private mode, tests); keep the default.
+    // storage unavailable: keep the default
   }
   return SYSTEM_PROMPT_CLOCK_REFRESH_MINUTES;
 }
@@ -68,7 +61,6 @@ export function systemPromptClock(
   return now;
 }
 
-/** Test hook: forget every chat's instant. */
 export function resetSystemPromptClocks(): void {
   pinnedByThread.clear();
 }

@@ -820,7 +820,6 @@ function resolveGlobalSystemPrompt(now: Date): string {
   return resolveSystemPromptVariables(systemPrompt, systemVariables, now);
 }
 
-/** `now` comes from systemPromptClock: a per-second value would defeat llama-server's prompt cache. */
 function resolveSystemPromptVariables(
   prompt: string,
   customVariablesRaw: string,
