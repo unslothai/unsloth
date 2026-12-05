@@ -44,6 +44,6 @@ export async function repinExportedGgufAfterDelete(
       );
     }
   } catch {
-    if (rest.includes(base)) state.unpinRepo(oldId);
+    state.unpinRepo(oldId);
   }
 }
