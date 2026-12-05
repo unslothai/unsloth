@@ -183,7 +183,8 @@ def _build_new(
     gp = _gp()
     gp.patch_peft_for_gguf_packed_linears()
     if kind == "llama":
-        model = _llama_from_gguf(path)
+        if model is None:
+            model = _llama_from_gguf(path)
         lora = LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False)
     elif kind == "moe_file":
         _moe_backend()
@@ -527,6 +528,76 @@ def _run_ep_load(kind, path, rank, world, rows, n):
     return model, value, got, census + (read,), before, after
 
 
+def _held_bytes(model):
+    """Bytes this rank's model holds in parameters and buffers (each storage once)."""
+    seen, total = set(), 0
+    for t in list(model.parameters()) + list(model.buffers()):
+        if t.is_meta or t.untyped_storage().data_ptr() in seen:
+            continue
+        seen.add(t.untyped_storage().data_ptr())
+        total += t.untyped_storage().nbytes()
+    return total
+
+
+def _run_fsdp2_load(kind, path, rank, world, rows, n):
+    """Native FSDP2 sharded loading of a gguf_packed file: each rank keeps only its dim-0 chunk of every packed
+    GGUF block tensor (Linear blocks, expert stacks; still uint8), bitwise the whole load's rows, then shard_model
+    makes the chunks its shards and one step matches one process."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+    from unsloth_models_loader import load_models_module
+
+    load = load_models_module("fsdp2_load")
+    native = load_models_module("fsdp2_native")
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("fsdp",))["fsdp"]
+    with load.fsdp2_sharded_loading(mesh):
+        base = _llama_from_gguf(path)
+    whole = _llama_from_gguf(path)
+    full = dict(whole.named_parameters())
+    chunks = [(k, p) for k, p in base.named_parameters() if load._preload(p) is not None]
+    exact = 0
+    for k, p in chunks:
+        start, stop = load._preload(p)["rows"]
+        exact += bool(p.dtype == torch.uint8 and torch.equal(p.data, full[k].data[start:stop]))
+    kept = sum(p.numel() for _, p in chunks)
+    read = (
+        len(chunks),
+        exact,
+        kept,
+        sum(full[k].numel() for k, _ in chunks),
+        _held_bytes(base),
+        _held_bytes(whole),
+        base.__dict__.get("_unsloth_fsdp2_load_stats", {}).get("gguf_packed", False),
+    )
+    del whole, full
+    model = _build_new(kind, path, model = base)
+    model = native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32))
+    census = _packed_census(model)
+    codes = [p for p in model.parameters() if p.dtype == torch.uint8]
+    sharded_codes = [p for p in codes if isinstance(p, DTensor)]
+    stacks = max(census[1], sum(p.dim() == 3 for p in sharded_codes))
+    before = _count_packed_calls()
+    loss = _sum_loss(model, *rows[rank]) * world / n
+    loss.backward()
+    after = _count_packed_calls()
+    value = loss.detach() / world
+    dist.all_reduce(value)
+    got = {}
+    for k, p in model.named_parameters():
+        if p.grad is None:
+            continue
+        g = p.grad
+        if isinstance(g, DTensor):
+            g = g.full_tensor()
+        else:
+            g = g.clone()
+            dist.all_reduce(g)
+        got[_clean(k)] = g.detach().clone()
+    census = (census[0], stacks, len(sharded_codes), len(codes), read)
+    return model, float(value), got, census, before, after
+
+
 def _run_pp(kind, path, rank, world):
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
@@ -583,6 +654,7 @@ def _case_routes(rank, world, tmp, kind, path, routes):
                     "fsdp2_replicated": _run_fsdp2_replicated,
                     "ep": _run_ep,
                     "ep_load": _run_ep_load,
+                    "fsdp2_load": _run_fsdp2_load,
                 }[route]
                 _, loss, got, census, before, after = run(kind, path, rank, world, rows, n)
                 out[route] = dict(loss = (loss, want_loss), **_compare(got, want))
@@ -782,6 +854,15 @@ def _check(results, routes, kind):
                 _, _, sharded, blocks, local_experts = r["census"][:5]
                 assert sharded == blocks > 0 and local_experts == [2], (rank, r["census"])
                 assert r["lora_expert_grads"] > 0, (rank, route)
+            if route == "fsdp2_load":
+                # Read at load: about half of every packed block tensor per rank, bitwise the whole load's rows,
+                # and every one of them sharded (not replicated) by shard_model.
+                _, _, sharded_codes, codes, read = r["census"]
+                tensors, exact, kept, full, held, held_whole, flagged = read
+                assert tensors > 0 and exact == tensors and flagged, (rank, read)
+                assert 2 * kept <= full + 64 * tensors, (rank, read)
+                assert held < held_whole, (rank, read)
+                assert sharded_codes == codes > 0, (rank, r["census"])
             if route == "ep_load":
                 # Read at load: half of every stack's packed bytes, bitwise the whole stack's rows of this rank,
                 # marked for apply_expert_parallel (4 experts over ranks (0, 1)).
@@ -845,6 +926,31 @@ def test_packed_gguf_sharded_under_fsdp2_matches_one_process(kind, tmp_path):
     with tempfile.TemporaryDirectory() as tmp:
         routes = ("fsdp2_packed", "fsdp2_capacity", "fsdp2_default", "fsdp2_replicated")
         results = _spawn("_case_routes", tmp, kind = kind, path = path, routes = routes)
+    _check(results, routes, kind)
+
+
+@pytest.mark.parametrize("kind", ["llama", "moe_file"])
+def test_packed_gguf_fsdp2_sharded_load_matches_one_process(kind, tmp_path):
+    """Native FSDP2 sharded loading of a gguf_packed file (what a model too large for one GPU takes): each rank
+    holds only its chunk of the packed GGUF blocks after the load (not the whole model), and one step matches
+    one process."""
+    _requirements("moe" if kind == "moe_file" else kind)
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    if kind == "moe_file":
+        pytest.importorskip("transformers.models.qwen3_5_moe")
+        pytest.importorskip("gguf")
+        from test_gguf_packed_moe_export import _write_qwen35moe_gguf
+
+        path = tmp_path / "tiny-moe.gguf"
+        _write_qwen35moe_gguf(path)
+    else:
+        from test_gguf_packed_lora import _write_llama_gguf
+        path = tmp_path / "tiny.gguf"
+        _write_llama_gguf(path)
+    routes = ("fsdp2_load",)
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_routes", tmp, kind = kind, path = str(path), routes = routes)
     _check(results, routes, kind)
 
 
