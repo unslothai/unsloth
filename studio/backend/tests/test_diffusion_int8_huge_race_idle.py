@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The deferred 16384-row CUTLASS race runs in idle spells only and gives way to a render (CPU, fakes only).
-
-L4, Qwen-Image-2.1-Turbo at 16 GB: the first edit's 8192+ row GEMMs queue a 16384-row race per weight shape. As a
-render's quota unit, the text-to-image right after the edit waited ~2.9 s for one (pre-sampler 3.8 s vs 0.87 s) and the
-next one ~1.6 s, and each race emptied the allocator cache. All three shapes lost to today's path."""
-
 from __future__ import annotations
 
 import types
@@ -93,8 +87,6 @@ def test_the_kill_switch_keeps_huge_races_on_the_render_quota(monkeypatch):
 
 
 class _T:
-    """Stands in for a card tensor: every op returns itself."""
-
     def to(self, *a, **k):
         return self
 
@@ -134,8 +126,6 @@ def _card(monkeypatch):
 
 
 def _race_meeting_a_render(calls):
-    """A race that times its candidates (as cut.race does) while a render arrives after the first timing round."""
-
     def race(
         index,
         w,
@@ -150,7 +140,7 @@ def _race_meeting_a_render(calls):
             calls.append(1)
             if len(calls) == 2:
                 with defer._COND:
-                    defer._STATE["active"] = 1  # render_begin: a render arrived and waits
+                    defer._STATE["active"] = 1
 
         cut.time_us({"today": fn, "0": fn}, rounds = 3, reps = 1, warm = 0)
         cut.time_sustained_us({"today": fn, "0": fn}, settle_s = 0.0, measure_s = 0.0)
@@ -164,15 +154,14 @@ def test_an_idle_huge_race_gives_way_to_a_render_and_is_retried(monkeypatch):
     calls: list = []
     monkeypatch.setattr(cut, "race", _race_meeting_a_render(calls))
     got = g8._huge_unit_run(0, key, 3072, 3072)
-    assert got is False  # the worker retries it in the next idle spell
-    assert len(calls) <= 3  # stopped at the next check, not after the whole race
-    assert key in g8._CUT_HUGE_UNSEEN[0]  # still owed
+    assert got is False
+    assert len(calls) <= 3
+    assert key in g8._CUT_HUGE_UNSEEN[0]
     assert (key, cut._RACE_M_HUGE) not in (g8._CUT_LIVE.get(0) or set())
     assert key not in (g8._CUT_RACES.get(0) or {}).get(repr(key), {})
 
 
 def test_a_quota_huge_race_runs_to_the_end(monkeypatch):
-    """A render waiting on its own quota unit (the kill switch) must not stop it: it would wait on the retry."""
     key = _card(monkeypatch)
     calls: list = []
     monkeypatch.setattr(cut, "race", _race_meeting_a_render(calls))
@@ -209,7 +198,6 @@ def test_a_sustained_measure_stops_part_way(monkeypatch):
     with pytest.raises(cut.RaceYield):
         with cut.race_stop(lambda: len(calls) >= stop_after):
             cut.time_sustained_us({"a": fn}, settle_s = 0.01, measure_s = 1.0)
-    # settles ~5 calls, then measures ~hundreds: stopped within an eighth of the measure
     assert stop_after <= len(calls) < stop_after + 200
 
 

@@ -32,7 +32,6 @@ DEFER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER"
 IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_IDLE_S"
 MAX_RENDERS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_MAX_RENDERS"
 PER_RENDER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER"
-# 0 = a 16384-row race (seconds each) rides the render quota like any shape, and a render waits it out
 HUGE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_IDLE"
 # Covers the route saving the image and a back-to-back client's next request.
 _IDLE_S = 2.0
@@ -103,9 +102,7 @@ def per_render() -> int:
 
 
 def huge_idle() -> bool:
-    """16384-row races run only in idle spells and give way to a render that arrives (``idle_unit_should_yield``).
-    Each one takes seconds (3 shapes, ~4.5 s on an L4 after the first Qwen-Image-2.1 edit): as a render's quota unit
-    the next render waited for it."""
+    """Whether 16384-row races run only in idle spells (as a render's quota unit, each made the next render wait)."""
     raw = (os.environ.get(HUGE_IDLE_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
 
@@ -432,8 +429,7 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
 
 
 def idle_unit_should_yield() -> bool:
-    """An idle-spell unit stops for a render that began (or a cancel); a render's quota unit never does: that render
-    is waiting for it to finish."""
+    """Idle units yield to a render that began or a cancel; a quota unit never does: its render waits on it."""
     job = _STATE["job"]
     if job is not None and job.cancelled:
         return True

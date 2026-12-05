@@ -4569,7 +4569,6 @@ STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
 TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
 EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
-# Set when the wider room kept encoder groups resident: an edit streams them, and they return off the request path.
 TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"
 TE_BACKGROUND_RESTORE_ENV = "UNSLOTH_DIFFUSION_TE_BACKGROUND_RESTORE"
 
@@ -6188,7 +6187,6 @@ def chained_restore(first: Callable[[], None], second: Callable[[], None]) -> Ca
 
 
 _BG_RESTORE_ATTR = "_unsloth_background_te_restore"
-# Groups re-pinned per turn of the generation lock, so a request arriving meanwhile waits at most one chunk's copy.
 _BG_RESTORE_CHUNK_MIB = 256
 _BG_RESTORE_QUIET_S = 0.25
 _BG_RESTORE_POLL_S = 0.02
@@ -6251,7 +6249,7 @@ class _BackgroundRestore:
         for group in groups:
             if id(group) not in ids or id(group) in chunk:
                 continue
-            # a tied set is one unit: _keep_groups_resident skips a partial one
+            # a tied set is one unit
             members = (group, *(getattr(group, "_unsloth_tied_groups", None) or ()))
             chunk.update(id(m) for m in members)
             tensors = {id(t): t for m in members for t in _resident_tensors(m)}
@@ -6358,7 +6356,6 @@ def restore_in_background(
     busy: Callable[[], bool],
     logger: Any = None,
 ) -> bool:
-    """Hand ``restore`` to the background re-pin: False means the caller restores it now."""
     if (
         restore is None
         or not background_restore_enabled()
@@ -6392,7 +6389,6 @@ def take_background_restore(pipe: Any) -> Optional[Callable[[], None]]:
 
 
 def pause_background_restore(pipe: Any) -> None:
-    """Stop ``pipe``'s background re-pin (generation lock held) so a lend's other load gets the room."""
     job = getattr(pipe, _BG_RESTORE_ATTR, None)
     if job is not None:
         job.stop.set()

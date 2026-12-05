@@ -1129,7 +1129,6 @@ _RACE_UNKEYED = {
         "_probe_store",
         "_probe_extra",
         "_alloc_failures",
-        # an idle-spell race stopping for a render records nothing (_huge_unit_run gives the shape back)
         "race_stop",
         "_race_check",
         "RaceYield",
@@ -2395,7 +2394,6 @@ def _live_units(index: int) -> None:
     for drain, units in zip((True, False), groups):
         if not units:
             continue
-        # 16384-row races are idle only (no render's quota): each takes seconds and the next render waited for it
         defer.schedule(
             index,
             [partial(_live_unit, index, key, b) for key, b in units],
@@ -2526,7 +2524,6 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
         torch.cuda.synchronize(dev)
         torch.cuda.empty_cache()
     if r is None:
-        # a render arrived: the shape goes back for the next idle spell, nothing recorded
         _CUT_HUGE_UNSEEN.setdefault(index, {})[key] = entry
         live = _CUT_LIVE.get(index)
         if live is not None:

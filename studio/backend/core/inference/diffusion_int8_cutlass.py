@@ -624,14 +624,10 @@ class RaceYield(Exception):
     """A race running under ``race_stop`` gave way: its partial timings are dropped."""
 
 
-# Per thread: the deferred race's worker sets it for one race; load-time races never stop.
 _RACE_STOP = threading.local()
 
 
 class race_stop:
-    """Inside it, ``time_us`` / ``time_sustained_us`` raise ``RaceYield`` once ``stop()`` is True (checked after every
-    synchronize, and a few times through a sustained measure), so a waiting render waits ~tens of ms, not the race."""
-
     def __init__(self, stop: Optional[Callable[[], bool]]) -> None:
         self.stop = stop
         self.prev: Optional[Callable[[], bool]] = None
@@ -770,7 +766,6 @@ def time_sustained_us(
                 break
         per_call = (time.perf_counter() - t0) / calls
         n = max(2, int(measure_s / max(per_call, 1e-6)))
-        # a stoppable race checks ~8 times through the measure, not only after it
         every = max(1, n // 8) if stoppable else n + 1
         start.record()
         for i in range(n):
