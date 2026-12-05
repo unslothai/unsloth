@@ -4242,7 +4242,9 @@ def _retry_failed_auto_tensor_split(load: Callable):
             if error is not None:
                 raise error
             return loaded
-        LlamaCppBackend._auto_tensor_split_failed.add(key)
+        LlamaCppBackend._auto_tensor_split_failed.add(key[:2])
+        # The tensor launch's scheduler abort says nothing about the layer split.
+        LlamaCppBackend._forget_sched_reserve_abort(*key[2:])
         logger.warning(
             "Automatic --split-mode tensor failed for '%s' (%s); loading with a layer split.",
             intent.model_identifier,
@@ -29096,6 +29098,8 @@ class LlamaCppBackend:
                         self._auto_tensor_launch_key = (
                             self._binary_key(binary),
                             model_identifier,
+                            binary,
+                            _abort_memo_model,
                         )
                     _single_slot_card_mib = self._small_card_overflow_total_mib(
                         gpus,

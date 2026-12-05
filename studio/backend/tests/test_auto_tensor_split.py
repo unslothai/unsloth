@@ -236,7 +236,11 @@ def _failing_tensor_load(backend, gguf, *, marker):
 
 @pytest.mark.parametrize(
     "marker",
-    ["llama_model_load: error: split_mode_tensor not implemented for architecture 'llama'", ""],
+    [
+        "llama_model_load: error: split_mode_tensor not implemented for architecture 'llama'",
+        "ggml-backend.cpp:1100: GGML_ASSERT(*cur_backend_id != -1) failed",
+        "",
+    ],
 )
 def test_a_failed_auto_tensor_launch_loads_with_a_layer_split(tmp_path, monkeypatch, marker):
     monkeypatch.setattr(LlamaCppBackend, "_auto_tensor_split_failed", set())
