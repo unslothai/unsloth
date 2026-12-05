@@ -943,13 +943,11 @@ class GgufPackedState:
         return y
 
 
-# LoRA on a packed GGUF base can run the frozen base GEMMs (forward and input gradient) on the rotated int8 kernels
-# of kernels/int8_lora.py. Each layer's weight is decoded once and requantized to int8 on its GPU (+1 byte per weight
-# next to the packed blocks); calls under the int8 row floor, other dtypes, permuted inputs and traced code keep the
-# packed path. UNSLOTH_GGUF_LORA_INT8: unset or "auto" = on where measured faster and the copy fits with room to
-# train (_GGUF_INT8_AUTO_CAPS, _gguf_int8_auto_margin), "1" = wherever the GPU can run it, "0" = never.
+# LoRA on a packed GGUF base can run the frozen base GEMMs on the rotated int8 kernels of kernels/int8_lora.py
+# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, "1" = any
+# GPU that runs the kernels, "0" = never.
 def _gguf_int8_mode(value):
-    """(may run int8, automatic) for an UNSLOTH_GGUF_LORA_INT8 value; anything unrecognised is off."""
+    """(may run int8, automatic); anything unrecognised is off."""
     value = (value or "auto").strip().lower()
     if value == "auto":
         return True, True
@@ -957,9 +955,7 @@ def _gguf_int8_mode(value):
 
 
 _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
-# Measured faster with loss parity (Qwen3-4B Q4_K_M, bs 2 x 1536): sm_89 L4 1.30x and RTX 4090 1.65x per step, sm_86
-# RTX 3090 1.67x. True = any card of the class, False = GeForce only (the RTX 3090 was the only sm_86 card timed; the
-# same classes as the 16-bit int8 LoRA base's automatic rule). T4 was within its A/A noise; others are unmeasured.
+# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86).
 _GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False}
 
 
@@ -1016,15 +1012,12 @@ def _gguf_int8_usable_bytes(device):
 
 
 def _gguf_int8_auto_margin(device):
-    """Free GPU memory the automatic choice keeps beyond the codes: training still needs its activations, so
-    a quarter of the (capped) card, at least 4 GiB (an explicit UNSLOTH_GGUF_LORA_INT8=1 keeps 1 GiB)."""
+    """Free memory auto keeps for activations beyond the codes."""
     return max(4 << 30, _gguf_int8_capped_total(device) // 4)
 
 
 def _gguf_int8_fused_bases(model):
-    """ids of the base Linears inside modules that got Unsloth's fused LoRA kernels (QKV, O, MLP): the only callers
-    of the int8 GEMMs (lora_first / dgrad / dgrad_accum). Anywhere else PEFT or a compiled forward runs the packed
-    layer itself and the codes would sit unused. None when the patcher is unavailable."""
+    """ids of base Linears under Unsloth's fused LoRA kernels, the only int8 GEMM callers; None if unknown."""
     try:
         from . import llama as _llama
     except Exception:
@@ -1055,8 +1048,7 @@ def _packed_version(packed):
 
 
 def drop_gguf_int8_codes(model):
-    """Free the int8 codes and forget the eligibility decision (inference: decode runs packed, and for_training
-    prepares again)."""
+    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again)."""
     for module in model.modules():
         if (
             "_unsloth_gguf_int8_ok" in module.__dict__
@@ -1068,8 +1060,7 @@ def drop_gguf_int8_codes(model):
 
 
 def _gguf_int8_wanted(module):
-    """Only layers prepare_gguf_int8 accepted (it checked the shape, device, block swap and free memory) run int8;
-    a device move or densify turns a layer off until it runs again. Read only, so safe under tracing."""
+    """Only layers prepare_gguf_int8 accepted run int8; read only, so safe under tracing."""
     return module.__dict__.get("_unsloth_gguf_int8_ok") is True
 
 
@@ -1107,9 +1098,8 @@ _GGUF_INT8_VRAM_MARGIN = 1 << 30
 
 
 def prepare_gguf_int8(model):
-    """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes): with
-    UNSLOTH_GGUF_LORA_INT8=1 on any GPU that runs the int8 kernels, unset or "auto" only on a measured GPU class and
-    with room left to train. Skipped, with a message, when the codes do not fit. Returns the layer count."""
+    """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes); skipped, with a
+    message, when the codes do not fit. Returns the layer count."""
     enabled, auto = _gguf_int8_live_mode()
     if not enabled or model is None:
         return 0
@@ -1127,8 +1117,7 @@ def prepare_gguf_int8(model):
             or base.__dict__.get("_unsloth_gguf_int8_ok") is not None
         ):
             continue
-        # A block-swapped layer's weight leaves the GPU between uses; int8 codes would stay there. Only the fused
-        # LoRA kernels read the codes: elsewhere they would only take memory.
+        # Block-swapped weights leave the GPU between uses; the codes would stay.
         ok = (
             id(base) not in swapped
             and (fused is None or id(base) in fused)
@@ -1190,9 +1179,8 @@ def prepare_gguf_int8(model):
     total = sum(need.values())
     if auto:
         print(
-            f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB), "
-            "measured 1.3-1.7x faster training (L4, RTX 4090, RTX 3090). UNSLOTH_GGUF_LORA_INT8=0 keeps the "
-            "packed path."
+            f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB) for "
+            "faster training. UNSLOTH_GGUF_LORA_INT8=0 keeps the packed path."
         )
     else:
         print(
@@ -1210,7 +1198,7 @@ def _drop_gguf_int8(bases):
 
 
 class GgufInt8PackedState(GgufPackedState):
-    """GgufPackedState whose frozen base GEMMs run as rotated int8 (UNSLOTH_GGUF_LORA_INT8=1). Same interface as
+    """GgufPackedState whose frozen base GEMMs run as rotated int8 (UNSLOTH_GGUF_LORA_INT8). Same interface as
     kernels.int8_lora.Int8LoRABaseState (`_unsloth_fp8_dgrad`: the fused LoRA kernels call lora_first / dgrad /
     dgrad_accum); anything the int8 kernels do not take falls back to the packed path."""
 
@@ -1230,9 +1218,7 @@ class GgufInt8PackedState(GgufPackedState):
         codes = self.module.__dict__.get("_unsloth_gguf_int8_codes")
         packed = self.packed
         if _compiling():
-            # Traced code only reads codes made in eager code (a reload or device move replaces / drops them). It
-            # checks identity, not the version counter: an in-place write to a frozen base outside load_state_dict
-            # is not seen there, only in eager calls.
+            # Identity only: an in-place write outside load_state_dict is seen only in eager calls.
             return None if codes is None or codes[0] is not packed else (codes[2], codes[3])
         # Inference tensors have no version counter: identity and device only.
         version = None if packed.is_inference() else packed._version
@@ -1260,8 +1246,7 @@ class GgufInt8PackedState(GgufPackedState):
         if not (
             (X.dtype is torch.float16 or (X.dtype is torch.bfloat16 and not self.fp16_only))
             and X.is_cuda
-            # The row floor only in eager code: traced, a row branch specializes the graph on the batch size
-            # (prepared codes are read there, and a dynamic row count stays dynamic).
+            # Row floor eager only: traced, it would specialize the graph on the batch size.
             and (_compiling() or X.numel() // max(X.shape[-1], 1) >= _int8_kernels()._MIN_ROWS)
         ):
             return False
@@ -1319,8 +1304,7 @@ class GgufInt8PackedState(GgufPackedState):
             return _int8_kernels().int8_lora_dgrad(dY, wq, ws, None, delta)
         if _compiling():
             return delta.add_(super().matmul(dY, W.t()))
-        # The packed LoRA path's rounding: the base product accumulates onto the LoRA term in one addmm_.
-        # dequantize(W.t()) takes a replay's kept weight like the packed matmul does.
+        # One addmm_, as the packed LoRA path rounds; dequantize(W.t()) takes a replay's kept weight.
         return delta.addmm_(dY, self.dequantize(W.t(), dY.dtype).t())
 
     def dgrad(

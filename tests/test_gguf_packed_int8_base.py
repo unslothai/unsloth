@@ -387,7 +387,6 @@ def test_auto_on_sm89_with_room(monkeypatch, fake, capsys):
 
 
 def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
-    # Enough for the codes and the forced-on 1 GiB margin, not for a quarter of a 24 GiB card.
     free = 3 << 30
     _auto(monkeypatch, (8, 9), free)
     base = _packed_linear(prepared = False)
