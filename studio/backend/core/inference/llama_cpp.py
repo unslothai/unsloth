@@ -1762,6 +1762,9 @@ _ANCHOR_TEXT_CHARS = 200
 def _anchor_text(message: dict) -> str:
     """Tool-call messages have empty content, so fall back to tool_calls; otherwise the rebase silently fails and evicts a live message per deleted one."""
     text = _archive_message_text(message.get("content"))
+    if not text and not message.get("tool_calls") and message.get("content") in ("", None):
+        # A dropped answer copy anchors on its thought, as it did before the copy was dropped.
+        text = _archive_message_text(message.get("reasoning_content") or "")
     if text:
         return text[:_ANCHOR_TEXT_CHARS]
     parts = []
@@ -2451,6 +2454,72 @@ def _finalize_reasoning_only_cumulative(
         else ""
     )
     return cumulative + "</think>" + visible_fallback
+
+
+def _single_text(content: Any) -> Optional[str]:
+    if isinstance(content, str):
+        return content
+    if (
+        isinstance(content, list)
+        and len(content) == 1
+        and isinstance(content[0], dict)
+        and content[0].get("type") == "text"
+        and isinstance(content[0].get("text"), str)
+    ):
+        return content[0]["text"]
+    return None
+
+
+@functools.lru_cache(maxsize = 8)
+def _template_replays_past_thought(template: str, preserve_thinking: bool) -> bool:
+    """Whether a past non-tool turn's reasoning reaches the render; Gemma 4 keeps only tool-call turns'."""
+    from core.inference.chat_template_helpers import compile_runtime_chat_template
+
+    marker = "unsloth-promoted-thought-probe"
+    messages = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "", "reasoning_content": marker},
+        {"role": "user", "content": "q2"},
+    ]
+    try:
+        rendered = compile_runtime_chat_template(template, trim_blocks = True).render(
+            messages = messages,
+            add_generation_prompt = True,
+            enable_thinking = True,
+            preserve_thinking = preserve_thinking,
+        )
+    except Exception:
+        return False
+    return marker in rendered
+
+
+# Below this a real answer can equal its thought by chance ("4", "Yes."), and the copy costs little.
+_PROMOTED_THOUGHT_MIN_CHARS = 64
+
+
+def _drop_promoted_thought_echo(messages: list[dict]) -> list[dict]:
+    """Empty the answer of a past reasoning-only turn whose answer is the promoted copy of its thought.
+
+    Replayed beside reasoning_content, the copy doubles the turn's tokens, so a long stopped thought
+    pushes the fit into a reset and the next turns reread the whole chat. The trailing message is a
+    resume target and is left alone. The frontend sanitizes content but not reasoning, so a thought
+    with search-image or audio tokens no longer matches and keeps its copy; normalize both or neither."""
+    out = None
+    for index, message in enumerate(messages[:-1]):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        reasoning = message.get("reasoning_content")
+        if message.get("tool_calls") or not isinstance(reasoning, str) or not reasoning.strip():
+            continue
+        answer = _single_text(message.get("content"))
+        if answer is None or answer.strip() != reasoning.strip():
+            continue
+        if len(answer.strip()) < _PROMOTED_THOUGHT_MIN_CHARS:
+            continue
+        if out is None:
+            out = list(messages)
+        out[index] = {**message, "content": ""}
+    return messages if out is None else out
 
 
 def _ends_inside_quote(text: str) -> bool:
@@ -4437,6 +4506,10 @@ _SPILLED_MOE_CTX_SHARE = 0.25
 
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
 _APPLE_AUTO_CTX = 65536
+
+# CPU-only Auto may go past _APPLE_AUTO_CTX toward the native window while weights + KV + compute stay
+# within this share of total RAM (the rest is the OS, the prompt cache and other apps).
+_CPU_AUTO_RAM_SHARE = 0.5
 
 # Must stay >= fit search floor or the Auto re-check flips --fit off (test pins it). amd-smi vs HIP VRAM totals differing over 10% are different scopes.
 _AMD_SMI_TOTAL_TOLERANCE = 0.10
@@ -9108,7 +9181,7 @@ _DEVICE_VISIBILITY_ENV = (
 )
 
 # No internal spaces in the id excludes ggml_cuda_init's '  Device 0:' lines.
-_LISTED_DEVICE_RE = re.compile(r"^\s+(\S+):\s")
+_LISTED_DEVICE_RE = re.compile(r"^\s+(\S+):\s(.*)$")
 _LIST_DEVICES_HEADER = "Available devices:"
 
 
@@ -9127,8 +9200,8 @@ class _ExitedProcess:
         return self.returncode
 
 
-def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
-    """Only lines below the header count: backend init logging above it also has colons."""
+def _listed_device_rows(text: Optional[str]) -> Optional[list[tuple[str, str]]]:
+    """(id, description) rows below the header: backend init logging above it also has colons."""
     if not text:
         return None
     lines = text.splitlines()
@@ -9138,7 +9211,7 @@ def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
     else:
         # No header: an old build or unreadable output, neither of which is evidence.
         return None
-    devices = []
+    rows = []
     for line in lines[index + 1 :]:
         if not line.strip():
             continue
@@ -9146,8 +9219,19 @@ def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
             break  # dedent ends the block
         match = _LISTED_DEVICE_RE.match(line)
         if match:
-            devices.append(match.group(1))
-    return devices
+            rows.append((match.group(1), match.group(2)))
+    return rows
+
+
+def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
+    rows = _listed_device_rows(text)
+    return None if rows is None else [ident for ident, _ in rows]
+
+
+# Software rasterizers llama.cpp's Vulkan backend may list; never a GPU for Auto sizing.
+_SOFTWARE_GPU_NAME_RE = re.compile(
+    r"llvmpipe|lavapipe|swiftshader|microsoft basic render", re.IGNORECASE
+)
 
 
 # Exact or versioned soname: a prefix match also hit 'ggml-cuda.dll.disabled'.
@@ -10622,6 +10706,24 @@ class LlamaCppBackend:
                 getattr(self, "_architecture", None), {"reasoning_effort": effort}
             )
         return {"enable_thinking": enable_thinking}
+
+    def _without_promoted_thought_echo(
+        self, messages: list[dict], preserve_thinking: Optional[bool]
+    ) -> list[dict]:
+        """Only where the template replays past thinking; elsewhere the copy is the model's only record of it."""
+        replays = (
+            preserve_thinking
+            if preserve_thinking is not None
+            else getattr(self, "_preserve_thinking_default", False)
+        )
+        if not (getattr(self, "_supports_preserve_thinking", False) and replays):
+            return messages
+        template = getattr(self, "_chat_template_override", None) or getattr(
+            self, "_chat_template", None
+        )
+        if not template or not _template_replays_past_thought(template, True):
+            return messages
+        return _drop_promoted_thought_echo(messages)
 
     def _replay_preserve_thinking(
         self,
@@ -13458,6 +13560,13 @@ class LlamaCppBackend:
     def _run_list_devices(
         binary: str, env: Optional[Mapping[str, str]] = None
     ) -> Optional[list[str]]:
+        rows = LlamaCppBackend._run_list_device_rows(binary, env)
+        return None if rows is None else [ident for ident, _ in rows]
+
+    @staticmethod
+    def _run_list_device_rows(
+        binary: str, env: Optional[Mapping[str, str]] = None
+    ) -> Optional[list[tuple[str, str]]]:
         """``--list-devices`` once, parsed. The flag prints and exits, so this leaves no
         server behind; it is on the argv denylist for that reason, which does not apply
         to Unsloth calling it deliberately."""
@@ -13492,7 +13601,7 @@ class LlamaCppBackend:
         if result.returncode != 0:
             logger.debug(f"llama-server --list-devices exited {result.returncode}")
             return None
-        return _parse_listed_devices(result.stdout)
+        return _listed_device_rows(result.stdout)
 
     @staticmethod
     def _is_vulkan_backend(binary: Optional[str] = None) -> bool:
@@ -17042,6 +17151,46 @@ class LlamaCppBackend:
 
     _ARGV_MODEL = frozenset({"-m", "--model"})
     _ARGV_RPC = frozenset({"--rpc"})
+
+    # Vulkan-only builds whose --list-devices ran and named no hardware GPU, keyed by binary stamp.
+    _vulkan_no_gpu_verdicts: dict[str, tuple] = {}
+
+    @staticmethod
+    def _vulkan_only_build_lists_no_gpu(
+        binary: Optional[str] = None, env: Optional[Mapping[str, str]] = None
+    ) -> bool:
+        """Vulkan-only build whose --list-devices names no hardware GPU: a CPU host for Auto sizing. A failed probe answers False, so a real GPU keeps the unsized launch."""
+        binary = binary or LlamaCppBackend._find_llama_server_binary()
+        if not binary:
+            return False
+        source = os.environ if env is None else env
+        if any(
+            str(source.get(k, "") or "").strip()
+            for k in ("GGML_BACKEND_PATH", "GGML_VK_VISIBLE_DEVICES")
+        ):
+            return False
+        try:
+            resolved = _resolve_llama_binary(binary)
+            files = tuple(path.name for path in resolved.parent.iterdir() if path.is_file())
+        except OSError:
+            return False
+        gpu_libs = [name for name in files if _GGML_GPU_BACKEND_RE.match(name)]
+        if not gpu_libs or any("vulkan" not in name.lower() for name in gpu_libs):
+            return False
+        key = str(resolved)
+        stamp = LlamaCppBackend._binary_stamp(resolved)
+        cached = LlamaCppBackend._vulkan_no_gpu_verdicts.get(key)
+        if cached is not None and stamp and cached[0] == stamp:
+            return cached[1]
+        # Launch env, so a probe that cannot load the Vulkan lib does not read as no GPU.
+        rows = LlamaCppBackend._run_list_device_rows(binary, env)
+        verdict = rows is not None and not any(
+            ident.lower().startswith("vulkan") and not _SOFTWARE_GPU_NAME_RE.search(name)
+            for ident, name in rows
+        )
+        if stamp and rows is not None:
+            LlamaCppBackend._vulkan_no_gpu_verdicts[key] = (stamp, verdict)
+        return verdict
 
     @staticmethod
     def _binary_ships_no_gpu_backend(
@@ -31273,14 +31422,23 @@ class LlamaCppBackend:
 
                     elif (
                         not explicit_ctx
-                        and gpu_memory_mode != "manual"
+                        # The paravirtual Metal pin rewrites Auto to manual/0; Intel macOS VMs reach only this branch.
+                        and (
+                            gpu_memory_mode != "manual"
+                            or (_paravirtual_cpu_forced and not _caller_owns_budget)
+                        )
                         and effective_ctx > 0
-                        and (_arch_gate_forced_cpu or self._binary_ships_no_gpu_backend(binary))
+                        and (
+                            _arch_gate_forced_cpu
+                            or self._binary_ships_no_gpu_backend(binary)
+                            or self._vulkan_only_build_lists_no_gpu(binary)
+                        )
                         and not (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
                         and not str(os.environ.get("LLAMA_ARG_RPC", "")).strip()
                     ):
                         # -c is emitted, so --fit cannot shrink it to host RAM. An empty probe is not
                         # CPU-only (SYCL is never probed), and --rpc places KV on remote devices.
+                        _cpu_native_ctx = effective_ctx
                         effective_ctx = min(
                             effective_ctx,
                             _APPLE_AUTO_CTX if self._can_estimate_kv() else _FIT_MIN_CTX,
@@ -31288,28 +31446,48 @@ class LlamaCppBackend:
                         _host_avail_mib = self._available_system_memory_mib()
                         if _host_avail_mib is not None:
                             _host_budget_mib = _host_avail_mib - _HOST_RAM_HEADROOM_MIB
-                            effective_ctx = self._fit_context_to_vram(
-                                effective_ctx,
-                                _host_budget_mib,
-                                model_size_fit,
-                                cache_type_kv,
-                                min_ctx = _FIT_MIN_CTX,
-                                swa_full = swa_full,
-                                n_parallel = n_parallel,
-                                kv_unified = planned_kv_unified,
-                                n_ubatch = _effective_ubatch,
-                                flash_attn = planned_flash_attn,
-                                mtp_engaged = _mtp_reserves_gpu,
-                                mtp_overhead_fn = mtp_overhead_fn,
-                                compute_ctx_bytes_fn = _cc_bytes,
-                                budget_frac = 1.0,
-                                pooled = True,
-                                total_mib = None,
-                                ctx_checkpoints = _fit_ctx_checkpoints,
-                            )
+
+                            def _fit_host(ctx, budget_mib):
+                                return self._fit_context_to_vram(
+                                    ctx,
+                                    budget_mib,
+                                    model_size_fit,
+                                    cache_type_kv,
+                                    min_ctx = _FIT_MIN_CTX,
+                                    swa_full = swa_full,
+                                    n_parallel = n_parallel,
+                                    kv_unified = planned_kv_unified,
+                                    n_ubatch = _effective_ubatch,
+                                    flash_attn = planned_flash_attn,
+                                    mtp_engaged = _mtp_reserves_gpu,
+                                    mtp_overhead_fn = mtp_overhead_fn,
+                                    compute_ctx_bytes_fn = _cc_bytes,
+                                    budget_frac = 1.0,
+                                    pooled = True,
+                                    total_mib = None,
+                                    ctx_checkpoints = _fit_ctx_checkpoints,
+                                )
+
+                            effective_ctx = _fit_host(effective_ctx, _host_budget_mib)
                             # Weights over budget come back unfitted at the requested size.
                             if model_size_fit >= _host_budget_mib * 1024 * 1024:
                                 effective_ctx = min(effective_ctx, _FIT_MIN_CTX)
+                            # Past the 65536 floor only while weights + KV + compute fit a share of total RAM.
+                            _host_total_mib = self._host_memory_capacity_mib()
+                            if (
+                                self._can_estimate_kv()
+                                and _cpu_native_ctx > effective_ctx
+                                and effective_ctx >= _APPLE_AUTO_CTX
+                                and _host_total_mib
+                            ):
+                                _share_budget_mib = min(
+                                    _host_budget_mib, int(_host_total_mib * _CPU_AUTO_RAM_SHARE)
+                                )
+                                if model_size_fit < _share_budget_mib * 1024 * 1024:
+                                    effective_ctx = max(
+                                        effective_ctx,
+                                        _fit_host(_cpu_native_ctx, _share_budget_mib),
+                                    )
 
                     # Prefer fewer serving slots on GPU over --fit on offload: extra --parallel
                     # slots past the pin budget make llama-server offload layers to host, collapsing
@@ -42468,6 +42646,7 @@ class LlamaCppBackend:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
             )
+        messages = self._without_promoted_thought_echo(messages, preserve_thinking)
 
         from core.inference.chat_template_helpers import (
             neutralize_control_markup_in_messages,
@@ -43125,6 +43304,7 @@ class LlamaCppBackend:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
             )
+        messages = self._without_promoted_thought_echo(messages, preserve_thinking)
         from core.inference.tool_stream_exec import (
             accepts_kwarg,
             accepts_output_callback,

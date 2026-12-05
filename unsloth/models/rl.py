@@ -4055,7 +4055,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "if _unsloth_flash_adamw: optim = 'adamw_torch'\n"
             "_unsloth_adamw_4bit = str(getattr(optim, 'value', optim)).strip().lower() == 'adamw_4bit_unsloth'\n"
             "if _unsloth_adamw_4bit: optim = 'adamw_torch'\n"
-            "_unsloth_muon = str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
+            "_unsloth_muon_8bit = str(getattr(optim, 'value', optim)).strip().lower() == 'muon_8bit'\n"
+            "_unsloth_muon = _unsloth_muon_8bit or str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
             "if _unsloth_muon: optim = 'adamw_torch'\n"
         )
 
@@ -4374,7 +4375,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "            unmark_adamw_4bit(self)\n"
             "        from unsloth.optimizers.muon import is_muon_marked, mark_muon, unmark_muon\n"
             "        if _unsloth_muon or is_muon_marked(self):\n"
-            "            mark_muon(self)\n"
+            "            mark_muon(self, eight_bit = _unsloth_muon_8bit)\n"
             "        else:\n"
             "            unmark_muon(self)\n"
         )
@@ -7184,10 +7185,30 @@ def _async_distill_fast_head(hidden, weight):
     )
 
 
+def _async_distill_autocast_available(device_type):
+    available = getattr(getattr(torch.amp, "autocast_mode", None), "is_autocast_available", None)
+    if available is None:
+        return True
+    try:
+        return bool(available(device_type))
+    except Exception:
+        return False
+
+
+# Read outside compile: torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available (a graph break, and a
+# fullgraph error), so a compiled head reads this table instead.
+_ASYNC_DISTILL_AUTOCAST_AVAILABLE = {
+    device_type: _async_distill_autocast_available(device_type)
+    for device_type in ("cpu", "cuda", "xpu", "mps", "hpu", "meta")
+}
+
+
 def _async_distill_autocast_off(device_type):
     # meta (shape-only runs) and other devices without autocast refuse an autocast context, even a disabled one.
-    available = getattr(getattr(torch.amp, "autocast_mode", None), "is_autocast_available", None)
-    if available is not None and not available(device_type):
+    available = _ASYNC_DISTILL_AUTOCAST_AVAILABLE.get(device_type)
+    if available is None:
+        available = _async_distill_autocast_available(device_type)
+    if not available:
         return contextlib.nullcontext()
     return torch.autocast(device_type = device_type, enabled = False)
 

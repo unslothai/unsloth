@@ -581,6 +581,9 @@ def _fused_ok(
         return False
     if A.dtype == torch.bfloat16 and _device_capability(index) < (8, 0):
         return False
+    # Triton < 3.4 cannot assemble the fused kernels for sm75 (3.3: "Unsupported conversion from f16 to f16").
+    if _FUSED_OLD_TRITON and _device_capability(index) < (8, 0):
+        return False
     return (
         packed.device == A.device
         and scale.device == A.device
@@ -820,6 +823,7 @@ _GEMV_CFG = {
 
 # Triton < 3.3 spills registers on the 4x4x512 tile (BK halved), which loses to main's route past 4 rows on T4.
 _GEMV_OLD_TRITON = tuple(int(v) for v in triton.__version__.split(".")[:2] if v.isdigit()) < (3, 3)
+_FUSED_OLD_TRITON = tuple(int(v) for v in triton.__version__.split(".")[:2] if v.isdigit()) < (3, 4)
 _GEMV_OLD_TRITON_MAX_ROWS = 4
 
 
@@ -831,6 +835,24 @@ def _gemv_config(M, device):
     if _GEMV_OLD_TRITON and ROWS * BN * BK > 4096:
         BK //= 2
     return ROWS, BN, BK, warps
+
+
+# CUDA 701, 209, 218, 222: refused before the kernel ran, context healthy, so fall back like a compile error.
+_GEMV_LAUNCH_REFUSED = (
+    "too many resources requested for launch",
+    "no kernel image is available",
+    "PTX JIT compilation failed",
+    "unsupported toolchain",
+)
+
+
+def _gemv_error_is_fatal(error):
+    message = str(error)
+    if "out of memory" in message.lower():
+        return True
+    if "Triton Error [CUDA]" in message or "CUDA error" in message:
+        return not any(refused in message for refused in _GEMV_LAUNCH_REFUSED)
+    return False
 
 
 def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
@@ -868,12 +890,7 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
             raise
         # A driver error (Triton's launcher raises "Triton Error [CUDA]: ...", out of memory or a sticky fault)
         # is not a reason to materialize the dense weight: raise it, as a typed out-of-memory error is.
-        message = str(error)
-        if (
-            "Triton Error [CUDA]" in message
-            or "CUDA error" in message
-            or "out of memory" in message.lower()
-        ):
+        if _gemv_error_is_fatal(error):
             raise
         # Triton compile / resource errors raise before launch: keep main's route for this device, dtype and tile.
         _GEMV_BROKEN.add(_gemv_key(X2, *key))
