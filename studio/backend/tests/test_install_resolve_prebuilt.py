@@ -4338,3 +4338,14 @@ def test_krackan_point_beside_a_discrete_card_stays_on_rocm(amd_vulkan_icd):
         windows = False, rocm_gfx_target = "gfx1152", rocm_gfx_targets = ["gfx1152", "gfx1201"]
     )
     assert ilp._should_prefer_vulkan_for_amd_igpu(host) is False
+
+
+@pytest.mark.parametrize("gfx", ["gfx1152", "gfx1153"])
+def test_krackan_point_windows_keeps_the_no_hip_cpu_tail(gfx, amd_vulkan_icd):
+    # No Windows HIP bundle covers these, so a failed Vulkan install falls to CPU as on main.
+    host = _windows_amd_host(rocm_gfx_target = gfx, rocm_gfx_targets = [gfx])
+    route = ilp.route_backend_request(
+        backend = None, published_repo = FORK, published_release_tag = "pin", host = host
+    )
+    assert route.host.has_rocm is False
+    assert route.rocm_fallback_host is None
