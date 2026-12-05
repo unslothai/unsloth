@@ -15,16 +15,21 @@ import uuid
 from collections import OrderedDict
 from typing import Any, Optional, Union
 
+from core.inference.stream_errors import stopping_word_from_chunk
 from core.inference.tool_loop_controller import is_tool_error
 
 
-def openai_finish_to_anthropic_stop(finish_reason, had_tool_calls = False) -> str:
+def openai_finish_to_anthropic_stop(
+    finish_reason,
+    had_tool_calls = False,
+    stop_sequence = None,
+) -> str:
     """Maps finish_reason to stop_reason: length to max_tokens (truncation wins over tool use), tool_calls to tool_use, stop_sequence kept, else end_turn"""
     if finish_reason == "length":
         return "max_tokens"
     if finish_reason == "tool_calls" or had_tool_calls:
         return "tool_use"
-    if finish_reason == "stop_sequence":
+    if finish_reason == "stop_sequence" or stop_sequence:
         return "stop_sequence"
     # "stop", None, and any unknown value collapse to end_turn.
     return "end_turn"
@@ -840,7 +845,7 @@ class AnthropicStreamEmitter:
                     "type": "message_delta",
                     "delta": {
                         "stop_reason": stop_reason,
-                        "stop_sequence": stop_sequence,
+                        "stop_sequence": stop_sequence if stop_reason == "stop_sequence" else None,
                     },
                     "usage": _message_delta_usage(self._usage),
                 },
@@ -1241,6 +1246,8 @@ class AnthropicPassthroughEmitter:
         usage = chunk.get("usage")
         if usage:
             self._usage = usage
+        if "__verbose" in chunk:
+            self._stop_sequence = stopping_word_from_chunk(chunk)
 
         choices = chunk.get("choices") or []
         if not choices:
@@ -1352,7 +1359,9 @@ class AnthropicPassthroughEmitter:
                 )
 
         if finish_reason:
-            self._stop_reason = openai_finish_to_anthropic_stop(finish_reason)
+            self._stop_reason = openai_finish_to_anthropic_stop(
+                finish_reason, stop_sequence = self._stop_sequence
+            )
 
         return events
 
@@ -1380,7 +1389,9 @@ class AnthropicPassthroughEmitter:
                     "type": "message_delta",
                     "delta": {
                         "stop_reason": self._stop_reason,
-                        "stop_sequence": self._stop_sequence,
+                        "stop_sequence": (
+                            self._stop_sequence if self._stop_reason == "stop_sequence" else None
+                        ),
                     },
                     "usage": _message_delta_usage(self._usage),
                 },
