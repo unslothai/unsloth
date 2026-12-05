@@ -501,7 +501,15 @@ _BATCH_MEMBER_FIELDS = frozenset(
         "packing",
     }
 )
-_BATCH_OPTIMIZERS = ("adamw_8bit", "adamw_torch", "muon")
+# Optimizers multi_lora_trainer.create_optimizer builds with one parameter group per member.
+_BATCH_OPTIMIZERS = (
+    "adamw_8bit",
+    "adamw_bnb_8bit",
+    "adamw_torch",
+    "adamw_torch_fused",
+    "adamw_4bit_unsloth",
+    "muon",
+)
 _BATCH_MAX_DEFAULT = 4
 
 
