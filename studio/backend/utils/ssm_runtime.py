@@ -931,11 +931,29 @@ def _model_type_uses_causal_conv1d(model_type: str) -> bool:
     )
 
 
+def rocm_mamba2_needs_triton_wheel(kernels: "SsmKernels") -> bool:
+    """A Mamba-2 load that cannot run without mamba_ssm, on a ROCm torch with Triton and no hipcc:
+    no ROCm wheel and no source build, so the extension-free wheel (Triton kernels only) instead of
+    a failed load. Its code then runs the mixer's torch path, with no causal-conv1d."""
+    if not (kernels.mamba_ssm and kernels.mamba_ssm_fatal):
+        return False
+    ssm_types = {t for t in kernels.model_types if t in SSM_MODEL_TYPES}
+    if not ssm_types or not ssm_types <= MAMBA2_TRITON_MODEL_TYPES:
+        return False
+    if os.environ.get("UNSLOTH_MAMBA_CUDA_KERNELS", "0") == "1":
+        return False
+    if sys.platform == "win32" or importlib.util.find_spec("triton") is None:
+        return False
+    return _kernel_backend(_torch_env()) == "hip" and not shutil.which("hipcc")
+
+
 def mamba2_runs_on_triton(kernels: "SsmKernels") -> bool:
     """True when this load can take the extension-free mamba_ssm wheel and skip causal-conv1d: a
     config-resolved Mamba-2 family on a CUDA torch with Triton, transformers >= 5.15 and a zoo with
     the Triton drop-ins. Never for a load whose own code needs mamba_ssm (``mamba_ssm_fatal``) or a
-    name-only guess."""
+    name-only guess, except :func:`rocm_mamba2_needs_triton_wheel`."""
+    if rocm_mamba2_needs_triton_wheel(kernels):
+        return True
     if not kernels.mamba_ssm or kernels.mamba_ssm_fatal or kernels.remote_code_used:
         return False
     ssm_types = {t for t in kernels.model_types if t in SSM_MODEL_TYPES}
@@ -1456,13 +1474,14 @@ def ensure_ssm_runtime(
     ):
         if mamba_ssm_fatal:
             # No torch path: no install helps on CPU/XPU; name what's missing, not the network.
-            if _kernel_backend(_torch_env()) is None:
+            env = _torch_env()
+            backend = _kernel_backend(env)
+            if backend is None:
                 raise RuntimeError(
                     "This Mamba model requires mamba-ssm, which needs a CUDA or ROCm torch build."
                 )
-            raise RuntimeError(
-                f"Could not install mamba-ssm, required by this Mamba model. {offline_hint}"
-            )
+            hint = _rocm_mamba_ssm_hint(env) if backend == "hip" else offline_hint
+            raise RuntimeError(f"Could not install mamba-ssm, required by this Mamba model. {hint}")
         if mamba_ssm_required:
             _emit(
                 status_cb,
@@ -1472,6 +1491,28 @@ def ensure_ssm_runtime(
         else:
             _emit(status_cb, "mamba-ssm is not available; continuing on the model's torch path.")
     return installed
+
+
+def _rocm_mamba_ssm_hint(env: dict[str, str] | None) -> str:
+    """ROCm has no prebuilt mamba-ssm, so install-kernels cannot help: name what the source build lacked."""
+    if (
+        sys.platform == "win32"
+        or is_windows_wheel_env(env)
+        or not pinned_source_build_supported(env)
+    ):
+        return "ROCm has no prebuilt mamba-ssm and it cannot be built from source here; load a GGUF of the model instead."
+    from utils.utils import package_installs_offline
+
+    if not shutil.which("hipcc"):
+        why = "hipcc was not found on PATH"
+    elif package_installs_offline():
+        why = "this machine is offline"
+    else:
+        why = "the build failed (the Unsloth Studio log has the compiler output)"
+    return (
+        "ROCm has no prebuilt mamba-ssm, so it is built from source, which needs hipcc from the "
+        f"ROCm HIP SDK; {why}. Install the ROCm HIP SDK and reload, or load a GGUF of the model instead."
+    )
 
 
 def _mamba_ssm_floor_reason() -> str | None:
