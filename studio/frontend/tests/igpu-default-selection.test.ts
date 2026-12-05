@@ -346,6 +346,30 @@ test("fit capacity counts only the cards each engine can run", () => {
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 63.72);
 });
 
+test("an excluded shared-memory GPU's pool stays in the host RAM budget", () => {
+  const gpu = {
+    available: true,
+    backend: "rocm",
+    devices: [
+      { index: 0, index_kind: "physical", visible_ordinal: 0, ...R9700 },
+      { index: 1, index_kind: "physical", visible_ordinal: 1, ...IGPU_SHARED },
+    ],
+  };
+  const memory = { available_gb: 50, total_gb: 64 };
+  snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu, memory };
+  // Counted as GPU capacity, so its host-backed share leaves the RAM budget.
+  assert.equal(hooks.useInferenceGpuInfo().systemRamAvailableGb, 15.74);
+  gpu.devices[1] = {
+    ...gpu.devices[1],
+    no_llama_kernels: true,
+    no_torch_kernels: true,
+  } as (typeof gpu.devices)[number];
+  for (const info of [hooks.useGpuInfo(), hooks.useInferenceGpuInfo()]) {
+    assert.equal(info.memoryTotalGb, 31.86);
+    assert.equal(info.systemRamAvailableGb, 50);
+  }
+});
+
 test("training capacity keeps a shared-memory GPU torch can run", () => {
   // Training's auto-select adds it once the discrete card alone is too small, so its fit must count it.
   const gpu = {

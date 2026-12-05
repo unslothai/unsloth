@@ -212,7 +212,6 @@ function toGpuInfo(
     return { ...DEFAULT_GPU, ...base, budgetKnown: data !== null };
   }
   // Capacity counts only cards this view's engine can run: llama.cpp for GGUF, torch otherwise.
-  // RAM math below still sees every device, since a shared pool is host RAM either way.
   const runnable = devices.filter((device) =>
     source === "inference_gpu"
       ? device.no_llama_kernels !== true
@@ -222,10 +221,11 @@ function toGpuInfo(
   const loadDevice = pickLoadDevice(runnable);
   return {
     ...base,
-    // Raw: folding first collapsed multi-socket unified pools into one.
+    // Raw rows (folding first collapsed multi-socket pools), and only cards counted as capacity:
+    // an excluded card's shared pool stays in the host RAM budget.
     systemRamAvailableGb: systemRamAvailableOutsideSharedPoolGb(
       base.systemRamAvailableGb,
-      gpuSharedHostMemoryGb(devices),
+      gpuSharedHostMemoryGb(runnable),
     ),
     sharedMemory: memoryTotals.shared > 0 && memoryTotals.dedicated === 0,
     // some(), unlike sharedMemory: one unified part already stops the total being a VRAM ceiling.
