@@ -832,3 +832,82 @@ def test_a_combined_adapter_head_is_not_split_into_sidecars(save_module, tmp_pat
     model.save_pretrained(str(tmp_path / "single"))
     assert (tmp_path / "single" / "task" / "mtp_head.safetensors").is_file()
     assert not (tmp_path / "single" / "mtp_head.safetensors").exists()
+
+
+def _write_bare_adapter_head(model, directory):
+    path = Path(directory) / "mtp_head.safetensors"
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_bytes(b"h")
+    return True
+
+
+def test_plain_save_push_qualifies_a_bare_directory_repo_id(tmp_path, monkeypatch):
+    import huggingface_hub
+    import torch
+
+    uploads = []
+
+    class Api:
+        def __init__(self, token = None):
+            pass
+
+        def whoami(self):
+            return {"name": "alice"}
+
+        def upload_folder(self, **kwargs):
+            uploads.append(kwargs)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    import unsloth.save as save
+
+    monkeypatch.setattr(save, "_save_mtp_head_beside_adapter", _write_bare_adapter_head)
+    model, _ = _wrapped_adapter(torch)
+    model.save_pretrained(str(tmp_path / "my-model"), push_to_hub = True)
+    assert uploads[0]["repo_id"] == "alice/my-model"
+
+
+def test_plain_save_push_qualifies_repo_id_and_forwards_revision(tmp_path, monkeypatch):
+    import huggingface_hub
+    import torch
+
+    uploads = []
+
+    class Api:
+        def __init__(self, token = None):
+            pass
+
+        def whoami(self):
+            return {"name": "alice"}
+
+        def upload_folder(self, **kwargs):
+            uploads.append(kwargs)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    import unsloth.save as save
+
+    monkeypatch.setattr(save, "_save_mtp_head_beside_adapter", _write_bare_adapter_head)
+    model, _ = _wrapped_adapter(torch)
+    model.save_pretrained(
+        str(tmp_path), push_to_hub = True, repo_id = "my-model", revision = "exp"
+    )
+    assert uploads[0]["repo_id"] == "alice/my-model"
+    assert uploads[0]["revision"] == "exp"
+
+
+def test_attach_saved_mtp_head_accepts_path_objects(tmp_path, monkeypatch):
+    from unsloth.models import speculative
+
+    model = object()
+    assert speculative.attach_saved_mtp_head(model, tmp_path / "missing") is None
+
+    head_dir = tmp_path / "head"
+    head_dir.mkdir()
+    (head_dir / "mtp_head.safetensors").write_bytes(b"h")
+    calls = []
+    monkeypatch.setattr(
+        speculative,
+        "get_mtp_head",
+        lambda model, source: calls.append(source) or "head",
+    )
+    assert speculative.attach_saved_mtp_head(model, Path(head_dir)) == "head"
+    assert calls == [str(head_dir)]
