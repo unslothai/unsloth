@@ -274,10 +274,8 @@ def _block_size_tag(t):
 
 
 def _one_column_block_grid(weight, scale):
-    """[b0, b1] when `scale` is a block grid of `weight` (stored layout) with one column, i.e. in_features <= b1:
-    a (ceil(out / b0), 1) scale that the (out, 1) rowwise check would take for per-row scales. Block size from
-    the scale or the weight, else 128 x 128 like the block kernels. Untagged, a scale as long as the weight's
-    columns stays the per-column (transposed per-row) reading it had before. None otherwise."""
+    """[b0, b1] if `scale` is a (ceil(out / b0), 1) block grid of `weight` (in_features <= b1), else None.
+    Untagged, a scale as long as the weight's columns keeps the transposed per-row reading."""
     if scale.ndim != 2 or scale.shape[1] != 1 or scale.numel() == 1 or weight.dim() != 2:
         return None
     tag = _block_size_tag(scale) or _block_size_tag(weight)
@@ -390,9 +388,9 @@ def weight_dequant(
         return _scale_mul(x, s.view(1, 1), dtype)
     # Block scales with one column (in_features <= block_size[1]), not per-row scales.
     elif (block := _one_column_block_grid(x, s)) is not None:
-        if x.device.type == "cpu":  # host-resident weight (offload / export): no Triton launch
+        if x.device.type == "cpu":
             if s.dtype not in (torch.float32, torch.float16, torch.bfloat16):
-                s = s.to(torch.float32)  # e8m0 scales: float8 types do not promote
+                s = s.to(torch.float32)  # float8 (e8m0) scales do not promote
             return _torch_blockwise_dequant(x, s, block, dtype)
         return _blockwise_weight_dequant_any_shape(x, s, block, dtype)
     # Row quantized weight: scale shape is (m, 1) or (n, 1)
@@ -3020,9 +3018,7 @@ def fp8_linear(
     # Transposed block view (LoRA_MLP backward's downW.t()): the block kernel re-orients rectangular scale grids
     # from the shapes, but a square grid (or non-square blocks) is ambiguous, so dequantize the stored layout.
     transposed = _is_transposed_view(weight)
-    # Block scales with one column (in_features <= block_size[1]) are not per-row scales. Such a layer is small
-    # (in_features <= 128): dequantize with the resolved block size and matmul, in either orientation (the block
-    # kernels read the block size off the tensor, which a view does not carry).
+    # One-column block grid (in_features <= block): dequantize with the resolved block size, since a view drops it.
     stored = weight.t() if transposed else weight
     one_column = _one_column_block_grid(stored, weight_scale)
     if one_column is not None:

@@ -563,8 +563,7 @@ def get_lora_parameters(proj):
                 W_quant = getattr(base_layer, "weight_scale", None)
 
     if getattr(base_layer, "quant_method", None) == "fp8" or (
-        # transformers' FP8Linear keeps block_size on the module only: carry it, so a one-column block grid is
-        # not read as per-row scales.
+        # FP8Linear keeps block_size on the module: carry it so a one-column grid is not read as per-row.
         W.dtype in _FP8_WEIGHT_DTYPES
         and getattr(base_layer, "block_size", None) is not None
         and getattr(W_quant, "ndim", 0) == 2
@@ -637,8 +636,7 @@ def get_lora_parameters_bias(proj):
                 W_quant = getattr(base_layer, "weight_scale", None)
 
     if getattr(base_layer, "quant_method", None) == "fp8" or (
-        # transformers' FP8Linear keeps block_size on the module only: carry it, so a one-column block grid is
-        # not read as per-row scales.
+        # FP8Linear keeps block_size on the module: carry it so a one-column grid is not read as per-row.
         W.dtype in _FP8_WEIGHT_DTYPES
         and getattr(base_layer, "block_size", None) is not None
         and getattr(W_quant, "ndim", 0) == 2
