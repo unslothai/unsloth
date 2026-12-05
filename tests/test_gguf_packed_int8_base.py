@@ -392,3 +392,23 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
     forced = _packed_linear(prepared = False)
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(forced)])) == 1
+
+
+@pytest.mark.parametrize(
+    "capability, geforce, ok",
+    [
+        ((8, 9), False, True),
+        ((8, 9), True, True),
+        ((8, 6), True, True),
+        ((8, 6), False, False),
+        ((8, 0), True, False),
+        ((12, 0), True, False),
+        ((7, 5), True, False),
+    ],
+)
+def test_auto_classes(monkeypatch, capability, geforce, ok):
+    from unsloth.models import float8_training
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    monkeypatch.setattr(float8_training, "_is_geforce", lambda index: geforce)
+    assert gp._gguf_int8_auto_class_ok("cuda:0") is ok
