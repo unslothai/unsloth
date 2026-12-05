@@ -37,6 +37,8 @@ MOE_ARCHS = {
         {"output_router_logits": False, "router_aux_loss_coef": 0.0},
     ),
 }
+# Every arch a case can build; ranks read configs offline, so _prefetch_configs must cache all of them.
+ALL_ARCHS = {**ARCHS, **MOE_ARCHS}
 _LOCAL_CONFIG = False
 N_LAYERS = 6
 STEPS = 3
@@ -183,7 +185,7 @@ def _case_compose(
     from torch.distributed.device_mesh import init_device_mesh
 
     native = _native()
-    repo, overrides = {**ARCHS, **MOE_ARCHS}[arch]
+    repo, overrides = ALL_ARCHS[arch]
     names = tuple(dims)
     mesh = init_device_mesh("cpu", tuple(dims.values()), mesh_dim_names = names)
     dp = dims.get("dp", 1)
@@ -451,7 +453,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
 @functools.lru_cache(maxsize = 1)
 def _prefetch_configs():
     from transformers import AutoConfig
-    for repo, _ in ARCHS.values():
+    for repo, _ in ALL_ARCHS.values():
         AutoConfig.from_pretrained(repo)
 
 
@@ -580,6 +582,18 @@ def test_pp2_x_fsdp2_dp2_matches_one_process(arch):
         grad_rel = GRAD_ATOL_REL[arch],
         l2_rel = GRAD_L2_REL[arch],
     )
+
+
+def test_prefetch_caches_every_arch_a_rank_can_build(monkeypatch):
+    """Ranks load configs with local_files_only: an arch the parent never fetched fails on a fresh HF cache."""
+    import transformers
+
+    fetched = []
+    monkeypatch.setattr(
+        transformers.AutoConfig, "from_pretrained", lambda repo, **kw: fetched.append(repo)
+    )
+    _prefetch_configs.__wrapped__()
+    assert sorted(fetched) == sorted(repo for repo, _ in ALL_ARCHS.values())
 
 
 def test_pp2_x_fsdp2_dp2_moe_with_aux_off_matches_one_process():

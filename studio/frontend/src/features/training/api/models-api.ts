@@ -38,6 +38,9 @@ interface BackendTrainingDefaults {
   offload_vram_gb?: number | null;
   offload_vram_gb_per_device?: Record<string, number | null> | (number | null)[] | null;
   prefetch_depth?: number | "auto";
+  gguf_int8_base?: string;
+  offload_optimizer_state?: boolean;
+  async_checkpoint?: boolean;
   vision_image_size?: number | string | null;
   packing?: boolean;
   train_on_completions?: boolean;

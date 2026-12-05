@@ -577,3 +577,212 @@ def test_the_raise_is_priced_at_the_loads_own_context(
     )
     _backend, cmd = _spilled_moe(tmp_path, n_ctx = n_ctx)
     assert placement._ubatch_values(cmd) == ubatch, cmd
+
+
+def _spilled_qwen4(tmp_path, **load_kwargs):
+    """_spilled_moe named Qwen4, so the any-spill cache and the spilled MTP floor apply."""
+    return _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF", **load_kwargs)
+
+
+def _spilled_arch(tmp_path, arch, model_identifier, **load_kwargs):
+    backend, gguf = placement._moe_backend(
+        tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = True
+    )
+    backend._context_length = 1048576
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
+    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._gguf_tensor_scan = lambda _path: (arch, dict(_TABLE_TENSORS), int(20 * GIB))
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(placement._CACHE_CAPS_ON)
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    cmd = placement._launch(
+        backend, gguf, model_identifier = model_identifier, n_ctx = 0, **load_kwargs
+    )["cmd"]
+    return backend, cmd
+
+
+def _mapped_load_ram_short(monkeypatch):
+    """RAM cannot hold the whole mapped load plus the server's growth either: no cache on mmap."""
+    real_fit = LlamaCppBackend._fit_derived_load_mode
+
+    def fit(self, **kw):
+        if kw.get("host_only_bytes", 0) >= lc._LLAMA_SERVER_HOST_MIB * MIB:
+            return None
+        return real_fit(self, **kw)
+
+    monkeypatch.setattr(LlamaCppBackend, "_fit_derived_load_mode", fit)
+
+
+def test_the_mmap_cache_drop_truth_table():
+    dropped = lc._moe_cache_dropped_by_mmap
+    assert dropped(None, None, [], {})
+    # Studio's own pinned load keeps the cache.
+    assert not dropped("none", None, [], {})
+    # A load mode named anywhere else decides at launch, as before.
+    assert not dropped(None, "none", [], {})
+    assert not dropped(None, None, ["--load-mode", "none"], {})
+    assert not dropped(None, None, [], {"LLAMA_ARG_LOAD_MODE": "none"})
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids = ["pinned", "mmap"])
+def test_a_cache_the_mmap_load_drops_is_never_priced(
+    tmp_path, _moe_cache_host, monkeypatch, pinned
+):
+    # Host RAM could pin the experts, but when the load stays memory-mapped (pinning would hold too
+    # much of the RAM) the cache is never launched: the micro-batch raise it would serve and the
+    # spilled MTP floor are priced without it, at the micro-batch that really launches.
+    placement._ubatch_sized_compute_buffer(monkeypatch, 2.0)
+    monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
+    shares = []
+    real_floor = lc._spill_mtp_below_floor
+    monkeypatch.setattr(
+        lc, "_spill_mtp_below_floor", lambda share: shares.append(share) or real_floor(share)
+    )
+    for sub in ("ref", "run"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, ref = _spilled_qwen4(tmp_path / "ref")
+    assert placement._ubatch_values(ref) == [], ref
+    ref_share = shares[-1]
+    assert ref_share is not None
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    if not pinned:
+        monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
+        # RAM still holds the experts pinned; only the mapped cache is off, so the drop decides.
+        monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
+    shares.clear()
+    _backend, cmd = _spilled_qwen4(tmp_path / "run")
+    if pinned:
+        assert placement._has_moe_cache(cmd), cmd
+        assert placement._ubatch_values(cmd) == ["2048"], cmd
+    else:
+        assert not placement._has_moe_cache(cmd), cmd
+        assert placement._ubatch_values(cmd) in ([], ["512"]), cmd
+        assert shares[-1] == pytest.approx(ref_share)
+
+
+@pytest.mark.parametrize("small_growth_fits", [True, False], ids = ["pins", "stays_mmap"])
+def test_qwen4_pins_only_together_with_the_expert_cache(
+    tmp_path, _moe_cache_host, monkeypatch, small_growth_fits
+):
+    # The default prompt cache makes pinning hold too much RAM; with the cache's own retry (table read
+    # lazily, smallest prompt cache) it fits, so the load is pinned for the cache and the prompt cache
+    # is capped to what keeps the pin within the safe share. Never pinned without the cache.
+    limit = 2 * GIB
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        return small_growth_fits and growth_bytes <= limit
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+    if not small_growth_fits:
+        _mapped_load_ram_short(monkeypatch)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    if small_growth_fits:
+        assert placement._has_moe_cache(cmd), cmd
+        assert _flag(cmd, "--load-mode") == "none", cmd
+        cache_mib = int(_flag(cmd, "--cache-ram"))
+        assert 0 <= cache_mib * MIB + lc._LLAMA_SERVER_HOST_MIB * MIB <= limit, cmd
+    else:
+        assert not placement._has_moe_cache(cmd), cmd
+        assert _flag(cmd, "--load-mode") != "none", cmd
+
+
+def test_the_expert_cache_pins_only_the_experts_the_fit_leaves_on_the_cpu():
+    host = lc._moe_cache_host_expert_bytes
+    assert host(20 * GIB, 8 * GIB) == 8 * GIB
+    # Capped at every expert, never negative, and every expert when the fit is unpriced.
+    assert host(20 * GIB, 30 * GIB) == 20 * GIB
+    assert host(20 * GIB, -1.0) == 0
+    assert host(20 * GIB, None) == 20 * GIB
+    assert host(0, 8 * GIB) == 0
+
+
+@pytest.mark.parametrize(
+    "arch, ident, pins",
+    [
+        ("gemma4", "unsloth/gemma-4-26B-A4B-it-GGUF", True),
+        ("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", False),
+    ],
+    ids = ["gemma4_pins", "unmeasured_stays_mmap"],
+)
+def test_measured_families_pin_for_the_expert_cache(
+    tmp_path, _moe_cache_host, monkeypatch, arch, ident, pins
+):
+    # A spilled gemma-4 left memory-mapped thrashes the page cache on a 12 GB card (4.4 to 6.9 tok/s
+    # against 56.5 pinned with the cache): like Qwen4 it is pinned for the expert cache when only the
+    # default prompt cache keeps the plain pin out. A family not measured keeps its plan.
+    limit = 2 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, fit_kwargs, growth_bytes, *, announce = True: growth_bytes <= limit,
+    )
+    backend, cmd = _spilled_arch(tmp_path, arch, ident)
+    if pins:
+        assert placement._has_moe_cache(cmd), cmd
+        assert _flag(cmd, "--load-mode") == "none", cmd
+    else:
+        assert _flag(cmd, "--load-mode") != "none", cmd
+    assert backend._moe_pins_for_cache(None) is pins
+
+
+@pytest.mark.parametrize("page_cache_holds", [True, False], ids = ["mapped_cache", "no_cache"])
+def test_a_refused_pin_keeps_the_expert_cache_on_a_mapped_load_ram_holds(
+    tmp_path, _moe_cache_host, monkeypatch, page_cache_holds
+):
+    # Pinning is refused at any growth (safe share of RAM). When RAM still holds the whole mapped
+    # load plus the server's baseline, the cache rides the memory-mapped load (no --load-mode none)
+    # with a prompt cache that keeps that true; when it does not, there is no cache, as before.
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
+    if not page_cache_holds:
+        _mapped_load_ram_short(monkeypatch)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    if page_cache_holds:
+        assert placement._has_moe_cache(cmd), cmd
+    else:
+        assert not placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize("gate", ["kill_switch", "rocm"])
+def test_the_mapped_expert_cache_stays_off_where_it_was_not_measured(
+    tmp_path, _moe_cache_host, monkeypatch, gate
+):
+    # The mapped cache was measured on CUDA only: UNSLOTH_MOE_CACHE_MMAP=off and a ROCm build
+    # keep the refused pin without the cache, as before.
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
+    if gate == "kill_switch":
+        monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
+    else:
+        monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "load_kwargs",
+    [{"cache_ram": 8192}, {"extra_args": ["--cache-ram", "8192"]}],
+    ids = ["request", "extras"],
+)
+def test_a_named_prompt_cache_is_priced_in_the_pin_for_the_expert_cache(
+    tmp_path, _moe_cache_host, monkeypatch, load_kwargs
+):
+    # Studio caps only a prompt cache it sizes itself: a named 8 GB one rides the pin in full, so the
+    # pin for the cache is refused and the cache rides the mapped load RAM still holds.
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, fit_kwargs, growth_bytes, *, announce = True: growth_bytes <= 2 * GIB,
+    )
+    _backend, cmd = _spilled_qwen4(tmp_path, **load_kwargs)
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert _flag(cmd, "--cache-ram") == "8192", cmd
+    assert placement._has_moe_cache(cmd), cmd

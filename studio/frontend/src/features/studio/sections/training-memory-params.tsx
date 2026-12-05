@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -21,10 +22,10 @@ import {
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
-import type { GradientCheckpointing } from "@/types/training";
+import type { GgufInt8Base, GradientCheckpointing } from "@/types/training";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactElement } from "react";
+import { type ReactElement, useId } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ParamsRow } from "./params-section-controls";
 import { OffloadLayersParams } from "./training-offload-params";
@@ -127,6 +128,9 @@ export function TrainingMemoryParams(): ReactElement {
       packing: state.packing,
       trainOnCompletions: state.trainOnCompletions,
       gradientCheckpointing: state.gradientCheckpointing,
+      ggufInt8Base: state.ggufInt8Base,
+      offloadOptimizerState: state.offloadOptimizerState,
+      trainingGguf: state.trainingGguf,
       isVisionModel: state.isVisionModel,
       isEmbeddingModel: state.isEmbeddingModel,
       isAudioModel: state.isAudioModel,
@@ -138,6 +142,8 @@ export function TrainingMemoryParams(): ReactElement {
       setPacking: state.setPacking,
       setTrainOnCompletions: state.setTrainOnCompletions,
       setGradientCheckpointing: state.setGradientCheckpointing,
+      setGgufInt8Base: state.setGgufInt8Base,
+      setOffloadOptimizerState: state.setOffloadOptimizerState,
     })),
   );
   const showVisionLora = store.isVisionModel && store.isDatasetImage === true;
@@ -153,6 +159,14 @@ export function TrainingMemoryParams(): ReactElement {
     store.isEmbeddingModel ||
     store.isDecision
   );
+  // Packed GGUF LoRA is NVIDIA only.
+  const showGgufInt8Base =
+    !isMac &&
+    store.trainingGguf != null &&
+    store.trainingGguf.model === store.selectedModel;
+  const offloadOptimizerStateId = useId();
+  // Unified-memory APUs already keep this state in RAM.
+  const showOffloadOptimizerState = !isMac && offloadHardwareSupported(system);
   const showTrainOnCompletions = !(
     store.isEmbeddingModel ||
     store.isDecision ||
@@ -249,8 +263,46 @@ export function TrainingMemoryParams(): ReactElement {
           </SelectContent>
         </Select>
       </ParamsRow>
+      {showGgufInt8Base && (
+        <ParamsRow
+          label={t("studio.params.ggufInt8Base")}
+          tooltip={t("studio.params.ggufInt8BaseTooltip")}
+        >
+          <Select
+            value={store.ggufInt8Base}
+            onValueChange={(value) =>
+              store.setGgufInt8Base(value as GgufInt8Base)
+            }
+          >
+            <SelectTrigger className="w-32" data-testid="gguf-int8-base">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">{t("studio.params.offloadAuto")}</SelectItem>
+              <SelectItem value="on">{t("studio.params.ggufInt8On")}</SelectItem>
+              <SelectItem value="off">{t("studio.params.offloadOff")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </ParamsRow>
+      )}
       {!isMac && offloadHardwareSupported(system) && offloadSupported(store) && (
         <OffloadLayersParams />
+      )}
+      {showOffloadOptimizerState && (
+        <ParamsRow
+          label={t("studio.params.offloadOptimizerState")}
+          htmlFor={offloadOptimizerStateId}
+          tooltip={t("studio.params.offloadOptimizerStateTooltip")}
+        >
+          <Switch
+            id={offloadOptimizerStateId}
+            data-testid="offload-optimizer-state"
+            checked={store.offloadOptimizerState}
+            onCheckedChange={(checked) =>
+              store.setOffloadOptimizerState(checked)
+            }
+          />
+        </ParamsRow>
       )}
       {showPacking && (
         <PackingOption

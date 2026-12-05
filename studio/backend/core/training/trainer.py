@@ -561,23 +561,62 @@ def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
     return tokenizer
 
 
+def _tokenizer_import_error(name, hf_token, exc, kwargs):
+    import sys
+
+    # Already loaded by `from unsloth import ...` above; looked up, not imported, so no import side effects.
+    vision = sys.modules.get("unsloth.models.vision")
+    try:
+        error = vision._remote_tokenizer_import_error(
+            name,
+            token = hf_token,
+            cache_dir = kwargs.get("cache_dir"),
+            local_files_only = bool(kwargs.get("local_files_only")),
+            revision = kwargs.get("revision"),
+        )
+        if error is not None:
+            return error
+    except Exception:
+        pass
+    # Fallback when Unsloth's check is unavailable: transformers' check_imports wording.
+    if isinstance(exc, ImportError) and "packages that were not found" in str(exc):
+        return exc
+    return None
+
+
 def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
     from transformers import AutoTokenizer
     try:
         return _with_compat_chat_template(
             AutoTokenizer.from_pretrained(name, token = hf_token, **kwargs), name, hf_token, **kwargs
         )
-    except Exception:
+    except Exception as exc:
         # Qwen4: a Hub id's root tokenizer is tiktoken remote code that only converts from a local folder.
-        if kwargs.get("trust_remote_code") or kwargs.get("subfolder"):
+        if kwargs.get("subfolder"):
             raise
+        import_error = None
+        if kwargs.get("trust_remote_code"):
+            import_error = _tokenizer_import_error(name, hf_token, exc, kwargs)
+            if import_error is None:
+                raise
         try:
-            return AutoTokenizer.from_pretrained(
-                name, token = hf_token, subfolder = "tokenizer-compat", **kwargs
+            compat = AutoTokenizer.from_pretrained(
+                name,
+                token = hf_token,
+                subfolder = "tokenizer-compat",
+                **{**kwargs, "trust_remote_code": False},
             )
         except Exception:
-            pass
-        raise
+            raise exc from None
+        if import_error is not None:
+            logger.warning(
+                "%s's own tokenizer code cannot be imported (%s). Using its tokenizer-compat/ tokenizer "
+                "instead: the repo's remote tokenizer and chat encoding code are not in use, so "
+                "tokenization may differ from it.",
+                name,
+                import_error,
+            )
+        return compat
 
 
 def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
@@ -1000,7 +1039,12 @@ class UnslothTrainer:
         if not self._offload_layers:
             return {}
         # A fixed count loads to host only onto one card (core raises on a multi-GPU map); get_peft_model swaps it there.
-        if self._offload_layers != "auto" and device_map in ("unsloth_balanced", "balanced"):
+        # Under DDP Core pins each rank's map to its own card (prepare_device_map).
+        if (
+            self._offload_layers != "auto"
+            and device_map in ("unsloth_balanced", "balanced")
+            and not _parallel_launch.is_multi_process()
+        ):
             return {}
         return {
             "offload_layers": self._offload_layers,
@@ -1105,13 +1149,6 @@ class UnslothTrainer:
                 if trainer_ref.should_stop:
                     return
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
-
-            def on_save(self, args, state, control, **kwargs):
-                # A crashed or cancelled GGUF run leaves only its checkpoints: each must name its base GGUF.
-                if trainer_ref.gguf_file and state.is_world_process_zero:
-                    trainer_ref._patch_adapter_config(
-                        os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
-                    )
 
             def on_step_begin(self, args, state, control, **kwargs):
                 if not trainer_ref.should_stop and (message := startup.step_begin()):
@@ -1237,7 +1274,19 @@ class UnslothTrainer:
                 if message := startup.step_end(state):
                     trainer_ref._update_progress(status_message = message)
 
-        return _ProgressCallback()
+        if not trainer_ref.gguf_file:
+            # No on_save: UNSLOTH_ASYNC_CHECKPOINT saves synchronously while any callback overrides it.
+            return _ProgressCallback()
+
+        class _GgufProgressCallback(_ProgressCallback):
+            def on_save(self, args, state, control, **kwargs):
+                # A crashed or cancelled GGUF run leaves only its checkpoints: each must name its base GGUF.
+                if state.is_world_process_zero:
+                    trainer_ref._patch_adapter_config(
+                        os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
+                    )
+
+        return _GgufProgressCallback()
 
     def _attach_early_stopping(self, training_args):
         from core.training.early_stopping import attach_early_stopping

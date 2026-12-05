@@ -191,6 +191,7 @@ from core.inference import model_slots
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
     _TERMINAL_RETIREMENT_HOOKS,
+    _drop_promoted_thought_echo,
     _extra_args_set_any_flag,
     _llama_chunk_has_generated_output,
     _local_ssl_context,
@@ -2585,6 +2586,15 @@ def _replay_preserve_thinking(llama_backend, payload, messages):
     return resolver(
         payload.preserve_thinking, messages, payload.enable_thinking, payload.reasoning_effort
     )
+
+
+def _without_promoted_thought_echo(llama_backend, payload, messages):
+    """Before admission counts it, so the duplicate is neither reserved for nor forwarded."""
+    strip = getattr(llama_backend, "_without_promoted_thought_echo", None)
+    # Resolving preserve_thinking can probe the template over HTTP, and this runs on the event loop.
+    if strip is None or _drop_promoted_thought_echo(messages) is messages:
+        return messages
+    return strip(messages, _replay_preserve_thinking(llama_backend, payload, messages))
 
 
 def _count_gguf_admission_prompt(
@@ -16335,6 +16345,7 @@ def _gguf_memory_breakdown(
     from core.inference.llama_cpp import (
         _canonicalize_spec_mode,
         _device_selection_is_cpu,
+        _draft_cache_type_to_emit,
         _extra_args_draft_cache_types,
         _extra_args_draft_offloaded_to_cpu,
         _extra_args_mtp_draft_source,
@@ -16422,8 +16433,14 @@ def _gguf_memory_breakdown(
         env_draft_k, env_draft_v = _extra_args_draft_cache_types([], env = os.environ)
         # The field reaches argv only on builds with the flag; drop it only if the probe ran.
         _managed_draft_cache = True
+        _draft_flags_confirmed = False
         try:
             _dc_caps = LlamaCppBackend.probe_server_capabilities()
+            _draft_flags_confirmed = bool(
+                _dc_caps.get("found")
+                and _dc_caps.get("spec_draft_cache_k_flag")
+                and _dc_caps.get("spec_draft_cache_v_flag")
+            )
             # BOTH: the launcher emits the pair or neither.
             if _dc_caps.get("found") and not (
                 _dc_caps.get("spec_draft_cache_k_flag") and _dc_caps.get("spec_draft_cache_v_flag")
@@ -16431,7 +16448,19 @@ def _gguf_memory_breakdown(
                 _managed_draft_cache = False
         except Exception as _dc_exc:
             logger.debug("draft cache-type capability probe failed: %s", _dc_exc)
-        _field_draft_cache = spec_draft_cache_type if _managed_draft_cache else None
+        # The launch mirrors the main KV type onto the draft cache when nothing names one;
+        # priced only on a build confirmed to have both flags, else the f16 default stands.
+        _field_draft_cache = (
+            _draft_cache_type_to_emit(
+                spec_draft_cache_type,
+                cache_type_kv,
+                extras,
+                os.environ,
+                mirror = _draft_flags_confirmed and LlamaCppBackend._is_vulkan_backend(),
+            )
+            if _managed_draft_cache
+            else None
+        )
         draft_n_max = _estimate_draft_n_max(
             config,
             drafter_path,
@@ -16478,9 +16507,7 @@ def _gguf_memory_breakdown(
                 runtime.n_ctx, "f16", n_parallel = runtime.n_parallel, **layout
             )
         if target_rollback and draft_n_max > 0:
-            target_spec_bytes += (
-                probe._mamba_recurrent_state_bytes(runtime.n_parallel) * draft_n_max
-            )
+            target_spec_bytes += probe._target_spec_state_bytes(runtime.n_parallel, draft_n_max)
         target_spec_bytes = min(target_spec_bytes, drafter_runtime_bytes)
         target_verify_bytes = min(
             probe._spec_verify_rows_bytes(runtime.n_parallel, draft_n_max),
@@ -22752,6 +22779,28 @@ def _requires_trust_remote_code_for_model(
         return False
 
 
+async def _custom_code_can_stand_in(
+    requires_trust_remote_code, transformers_upgrade, targets, hf_token
+):
+    """The last target is the base (an adapter has no config.json); an unreadable base keeps the fallback."""
+    if not requires_trust_remote_code or transformers_upgrade is None or not targets:
+        return requires_trust_remote_code
+    try:
+        from utils.transformers_version import _load_config_json, config_maps_custom_config
+        configs = await asyncio.to_thread(
+            _offline_guarded,
+            targets,
+            lambda: [_load_config_json(target, hf_token) for target in targets],
+        )
+        if isinstance(configs[-1], dict) and not any(
+            config_maps_custom_config(cfg) for cfg in configs if isinstance(cfg, dict)
+        ):
+            return False
+    except Exception as exc:
+        logger.debug("Custom-config check failed for %s: %s", targets, exc)
+    return requires_trust_remote_code
+
+
 def _stored_trust_remote_code(
     model_info,
     inference_config,
@@ -23064,6 +23113,7 @@ async def validate_model(
 
         # Computed before the 16-bit flip: a remote-code fallback still loads 4-bit.
         requires_trust_remote_code = False
+        custom_code_fallback = False
         if not is_gguf:
             # Reads raw config/tokenizer JSON, so guarded and off-loop like the rest.
             requires_trust_remote_code = await asyncio.to_thread(
@@ -23073,6 +23123,10 @@ async def validate_model(
                     _requires_trust_remote_code_for_model(_t, request.hf_token)
                     for _t in security_targets
                 ),
+            )
+            # Consent still follows any auto_map; only the fallback and the flip narrow.
+            custom_code_fallback = await _custom_code_can_stand_in(
+                requires_trust_remote_code, transformers_upgrade, security_targets, request.hf_token
             )
 
         # Mirror /load's latest-sidecar 16-bit flip: an active sidecar forces 16-bit; an offered upgrade
@@ -23085,7 +23139,7 @@ async def validate_model(
             _install_only_upgrade = (
                 transformers_upgrade is not None
                 and transformers_upgrade.installable
-                and not requires_trust_remote_code
+                and not custom_code_fallback
                 and not await asyncio.to_thread(
                     _offline_guarded,
                     (model_identifier, config.identifier, getattr(config, "base_model", None)),
@@ -23208,6 +23262,9 @@ async def validate_model(
                 is_lora = getattr(config, "is_lora", False),
                 is_vision = getattr(config, "is_vision", False),
                 requires_trust_remote_code = requires_trust_remote_code,
+                custom_code_fallback = custom_code_fallback
+                if transformers_upgrade is not None
+                else None,
                 requires_security_review = requires_security_review,
                 context_length = context_length,
                 layer_count = layer_count,
@@ -23446,6 +23503,9 @@ async def check_transformers_upgrade_route(
         )
     except Exception as exc:
         logger.debug("Custom-code check failed for '%s': %s", model_name, exc)
+    custom_code_fallback = await _custom_code_can_stand_in(
+        requires_trust_remote_code, transformers_upgrade, targets, request.hf_token
+    )
 
     latest_tier_active = False
     active_forces_16bit = False
@@ -23478,7 +23538,7 @@ async def check_transformers_upgrade_route(
     install_only_upgrade = bool(
         transformers_upgrade is not None
         and transformers_upgrade.installable
-        and not requires_trust_remote_code
+        and not custom_code_fallback
         and not upgrade_keeps_4bit
     )
     # Already on the sidecar: the install does not strand the checkpoint; resume is refused regardless.
@@ -23495,6 +23555,7 @@ async def check_transformers_upgrade_route(
         transformers_upgrade = transformers_upgrade,
         # Already booleans; bool() here would trip the GGUF consistency guard's raw-YAML check.
         requires_trust_remote_code = requires_trust_remote_code,
+        custom_code_fallback = custom_code_fallback,
         latest_tier_active = latest_tier_active,
         forces_16bit = active_forces_16bit or install_only_upgrade,
         # The Configure card reads this: installable && !forces_16bit alone means the custom-code case.
@@ -36375,6 +36436,7 @@ async def produce_openai_chat_completions(
             _gguf_replayed_image_parts,
         )
         gguf_messages = _set_or_prepend_system_message(gguf_messages, system_prompt)
+        gguf_messages = _without_promoted_thought_echo(llama_backend, payload, gguf_messages)
         image_b64 = None
         for audio_b64, audio_format in prepared_audio:
             _inject_audio_part(gguf_messages, audio_b64, audio_format)
@@ -47872,6 +47934,10 @@ async def chat_count_tokens(
 
     # Omitted keys fall back to load-time --chat-template-kwargs, so omitting prices the LOADED mode.
     _normalize_chat_reasoning_controls(payload)
+    # After normalising, so a nested preserve_thinking decides as it does for generation.
+    openai_messages = await asyncio.to_thread(
+        _without_promoted_thought_echo, llama_backend, payload, openai_messages
+    )
     _template_kwargs = llama_backend._request_reasoning_kwargs(
         payload.enable_thinking,
         payload.reasoning_effort,
@@ -52048,6 +52114,8 @@ def _build_openai_passthrough_body(
     if llama_backend is not None and not _has_system_turn(payload.messages):
         system_prompt = _resident_ollama_system_prompt(llama_backend)
     messages = _set_or_prepend_system_message(messages, system_prompt)
+    if llama_backend is not None:
+        messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     # Markup is broken in _build_passthrough_payload, shared with both /v1/messages (#7066).
     tool_choice = payload.tool_choice if payload.tool_choice is not None else "auto"
     tools = _passthrough_client_tools(payload)

@@ -201,6 +201,7 @@ def shard_fused_lists(block, mesh, rank, ep):
             setattr(p, epn._EP, (LIST, E, ep))
     exchange = tpn._ExpertShard(block, leaf, lo, hi, per_rank, E, mesh.get_group())
     exchange.ep, exchange.calls = ep, 0
+    exchange.idle_skips_experts, exchange.idle_skips = True, 0
     exchange.full_attrs.append((leaf, "num_experts", E))
     leaf.num_experts = per_rank
     prior = leaf.__dict__.get("forward", leaf.forward)

@@ -263,7 +263,6 @@ def test_custom_spec_checks_the_world():
 
 def test_single_process_features():
     for extra in (
-        {"offload_layers": "auto"},
         {"is_embedding": True},
         {"batch_members": True},
         {"is_dataset_audio": True},

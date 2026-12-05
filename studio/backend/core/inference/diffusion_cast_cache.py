@@ -262,8 +262,10 @@ def candidates(
     base_repo: Optional[str] = None,
     logger: Any = None,
     narrow: bool = False,
+    budget: bool = True,
 ) -> list:
-    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises."""
+    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises.
+    ``budget=False``: every such component, including those ``_fit_budget`` leaves out (they convert in host RAM)."""
     if not enabled() or not source:
         return []
     out: list = []
@@ -347,7 +349,7 @@ def candidates(
     except Exception as exc:  # noqa: BLE001
         _log(logger, "warning", f"candidates skipped ({type(exc).__name__}: {str(exc)[:200]})")
         return []
-    return _fit_budget(out, logger)
+    return _fit_budget(out, logger) if budget else out
 
 
 def cached_components(cands: list) -> list:
@@ -691,16 +693,16 @@ class _Reader:
 
         if tensor.device.type != "cuda":
             return tensor.to("cpu")
-        from .diffusion_cuda_graph import synchronize_outside_capture
+        from .diffusion_cuda_graph import device_read_outside_capture
 
-        # The write runs beside the first render: a device sync inside its CUDA graph capture would invalidate it.
-        synchronize_outside_capture(tensor.device)
-        stream = self.streams.get(tensor.device.index)
-        if stream is None:
-            stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
-        with torch.cuda.stream(stream):
-            host = tensor.to("cpu", non_blocking = False)
-        stream.synchronize()
+        # The write runs beside the first render: keep the whole read outside its CUDA graph capture.
+        with device_read_outside_capture(tensor.device):
+            stream = self.streams.get(tensor.device.index)
+            if stream is None:
+                stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
+            with torch.cuda.stream(stream):
+                host = tensor.to("cpu", non_blocking = False)
+            stream.synchronize()
         return host
 
 

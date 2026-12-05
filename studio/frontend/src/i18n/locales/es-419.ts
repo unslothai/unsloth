@@ -5042,6 +5042,7 @@ export const es419 = {
         ademamix8bit: "AdEMAMix 8 bits",
         pagedAdemamix8bit: "Paged AdEMAMix 8 bits",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineal",
@@ -5079,6 +5080,13 @@ export const es419 = {
         "Mantiene capas del decodificador en la RAM del sistema y transfiere cada una a la GPU justo antes de ejecutarla, para entrenar con LoRA un modelo más grande que tu VRAM. Auto traslada las mínimas que hagan falta; un número traslada exactamente esa cantidad. Requiere gradient checkpointing.",
       offloadOff: "Desactivado",
       offloadAuto: "Auto",
+      ggufInt8Base: "Base int8 de GGUF",
+      ggufInt8BaseTooltip: "LoRA sobre un archivo GGUF: los pesos base congelados se ejecutan en int8 para entrenar más rápido. Usa alrededor de 1 byte de VRAM adicional por peso. Auto lo activa donde se midió más rápido y la copia cabe en la VRAM libre.",
+      ggufInt8On: "Activado",
+      offloadOptimizerState: "Descargar estado del optimizador",
+      offloadOptimizerStateTooltip: "Mantiene el estado del optimizador en la RAM del sistema y lo transfiere a la GPU en cada paso. Libera la mayor parte de la VRAM del optimizador, lo que ayuda sobre todo en el ajuste fino completo. Usa más RAM del sistema y hace cada paso algo más lento.",
+      asyncCheckpoint: "Guardar checkpoints en segundo plano",
+      asyncCheckpointTooltip: "Escribe los checkpoints en segundo plano mientras el entrenamiento continúa, para que cada guardado lo pause solo un momento. Usa RAM del sistema adicional para la copia. Las ejecuciones FSDP2, tensor, pipeline y expert parallel guardan de forma normal y rechazan este ajuste.",
       offloadCount: "Número",
       offloadVramBudget: "Presupuesto de VRAM (GiB)",
       offloadVramBudgetTooltip:

@@ -273,6 +273,172 @@ def test_rebind_globals_resolves():
     assert M._rebind_globals(ns["h"]) is ns["h"]  # a copied namespace would miss the write
 
 
+def test_rebind_reaches_a_forward_inside_a_wrapper_closure():
+    # Qwen4 PLE: forward = deprecate_kwarg(<compiled-cache forward>) whose globals name a module lacking the helper.
+    M = _load()
+    name = "unsloth_test_fake_modeling_rebind_closure"
+    registered = types.ModuleType(name)
+    registered.torch = torch
+    sys.modules[name] = registered
+    try:
+        ns = {"__name__": name, "torch": torch}
+        exec(
+            "def helper(self, x):\n    return x * 2 + 1\n"
+            "def forward(self, x):\n    return helper(self, x)\n",
+            ns,
+        )
+
+        def deprecate(func):
+            @functools.wraps(func)
+            def wrapped_func(*args, **kwargs):
+                return func(*args, **kwargs)
+
+            return wrapped_func
+
+        class Sub(torch.nn.Module):
+            pass
+
+        Sub.forward = deprecate(ns["forward"])
+
+        class Layer(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.sub = Sub()
+
+            def forward(self, x):
+                return self.sub(x) + 1
+
+        layer, x = Layer(), torch.arange(3.0)
+        expected = layer(x)
+        for cls in {type(m) for m in layer.modules()}:
+            M._rebind_class(cls)
+        # Torch >= 2.14 resolves the stale globals itself: check the rebind, not only the compile.
+        inner = Sub.forward.__closure__[0].cell_contents
+        assert inner is not ns["forward"]
+        assert sys.modules[inner.__module__].__dict__ is inner.__globals__
+        assert Sub.forward.__wrapped__ is inner  # functools.wraps metadata follows the rebind
+        torch._dynamo.reset()
+        out = torch.compile(layer, backend = "eager", fullgraph = True)(x)
+        assert torch.equal(out, expected)
+    finally:
+        sys.modules.pop(name, None)
+        torch._dynamo.reset()
+
+
+def _generated_forward(name):
+    # A compiled-cache forward whose globals name a registered module lacking its helper, behind deprecate_kwarg.
+    registered = types.ModuleType(name)
+    registered.torch = torch
+    sys.modules[name] = registered
+    ns = {"__name__": name, "torch": torch}
+    exec(
+        "def helper(self, x):\n    return x * 2 + 1\n"
+        "def forward(self, x):\n    return helper(self, x)\n",
+        ns,
+    )
+
+    def deprecate(func):
+        @functools.wraps(func)
+        def wrapped_func(*args, **kwargs):
+            return func(*args, **kwargs)
+
+        return wrapped_func
+
+    return deprecate(ns["forward"]), ns["forward"]
+
+
+def test_checkpoint_wrapper_unwraps_to_the_rebound_forward():
+    # transformers >= 5.23 wraps forward in forward_with_checkpointing; _wrap compiles its __wrapped__.
+    M = _load()
+    name = "unsloth_test_fake_modeling_ckpt_wrapped"
+    try:
+        _, stock = _generated_forward(name)
+
+        def checkpointing(func):
+            @functools.wraps(func)
+            def forward_with_checkpointing(self, *args, **kwargs):
+                return func(self, *args, **kwargs)
+
+            return forward_with_checkpointing
+
+        class Layer(torch.nn.Module):
+            pass
+
+        Layer.forward = checkpointing(stock)
+        M._rebind_class(Layer)
+        assert M._is_hf_checkpoint_wrapper(Layer.forward)
+        unwrapped = Layer.forward.__wrapped__
+        assert unwrapped is Layer.forward.__closure__[0].cell_contents
+        assert unwrapped is not stock
+        assert sys.modules[unwrapped.__module__].__dict__ is unwrapped.__globals__
+    finally:
+        sys.modules.pop(name, None)
+
+
+def test_accelerate_hook_follows_a_rebound_decoder_forward(monkeypatch):
+    # The rebind replaces the decoder's class forward before the block wraps it; accelerate's _old_forward
+    # still holds the load-time one and must be repointed, or the layer runs stock (no block, no checkpoint).
+    hooks = pytest.importorskip("accelerate.hooks")
+    M = _load()
+    name = "unsloth_test_fake_modeling_hooked_decoder"
+    try:
+        forward, _ = _generated_forward(name)
+
+        class HookedDecoderLayer(torch.nn.Module):
+            pass
+
+        HookedDecoderLayer.forward = forward
+        layer = HookedDecoderLayer()
+        hooks.add_hook_to_module(layer, hooks.ModelHook())
+        monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(M, "_layers", lambda model: [(model, True)])
+        monkeypatch.setattr(M, "_torch_supported", lambda: True)
+        monkeypatch.setattr(M, "_zero3_partitioned", lambda *args: False)
+        assert M.patch_block_compile(layer) == ["HookedDecoderLayer"]
+        assert layer._old_forward.__func__ is HookedDecoderLayer.forward
+        assert HookedDecoderLayer.forward.__dict__.get("_unsloth_block_before") is forward
+        torch.testing.assert_close(layer(torch.arange(3.0)), torch.arange(3.0) * 2 + 1)
+    finally:
+        sys.modules.pop(name, None)
+
+
+def test_rebind_keeps_the_compiled_wrapper_of_an_inlined_forward():
+    M = _load()
+    ns = {"__name__": "not_a_registered_module_inline", "torch": torch}
+    exec("def fwd(self, x):\n    return x + 1\n", ns)
+    compiled = torch.compile(ns["fwd"], backend = "eager")
+
+    class Sub(torch.nn.Module):
+        pass
+
+    Sub.forward = compiled
+    M._rebind_class(Sub)
+    dispatch = Sub.__dict__["forward"]
+    assert dispatch._unsloth_block_inline
+    assert any(c.cell_contents is compiled for c in dispatch.__closure__)
+
+
+def test_rebind_leaves_a_wrapper_that_writes_its_cells():
+    M = _load()
+    ns = {"__name__": "not_a_registered_module_cells", "OFFSET": 3}
+    exec("def f(x):\n    return x + OFFSET\n", ns)
+    inner = ns["f"]
+
+    def counting():
+        calls = 0
+
+        def wrapper(x):
+            nonlocal calls
+            calls += 1
+            return inner(x)
+
+        return wrapper
+
+    w = counting()
+    assert M._rebind_globals(w) is w
+
+
 class _Boom(torch._dynamo.exc.TorchDynamoException):
     pass
 

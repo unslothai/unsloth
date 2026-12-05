@@ -8,6 +8,9 @@ quantized. Every weight scheme Unsloth ships quantizes along the reduction dim K
 stack is fake quantized in one call on the (E * N, K) view, bit-identical to quantizing each expert alone. The
 only cross-row statistic, NVFP4's per-tensor scale, is taken per expert (torchao's own 3-D per-expert form)."""
 
+import contextlib
+import threading
+
 import torch
 
 __all__ = [
@@ -641,6 +644,35 @@ def raise_if_export_cannot_use_trained_stacks(model):
         )
 
 
+try:
+    from torch.distributed.tensor import DTensor as _DTensor
+except Exception:
+    _DTensor = None
+
+
+class _BakeOutOfPlace(threading.local):
+    """Writer exports (fsdp2_save, tp_replica) bake into copies; per thread so other threads' bakes stay in place."""
+
+    def __init__(self):
+        self.depth = 0
+
+
+_BAKE_OUT_OF_PLACE = _BakeOutOfPlace()
+
+
+@contextlib.contextmanager
+def bake_out_of_place():
+    _BAKE_OUT_OF_PLACE.depth += 1
+    try:
+        yield
+    finally:
+        _BAKE_OUT_OF_PLACE.depth -= 1
+
+
+def _is_dtensor(t):
+    return _DTensor is not None and isinstance(t, _DTensor)
+
+
 def _install_hooks(owner, attr, quantizer, transposed):
     """Per forward: reads of `owner.<attr>` inside the forward return the fake-quantized stack (straight-through
     gradient to the parameter). The parameter itself stays in `_parameters`, so state dicts, optimizers and
@@ -655,7 +687,8 @@ def _install_hooks(owner, attr, quantizer, transposed):
     def pre(module, args):
         for name, (q, t) in module.__dict__[_HOOKS].items():
             p = module._parameters.get(name)
-            if p is not None:
+            # Shadowing a DTensor stack breaks the local matmul; tp_native._expert_locals quantizes its experts.
+            if p is not None and not _is_dtensor(p):
                 module.__dict__[name] = _quantize_stack(p, q, t)
 
     def post(module, args, output):
@@ -853,7 +886,15 @@ def bake_trainable_expert_stacks(model):
             if p is None:
                 continue
             with torch.no_grad():
-                p.data.copy_(_quantize_stack(p.detach(), q, t))
+                baked_value = _quantize_stack(p.detach(), q, t)
+                if _BAKE_OUT_OF_PLACE.depth:
+                    # FSDP2 writer export: the live parameter may be the rank's own replicated or aliased storage;
+                    # put the baked copy in the slot, the caller puts the original back.
+                    owner._parameters[name] = torch.nn.Parameter(
+                        baked_value, requires_grad = p.requires_grad
+                    )
+                else:
+                    p.data.copy_(baked_value)
             baked += 1
         plan.clear()  # the forward hooks read this plan: empty = no-ops
     return baked

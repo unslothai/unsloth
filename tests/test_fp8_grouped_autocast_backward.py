@@ -23,29 +23,44 @@ def _weight(block):
     return weight, scale_inv, list(block)
 
 
-def _autocast(dtype):
-    return torch.autocast("cpu", dtype = dtype) if dtype else torch.autocast("cpu", enabled = False)
+def _autocast(device, dtype):
+    return torch.autocast(device, dtype = dtype) if dtype else torch.autocast(device, enabled = False)
 
 
+_DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+@pytest.mark.parametrize("device", _DEVICES)
 @pytest.mark.parametrize("block", [None, (8, 16)])
 @pytest.mark.parametrize("autocast", [None, torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("x_dtype", [torch.float32, torch.bfloat16, torch.float16])
-def test_grouped_fp8_backward_uses_the_forward_weight_values(autocast, x_dtype, block):
-    weight, scale_inv, block_size = _weight(block)
+def test_grouped_fp8_backward_uses_the_forward_weight_values(autocast, x_dtype, block, device):
+    if (
+        device == "cuda"
+        and torch.bfloat16 in (autocast, x_dtype)
+        and not torch.cuda.is_bf16_supported()
+    ):
+        pytest.skip("this GPU has no bf16")
+    weight, scale_inv, block_size = (
+        t.to(device) if isinstance(t, torch.Tensor) else t for t in _weight(block)
+    )
     # Forward weights: one-hot rows of x read W[g, :, h] out of y exactly (products with 1, sums of zeros).
     eye = (
-        torch.eye(HIDDEN, dtype = x_dtype).unsqueeze(1).expand(HIDDEN, N_GROUPS, HIDDEN).contiguous()
+        torch.eye(HIDDEN, dtype = x_dtype, device = device)
+        .unsqueeze(1)
+        .expand(HIDDEN, N_GROUPS, HIDDEN)
+        .contiguous()
     )
-    with _autocast(autocast):
+    with _autocast(device, autocast):
         y = fp8._FP8GroupedMM.apply(eye, weight, scale_inv, N_GROUPS, block_size, None)
     w_forward = y.permute(1, 2, 0).float()  # (groups, out_per, hidden)
     # Backward weights: a one-hot grad reads W[g, o, :] out of grad_x exactly.
-    x = torch.randn(OUT_PER, N_GROUPS, HIDDEN).to(x_dtype).requires_grad_()
-    with _autocast(autocast):
+    x = torch.randn(OUT_PER, N_GROUPS, HIDDEN, device = device).to(x_dtype).requires_grad_()
+    with _autocast(device, autocast):
         out = fp8._FP8GroupedMM.apply(x, weight, scale_inv, N_GROUPS, block_size, None)
     assert out.dtype == y.dtype
     grad = (
-        torch.eye(OUT_PER, dtype = out.dtype)
+        torch.eye(OUT_PER, dtype = out.dtype, device = device)
         .unsqueeze(1)
         .expand(OUT_PER, N_GROUPS, OUT_PER)
         .contiguous()
