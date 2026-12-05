@@ -118,7 +118,12 @@ def _kl(ref, out):
 
 @pytest.fixture(scope = "module", autouse = True)
 def _patched():
+    # These pin the compat layer over mlx-vlm's own qwen4_exp; test_mlx_qwen4_fused.py covers the vendored one.
+    env = pytest.MonkeyPatch()
+    env.setenv(Q.FUSED_ENV, "0")
     Q.patch_qwen4_moe()
+    yield
+    env.undo()
 
 
 @needs_lm

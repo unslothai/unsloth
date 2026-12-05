@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -13,8 +14,9 @@ import types
 from dataclasses import dataclass
 from functools import wraps
 from itertools import accumulate
+from pathlib import Path
 
-__all__ = ["patch_qwen4_moe", "QWEN4_MOE_MODEL_TYPES"]
+__all__ = ["patch_qwen4_moe", "QWEN4_MOE_MODEL_TYPES", "FUSED_ENV", "fused_qwen4_enabled"]
 
 QWEN4_MOE_MODEL_TYPES = ("qwen4_moe", "qwen4_moe_text")
 _ATTENTION_LAYER_TYPES = ("full_attention", "indexed_attention")
@@ -441,9 +443,127 @@ def _patch_vlm_sanitize(model_cls) -> None:
     model_cls.sanitize = sanitize
 
 
+# oMLX's fused Qwen4 runtime (Metal hyper-connection / attention kernels, compiled decode, packed n-gram table,
+# NAX prefill on M5), vendored under studio/backend/vendor/omlx_qwen4_exp and served as mlx_vlm.models.qwen4_exp.
+FUSED_ENV = "UNSLOTH_MLX_QWEN4_FUSED"
+_VLM_PACKAGE = "mlx_vlm.models.qwen4_exp"
+_FUSED_DIR = Path(__file__).resolve().parents[2] / "vendor" / "omlx_qwen4_exp"
+_VLM_PACKAGES: dict = {}
+
+
+def fused_qwen4_enabled() -> bool:
+    """On by default; UNSLOTH_MLX_QWEN4_FUSED=0 keeps mlx-vlm's own qwen4_exp."""
+    return os.environ.get(FUSED_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _is_fused(module) -> bool:
+    return getattr(module, "_unsloth_omlx_fused", False)
+
+
+def _take_vlm_package() -> dict:
+    return {
+        name: sys.modules.pop(name)
+        for name in [
+            n for n in sys.modules if n == _VLM_PACKAGE or n.startswith(_VLM_PACKAGE + ".")
+        ]
+    }
+
+
+def _put_vlm_package(modules: dict) -> None:
+    import mlx_vlm.models
+    sys.modules.update(modules)
+    mlx_vlm.models.qwen4_exp = modules[_VLM_PACKAGE]
+
+
+def _import_fused_package():
+    spec = importlib.util.spec_from_file_location(
+        _VLM_PACKAGE,
+        _FUSED_DIR / "__init__.py",
+        submodule_search_locations = [str(_FUSED_DIR)],
+    )
+    module = importlib.util.module_from_spec(spec)
+    module._unsloth_omlx_fused = True
+    sys.modules[_VLM_PACKAGE] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _select_vlm_qwen4_exp(fused: bool) -> bool:
+    """Serves the vendored (fused) or mlx-vlm's own qwen4_exp under mlx_vlm.models.qwen4_exp, keeping the other
+    loaded for a later switch. Returns whether the requested one is served; on any failure mlx-vlm's stays."""
+    import mlx_vlm.models
+
+    current = sys.modules.get(_VLM_PACKAGE)
+    if current is not None and _is_fused(current) == fused:
+        return True
+    if current is not None:
+        _VLM_PACKAGES[_is_fused(current)] = _take_vlm_package()
+    if fused in _VLM_PACKAGES:
+        _put_vlm_package(_VLM_PACKAGES.pop(fused))
+        return True
+    try:
+        module = _import_fused_package() if fused else importlib.import_module(_VLM_PACKAGE)
+        mlx_vlm.models.qwen4_exp = module
+        # Its import put Qwen3VLProcessor on AutoProcessor for qwen4_moe; Studio's tokenizer-compat processor goes back on top.
+        _VLM_PROCESSOR_PATCHED.clear()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _take_vlm_package()
+        if fused and False in _VLM_PACKAGES:
+            _put_vlm_package(_VLM_PACKAGES.pop(False))
+        elif fused:
+            sys.modules.pop(_VLM_PACKAGE, None)
+            try:
+                importlib.import_module(_VLM_PACKAGE)
+            except Exception:  # noqa: BLE001
+                pass
+        _log_fused_failure(exc)
+        return False
+
+
+def _log_fused_failure(exc) -> None:
+    try:
+        import structlog
+        structlog.get_logger(__name__).warning(
+            "Unsloth: fused Qwen4 MLX runtime unavailable, using mlx-vlm's qwen4_exp",
+            error = repr(exc),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _wrap_get_model_and_args(fn):
+    if getattr(fn, "_unsloth_qwen4_fused", False):
+        return fn
+
+    @wraps(fn)
+    def get_model_and_args(config, *args, **kwargs):
+        result = fn(config, *args, **kwargs)
+        arch = result[0] if isinstance(result, tuple) and result else None
+        model_path = kwargs.get("model_path", args[0] if args else None)
+        if _is_fused(arch) and model_path is not None:
+            # Binds the checkpoint before the model is built: an mlx-lm-layout pack keeps one n-gram table per head.
+            # Resident PLE only; oMLX's SSD-backed PLE offload is not used by Studio.
+            language = importlib.import_module(_VLM_PACKAGE + ".language")
+            language.configure_ple_runtime(model_path, mode = "resident")
+            language.configure_mtp_runtime(model_path, enabled = False)
+        return result
+
+    get_model_and_args._unsloth_qwen4_fused = True
+    return get_model_and_args
+
+
 def _patch_mlx_vlm() -> bool:
     try:
         import mlx_vlm.utils as vlm_utils
+    except Exception:  # noqa: BLE001
+        return False
+    fused = fused_qwen4_enabled() and _select_vlm_qwen4_exp(True)
+    if not fused:
+        _select_vlm_qwen4_exp(False)
+    elif hasattr(vlm_utils, "get_model_and_args"):
+        vlm_utils.get_model_and_args = _wrap_get_model_and_args(vlm_utils.get_model_and_args)
+    try:
         cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
     except Exception:  # noqa: BLE001
         return False
@@ -465,7 +585,9 @@ def _patch_mlx_vlm() -> bool:
         return False
     remap.setdefault("qwen4_moe", "qwen4_exp")
     _patch_vlm_text_config(cfg_mod)
-    _patch_vlm_sanitize(importlib.import_module("mlx_vlm.models.qwen4_exp").Model)
+    if not fused:
+        # The vendored model reads mlx-lm's layout itself (its _from_mlx_lm_layout).
+        _patch_vlm_sanitize(importlib.import_module("mlx_vlm.models.qwen4_exp").Model)
     VisionConfig = getattr(cfg_mod, "VisionConfig", None)
     if VisionConfig is not None and not getattr(VisionConfig, "_unsloth_qwen4_moe", False):
         original = VisionConfig.__post_init__
