@@ -2903,10 +2903,12 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             fp8 = {p for p in fp8 if not _is_torchao_float8_weight(p)}
             candidates = packed | fp8
             if shard_packed is None:
+                # Chunks a sharded load kept are sharded whatever the estimate: decide (and count) the rest.
+                preloaded = {p for p in candidates if p.__dict__.get("_unsloth_fsdp2_pending")}
                 gguf, gguf_decided = _gguf_packed_shard_by_capacity(
                     model,
-                    candidates,
-                    ignored | packed | set(tables),
+                    candidates - preloaded,
+                    (ignored | packed | set(tables)) - preloaded,
                     units + list(extra_units),
                     device,
                     dist,

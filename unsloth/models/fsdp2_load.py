@@ -44,8 +44,9 @@ _PREQUANTIZED_HINT = (
     "load a 16-bit or pre-quantized bnb-4bit checkpoint."
 )
 _GGUF_HINT = (
-    "Load it with gguf_packed = True (each rank then keeps only its chunk of the packed blocks), or drop "
-    "fsdp2_sharded_loading / UNSLOTH_FSDP2_SHARDED_LOAD: native FSDP2 then shards the model after a full load."
+    "A gguf_packed = True load over a 1-D mesh of 2+ ranks keeps only each rank's chunk of the packed blocks "
+    "(unless UNSLOTH_FSDP2_GGUF_SHARDED_LOAD=0); otherwise drop fsdp2_sharded_loading / "
+    "UNSLOTH_FSDP2_SHARDED_LOAD: native FSDP2 then shards the model after a full load."
 )
 # A 4-bit chunk is a byte range: equal for every float storage FSDP2 may view the packed bytes in (up to
 # 4-byte float32) when the packed size divides by this many bytes per rank.
@@ -618,7 +619,7 @@ def _load_quantizing(
     return loaded
 
 
-def _gguf_chunk_target(model, module, pname, p, hf_quantizer):
+def _gguf_chunk_target(model, module_path, module, pname, p, hf_quantizer):
     """Whether a just-set GGUF parameter stays packed after the load (a packed Linear's blocks, not the output head,
     or a packed expert stack): those are the ones a rank keeps only its dim-0 chunk of."""
     if not isinstance(p, torch.Tensor) or p.is_meta or p.dtype != torch.uint8 or p.dim() < 2:
@@ -634,8 +635,9 @@ def _gguf_chunk_target(model, module, pname, p, hf_quantizer):
         return False
     if not isinstance(module, GgufLinear) or pname != "weight" or p.dim() != 2:
         return False
-    # The output head is dequantized (or kept packed by the head path) whole after the load.
-    return module is not model.get_output_embeddings()
+    # The output head is dequantized (or kept packed by the head path) whole after the load: the same test as
+    # convert_gguf_packed_model's.
+    return module is not model.get_output_embeddings() and not module_path.endswith("lm_head")
 
 
 def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
@@ -668,7 +670,7 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
         nbytes = p.numel() * p.element_size()
         counts["loaded_bytes"] += nbytes
         quantizer = rest[1] if len(rest) > 1 else more.get("hf_quantizer")
-        if not _gguf_chunk_target(model, module, pname, p, quantizer):
+        if not _gguf_chunk_target(model, module_path, module, pname, p, quantizer):
             counts["whole_bytes"] += nbytes
             return
         start, stop = _chunk_rows(p.shape[0], world, rank)
@@ -705,11 +707,13 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
         state["active"] = False
     model = loaded[0] if isinstance(loaded, tuple) else loaded
     live = {id(p) for p in model.parameters() if _preload(p) is not None}
-    guards = [model.register_forward_pre_hook(_refuse_unsharded_forward, prepend = True)]
-    for module in model.modules():
-        if any(id(q) in live for q in module._parameters.values() if q is not None):
-            guards.append(module.register_forward_pre_hook(_refuse_unsharded_forward))
-    model.__dict__[_GUARD] = guards
+    if live:
+        # Only with chunks: begin_shard (which drops the guards) returns early on a model without any.
+        guards = [model.register_forward_pre_hook(_refuse_unsharded_forward, prepend = True)]
+        for module in model.modules():
+            if any(id(q) in live for q in module._parameters.values() if q is not None):
+                guards.append(module.register_forward_pre_hook(_refuse_unsharded_forward))
+        model.__dict__[_GUARD] = guards
     model.__dict__[_STATS] = {"world": world, "rank": rank, "gguf_packed": True, **counts}
     if live and experts[0]:
         _guard_expert_lora_shape()
@@ -1136,7 +1140,10 @@ def gather_replicated(
                 with torch.no_grad():
                     full = _full_from_chunks(chunk, info, mesh, p.dtype, device)
                 del chunk
-                if info.get("packed"):
+                if info.get("packed") or (
+                    type(p) is not nn.Parameter and isinstance(p, nn.Parameter)
+                ):
+                    # As begin_shard: Params4bit and other Parameter subclasses (GGUF expert stacks) keep their class.
                     new = torch.Tensor._make_subclass(type(p), full, p.requires_grad)
                 else:
                     new = nn.Parameter(full, requires_grad = p.requires_grad)

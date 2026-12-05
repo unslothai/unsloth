@@ -598,6 +598,16 @@ def _run_fsdp2_load(kind, path, rank, world, rows, n):
     return model, float(value), got, census, before, after
 
 
+def _run_fsdp2_load_replicated(kind, path, rank, world, rows, n):
+    """The sharded GGUF load with UNSLOTH_FSDP2_SHARD_PACKED=0: shard_model gathers each chunk back whole, and the
+    expert stacks stay GgufExpertParam (the packed expert path still runs)."""
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "0"
+    try:
+        return _run_fsdp2_load(kind, path, rank, world, rows, n)
+    finally:
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+
+
 def _run_pp(kind, path, rank, world):
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
@@ -655,6 +665,7 @@ def _case_routes(rank, world, tmp, kind, path, routes):
                     "ep": _run_ep,
                     "ep_load": _run_ep_load,
                     "fsdp2_load": _run_fsdp2_load,
+                    "fsdp2_load_replicated": _run_fsdp2_load_replicated,
                 }[route]
                 _, loss, got, census, before, after = run(kind, path, rank, world, rows, n)
                 out[route] = dict(loss = (loss, want_loss), **_compare(got, want))
@@ -854,6 +865,10 @@ def _check(results, routes, kind):
                 _, _, sharded, blocks, local_experts = r["census"][:5]
                 assert sharded == blocks > 0 and local_experts == [2], (rank, r["census"])
                 assert r["lora_expert_grads"] > 0, (rank, route)
+            if route == "fsdp2_load_replicated":
+                _, _, sharded_codes, codes, read = r["census"]
+                assert read[0] > 0 and read[1] == read[0], (rank, read)
+                assert sharded_codes == 0 and codes > 0, (rank, r["census"])
             if route == "fsdp2_load":
                 # Read at load: about half of every packed block tensor per rank, bitwise the whole load's rows,
                 # and every one of them sharded (not replicated) by shard_model.
@@ -948,7 +963,7 @@ def test_packed_gguf_fsdp2_sharded_load_matches_one_process(kind, tmp_path):
         from test_gguf_packed_lora import _write_llama_gguf
         path = tmp_path / "tiny.gguf"
         _write_llama_gguf(path)
-    routes = ("fsdp2_load",)
+    routes = ("fsdp2_load", "fsdp2_load_replicated") if kind == "moe_file" else ("fsdp2_load",)
     with tempfile.TemporaryDirectory() as tmp:
         results = _spawn("_case_routes", tmp, kind = kind, path = str(path), routes = routes)
     _check(results, routes, kind)
