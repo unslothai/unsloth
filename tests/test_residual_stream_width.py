@@ -131,3 +131,33 @@ def test_deepseek_v41_native_config_and_layer_width():
     text = DeepseekV41TextConfig()
     assert text.hc_mult > 1
     assert residual_stream_width(text) == text.hidden_size * text.hc_mult
+
+
+@pytest.mark.parametrize("model_type", ["glm5_next", "glm5_next_text"])
+def test_glm5_next_carries_hc_mult_streams(model_type):
+    text = types.SimpleNamespace(model_type = model_type, hidden_size = 4096, hc_mult = 4, hc_eps = 1e-6)
+    assert residual_stream_width(text) == 4096 * 4
+
+
+def test_unknown_hyper_connection_family_counts_its_streams():
+    # A new family with hyper-connection fields (stream count + sinkhorn / eps / low-rank) is not one stream.
+    for extra in ({"hc_sinkhorn_iters": 20}, {"hc_eps": 1e-6}, {"hc_lowrank": 64}):
+        cfg = types.SimpleNamespace(
+            model_type = "new_hc_family", hidden_size = 1024, hc_mult = 4, **extra
+        )
+        assert residual_stream_width(cfg) == 4096
+    # A lone count with no other hyper-connection field stays hidden_size (it may mean something else).
+    assert (
+        residual_stream_width(types.SimpleNamespace(model_type = "other", hidden_size = 64, hc_count = 4))
+        == 64
+    )
+
+
+def test_glm5_next_native_config():
+    try:
+        from transformers.models.glm5_next.configuration_glm5_next import Glm5NextTextConfig
+    except Exception:
+        pytest.skip("this transformers has no glm5_next")
+    text = Glm5NextTextConfig()
+    assert text.hc_mult > 1
+    assert residual_stream_width(text) == text.hidden_size * text.hc_mult
