@@ -35,6 +35,8 @@ _TEXT_DEFAULTS = {
 _VISION_TYPES = ("qwen4_moe", "qwen4_moe_vision")
 _LM_MODULE = "mlx_lm.models.qwen4_moe"
 _EXPERT_RE = re.compile(r"^(.*\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight$")
+# Outside the language model (vision tower, MTP head): the layout checks skip them and conversions pass them through.
+_PASSTHROUGH_PREFIXES = ("vision_tower.", "model.visual.", "mtp.")
 
 
 def _normalize_text_config(text_config: dict) -> dict:
@@ -58,12 +60,16 @@ def _normalize_text_config(text_config: dict) -> dict:
     return text_config
 
 
+def _trunk_keys(weights):
+    return (k for k in weights if not k.startswith(_PASSTHROUGH_PREFIXES))
+
+
 def _is_raw_flat_hf_checkpoint(weights) -> bool:
     has_flat = any(k.startswith("model.layers.") for k in weights)
     has_nested = any(k.startswith(("model.language_model.", "language_model.")) for k in weights)
     hf_only = any(
         ".mlp.experts." in k or ".ngram_embedding.shard_" in k or ".block_inject_weight." in k
-        for k in weights
+        for k in _trunk_keys(weights)
     )
     return has_flat and not has_nested and hf_only
 
@@ -271,7 +277,7 @@ def _patch_vlm_text_config(cfg_mod) -> None:
     @wraps(original)
     def __post_init__(self, *args, **kwargs):
         # mlx-vlm <= 0.8.1 qwen4_exp rejects indexed_attention and output_gate_type=None that transformers writes.
-        if getattr(self, "model_type", None) in QWEN4_MOE_MODEL_TYPES:
+        if str(getattr(self, "model_type", "") or "").lower() in QWEN4_MOE_MODEL_TYPES:
             if self.layer_types:
                 self.layer_types = [
                     "full_attention" if t == "indexed_attention" else t for t in self.layer_types
@@ -296,7 +302,6 @@ _LM_FOLDED_NORMS = (
     "norm_conv.weight",
 )
 _NGRAM_CONSTANTS = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
-_VISION_PREFIXES = ("vision_tower.", "model.visual.")
 
 
 def _is_mlx_lm_layout(weights) -> bool:
@@ -304,7 +309,7 @@ def _is_mlx_lm_layout(weights) -> bool:
     return (
         any(k.startswith("model.layers.") for k in weights)
         and not any(k.startswith(("language_model.", "model.language_model.")) for k in weights)
-        and not any(".block_inject_weight." in k for k in weights)
+        and not any(".block_inject_weight." in k for k in _trunk_keys(weights))
     )
 
 
@@ -317,8 +322,8 @@ def _from_mlx_lm_layout(model, weights):
 
     out, derived = {}, []
     for k, v in weights.items():
-        if k.startswith(_VISION_PREFIXES):
-            # Not in mlx-lm's layout; mlx-vlm maps vision keys itself.
+        if k.startswith(_PASSTHROUGH_PREFIXES):
+            # Not in mlx-lm's layout; mlx-vlm maps or drops these itself.
             out[k] = v
             continue
         if k.endswith(_LM_FOLDED_NORMS):
@@ -404,10 +409,14 @@ def _mlx_lm_quantization_paths(path: str, injects: set, bound: bool) -> tuple:
     """mlx-lm's quantization key for a module it merged (block_inject_weight, into input_mix_weight_down) or stored
     per head (n-gram shards)."""
     short = path.removeprefix("language_model.")
-    if path in injects:
-        return (short[: -len("block_inject_weight")] + "input_mix_weight_down",)
     head, sep, index = short.rpartition(".ngram_embedding.shards.")
-    return (f"{head}.ngram_embedding.{index}",) if sep and bound else ()
+    if path in injects:
+        alias = short[: -len("block_inject_weight")] + "input_mix_weight_down"
+    elif sep and bound:
+        alias = f"{head}.ngram_embedding.{index}"
+    else:
+        return ()
+    return alias, "language_model." + alias
 
 
 def _patch_vlm_sanitize(model_cls) -> None:
@@ -417,12 +426,16 @@ def _patch_vlm_sanitize(model_cls) -> None:
 
     @wraps(original)
     def sanitize(self, weights):
+        bound = False
         # unsloth-zoo also replays sanitize on stand-ins without the model's modules; those only rename.
         if (
-            getattr(self.config, "model_type", None) in QWEN4_MOE_MODEL_TYPES
+            str(getattr(self.config, "model_type", "") or "").lower() in QWEN4_MOE_MODEL_TYPES
             and getattr(self, "language_model", None) is not None
         ):
-            lm_layout = _is_mlx_lm_layout(weights)
+            # unsloth-zoo's GGUF export replays sanitize to measure norm offsets; unfolding norms there reads as one.
+            lm_layout = _is_mlx_lm_layout(weights) and not getattr(
+                self, "_unsloth_measuring_norm_offsets", False
+            )
             if lm_layout:
                 weights = _from_mlx_lm_layout(self, weights)
             bound = _bind_per_head_ngram_tables(self, weights, required = lm_layout)
@@ -435,7 +448,14 @@ def _patch_vlm_sanitize(model_cls) -> None:
                 *(upstream(path) if upstream else ()),
                 *_mlx_lm_quantization_paths(path, injects, bound),
             )
-        return original(self, weights)
+        if not (bound and getattr(self.config, "model_path", None)):
+            return original(self, weights)
+        # mlx-vlm >= 0.8.3 reads float n-gram tables back from disk by the names given here, not per-head tables' names.
+        model_path, self.config.model_path = self.config.model_path, None
+        try:
+            return original(self, weights)
+        finally:
+            self.config.model_path = model_path
 
     sanitize._unsloth_qwen4_moe = True
     model_cls.sanitize = sanitize
@@ -457,8 +477,14 @@ def _patch_mlx_vlm() -> bool:
         native = None
     if native is not None:
         # Native qwen4_moe still reads only its own layout, not mlx-lm's.
-        if (model_cls := getattr(native, "Model", None)) is not None:
-            _patch_vlm_sanitize(model_cls)
+        # qwen4_moe_text copies sanitize when imported, so one imported before this patch is wrapped too.
+        try:
+            text = importlib.import_module("mlx_vlm.models.qwen4_moe_text")
+        except ImportError:
+            text = None
+        for module in (native, text):
+            if (model_cls := getattr(module, "Model", None)) is not None:
+                _patch_vlm_sanitize(model_cls)
         return True
     remap = getattr(vlm_utils, "MODEL_REMAPPING", None)
     if not isinstance(remap, dict):
@@ -473,7 +499,7 @@ def _patch_mlx_vlm() -> bool:
         @wraps(original)
         def __post_init__(self, *args, **kwargs):
             # The Qwen3-VL tower allowlists qwen4_exp_vision; the qwen4_moe tower is the same ViT.
-            if getattr(self, "model_type", None) in _VISION_TYPES:
+            if str(getattr(self, "model_type", "") or "").lower() in _VISION_TYPES:
                 self.model_type = "qwen4_exp_vision"
             return original(self, *args, **kwargs)
 
