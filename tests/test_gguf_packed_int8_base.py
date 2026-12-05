@@ -512,17 +512,32 @@ def test_reload_oom_runs_packed(monkeypatch, fake, capsys):
     assert type(dst.mxfp4_quant_state()) is gp.GgufPackedState
 
 
-def test_restore_for_inference_drops_the_codes(fake):
+def test_restore_for_inference_drops_the_codes(monkeypatch, fake):
     from unsloth.models import float8_training
 
-    m = _packed_linear()
-    m.mxfp4_quant_state()._codes()
+    # Through prepare_gguf_int8, as in a real run: restore only walks a model prepare marked.
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    m = _packed_linear(prepared = False)
     model = nn.ModuleList([_Lora(m)])
+    assert gp.prepare_gguf_int8(model) == 1
+    m.mxfp4_quant_state()._codes()
     float8_training.restore_fp8_lora_for_inference(model)
     assert not {"_unsloth_gguf_int8_codes", "_unsloth_gguf_int8_ok", "_unsloth_packed_state"} & set(
         m.__dict__
     )
     assert type(m.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_restore_for_inference_skips_models_prepare_never_marked(fake):
+    from unsloth.models import float8_training
+
+    model = nn.ModuleList([_Lora(_packed_linear(prepared = False))])
+    walked = []
+    original = model.modules
+    model.modules = lambda: walked.append(True) or original()
+    float8_training.restore_fp8_lora_for_inference(model)
+    float8_training.restore_fp8_lora_for_inference(model)
+    assert walked == []
 
 
 def test_traced_calls_have_no_row_floor(monkeypatch):
