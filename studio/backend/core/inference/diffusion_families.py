@@ -1144,8 +1144,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             # 2.1 is a 32-block single-stream DiT with no add-prefixed projections or txt_mlp, so
             # MMDiT exclusions do not apply; txt_in exclusion affects quality, not crashes.
             int8_exclude_tokens = ("txt_in",),
-            # fp8 per-row activation quant of the timestep conditioning (modulation, norm_out, timestep MLP; int8
-            # keeps these dense) dominated the FP8 delta: Turbo LPIPS vs bf16 0.128 -> 0.080 (16 images, 14 better).
+            # timestep conditioning: fp8 activation quant here dominated the FP8 image delta (int8 keeps it dense)
             fp8_weight_only_tokens = ("modulation", "norm_out", "time_text_embed"),
             rdna_auto_w8a8 = _QWENIMAGE21_RDNA_AUTO_W8A8,
             int8_convrot = ConvRotSpec(

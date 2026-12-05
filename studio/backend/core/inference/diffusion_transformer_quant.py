@@ -307,7 +307,6 @@ _FAMILY_QUANT_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "quant_exclude_tokens", quant = True
 )
 
-# fp8 PER-FAMILY weight-only Linears (``FamilyProfile.fp8_weight_only_tokens``), applied after quantisation.
 _FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "fp8_weight_only_tokens", quant = True
 )
@@ -320,8 +319,7 @@ def apply_fp8_weight_only(
     *,
     logger: Any = None,
 ) -> tuple[str, ...]:
-    """Dequantise the family's fp8 weight-only Linears to dense bf16; returns their fqns. Same values on the hosted
-    and the runtime path, so the two stay bitwise equal."""
+    """Dequantise the family's fp8 weight-only Linears to dense bf16 (hosted and runtime builds stay bitwise equal)."""
     if scheme != TQ_FP8:
         return ()
     tokens = _FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS.get(str(family or "").strip().lower(), ())
