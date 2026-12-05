@@ -121,6 +121,7 @@ def _cap_layer_step(monkeypatch):
         assert x.grad is not None and x.grad.shape == x.shape
         return set(calls)
 
+    step.layer = layer
     return step
 
 
@@ -224,6 +225,34 @@ def test_param_grads_are_copied_out_of_the_graph_pool(monkeypatch, micro_steps):
     for layer, grad in zip(layers, want):
         assert layer.weight.grad.data_ptr() not in ptrs
         torch.testing.assert_close(layer.weight.grad, grad)
+
+
+def test_param_grad_hook_stops_copying_once_graphs_are_off():
+    """Past the shape cap every block runs without graphs, so a first .grad is fresh memory. The
+    hooks registered while graphs were on stay on the parameters; copying through them kept the
+    graphs-off steps about 8% slower than a run that never turned graphs on (Kaggle T4, Qwen3-0.6B
+    LoRA: one extra device copy per LoRA weight per step)."""
+    param = torch.nn.Parameter(torch.randn(4, 4))
+    hook = bc._pool_grad_hook(param)
+    grad = torch.randn(4, 4)
+    copied = hook(grad)
+    assert copied is not None and copied.data_ptr() != grad.data_ptr()
+    torch.testing.assert_close(copied, grad)
+    bc._graphs_off("shapes", "graphs off")
+    assert hook(grad) is None
+
+
+def test_graphs_off_removes_the_param_grad_hooks(monkeypatch):
+    """Past the cap the next call of each block drops its hooks: no Python callback per parameter."""
+    step = _cap_layer_step(monkeypatch)
+    assert step(16) == {"graphs"}
+    assert step(24) == {"graphs"}
+    layer = step.layer
+    assert layer.__dict__.get("_unsloth_block_grad_hooks")
+    assert all(p._backward_hooks for p in layer.parameters())
+    assert step(32) == {"plain"}
+    assert "_unsloth_block_grad_hooks" not in layer.__dict__
+    assert not any(p._backward_hooks for p in layer.parameters())
 
 
 def test_preallocated_grads_are_accumulated_in_place(monkeypatch):
