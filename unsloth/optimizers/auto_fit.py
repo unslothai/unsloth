@@ -1384,11 +1384,13 @@ def _cpu_step_host_bytes(model, owned = None):
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
     numel = sum(p.numel() for p in owned)
     try:
-        from .cpu_offload_step import _moment_dtype, _zoo_sr, moment_bytes
-        moments = moment_bytes(_moment_dtype(_zoo_sr(), numel))
+        from .cpu_offload_step import _moment_dtype, _slot_dtype, _zoo_sr, moment_bytes
+        dtype = _moment_dtype(_zoo_sr(), numel)
+        # per weight: 4-bit falls back to 8-bit on a weight not a whole number of its blocks
+        moments = sum(p.numel() * moment_bytes(_slot_dtype(p.shape, dtype)) for p in owned)
     except Exception:
-        moments = 4
-    return int(numel * (4 + moments))
+        moments = 4 * numel
+    return int(numel * 4 + moments)
 
 
 def _cpu_step_tier(

@@ -2317,6 +2317,10 @@ def test_auto_fit_prices_cpu_step_moments(monkeypatch):
     for asked, per in (("8bit", 4 + 2 + 8 / 256), ("4bit", 4 + 1 + 8 / 128), ("bf16", 8)):
         monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", asked)
         assert af._cpu_step_host_bytes(None, [w]) == int(w.numel() * per), asked
+    odd = torch.nn.Parameter(torch.zeros(4100, dtype = torch.bfloat16))
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "4bit")
+    want = w.numel() * (4 + m.moment_bytes(m.Q4)) + odd.numel() * (4 + m.moment_bytes(m.Q8))
+    assert af._cpu_step_host_bytes(None, [w, odd]) == int(want)
 
 
 def _q4_run(
@@ -2427,6 +2431,21 @@ def test_4bit_variance_decays_and_state_round_trips(monkeypatch):
             assert torch.allclose(s5.exp_avg[k], s.exp_avg[k], rtol = 1e-2), k
     detached = e.detach_state(s, e.state_of(s))
     assert all(detached[k].data_ptr() != s.exp_avg[k].data_ptr() for k in s.exp_avg)
+
+
+def test_float_moments_of_keeps_4bit_codes_for_adamw4bit(monkeypatch):
+    """A destination that loads 4-bit codes itself (AdamW4bit) gets them packed, others dense."""
+    zoo = _zoo()
+    m = _load()
+    e = _q4_engine(monkeypatch, m, zoo)
+    n = 4096
+    saved = e.state_of(e.slot(torch.randn(n, dtype = torch.bfloat16)))
+    p = torch.nn.Parameter(torch.zeros(64, 64))
+    opt = torch.optim.AdamW([p])
+    sd = {"state": {0: saved}, "param_groups": [{"params": [0], "eps": 1e-8}]}
+    assert m.float_moments_of(opt, sd, keep_4bit = True)[0] is saved
+    dense = m.float_moments_of(opt, sd)[0]
+    assert dense["exp_avg"].shape == (64, 64) and "m_codes" not in dense
 
 
 def test_4bit_load_of_never_stepped_weights_stays_finite(monkeypatch):

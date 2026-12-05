@@ -336,6 +336,7 @@ def float_moments_of(
     optimizer,
     state_dict,
     state = None,
+    keep_4bit = False,
 ):
     meta = {
         key: (tuple(p.shape), float(saved.get("eps", 1e-8)))
@@ -343,7 +344,11 @@ def float_moments_of(
         for p, key in zip(live["params"], saved.get("params", []))
     }
     state = state_dict["state"] if state is None else state
-    return {i: float_moments(v, *meta.get(i, (None, 1e-8))) for i, v in state.items()}
+    # keep_4bit: AdamW4bit loads its packed codes itself (dense moments would take ~8 bytes per element)
+    return {
+        i: v if keep_4bit and _is_q4_entry(v) else float_moments(v, *meta.get(i, (None, 1e-8)))
+        for i, v in state.items()
+    }
 
 
 def _load_moment(moment, key, state, shape):
