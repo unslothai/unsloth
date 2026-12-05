@@ -4813,14 +4813,13 @@ def _unsloth_vllm_sync_kind_cached(trainer):
 
 
 def _unsloth_vllm_full_tensor(tensor):
-    """The whole tensor of a native FSDP2 DTensor (UNSLOTH_FSDP2=1 leaves trainer.is_fsdp_enabled False, so
-    TRL never gathers it); anything else as is. A collective: every rank calls it in the same order."""
+    """Gathers a native FSDP2 DTensor (TRL never does); a collective, so every rank calls it in the same order."""
     dtensor = _unsloth_dtensor_type()
     if dtensor is None or not isinstance(tensor, dtensor):
         return tensor
     device_type = tensor.device_mesh.device_type
     if tensor.device.type != device_type:
-        # FSDP2 CPU offload keeps the local shard on the host; the mesh gathers on its own device.
+        # FSDP2 CPU offload: the shard is on the host.
         tensor = tensor.to(device_type)
     return tensor.full_tensor()
 
@@ -4835,7 +4834,6 @@ def _unsloth_vllm_has_dtensors(model):
 def _unsloth_vllm_merged_weight(module, weight):
     # W + sum of active deltas, computed out of place in fp32 and rounded once. merge_adapter +
     # unmerge_adapter would round twice in place and drift the frozen base every sync.
-    # Native FSDP2: whole tensors, also for a base it keeps replicated beside sharded LoRA weights.
     weight = _unsloth_vllm_full_tensor(weight)
     merged = None
     if not getattr(module, "disable_adapters", False) and not getattr(module, "merged", False):
@@ -5337,8 +5335,7 @@ def _unsloth_vllm_sync_peft_merged(trainer):
         "server" if getattr(trainer, "vllm_client", None) is not None else "colocate"
     )
     is_main = getattr(trainer.accelerator, "is_main_process", True)
-    # TRL creates vllm_client on the main process only; the other ranks have nothing to send, except
-    # under native FSDP2, where each weight is gathered from every rank's shard.
+    # TRL creates vllm_client on the main process only; under native FSDP2 the others still join each gather.
     if mode == "server" and not is_main:
         if _unsloth_vllm_has_dtensors(model):
             for _ in _unsloth_vllm_iter_peft_merged(
@@ -5543,8 +5540,7 @@ def _unsloth_vllm_generation_refuses_quantized(generation, original):
 
 
 def _unsloth_vllm_patch_trl_merge_lora(trl_module):
-    """TRL's out-of-place `_merge_lora` (its walk: quantized bases, UNSLOTH_VLLM_INPLACE_MERGE=1) adds the delta of
-    native FSDP2's sharded LoRA weights to the frozen base it keeps replicated: mixed Tensor / DTensor."""
+    """TRL's `_merge_lora` adds sharded native FSDP2 LoRA deltas to a replicated base: mixed Tensor / DTensor."""
     original = getattr(trl_module, "_merge_lora", None)
     if original is None or getattr(original, "_unsloth_dtensor_safe", False):
         return False

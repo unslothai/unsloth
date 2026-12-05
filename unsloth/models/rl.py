@@ -6595,8 +6595,7 @@ def _async_grpo_gguf_merged_sync(
         )
     state = getattr(getattr(trainer, "accelerator", None), "state", None)
     deepspeed_plugin = getattr(state, "deepspeed_plugin", None)
-    # Native FSDP2 (UNSLOTH_FSDP2=1) leaves is_fsdp_enabled False, but its DTensors are just as sharded: TRL's
-    # own walk gathers them on every rank, while the manifest below would gather on rank 0 alone.
+    # Native FSDP2 leaves is_fsdp_enabled False; the manifest below would gather on rank 0 alone.
     sharded = (
         getattr(trainer, "is_fsdp_enabled", False)
         or (deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3)

@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""vLLM weight sync from a native FSDP2 model (UNSLOTH_FSDP2=1): whole merged tensors, on CPU gloo.
-
-Native FSDP2 leaves trainer.is_fsdp_enabled False (and TRL's `_dist.is_fsdp`), so TRL's own gather never
-runs and Unsloth's sync must gather each DTensor itself. When the model fits a GPU, the frozen base stays
-replicated (plain tensors) beside sharded LoRA weights, and merging the two raised "mixed torch.Tensor and
-DTensor"; a sharded base streamed DTensors to the vLLM server."""
+"""vLLM weight sync from a native FSDP2 model (UNSLOTH_FSDP2=1) sends whole merged tensors, sharded or
+replicated frozen base (CPU gloo)."""
 
 import multiprocessing
 import os
@@ -104,7 +100,6 @@ def _cases(rank, world):
         os.environ["UNSLOTH_FSDP2_REPLICATE_FROZEN"] = replicate
         try:
             model = _shard(native, _peft_model(), world)
-            # The out-of-place merge every TRL >= 0.28 sync (server and colocate) and AsyncGRPO stream.
             streamed = [(n, t) for n, t, _ in R._unsloth_vllm_iter_peft_merged(model)]
             out[case] = _compare(streamed, expected)
             # TRL < 0.28 server sync: only the main process sends, the others gather with it.
@@ -144,8 +139,7 @@ def _cases(rank, world):
             "crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-1200:]}"
         }
     try:
-        # AsyncGRPO keeps TRL's own walk (it gathers DTensors on every rank) instead of Unsloth's checkpoint-name
-        # stream, whose weight manifest is built on the main process alone.
+        # AsyncGRPO keeps TRL's walk: Unsloth's manifest is built on the main process alone.
         model = _shard(native, _peft_model(), world)
         sync = _rl_function("_async_grpo_gguf_merged_sync")
         reverter = R._unsloth_vllm_checkpoint_reverter
@@ -199,8 +193,7 @@ def _rl_function(name):
 
 
 def _worker(rank, world, port, queue):
-    # unsloth_zoo imports on this GPU-less rank through its CPU fallback; the test session's device masks
-    # (HIP_VISIBLE_DEVICES = "") would read as a ROCm host.
+    # An empty HIP_VISIBLE_DEVICES would read as a ROCm host to unsloth_zoo's CPU fallback.
     for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "UNSLOTH_DISABLE_CPU_FALLBACK"):
         os.environ.pop(name, None)
     os.environ.update(
