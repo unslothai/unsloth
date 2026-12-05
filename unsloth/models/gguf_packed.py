@@ -922,16 +922,33 @@ class GgufPackedState:
         return y
 
 
-# UNSLOTH_GGUF_LORA_INT8=1: LoRA on a packed GGUF base runs the frozen base GEMMs (forward and input gradient) on
-# the rotated int8 kernels of kernels/int8_lora.py. Each layer's weight is decoded once and requantized to int8 on
-# its GPU (+1 byte per weight next to the packed blocks); calls under the int8 row floor, other dtypes, permuted
-# inputs and traced code keep the packed path.
-_GGUF_LORA_INT8 = os.environ.get("UNSLOTH_GGUF_LORA_INT8", "0").strip().lower() in (
-    "1",
-    "true",
-    "yes",
-    "on",
-)
+# LoRA on a packed GGUF base can run the frozen base GEMMs (forward and input gradient) on the rotated int8 kernels
+# of kernels/int8_lora.py. Each layer's weight is decoded once and requantized to int8 on its GPU (+1 byte per weight
+# next to the packed blocks); calls under the int8 row floor, other dtypes, permuted inputs and traced code keep the
+# packed path. UNSLOTH_GGUF_LORA_INT8: unset or "auto" = on where measured faster and the copy fits with room to
+# train (_GGUF_INT8_AUTO_CAPS, _gguf_int8_auto_margin), "1" = wherever the GPU can run it, "0" = never.
+def _gguf_int8_mode(value):
+    """(may run int8, automatic) for an UNSLOTH_GGUF_LORA_INT8 value; anything unrecognised is off."""
+    value = (value or "auto").strip().lower()
+    if value == "auto":
+        return True, True
+    return value in ("1", "true", "yes", "on"), False
+
+
+_GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
+# Measured faster with loss parity: sm_89 (L4, Qwen3-4B Q4_K_M: 1.30x per step, packed A/A spread 2.2%). T4 was
+# within its A/A noise; other classes are unmeasured.
+_GGUF_INT8_AUTO_CAPS = {(8, 9)}
+
+
+def _gguf_int8_auto_margin(device):
+    """Free GPU memory the automatic choice keeps beyond the codes: training still needs its activations, so
+    a quarter of the card, at least 4 GiB (an explicit UNSLOTH_GGUF_LORA_INT8=1 keeps 1 GiB)."""
+    try:
+        total = torch.cuda.get_device_properties(device).total_memory
+    except Exception:
+        total = 0
+    return max(4 << 30, total // 4)
 
 
 def _gguf_int8_wanted(module):
@@ -974,8 +991,9 @@ _GGUF_INT8_VRAM_MARGIN = 1 << 30
 
 
 def prepare_gguf_int8(model):
-    """UNSLOTH_GGUF_LORA_INT8=1: quantize every eligible packed LoRA base once, eagerly (compiled layers only read
-    the codes). Skipped, with a message, when the codes do not fit in free GPU memory. Returns the layer count."""
+    """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes): with
+    UNSLOTH_GGUF_LORA_INT8=1 on any GPU that runs the int8 kernels, unset or "auto" only on a measured GPU class and
+    with room left to train. Skipped, with a message, when the codes do not fit. Returns the layer count."""
     if not _GGUF_LORA_INT8 or model is None:
         return 0
     try:
@@ -998,6 +1016,22 @@ def prepare_gguf_int8(model):
             bases.append(base)
     if not bases:
         return 0
+    if _GGUF_LORA_INT8_AUTO:
+        measured = []
+        for base in bases:
+            try:
+                capability = tuple(
+                    torch.cuda.get_device_capability(base._parameters["weight_packed"].device)
+                )
+            except Exception:
+                capability = None
+            if capability in _GGUF_INT8_AUTO_CAPS:
+                measured.append(base)
+            else:
+                base.__dict__["_unsloth_gguf_int8_ok"] = False
+        bases = measured
+        if not bases:
+            return 0
     need, peak = {}, {}
     for base in bases:
         out_features, in_features = base.shape
@@ -1012,12 +1046,20 @@ def prepare_gguf_int8(model):
             free = torch.cuda.mem_get_info(device)[0]
         except Exception:
             free = None
-        if free is None or free < nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN:
+        margin = _gguf_int8_auto_margin(device) if _GGUF_LORA_INT8_AUTO else _GGUF_INT8_VRAM_MARGIN
+        if free is None or free < nbytes + peak[device] + margin:
             have = "unknown" if free is None else f"{free / 2**30:.1f} GiB"
-            print(
-                f"Unsloth: UNSLOTH_GGUF_LORA_INT8=1 needs {nbytes / 2**30:.1f} GiB more on {device} for the int8 "
-                f"codes ({have} free): the packed GGUF base stays as is."
-            )
+            if _GGUF_LORA_INT8_AUTO:
+                print(
+                    f"Unsloth: the int8 GGUF LoRA base would need {nbytes / 2**30:.1f} GiB more on {device} and "
+                    f"{margin / 2**30:.0f} GiB left to train ({have} free): the packed GGUF base stays as is "
+                    "(UNSLOTH_GGUF_LORA_INT8=1 forces it)."
+                )
+            else:
+                print(
+                    f"Unsloth: UNSLOTH_GGUF_LORA_INT8=1 needs {nbytes / 2**30:.1f} GiB more on {device} for the "
+                    f"int8 codes ({have} free): the packed GGUF base stays as is."
+                )
             _drop_gguf_int8(bases)
             return 0
     try:
@@ -1027,14 +1069,20 @@ def prepare_gguf_int8(model):
         _drop_gguf_int8(bases)
         torch.cuda.empty_cache()
         print(
-            "Unsloth: UNSLOTH_GGUF_LORA_INT8=1 ran out of GPU memory quantizing the packed GGUF base: it stays "
+            "Unsloth: the int8 GGUF LoRA base ran out of GPU memory while quantizing: the packed GGUF base stays "
             "as is."
         )
         return 0
     total = sum(need.values())
-    print(
-        f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB)."
-    )
+    if _GGUF_LORA_INT8_AUTO:
+        print(
+            f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB), "
+            "measured 1.3x faster training on L4. UNSLOTH_GGUF_LORA_INT8=0 keeps the packed path."
+        )
+    else:
+        print(
+            f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB)."
+        )
     return len(bases)
 
 
