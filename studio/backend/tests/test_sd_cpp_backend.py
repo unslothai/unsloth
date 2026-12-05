@@ -1788,8 +1788,6 @@ def _on_physical_mac(monkeypatch):
 
 
 def test_a_mac_abort_first_moves_only_the_text_encoder_to_the_cpu(monkeypatch):
-    # The encoder runs on Metal by default: the first abort keeps the denoiser and VAE on Metal and relaunches with the
-    # encoder on the CPU (latched for the process); a second abort takes the CPU-backend rung as before.
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")

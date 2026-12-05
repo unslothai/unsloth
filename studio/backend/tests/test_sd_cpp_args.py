@@ -81,8 +81,6 @@ def _metal_te_unlatched(monkeypatch):
 
 
 def test_metal_runs_the_text_encoder_on_the_gpu_by_default(monkeypatch):
-    # Mmapped Metal weights stay file-backed; --clip-on-cpu kept a second anonymous copy (M5 Max klein 4B, 1024 px:
-    # peak footprint 4.96 -> 1.72 GiB, encode 1.9x faster, render time tied).
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
     monkeypatch.setattr("sys.platform", "darwin")
     assert metal_text_encoder_flags() == []
@@ -92,7 +90,6 @@ def test_metal_runs_the_text_encoder_on_the_gpu_by_default(monkeypatch):
     monkeypatch.setattr("sys.platform", "darwin")
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "1")
     assert metal_text_encoder_flags() == []
-    # Kill switch: the encoder back on the CPU.
     for off in ("0", "false", "off"):
         monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", off)
         assert metal_text_encoder_flags() == ["--clip-on-cpu"]
@@ -103,14 +100,11 @@ def test_a_metal_text_encoder_abort_latches_the_encoder_on_the_cpu(monkeypatch):
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
     monkeypatch.setattr("sys.platform", "linux")
-    # Off a Mac there is nothing to move.
     assert sd_cpp_args.latch_metal_te_on_cpu() is False
     monkeypatch.setattr("sys.platform", "darwin")
     assert sd_cpp_args.latch_metal_te_on_cpu() is True
     assert metal_text_encoder_flags() == ["--clip-on-cpu"]
-    # Already on the CPU: a second abort is not the encoder's, so the caller takes the CPU-backend rung.
     assert sd_cpp_args.latch_metal_te_on_cpu() is False
-    # An explicit user choice is never overridden by the latch.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "1")
     assert metal_text_encoder_flags() == []
     assert sd_cpp_args.latch_metal_te_on_cpu() is False
@@ -141,7 +135,6 @@ def test_metal_text_encoder_flag_reaches_both_command_builders(monkeypatch):
         params = SdCppVideoGenParams(prompt = "x", width = 960, height = 544, num_frames = 124),
         output_path = "/o/x.webm",
     )
-    # Default: the encoder on Metal, so no builder adds --clip-on-cpu.
     assert server.count("--clip-on-cpu") == 0
     assert cli.count("--clip-on-cpu") == 0
     assert video.count("--clip-on-cpu") == 0
@@ -154,7 +147,6 @@ def test_metal_text_encoder_flag_reaches_both_command_builders(monkeypatch):
     )
     # A low_vram policy that already puts it on the CPU keeps exactly one flag.
     assert dual.count("--clip-on-cpu") == 1
-    # The kill switch reaches all three builders once.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "0")
     server = build_sd_cpp_server_command(
         binary = "sd-server", files = files, host = "127.0.0.1", port = 1234

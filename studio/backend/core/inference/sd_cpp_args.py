@@ -595,20 +595,14 @@ def forces_cpu_backend(device: Optional[str]) -> bool:
     return device == "mps" and metal_is_paravirtual()
 
 
-# Metal text-encoder placement below: unset / 1 keeps the encoder on Metal, 0 puts it on the CPU (--clip-on-cpu).
 _METAL_TE_ON_GPU_ENV = "UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU"
 _FALSE_TOKENS = ("0", "false", "no", "off")
-# Set when a Metal text encoder aborted on an op ggml-metal cannot run: later launches in this process keep it on CPU.
 _metal_te_cpu_latched = False
 
 
 def metal_te_on_gpu() -> bool:
-    """True when a physical Apple Silicon Mac runs the sd.cpp text encoder on Metal.
-
-    On by default: with weights mmapped, a Metal encoder stays in clean file-backed pages, while ``--clip-on-cpu``
-    keeps a second, anonymous copy for the CPU backend. M5 Max, FLUX.2 klein 4B (BF16 Qwen3-4B encoder), 1024 px:
-    peak footprint 4.96 -> 1.72 GiB, encode 2.22 -> 1.15 s, render time tied. ``UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU=0``
-    restores the CPU encoder; an encoder abort latches it for the process (``latch_metal_te_on_cpu``)."""
+    """True when a physical Apple Silicon Mac runs the text encoder on Metal (mmapped weights stay file-backed).
+    M5 Max, FLUX.2 klein 4B: peak footprint 1.72 GiB on Metal vs 4.96 GiB with --clip-on-cpu."""
     if sys.platform != "darwin" or metal_is_paravirtual():
         return False
     raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
@@ -649,8 +643,7 @@ def metal_text_encoder_flags() -> list[str]:
     """Placement flags for sd.cpp on Apple Metal, else nothing.
 
     A paravirtual GPU gets ``--backend cpu``: the bundled ggml segfaults there on CPU-fallback buffers. Otherwise the
-    text encoder runs on Metal (``metal_te_on_gpu``), or on the CPU (``--clip-on-cpu``) when switched off or after a
-    Metal encoder abort."""
+    text encoder runs on Metal or the CPU, as ``metal_te_on_gpu`` decides."""
     if sys.platform != "darwin":
         return []
     if metal_is_paravirtual():

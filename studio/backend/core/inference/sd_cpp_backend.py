@@ -5980,8 +5980,7 @@ class SdCppDiffusionBackend:
         server_binary = find_sd_server_binary()
         if not server_binary:
             return None
-        # First rung on a Mac: the text encoder runs on Metal by default, so move only it to the CPU (for the rest of
-        # the process) before giving up on Metal for the whole graph; a second abort takes the CPU rung below.
+        # First Mac rung: move only the text encoder to the CPU (latched); a repeat abort goes to the CPU backend.
         te_rung = (
             not after_device_loss
             and "--clip-on-cpu" not in state.offload_flags
@@ -6170,7 +6169,6 @@ class SdCppDiffusionBackend:
                     try:
                         oneshot()
                     except RuntimeError as exc:
-                        # A Metal text-encoder abort: rerun once with the encoder on the CPU (latched, as the server).
                         if not (
                             is_ggml_unsupported_op_abort(str(exc))
                             and "--clip-on-cpu" not in state.offload_flags
