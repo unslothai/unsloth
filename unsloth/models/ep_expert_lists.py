@@ -201,7 +201,7 @@ def shard_fused_lists(block, mesh, rank, ep):
             setattr(p, epn._EP, (LIST, E, ep))
     exchange = tpn._ExpertShard(block, leaf, lo, hi, per_rank, E, mesh.get_group())
     exchange.ep, exchange.calls = ep, 0
-    # Each local expert owns separate Parameters: an idle rank skips the experts call (ep_native._ep_experts).
+    # Each local expert owns separate Parameters: an idle rank runs its zero row without grad (ep_native._ep_experts).
     exchange.idle_skips_experts, exchange.idle_skips = True, 0
     exchange.full_attrs.append((leaf, "num_experts", E))
     leaf.num_experts = per_rank

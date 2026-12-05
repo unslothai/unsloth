@@ -534,14 +534,35 @@ def _case_fused_lists(
     }
 
 
-def _case_fused_lists_idle_rank(rank, world, tmp):
+def _case_fused_lists_idle_rank(
+    rank,
+    world,
+    tmp,
+    wide_out = False,
+):
     """Rank 1's experts (2, 3) are never routed. One process leaves their LoRA factors without a gradient, so
-    AdamW (weight decay on) skips them; expert parallel must too."""
+    AdamW (weight decay on) skips them; expert parallel must too. wide_out: experts return a wider dtype than their
+    input in training (the zoo's grouped NF4 path returns fp32 for bf16 input); the idle rank must exchange it too."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
 
     _, tpn, epn = _modules()
     lists = epn._lists()
+    if wide_out:
+        import functools
+
+        os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
+        os.environ.setdefault("UNSLOTH_FORCE_CPU", "1")
+        from unsloth_zoo.temporary_patches.gpt_oss import GptOssExpertsBnb4bit
+
+        stock = GptOssExpertsBnb4bit.forward
+
+        @functools.wraps(stock)
+        def forward(self, *args, **kwargs):
+            out = stock(self, *args, **kwargs)
+            return out.double() if self.training else out
+
+        GptOssExpertsBnb4bit.forward = forward
 
     def build():
         model, why = _gpt_oss_linear_lists()
@@ -550,6 +571,12 @@ def _case_fused_lists_idle_rank(rank, world, tmp):
         with torch.no_grad():
             for layer in model.base_model.model.model.layers:
                 layer.mlp.router.bias[2:] = -1e4  # experts 2 and 3 never reach the top 2
+                if wide_out:  # the real block's residual keeps the model dtype
+                    layer.mlp.register_forward_hook(
+                        lambda m, args, out: (out[0].to(args[0].dtype), *out[1:])
+                        if isinstance(out, tuple)
+                        else out.to(args[0].dtype)
+                    )
         return model, None
 
     def idle_factors(model):
@@ -576,6 +603,8 @@ def _case_fused_lists_idle_rank(rank, world, tmp):
     rows = [_rows(128, r) for r in range(world)]
     n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
     before = idle_factors(ref)
+    with torch.no_grad():
+        ref_loss = [float(_sum_loss(ref, ids, lab)) for ids, lab in rows]
     step(ref, rows, 1 / n)
     ref_moved = max(float((p - before[k]).abs().max()) for k, p in idle_factors(ref).items())
 
@@ -585,6 +614,8 @@ def _case_fused_lists_idle_rank(rank, world, tmp):
         model, init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     )
     mine_before = idle_factors(model)
+    with torch.no_grad():
+        loss = float(_sum_loss(model, *rows[rank]))
     opt = step(model, [rows[rank]], 1 / n)
     moved = max(
         (float((p - mine_before[k]).abs().max()) for k, p in idle_factors(model).items()),
@@ -603,6 +634,7 @@ def _case_fused_lists_idle_rank(rank, world, tmp):
         "stepped": stepped,
         "idle_skips": getattr(exchange, "idle_skips", None),
         "range": (exchange.lo, exchange.hi),
+        "loss": (loss, ref_loss[rank]),
     }
 
 
@@ -944,13 +976,14 @@ def test_ep_gpt_oss_linear_lists_match_one_process(gc):
     _check(_spawn("_case_fused_lists", gc = gc), 2)
 
 
-def test_ep_idle_rank_leaves_unrouted_list_experts_untouched_by_adamw():
+@pytest.mark.parametrize("wide_out", [False, True])
+def test_ep_idle_rank_leaves_unrouted_list_experts_untouched_by_adamw(wide_out):
     """An expert parallel rank whose experts get no tokens must not hand them zero grads (AdamW would still decay
     and step them); one process gives them none."""
-    results = _spawn("_case_fused_lists_idle_rank")
+    results = _spawn("_case_fused_lists_idle_rank", wide_out = wide_out)
     assert all(r is not None and "error" not in r for r in results), results
     if any("skip" in r for r in results):
-        pytest.skip(results[0]["skip"])
+        pytest.skip(f"gpt-oss list experts unavailable: {results[0]['skip']}")
     assert results[0]["ref_moved"] == 0.0  # one process: the unrouted experts' factors stay put
     idle = results[1]
     assert idle["range"] == (2, 4) and idle["idle_held"] > 0
@@ -959,6 +992,8 @@ def test_ep_idle_rank_leaves_unrouted_list_experts_untouched_by_adamw():
     assert idle["idle_skips"] >= 1  # the idle path ran
     for r in results:
         assert r["moved"] == 0.0
+        got, want = r["loss"]
+        assert got == pytest.approx(want, rel = 1e-6), r["loss"]
 
 
 def test_ep_expert_lists_portable_resume_matches_one_process():
