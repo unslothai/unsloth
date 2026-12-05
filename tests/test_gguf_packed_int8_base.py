@@ -683,3 +683,25 @@ def test_declining_fused_lora_for_fsdp_frees_the_codes(fake):
     assert (
         "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
     )
+
+
+def test_for_inference_scans_only_while_codes_exist(monkeypatch, fake):
+    import weakref
+
+    monkeypatch.setattr(gp, "_GGUF_INT8_MARKED", weakref.WeakSet())  # layers left by other tests
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    gp.drop_gguf_int8_codes(model)
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+
+    class _Counting(nn.ModuleList):
+        scans = 0
+
+        def modules(self):
+            type(self).scans += 1
+            return super().modules()
+
+    again = _Counting([_Lora(m)])
+    gp.drop_gguf_int8_codes(again)
+    assert _Counting.scans == 0

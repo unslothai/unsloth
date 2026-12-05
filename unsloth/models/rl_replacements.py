@@ -6415,12 +6415,24 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     _pk_unsafe = getattr(
                         unwrapped_model, "_unsloth_seq_packing_nograd_unsafe_T", None
                     )
-                    # Cap the flattened forward at one padded [batch_size, seq_len] mini-batch's token budget; anything larger uses the chunked padded loop.
                     _pk_cap = batch_size * seq_len
+                    try:
+                        from unsloth_zoo.rl_replacements import (
+                            grpo_packing_bins as _pk_bin_plan,
+                            grpo_packing_multirow_counts as _pk_multirow,
+                        )
+                    except Exception:
+                        _pk_bin_plan = _pk_multirow = None
+                    if _pk_bin_plan is not None:
+                        _pk_bins = _pk_bin_plan(_pk_len_cpu, _pk_cap)
+                    else:
+                        _pk_bins = [(0, total_rows)] if _pk_T <= _pk_cap else None
+                    if _pk_bins is not None and len(_pk_bins) > 1:
+                        _pk_T = max(sum(_pk_len_cpu[_pk_lo:_pk_hi]) for _pk_lo, _pk_hi in _pk_bins)
                     # Decided from the host lengths alone, so a capped batch skips the flatten and the active-row sync below.
                     _pk_fits = (
-                        _pk_T >= 2
-                        and _pk_T <= _pk_cap
+                        _pk_bins is not None
+                        and _pk_T >= 2
                         and len(_pk_nz_cpu) > 0
                         and _pk_sw_ok
                         and not (_pk_unsafe is not None and _pk_T >= _pk_unsafe)
@@ -6450,10 +6462,18 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             )
                         # Completion tokens per row, one read: active rows and the re-verify row pick.
                         _pk_ccount_cpu = _pk_cmask.sum(dim = 1).tolist()
-                        _pk_active = sum(1 for _pk_c in _pk_ccount_cpu if _pk_c > 0)
+                        # With several bins, re-verify picks rows only from multi-row bins: a one-row bin shares no forward.
+                        _pk_vcount_cpu = (
+                            _pk_ccount_cpu
+                            if len(_pk_bins) == 1
+                            else _pk_multirow(_pk_ccount_cpu, _pk_bins)
+                        )
+                        _pk_active = max(
+                            sum(1 for _pk_c in _pk_ccount_cpu[_pk_lo:_pk_hi] if _pk_c > 0)
+                            for _pk_lo, _pk_hi in _pk_bins
+                        )
                     if _pk_fits and (_pk_ok is True or _pk_active >= 2):
                         _pk_pos = (_pk_keep.cumsum(dim = 1) - 1)[_pk_keep].unsqueeze(0)
-                        _pk_chunks = max(1, total_rows * multiplier)
                         _pk_nz_idx = _pk_keep.nonzero(
                             as_tuple = False
                         )  # [T, 2] = (row, col), row-major
@@ -6461,59 +6481,87 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         # Per-row completion start after left-packing, matching create_completion_attention_mask.
                         _pk_cstart = (_pk_L - logits_to_keep) - left_pad_tokens_per_prompt  # [rows]
                         _pk_ctgt = (_pk_nz_idx[1:, 1] >= _pk_cstart[_pk_nz_idx[1:, 0]]) & _pk_within
+                        _pk_offs = [0]
+                        for _pk_n in _pk_len_cpu:
+                            _pk_offs.append(_pk_offs[-1] + _pk_n)
+                        _pk_sels, _pk_tgts = [], []
                         _pk_in_packed = True
-                        with torch.no_grad():
-                            with torch.amp.autocast(
-                                device_type = DEVICE_TYPE_TORCH,
-                                dtype = self._autocast_dtype,
-                                enabled = getattr(self, "_autocast_enabled", True),
-                            ):
-                                # use_cache=False: a KV cache silently disables varlen packing.
-                                _pk_hidden = unwrapped_model(
-                                    input_ids = _pk_flat,
-                                    position_ids = _pk_pos,
-                                    packed_seq_lengths = torch.tensor(
-                                        _pk_nz_cpu, dtype = torch.int32, device = input_ids.device
-                                    ),
-                                    use_cache = False,
-                                ).logits
-                                _pk_out = _pk_hidden[0, :-1, :][_pk_ctgt].unsqueeze(0)
-                                _pk_ids = _pk_flat[0, 1:][_pk_ctgt].unsqueeze(0)
-                                # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
-                                if _unsloth_grpo_returns_hidden_states(
-                                    unwrapped_model, _pk_out, lm_head
+                        for _pk_lo, _pk_hi in _pk_bins:
+                            _pk_s, _pk_e = _pk_offs[_pk_lo], _pk_offs[_pk_hi]
+                            if _pk_e - _pk_s < 2:
+                                continue
+                            # Bin-internal targets: the pair across a bin edge is excluded.
+                            _pk_bctgt = _pk_ctgt[_pk_s : _pk_e - 1]
+                            _pk_bflat = _pk_flat[:, _pk_s:_pk_e]
+                            with torch.no_grad():
+                                with torch.amp.autocast(
+                                    device_type = DEVICE_TYPE_TORCH,
+                                    dtype = self._autocast_dtype,
+                                    enabled = getattr(self, "_autocast_enabled", True),
                                 ):
-                                    _pk_sel = chunked_hidden_states_selective_log_softmax(
-                                        _pk_out,
-                                        lm_head,
-                                        _pk_ids,
-                                        _pk_chunks,
-                                        logit_scale_multiply,
-                                        logit_scale_divide,
-                                        logit_softcapping,
-                                        temperature,
-                                    )[0]
-                                else:
-                                    # Model returned logits directly: scaling/softcapping already applied by the model forward.
-                                    _pk_sel = chunked_selective_log_softmax(
-                                        _pk_out,
-                                        _pk_ids,
-                                        temperature,
-                                        _pk_chunks,
-                                    )[0]
-                        # GPT-OSS offload race guard, matching the padded loop.
-                        device_synchronize()
+                                    # use_cache=False: a KV cache silently disables varlen packing.
+                                    _pk_hidden = unwrapped_model(
+                                        input_ids = _pk_bflat,
+                                        position_ids = _pk_pos[:, _pk_s:_pk_e],
+                                        packed_seq_lengths = torch.tensor(
+                                            [
+                                                _pk_n
+                                                for _pk_n in _pk_len_cpu[_pk_lo:_pk_hi]
+                                                if _pk_n > 0
+                                            ],
+                                            dtype = torch.int32,
+                                            device = input_ids.device,
+                                        ),
+                                        use_cache = False,
+                                    ).logits
+                                    _pk_out = _pk_hidden[0, :-1, :][_pk_bctgt].unsqueeze(0)
+                                    _pk_ids = _pk_bflat[0, 1:][_pk_bctgt].unsqueeze(0)
+                                    _pk_chunks = max(1, (_pk_hi - _pk_lo) * multiplier)
+                                    # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
+                                    if _unsloth_grpo_returns_hidden_states(
+                                        unwrapped_model, _pk_out, lm_head
+                                    ):
+                                        _pk_sel = chunked_hidden_states_selective_log_softmax(
+                                            _pk_out,
+                                            lm_head,
+                                            _pk_ids,
+                                            _pk_chunks,
+                                            logit_scale_multiply,
+                                            logit_scale_divide,
+                                            logit_softcapping,
+                                            temperature,
+                                        )[0]
+                                    else:
+                                        _pk_sel = chunked_selective_log_softmax(
+                                            _pk_out,
+                                            _pk_ids,
+                                            temperature,
+                                            _pk_chunks,
+                                        )[0]
+                            # GPT-OSS offload race guard, matching the padded loop.
+                            device_synchronize()
+                            _pk_tgts.append(
+                                (
+                                    _pk_nz_idx[_pk_s + 1 : _pk_e, 0] * _pk_L
+                                    + _pk_nz_idx[_pk_s + 1 : _pk_e, 1]
+                                )[_pk_bctgt]
+                            )
+                            _pk_sels.append(_pk_sel.to(torch.float32))
+                            _pk_hidden = _pk_out = None
                         # Scatter each logprob back to its (row, col) so [:, -_pk_W:] matches the padded path.
-                        _pk_tgt = (_pk_nz_idx[1:, 0] * _pk_L + _pk_nz_idx[1:, 1])[_pk_ctgt]
                         _pk_result = (
                             torch.zeros(
                                 total_rows * _pk_L,
                                 dtype = torch.float32,
                                 device = input_ids.device,
                             )
-                            .index_put((_pk_tgt,), _pk_sel.to(torch.float32))
+                            .index_put(
+                                (torch.cat(_pk_tgts),),
+                                torch.cat(_pk_sels),
+                            )
                             .view(total_rows, _pk_L)[:, -_pk_W:]
                         )
+                        _pk_sels = _pk_tgts = None
                         _pk_in_packed = False
                         # Re-verify when T or the longest segment grows past the verified envelope; a LongRoPE cache switch can change the result.
                         _pk_vT = int(
@@ -6529,7 +6577,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             # verify against the per-row forward (ground truth); a re-verify of trusted packing scores at most 3 rows
                             _pk_vrows = _unsloth_seq_packing_verify_rows(
                                 _pk_len_cpu,
-                                _pk_ccount_cpu,
+                                _pk_vcount_cpu,
                                 _pk_ok is True and _pk_vT > 0,
                                 model = unwrapped_model,
                             )
