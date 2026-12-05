@@ -31,6 +31,8 @@ def cuda_cap(monkeypatch):
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
 
+    monkeypatch.setattr(G, "_triton_fma_below_sm80", lambda: True)
+
     def set_cap(cap):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: cap)
 
@@ -76,3 +78,51 @@ def test_generic_path_declines_too(cuda_cap, monkeypatch):
     plain = torch.nn.Linear(8, 8)
     plain.device = torch.device(GG._BACKEND.device_type, 0)
     assert GG.wanted(plain) is True
+
+
+def test_generic_path_honours_forced_graphs(cuda_cap, monkeypatch):
+    cuda_cap((7, 5))
+    monkeypatch.setattr(G, "enabled", lambda: True)
+    monkeypatch.setattr(GG._BACKEND, "available", lambda: True)
+    monkeypatch.setattr(GG, "_FULL_LAYERS", True)
+    monkeypatch.setattr(GG, "_plain_forward", lambda model: True)
+    model = _model()
+    model.device = torch.device(GG._BACKEND.device_type, 0)
+    monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
+    assert GG.wanted(model) is True
+
+
+def test_every_expert_device_counts_and_placement_is_reread(cuda_cap, monkeypatch):
+    """[sm89, sm75] and [sm75, sm89] both decline; moving the experts off the T4 re-enables graphs."""
+    caps = {0: (8, 9), 1: (7, 5)}
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda device = None: caps[torch.device(device).index]
+    )
+    model = torch.nn.Module()
+    for i, idx in enumerate((0, 1)):
+        p = torch.nn.Parameter(
+            torch.zeros(2, 4, 8, dtype = torch.uint8).as_subclass(_Packed), requires_grad = False
+        )
+        setattr(model, f"e{i}", p)
+    monkeypatch.setattr(
+        torch.Tensor,
+        "device",
+        property(lambda self: torch.device("cuda", 0 if self is model.e0 else 1)),
+    )
+    assert G.default_covers(model) is False
+    caps[1] = (8, 0)
+    assert G.default_covers(model) is True
+
+
+def test_triton_32_keeps_graphs(cuda_cap, monkeypatch):
+    """Triton 3.2 (torch 2.6) emits mma.sync on sm75: the tile kernel is tensor-core there, graphs stay."""
+    cuda_cap((7, 5))
+    monkeypatch.setattr(G, "_triton_fma_below_sm80", lambda: False)
+    assert G.default_covers(_model()) is True
+
+
+def test_triton_version_parse(monkeypatch):
+    import types, sys
+    for version, fma in (("3.2.0", False), ("3.3.0", True), ("3.8.0", True), ("4.0.0", True)):
+        monkeypatch.setitem(sys.modules, "triton", types.SimpleNamespace(__version__ = version))
+        assert G._triton_fma_below_sm80() is fma

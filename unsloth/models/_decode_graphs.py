@@ -137,18 +137,22 @@ _DEFAULT_OK = _default_ok()
 _MEASURED_WEIGHTS = "_unsloth_decode_graph_measured_weights"
 
 
-_FMA_GGUF_EXPERTS = "_unsloth_decode_graph_fma_gguf_experts"
+def _triton_fma_below_sm80():
+    """Triton 3.3+ lowers tl.dot below sm80 to CUDA-core FMA; 3.2 (torch 2.6) still emits mma.sync on sm75."""
+    try:
+        import triton
+        major, minor = (int(x) for x in triton.__version__.split(".")[:2])
+    except Exception:
+        return True
+    return (major, minor) >= (3, 3)
 
 
 def _fma_gguf_experts(model):
-    """A packed GGUF expert stack on a GPU below sm80. Captured, its grouped call cannot read the routed counts on
-    the host, so it runs the tile kernel, whose tl.dot is CUDA-core FMA there: T4, Qwen3-30B-A3B UD-IQ1_S, 64 new
-    tokens, batch 1 and 4: 35.2 s graphed vs 21.5 s eager (every grouped call 3.7-20 ms vs 0.8-3.4 ms eager)."""
-    d = getattr(model, "__dict__", None)
-    hit = d.get(_FMA_GGUF_EXPERTS) if d is not None else None
-    if hit is not None:
-        return hit
-    hit = False
+    """A packed GGUF expert stack on a GPU below sm80 (any of the model's devices) with Triton 3.3+. Captured, its
+    grouped call cannot read the routed counts on the host, so it runs the tile kernel, whose tl.dot is CUDA-core
+    FMA there: T4, Qwen3-30B-A3B UD-IQ1_S, 64 new tokens, batch 1 and 4: 35.2 s graphed vs 21.5 s eager (each
+    grouped call 3.7-20 ms vs 0.8-3.4 ms eager). Read per call: placements can change between generate() calls."""
+    devices = set()
     try:
         for param in model.parameters():
             if (
@@ -156,14 +160,12 @@ def _fma_gguf_experts(model):
                 and param.dim() == 3
                 and param.is_cuda
             ):
-                if torch.cuda.get_device_capability(param.device)[0] < 8:
-                    hit = True
-                break
+                devices.add(param.device)
+        if not devices or not _triton_fma_below_sm80():
+            return False
+        return any(torch.cuda.get_device_capability(device)[0] < 8 for device in devices)
     except Exception:
-        hit = False
-    if d is not None:
-        d[_FMA_GGUF_EXPERTS] = hit
-    return hit
+        return False
 
 
 def default_covers(model):
