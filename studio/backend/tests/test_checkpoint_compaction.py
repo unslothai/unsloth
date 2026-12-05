@@ -3789,6 +3789,48 @@ def test_an_oversized_previous_reply_does_not_cost_the_screenshot_its_recap():
     assert fitted[-1] is followup
 
 
+def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notice():
+    from core.inference.context_window import messages_with_priced_images
+
+    call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "shot",
+                "type": "function",
+                "function": {"name": "screenshot", "arguments": "{}"},
+            }
+        ],
+    }
+    screenshot = _image_turn("Screenshot from the tool call above.", payload = 2)
+    notice = {"role": "user", "content": "Call screenshot or click to act; do not only plan."}
+    request = {"role": "user", "content": "Open the settings page and enable dark mode."}
+    messages = [
+        *_thread(),
+        request,
+        call,
+        {"role": "tool", "tool_call_id": "shot", "content": "Captured."},
+        screenshot,
+        {"role": "assistant", "content": "I will click the toggle next."},
+        notice,
+    ]
+
+    def priced_count(messages):
+        return count(messages_with_priced_images(messages, lambda _part: 35))
+
+    # The loop anchors its request, as `_rolling_anchor_ids` does.
+    fitted, truncation = _fit(
+        messages,
+        count_tokens = priced_count,
+        checkpoint_source = messages[: len(_thread()) + 1],
+        protected_message_ids = {id(request)},
+    )
+
+    assert truncation["checkpoint_started"]
+    assert request in fitted and screenshot in fitted and fitted[-1] is notice
+
+
 def test_a_later_screenshot_does_not_move_the_saved_boundary():
     from core.inference import llama_cpp
     from core.inference.context_window import messages_with_priced_images

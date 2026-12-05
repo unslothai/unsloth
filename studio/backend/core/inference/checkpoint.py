@@ -428,7 +428,7 @@ def _has_image(message: dict) -> bool:
 def _recap_turns(
     messages: list[dict], kept: list[dict], source: Optional[list[dict]]
 ) -> list[tuple[int, ...]]:
-    """Compacted turns to restate, in order: the one cut last, then the newest image turn.
+    """Compacted turns to restate, in order: the one cut last, then the newest image.
     Anchored on the compaction edge, not the newest message, so a replay picks the same turns."""
     alive = {id(message) for message in kept}
     followup = _followup_index(messages, source)
@@ -446,6 +446,19 @@ def _recap_turns(
 
     previous = _completed_turn(messages, edge)
     turns = [previous] if usable(previous) else []
+    # A screenshot the tool loop took this turn is evictable once a loop notice follows it.
+    live = next(
+        (
+            index
+            for index in range(len(messages) - 1, followup, -1)
+            if messages[index].get("role") == "user"
+            and _has_image(messages[index])
+            and id(messages[index]) not in alive
+        ),
+        None,
+    )
+    if live is not None:
+        return [*turns, (live,)] if usable((live,)) else turns
     starts = [index for index in range(edge) if messages[index].get("role") == "user"]
     for position, start in reversed(list(enumerate(starts))):
         if not _has_image(messages[start]):
