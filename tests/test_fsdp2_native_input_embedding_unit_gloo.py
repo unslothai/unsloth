@@ -392,3 +392,20 @@ def test_row_sharded_embedding_refuses_what_it_cannot_serve():
     assert "HSDP" in mod.row_sharded_embedding_problem(plain, types.SimpleNamespace(ndim = 2))
     assert "offload" in mod.row_sharded_embedding_problem(plain, mesh, cpu_offload = True)
     assert Shard(0).is_shard()
+
+
+def test_row_sharding_fails_closed_when_the_offload_state_is_unreadable(monkeypatch):
+    import types
+
+    native = _load_native()
+    said = []
+    monkeypatch.setattr(native, "_print_rank0", said.append)
+    monkeypatch.setenv("UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING", "1")
+    mesh = types.SimpleNamespace(ndim = 1)
+    for cpu_offload, expect in ((True, "CPU offload"), (False, "not an FSDP2 sharded DTensor")):
+        said.clear()
+        config = types.SimpleNamespace(cpu_offload = cpu_offload)
+        assert not native._maybe_row_shard_input_embedding(
+            torch.nn.Embedding(8, 4), mesh, None, config
+        )
+        assert expect in said[-1], said
