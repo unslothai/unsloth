@@ -980,7 +980,7 @@ async def get_gguf_download_progress_response(
         if plan is not requirement:
             # A swap reads exactly this file set.
             plan_files[:] = [(False, frozenset(f.path for f in plan.expected_files))]
-        elif plan.engram_tables:
+        elif getattr(plan, "engram_tables", ()):
             plan_files[:] = [(True, _engram_table_paths(plan.expected_files))]
         return plan
 
