@@ -143,3 +143,53 @@ def test_one_row_callers_read_no_pointer_under_a_function_mode():
     with torch.no_grad(), patch.object(U, "_fast_gemv_bnb", gemv):
         with pytest.raises(AssertionError, match = "GEMV launched"):
             bnb_override._linear(x, w, q, None)
+
+
+@pytest.mark.parametrize("q_len", [1, 3])
+def test_fp32_input_under_a_16bit_autocast_keeps_autocast(q_len):
+    # Standard mixed precision (fp32 activations, 16-bit weights): forward AD keeps the autocast (no dtype swap).
+    base = torch.nn.Linear(64, 64, bias = False, dtype = torch.bfloat16).requires_grad_(False)
+    x, dx = torch.randn(2, q_len, 64), torch.randn(2, q_len, 64)
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.bfloat16), forward_ad.dual_level():
+        y = U.fast_linear_forward(base, forward_ad.make_dual(x, dx))
+        primal, tangent = forward_ad.unpack_dual(y)
+    assert primal.dtype is torch.bfloat16 and tangent is not None
+    proj = _lora(torch.bfloat16)
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.bfloat16), forward_ad.dual_level():
+        y = U.fast_linear_forward(proj, forward_ad.make_dual(x, dx))
+        assert forward_ad.unpack_dual(y).tangent is not None
+
+
+@pytest.mark.parametrize("dtype, autocast_dtype", MIXES)
+def test_vmap_lora_first_keeps_the_input_dtype(dtype, autocast_dtype):
+    proj = _lora(dtype)
+    W, A, B = proj.base_layer.weight, proj.lora_A["default"].weight, proj.lora_B["default"].weight
+    X = torch.randn(3, 4, 64, dtype = dtype)
+    with torch.no_grad(), torch.autocast("cpu", dtype = autocast_dtype):
+        out = torch.func.vmap(lambda xi: U.matmul_lora(xi, W, None, A, B, 1.0, fused = True))(X)
+    assert out.dtype is dtype
+
+
+@pytest.mark.parametrize("autocast_dtype", [None, torch.float16])
+def test_compiled_forward_ad_keeps_the_lora_tangent(autocast_dtype):
+    # The opaque in-place addmm op has no forward-mode rule: under forward AD the LoRA update's tangent must stay.
+    dtype = torch.bfloat16
+    proj = _lora(dtype)
+    W = _effective_weight(proj)
+    x, dx = torch.randn(2, 3, 64, dtype = dtype), torch.randn(2, 3, 64, dtype = dtype)
+    torch._dynamo.reset()
+
+    def tangent_of(primal, direction):
+        y = U.fast_linear_forward(proj, forward_ad.make_dual(primal, direction))
+        return forward_ad.unpack_dual(y).tangent
+
+    f = torch.compile(tangent_of, fullgraph = True, backend = "aot_eager")
+    with (
+        torch.no_grad(),
+        torch.autocast("cpu", dtype = autocast_dtype or dtype, enabled = autocast_dtype is not None),
+        forward_ad.dual_level(),
+    ):
+        tangent = f(x, dx)
+    expected = dx.float() @ W.t()
+    rel = ((tangent.float() - expected).norm() / expected.norm()).item()
+    assert rel < 2e-2, rel

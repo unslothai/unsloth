@@ -2279,7 +2279,7 @@ def fast_linear_forward(
     if q_len != 1 or forward_ad:
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
         fused = not _has_lora_dropout_module(proj)
-        if forward_ad and _shim_autocast_mismatch(X):
+        if forward_ad and _lora_16bit_autocast_swap(X, W, W_quant):
             # The result keeps X's dtype (matmul_lora); under an autocast to the other 16-bit dtype the tangents of
             # the mixed operands would come back in fp32, so this route computes in X's dtype.
             with torch.autocast(X.device.type, enabled = False):
@@ -2421,12 +2421,25 @@ def _functorch_wrapped(*tensors):
     return check is not None and any(check(t) for t in tensors)
 
 
+def _lora_16bit_autocast_swap(X, W, W_quant):
+    """X in one 16-bit dtype, an autocast to the other, and a base weight in X's dtype."""
+    half = (torch.float16, torch.bfloat16)
+    if X.dtype not in half or not _shim_autocast_mismatch(X):
+        return False
+    if torch.get_autocast_dtype(X.device.type) not in half:
+        return False
+    base = _quant_state_dtype(W_quant) if W_quant is not None else W.dtype
+    return base is X.dtype
+
+
 def _lora_first_addmm(X, Wt, XA, Bt, alpha):
     # alpha * XA @ Bt into a fresh buffer (beta 0 never reads it), then the base GEMM accumulates onto it.
     # Wrapped tensors only exist inside an active torch.func transform.
     if _functorch_active() and _functorch_wrapped(X, Wt, XA, Bt):
         out = torch.addmm(XA.new_zeros(1), XA, Bt, beta = 0, alpha = alpha)
-        return torch.addmm(out, X, Wt)
+        out = torch.addmm(out, X, Wt)
+        # Functional addmm follows an autocast; the in-place path below keeps X's dtype.
+        return out if out.dtype is X.dtype else out.to(X.dtype)
     out = torch.empty((X.shape[0], Wt.shape[1]), dtype = X.dtype, device = X.device)
     # Both updates mutate the plain buffer; a subclass operand's returned type is kept for the result.
     return _accumulated(out.addmm_(XA, Bt, alpha = alpha, beta = 0), out.addmm_(X, Wt))
@@ -2523,6 +2536,8 @@ def addmm_(
         _HAS_ADDMM_OP
         and torch.compiler.is_compiling()
         and not torch.is_grad_enabled()
+        # The op has no forward-mode rule: under forward AD it would drop the update's tangent.
+        and not _forward_ad_active()
         and type(alpha) in (int, float)
         # The op returns nothing, so a subclass operand takes the method below, which returns its type.
         and not _lora_subclass(out, A, B)
@@ -2777,6 +2792,9 @@ def matmul_lora(
                 # block compile. Export lands here too, so torch.func works on the exported program.
                 out = torch.addmm(XA.new_zeros(1), XA, B, beta = 0, alpha = s)
                 out = torch.addmm(out, X, W.t())
+                if out.dtype is not dtype:
+                    # Functional addmm follows an autocast; the eager in-place route keeps X's dtype.
+                    out = out.to(dtype)
         A = None
     elif out is None and _dequant_cache.traced_route(W, W_quant):
         out = _dequant_cache.nf4_matmul(X, W, W_quant)
