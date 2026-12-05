@@ -320,3 +320,22 @@ def test_an_engaged_per_block_fallback_keys_its_own_graph_mode(store, live, monk
     state.cuda_graphs = (armed,)
     pipe._unsloth_cuda_graphs = (armed,)
     assert dif._tier_graph_mode(state) == "step"
+
+
+def test_a_release_of_resident_encoder_groups_only_is_not_held(live, monkeypatch):
+    """Text encoders never run inside the denoiser's CUDA graphs: a capture over an encoder-only release holds
+    nothing, so the encoder comes back for the next request; only the part reaching the denoiser is held."""
+    import types as _t
+
+    graphs = {"live": 0, "gen": 0}
+    monkeypatch.setattr(dif.cuda_graph, "live_graph_count", lambda index: graphs["live"])
+    monkeypatch.setattr(dif.cuda_graph, "capture_generation", lambda index: graphs["gen"])
+    encoder = _t.SimpleNamespace(_unsloth_resident_room = 15535)
+    pipe = _pipe(components = {"text_encoder": encoder, "transformer": _t.SimpleNamespace()})
+    state = _state(pipe)
+    graphs.update(live = 1, gen = 1)  # a 2048x2048 render captured new graphs over a 15360 MiB release
+    dif._note_captured_release(state, 15360, 0)
+    assert dif._hold_captured_release(state, 0) == 0
+    graphs["gen"] = 2  # a release past the encoders also streamed 2000 MiB of denoiser blocks
+    dif._note_captured_release(state, 17535, 1)
+    assert dif._hold_captured_release(state, 0) == 2000
