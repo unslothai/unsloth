@@ -681,7 +681,7 @@ def test_compiled_lora_mlp_backward_never_reads_stale_memory(mlp):
     assert "NONFINITE 0" in run.stdout, run.stdout[-2000:] + run.stderr[-3000:]
 
 
-@pytest.mark.parametrize("rows", [2, 8])
+@pytest.mark.parametrize("rows", [1, 2, 8])
 @pytest.mark.parametrize("supplied", [False, True])
 def test_decode_forward_ad_keeps_the_tangent(nf4_kernels, monkeypatch, rows, supplied):
     # Decode rows under forward AD: the raw-pointer kernels (rows GEMV, bitsandbytes' fused GEMM) would drop the
@@ -694,6 +694,7 @@ def test_decode_forward_ad_keeps_the_tangent(nf4_kernels, monkeypatch, rows, sup
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", U._BNB_GEMM_4BIT_DTYPES)
     monkeypatch.setitem(U._GEMV_ROWS_CAP, torch.cuda.current_device(), 4)
     monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", True)
     x = torch.randn(rows, 1, 256, dtype = torch.float16, device = DEVICE)

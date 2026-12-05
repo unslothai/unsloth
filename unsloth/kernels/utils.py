@@ -1807,10 +1807,11 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
             )
         except Exception:
             _BNB_GEMM_4BIT = False
-    if not (_BNB_GEMM_4BIT and X.is_cuda and _bnb_gemm_4bit_device_ok(X.device)):
+    # Decline before any raw pointer, and before the per-device cache (a fake CUDA input must not settle it):
+    # forward AD (bnb's kernel drops tangents), dispatch and function modes, fake / subclass tensors.
+    if not (_BNB_GEMM_4BIT and X.is_cuda) or _shim_rows_declined(X, W):
         return False
-    # Decline before any raw pointer: forward AD (bnb's kernel drops tangents), dispatch modes, fake/subclass tensors.
-    if _shim_rows_declined(X, W):
+    if not _bnb_gemm_4bit_device_ok(X.device):
         return False
     rows_max, bf16_ok, ask_bnb = _bnb_gemm_4bit_device_rule(X.device)
     rows = X.numel() // X.shape[-1]
@@ -2058,8 +2059,11 @@ def _shim_rows_declined(X, W = None):
 def _shim_weight_declined(W):
     """A weight whose pointer is not real: a fake tensor, another tensor subclass or a functorch wrapper. A plain
     tensor or a Parameter (bitsandbytes' Params4bit) is real."""
-    if type(W) is not torch_Tensor and (
-        not isinstance(W, torch.nn.Parameter) or hasattr(W, "fake_mode")
+    # type(), not isinstance: Parameter(DTensor) or Parameter(FakeTensor) keep their own type and pass isinstance.
+    cls = type(W)
+    if cls is not torch_Tensor and (
+        not issubclass(cls, torch.nn.Parameter)
+        or cls.__torch_dispatch__ is not torch_Tensor.__torch_dispatch__
     ):
         return True
     return _functorch_wrapped is not None and _functorch_wrapped(W)
@@ -2264,7 +2268,9 @@ def fast_linear_forward(
         return result if out is None else out.copy_(result)
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
-    if q_len != 1:
+    # Forward AD: the decode kernels below (GEMV, bitsandbytes, out= matmuls) drop or reject tangents, so take the
+    # dense prefill path, which returns a fresh result (callers use the return value, not `out`).
+    if q_len != 1 or (not _is_compiling() and _forward_ad_active()):
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
         result = matmul_lora(
             X, W, W_quant, lora_A, lora_B, lora_S, fused = not _has_lora_dropout_module(proj)

@@ -377,6 +377,8 @@ def test_fake_weight_is_declined():
         pass
 
     real = _Params4bit(torch.empty(8, 1, dtype = torch.uint8), requires_grad = False)
+    # a Parameter around a wrapper subclass (DTensor, a fake tensor) keeps that subclass's type
+    assert U._shim_rows_declined(x, torch.nn.Parameter(w, requires_grad = False))
     assert not U._shim_rows_declined(x, real)
     assert not U._shim_rows_declined(x, torch.nn.Parameter(torch.empty(8, 1), requires_grad = False))
 
