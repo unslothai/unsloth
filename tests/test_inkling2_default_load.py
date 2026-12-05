@@ -19,6 +19,7 @@ def _clean_env(monkeypatch):
         idl.INKLING2_DEFAULT_LOAD_ENV,
         inkling2_packed.INKLING2_PACKED_EXPERTS_ENV,
         "UNSLOTH_ENABLE_FULL_FINETUNING",
+        "HF_HUB_OFFLINE",
     ):
         monkeypatch.delenv(name, raising = False)
 
@@ -189,6 +190,7 @@ class _Resolved(Exception):
 def test_from_pretrained_wiring(monkeypatch, cls_name, kwargs, free_gib, expected):
     monkeypatch.setattr(idl, "_device_free_bytes", lambda *_: free_gib * GiB)
     monkeypatch.setattr(idl, "_packed_supported", lambda: True)
+    monkeypatch.setattr(idl, "_released_weights_reachable", lambda *_: True)  # an offline CI host
     monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)  # a CPU host has no usable bitsandbytes
 
     def _stop(
@@ -236,7 +238,7 @@ def _probe(free, index = 0):
         (47, "cuda:0", None, "cuda:0"),
         (95, "unsloth", None, "unsloth"),
         (30, "unsloth", None, "unsloth"),
-        (30, "unsloth", "1", "unsloth"),
+        (30, "unsloth", "1", {"": 1}),  # a packed load spilled to CPU crashes: pin it, fit or not
     ],
 )
 def test_packed_pick_pins_automatic_placement(monkeypatch, free_gib, device_map, env, expected):
@@ -310,7 +312,10 @@ def test_target_device(device_map, expected):
 def test_probes_the_card_the_caller_named(monkeypatch):
     seen = []
     monkeypatch.setattr(
-        idl, "_device_free_bytes", lambda index = None: seen.append(index) or 30 * GiB
+        idl,
+        "_device_free_bytes",
+        lambda index = None: seen.append(index)
+        or (None if index == idl._UNKNOWN_DEVICE else 30 * GiB),
     )
 
     @idl.inkling2_default_load_scope
@@ -321,9 +326,9 @@ def test_probes_the_card_the_caller_named(monkeypatch):
 
     assert _load({"": 1}) == (True, False)
     assert seen == [1]
-    # A split or CPU map cannot prove a fit: NF4 as before, nothing probed.
+    # A split or CPU map cannot prove a fit: NF4 as before.
     assert _load({"model.a": 0, "model.b": 1}) == (True, False)
-    assert seen == [1]
+    assert seen == [1, idl._UNKNOWN_DEVICE]
 
 
 @pytest.mark.parametrize("dtype", ["float32", "torch.float32"])
@@ -339,3 +344,64 @@ def test_float32_request_keeps_nf4(dtype):
         )
 
     assert _load() == (True, False)
+
+
+def test_failed_local_probe_still_joins_the_reduce(monkeypatch):
+    import torch
+    import unsloth_zoo.vllm_utils as zoo_vllm
+    from unsloth.models import loader_utils
+
+    reduced = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_: (9, 0))
+
+    def _boom(*_):
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", _boom)
+    monkeypatch.setattr(loader_utils, "is_distributed", lambda: True)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(
+        zoo_vllm, "_all_reduce_int", lambda value, op: reduced.append(value) or value
+    )
+    assert idl._device_free_bytes() is None
+    assert reduced == [-1]  # peers are not left waiting
+    assert idl._device_free_bytes(idl._UNKNOWN_DEVICE) is None
+    assert reduced == [-1, -1]
+
+
+def test_16bit_pick_outranks_the_legacy_packed_flag(monkeypatch):
+    monkeypatch.setenv(inkling2_packed.INKLING2_PACKED_EXPERTS_ENV, "1")
+    monkeypatch.setenv(idl.INKLING2_DEFAULT_LOAD_ENV, "16bit")
+    seen = {}
+
+    @idl.inkling2_default_load_scope
+    def _load():
+        seen["flags"] = idl.resolve_inkling2_default_load(MINI, True, packed_supported = True)
+        seen["packed"] = inkling2_packed.inkling2_packed_experts_enabled()
+
+    _load()
+    assert seen == {"flags": (False, True), "packed": False}
+    assert inkling2_packed.inkling2_packed_experts_enabled() is True
+
+
+@pytest.mark.parametrize("cached, expected", [(False, (True, False)), (True, (False, True))])
+def test_offline_needs_the_released_weights_cached(monkeypatch, cached, expected):
+    import huggingface_hub
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(
+        huggingface_hub,
+        "try_to_load_from_cache",
+        lambda *_a, **_k: "/cache/index.json" if cached else None,
+    )
+
+    @idl.inkling2_default_load_scope
+    def _load():
+        return idl.resolve_inkling2_default_load(
+            MINI, True, free_bytes = 95 * GiB, packed_supported = True
+        )
+
+    assert _load() == expected

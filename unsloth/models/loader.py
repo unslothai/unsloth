@@ -1762,10 +1762,11 @@ class FastLanguageModel(FastLlamaModel):
             load_in_16bit = load_in_16bit,
             load_in_fp8 = load_in_fp8,
             full_finetuning = full_finetuning,
-            fast_inference = fast_inference,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
             quantization_config = kwargs.get("quantization_config", None),
             dtype = dtype,
             device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
@@ -2834,10 +2835,11 @@ class FastModel(FastBaseModel):
             load_in_16bit = load_in_16bit,
             load_in_fp8 = load_in_fp8,
             full_finetuning = full_finetuning,
-            fast_inference = fast_inference,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
             quantization_config = kwargs.get("quantization_config", None),
             dtype = dtype,
             device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name

@@ -14,6 +14,7 @@ __all__ = [
     "INKLING2_DEFAULT_LOAD_HEADROOM_BYTES",
     "inkling2_default_load_scope",
     "inkling2_auto_packed_experts",
+    "inkling2_default_load_pick",
     "inkling2_default_load_device_map",
     "pick_inkling2_default_load",
     "resolve_inkling2_default_load",
@@ -61,6 +62,10 @@ def inkling2_default_load_scope(fn):
             _PICK.reset(token)
 
     return _wrapper
+
+
+def inkling2_default_load_pick() -> Optional[str]:
+    return _PICK.get() or None
 
 
 def inkling2_auto_packed_experts() -> bool:
@@ -141,25 +146,29 @@ def _target_device(device_map) -> Optional[int]:
     return _UNKNOWN_DEVICE
 
 
+def _current_index() -> int:
+    import torch
+
+    local_rank = os.environ.get("LOCAL_RANK") or None
+    index = int(local_rank) if local_rank is not None else torch.cuda.current_device()
+    return index % torch.cuda.device_count()
+
+
 def _device_free_bytes(index: Optional[int] = None) -> Optional[int]:
-    """Free bytes on this device (None: no CUDA/ROCm, sm<80, or no process group when distributed); min over ranks."""
+    """Free bytes on the card (None: no CUDA/ROCm, sm<80, unknown card, or no process group when distributed).
+    Distributed: the minimum over ranks; every rank reaches the reduce, even after a failed local probe."""
+    free = -1
     try:
         import torch
-
-        if not torch.cuda.is_available():
-            return None
-        if index is None:
-            local_rank = os.environ.get("LOCAL_RANK")
-            index = int(local_rank) if local_rank is not None else torch.cuda.current_device()
-            index = index % torch.cuda.device_count()
-        elif index < 0:
-            return None
-        else:  # a per-rank CUDA_VISIBLE_DEVICES leaves one card while LOCAL_RANK counts ranks
-            index = index % torch.cuda.device_count()
-        capable = torch.version.hip is not None or torch.cuda.get_device_capability(index)[0] >= 8
-        free = int(torch.cuda.mem_get_info(index)[0]) if capable else -1
+        if torch.cuda.is_available() and index != _UNKNOWN_DEVICE:
+            # A per-rank CUDA_VISIBLE_DEVICES leaves one card while LOCAL_RANK counts ranks.
+            index = _current_index() if index is None else index % torch.cuda.device_count()
+            if torch.version.hip is not None or torch.cuda.get_device_capability(index)[0] >= 8:
+                free = int(torch.cuda.mem_get_info(index)[0])
+    except Exception:
+        free = -1
+    try:
         from .loader_utils import is_distributed
-
         if is_distributed():
             import torch.distributed as dist
 
@@ -168,23 +177,54 @@ def _device_free_bytes(index: Optional[int] = None) -> Optional[int]:
             from unsloth_zoo.vllm_utils import _all_reduce_int
 
             free = _all_reduce_int(free, dist.ReduceOp.MIN)
-        if free < 0:
-            return None
-        _FIT_DEVICE.set(index)
-        return free
     except Exception:
         return None
+    if free < 0:
+        return None
+    _FIT_DEVICE.set(index)
+    return free
+
+
+def _released_weights_reachable(local_files_only) -> bool:
+    """Offline, the released weights must already be cached; an NF4-only cache keeps loading NF4."""
+    offline = bool(local_files_only) or os.environ.get("HF_HUB_OFFLINE", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if not offline:
+        return True
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except Exception:
+        return False
+    for repo in _INKLING2_RELEASED:
+        try:
+            if isinstance(try_to_load_from_cache(repo, "model.safetensors.index.json"), str):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def inkling2_default_load_device_map(device_map):
     """Packed pick: pin auto placement to the probed card, since transformers sizes experts as bf16 and spills."""
-    index = _FIT_DEVICE.get()
-    if _PICK.get() != "packed" or index is None or not isinstance(device_map, str):
+    if _PICK.get() != "packed" or not isinstance(device_map, str):
         return device_map
     from .loader_utils import is_automatic_device_map
 
     if not is_automatic_device_map(device_map):
         return device_map
+    index = _FIT_DEVICE.get()
+    if index is None:
+        try:
+            import torch
+            if not torch.cuda.is_available():
+                return device_map
+            index = _current_index()
+        except Exception:
+            return device_map
     print(f"Unsloth: placing the packed Inkling 2 load on cuda:{index}, where it fits.")
     return {"": index}
 
@@ -200,6 +240,7 @@ def resolve_inkling2_default_load(
     quantization_config = None,
     dtype = None,
     device_map = None,
+    local_files_only = False,
     free_bytes = None,
     packed_supported = None,
 ):
@@ -222,6 +263,7 @@ def resolve_inkling2_default_load(
         or quantization_config is not None
         or str(dtype).replace("torch.", "") == "float32"  # sizes assume 16 bit weights
         or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
+        or not _released_weights_reachable(local_files_only)
     ):
         _PICK.set("explicit")
         return load_in_4bit, load_in_16bit
@@ -229,8 +271,7 @@ def resolve_inkling2_default_load(
 
     override = _override()
     if free_bytes is None and override == "auto":
-        index = _target_device(device_map)
-        free_bytes = None if index == _UNKNOWN_DEVICE else _device_free_bytes(index)
+        free_bytes = _device_free_bytes(_target_device(device_map))
     if packed_supported is None:
         packed_supported = _packed_supported()
     bf16_bytes, packed_bytes = sizes
@@ -243,12 +284,6 @@ def resolve_inkling2_default_load(
         packed_requested = inkling2_packed_experts_enabled(),
     )
     _PICK.set(pick)
-    if (
-        pick != "packed"
-        or free_bytes is None
-        or free_bytes < packed_bytes + INKLING2_DEFAULT_LOAD_HEADROOM_BYTES
-    ):
-        _FIT_DEVICE.set(None)
     free = (
         f"{free_bytes / 1024**3:.1f} GiB free" if free_bytes is not None else "free memory unknown"
     )
