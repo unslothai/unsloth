@@ -178,6 +178,8 @@ def test_refused_where_core_saves_synchronously(kwargs, refused):
 def test_progress_callback_overrides_on_save_only_for_gguf(gguf_file, reads):
     # Core (unsloth/models/_async_checkpoint.py _reads_checkpoint) saves synchronously while any callback
     # overrides on_save, so Studio's own progress callback must not, except where it edits the checkpoint.
+    # trainer.py imports unsloth, which needs unsloth_zoo (absent from most backend CI shards).
+    pytest.importorskip("unsloth_zoo")
     from transformers import TrainerCallback
 
     from core.training.trainer import UnslothTrainer
