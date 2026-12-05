@@ -266,17 +266,28 @@ def _is_transposed_view(x):
     )
 
 
+def _block_size_tag(t):
+    """block_size tagged on `t`, or on the tensor it is a view of (W.t() keeps no Python attributes)."""
+    tag = getattr(t, "block_size", None)
+    base = getattr(t, "_base", None)
+    return tag if tag is not None or base is None else getattr(base, "block_size", None)
+
+
 def _one_column_block_grid(weight, scale):
     """[b0, b1] when `scale` is a block grid of `weight` (stored layout) with one column, i.e. in_features <= b1:
     a (ceil(out / b0), 1) scale that the (out, 1) rowwise check would take for per-row scales. Block size from
-    the scale or the weight, else 128 x 128 like the block kernels. None otherwise."""
-    if scale.ndim != 2 or scale.shape[1] != 1 or weight.dim() != 2:
+    the scale or the weight, else 128 x 128 like the block kernels. Untagged, a scale as long as the weight's
+    columns stays the per-column (transposed per-row) reading it had before. None otherwise."""
+    if scale.ndim != 2 or scale.shape[1] != 1 or scale.numel() == 1 or weight.dim() != 2:
         return None
-    block = getattr(scale, "block_size", None) or getattr(weight, "block_size", None) or (128, 128)
+    tag = _block_size_tag(scale) or _block_size_tag(weight)
+    block = tag or (128, 128)
     if len(block) != 2 or int(block[0]) <= 1:
         return None
     m, n = weight.shape
     if scale.shape[0] == m or scale.shape[0] != -(-m // int(block[0])) or n > int(block[1]):
+        return None
+    if tag is None and scale.shape[0] == n:
         return None
     return [int(block[0]), int(block[1])]
 
@@ -377,12 +388,12 @@ def weight_dequant(
     # Per-tensor scale: single value for entire weight matrix
     if s.numel() == 1:
         return _scale_mul(x, s.view(1, 1), dtype)
-    # Block scales with one column (in_features <= block_size[1]), not per-row scales. Without a block_size
-    # tag, a scale as long as x's columns stays the transposed per-row case below.
-    elif _one_column_block_grid(x, s) is not None and (
-        getattr(s, "block_size", None) or getattr(x, "block_size", None) or x.shape[1] != s.shape[0]
-    ):
-        return _blockwise_weight_dequant_any_shape(x, s, _one_column_block_grid(x, s), dtype)
+    # Block scales with one column (in_features <= block_size[1]), not per-row scales.
+    elif _one_column_block_grid(x, s) is not None:
+        block = _one_column_block_grid(x, s)
+        if x.device.type == "cpu":  # host-resident weight (offload / export): no Triton launch
+            return _torch_blockwise_dequant(x, s, block, dtype)
+        return _blockwise_weight_dequant_any_shape(x, s, block, dtype)
     # Row quantized weight: scale shape is (m, 1) or (n, 1)
     elif s.ndim == 2 and s.shape[1] == 1:
         if x.shape[0] == s.shape[0]:
@@ -3032,6 +3043,8 @@ def fp8_linear(
         or (weight_scale.ndim == 2 and weight_scale.shape[1] > 1)
     ):
         out = fp8_block_quant_linear(X, weight, weight_scale)
+        if bias is not None:
+            out = out + bias
     # Row/channel FP8: 2D scale shaped (n, 1).
     else:
         out = fbgemm_fp8_linear(X, weight, weight_scale, bias)

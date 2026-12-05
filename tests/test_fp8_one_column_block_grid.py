@@ -46,6 +46,9 @@ def test_imports_this_tree():
         ((256, 64, (128, 128), True)),
         ((384, 96, (128, 128), True)),
         (
+            (384, 128, (128, 128), True)
+        ),  # evenly tiled, host resident: torch expansion, no Triton launch
+        (
             (1024, 8, (128, 128), True)
         ),  # 8 scale rows == 8 columns: only the tag tells it from a transposed row scale
         ((200, 100, (64, 128), True)),
@@ -54,7 +57,6 @@ def test_imports_this_tree():
     ],
 )
 def test_weight_dequant_one_column_block_grid(out_f, in_f, block, tag):
-    # Evenly tiled grids (in_features == 128) take the Triton kernel: covered by the GPU test below.
     w, s = _weights(out_f, in_f, block, tag)
     got = F8.weight_dequant(w, s, torch.float32)
     torch.testing.assert_close(got, _reference(w, s, block), rtol = 0, atol = 0)
@@ -123,3 +125,36 @@ def test_fp8_linear_one_column_grid_matches_the_dequantized_matmul_on_gpu(in_f):
     err = (got.float() - want).abs().max().item()
     # The block GEMM quantizes X per 128-wide block to fp8 when in_features % 128 == 0.
     assert err <= 0.08 * want.abs().max().item(), err
+
+
+def test_fp8_linear_ambiguous_untagged_scale_keeps_the_rowwise_reading(routes):
+    # (1024, 8) weight, untagged (8, 1) scale: as long as the weight's columns, so the reading main had stays.
+    g = torch.Generator().manual_seed(1)
+    w = torch.randn(1024, 8, generator = g).to(torch.float8_e4m3fn)
+    s8 = torch.rand(8, 1, generator = g) + 0.5
+    assert F8._one_column_block_grid(w, s8) is None
+    assert F8.fp8_linear(torch.randn(2, 8), w, s8) == "rowwise"
+    s8.block_size = [128, 128]  # tagged: a block grid
+    assert F8._one_column_block_grid(w, s8) == [128, 128]
+
+
+def test_single_scale_stays_per_tensor():
+    w = torch.randn(128, 32).to(torch.float8_e4m3fn)
+    assert F8._one_column_block_grid(w, torch.ones(1, 1)) is None
+    assert F8._one_column_block_grid(w.t().t(), torch.ones(1, 1)) is None
+
+
+def test_block_size_tag_survives_a_transposed_view():
+    w, s = _weights(200, 100, (64, 128), tag = False)
+    w.block_size = [64, 128]  # FP8Linear's patched forward tags the weight only
+    got = F8.weight_dequant(w.t(), s, torch.float32)
+    torch.testing.assert_close(got, _reference(w, s, (64, 128)).t(), rtol = 0, atol = 0)
+
+
+def test_fp8_linear_block_route_adds_bias(monkeypatch):
+    monkeypatch.setattr(
+        F8, "fp8_block_quant_linear", lambda X, w, s: torch.zeros(X.shape[0], w.shape[0])
+    )
+    w, s = _weights(256, 64)
+    out = F8.fp8_linear(torch.randn(3, 64), w, s, torch.ones(256))
+    assert torch.equal(out, torch.ones(3, 256))
