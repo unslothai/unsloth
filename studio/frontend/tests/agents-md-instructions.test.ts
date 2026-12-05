@@ -93,8 +93,22 @@ test("only requests sent to the model ask for AGENTS.md; copies and exports do n
     ADAPTER.indexOf("export async function buildLocalTokenCountHistory"),
     ADAPTER.indexOf("export function buildLocalTokenCountReasoning"),
   );
-  assert.match(recount, /resolveAgentsMd\(projectId\)/);
-  assert.match(recount, /composeChatInstructions\(/);
+  assert.match(recount, /withProjectInstructions\(threadId, safeSystemPrompt, undefined, \{ agentsMd: true \}\)/);
+  const helper = ADAPTER.slice(ADAPTER.indexOf("async function withProjectInstructions("));
+  assert.match(helper, /opts\?\.agentsMd \? resolveAgentsMd\(projectId\) : undefined/);
+  assert.match(helper, /globalSystemPrompt: opts\?\.agentsMd \? resolveGlobalSystemPrompt\(\) : "",\s*systemPrompt,/);
+});
+
+test("a character chat in a project keeps the project's instructions and AGENTS.md, on the send and the recount", () => {
+  assert.match(
+    ADAPTER,
+    /characterRun\s*\? await withProjectInstructions\(resolvedThreadId, characterRun\.system, readThreadRecord, \{\s*agentsMd: true,\s*\}\)/,
+  );
+  assert.match(
+    ADAPTER,
+    /characterRun\s*\? await withProjectInstructions\(threadId, characterRun\.system, undefined, \{ agentsMd: true \}\)/,
+  );
+  assert.doesNotMatch(ADAPTER, /characterRun\s*\? characterRun\.system/);
 });
 
 test("the global system prompt sits between project instructions and the chat's own prompt", () => {
@@ -137,7 +151,8 @@ test("the global system prompt reaches the model and the recount, not copies or 
     ADAPTER.indexOf("export async function buildLocalTokenCountHistory"),
     ADAPTER.indexOf("export function buildLocalTokenCountReasoning"),
   );
-  assert.match(recount, /globalSystemPrompt: resolveGlobalSystemPrompt\(\)/);
+  // The recount goes through withProjectInstructions, which adds the global prompt for agentsMd.
+  assert.match(recount, /withProjectInstructions\(threadId, safeSystemPrompt, undefined, \{ agentsMd: true \}\)/);
   const section = readSrc("features/settings/components/global-system-prompt-section.tsx");
   const save = section.slice(section.indexOf("const save ="), section.indexOf("return ("));
   assert.match(save, /setGlobalSystemPrompt\(value\);/);

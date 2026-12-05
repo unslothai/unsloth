@@ -126,6 +126,16 @@ const useGlobalSystemPromptStore: any = {
 };
 
 // Browser use off: the count must match a turn that offers no browser tools.
+// An ordinary chat: no character run, as for every chat these cases build.
+async function prepareCharacterRun(_args: any): Promise<any> {
+  return null;
+}
+async function prepareCharacterCountRun(_raw: any, _threadId: any, _messages: any): Promise<any> {
+  return null;
+}
+function isKnownCharacterChat(_threadId: any): boolean {
+  return false;
+}
 function browserAgentToolsForTurn(): string[] {
   return [];
 }
