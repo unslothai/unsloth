@@ -466,6 +466,13 @@ def gguf_training_transformers_ready() -> tuple[bool, str]:
     return True, TRANSFORMERS_GGUF_VERSION
 
 
+def _disable_hub_kernels() -> None:
+    # transformers 5.26 needs the kernels pin, and with it installed every load kernelizes: train()
+    # fetches and runs Hub kernel code (kernels-community/*), needing network and failing on a 429.
+    # Off unless the user set USE_HUB_KERNELS themselves.
+    os.environ.setdefault("USE_HUB_KERNELS", "NO")
+
+
 def _activate_latest_sidecar() -> None:
     pinned = latest_venv_pinned_version()
     if pinned is None or not _ensure_venv_t5_latest_exists():
@@ -473,6 +480,7 @@ def _activate_latest_sidecar() -> None:
             f"Cannot activate the latest-transformers sidecar: "
             f".venv_t5_latest missing or unpinned at {_VENV_T5_LATEST_DIR}"
         )
+    _disable_hub_kernels()
     if _VENV_T5_LATEST_DIR not in sys.path:
         sys.path.insert(0, _VENV_T5_LATEST_DIR)
     logger.info(
@@ -4078,6 +4086,7 @@ def ensure_transformers_version(model_name: str) -> None:
         target_version = pinned
         venv_dir = _VENV_T5_LATEST_DIR
         ensure_fn = _ensure_venv_t5_latest_exists
+        _disable_hub_kernels()
     elif tier == "510":
         target_version = TRANSFORMERS_510_VERSION
         venv_dir = _VENV_T5_510_DIR

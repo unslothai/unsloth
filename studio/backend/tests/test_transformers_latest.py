@@ -657,6 +657,45 @@ class TestLatestTierRouting:
             else:
                 os.environ["PYTHONPATH"] = old_pp
 
+    @pytest.mark.parametrize("preset", [None, "YES"])
+    def test_activation_keeps_hub_kernels_off_unless_the_user_set_it(
+        self, tmp_path: Path, monkeypatch, preset
+    ):
+        # kernels 0.19 in the sidecar makes transformers 5.26 kernelize every load; train() then
+        # fetches kernels-community/* from the Hub and died on a 429 (Qwen4 4-bit LoRA, R9700).
+        _shared_setup_5(monkeypatch, tmp_path)
+        monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "latest")
+        monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", lambda: True)
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        monkeypatch.setenv("PYTHONPATH", "")
+        if preset is None:
+            monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+        else:
+            monkeypatch.setenv("USE_HUB_KERNELS", preset)
+        activate_transformers_for_subprocess("unsloth/Qwen4-35B-A3B")
+        assert os.environ["USE_HUB_KERNELS"] == (preset or "NO")
+
+    def test_export_activation_of_latest_keeps_hub_kernels_off(self, tmp_path: Path, monkeypatch):
+        _shared_setup_5(monkeypatch, tmp_path)
+        monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "latest")
+        monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", lambda: True)
+        monkeypatch.setattr(tv, "_get_in_memory_version", lambda: None)
+        monkeypatch.setattr(tv, "_deactivate_5x", lambda: None)
+        monkeypatch.setattr(tv, "_activate_venv", lambda *a, **k: None)
+        monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **k: None)
+        monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+        tv.ensure_transformers_version("unsloth/Qwen4-35B-A3B")
+        assert os.environ["USE_HUB_KERNELS"] == "NO"
+
+    def test_other_tiers_leave_hub_kernels_alone(self, monkeypatch):
+        monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "default")
+        monkeypatch.setattr(tv, "_get_in_memory_version", lambda: None)
+        monkeypatch.setattr(tv, "_deactivate_5x", lambda: None)
+        monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **k: None)
+        monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+        tv.ensure_transformers_version("unsloth/Llama-3.2-1B")
+        assert "USE_HUB_KERNELS" not in os.environ
+
     def test_activation_raises_when_latest_missing(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(tmp_path / ".venv_t5_latest"))
         monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "latest")
