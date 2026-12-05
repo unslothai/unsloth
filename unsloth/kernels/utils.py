@@ -1798,8 +1798,7 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
                 bnb is not None
                 and os.environ.get("UNSLOTH_BNB_GEMM_4BIT") != "0"
                 and hasattr(torch.ops.bitsandbytes, "gemm_4bit")
-                # An sm89 card without a CUDA context yet counts: its per-device check decides once a call
-                # runs there (a tensor on it has a context), so an early scan cannot turn it off for good.
+                # A context-free sm89 card counts: its per-device check decides on the first call there.
                 and any(
                     _bnb_gemm_4bit_arch_ok(i, unknown = True)
                     for i in range(torch.cuda.device_count())
@@ -1807,8 +1806,7 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
             )
         except Exception:
             _BNB_GEMM_4BIT = False
-    # Decline before any raw pointer, and before the per-device cache (a fake CUDA input must not settle it):
-    # forward AD (bnb's kernel drops tangents), dispatch and function modes, fake / subclass tensors.
+    # Before any raw pointer and before the per-device cache, which a fake CUDA input must not settle.
     if not (_BNB_GEMM_4BIT and X.is_cuda) or _shim_rows_declined(X, W):
         return False
     if not _bnb_gemm_4bit_device_ok(X.device):
@@ -1855,7 +1853,6 @@ def _gemv_rows(
     if max_rows is None:
         if not 2 <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
             return None
-        # The raw-pointer kernel would drop a forward-AD tangent or bypass a mode (the stand-in checked already).
         if not _is_compiling() and _shim_rows_declined(X, W):
             return None
         if (
@@ -2263,8 +2260,7 @@ def fast_linear_forward(
         return result if out is None else out.copy_(result)
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
-    # Forward AD: the decode kernels below (GEMV, bitsandbytes, out= matmuls) drop or reject tangents, so take the
-    # dense prefill path, which returns a fresh result (callers use the return value, not `out`).
+    # Forward AD: the decode kernels below drop or reject tangents (callers use the return value, not `out`).
     if q_len != 1 or (not _is_compiling() and _forward_ad_active()):
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
         result = matmul_lora(

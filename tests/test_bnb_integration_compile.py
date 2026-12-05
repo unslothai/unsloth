@@ -684,8 +684,7 @@ def test_compiled_lora_mlp_backward_never_reads_stale_memory(mlp):
 @pytest.mark.parametrize("rows", [1, 2, 8])
 @pytest.mark.parametrize("supplied", [False, True])
 def test_decode_forward_ad_keeps_the_tangent(nf4_kernels, monkeypatch, rows, supplied):
-    # Decode rows under forward AD: the raw-pointer kernels (rows GEMV, bitsandbytes' fused GEMM) would drop the
-    # base weight's tangent, and the dequantize fallback must not hand a dual to an out= matmul.
+    # Raw-pointer decode kernels drop tangents; an out= matmul rejects a dual.
     import torch.autograd.forward_ad as fwAD
 
     _, block = _lora_block(dtype = torch.float16)

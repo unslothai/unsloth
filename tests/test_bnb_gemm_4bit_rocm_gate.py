@@ -406,7 +406,6 @@ def test_gate_reads_no_pointer_under_a_function_mode_or_of_a_fake_weight(monkeyp
     q = types.SimpleNamespace(
         absmax = x, quant_type = "nf4", shape = (128, 256), blocksize = 64, nested = False
     )
-    # CPU tensors stand in for CUDA ones
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
     with torch.no_grad():
         with _Observe():
@@ -430,5 +429,4 @@ def test_cold_scan_keeps_a_context_free_sm89_card(monkeypatch):
     with torch.no_grad():
         U._bnb_gemm_4bit_ok(torch.zeros(8, 1, 256), None, None)
     assert U._BNB_GEMM_4BIT is True
-    # the device's own check still needs a known, low bandwidth
     assert not U._bnb_gemm_4bit_arch_ok(1)
