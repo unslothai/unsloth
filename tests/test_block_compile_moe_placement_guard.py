@@ -265,3 +265,49 @@ def test_split_raises_the_shared_cache_limit_before_torch_2_13(monkeypatch):
     assert getattr(config, name) >= 16
     _move_out(M, monkeypatch, text.layers[3])
     assert getattr(config, name) >= 16
+
+
+@pytest.mark.parametrize("moe", [True, False])
+def test_torch_2_12_region_limit_reaches_the_autograd_thread(monkeypatch, moe):
+    """torch 2.12 keeps Dynamo config per context: a reentrant checkpoint's recompute on the CUDA autograd thread
+    saw the default 8, not the global raise. The region carries its own limit, split-ready for MoE classes."""
+    transformers = pytest.importorskip("transformers")
+    base = transformers.modeling_layers.GradientCheckpointingLayer
+    M = _load()
+    monkeypatch.setattr(M, "_ISOLATE_RECOMPILES", False)
+    monkeypatch.setattr(M, "_PER_CALL_RECOMPILE_LIMIT", True)
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    seen = []
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: seen.append(kwargs) or fn)
+    monkeypatch.setattr(torch._dynamo.config, "recompile_limit", 8)
+
+    class LinearAttn(nn.Linear):
+        pass
+
+    class FullAttn(nn.Linear):
+        pass
+
+    class HybridDecoderLayer(base):
+        def __init__(self, linear):
+            base.__init__(self)
+            if linear:
+                self.linear_attn = LinearAttn(16, 16)
+            else:
+                self.self_attn = FullAttn(16, 16)
+            self.mlp = ToyMoeBlock() if moe else nn.Linear(16, 16)
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+        ):
+            return hidden_states + self.mlp(hidden_states)
+
+    text = nn.Module()
+    text.embed_tokens = nn.Embedding(16, 16)
+    text.layers = nn.ModuleList([HybridDecoderLayer(i % 2) for i in range(4)])
+    model = nn.Module()
+    model.model = text
+    assert M.patch_block_compile(model) == ["HybridDecoderLayer"]
+    assert seen and all(kwargs.get("recompile_limit") == (16 if moe else 8) for kwargs in seen)

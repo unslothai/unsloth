@@ -1837,6 +1837,12 @@ def _isolate_supported():
 
 
 _ISOLATE_RECOMPILES = _isolate_supported()
+# torch 2.12: per-call recompile_limit without isolation. Its Dynamo config is per context, so a global raise
+# misses the CUDA autograd thread that runs a reentrant checkpoint's recompute.
+try:
+    _PER_CALL_RECOMPILE_LIMIT = "recompile_limit" in inspect.signature(torch.compile).parameters
+except (TypeError, ValueError):
+    _PER_CALL_RECOMPILE_LIMIT = False
 
 
 _GGUF_MODULE = "unsloth.models.gguf_packed"
@@ -1887,15 +1893,17 @@ def _choose_gguf_shared_graph(compiled_layers, kinds):
             )
 
 
+def _env_recompile_limit():
+    try:
+        env = int(os.environ.get("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", ""))
+    except ValueError:
+        return None
+    return env if env > 0 else None
+
+
 def _region_recompile_limit(kinds):
     """Graphs per block region before eager. Measured at most 4 per kind (Gemma3 GRPO: 20 for 2)."""
-    env = os.environ.get("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "")
-    try:
-        if int(env) > 0:
-            return int(env)
-    except ValueError:
-        pass
-    return max(16 * kinds + 16, 32)
+    return _env_recompile_limit() or max(16 * kinds + 16, 32)
 
 
 # gpt-oss flex masks in attn recompile per length; DeepSeek-V4.1 Inductor fails on torch 2.14.
@@ -3361,6 +3369,7 @@ def _wrap(
     kinds = 1,
     *,
     install = True,
+    may_split = False,
 ):
     original = getattr(cls.forward, "_unsloth_block_original", cls.forward)
     checkpoint_outside = getattr(cls.forward, "_unsloth_block_checkpoint_outside", False)
@@ -3380,6 +3389,9 @@ def _wrap(
     isolate = {}
     if _ISOLATE_RECOMPILES:
         isolate = dict(isolate_recompiles = True, recompile_limit = _region_recompile_limit(kinds))
+    elif _PER_CALL_RECOMPILE_LIMIT:
+        need = max(torch._dynamo.config.recompile_limit, 4 * kinds * (2 if may_split else 1))
+        isolate = dict(recompile_limit = _env_recompile_limit() or need)
     graphs = bool(compile_options.get("triton.cudagraphs"))
     backend = _block_backend(compile_options) if graphs else None
     owned = {} if backend is None else {"backend": backend}
@@ -4440,6 +4452,12 @@ def patch_block_compile(model):
         # Older torch: one global per-code-object limit. 2.13+ sets a limit per region in _wrap.
         _raise_cache_limit(max(len(k) for k in kinds.values()))
     _choose_gguf_shared_graph(compiled_layers, kinds)
+    # Placement is decided at each layer's first call (after get_peft_model), so any class holding experts may split.
+    may_split = {
+        type(layer)
+        for layer in compiled_layers
+        if any(_experts_of(module) is not None for module in layer.modules())
+    }
     # The wrap is per class: instances outside the decoder lists (T5 encoder) stay stock.
     found = {id(layer) for layer, _ in layers}
     for module in model.modules():
@@ -4454,7 +4472,9 @@ def patch_block_compile(model):
                 _rebind_hooked_instances(model, cls, before)
             continue
         before = cls.forward
-        installed = _wrap(cls, _COMPILE_OPTIONS, len(kinds.get(cls, ())) or 1)
+        installed = _wrap(
+            cls, _COMPILE_OPTIONS, len(kinds.get(cls, ())) or 1, may_split = cls in may_split
+        )
         installed._unsloth_block_before = before
         wrapped.append(cls.__name__)
         _rebind_hooked_instances(model, cls, before)
@@ -4471,6 +4491,7 @@ def patch_block_compile(model):
                 {**_COMPILE_OPTIONS, "emulate_precision_casts": True},
                 len(kinds.get(type(layer), ())) or 1,
                 install = False,
+                may_split = type(layer) in may_split,
             )
             default._unsloth_fp8_block_forward = precise
         if getattr(layer.forward, "__func__", None) is not precise:
