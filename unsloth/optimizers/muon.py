@@ -32,10 +32,8 @@ def _adjust_lr(lr, adjust_lr_fn, shape):
     return lr * ratio
 
 
-# CPU float32 Newton-Schulz of a rectangular matrix runs in Gram space: X_k = Q_k X_0 with Q_k a polynomial in
-# A_0 = X_0 X_0^T, so every step works on m x m matrices (A_{k+1} = P_k A_k P_k) and only the first Gram and the
-# last Q X_0 touch the long side. Same iteration; at n / m >= 1.5 it needs fewer FLOPs than the direct form.
-# UNSLOTH_CPU_MUON_GRAM_NS=0 restores the direct form.
+# CPU float32 Gram-space Newton-Schulz: X_k = Q_k X_0 with Q_k a polynomial in X_0 X_0^T, so steps run on m x m
+# matrices; fewer FLOPs than the direct form at n / m >= 1.5. UNSLOTH_CPU_MUON_GRAM_NS=0 restores the direct form.
 _GRAM_MIN_ASPECT = 1.5
 
 
@@ -59,8 +57,7 @@ _GRAM_RESTART_STEPS = 5
 
 def _gram_newton_schulz(Y, ns_coefficients, ns_steps):
     """Y: (..., m, n) with m <= n, already normalized. Returns the ns_steps Newton-Schulz iterate."""
-    # Roundoff makes A slightly indefinite and each step scales a negative eigenvalue by ~a^2, so past
-    # _GRAM_RESTART_STEPS (rank-deficient gradients diverged by step 10) restart from X = Q X_0.
+    # Restart: roundoff negative eigenvalues of A grow ~a^2 per step (low-rank gradients hit inf by step 10).
     for start in range(0, ns_steps, _GRAM_RESTART_STEPS):
         Y = _gram_ns_block(Y, ns_coefficients, min(_GRAM_RESTART_STEPS, ns_steps - start))
     return Y
