@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import platform
 import sys
 from pathlib import Path
 
@@ -28,10 +29,21 @@ def _homes(env_path: Path) -> dict:
     }
 
 
+def qwen4_catalog_build(model, gguf_file):
+    """Only the official Hub selection may be resolved through Strata's signed catalog."""
+    if model != "unsloth/Qwen4-35B-A3B-GGUF":
+        return None
+    for build in ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS"):
+        if gguf_file == f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf":
+            return build
+    return None
+
+
 class Strata(ServerEngine):
     id = "strata"
     name = "Strata"
-    version = "0.2.23"
+    version = "0.2.27"
+    systems = ("Linux", "Windows")
     formats = ("gguf",)
     gpu_platforms = ("cuda", "rocm")
     exact_token_count = True
@@ -40,22 +52,45 @@ class Strata(ServerEngine):
 
     def install(self, env_path, run, progress):
         feed = f"{_RELEASES}/v{self.version}"
-        installer = env_path / "install.sh"
+        windows = platform.system() == "Windows"
+        installer = env_path / ("install.ps1" if windows else "install.sh")
         progress("downloading", "Downloading Strata")
-        run([sys.executable, "-I", "-c", _FETCH, f"{feed}/install.sh", installer])
+        run([sys.executable, "-I", "-c", _FETCH, f"{feed}/{installer.name}", installer])
         progress("installing", "Installing Strata")
-        # The installer verifies the checksum and signature itself.
-        run(["sh", installer], env = {**_homes(env_path), "STRATA_FEED": feed})
+        argv = (
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+            if windows else ["sh"]
+        )
+        run([*argv, installer], env = {**_homes(env_path), "STRATA_FEED": feed, "STRATA_NO_PATH": "1"})
 
     def command(self, launch: Launch) -> Command:
+        windows = platform.system() == "Windows"
+        env = _homes(launch.env_path)
+        cli = [launch.env_path / "bin" / "strata"]
+        if windows:
+            current = Path(env["STRATA_DATA_DIR"]) / "terminal" / "current"
+            pointer = current / "current.txt"
+            if pointer.is_file():
+                current = Path(pointer.read_text(encoding = "ascii").strip())
+            cli = [current / "python" / "python.exe", current / "strata.py"]
+            env["STRATA_COMPONENTS_DIR"] = str(launch.env_path / "components")
+            # Scope launch --stop to this load, including when another terminal is serving.
+            env["LOCALAPPDATA"] = str(launch.workdir)
+        build = qwen4_catalog_build(launch.served_name, launch.options.get("gguf_file"))
+        model_args = (
+            ["--family", "qwen4-35b-a3b", "--model", build]
+            if build and not launch.model_path else ["--model-path", launch.model_path]
+        )
         return Command(
             [
                 sys.executable,
                 "-I",
-                Path(__file__).with_name("strata_server.py"),
-                launch.env_path / "bin" / "strata",
-                "--model-path",
-                launch.model_path,
+                Path(__file__).with_name("strata_native_server.py" if windows else "strata_server.py"),
+                *cli,
+                *(["--", "--data-dir", launch.env_path / "models"] if windows else []),
+                "--feed",
+                f"{_RELEASES}/v{self.version}/strata-feed.json",
+                *model_args,
                 "--context",
                 launch.context,
                 "--port",
@@ -71,7 +106,7 @@ class Strata(ServerEngine):
                 "--yes",
                 "--no-tui",
             ],
-            env = {**_homes(launch.env_path), "STRATA_API_KEY": launch.key},
+            env = {**env, "STRATA_API_KEY": launch.key},
         )
 
     def ready(self, health, get) -> bool:

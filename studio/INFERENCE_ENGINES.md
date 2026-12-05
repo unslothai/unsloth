@@ -312,9 +312,13 @@ client-owned tool calls and tool-call healing.
 The engine picker lists only the engines that load the selected model's format. An
 EXL3 checkpoint, which the Default backend cannot read, is offered ExLlamaV3. Server
 engines load a model at its stored precision and take none of the multi-GPU,
-precision, KV cache or seed options above. Studio installs ExLlamaV3 on Linux or
-Windows x64 with an NVIDIA GPU and Strata on Linux x86_64 with an NVIDIA or AMD GPU.
-Both install only when requested in Studio or Desktop.
+precision, KV cache or seed options above. Unsloth installs ExLlamaV3 on Linux or Windows x64 with an NVIDIA GPU.
+Strata uses its native release on Windows x64 and Linux x86_64.
+On Windows and Linux it requires a supported NVIDIA or AMD GPU. For Qwen4-35B-A3B,
+the pinned Strata release includes the Qwen4 optimizations and recognizes the
+UD-IQ4_XS, UD-IQ3_XXS and UD-Q4_K_XL GGUF builds. Other quantizations may
+require the default engine. To use Strata, install it under **Settings > System >
+Inference engines**, then select it when loading the GGUF.
 
 A server you start yourself, including Project Maya, is added under
 **Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata
