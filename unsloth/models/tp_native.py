@@ -4958,6 +4958,48 @@ def _is_gguf_packed_load(kwargs):
     return bool(getattr(kwargs.get("quantization_config"), "_unsloth_gguf_packed", False))
 
 
+_GGUF_HUB_KWARGS = ("subfolder", "revision", "cache_dir", "token", "local_files_only")
+
+
+def _gguf_file_bytes(name, kwargs):
+    import os
+
+    from .gguf_packed import _gguf_local_paths
+    try:
+        hub = {k: kwargs.get(k) for k in _GGUF_HUB_KWARGS}
+        return sum(os.path.getsize(p) for p in _gguf_local_paths(name, kwargs["gguf_file"], hub))
+    except Exception:
+        return 0
+
+
+def _gguf_chunked_load(original, cls, name, args, kwargs, state):
+    import os
+
+    load = state.get("gguf_chunks")
+    if load is None or not _is_gguf_packed_load(kwargs):
+        return None
+    forced = os.environ.get("UNSLOTH_FSDP2_GGUF_SHARDED_LOAD", "").strip().lower()
+    if forced in ("0", "false", "no", "off"):
+        return None
+    mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
+    if mesh.ndim != 1 or mesh.size() <= 1:
+        return None
+    if state.get("auto") and forced not in ("1", "true", "yes", "on"):
+        try:
+            from .fsdp2_native import FSDP2Config
+            offload = FSDP2Config.from_env().cpu_offload
+        except Exception:
+            offload = False
+        if offload:
+            return None  # shard_model's CPU offload takes whole parameters, not loaded chunks
+        device = _load_device(kwargs.get("device_map"), mesh)
+        if not _whole_load_exceeds_device(
+            name, kwargs, mesh, device, nbytes = _gguf_file_bytes(name, kwargs)
+        ):
+            return None
+    return load(original, cls, name, args, kwargs, mesh, state)
+
+
 def gguf_sharded_load_message(
     label,
     kwargs,
@@ -6572,8 +6614,11 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
         # Only a checkpoint too large for a whole load on this GPU loads sharded (the full load stays the
         # default); quantizing on load (other than the bitsandbytes 4-bit case above) keeps the full load.
         if original_kwargs.get("gguf_file"):
-            # A GGUF is read whole by transformers (no slices): always the full load, never the refusal below,
-            # whatever safetensors sit beside it in the repo (same kwargs on every rank: no collective skipped).
+            # A GGUF is read whole (no slices): never the refusal below, whatever safetensors sit beside it.
+            # (Same kwargs on every rank: no collective skipped.)
+            loaded = _gguf_chunked_load(original, cls, name, args, original_kwargs, state)
+            if loaded is not None:
+                return loaded
             return original(cls, name, *args, **original_kwargs)
         mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
         on_load = other or (
@@ -6593,6 +6638,9 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
             return original(cls, name, *args, **original_kwargs)
     config = kwargs.get("config")
     if kwargs.get("gguf_file"):
+        loaded = _gguf_chunked_load(original, cls, name, args, original_kwargs, state)
+        if loaded is not None:
+            return loaded
         # Before the loop: a gguf_packed load also carries a quantization_config, which must not be what is named.
         raise ValueError(gguf_sharded_load_message(label, kwargs, state.get("gguf_hint")))
     for key in _UNSUPPORTED_LOAD_KWARGS:

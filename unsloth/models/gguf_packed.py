@@ -476,7 +476,9 @@ def _shared_eligible(module):
     if packed is None or packed.dim() != 2 or not packed.is_contiguous():
         return False
     # What _shared_graph_args needs at run time: CUDA residency, the logical row count, the SymInt ops if routed.
-    if not packed.is_cuda or packed.shape[0] != module.out_features:
+    chunk = getattr(packed, _FSDP2_PRELOAD, None)
+    rows = packed.shape[0] if chunk is None else chunk["shape"][0]
+    if not packed.is_cuda or rows != module.out_features:
         return False
     routed = _gguf_route(packed) or module._buffers.get("input_permutation") is not None
     if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
@@ -4129,6 +4131,26 @@ def _gguf_packed_head():
     return gguf_packed_head
 
 
+# fsdp2_load._PRELOAD: a parameter native FSDP2 sharded loading holds as this rank's dim-0 chunk.
+_FSDP2_PRELOAD = "_unsloth_fsdp2_preload"
+
+
+def _packed_linear_of(weight, ggml_type, in_features, out_features, **kwargs):
+    """UnslothGGUFLinear over the blocks; a sharded row chunk stays the chunk (the module keeps the whole shape)."""
+    chunk = getattr(weight, _FSDP2_PRELOAD, None)
+    if chunk is None:
+        return UnslothGGUFLinear.from_packed(
+            weight.data, ggml_type, in_features, out_features, **kwargs
+        )
+    whole = torch.empty(tuple(chunk["shape"]), dtype = weight.dtype, device = "meta")
+    module = UnslothGGUFLinear.from_packed(whole, ggml_type, in_features, out_features, **kwargs)
+    packed = nn.Parameter(weight.data, requires_grad = False)
+    setattr(packed, _FSDP2_PRELOAD, chunk)
+    module.weight_packed = packed
+    _set_type_tag(module)
+    return module
+
+
 def convert_gguf_packed_model(model, dtype = None):
     """Swap transformers' GGUF modules for Unsloth's trainable ones, dequantize embeddings and lm_head, wrap expert
     stacks, and drop the (not trainable) quantizer. Returns a census dict."""
@@ -4224,8 +4246,8 @@ def convert_gguf_packed_model(model, dtype = None):
             bias = module.bias
             if bias is not None:
                 bias = nn.Parameter(bias.detach().to(dtype), requires_grad = False)
-            new = UnslothGGUFLinear.from_packed(
-                module.weight.data,
+            new = _packed_linear_of(
+                module.weight,
                 module.ggml_type,
                 in_features,
                 out_features,
@@ -4261,6 +4283,18 @@ def convert_gguf_packed_model(model, dtype = None):
                     packed_dtype = dtype,
                     packed_scales = None if scale is None else scale.to(param.device),
                 )
+                chunk = getattr(param, _FSDP2_PRELOAD, None)
+                if chunk is not None:
+                    # Logical shape stays the whole stack; shard_model makes the chunk this rank's shard.
+                    if scale is not None:
+                        raise RuntimeError(
+                            "Unsloth: native FSDP2 sharded loading cut a GGUF expert stack that has a weight "
+                            "scale; load it in full (UNSLOTH_FSDP2_GGUF_SHARDED_LOAD=0)."
+                        )
+                    new._original_shape = torch.Size(
+                        (chunk["shape"][0],) + tuple(new._original_shape)[1:]
+                    )
+                    setattr(new, _FSDP2_PRELOAD, chunk)
                 cut = cuts.get(param_name)
                 if cut is not None:
                     # This rank's experts only, read at load: the logical shape stays the whole stack (PEFT sizes
