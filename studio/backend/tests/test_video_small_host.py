@@ -584,6 +584,12 @@ def test_narrow_cast_reads_bit_identical_to_the_dense_load(bf16_te_dir):
     # the cached file already holds every tensor at its loaded dtype: the load casts nothing
     header = CC._shard_header(str(Path(CC._cache._entry(cand.key))))
     loaded = dict(hit.state_dict())
+    # budgeted size = written size, kept-fp32 `wo` counted wide
+    assert cand.nbytes == sum(
+        e["data_offsets"][1] - e["data_offsets"][0]
+        for e in header.values()
+        if isinstance(e, dict) and "dtype" in e
+    )
     for name, entry in header.items():
         assert {"F16": torch.float16, "F32": torch.float32}[entry["dtype"]] == loaded[
             name

@@ -163,19 +163,27 @@ def _cast_bytes(shards: list) -> Optional[int]:
     return total if seen else None
 
 
-def _narrow_cast_bytes(shards: list, want: str) -> Optional[int]:
+def _narrow_cast_bytes(
+    shards: list,
+    want: str,
+    keep_in_fp32: Iterable = (),
+) -> Optional[int]:
     """Bytes at ``want`` (``F16``) if a floating tensor is the other 16-bit dtype and every one is 16 or 32 bit, else
-    None. The small-host route writes these from the source one tensor at a time so the load maps the file."""
+    None; 16-bit ``keep_in_fp32`` tensors count widened. The small-host route writes these from the source one tensor
+    at a time so the load maps the file."""
+    from .video_small_host import _keep_regex
+
     other = {"F16": "BF16", "BF16": "F16"}.get(want)
     if other is None:
         return None
+    keep = _keep_regex(keep_in_fp32)
     seen = False
     total = 0
     for shard in shards:
         header = _shard_header(shard)
         if header is None:
             return None
-        for entry in header.values():
+        for name, entry in header.items():
             if not isinstance(entry, dict):
                 continue
             tag = entry.get("dtype")
@@ -186,7 +194,8 @@ def _narrow_cast_bytes(shards: list, want: str) -> Optional[int]:
             if tag in _FLOAT_TAGS and tag not in (want, other, "F32"):
                 return None
             seen = seen or tag == other
-            total += end - begin
+            wide = tag in (want, other) and keep is not None and keep.search(name)
+            total += (end - begin) * (2 if wide else 1)
     return total if seen else None
 
 
@@ -290,7 +299,9 @@ def candidates(
             if narrow:
                 if nbytes is not None or not shards or dtype != torch.float16:
                     continue
-                nbytes = _narrow_cast_bytes(shards, "F16")
+                nbytes = _narrow_cast_bytes(
+                    shards, "F16", getattr(cls, "_keep_in_fp32_modules", None) or ()
+                )
             if nbytes is None:
                 continue
             config_path = _cache._local_file(
