@@ -1439,6 +1439,7 @@ class MultiLoraExperts(nn.Module):
             getattr(self, "_reprobe", False)
             and not torch.compiler.is_compiling()
             and not _in_backward()
+            and not getattr(self, "_pending_backward", 0)
         ):
             self._choose_mode(hidden_states, args, _adapter_groups(batch))
         grouped = self.mode == "grouped"
@@ -1468,7 +1469,21 @@ class MultiLoraExperts(nn.Module):
                 for u in absent
             )
             out = out + zero.to(out.dtype)
+        if (
+            getattr(self, "_reprobe", False)
+            and out.requires_grad
+            and not torch.compiler.is_compiling()
+            and not _in_backward()
+        ):
+            # A checkpoint recomputes this forward during its backward and must take the same path: the re-probe
+            # waits until every forward run since the OOM has finished its backward.
+            self._pending_backward = getattr(self, "_pending_backward", 0) + 1
+            out.register_hook(self._backward_done)
         return out
+
+    def _backward_done(self, grad):
+        self._pending_backward = max(0, getattr(self, "_pending_backward", 0) - 1)
+        return None
 
 
 def inject_multi_lora_experts(

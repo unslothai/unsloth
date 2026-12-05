@@ -41,6 +41,7 @@ def test_grouped_probe_out_of_memory_is_not_latched(monkeypatch):
     experts, args = _stub_grouped(monkeypatch, oom_once)
     before = dict(ml.MULTI_LORA_MOE_STATS)
     first = experts(*args)
+    first.sum().backward()  # a training step: its backward finishes before the next forward
     assert experts.mode in ("stash", "fold") and not torch.equal(first, args[0] * 7.0)
     assert ml.MULTI_LORA_MOE_STATS["per_adapter_calls"] == before["per_adapter_calls"] + 1
     assert ml.MULTI_LORA_MOE_STATS["grouped_fallbacks"] == before["grouped_fallbacks"]
@@ -95,10 +96,12 @@ def test_checkpoint_recompute_keeps_the_forward_mode(monkeypatch, reentrant):
 def test_base_only_batch_keeps_the_pending_reprobe(monkeypatch):
     calls = []
     experts, args = _stub_grouped(monkeypatch, _oom_once(calls))
-    experts(*args)
+    with torch.no_grad():
+        experts(*args)
     assert len(calls) == 1
     ml.set_multi_lora_batch(experts, torch.full((args[0].shape[0],), -1))
-    experts(*args)  # no adapter rows: nothing to probe
+    with torch.no_grad():
+        experts(*args)  # no adapter rows: nothing to probe
     ml.set_multi_lora_batch(experts, torch.tensor([0, 1, 2, -1] * 6))
     experts(*args)
     assert len(calls) == 2 and experts.mode == "grouped"
@@ -113,3 +116,29 @@ def test_capability_check_out_of_memory_is_raised_not_cached(monkeypatch):
     monkeypatch.setattr(ml, "_zoo_moe_utils", lambda: _Utils)
     with pytest.raises(torch.OutOfMemoryError):
         ml._grouped_supported(torch.device("cuda", 0), torch.float32)
+
+
+def test_second_forward_waits_for_the_pending_checkpoint(monkeypatch):
+    """Two checkpointed forwards before one backward (DPO / RL): the second must not switch the mode the first's
+    recomputation will take."""
+    from torch.utils.checkpoint import checkpoint
+
+    calls = []
+    experts, (hidden, index, weights) = _stub_grouped(monkeypatch, _oom_once(calls))
+    h1, h2 = hidden.clone().requires_grad_(), hidden.clone().requires_grad_()
+    out1 = checkpoint(experts, h1, index, weights, use_reentrant = False)
+    out2 = checkpoint(experts, h2, index, weights, use_reentrant = False)
+    assert len(calls) == 1 and experts.mode in ("stash", "fold")
+    (out1.sum() + out2.sum()).backward()
+    assert h1.grad is not None and h2.grad is not None
+    experts(hidden, index, weights)
+    assert len(calls) == 2 and experts.mode == "grouped"
+
+
+def test_unfinished_forward_holds_the_reprobe(monkeypatch):
+    calls = []
+    experts, args = _stub_grouped(monkeypatch, _oom_once(calls))
+    out = experts(*args)  # grad enabled, backward not run yet
+    experts(*args)
+    assert len(calls) == 1
+    out.sum().backward()
