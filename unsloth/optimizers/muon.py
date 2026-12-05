@@ -485,7 +485,14 @@ class UnslothMuon(torch.optim.Optimizer):
     def _load(self, state_dict):
         routes = [group.get("use_muon", False) for group in self.param_groups]
         saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
-        super().load_state_dict(state_dict)
+        # torch would cast the int8 momentum codes to the weight dtype first (2-4x their size for every parameter at
+        # once on resume): load them below instead.
+        trimmed = dict(state_dict)
+        trimmed["state"] = {
+            i: {k: v for k, v in s.items() if k not in _Q8_KEYS} if isinstance(s, dict) else s
+            for i, s in state_dict["state"].items()
+        }
+        super().load_state_dict(trimmed)
         # torch casts moments to the weight dtype; CPU SR weights take the saved float32 ones back (bf16 freezes).
         sr = self.__dict__.get("_unsloth_sr_muon")
         params = [p for group in self.param_groups for p in group["params"]]
@@ -507,7 +514,8 @@ class UnslothMuon(torch.optim.Optimizer):
             saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
             for key in _Q8_KEYS:
                 value = saved.get(key)
-                if torch.is_tensor(value) and torch.is_tensor(state.get(key)):
+                if torch.is_tensor(value):
+                    state = self.state[p]
                     # Via torch's state policy (offload may move it); a saved-dtype stand-in keeps codes int8.
                     policy = torch.optim.Optimizer._process_value_according_to_param_policy
                     stand_in = torch.empty(0, dtype = value.dtype, device = p.device)
