@@ -447,7 +447,10 @@ def test_sm86_geforce_only(monkeypatch, name, ok):
     assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
 
 
-def test_sm86_rule_takes_16_bf16_rows_without_asking_bitsandbytes(monkeypatch):
-    _device(monkeypatch, False, None, (8, 6))
-    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
-    assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == (16, True, False)
+@pytest.mark.parametrize("name, on", [("NVIDIA GeForce RTX 3090", True), ("NVIDIA A10", False)])
+def test_sm86_setup_turns_on_only_for_geforce(monkeypatch, name, on):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert _setup(monkeypatch, False, None, (8, 6))[0] is on
+    if on:
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+        assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == (16, True, False)
