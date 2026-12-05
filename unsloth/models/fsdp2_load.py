@@ -88,7 +88,12 @@ def _guard_dora_init():
     @functools.wraps(update)
     def update_layer(self, *args, **kwargs):
         base = kwargs.get("base_layer", args[0] if args else None)
-        if _sharded_chunk(getattr(base, "weight", None)):
+        # The base's own parameters first: a packed GGUF linear's weight is a property that decodes the rank's
+        # chunk of weight_packed into a fresh tensor without the chunk marker.
+        params = getattr(base, "_parameters", None) or {}
+        if any(_sharded_chunk(p) for p in params.values()) or (
+            "weight" not in params and _sharded_chunk(getattr(base, "weight", None))
+        ):
             raise ValueError(_DORA_REFUSAL)
         return update(self, *args, **kwargs)
 
@@ -719,6 +724,8 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
                 guards.append(module.register_forward_pre_hook(_refuse_unsharded_forward))
         model.__dict__[_GUARD] = guards
     model.__dict__[_STATS] = {"world": world, "rank": rank, "gguf_packed": True, **counts}
+    if live and world > 1:
+        _guard_dora_init()
     if live and experts[0]:
         _guard_expert_lora_shape()
     if scaled[0] and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
