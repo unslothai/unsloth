@@ -518,8 +518,7 @@ class UnslothMuon(torch.optim.Optimizer):
 
     def _load(self, state_dict):
         routes = [group.get("use_muon", False) for group in self.param_groups]
-        # torch would cast the int8 momentum codes to the weight dtype (2-4x their size for every parameter at once):
-        # they load below instead, so load hooks run here around torch's hookless load, post-hooks after the restore.
+        # torch would widen the int8 codes to the weight dtype, so they are trimmed from its load (hooks run around it).
         names = ("_optimizer_load_state_dict_pre_hooks", "_optimizer_load_state_dict_post_hooks")
         hooks = {name: self.__dict__.get(name) for name in names}
         state_dict = state_dict.copy()

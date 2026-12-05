@@ -409,8 +409,6 @@ def test_state_offload_resume_keeps_8bit_state_on_the_host():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_resume_never_widens_the_int8_momentum(monkeypatch, dtype):
-    # torch's load casts saved moments to the weight dtype: the int8 codes must not pass through it (a full-precision
-    # copy of every parameter's momentum at once, 2-4x the 8-bit state, before the int8 restore).
     first = _params(dtype, "cpu")
     opt = _opt(first, momentum_8bit = True)
     for step in range(2):
@@ -446,8 +444,6 @@ def test_resume_never_widens_the_int8_momentum(monkeypatch, dtype):
 
 
 def test_resume_honours_a_load_pre_hook_and_keeps_unmapped_state():
-    # A pre-hook's replacement checkpoint is what gets restored (here: momentum cleared), and state that belongs to
-    # no parameter is carried through as torch does.
     first = _params(torch.float32, "cpu")
     opt = _opt(first, momentum_8bit = True)
     for step in range(2):
