@@ -115,6 +115,14 @@ def test_low_host_ram_keeps_layer_split():
     assert unknown["mode"] == "layer_split", unknown
 
 
+def test_runs_layer_split_holds_across_the_gpus_keep_layer_split():
+    # 25 GB fits 2 x 0.9 x 14.5 = 26.1 GB across both GPUs: Layer split trains it with every step on the GPU.
+    plan = pp.plan({"parallel_mode": "auto"}, _host(), _model(25.0, 14.5))
+    assert plan["mode"] == "layer_split" and plan["env"] == {}, plan
+    explicit = pp.plan({"parallel_mode": "fsdp2"}, _host(), _model(25.0, 14.5))
+    assert explicit["env"] == {"UNSLOTH_FSDP2_LAYOUT": "sharded"}, explicit
+
+
 def test_lora_and_runs_offload_cannot_save_keep_layer_split():
     lora = pp.plan({"parallel_mode": "auto"}, _host(), _model(*_BIG, mode = "lora"))
     assert lora["mode"] == "layer_split", lora

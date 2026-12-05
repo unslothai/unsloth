@@ -1110,6 +1110,10 @@ def _fsdp2_cpu_offload_fit(model: dict, host: dict, gpus: list) -> Optional[dict
         return None
     if _fits(shard, gpus):
         return None
+    if need <= sum(g["free_gb"] for g in gpus) * _FIT_MARGIN:
+        # Layer split holds it across the GPUs, every step on the GPU: offloaded blocks step on the host and were
+        # measured far slower than Layer split.
+        return None
     # need = S + F and shard = S / world + F, so the sharded bytes per GPU are (need - shard) / (world - 1).
     states = (need - shard) / (world - 1)
     fixed = shard - states
