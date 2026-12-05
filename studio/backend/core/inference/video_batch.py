@@ -475,6 +475,40 @@ def row_generators(seeds: list, device: Any) -> list:
     return [torch.Generator(device = device).manual_seed(int(seed)) for seed in seeds]
 
 
+def _one_encoder_pass(encode: Any, rows: list) -> Any:
+    """The encoder's scope for a batch's per-clip calls, else a no-op. An encoder with a per-row batch pass (LTX-2.5's
+    worker: ``_unsloth_encode_rows``) is found through ``__wrapped__``; the prompt cache's ``is_cached`` probe drops the
+    clips its cache answers, which never reach the encoder."""
+    import contextlib
+
+    probes = []
+    fn = encode
+    for _ in range(4):
+        hook = getattr(fn, "_unsloth_encode_rows", None)
+        if callable(hook):
+            break
+        probe = getattr(fn, "is_cached", None)
+        wrapped = getattr(fn, "__wrapped__", None)
+        # Only a wrapper known to pass the call through unchanged (the prompt cache) is looked behind.
+        if not callable(probe) or wrapped is None:
+            return contextlib.nullcontext()
+        probes.append(probe)
+        fn = wrapped
+    else:
+        return contextlib.nullcontext()
+
+    def _cached(row: dict) -> bool:
+        try:
+            return any(bool(probe(**row)) for probe in probes)
+        except Exception:  # noqa: BLE001 -- an unanswerable probe means the call reaches the encoder
+            return False
+
+    try:
+        return hook([row for row in rows if not _cached(row)])
+    except Exception:  # noqa: BLE001 -- the clips encode one call each, as before
+        return contextlib.nullcontext()
+
+
 def per_row_encode(pipe: Any):
     """While active, a batched ``pipe.encode_prompt`` (a prompt list) encodes each clip's prompt and negative prompt
     alone and stacks the results: the text encoder sees one prompt per call, exactly as in that clip's own render,
@@ -503,10 +537,17 @@ def per_row_encode(pipe: Any):
                 if isinstance(negative_prompt, (list, tuple))
                 else [negative_prompt] * len(prompt)
             )
-            rows = [
-                original(prompt = text, negative_prompt = negative, **kwargs)
-                for text, negative in zip(prompt, negatives)
-            ]
+            with _one_encoder_pass(
+                original,
+                [
+                    dict(kwargs, prompt = text, negative_prompt = negative)
+                    for text, negative in zip(prompt, negatives)
+                ],
+            ):
+                rows = [
+                    original(prompt = text, negative_prompt = negative, **kwargs)
+                    for text, negative in zip(prompt, negatives)
+                ]
             # Wan returns (embeds, negative embeds); LTX-2.5 adds each one's attention mask.
             return tuple(
                 None if rows[0][i] is None else torch.cat([row[i] for row in rows], dim = 0)

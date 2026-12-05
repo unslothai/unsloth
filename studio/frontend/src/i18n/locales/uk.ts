@@ -5011,6 +5011,7 @@ export const uk = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Лінійний",
@@ -5049,6 +5050,9 @@ export const uk = {
         "Зберігати шари декодера в системній RAM і передавати кожен на GPU безпосередньо перед виконанням, щоб модель, більша за вашу VRAM, могла навчатися з LoRA. «Авто» переносить якомога менше шарів; кількість переносить рівно стільки шарів. Потрібні контрольні точки градієнта.",
       offloadOff: "Вимкнено",
       offloadAuto: "Авто",
+      ggufInt8Base: "База GGUF в int8",
+      ggufInt8BaseTooltip: "LoRA на файлі GGUF: заморожені базові ваги працюють в int8 для швидшого навчання. Займає приблизно 1 байт додаткової VRAM на вагу. Auto вмикає це там, де виміряно прискорення і копія вміщується у вільну VRAM.",
+      ggufInt8On: "Увімк.",
       offloadCount: "Кількість",
       offloadVramBudget: "Ліміт VRAM (GiB)",
       offloadVramBudgetTooltip:

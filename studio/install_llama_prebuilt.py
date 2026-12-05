@@ -123,7 +123,8 @@ WINDOWS_HIP_PREBUILT_GFX_TARGETS = frozenset(
 WINDOWS_ROCM_FAMILY_GFX_LABELS = frozenset({"gfx103x", "gfx110x", "gfx120x"})
 
 # Vulkan beats HIP on these APUs; an allowlist because CDNA ships no Vulkan ICD.
-VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151"})
+# gfx1152 / gfx1153 (Krackan Point): no ROCm bundle; a gfx1150 one under HSA_OVERRIDE gave wrong output.
+VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
 # No ROCm torch wheel and no linux-rocm bundle covers these, so a HIP source build has no
 # rocBLAS kernels for them. Mirrors install_python_stack._LINUX_UNCOVERED_AMD_GFX.
@@ -9242,6 +9243,41 @@ def existing_install_matches_plan(
 
 _LISTED_VULKAN_DEVICE_RE = re.compile(r"^\s*Vulkan\d+:", re.MULTILINE)
 _LISTED_SYCL_DEVICE_RE = re.compile(r"^\s*SYCL\d+:", re.MULTILINE)
+_LISTED_CUDA_DEVICE_RE = re.compile(r"^\s*CUDA\d+:", re.MULTILINE)
+_CUDA_DEVICE_INSTALL_KINDS = frozenset(
+    {"linux-cuda", "linux-arm64-cuda", "windows-cuda", "windows-arm64-cuda"}
+)
+
+
+def _listed_gpu_device_check(
+    install_kind: str, host: HostInfo, server_path: Path, runtime_line: str | None
+) -> "tuple[str, re.Pattern[str]] | None":
+    if install_kind not in _CUDA_DEVICE_INSTALL_KINDS or not host.has_usable_nvidia:
+        return None
+    # Windows bundles without cudart get it from ensure_cuda_runtime_wheels after the install.
+    if host.is_windows:
+        patterns = windows_runtime_line_info().get(runtime_line or "")
+        if not patterns or not windows_runtime_dirs_for_patterns(
+            patterns, [str(server_path.parent), *windows_runtime_dirs()]
+        ):
+            return None
+    return "CUDA", _LISTED_CUDA_DEVICE_RE
+
+
+def _list_devices_env(
+    server_path: Path, install_dir: Path, host: HostInfo, runtime_line: str | None
+) -> dict[str, str]:
+    """binary_env plus, on Linux, the runtime-line's CUDA dirs: ldd never asks for the dlopened backend's libcudart."""
+    env = binary_env(server_path, install_dir, host, runtime_line = runtime_line)
+    match = re.fullmatch(r"cuda(\d+)", runtime_line or "")
+    if host.is_linux and match is not None:
+        major = match.group(1)
+        extra = linux_runtime_dirs_for_required_libraries(
+            [f"libcudart.so.{major}", f"libcublas.so.{major}", f"libcublasLt.so.{major}"]
+        )
+        existing = [part for part in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if part]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys([*existing, *extra]))
+    return env
 
 
 def bundle_lists_vulkan_device(
@@ -9249,6 +9285,8 @@ def bundle_lists_vulkan_device(
     install_dir: Path,
     host: HostInfo,
     device_re: "re.Pattern[str]" = _LISTED_VULKAN_DEVICE_RE,
+    *,
+    runtime_line: str | None = None,
 ) -> bool:
     """Whether llama.cpp itself, from the installed bundle, enumerates a GPU matching ``device_re``."""
     try:
@@ -9260,7 +9298,7 @@ def bundle_lists_vulkan_device(
             errors = "replace",
             # Device init compiles every shader pipeline, over a minute on a loaded host.
             timeout = 180,
-            env = binary_env(server_path, install_dir, host),
+            env = _list_devices_env(server_path, install_dir, host, runtime_line),
             **windows_hidden_subprocess_kwargs(),
         )
     except Exception as exc:
@@ -9341,6 +9379,17 @@ def validate_prebuilt_choice(
         server_path, install_dir, host, _LISTED_SYCL_DEVICE_RE
     ):
         raise PrebuiltFallback(f"{choice.name} lists no SYCL GPU on this host")
+    # ggml-cuda is dlopened: without its runtime the server passes -ngl 1 on the CPU.
+    _gpu_listing = _listed_gpu_device_check(
+        choice.install_kind, host, server_path, choice.runtime_line
+    )
+    if _gpu_listing is not None and not bundle_lists_vulkan_device(
+        server_path, install_dir, host, _gpu_listing[1], runtime_line = choice.runtime_line
+    ):
+        raise PrebuiltFallback(
+            f"{choice.name} lists no {_gpu_listing[0]} GPU on this host "
+            "(its GPU backend did not load); trying the next bundle"
+        )
     write_prebuilt_metadata(
         install_dir,
         host = host,
@@ -10713,6 +10762,7 @@ def route_backend_request(
                 resolved_host.has_rocm
                 and not routed_host.has_rocm
                 and _should_prefer_vulkan_for_amd_igpu(resolved_host)
+                and not _should_auto_vulkan_for_amd_windows(resolved_host, published_repo)
             )
             else None
         ),

@@ -4613,6 +4613,7 @@ export const ja = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4644,6 +4645,9 @@ export const ja = {
       offloadLayersTooltip: "デコーダー層をシステムRAMに置き、各層を実行直前にGPUへ転送します。VRAMより大きなモデルをLoRAで学習できます。自動は必要最小限だけ、数値はその数だけオフロードします。勾配チェックポイントが必要です。",
       offloadOff: "オフ",
       offloadAuto: "自動",
+      ggufInt8Base: "GGUF int8 ベース",
+      ggufInt8BaseTooltip: "GGUF ファイルでの LoRA: 凍結したベースの重みを int8 で実行して学習を高速化します。重み 1 つあたり約 1 バイトの VRAM を追加で使います。自動では、高速化が計測されていて、コピーが空き VRAM に収まる場合にオンになります。",
+      ggufInt8On: "オン",
       offloadCount: "数",
       offloadVramBudget: "VRAM予算 (GiB)",
       offloadVramBudgetTooltip: "この学習が使えるVRAMの上限です。自動はその範囲に収まるようにオフロードし、2つの学習で1枚のカードを分け合えます。空欄ならカード全体を使います。",

@@ -31,6 +31,9 @@ STREAMED_GEMM_ENV = "UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED"
 # "0": an fp16 load (sm75 / sm70) keeps the stock attention processors (no strided layout, fused q/k norm + RoPE or
 # forced INT8 attention)
 FP16_STRIDED_ENV = "UNSLOTH_H3_IMAGE_FP16_STRIDED"
+# "0": a ROCm load whose Q / K / V are native RDNA W8A8 Linears keeps the stock attention processors (no shared
+# rotation + act quant across Q / K / V)
+RDNA_SHARED_QKV_ENV = "UNSLOTH_H3_IMAGE_RDNA_SHARED_QKV"
 LEVERS_ATTR = "_unsloth_h3_speed_levers"
 _RESIDENT_PLACEMENTS = ("resident", "dit_resident")
 
@@ -50,6 +53,15 @@ def streamed_gemm_enabled() -> bool:
 
 def fp16_strided_enabled() -> bool:
     return (os.environ.get(FP16_STRIDED_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def rdna_shared_qkv_enabled() -> bool:
+    return (os.environ.get(RDNA_SHARED_QKV_ENV) or "1").strip().lower() not in (
         "0",
         "off",
         "false",
@@ -320,10 +332,22 @@ def _install(
     native_default = (
         fp16_contract and not engaged and pick not in ("native", "sdpa") and not _on_rocm(dev)
     )
+    # ROCm with native RDNA W8A8 Q / K / V: the strided processor calls the stock processor's own dispatch (any
+    # backend: flash_attn, native SDPA), with the stock q/k norm + RoPE, so only the shared Q / K / V rotation + act
+    # quant differs, and that is each Linear's own kernel on the same codes (bit-identical)
+    rdna_qkv = False
+    if (
+        not (fused or native_default)
+        and not fp16_contract
+        and _on_rocm(dev)
+        and rdna_shared_qkv_enabled()
+    ):
+        from .diffusion_minimax_h3_image_rdna import rdna_native_qkv
+        rdna_qkv = rdna_native_qkv(transformer)
     # the env switch also engages over a default SDPA pick (sm75, gfx1151), with the stock q/k norm + RoPE
     int8_forced = int8_attention.mode(int8_policy) == "force"
     if (
-        (fused or native_default or int8_forced)
+        (fused or native_default or int8_forced or rdna_qkv)
         and strided
         and install_strided_attention(
             transformer,
@@ -331,6 +355,7 @@ def _install(
             qk_rope = image_qk_rope_enabled(resident) if (fused or native_default) else False,
             qk_rope_rounding = video_qk_rope_rounding(),
             **({"shared_qkv": False, "native_default": native_default} if fp16_contract else {}),
+            **({"stock_dispatch": True} if rdna_qkv else {}),
         )
     ):
         levers.append("h3_strided_attn")

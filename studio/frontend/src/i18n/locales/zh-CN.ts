@@ -4570,6 +4570,7 @@ export const zhCN = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "线性",
@@ -4602,6 +4603,9 @@ export const zhCN = {
       offloadLayersTooltip: "将解码器层保存在系统内存中，并在每层运行前传输到 GPU，从而用 LoRA 训练比显存更大的模型。自动只卸载必要的最少层数；填写数字则卸载该数量。需要启用梯度检查点。",
       offloadOff: "关闭",
       offloadAuto: "自动",
+      ggufInt8Base: "GGUF int8 基座",
+      ggufInt8BaseTooltip: "在 GGUF 文件上做 LoRA：冻结的基座权重以 int8 运行，训练更快。每个权重额外占用约 1 字节显存。自动模式会在实测更快且副本能放入空闲显存时开启。",
+      ggufInt8On: "开启",
       offloadCount: "数量",
       offloadVramBudget: "显存预算 (GiB)",
       offloadVramBudgetTooltip: "本次训练最多可使用的显存。自动会卸载足够的层以保持在此之下，两次训练也可以分享同一张显卡。留空则使用整张显卡。",

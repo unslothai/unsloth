@@ -4724,6 +4724,7 @@ export const fr = {
         ademamix8bit: "AdEMAMix 8 bits",
         pagedAdemamix8bit: "Paged AdEMAMix 8 bits",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linéaire",
@@ -4762,6 +4763,9 @@ export const fr = {
       offloadLayersTooltip: "Garde des couches du décodeur en RAM système et transfère chacune vers le GPU juste avant son exécution, pour entraîner avec LoRA un modèle plus grand que votre VRAM. Auto en décharge le moins possible ; un nombre en décharge exactement autant. Nécessite le gradient checkpointing.",
       offloadOff: "Désactivé",
       offloadAuto: "Auto",
+      ggufInt8Base: "Base int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA sur un fichier GGUF : les poids de base figés s'exécutent en int8 pour un entraînement plus rapide. Utilise environ 1 octet de VRAM supplémentaire par poids. Auto l'active là où il a été mesuré plus rapide et où la copie tient dans la VRAM libre.",
+      ggufInt8On: "Activé",
       offloadCount: "Nombre",
       offloadVramBudget: "Budget VRAM (Gio)",
       offloadVramBudgetTooltip: "La VRAM maximale que cet entraînement peut utiliser. Auto décharge assez de couches pour rester en dessous, et deux entraînements peuvent partager une carte. Vide utilise toute la carte.",

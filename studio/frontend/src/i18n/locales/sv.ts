@@ -4851,6 +4851,7 @@ export const sv = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linjär",
@@ -4885,6 +4886,9 @@ export const sv = {
       offloadLayersTooltip: "Håll avkodarlager i systemminnet och strömma vart och ett till GPU:n precis innan det körs, så att en modell som är större än ditt VRAM kan tränas med LoRA. Auto avlastar så få som behövs; ett antal avlastar exakt så många. Kräver gradient checkpointing.",
       offloadOff: "Av",
       offloadAuto: "Auto",
+      ggufInt8Base: "GGUF int8-bas",
+      ggufInt8BaseTooltip: "LoRA på en GGUF-fil: de frysta basvikterna körs som int8 för snabbare träning. Använder ungefär 1 byte extra VRAM per vikt. Auto slår på det där det har uppmätts snabbare och kopian får plats i ledigt VRAM.",
+      ggufInt8On: "På",
       offloadCount: "Antal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip: "Det mesta VRAM den här körningen får använda. Auto avlastar tillräckligt många lager för att hålla sig under det, och två körningar kan dela ett kort genom att ta varsin del. Tomt använder hela kortet.",

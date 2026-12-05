@@ -21,7 +21,7 @@ import {
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
-import type { GradientCheckpointing } from "@/types/training";
+import type { GgufInt8Base, GradientCheckpointing } from "@/types/training";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactElement } from "react";
@@ -127,6 +127,8 @@ export function TrainingMemoryParams(): ReactElement {
       packing: state.packing,
       trainOnCompletions: state.trainOnCompletions,
       gradientCheckpointing: state.gradientCheckpointing,
+      ggufInt8Base: state.ggufInt8Base,
+      trainingGguf: state.trainingGguf,
       isVisionModel: state.isVisionModel,
       isEmbeddingModel: state.isEmbeddingModel,
       isAudioModel: state.isAudioModel,
@@ -138,6 +140,7 @@ export function TrainingMemoryParams(): ReactElement {
       setPacking: state.setPacking,
       setTrainOnCompletions: state.setTrainOnCompletions,
       setGradientCheckpointing: state.setGradientCheckpointing,
+      setGgufInt8Base: state.setGgufInt8Base,
     })),
   );
   const showVisionLora = store.isVisionModel && store.isDatasetImage === true;
@@ -153,6 +156,11 @@ export function TrainingMemoryParams(): ReactElement {
     store.isEmbeddingModel ||
     store.isDecision
   );
+  // Packed GGUF LoRA is NVIDIA only.
+  const showGgufInt8Base =
+    !isMac &&
+    store.trainingGguf != null &&
+    store.trainingGguf.model === store.selectedModel;
   const showTrainOnCompletions = !(
     store.isEmbeddingModel ||
     store.isDecision ||
@@ -249,6 +257,28 @@ export function TrainingMemoryParams(): ReactElement {
           </SelectContent>
         </Select>
       </ParamsRow>
+      {showGgufInt8Base && (
+        <ParamsRow
+          label={t("studio.params.ggufInt8Base")}
+          tooltip={t("studio.params.ggufInt8BaseTooltip")}
+        >
+          <Select
+            value={store.ggufInt8Base}
+            onValueChange={(value) =>
+              store.setGgufInt8Base(value as GgufInt8Base)
+            }
+          >
+            <SelectTrigger className="w-32" data-testid="gguf-int8-base">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">{t("studio.params.offloadAuto")}</SelectItem>
+              <SelectItem value="on">{t("studio.params.ggufInt8On")}</SelectItem>
+              <SelectItem value="off">{t("studio.params.offloadOff")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </ParamsRow>
+      )}
       {!isMac && offloadHardwareSupported(system) && offloadSupported(store) && (
         <OffloadLayersParams />
       )}

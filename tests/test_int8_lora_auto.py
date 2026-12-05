@@ -57,19 +57,32 @@ def geforce(monkeypatch):
     return state
 
 
-def test_geforce_rtx50_16bit_lora_picks_int8(geforce, capsys):
+@pytest.mark.parametrize(
+    "name, cap",
+    [
+        ("NVIDIA GeForce RTX 5090", (12, 0)),
+        ("NVIDIA GeForce RTX 4090", (8, 9)),
+        ("NVIDIA GeForce RTX 3090", (8, 6)),
+    ],
+)
+def test_measured_geforce_16bit_lora_picks_int8(geforce, capsys, name, cap):
+    geforce.update(name = name, cap = cap)
     assert f8t.int8_lora_auto_reason(_model()) is None
     assert f8t.int8_lora_from_env(_model()) == "int8_lora_rotated"
     out = capsys.readouterr().out
-    assert "GeForce RTX 5090" in out and "UNSLOTH_LORA_BASE_INT8=0" in out
+    assert name.replace("NVIDIA ", "") in out and "UNSLOTH_LORA_BASE_INT8=0" in out
 
 
 @pytest.mark.parametrize(
     "change, said",
     [
         (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition"), "GeForce"),
-        (dict(name = "NVIDIA GeForce RTX 4090", cap = (8, 9)), "sm89"),
-        (dict(name = "NVIDIA GeForce RTX 3090", cap = (8, 6)), "sm80"),
+        # Same capabilities as the measured GeForce cards, but datacenter / workstation parts.
+        (dict(name = "NVIDIA L4", cap = (8, 9)), "GeForce"),
+        (dict(name = "NVIDIA RTX A6000", cap = (8, 6)), "GeForce"),
+        (dict(name = "NVIDIA A100-SXM4-40GB", cap = (8, 0)), "sm_80"),
+        (dict(name = "NVIDIA Jetson AGX Orin", cap = (8, 7)), "sm_87"),
+        (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm75"),
         (dict(name = "NVIDIA B200", cap = (10, 0)), "sm100"),
         (dict(name = "NVIDIA GeForce RTX 5090", cap = (12, 1)), "sm_121"),
         (dict(free = 2 * GIB), "host RAM"),
@@ -121,10 +134,14 @@ def test_kill_switch(geforce, value, monkeypatch):
     assert f8t.int8_lora_from_env(_model()) is None
 
 
-def test_auto_class_is_measured_in_the_registry():
-    for gpu in f8t.INT8_LORA_AUTO_CLASSES:
-        gate = P.get_recipe("int8_lora_rotated").gate(gpu)
-        assert gate.status == "explicit" and "RTX 5090" in gate.evidence
+def test_auto_capabilities_are_measured_in_the_registry():
+    from unsloth.precision.hardware import gpu_class
+    assert {gpu_class(c) for c in f8t.INT8_LORA_AUTO_CAPABILITIES} == set(
+        f8t.INT8_LORA_AUTO_CLASSES
+    )
+    for cap, card in f8t.INT8_LORA_AUTO_CAPABILITIES.items():
+        gate = P.get_recipe("int8_lora_rotated").gate(gpu_class(cap))
+        assert gate.status == "explicit" and card in gate.evidence
 
 
 def test_cpu_model_never_auto(monkeypatch):

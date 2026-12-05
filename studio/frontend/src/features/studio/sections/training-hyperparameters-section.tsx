@@ -68,6 +68,8 @@ function formatOptimizerLabel(
       return t("studio.params.optimizerOptions.pagedAdemamix8bit");
     case "muon":
       return t("studio.params.optimizerOptions.muon");
+    case "muon_8bit":
+      return t("studio.params.optimizerOptions.muon8bit");
     default:
       return fallback;
   }
