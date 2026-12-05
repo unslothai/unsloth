@@ -10,7 +10,7 @@ import math
 import os
 import tempfile
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -2051,6 +2051,7 @@ class H3NativeFitInputs:
     uma: bool = False
     # The build keeps Vulkan-offloaded weights in pageable RAM (sd_cpp_args.vulkan_pageable_offload).
     pageable_offload: bool = False
+    split: Any = field(default = None, compare = False, hash = False)
 
 
 def h3_native_host_budgets() -> "tuple[Optional[int], int]":
@@ -2172,6 +2173,7 @@ class MiniMaxH3NativeRuntime:
     # Free VRAM now (bytes or ``{device: bytes}``), read per launch for the explicit ``--max-vram`` budget.
     vram_free_probe: Optional[Callable[[], Any]] = None
     vram_reserve_probe: Optional[Callable[[], Optional[int]]] = None
+    multi_gpu: Optional[dict] = field(default = None, compare = False, hash = False)
 
 
 # 0 / false / off: every render on a fresh one-shot sd-cli.
