@@ -1591,3 +1591,61 @@ def test_the_date_note_neither_makes_nor_quotes_a_standing_instruction():
         evicted, max_tokens = 4096, max_items = 8, min_chars = instruction_pin.INSTRUCTION_MIN_CHARS
     )
     assert items == [long]
+
+
+def _huge_recount_thread():
+    messages = [{"role": "system", "content": "you are helpful"}]
+    for index in range(8):
+        messages += [
+            {"role": "user", "content": f"Section {index}. " + "x" * 2500},
+            {"role": "assistant", "content": f"Section {index} noted."},
+        ]
+    messages.append({"role": "user", "content": "continue"})
+    return messages
+
+
+def _recount_count(candidate):
+    return sum(max(1, len(str(message.get("content", ""))) // 4) for message in candidate)
+
+
+def test_sticky_rolling_replay_never_recounts_the_untrimmed_long_history():
+    messages = _huge_recount_thread()
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return _recount_count(candidate)
+
+    _fitted, truncation = fit_rolling_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        sticky_dropped = 16,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def test_initial_rolling_compaction_never_recounts_the_untrimmed_long_history():
+    messages = _huge_recount_thread()
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return _recount_count(candidate)
+
+    fitted, truncation = fit_rolling_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        sticky_dropped = 0,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_after"] == _recount_count(fitted)
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
