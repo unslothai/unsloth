@@ -8352,6 +8352,8 @@ def _moe_resident_expert_share(
 # Qwen4 takes the cache whenever routed experts spill, below the band too. Other qwen4exp models (Flash-Next)
 # keep the band, so the model is told apart by name (_is_qwen4_family).
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
+# Beyond Qwen4, archs whose spilled loads get the expert cache when a plain pin is refused (measured, see _moe_pins_for_cache).
+_MOE_PIN_FOR_CACHE_ARCHS = frozenset({"gemma4"})
 # Draft depth for the same models when their experts spill: one drafted token gains, two lose.
 _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
@@ -20356,6 +20358,23 @@ class LlamaCppBackend:
             ),
         )
 
+    def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
+        """Whether a spilled load gets the expert cache even where a plain pin is refused (pinned
+        only for the cache, else memory-mapped with it), pricing just the experts the fit leaves on
+        the CPU: Qwen4 (any spill) and gemma4, both measured. RTX 5060 Ti 16 GB, 29 GB RAM: the
+        --fit split decoded 43.5 (Qwen4) / 58.9 (gemma-4-26B), pinned with the expert cache 70.4 /
+        116.9; RTX 3060 12 GB: a memory-mapped gemma-4-26B split 4.4 to 6.9, pinned with the cache
+        56.5."""
+        if self._moe_cache_on_any_spill(model_path):
+            return True
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        return arch in _MOE_PIN_FOR_CACHE_ARCHS
+
     def _spilled_mtp_scratch_mib(
         self,
         model_path: Optional[str],
@@ -28675,6 +28694,8 @@ class LlamaCppBackend:
                 # The pinned-for-cache footprint, when Studio pins only for the expert cache.
                 _pin_for_cache_kwargs: Optional[dict] = None
                 _pin_cache_ram_cap = False
+                # The expert cache rides a memory-mapped load: pinning was refused, the page cache holds it all.
+                _moe_cache_on_mmap = False
                 _shared_gpus = frozenset()
                 _integrated_gpus = frozenset()
                 # The discrete-first tier; accounting keeps _integrated_gpus.
@@ -33550,8 +33571,8 @@ class LlamaCppBackend:
                         # The fitted layers keep their experts on the GPU: the cache serves, and the host pins, only
                         # the experts the fit left on the CPU (the shortfall), not every routed expert.
                         _moe_host_short = None
-                        # Qwen4 only for now: the other cache models' plans stay as measured.
-                        if self._moe_cache_on_any_spill(model_path):
+                        # Measured families only: the other cache models' plans stay as measured.
+                        if self._moe_pins_for_cache(model_path):
                             try:
                                 _moe_host_short = _fitter_vram_shortfall()
                             except Exception as e:
@@ -33612,18 +33633,20 @@ class LlamaCppBackend:
                             )
                             # --lazy-mode off goes only where the cache is really added below.
                             _moe_cache_lazy_table = _moe_cache_ram_ok
-                        if not _moe_cache_ram_ok:
-                            logger.info(
-                                "MoE cache: system RAM cannot hold the %.1f GB of routed "
-                                "experts left on the CPU pinned; launching without --moe-cache-mib.",
-                                _moe_host_expert_bytes / (1024**3),
-                            )
-                        elif (
-                            _moe_cache_dropped_by_mmap(
-                                _fit_load_mode, load_mode, _fit_extras, _fit_env
-                            )
+                        _cache_mmap_left = _moe_cache_dropped_by_mmap(
+                            _fit_load_mode, load_mode, _fit_extras, _fit_env
+                        )
+                        _cache_growth_floor = self._llama_server_growth_bytes(
+                            0,
+                            _fit_load_mode_kwargs["kv_cache_bytes"]
+                            + _fit_load_mode_kwargs["mtp_bytes"]
+                            + _ckpt_host_bytes,
+                        )
+                        if (
+                            _moe_cache_ram_ok
+                            and _cache_mmap_left
                             and _pin_refused
-                            and self._moe_cache_on_any_spill(model_path)
+                            and self._moe_pins_for_cache(model_path)
                             and self._pinned_load_mode_keeps(
                                 _pin_for_cache_kwargs := {
                                     **_fit_load_mode_kwargs,
@@ -33644,12 +33667,7 @@ class LlamaCppBackend:
                                     + _moe_table_bytes,
                                 },
                                 # The prompt cache is sized afterwards to what is left.
-                                self._llama_server_growth_bytes(
-                                    0,
-                                    _fit_load_mode_kwargs["kv_cache_bytes"]
-                                    + _fit_load_mode_kwargs["mtp_bytes"]
-                                    + _ckpt_host_bytes,
-                                ),
+                                _cache_growth_floor,
                                 announce = False,
                             )
                         ):
@@ -33657,14 +33675,51 @@ class LlamaCppBackend:
                             _fit_load_mode = self._FIT_LOAD_MODE
                             _pin_cache_ram_cap = True
                             _moe_cache_lazy_table = _moe_table_bytes > 0
-                            logger.info(
-                                "MoE cache: pinning the load for the expert cache with the %.1f GB "
-                                "lookup table read lazily and a smaller prompt cache.",
-                                _moe_table_bytes / (1024**3),
+                            if _moe_table_bytes > 0:
+                                logger.info(
+                                    "MoE cache: pinning the load for the expert cache with the %.1f "
+                                    "GB lookup table read lazily and a smaller prompt cache.",
+                                    _moe_table_bytes / (1024**3),
+                                )
+                            else:
+                                logger.info(
+                                    "MoE cache: pinning the load for the expert cache with a "
+                                    "smaller prompt cache."
+                                )
+                        elif (
+                            _cache_mmap_left
+                            and _pin_refused
+                            and self._moe_pins_for_cache(model_path)
+                            and _moe_prompt_cache_bytes is not None
+                            and self._fit_derived_load_mode(
+                                **{
+                                    **_fit_load_mode_kwargs,
+                                    "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
+                                    + _cache_growth_floor,
+                                    "announce": False,
+                                }
                             )
-                        elif _moe_cache_dropped_by_mmap(
-                            _fit_load_mode, load_mode, _fit_extras, _fit_env
+                            == self._FIT_LOAD_MODE
                         ):
+                            # Pinning is refused, but RAM holds the whole mapped load plus the server's
+                            # baseline, so the page cache does not thrash and the cache can still serve
+                            # the evicted experts from the mapping.
+                            _moe_cache_ram_ok = True
+                            _moe_cache_lazy_table = False
+                            _moe_cache_on_mmap = True
+                            _pin_cache_ram_cap = True
+                            logger.info(
+                                "MoE cache: pinning is refused, but system RAM holds the "
+                                "memory-mapped load; adding the expert cache with a smaller "
+                                "prompt cache."
+                            )
+                        elif not _moe_cache_ram_ok:
+                            logger.info(
+                                "MoE cache: system RAM cannot hold the %.1f GB of routed "
+                                "experts left on the CPU pinned; launching without --moe-cache-mib.",
+                                _moe_host_expert_bytes / (1024**3),
+                            )
+                        elif _cache_mmap_left:
                             # The cache rides only a pinned load; decided here, the micro-batch and the
                             # spilled MTP floor below are priced as the launch will run.
                             _moe_cache_ram_ok = _moe_cache_lazy_table = False
@@ -33707,7 +33762,7 @@ class LlamaCppBackend:
                             _cache_fit["host_only_bytes"] += int(
                                 _moe_table_bytes * _LAZY_RESIDENT_MARGIN_FRAC
                             )
-                        if _moe_cache_candidate and _moe_cache_ram_ok:
+                        if _moe_cache_candidate and _moe_cache_ram_ok and not _moe_cache_on_mmap:
                             _cache_fit["model_size"] = max(
                                 1, _cache_fit["model_size"] - _moe_host_expert_bytes
                             )
@@ -33725,7 +33780,44 @@ class LlamaCppBackend:
                             + _cache_fit["mtp_bytes"]
                             + _ckpt_host_bytes,
                         )
-                        if _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
+                        if _pin_cache_ram_cap and _moe_cache_on_mmap:
+                            # The mapped load was admitted with the smallest prompt cache: grow it only
+                            # while RAM still holds the whole mapped load plus the growth.
+                            _map_state = (
+                                _cache_fit["kv_cache_bytes"]
+                                + _cache_fit["mtp_bytes"]
+                                + _ckpt_host_bytes
+                            )
+                            _lo, _hi = (
+                                0,
+                                int(
+                                    _LLAMA_CACHE_RAM_DEFAULT_MIB
+                                    if _planned_cache_ram is None
+                                    else _planned_cache_ram
+                                ),
+                            )
+                            while _lo < _hi:
+                                _mid = (_lo + _hi + 1) // 2
+                                if (
+                                    self._fit_derived_load_mode(
+                                        **{
+                                            **_fit_load_mode_kwargs,
+                                            "host_only_bytes": _fit_load_mode_kwargs[
+                                                "host_only_bytes"
+                                            ]
+                                            + self._llama_server_growth_bytes(
+                                                _mid * 1024 * 1024, _map_state
+                                            ),
+                                            "announce": False,
+                                        }
+                                    )
+                                    == self._FIT_LOAD_MODE
+                                ):
+                                    _lo = _mid
+                                else:
+                                    _hi = _mid - 1
+                            _planned_cache_ram = _lo if _lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
+                        elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
                             # The pin was admitted with the smallest prompt cache: grow it only while
                             # the pinned weights plus the growth keep the safe share of RAM.
                             _pin_state = (
@@ -33803,6 +33895,7 @@ class LlamaCppBackend:
                     _placement_unpriced = True
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                    _moe_cache_on_mmap = False
                     _raise_rides_cache = False
                     # A half-built snapshot is no price: a throw can leave a partial footprint.
                     _spill_inputs = None
@@ -35410,7 +35503,7 @@ class LlamaCppBackend:
                     _moe_cache_candidate
                     and _moe_cache_ram_ok
                     and _placed_by_fitter
-                    and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
+                    and (_argv_loads_pinned(cmd, _fit_load_mode_env_view) or _moe_cache_on_mmap)
                 ):
                     if _moe_cache_lazy_table and self._lazy_mode_flags:
                         # These flags sit after the spec block, so removing them leaves _spec_start valid.
@@ -36420,7 +36513,7 @@ class LlamaCppBackend:
                             run_cmd, label.lstrip("-") or "retry"
                         )
                     # The cache only rides the first pinned launch: every retry re-places.
-                    if label or not _argv_loads_pinned(run_cmd, env):
+                    if label or not (_argv_loads_pinned(run_cmd, env) or _moe_cache_on_mmap):
                         run_cmd = self._drop_moe_cache(
                             run_cmd, f"{label.lstrip('-') or 'unpinned'} launch"
                         )
