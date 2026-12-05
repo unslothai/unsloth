@@ -529,3 +529,19 @@ def test_a_chained_restore_keeps_the_pinned_copy_marker_and_a_carry_counts_what_
     setattr(pipe, dm._IDLE_RESTORE_ATTR, _IdleJob(restored_mib = 5000))
     carried, extra = dm.take_deferred_restore(pipe, 10000)
     assert carried is held and extra == 10000
+
+
+def test_a_lend_that_stops_the_idle_re_pin_keeps_its_progress_for_the_next_guard():
+    """15000 MiB released, 10000 re-pinned, then a lend pauses the job: the next guard sees 5000 MiB streamed."""
+
+    def held():
+        pass
+
+    held.released_mib = 15000
+    pipe = types.SimpleNamespace()
+    setattr(pipe, dm.DEFERRED_RESTORE_ATTR, held)
+    setattr(pipe, dm._IDLE_RESTORE_ATTR, _IdleJob(restored_mib = 10000))
+    dm.pause_background_restore(pipe)
+    assert held.released_mib == 5000
+    carried, extra = dm.take_deferred_restore(pipe, 15000)
+    assert carried is held and extra == 10000

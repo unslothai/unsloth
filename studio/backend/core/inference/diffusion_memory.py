@@ -6462,6 +6462,9 @@ def defer_resident_restore(
     if restore is None or not (_phase_placement(pipe) or pinned):
         return False
     try:
+        _stop_idle_restore(
+            pipe
+        )  # its progress lands on the restore it worked for, before any chaining
         held = getattr(pipe, DEFERRED_RESTORE_ATTR, None)
         setattr(
             pipe, DEFERRED_RESTORE_ATTR, restore if held is None else chained_restore(held, restore)
@@ -6470,7 +6473,6 @@ def defer_resident_restore(
         return False
     if pinned and lock is not None and busy is not None and background_restore_enabled():
         try:
-            _stop_idle_restore(pipe)
             job = _BackgroundRestore(pipe, list(restore.parts), lock, busy, logger)
             if job.pending:
                 setattr(pipe, _IDLE_RESTORE_ATTR, job)
@@ -6483,22 +6485,28 @@ def defer_resident_restore(
 _IDLE_RESTORE_ATTR = "_unsloth_idle_deferred_restore"
 
 
-def _stop_idle_restore(pipe: Any, timeout: Optional[float] = None) -> int:
-    """Stop a held restore's idle re-pin (the caller holds the generation lock, so no chunk is in flight); MiB it
-    re-pinned. ``timeout`` (teardown): also drop its modules and join its thread."""
+def _stop_idle_restore(pipe: Any, timeout: Optional[float] = None) -> None:
+    """Stop a held restore's idle re-pin (the caller holds the generation lock, so no chunk is in flight) and take
+    what it re-pinned off the held restore's streamed MiB. ``timeout`` (teardown): also drop its modules and join."""
     job = getattr(pipe, _IDLE_RESTORE_ATTR, None)
     if job is None:
-        return 0
+        return
     job.stop.set()
     try:
         setattr(pipe, _IDLE_RESTORE_ATTR, None)
     except Exception:  # noqa: BLE001
         pass
+    repinned = int(getattr(job, "restored_mib", 0) or 0)
+    held = getattr(pipe, DEFERRED_RESTORE_ATTR, None)
+    if repinned and held is not None:
+        try:
+            held.released_mib = max(0, int(getattr(held, "released_mib", 0) or 0) - repinned)
+        except Exception:  # noqa: BLE001
+            pass
     if timeout is not None:
         job.pending = []
         if job.thread.is_alive():
             job.thread.join(timeout)
-    return int(getattr(job, "restored_mib", 0) or 0)
 
 
 # A held restore carries on while the next request's own release is at least this close to what it streamed out.
@@ -6525,7 +6533,7 @@ def take_deferred_restore(pipe: Any, extra_mib: int) -> tuple[Optional[Callable[
     A request releasing about as much as a held restore streamed out (or more) keeps those groups streamed and
     releases only the rest; any other request (one the placement was sized for, or a much smaller release) pins them
     back first."""
-    repinned = _stop_idle_restore(pipe)
+    _stop_idle_restore(pipe)
     extra = int(extra_mib or 0)
     if extra > 0 and _phase_placement(pipe):
         extra = max(0, extra - _unused_room_mib(pipe))
@@ -6536,13 +6544,8 @@ def take_deferred_restore(pipe: Any, extra_mib: int) -> tuple[Optional[Callable[
         setattr(pipe, DEFERRED_RESTORE_ATTR, None)
     except Exception:  # noqa: BLE001
         pass
-    # groups the idle re-pin already brought back are resident again: not streamed for this request
-    streamed = max(0, int(getattr(held, "released_mib", 0) or 0) - repinned)
+    streamed = int(getattr(held, "released_mib", 0) or 0)
     if extra > 0 and extra + _DEFER_TOLERANCE_MIB >= streamed:
-        try:
-            held.released_mib = streamed  # a later carry counts only what is still streamed
-        except Exception:  # noqa: BLE001
-            pass
         return held, max(0, extra - streamed)
     held()
     return None, extra
