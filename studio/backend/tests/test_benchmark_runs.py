@@ -525,12 +525,13 @@ def test_api_key_callers_get_saved_settings_without_host_paths():
     ]
     redacted = benchmarks_routes._redact_run(run, via_api_key = True)
     assert redacted["base"][0]["value"] == "q8_0"
+    assert redacted["base"][1]["value"].startswith("--model-draft ")
     assert "/home/someone" not in redacted["base"][1]["value"]
-    assert "--threads 8" in redacted["base"][1]["value"]
-    # A path with a space: its tail must not survive the split.
-    run["base"][1]["value"] = "--model-draft /home/alice/My Models/draft.gguf --threads 8"
-    value = benchmarks_routes._redact_run(run, via_api_key = True)["base"][1]["value"]
-    assert "alice" not in value and "Models" not in value and "draft.gguf" not in value
-    assert value.endswith("--threads 8")
+    # The joined args lost their boundaries, so nothing after a path survives: spaces and
+    # dash-led components could still be part of it.
+    for path in ("/home/alice/My Models/draft.gguf", "/home/alice/My -Models/draft.gguf"):
+        run["base"][1]["value"] = f"--model-draft {path} --threads 8"
+        value = benchmarks_routes._redact_run(run, via_api_key = True)["base"][1]["value"]
+        assert not any(part in value for part in ("alice", "Models", "draft.gguf")), value
     # A session caller sees what it saved.
     assert benchmarks_routes._redact_run(run, via_api_key = False)["base"] == run["base"]
