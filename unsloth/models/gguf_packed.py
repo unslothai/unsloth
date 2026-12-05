@@ -1069,7 +1069,7 @@ def _gguf_int8_roots(model):
 
 def drop_gguf_int8_codes(model):
     """Free the int8 codes and eligibility (decode runs packed; for_training prepares again). Walks the model only
-    after prepare_gguf_int8 marked it: every inference switch calls this, and most models never had int8 marks."""
+    after prepare_gguf_int8 marked it: every inference switch calls this."""
     if model is None or not any(
         [root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)]
     ):
