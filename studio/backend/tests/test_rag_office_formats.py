@@ -530,6 +530,48 @@ def test_xlsx_reads_shared_inline_dates_and_gaps(tmp_path):
     )
 
 
+def _xlsx_sheet(path, row_xml, styles_xml = None):
+    members = {
+        "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Cells" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1">{row_xml}</row></sheetData></worksheet>',
+    }
+    if styles_xml is not None:
+        members["xl/styles.xml"] = styles_xml
+    return _zip(path, members)
+
+
+def test_xlsx_places_out_of_order_cells_by_column_reference(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "unordered.xlsx",
+        '<c r="B1" t="inlineStr"><is><t>second</t></is></c>'
+        '<c r="A1" t="inlineStr"><is><t>first</t></is></c>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\nfirst | second", None)]
+
+
+def test_xlsx_reads_strict_boolean_values(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "bools.xlsx",
+        '<c r="A1" t="b"><v>1</v></c>'
+        '<c r="B1" t="b"><v>true</v></c>'
+        '<c r="C1" t="b"><v>0</v></c>'
+        '<c r="D1" t="b"><v>false</v></c>'
+        '<c r="E1" t="b"/>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\nTRUE | TRUE | FALSE | FALSE", None)]
+
+
+def test_xlsx_invalid_style_indexes_do_not_select_the_last_format(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "styles.xlsx",
+        '<c r="A1" s="-1"><v>42</v></c><c r="B1" s="bad"><v>42</v></c>',
+        f'<styleSheet {S}><numFmts><numFmt numFmtId="164" formatCode="0.00"/></numFmts>'
+        '<cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\n42 | 42", None)]
+
+
 def _xlsx_strings(path, runs, cached):
     return _zip(
         path,
