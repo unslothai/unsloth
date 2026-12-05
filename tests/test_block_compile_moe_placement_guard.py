@@ -215,3 +215,53 @@ def test_outside_class_unpickles_in_a_fresh_interpreter(tmp_path):
 
     out = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, timeout = 300)
     assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-2000:]
+
+
+def test_split_raises_the_shared_cache_limit_before_torch_2_13(monkeypatch):
+    """torch < 2.13 has one recompile limit per code object, sized 4 per layer kind at install. A
+    placement split doubles each kind's entries (a 2-kind hybrid MoE such as Qwen4 hit 8 / 8 on its
+    second length and fell back to eager), so the split raises the limit to 8 per kind."""
+    transformers = pytest.importorskip("transformers")
+    base = transformers.modeling_layers.GradientCheckpointingLayer
+    M = _load()
+    monkeypatch.setattr(M, "_ISOLATE_RECOMPILES", False)
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(config, name, 8)
+
+    class LinearAttn(nn.Linear):
+        pass
+
+    class FullAttn(nn.Linear):
+        pass
+
+    class HybridMoeDecoderLayer(base):
+        def __init__(self, linear):
+            base.__init__(self)
+            if linear:
+                self.linear_attn = LinearAttn(16, 16)
+            else:
+                self.self_attn = FullAttn(16, 16)
+            self.mlp = ToyMoeBlock()
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+        ):
+            return hidden_states + self.mlp(hidden_states)
+
+    text = nn.Module()
+    text.embed_tokens = nn.Embedding(16, 16)
+    text.layers = nn.ModuleList([HybridMoeDecoderLayer(i % 2) for i in range(4)])
+    model = nn.Module()
+    model.model = text
+    assert M.patch_block_compile(model) == ["HybridMoeDecoderLayer"]
+    assert getattr(config, name) == 8  # 2 kinds x 4: install keeps the default
+    _move_out(M, monkeypatch, text.layers[2])
+    assert getattr(config, name) >= 16
+    _move_out(M, monkeypatch, text.layers[3])
+    assert getattr(config, name) >= 16

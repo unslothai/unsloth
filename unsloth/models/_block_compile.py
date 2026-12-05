@@ -4217,6 +4217,8 @@ def _experts_outside(
 # guards only its type, so an inside layer's GC recompute could run it (CheckpointError, #21369): that child
 # gets its own subclass, which the type guards tell apart.
 _OUTSIDE_BLOCK_CLASSES = {}
+# Layer kinds per decoder class, recorded at install: sizes the torch < 2.13 cache limit on a split.
+_CLASS_KINDS = {}
 _OUTSIDE_PREFIX = "_ExpertsOutside_"
 
 
@@ -4259,6 +4261,9 @@ def _mark_outside_block(layer, experts_name):
     cls = type(child)
     if "_unsloth_outside_of" not in cls.__dict__:
         child.__class__ = _outside_block_class(cls)
+        if not _ISOLATE_RECOMPILES:
+            # torch < 2.13 shares one limit per code object: the split doubles each kind's entries.
+            _raise_cache_limit(2 * _CLASS_KINDS.get(type(layer), 1))
 
 
 def _experts_may_move(layer):
@@ -4429,6 +4434,8 @@ def patch_block_compile(model):
     kinds = {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))
+    for cls, kind_set in kinds.items():
+        _CLASS_KINDS[cls] = max(_CLASS_KINDS.get(cls, 1), len(kind_set))
     if not _ISOLATE_RECOMPILES:
         # Older torch: one global per-code-object limit. 2.13+ sets a limit per region in _wrap.
         _raise_cache_limit(max(len(k) for k in kinds.values()))
