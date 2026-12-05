@@ -1767,6 +1767,8 @@ class FastLanguageModel(FastLlamaModel):
             dtype = dtype,
             device_map = device_map,
             local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
@@ -2840,6 +2842,8 @@ class FastModel(FastBaseModel):
             dtype = dtype,
             device_map = device_map,
             local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name

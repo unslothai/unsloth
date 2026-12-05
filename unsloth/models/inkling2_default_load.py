@@ -185,8 +185,13 @@ def _device_free_bytes(index: Optional[int] = None) -> Optional[int]:
     return free
 
 
-def _released_weights_reachable(local_files_only) -> bool:
-    """Offline, the released weights must already be cached; an NF4-only cache keeps loading NF4."""
+def _released_weights_reachable(
+    model_name,
+    local_files_only = False,
+    use_exact_model_name = False,
+    cache_dir = None,
+) -> bool:
+    """Offline, the repo the 16bit / packed load will open must be fully cached; else NF4 as before."""
     offline = bool(local_files_only) or os.environ.get("HF_HUB_OFFLINE", "0").strip().lower() in (
         "1",
         "true",
@@ -195,13 +200,29 @@ def _released_weights_reachable(local_files_only) -> bool:
     )
     if not offline:
         return True
-    from .loader_utils import _complete_in_cache
-
-    # Hub casing: cache dirs are case sensitive. Every shard, so an interrupted download keeps NF4.
-    return any(
-        _complete_in_cache(repo)
-        for repo in ("thinkingmachines/Inkling-2-Mini", "unsloth/Inkling-2-Mini")
+    from .loader_utils import (
+        FLOAT_TO_INT_MAPPER,
+        INT_TO_FLOAT_MAPPER,
+        MAP_TO_UNSLOTH_16bit,
+        _complete_in_cache,
+        _resolve_with_mappers,
     )
+
+    target = str(model_name).strip().rstrip("/")
+    if not use_exact_model_name:
+        try:
+            mapped = _resolve_with_mappers(
+                model_name = target,
+                load_in_4bit = False,
+                load_in_fp8 = False,
+                int_to_float = INT_TO_FLOAT_MAPPER,
+                float_to_int = FLOAT_TO_INT_MAPPER,
+                map_to_unsloth_16bit = MAP_TO_UNSLOTH_16bit,
+            )
+        except Exception:
+            mapped = None
+        target = mapped if isinstance(mapped, str) else target
+    return _complete_in_cache(target, cache_dir)
 
 
 def inkling2_default_load_device_map(device_map):
@@ -237,6 +258,8 @@ def resolve_inkling2_default_load(
     dtype = None,
     device_map = None,
     local_files_only = False,
+    use_exact_model_name = False,
+    cache_dir = None,
     free_bytes = None,
     packed_supported = None,
 ):
@@ -259,7 +282,9 @@ def resolve_inkling2_default_load(
         or quantization_config is not None
         or str(dtype).replace("torch.", "") == "float32"  # sizes assume 16 bit weights
         or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
-        or not _released_weights_reachable(local_files_only)
+        or not _released_weights_reachable(
+            model_name, local_files_only, use_exact_model_name, cache_dir
+        )
     ):
         _PICK.set("explicit")
         return load_in_4bit, load_in_16bit

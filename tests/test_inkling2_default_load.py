@@ -190,7 +190,9 @@ class _Resolved(Exception):
 def test_from_pretrained_wiring(monkeypatch, cls_name, kwargs, free_gib, expected):
     monkeypatch.setattr(idl, "_device_free_bytes", lambda *_: free_gib * GiB)
     monkeypatch.setattr(idl, "_packed_supported", lambda: True)
-    monkeypatch.setattr(idl, "_released_weights_reachable", lambda *_: True)  # an offline CI host
+    monkeypatch.setattr(
+        idl, "_released_weights_reachable", lambda *_a, **_k: True
+    )  # an offline CI host
     monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)  # a CPU host has no usable bitsandbytes
 
     def _stop(
@@ -393,7 +395,10 @@ def test_offline_needs_the_released_weights_cached(monkeypatch, cached, expected
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(
-        loader_utils, "_complete_in_cache", lambda repo, *_a, **_k: cached and repo == MINI
+        loader_utils,
+        "_complete_in_cache",
+        lambda repo, *_a, **_k: cached
+        and repo == "unsloth/Inkling-2-Mini",  # what the 16bit load opens
     )
 
     @idl.inkling2_default_load_scope
@@ -424,6 +429,8 @@ def test_offline_partial_snapshot_keeps_nf4(monkeypatch, tmp_path):
         "try_to_load_from_cache",
         lambda repo, name, **_: present.get(name) if repo == MINI else None,
     )
-    assert idl._released_weights_reachable(False) is False
+    assert idl._released_weights_reachable(MINI, use_exact_model_name = True) is False
     present["model-00002.safetensors"] = str(tmp_path / "s2")
-    assert idl._released_weights_reachable(False) is True
+    assert idl._released_weights_reachable(MINI, use_exact_model_name = True) is True
+    # Mapped, the load opens the unsloth mirror, which is not cached.
+    assert idl._released_weights_reachable(MINI) is False
