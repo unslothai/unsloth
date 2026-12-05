@@ -4218,9 +4218,13 @@ def _unsloth_sync_server_tool_loop(source):
         return source
     w, b = whiles[0], breaks[0]
     indent = w.group("indent")
+    # An expert parallel colocated engine (UNSLOTH_EP_SIZE) also steps with its peers, so idle ranks still generate.
     new = (
         source[: w.start()] + f"{indent}_unsloth_sync_tool_ranks = (\n"
-        f"{indent}    self.use_vllm and self.vllm_mode == 'server' and self.accelerator.num_processes > 1\n"
+        f"{indent}    self.use_vllm and self.accelerator.num_processes > 1 and (\n"
+        f"{indent}        self.vllm_mode == 'server' or getattr(getattr(getattr(\n"
+        f"{indent}            self, 'vllm_generation', None), 'llm', None), '_unsloth_expert_parallel', None) is not None\n"
+        f"{indent}    )\n"
         f"{indent})\n"
         + f"{indent}while (idxs_with_tool or _unsloth_sync_tool_ranks){w.group('rest') or ''}:\n"
         + source[w.end() : b.start()]

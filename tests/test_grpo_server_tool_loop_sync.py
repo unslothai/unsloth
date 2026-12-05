@@ -138,6 +138,86 @@ def test_transform_engages_on_installed_trl(module, cls):
         assert "not any(gather_object([bool(idxs_with_tool)]))" in out
 
 
+def test_colocate_expert_parallel_idle_rank_joins_peer_generate(monkeypatch):
+    # UNSLOTH_EP_SIZE + fast_inference: one DP x EP vLLM engine per rank, and every rank's engine must step together.
+    import inspect
+    import textwrap
+    from types import SimpleNamespace
+
+    import torch
+
+    try:
+        from trl.generation import vllm_generation as vg
+        from trl.trainer import grpo_trainer as gt
+        source = textwrap.dedent(inspect.getsource(gt.GRPOTrainer._tool_call_loop))
+    except Exception as e:
+        pytest.skip(f"installed TRL has no colocate VLLMGeneration tool loop: {e}")
+    out = _load()["_unsloth_sync_server_tool_loop"](source)
+    if out == source:
+        pytest.skip("installed TRL's tool loop is not transformed")
+    peer_rounds = iter([True])  # the other rank has one tool round left; this rank has none
+    gns = dict(gt.__dict__, gather_object = lambda x: list(x) + [next(peer_rounds, False)])
+    exec(compile(out, "<loop>", "exec"), gns)
+    monkeypatch.setattr(vg, "SamplingParams", lambda **kw: kw, raising = False)
+
+    generated = []
+    engine = SimpleNamespace(
+        _unsloth_expert_parallel = 2,
+        llm_engine = SimpleNamespace(model_config = SimpleNamespace(max_model_len = 4096)),
+        generate = lambda prompts, **kw: generated.append(list(prompts)) or [],
+    )
+    generation = SimpleNamespace(
+        mode = "colocate",
+        llm = engine,
+        accelerator = SimpleNamespace(num_processes = 2, process_index = 0),
+        temperature = 1.0,
+        top_p = 1.0,
+        top_k = -1,
+        min_p = None,
+        repetition_penalty = 1.0,
+        max_completion_length = 64,
+        enable_sleep_mode = False,
+        logprobs = 0,
+        structured_outputs_regex = None,
+        generation_kwargs = {},
+        return_sampling_mask = False,
+        tensor_parallel_size = 1,
+        model = torch.nn.Linear(1, 1),
+    )
+
+    class Trainer:
+        use_vllm = True
+        vllm_mode = "colocate"
+        accelerator = generation.accelerator
+        vllm_generation = generation
+        max_tool_calling_iterations = 5
+        max_completion_length = 64
+        _is_vlm = False
+        tools = []
+        environment_factories = None
+        _sync_tool_dicts = [{}, {}]
+        _async_tool_dicts = [{}, {}]
+
+        def _generate_single_turn(self, ids, images, *args, **kwargs):
+            c = vg.VLLMGeneration.generate(generation, ids, images, num_generations = 1)[1]
+            return (c, None, None) if "post_tool_sampling_mask" in out else (c, None)
+
+    loop = gns["_tool_call_loop"]
+    vals = {
+        "prompts": [[{"role": "user", "content": "q"}] for _ in range(2)],
+        "prompt_ids": [[1, 2], [1, 3]],
+        "completion_ids": [[5], [6]],
+        "completions": [[{"role": "assistant", "content": "a"}] for _ in range(2)],
+        "logprobs": None,
+        "sampling_mask": None,
+        "images": None,
+        "multimodal_fields": {},
+    }
+    loop(Trainer(), *[vals[p] for p in list(inspect.signature(loop).parameters)[1:]])
+    # Without this empty generate, the peer's engine waits for this rank's engine forever.
+    assert generated == [[]]
+
+
 def _trl_has_server_tool_loop():
     try:
         import inspect
