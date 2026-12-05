@@ -127,9 +127,14 @@ def test_tensor_parallel_ranks_count_as_one_replica_for_the_row_bound(tmp_path, 
 
 
 def test_ranks_get_only_the_plan_env_on_the_allowlist(tmp_path, monkeypatch):
-    env = {"UNSLOTH_FSDP2_LAYOUT": "sharded", "UNSLOTH_STUDIO_TEST_NOT_ALLOWED": "1"}
+    env = {
+        "UNSLOTH_FSDP2_LAYOUT": "sharded",
+        "UNSLOTH_PP_KEEP_REPLICA": "0",
+        "UNSLOTH_STUDIO_TEST_NOT_ALLOWED": "1",
+    }
     ranks = _run_to_completion(tmp_path, monkeypatch, parallel = {"env": env})
     assert {r["UNSLOTH_FSDP2_LAYOUT"] for r in ranks} == {"sharded"}
+    assert {r["UNSLOTH_PP_KEEP_REPLICA"] for r in ranks} == {"0"}
     assert {r["UNSLOTH_STUDIO_TEST_NOT_ALLOWED"] for r in ranks} == {None}
 
 
