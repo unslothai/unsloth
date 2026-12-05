@@ -5513,6 +5513,7 @@ export const ar = {
       filter: "تصفية",
       source: "المصدر",
       fileType: "نوع الملف",
+      unfiledOnly: "العناصر غير الموجودة في مجلد فقط",
       clearFilters: "مسح عوامل التصفية",
       workflow: "أُنشئ باستخدام",
       uploaded: "مرفوعة",

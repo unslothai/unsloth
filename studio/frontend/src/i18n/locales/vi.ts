@@ -5882,6 +5882,7 @@ export const vi = {
       filter: "Lọc",
       source: "Nguồn",
       fileType: "Loại tệp",
+      unfiledOnly: "Chỉ các mục ngoài thư mục",
       clearFilters: "Xóa bộ lọc",
       workflow: "Tạo bằng",
       uploaded: "Đã tải lên",

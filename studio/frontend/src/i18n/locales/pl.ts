@@ -5939,6 +5939,7 @@ export const pl = {
       filter: "Filtr",
       source: "Źródło",
       fileType: "Typ pliku",
+      unfiledOnly: "Tylko elementy poza folderami",
       clearFilters: "Wyczyść filtry",
       workflow: "Utworzone za pomocą",
       uploaded: "Przesłane",

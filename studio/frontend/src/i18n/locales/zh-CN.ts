@@ -5411,6 +5411,7 @@ export const zhCN = {
       filter: "筛选",
       source: "来源",
       fileType: "文件类型",
+      unfiledOnly: "仅显示未归入文件夹的项目",
       clearFilters: "清除筛选",
       workflow: "创建方式",
       uploaded: "已上传",

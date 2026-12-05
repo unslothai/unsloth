@@ -5555,6 +5555,7 @@ export const en = {
       filter: "Filter",
       source: "Source",
       fileType: "File type",
+      unfiledOnly: "Unfiled items only",
       clearFilters: "Clear filters",
       workflow: "Made with",
       uploaded: "Uploaded",

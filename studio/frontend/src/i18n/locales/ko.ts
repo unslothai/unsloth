@@ -5500,6 +5500,7 @@ export const ko = {
       filter: "필터",
       source: "출처",
       fileType: "파일 형식",
+      unfiledOnly: "폴더에 없는 항목만",
       clearFilters: "필터 지우기",
       workflow: "만든 곳",
       uploaded: "업로드됨",

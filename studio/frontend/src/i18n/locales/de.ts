@@ -5587,6 +5587,7 @@ export const de = {
       filter: "Filter",
       source: "Quelle",
       fileType: "Dateityp",
+      unfiledOnly: "Nur Elemente ohne Ordner",
       clearFilters: "Filter zurücksetzen",
       workflow: "Erstellt mit",
       uploaded: "Hochgeladen",

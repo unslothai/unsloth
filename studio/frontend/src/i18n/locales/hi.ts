@@ -5524,6 +5524,7 @@ export const hi = {
       filter: "फ़िल्टर",
       source: "स्रोत",
       fileType: "फ़ाइल का प्रकार",
+      unfiledOnly: "केवल फ़ोल्डर से बाहर के आइटम",
       clearFilters: "फ़िल्टर हटाएँ",
       workflow: "इससे बनाया गया",
       uploaded: "अपलोड की गई",

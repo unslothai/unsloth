@@ -5,19 +5,21 @@ import type { LibraryItem, LibrarySource } from "./api";
 import { type LibraryTypeFilter, TYPE_FILTER_KINDS, fileKind } from "./file-kind";
 
 export interface LibraryFilters {
+  unfiledOnly: boolean;
   sources: Set<LibrarySource>;
   types: Set<LibraryTypeFilter>;
   workflows: Set<string>;
 }
 
 export const EMPTY_FILTERS: LibraryFilters = {
+  unfiledOnly: false,
   sources: new Set(),
   types: new Set(),
   workflows: new Set(),
 };
 
 export function filtersActive(filters: LibraryFilters): boolean {
-  return filters.sources.size > 0 || filters.types.size > 0 || filters.workflows.size > 0;
+  return filters.unfiledOnly || filters.sources.size > 0 || filters.types.size > 0 || filters.workflows.size > 0;
 }
 
 export function matchesFilters(
@@ -25,6 +27,7 @@ export function matchesFilters(
   filters: LibraryFilters,
   typesApply: boolean,
 ): boolean {
+  if (filters.unfiledOnly && item.folderId !== null) return false;
   if (filters.sources.size > 0 && !filters.sources.has(item.source)) return false;
   if (filters.workflows.size > 0 && !filters.workflows.has(item.audio?.workflow ?? "")) {
     return false;

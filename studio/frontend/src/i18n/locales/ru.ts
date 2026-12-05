@@ -5541,6 +5541,7 @@ export const ru = {
       filter: "Фильтр",
       source: "Источник",
       fileType: "Тип файла",
+      unfiledOnly: "Только элементы вне папок",
       clearFilters: "Сбросить фильтры",
       workflow: "Создано в",
       uploaded: "Загруженные",

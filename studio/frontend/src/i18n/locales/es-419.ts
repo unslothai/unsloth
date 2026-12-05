@@ -5975,6 +5975,7 @@ export const es419 = {
       filter: "Filtrar",
       source: "Origen",
       fileType: "Tipo de archivo",
+      unfiledOnly: "Solo elementos sin carpeta",
       clearFilters: "Borrar filtros",
       workflow: "Creado con",
       uploaded: "Subidos",

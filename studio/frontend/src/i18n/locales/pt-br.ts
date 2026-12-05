@@ -5542,6 +5542,7 @@ export const ptBR = {
       filter: "Filtrar",
       source: "Origem",
       fileType: "Tipo de arquivo",
+      unfiledOnly: "Somente itens sem pasta",
       clearFilters: "Limpar filtros",
       workflow: "Criado com",
       uploaded: "Enviados",

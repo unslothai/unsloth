@@ -5864,6 +5864,7 @@ export const fa = {
       filter: "فیلتر",
       source: "منبع",
       fileType: "نوع فایل",
+      unfiledOnly: "فقط موارد خارج از پوشه‌ها",
       clearFilters: "پاک کردن فیلترها",
       workflow: "ساخته‌شده با",
       uploaded: "آپلودشده",
