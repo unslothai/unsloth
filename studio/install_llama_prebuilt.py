@@ -123,7 +123,9 @@ WINDOWS_HIP_PREBUILT_GFX_TARGETS = frozenset(
 WINDOWS_ROCM_FAMILY_GFX_LABELS = frozenset({"gfx103x", "gfx110x", "gfx120x"})
 
 # Vulkan beats HIP on these APUs; an allowlist because CDNA ships no Vulkan ICD.
-VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151"})
+# gfx1152 / gfx1153 (Krackan Point, Radeon 840M / 860M) have no ROCm prebuilt, so HIP meant a source build or a
+# gfx1150 bundle under HSA_OVERRIDE_GFX_VERSION, which gave wrong gemma-4 output on a Radeon 840M; Vulkan decoded faster.
+VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
 # No ROCm torch wheel and no linux-rocm bundle covers these, so a HIP source build has no
 # rocBLAS kernels for them. Mirrors install_python_stack._LINUX_UNCOVERED_AMD_GFX.
