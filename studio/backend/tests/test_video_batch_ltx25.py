@@ -560,8 +560,7 @@ def _compiled_dit():
 
 @pytest.mark.parametrize("two_stage", ["0", "1"])
 def test_auto_batches_a_compiled_low_vram_ltx25_load_eager(two_stage, monkeypatch):
-    """The default speed mode compiles the DiT. Under Low VRAM the weight stream dominates, so an eager batch beats one
-    compiled clip at a time (A100: 2.85x the clips per minute by 4): Auto batches it, eager, with no compile."""
+    """Under Low VRAM Auto batches the compiled DiT eager: the weight stream dominates."""
     from core.inference import video_ltx25
 
     monkeypatch.delenv(video_batch.ENV, raising = False)
@@ -589,7 +588,6 @@ def test_auto_keeps_a_compiled_resident_ltx25_load_serial(monkeypatch):
     ):
         why = video_batch.load_decline_reason(_state(pipe = pipe, **fields))
         assert why is not None and "compiled" in why, fields
-    # Force still batches it eager.
     monkeypatch.setenv(video_batch.ENV, "force")
     assert (
         video_batch.load_decline_reason(
