@@ -382,3 +382,48 @@ def test_a_host_that_fits_both_conversions_is_not_refused(monkeypatch):
         refuse = True,
     )
     assert plan.refusal is None
+
+
+def test_the_fp16_route_never_reads_builds_or_writes_the_bf16_native_cache():
+    # The native cache key has no compute dtype: an fp16 build written there would replay on a later bf16 load.
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(V.VideoBackend.load_pipeline)))
+    guarded = {
+        "_read_native_quant_from_cache": False,
+        "_video_native_stream_build": False,
+        "_save_native_quant_to_cache": False,
+    }
+
+    def mentions(node, name):
+        return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(node))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If):
+            for call in (n for n in ast.walk(node) if isinstance(n, ast.Call)):
+                fn = getattr(call.func, "id", None)
+                if fn == "_video_native_stream_build" and mentions(node.test, "fp16_card_hosted"):
+                    guarded[fn] = True
+            if (
+                mentions(node.test, "fp16_card_hosted")
+                and not any(
+                    isinstance(n, ast.Call)
+                    and getattr(n.func, "id", None) == "_save_native_quant_to_cache"
+                    for b in node.body
+                    for n in ast.walk(b)
+                )
+                and any(
+                    isinstance(n, ast.Call)
+                    and getattr(n.func, "id", None) == "_save_native_quant_to_cache"
+                    for n in ast.walk(node)
+                )
+            ):
+                guarded["_save_native_quant_to_cache"] = True
+        if (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == "_read_native_quant_from_cache"
+        ):
+            guarded["_read_native_quant_from_cache"] = mentions(node.args[1], "fp16_card_hosted")
+    assert guarded == dict.fromkeys(guarded, True), guarded

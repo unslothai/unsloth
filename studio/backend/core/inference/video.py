@@ -12610,10 +12610,11 @@ class VideoBackend:
                 **_pinned_base_kwargs(),
             }
         )
+        # The native cache is keyed for bf16 builds: the fp16-only card's route never reads, builds or writes it.
+        fp16_card_hosted = _video_fp16_card_hosted_int8(fam, target)
         native_cache_hits = _read_native_quant_from_cache(
             fam,
-            # The native cache holds bf16 builds only: the fp16-only card's hosted read never replays one.
-            None if _video_fp16_card_hosted_int8(fam, target) else native_cache_spec,
+            None if fp16_card_hosted else native_cache_spec,
             base = base,
             source = _base_local_dir or fetch_base,
             config_kwargs = native_config_kwargs,
@@ -12655,11 +12656,11 @@ class VideoBackend:
                 config_kwargs = native_config_kwargs,
                 hf_token = hf_token,
                 local_files_only = local_files_only,
-                compute_dtype = dtype if _video_fp16_card_hosted_int8(fam, target) else None,
+                compute_dtype = dtype if fp16_card_hosted else None,
             )
             native_from_hosted = bool(native_cache_hits)
             self._raise_if_video_load_superseded(_load_token)
-        if not native_cache_hits and native_cache_spec is not None:
+        if not native_cache_hits and native_cache_spec is not None and not fp16_card_hosted:
             # A miss whose dense load would not fit host RAM: build the same native experts per shard into the cache.
             native_cache_hits = _video_native_stream_build(
                 fam,
@@ -13416,6 +13417,9 @@ class VideoBackend:
                 transformer_quant_engaged = engaged[0]
                 if baked_loras:
                     # Quantized from merged weights: never written as a cache of the bare base model.
+                    pass
+                elif fp16_card_hosted:
+                    # An fp16 build: the native cache key has no compute dtype, so a bf16 load would replay it.
                     pass
                 elif (
                     native_cache_spec is not None
