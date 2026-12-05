@@ -148,10 +148,8 @@ def _triton_fma_below_sm80():
 
 
 def _fma_gguf_experts(model):
-    """A packed GGUF expert stack on a GPU below sm80 (any of the model's devices) with Triton 3.3+. Captured, its
-    grouped call cannot read the routed counts on the host, so it runs the tile kernel, whose tl.dot is CUDA-core
-    FMA there: T4, Qwen3-30B-A3B UD-IQ1_S, 64 new tokens, batch 1 and 4: 35.2 s graphed vs 21.5 s eager (each
-    grouped call 3.7-20 ms vs 0.8-3.4 ms eager). Read per call: placements can change between generate() calls."""
+    """Packed GGUF experts on a GPU below sm80 with Triton 3.3+: captured, every grouped call takes the FMA tile
+    kernel (no host read of routed counts), far slower than eager dequant + GEMM. Rescanned per call (placement moves)."""
     devices = set()
     try:
         for param in model.parameters():

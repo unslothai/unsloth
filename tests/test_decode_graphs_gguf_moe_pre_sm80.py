@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Default decode CUDA graphs skip a packed GGUF MoE below sm80: captured, its grouped calls run the FMA tile kernel
-(T4 Qwen3-30B-A3B UD-IQ1_S: 35.2 s graphed vs 21.5 s eager for 64 tokens). Forced graphs and sm80+ are unchanged."""
+"""Default decode CUDA graphs skip a packed GGUF MoE below sm80 (Triton 3.3+); forced graphs and sm80+ unchanged."""
 
 import pytest
 import torch
@@ -30,8 +29,7 @@ def cuda_cap(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DECODE_CUDA_GRAPHS", raising = False)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
-
-    monkeypatch.setattr(G, "_triton_fma_below_sm80", lambda: True)
+    monkeypatch.setattr(G, "_triton_fma_below_sm80", lambda: True, raising = False)
 
     def set_cap(cap):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: cap)
@@ -50,9 +48,7 @@ def test_gguf_moe_default_by_capability(cuda_cap, cap, covered):
 
 def test_dense_gguf_and_plain_models_keep_graphs(cuda_cap):
     cuda_cap((7, 5))
-    assert (
-        G.default_covers(_model(dims = 2)) is True
-    )  # dense GGUF linears: multi-row GEMV, measured faster graphed
+    assert G.default_covers(_model(dims = 2)) is True
     plain = torch.nn.Linear(8, 8)
     assert G.default_covers(plain) is True
 
@@ -93,7 +89,6 @@ def test_generic_path_honours_forced_graphs(cuda_cap, monkeypatch):
 
 
 def test_every_expert_device_counts_and_placement_is_reread(cuda_cap, monkeypatch):
-    """[sm89, sm75] and [sm75, sm89] both decline; moving the experts off the T4 re-enables graphs."""
     caps = {0: (8, 9), 1: (7, 5)}
     monkeypatch.setattr(
         torch.cuda, "get_device_capability", lambda device = None: caps[torch.device(device).index]
@@ -115,7 +110,6 @@ def test_every_expert_device_counts_and_placement_is_reread(cuda_cap, monkeypatc
 
 
 def test_triton_32_keeps_graphs(cuda_cap, monkeypatch):
-    """Triton 3.2 (torch 2.6) emits mma.sync on sm75: the tile kernel is tensor-core there, graphs stay."""
     cuda_cap((7, 5))
     monkeypatch.setattr(G, "_triton_fma_below_sm80", lambda: False)
     assert G.default_covers(_model()) is True
