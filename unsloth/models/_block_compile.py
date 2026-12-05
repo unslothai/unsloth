@@ -1948,7 +1948,8 @@ def _rebind_closure(fn, depth):
     import dis
 
     cells = getattr(fn, "__closure__", None)
-    if not cells or depth <= 0:
+    # _inline_compiled's dispatch already holds the rebound original; its torch.compile wrapper stays as is.
+    if not cells or depth <= 0 or getattr(fn, "_unsloth_block_inline", False):
         return fn
     # A wrapper that rebinds its free variables (nonlocal) shares its cells: leave it alone.
     if any(i.opname in ("STORE_DEREF", "DELETE_DEREF") for i in dis.get_instructions(fn.__code__)):
@@ -1980,9 +1981,7 @@ def _rebind_closure(fn, depth):
 
 def _rebind_globals(fn, depth = 2):
     """Dynamo resolves globals via sys.modules: exec-generated code is rebuilt on a registered
-    module holding a copy of its dict; global writers are left alone (the copy misses writes).
-    Functions a wrapper closes over are rebound too (Qwen4's compiled PLE forward sits inside
-    transformers' deprecate_kwarg wrapper)."""
+    module holding a copy of its dict; global writers are left alone (the copy misses writes)."""
     if not isinstance(fn, types.FunctionType):
         return fn
     fn = _rebind_closure(fn, depth)

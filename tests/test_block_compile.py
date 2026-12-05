@@ -274,9 +274,7 @@ def test_rebind_globals_resolves():
 
 
 def test_rebind_reaches_a_forward_inside_a_wrapper_closure():
-    # Qwen4's compiled-cache PLE class: forward = deprecate_kwarg(<compiled forward>), whose globals carry
-    # transformers' module __name__ but live in the cache's dict. Dynamo resolved the helper it calls on the
-    # registered transformers module, which lacks it, and the whole decoder layer kind lost block compile.
+    # Qwen4 PLE: forward = deprecate_kwarg(<compiled-cache forward>) whose globals name a module lacking the helper.
     M = _load()
     name = "unsloth_test_fake_modeling_rebind_closure"
     registered = types.ModuleType(name)
@@ -321,6 +319,22 @@ def test_rebind_reaches_a_forward_inside_a_wrapper_closure():
     finally:
         sys.modules.pop(name, None)
         torch._dynamo.reset()
+
+
+def test_rebind_keeps_the_compiled_wrapper_of_an_inlined_forward():
+    M = _load()
+    ns = {"__name__": "not_a_registered_module_inline", "torch": torch}
+    exec("def fwd(self, x):\n    return x + 1\n", ns)
+    compiled = torch.compile(ns["fwd"], backend = "eager")
+
+    class Sub(torch.nn.Module):
+        pass
+
+    Sub.forward = compiled
+    M._rebind_class(Sub)
+    dispatch = Sub.__dict__["forward"]
+    assert dispatch._unsloth_block_inline
+    assert any(c.cell_contents is compiled for c in dispatch.__closure__)
 
 
 def test_rebind_leaves_a_wrapper_that_writes_its_cells():
