@@ -463,6 +463,35 @@ def test_int_mm_matches_the_dense_layer():
     assert ((got.float() - ref).norm() / ref.norm()).item() < 0.03
 
 
+@pytest.mark.skipif(not _int_mm_on_cpu(), reason = "torch._int_mm has no CPU kernel in this build")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("bias", [True, False])
+def test_int_mm_chunks_write_one_output_without_a_cat(monkeypatch, dtype, bias):
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(64, 48, bias = bias).to(dtype)
+    layer = nq.native_linear_class()(lin, "int8", act_int8 = True)
+    x = torch.randn(3, 101, 64, dtype = dtype)  # 303 rows: uneven chunks
+    whole = layer._forward_int_mm(x)
+    seen = []
+    rows = layer._int_mm_rows
+    monkeypatch.setattr(
+        layer, "_int_mm_rows", lambda part: seen.append(part.shape[0]) or rows(part)
+    )
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 64 * 40)
+    cat = torch.cat
+    cats = []
+    monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
+    got = layer._forward_int_mm(x)
+    assert len(seen) > 1 and sum(seen) == 303 and min(seen) >= 17
+    assert not cats  # each chunk lands in its slice of one output
+    assert got.dtype == dtype and got.shape == (3, 101, 48) and got.is_contiguous()
+    assert torch.equal(got, whole)
+    monkeypatch.setenv(
+        nq.NATIVE_INT8_OUT_BUFFER_ENV, "0"
+    )  # kill switch: the old torch.cat join, same bits
+    assert torch.equal(layer._forward_int_mm(x), whole) and cats
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA torch._int_mm")
 @pytest.mark.parametrize("compiled", [False, True])
 def test_int_mm_takes_a_transposed_activation_without_rotation(compiled):

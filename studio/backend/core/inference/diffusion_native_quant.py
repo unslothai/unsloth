@@ -44,6 +44,8 @@ _CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
 _CUT16_ROW_BYTES_PER_IN = 3
 # ``0`` keeps eager CUDA W8A8 kernels instead of one compiled function per linear.
 NATIVE_INT8_FUSED_ENV = "UNSLOTH_NATIVE_INT8_FUSED"
+# ``0`` joins the eager W8A8 row chunks with torch.cat again instead of writing each into one preallocated output.
+NATIVE_INT8_OUT_BUFFER_ENV = "UNSLOTH_NATIVE_INT8_OUT_BUFFER"
 # fp8 codes a native fp8 layer may hold; e5m2 only from a checkpoint (the quantise path writes e4m3fn).
 NATIVE_FP8_FORMATS = ("float8_e4m3fn", "float8_e5m2")
 # ``0`` quantises host-resident linears on the host again instead of one at a time on the card.
@@ -265,6 +267,36 @@ def _row_major_op() -> Any:
     except Exception:  # noqa: BLE001 - a registration failure keeps the plain copy
         return None
     return torch.ops.unsloth_studio.native_row_major
+
+
+def int8_out_buffer_disabled() -> bool:
+    import os
+    return os.environ.get(NATIVE_INT8_OUT_BUFFER_ENV, "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _rows_into_output(
+    parts: Any, compute: Callable[..., Any], rows: int, cols: int, like: Any
+) -> Any:
+    """Eager row chunks of one Linear joined in ``like``'s dtype: each written into its slice of a single [rows, cols]
+    output (one output, no second full copy) or, kill switch, torch.cat. The same cast either way, so the same bits."""
+    import torch
+
+    if int8_out_buffer_disabled():
+        return torch.cat([compute(*part).to(like.dtype) for part in parts])
+    out = like.new_empty(rows, cols)
+    start = 0
+    for part in parts:
+        got = compute(*part)
+        stop = start + got.shape[0]
+        out[start:stop].copy_(got)
+        del got  # free this chunk before the next one allocates
+        start = stop
+    return out
 
 
 def int8_fused_disabled() -> bool:
@@ -936,11 +968,12 @@ def native_linear_class():
                     out = self._int_mm_from_q(xq, xs, x.dtype).to(x.dtype)
                 else:
                     n = -(-rows // chunk)
-                    out = torch.cat(
-                        [
-                            self._int_mm_from_q(q, s, x.dtype).to(x.dtype)
-                            for q, s in zip(torch.tensor_split(xq, n), torch.tensor_split(xs, n))
-                        ]
+                    out = _rows_into_output(
+                        zip(torch.tensor_split(xq, n), torch.tensor_split(xs, n)),
+                        lambda q, s: self._int_mm_from_q(q, s, x.dtype),
+                        rows,
+                        self.out_features,
+                        x2,
                     )
             return out.reshape(*x.shape[:-1], self.out_features)
 
@@ -977,11 +1010,12 @@ def native_linear_class():
             if _thread_compiling() or rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
                 out = self._int_mm_rows(x2).to(x.dtype)
             else:
-                out = torch.cat(
-                    [
-                        self._int_mm_rows(part).to(x.dtype)
-                        for part in torch.tensor_split(x2, -(-rows // chunk))
-                    ]
+                out = _rows_into_output(
+                    ((part,) for part in torch.tensor_split(x2, -(-rows // chunk))),
+                    self._int_mm_rows,
+                    rows,
+                    self.out_features,
+                    x2,
                 )
             return out.reshape(*x.shape[:-1], self.out_features)
 
