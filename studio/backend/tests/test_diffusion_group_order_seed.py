@@ -221,12 +221,13 @@ def test_static_step_skip_matches_a_seeded_first_forward():
     assert pf.order == ids and pf.on_order
 
 
-# ---------------------------------------------------------------- CUDA: real diffusers stream groups
+_needs_cuda = pytest.mark.skipif(
+    not torch.cuda.is_available(),
+    reason = "diffusers stream group offload copies on a CUDA stream; the CPU tests above cover the order logic",
+)
 
 
 def _cuda():
-    if not torch.cuda.is_available():
-        pytest.skip("needs CUDA: diffusers stream group offload")
     pytest.importorskip("diffusers.hooks")
 
 
@@ -258,6 +259,7 @@ def _first_forward_stats(net, x):
     return pf, seeded, got, dict(pf.stats)
 
 
+@_needs_cuda
 @pytest.mark.parametrize("seed", [True, False])
 def test_first_streamed_forward_prefetches_and_matches_the_recorded_order(seed, monkeypatch):
     _cuda()
@@ -300,6 +302,7 @@ def _tiny_wan():
     ).eval()
 
 
+@_needs_cuda
 @pytest.mark.parametrize("offload_type", ["block_level", "leaf_level"])
 def test_wan_seed_is_the_order_its_first_forward_runs(offload_type, monkeypatch):
     _cuda()
