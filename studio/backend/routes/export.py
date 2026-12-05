@@ -29,6 +29,7 @@ if str(backend_path) not in sys.path:
     sys.path.insert(0, str(backend_path))
 
 from auth.authentication import allow_ambient_hf_token, get_current_subject
+from auth.policy import require_permission
 from hub.services.models import account_access
 from hub.utils.hf_tokens import HfTokenArg, hf_token_arg
 
@@ -124,7 +125,11 @@ def _authorized_adapter_base(checkpoint_path: str) -> Optional[str]:
     return base or None
 
 
-@router.post("/load-checkpoint", response_model = ExportOperationResponse)
+@router.post(
+    "/load-checkpoint",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def load_checkpoint(
     request: LoadCheckpointRequest,
     current_subject: str = Depends(get_current_subject),
@@ -530,7 +535,11 @@ async def get_moe_info(
     return MoeInfoResponse(model = model, **(info or {}))
 
 
-@router.post("/export/merged", response_model = ExportOperationResponse)
+@router.post(
+    "/export/merged",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_merged_model(
     request: ExportMergedModelRequest,
     current_subject: str = Depends(get_current_subject),
@@ -599,7 +608,11 @@ async def probe_llm_compressor_export(current_subject: str = Depends(get_current
     )
 
 
-@router.post("/export/base", response_model = ExportOperationResponse)
+@router.post(
+    "/export/base",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_base_model(
     request: ExportBaseModelRequest,
     current_subject: str = Depends(get_current_subject),
@@ -657,7 +670,11 @@ async def export_base_model(
         )
 
 
-@router.post("/export/gguf", response_model = ExportOperationResponse)
+@router.post(
+    "/export/gguf",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_gguf(
     request: ExportGGUFRequest,
     current_subject: str = Depends(get_current_subject),
@@ -730,7 +747,11 @@ async def export_gguf(
         )
 
 
-@router.post("/convert/q4nx", response_model = ExportOperationResponse)
+@router.post(
+    "/convert/q4nx",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def convert_q4nx(
     request: ConvertQ4NXRequest,
     current_subject: str = Depends(get_current_subject),
@@ -799,7 +820,11 @@ async def convert_q4nx(
     )
 
 
-@router.post("/export/diffusion-lora", response_model = ExportOperationResponse)
+@router.post(
+    "/export/diffusion-lora",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_diffusion_lora(
     request: ExportDiffusionLoRARequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -844,7 +869,11 @@ async def export_diffusion_lora(
     )
 
 
-@router.post("/export/lora", response_model = ExportOperationResponse)
+@router.post(
+    "/export/lora",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_lora_adapter(
     request: ExportLoRAAdapterRequest,
     current_subject: str = Depends(get_current_subject),

@@ -5,10 +5,11 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from auth.storage import (
     MIN_PASSWORD_LENGTH,
+    normalize_denied_permissions,
     normalize_model_allowlist,
     validate_account_username,
 )
@@ -167,6 +168,19 @@ class AccountModelAccessRequest(BaseModel):
         return normalize_model_allowlist(value)
 
 
+class AccountPermissionsRequest(BaseModel):
+    permissions: dict[str, StrictBool] = Field(
+        ...,
+        description = "Permission name -> granted (mcp, training, export); names left out are unchanged",
+    )
+
+    @field_validator("permissions")
+    @classmethod
+    def validate_permissions(cls, value: dict[str, bool]) -> dict[str, bool]:
+        normalize_denied_permissions(value)
+        return value
+
+
 class AccountResponse(BaseModel):
     account_id: str
     username: str
@@ -176,6 +190,7 @@ class AccountResponse(BaseModel):
     setup_code_pending: bool
     model_allowlist: Optional[list[str]] = None
     login_alias: Optional[str] = None
+    permissions: dict[str, bool] = Field(default_factory = dict)
     display_name: Optional[str] = None
     avatar_url: Optional[str] = None
 

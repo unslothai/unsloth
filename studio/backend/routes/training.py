@@ -113,6 +113,7 @@ except ImportError:
     from utils.paths import is_local_path, normalize_path, resolve_dataset_path
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.policy import require_permission
 from hub.dependencies import get_hf_token, get_request_hf_token
 from hub.utils.host_paths import redact_host_paths
 from hub.utils.hf_tokens import HfTokenArg, cached_read_refused, hf_token_arg
@@ -2643,7 +2644,11 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
     )
 
 
-@router.post("/start", responses = _TRAINING_START_ERROR_RESPONSES)
+@router.post(
+    "/start",
+    responses = _TRAINING_START_ERROR_RESPONSES,
+    dependencies = [Depends(require_permission("training"))],
+)
 async def start_training(
     request: TrainingStartRequest,
     current_subject: str = Depends(get_current_subject),
@@ -4055,7 +4060,11 @@ def _preflight_diffusion_resume(
         config["resume_from_checkpoint"] = path
 
 
-@router.post("/diffusion/start", response_model = DiffusionTrainingStartResponse)
+@router.post(
+    "/diffusion/start",
+    response_model = DiffusionTrainingStartResponse,
+    dependencies = [Depends(require_permission("training"))],
+)
 async def start_diffusion_training(
     body: DiffusionTrainingStartRequest,
     current_subject: str = Depends(get_current_subject),

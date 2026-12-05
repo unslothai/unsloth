@@ -9,7 +9,7 @@ from typing import Annotated, Optional
 from urllib.parse import urlparse
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from integrations import editors
 from integrations import unreal as unreal_tools
 from integrations.blender import service as blender
@@ -23,6 +23,7 @@ from models.mcp_servers import (
     UnrealToolsInstallResult,
 )
 
+from auth import policy
 from auth.authentication import (
     authenticated_via_api_key,
     get_current_subject,
@@ -81,7 +82,17 @@ from utils.utils import safe_curated_detail, log_and_http_error
 logger = structlog.get_logger(__name__)
 
 
-router = APIRouter(dependencies = [Depends(get_current_subject)])
+async def _refuse_writes_without_mcp_permission(
+    request: Request, _subject: str = Depends(get_current_subject)
+) -> None:
+    """Reading and removing stay open so the account can see and clean up what it already has."""
+    if request.method not in ("GET", "HEAD", "OPTIONS", "DELETE"):
+        policy.refuse_unless_permitted("mcp")
+
+
+router = APIRouter(
+    dependencies = [Depends(get_current_subject), Depends(_refuse_writes_without_mcp_permission)]
+)
 
 # Local commands need a UI session; API keys keep http(s). Not a default: tests call it directly
 ViaApiKey = Annotated[bool, Depends(authenticated_via_api_key)]

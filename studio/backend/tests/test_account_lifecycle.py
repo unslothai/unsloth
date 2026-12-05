@@ -133,6 +133,7 @@ def test_desktop_sets_owner_password_before_creating_managed_account(auth_env):
         "deactivate",
         "reactivate",
         "model-access",
+        "permissions",
         "rename",
         "delete",
     ],
@@ -152,6 +153,10 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
     elif operation == "model-access":
         response = client.put(
             url + "/model-access", headers = headers(actor), json = {"model_allowlist": ["unsloth/*"]}
+        )
+    elif operation == "permissions":
+        response = client.put(
+            url + "/permissions", headers = headers(actor), json = {"permissions": {"mcp": False}}
         )
     elif operation == "rename":
         response = client.put(url + "/username", headers = headers(actor), json = {"username": "carol"})
@@ -183,6 +188,7 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
                 "setup_code_pending",
                 "model_allowlist",
                 "login_alias",
+                "permissions",
                 "display_name",
                 "avatar_url",
             }
@@ -198,6 +204,7 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
         ("POST", "/missing/setup-code", None),
         ("PATCH", "/missing", {"is_active": False}),
         ("PUT", "/missing/model-access", {"model_allowlist": None}),
+        ("PUT", "/missing/permissions", {"permissions": {"mcp": False}}),
         ("PUT", "/missing/username", {"username": "carol"}),
         ("DELETE", "/missing", None),
     ],
