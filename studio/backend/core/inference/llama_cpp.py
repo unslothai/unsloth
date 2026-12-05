@@ -26140,18 +26140,42 @@ class LlamaCppBackend:
         """Windows STATUS_HEAP_CORRUPTION (3221226356): the heap manager aborted the child on bad host memory."""
         return returncode is not None and (returncode & 0xFFFFFFFF) == cls._STATUS_HEAP_CORRUPTION
 
-    # hipGraphLaunch crashes on Windows ROCm surface as heap corruption, access violation or a stack overrun (#20432).
-    _HIP_GRAPH_CRASH_CODES = frozenset({0xC0000374, 0xC0000005, 0xC0000409})
+    # Silent hipGraphLaunch crashes on Windows ROCm (#20432); 0xC0000409 is ggml's abort, so it needs a graph call in the log.
+    _HIP_GRAPH_SILENT_CRASH_CODES = frozenset({0xC0000374, 0xC0000005})
+    _HIP_GRAPH_ABORT_CODE = 0xC0000409
+    # ggml_cuda_error prints "ROCm error: <msg>", the function, then the failing call; its abort line has no colon.
+    _GGML_GPU_ERROR_RE = re.compile(r"\b(?:ROCm|CUDA) error: |out of memory", re.IGNORECASE)
 
     @classmethod
-    def _hip_graph_crash_dir(cls, proc, env: Optional[Mapping[str, str]]) -> Optional[str]:
-        """Lib dir of a Windows HIP child that crashed with HIP graphs on, else None."""
+    def _hip_graph_crash_dir(
+        cls,
+        proc,
+        env: Optional[Mapping[str, str]],
+        output: Optional[str] = None,
+    ) -> Optional[str]:
+        """Lib dir of a Windows HIP child whose crash may be in HIP graphs, else None.
+
+        A silent heap corruption / access violation counts; a logged ggml GPU error (e.g. an
+        over-committed card's "unspecified launch failure" in hipStreamSynchronize) counts only
+        when it names a graph call. A misread costs one reload with graphs off for the session.
+        """
         code = getattr(proc, "returncode", None)
         if sys.platform != "win32" or code is None or env is None:
             return None
-        if (code & 0xFFFFFFFF) not in cls._HIP_GRAPH_CRASH_CODES:
+        code &= 0xFFFFFFFF
+        if code not in cls._HIP_GRAPH_SILENT_CRASH_CODES and code != cls._HIP_GRAPH_ABORT_CODE:
             return None
         if "GGML_CUDA_DISABLE_GRAPHS" in env:  # ggml reads presence
+            return None
+        lines = (output or "").splitlines()
+        err = next(
+            (i for i in range(len(lines) - 1, -1, -1) if cls._GGML_GPU_ERROR_RE.search(lines[i])),
+            None,
+        )
+        if err is None:
+            if code == cls._HIP_GRAPH_ABORT_CODE:
+                return None
+        elif "graph" not in "\n".join(lines[err : err + 4]).lower():
             return None
         args = getattr(proc, "args", None)
         binary = args[0] if isinstance(args, (list, tuple)) and args else None
@@ -26165,9 +26189,15 @@ class LlamaCppBackend:
             return None
         return os.path.normcase(str(lib_dir))
 
-    def _crashed_child_env(self, proc) -> Optional[Mapping[str, str]]:
+    def _hip_graph_crash_dir_of(self, proc) -> Optional[str]:
         launched = getattr(self, "_process_env", None)
-        return launched[1] if launched and launched[0] is proc else None
+        env = launched[1] if launched and launched[0] is proc else None
+        if env is None or sys.platform != "win32":
+            return None
+        drain = getattr(self, "_stdout_thread", None)
+        if drain is not None and drain is not threading.current_thread():
+            drain.join(timeout = 2)  # the crash's last lines can still be in the pipe
+        return self._hip_graph_crash_dir(proc, env, "\n".join(self._stdout_lines[-200:]))
 
     @staticmethod
     def _is_abort_exit(returncode: Optional[int]) -> bool:
@@ -34813,14 +34843,14 @@ class LlamaCppBackend:
                 # After the scrub, which drops an inherited LLAMA_API_KEY.
                 env.update(_key_env)
                 if (
-                    os.path.normcase(str(_llama_lib_dir(binary)))
-                    in getattr(self, "_hip_graphs_off_dirs", ())
+                    self._hip_graphs_off_dirs
                     and "GGML_CUDA_DISABLE_GRAPHS" not in env
+                    and os.path.normcase(str(_llama_lib_dir(binary))) in self._hip_graphs_off_dirs
                 ):
                     env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
                     logger.info(
-                        "This llama.cpp build crashed in HIP graphs earlier this session; "
-                        "set GGML_CUDA_DISABLE_GRAPHS=1."
+                        "This llama.cpp build had a possible HIP graphs crash earlier this "
+                        "session; set GGML_CUDA_DISABLE_GRAPHS=1."
                     )
                 # Records what the child will run (env plus last-wins argv, load-mode pair included: none holds an anonymous copy) so user --mlock and --no-mmap count.
                 self._record_memory_state(
@@ -40886,15 +40916,11 @@ class LlamaCppBackend:
                 if proc.poll() is None:
                     logger.debug("Generation error but llama-server is alive; keeping MTP.")
                     return
-                graphs_dir = (
-                    None
-                    if sidecar_oom
-                    else self._hip_graph_crash_dir(proc, self._crashed_child_env(proc))
-                )
+                graphs_dir = None if sidecar_oom else self._hip_graph_crash_dir_of(proc)
                 if graphs_dir is not None:
                     logger.warning(
                         "llama-server exited mid-generation with MTP speculative decoding "
-                        "(exit 0x%08X, a known HIP graphs crash on Windows ROCm); reloading "
+                        "(exit 0x%08X, may be a HIP graphs crash on Windows ROCm); reloading "
                         "with MTP and GGML_CUDA_DISABLE_GRAPHS=1.",
                         proc.returncode & 0xFFFFFFFF,
                     )
@@ -42119,11 +42145,11 @@ class LlamaCppBackend:
                 )
                 if self._died_of_gpu_oom(proc):
                     self._note_gpu_oom_strike(intent)
-                graphs_dir = self._hip_graph_crash_dir(proc, self._crashed_child_env(proc))
+                graphs_dir = self._hip_graph_crash_dir_of(proc)
                 if graphs_dir is not None:
                     self._hip_graphs_off_dirs.add(graphs_dir)
                     logger.warning(
-                        "Exit 0x%08X is a known HIP graphs crash on Windows ROCm; respawning "
+                        "Exit 0x%08X may be a HIP graphs crash on Windows ROCm; respawning "
                         "with GGML_CUDA_DISABLE_GRAPHS=1.",
                         proc.returncode & 0xFFFFFFFF,
                     )

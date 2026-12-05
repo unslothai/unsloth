@@ -84,20 +84,51 @@ def _recover(b, monkeypatch):
     return loads[0]
 
 
-@pytest.mark.parametrize(
-    "code", [HEAP_CORRUPTION, 0xC0000005, 0xC0000409, HEAP_CORRUPTION - (1 << 32)]
+GRAPH_ABORT_LOG = (
+    "ROCm error: invalid argument\n"
+    "  current device: 0, in function ggml_cuda_graph_evaluate_and_capture at ggml-cuda.cu:3000\n"
+    "  cudaGraphLaunch(cuda_ctx->cuda_graph->instance, cuda_ctx->stream())\n"
+    "D:/a/llama.cpp/ggml/src/ggml-cuda/ggml-cuda.cu:110: ROCm error"
 )
-def test_hip_graph_crash_codes_name_the_build(hip_build, code):
-    got = LlamaCppBackend._hip_graph_crash_dir(_Crashed(hip_build, code), {})
-    assert got == str(hip_build.parent).lower() or got == str(hip_build.parent)
+# Over-committed card (AMD CI, gfx1151): dies the same way with graphs off.
+LOW_VRAM_LOG = (
+    "ROCm error: unspecified launch failure\n"
+    "  current device: 0, in function ggml_backend_cuda_synchronize at ggml-cuda.cu:2900\n"
+    "  hipStreamSynchronize(cuda_ctx->stream())\n"
+    "D:/a/llama.cpp/ggml/src/ggml-cuda/ggml-cuda.cu:110: ROCm error"
+)
+
+
+@pytest.mark.parametrize(
+    "code, log",
+    [
+        (HEAP_CORRUPTION, ""),
+        (HEAP_CORRUPTION - (1 << 32), ""),
+        (0xC0000005, "I sched_graph_realloc: graph reallocation: nodes = 86"),
+        (0xC0000409, GRAPH_ABORT_LOG),
+    ],
+)
+def test_hip_graph_crash_names_the_build(hip_build, code, log):
+    got = LlamaCppBackend._hip_graph_crash_dir(_Crashed(hip_build, code), {}, log)
+    assert got in (str(hip_build.parent), str(hip_build.parent).lower())
 
 
 @pytest.mark.parametrize(
     "case",
-    ["graphs_already_off", "not_hip", "clean_exit", "not_windows", "no_env"],
+    [
+        "graphs_already_off",
+        "not_hip",
+        "clean_exit",
+        "not_windows",
+        "no_env",
+        "abort_without_log",
+        "low_vram_abort",
+        "low_vram_heap",
+        "oom_logged",
+    ],
 )
 def test_hip_graph_crash_dir_declines(hip_build, monkeypatch, case):
-    proc, env = _Crashed(hip_build), {}
+    proc, env, log = _Crashed(hip_build), {}, ""
     if case == "graphs_already_off":
         env = {"GGML_CUDA_DISABLE_GRAPHS": "1"}
     elif case == "not_hip":
@@ -108,7 +139,15 @@ def test_hip_graph_crash_dir_declines(hip_build, monkeypatch, case):
         monkeypatch.setattr(llama_cpp.sys, "platform", "linux")
     elif case == "no_env":
         env = None
-    assert LlamaCppBackend._hip_graph_crash_dir(proc, env) is None
+    elif case == "abort_without_log":
+        proc = _Crashed(hip_build, 0xC0000409)
+    elif case == "low_vram_abort":
+        proc, log = _Crashed(hip_build, 0xC0000409), LOW_VRAM_LOG
+    elif case == "low_vram_heap":
+        log = LOW_VRAM_LOG
+    elif case == "oom_logged":
+        log = "E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 512 MiB: out of memory"
+    assert LlamaCppBackend._hip_graph_crash_dir(proc, env, log) is None
 
 
 def test_first_hip_graph_crash_keeps_mtp_and_turns_graphs_off(hip_build, monkeypatch):
@@ -143,9 +182,31 @@ def test_plain_respawn_turns_graphs_off_too(hip_build, monkeypatch):
     assert b._hip_graphs_off_dirs == {LlamaCppBackend._hip_graph_crash_dir(proc, {})}
 
 
+def test_low_vram_abort_still_drops_mtp(hip_build, monkeypatch):
+    b = _armed(_Crashed(hip_build, 0xC0000409), {})
+    b._stdout_lines = LOW_VRAM_LOG.splitlines()
+    assert _recover(b, monkeypatch).speculative_type == "off"
+    assert not b._hip_graphs_off_dirs
+
+
+def test_graph_launch_abort_keeps_mtp(hip_build, monkeypatch):
+    b = _armed(_Crashed(hip_build, 0xC0000409), {})
+    b._stdout_lines = GRAPH_ABORT_LOG.splitlines()
+    assert _recover(b, monkeypatch).speculative_type == "auto"
+    assert b._hip_graphs_off_dirs
+
+
 def test_launch_env_sets_disable_graphs_for_a_crashed_build():
     src = inspect.getsource(LlamaCppBackend.load_model)
-    i = src.index('getattr(self, "_hip_graphs_off_dirs", ())')
+    i = src.index("in self._hip_graphs_off_dirs")
     assert 'env["GGML_CUDA_DISABLE_GRAPHS"] = "1"' in src[i : i + 400]
     # Set after the inherited-env scrubs, so nothing downstream strips it.
     assert src.index("env.update(_key_env)") < i
+
+
+def test_llama_update_clears_graphs_off_dirs():
+    import utils.llama_cpp_update as upd
+
+    src = inspect.getsource(upd)
+    i = src.index("llama._llama_update_in_progress = False")
+    assert "llama._hip_graphs_off_dirs.clear()" in src[i : i + 200]

@@ -1024,6 +1024,8 @@ def _run_llama_phase(
             if llama is not None:
                 try:
                     llama._llama_update_in_progress = False
+                    # A new build in the same dir gets HIP graphs again.
+                    llama._hip_graphs_off_dirs.clear()
                 except Exception:  # pragma: no cover - defensive
                     pass
 
