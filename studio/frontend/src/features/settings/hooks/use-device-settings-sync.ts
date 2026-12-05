@@ -278,6 +278,14 @@ export function startClientPreferencesSync(): () => void {
           const missing = Object.keys(local).filter(
             (key) => value[key] == null && !same(local[key], fallback[key]),
           );
+          // The record never holds a Glass style without its material.
+          if (
+            section === "material" &&
+            missing.includes("style") &&
+            value.material == null &&
+            !missing.includes("material")
+          )
+            missing.push("material");
           if (missing.length > 0) touch(section, withStyle(missing, local));
         }
       }

@@ -441,6 +441,16 @@ test("a choice the account record lacks is sent once, so other devices get it", 
   ]);
 });
 
+test("a Glass style the account record lacks is sent with its material", async () => {
+  freshBrowser();
+  useMaterialStore.setState({ style: "frosted" });
+  account = { ...empty, saved: true, material: { menus: false } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ material: { style: "frosted", material: "solid" } }]);
+});
+
 test("a load that lands after this tab switched accounts applies nothing", async () => {
   freshBrowser();
   store.set(BROWSER_ACCOUNT_KEY, "account:u1:alice");
