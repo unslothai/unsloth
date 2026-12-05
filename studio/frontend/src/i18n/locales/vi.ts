@@ -4913,6 +4913,19 @@ export const vi = {
       contextLength: "Ngữ cảnh",
       contextLengthTooltip: "Số token tối đa cho mỗi mẫu huấn luyện.",
       customContextLength: "Nhập giá trị tùy chỉnh",
+      contextLengthHelp: "Context length help",
+      autoDetect: "Auto-detect",
+      autoDetecting: "Detecting…",
+      autoDetectTooltip:
+        "Tokenize a sample of the selected dataset with the model's tokenizer and set Context Length to fit the longest row",
+      autoDetectNeedDataset:
+        "Select a model and dataset first to auto-detect context length",
+      autoDetectFailed: "Could not determine context length from dataset",
+      autoDetectError: "Could not auto-detect context length",
+      autoDetectSuccess:
+        "Context length set to {length} (max sampled row: {tokens} tokens)",
+      autoDetectTruncatedWarning:
+        "Context length set to {length}, but the longest sampled row has {tokens} tokens and will be truncated",
       learningRate: "Tốc độ học",
       learningRateTooltip:
         "Kích thước bước khi cập nhật trọng số. Giá trị thấp hơn huấn luyện chậm hơn nhưng ổn định hơn.",

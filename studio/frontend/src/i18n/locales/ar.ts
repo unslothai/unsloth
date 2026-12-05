@@ -4604,6 +4604,19 @@ export const ar = {
       contextLength: "السياق",
       contextLengthTooltip: "الحد الأقصى لعدد التوكنات لكل عينة تدريب.",
       customContextLength: "أدخل قيمة مخصّصة",
+      contextLengthHelp: "Context length help",
+      autoDetect: "Auto-detect",
+      autoDetecting: "Detecting…",
+      autoDetectTooltip:
+        "Tokenize a sample of the selected dataset with the model's tokenizer and set Context Length to fit the longest row",
+      autoDetectNeedDataset:
+        "Select a model and dataset first to auto-detect context length",
+      autoDetectFailed: "Could not determine context length from dataset",
+      autoDetectError: "Could not auto-detect context length",
+      autoDetectSuccess:
+        "Context length set to {length} (max sampled row: {tokens} tokens)",
+      autoDetectTruncatedWarning:
+        "Context length set to {length}, but the longest sampled row has {tokens} tokens and will be truncated",
       learningRate: "معدل التعلم",
       learningRateTooltip:
         "حجم الخطوة المستخدمة لتحديث الأوزان. تؤدي القيم الأقل إلى تدريب أبطأ وأكثر استقرارًا.",

@@ -4590,6 +4590,19 @@ export const ko = {
       contextLength: "컨텍스트",
       contextLengthTooltip: "학습 샘플당 최대 토큰 수입니다.",
       customContextLength: "사용자 지정 값 입력",
+      contextLengthHelp: "Context length help",
+      autoDetect: "Auto-detect",
+      autoDetecting: "Detecting…",
+      autoDetectTooltip:
+        "Tokenize a sample of the selected dataset with the model's tokenizer and set Context Length to fit the longest row",
+      autoDetectNeedDataset:
+        "Select a model and dataset first to auto-detect context length",
+      autoDetectFailed: "Could not determine context length from dataset",
+      autoDetectError: "Could not auto-detect context length",
+      autoDetectSuccess:
+        "Context length set to {length} (max sampled row: {tokens} tokens)",
+      autoDetectTruncatedWarning:
+        "Context length set to {length}, but the longest sampled row has {tokens} tokens and will be truncated",
       learningRate: "학습률",
       learningRateTooltip:
         "가중치 업데이트의 스텝 크기입니다. 값이 낮을수록 학습이 느리지만 더 안정적입니다.",

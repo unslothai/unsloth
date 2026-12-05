@@ -18,11 +18,15 @@ import {
 } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import { CONTEXT_LENGTHS } from "@/config/training";
+import { Spinner } from "@/components/ui/spinner";
+import { useHfTokenStore } from "@/features/hub";
 import {
+  fetchTokenPreview,
   useDrafterCapability,
   useMaxStepsEpochsToggle,
   useTrainingConfigStore,
 } from "@/features/training";
+import { resolveRecommendedContextLength } from "@/features/training/api/token-preview-api";
 import {
   llmStepGuidance,
   rowsAfterAutomaticEvalHoldout,
@@ -31,6 +35,7 @@ import {
 } from "@/features/training/lib/step-guidance";
 import { useTrainingParallelStore } from "@/features/training/stores/training-parallel-store";
 import { useT } from "@/i18n";
+import { toast } from "@/lib/toast";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useRef, useState } from "react";
@@ -63,6 +68,10 @@ export function ParamsSection({
   useDrafterCapability(drafterEnabled);
   const store = useTrainingConfigStore(
     useShallow((state) => ({
+      selectedModel: state.selectedModel,
+      dataset: state.dataset,
+      uploadedFile: state.uploadedFile,
+      datasetSource: state.datasetSource,
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
       isDecision: state.modelType === "decision",
@@ -76,7 +85,6 @@ export function ParamsSection({
       gradientAccumulation: state.gradientAccumulation,
       packing: state.packing,
       datasetTotalRows: state.datasetTotalRows,
-      datasetSource: state.datasetSource,
       datasetFormat: state.datasetFormat,
       isAudioModel: state.isAudioModel,
       isVisionModel: state.isVisionModel,
@@ -94,6 +102,53 @@ export function ParamsSection({
       setSaveSteps: state.setSaveSteps,
     })),
   );
+  const hfToken = useHfTokenStore((state) => state.token);
+  const [detectingContextLength, setDetectingContextLength] = useState(false);
+  const hasSelectedDataset = Boolean(
+    store.datasetSource === "huggingface" ? store.dataset : store.uploadedFile,
+  );
+  const canAutoDetectContextLength =
+    Boolean(store.selectedModel) && hasSelectedDataset && !detectingContextLength;
+
+  const autoDetectContextLength = async () => {
+    if (!store.selectedModel || !hasSelectedDataset || detectingContextLength) {
+      return;
+    }
+    setDetectingContextLength(true);
+    try {
+      const response = await fetchTokenPreview({
+        config: useTrainingConfigStore.getState(),
+        hfToken,
+      });
+      const resolved = resolveRecommendedContextLength(response);
+      if (!resolved) {
+        toast.error(t("studio.params.autoDetectFailed"));
+        return;
+      }
+      store.setContextLength(resolved.recommended);
+      setContextDraft({
+        contextLength: resolved.recommended,
+        value: String(resolved.recommended),
+      });
+      const formatArgs = {
+        length: resolved.recommended.toLocaleString(),
+        tokens: resolved.maxTokens.toLocaleString(),
+      };
+      if (resolved.maxTokens > resolved.recommended) {
+        toast.warning(t("studio.params.autoDetectTruncatedWarning", formatArgs));
+      } else {
+        toast.success(t("studio.params.autoDetectSuccess", formatArgs));
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t("studio.params.autoDetectError"),
+      );
+    } finally {
+      setDetectingContextLength(false);
+    }
+  };
   useMlxTrainingConfigPolicy();
 
   const isCpt = store.trainingMethod === "cpt";
@@ -380,33 +435,61 @@ export function ParamsSection({
 
           {!store.isDecision && (
             <div className="flex flex-col gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                {t("studio.params.contextLength")}
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  {t("studio.params.contextLength")}
+                  <Tooltip disableHoverableContent={false}>
+                    <TooltipTrigger asChild={true}>
+                      <button
+                        type="button"
+                        aria-label={t("studio.params.contextLengthHelp")}
+                        className="text-foreground/70 hover:text-foreground"
+                      >
+                        <HugeiconsIcon
+                          icon={InformationCircleIcon}
+                          className="size-3"
+                        />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {t("studio.params.contextLengthTooltip")}{" "}
+                      <a
+                        href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-primary underline"
+                      >
+                        {t("studio.params.readMore")}
+                      </a>
+                    </TooltipContent>
+                  </Tooltip>
+                </span>
                 <Tooltip disableHoverableContent={false}>
                   <TooltipTrigger asChild={true}>
                     <button
                       type="button"
-                      className="text-foreground/70 hover:text-foreground"
+                      data-testid="auto-detect-context-length"
+                      disabled={!canAutoDetectContextLength}
+                      onClick={() => void autoDetectContextLength()}
+                      className="inline-flex items-center gap-1 text-xs text-primary underline cursor-pointer disabled:cursor-not-allowed disabled:no-underline disabled:opacity-50"
                     >
-                      <HugeiconsIcon
-                        icon={InformationCircleIcon}
-                        className="size-3"
-                      />
+                      {detectingContextLength ? (
+                        <>
+                          <Spinner className="size-3" />
+                          {t("studio.params.autoDetecting")}
+                        </>
+                      ) : (
+                        t("studio.params.autoDetect")
+                      )}
                     </button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    {t("studio.params.contextLengthTooltip")}{" "}
-                    <a
-                      href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline"
-                    >
-                      {t("studio.params.readMore")}
-                    </a>
+                    {hasSelectedDataset
+                      ? t("studio.params.autoDetectTooltip")
+                      : t("studio.params.autoDetectNeedDataset")}
                   </TooltipContent>
                 </Tooltip>
-              </span>
+              </div>
               <div ref={contextAnchorRef}>
                 <Combobox
                   items={contextItems}

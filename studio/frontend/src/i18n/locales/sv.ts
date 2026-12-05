@@ -4795,6 +4795,19 @@ export const sv = {
       contextLength: "Kontext",
       contextLengthTooltip: "Maximalt antal token per träningsexempel.",
       customContextLength: "Ange ett anpassat värde",
+      contextLengthHelp: "Context length help",
+      autoDetect: "Auto-detect",
+      autoDetecting: "Detecting…",
+      autoDetectTooltip:
+        "Tokenize a sample of the selected dataset with the model's tokenizer and set Context Length to fit the longest row",
+      autoDetectNeedDataset:
+        "Select a model and dataset first to auto-detect context length",
+      autoDetectFailed: "Could not determine context length from dataset",
+      autoDetectError: "Could not auto-detect context length",
+      autoDetectSuccess:
+        "Context length set to {length} (max sampled row: {tokens} tokens)",
+      autoDetectTruncatedWarning:
+        "Context length set to {length}, but the longest sampled row has {tokens} tokens and will be truncated",
       learningRate: "Inlärningshastighet",
       learningRateTooltip:
         "Stegstorlek för viktuppdateringar. Lägre värden tränar långsammare men stabilare.",

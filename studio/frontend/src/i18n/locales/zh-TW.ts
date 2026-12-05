@@ -4679,6 +4679,19 @@ export const zhTW = {
       contextLength: "上下文",
       contextLengthTooltip: "每個訓練樣本的最大 token 數。",
       customContextLength: "輸入自訂值",
+      contextLengthHelp: "Context length help",
+      autoDetect: "Auto-detect",
+      autoDetecting: "Detecting…",
+      autoDetectTooltip:
+        "Tokenize a sample of the selected dataset with the model's tokenizer and set Context Length to fit the longest row",
+      autoDetectNeedDataset:
+        "Select a model and dataset first to auto-detect context length",
+      autoDetectFailed: "Could not determine context length from dataset",
+      autoDetectError: "Could not auto-detect context length",
+      autoDetectSuccess:
+        "Context length set to {length} (max sampled row: {tokens} tokens)",
+      autoDetectTruncatedWarning:
+        "Context length set to {length}, but the longest sampled row has {tokens} tokens and will be truncated",
       learningRate: "學習率",
       learningRateTooltip: "權重更新的步幅。值越低，訓練越慢但越穩定。",
       learningRateDescription:
