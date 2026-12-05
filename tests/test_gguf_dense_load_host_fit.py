@@ -131,3 +131,19 @@ def test_hub_options_reach_the_shard_lookup(tiny, monkeypatch):
         "subfolder": None,
         "local_files_only": True,
     }
+
+
+def test_split_shard_fetch_sees_this_loads_hub_options(tiny, monkeypatch):
+    tmp_path, need = tiny
+    monkeypatch.setattr(gp, "_host_available_bytes", lambda: need // 2)
+    gp._HUB_OPTIONS.set((False, "stale"))
+    seen = []
+    real = gp._gguf_local_paths
+
+    def spy(*args):
+        seen.append(gp._HUB_OPTIONS.get())
+        return real(*args)
+
+    monkeypatch.setattr(gp, "_gguf_local_paths", spy)
+    _call(tmp_path, {"local_files_only": True}, token = "mine")
+    assert seen == [(True, "mine")]

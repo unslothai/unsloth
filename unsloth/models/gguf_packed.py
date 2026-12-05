@@ -1356,6 +1356,8 @@ def gguf_dense_load_goes_packed(
     if available <= 0:
         return False
     try:
+        # Split shards missing from a Hub snapshot are fetched under these, before check_gguf_packed_request sets them.
+        _HUB_OPTIONS.set((bool(kwargs.get("local_files_only")), token))
         hub_kwargs = {"token": token, "revision": revision}
         hub_kwargs.update(
             {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
