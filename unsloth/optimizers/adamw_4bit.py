@@ -82,10 +82,33 @@ def _round_to(p, x, idx, seed):
         p.copy_(x)
 
 
-def _sr_code(s, n, lv, idx, seed):
+def _sr_code_loop(s, n, lv):
     k = torch.zeros(s.shape, dtype = torch.int64, device = s.device)
     for c in range(1, 16):
         k += (s >= n * lv[c]).to(torch.int64)
+    return k
+
+
+def _sr_level(s, n, lv):
+    """Count of c in 1..15 with s >= n * lv[c], as _sr_code_loop. n * lv[c] rises with c, so the count is the last
+    such c: start from c = 15 + 3 * log2(s / n) (lv[c] = 2 ** (-5 * (15 - c) / 15)) and correct it by exact
+    comparisons, instead of 15 full-size compares (the CPU / torch path cost)."""
+    if s.device.type != "cpu":
+        return _sr_code_loop(s, n, lv)
+    est = torch.log2(s / n).mul_(15.0 / _V_RANGE_LOG2).add_(15.0)
+    if not bool(
+        torch.isfinite(est).all()
+    ):  # n = 0, inf or nan: the reference loop keeps its exact semantics
+        return _sr_code_loop(s, n, lv)
+    # float32 rounding puts the estimate at most one level off, next to a level boundary: one step each way.
+    k = est.floor_().clamp_(0, 15).to(torch.int64)
+    k += ((k < 15) & (s >= n * lv[(k + 1).clamp_(max = 15)])).to(torch.int64)
+    k -= ((k > 0) & (s < n * lv[k])).to(torch.int64)
+    return k
+
+
+def _sr_code(s, n, lv, idx, seed):
+    k = _sr_level(s, n, lv)
     k = torch.where(n > 0, k, torch.zeros_like(k))
     lo, hi = n * lv[k], n * lv[(k + 1).clamp(max = 15)]
     u = (_hash(idx, seed) >> 8).to(torch.float32) * (1.0 / 16777216.0)
@@ -93,6 +116,11 @@ def _sr_code(s, n, lv, idx, seed):
 
 
 def _nf4_code(r, rmax, mids):
+    if r.device.type == "cpu" and r.dim() == 2 and bool(torch.isfinite(rmax).all()):
+        # Count of k with r > rmax * mids[k], as the loop below: the per-row bounds are sorted, so one
+        # searchsorted (left: bounds strictly below r) replaces 15 full-size compares.
+        bounds = (rmax * mids[None, :]).contiguous()
+        return torch.searchsorted(bounds, r.contiguous(), right = False)
     c = torch.zeros(r.shape, dtype = torch.int64, device = r.device)
     for k in range(15):
         c += (r > rmax * mids[k]).to(torch.int64)
