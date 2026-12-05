@@ -479,6 +479,21 @@ def test_marco_streams_the_answer_inside_its_tags(monkeypatch, thought):
     assert any(value.endswith("First sentence. ") for value in before_finish)
 
 
+@pytest.mark.parametrize("separator", [" ", "\t", " \n", "\n \n"])
+def test_marco_answer_frame_allows_the_grammar_whitespace_before_it(monkeypatch, separator):
+    frames = [
+        _sse({"reasoning_content": "Plan."}),
+        _sse({"content": separator + "<ans"}),
+        _sse({"content": "wer>\nOK\n</answer>"}),
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n',
+        "data: [DONE]\n",
+    ]
+    real = _llama_server(monkeypatch, frames, model_identifier = _MARCO_MODEL)
+    real._reasoning_always_on = False
+
+    assert _post(monkeypatch, _ThinkingGguf(real)) == ("Plan.", "OK")
+
+
 @pytest.mark.parametrize("options", [{"stream": False}, {"max_tokens": 32}, {"stop": ["END"]}])
 def test_marco_skips_answer_boundary_for_constrained_completions(monkeypatch, options):
     frames = [_sse({"reasoning_content": "Plan."}), _sse({"content": "OK"}), "data: [DONE]\n"]

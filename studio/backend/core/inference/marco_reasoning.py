@@ -183,7 +183,7 @@ def repair_marco_reasoning_stream(
                 content = content or ""
                 if answer_start is not None:
                     answer_start += content
-                    candidate = answer_start.lstrip("\r\n")
+                    candidate = answer_start.lstrip(" \t\r\n")
                     if candidate.startswith(_ANSWER_OPEN):
                         content = candidate[len(_ANSWER_OPEN) :]
                         answer_start = None
