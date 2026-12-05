@@ -30,10 +30,10 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _LOOPBACK_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?$")
 
 _lock = threading.Lock()
+_blocked_lock = threading.Lock()
 # Held across the database write and the cache update, so two saves cannot publish out of order.
 _write_lock = threading.Lock()
 _saved: Optional[tuple[tuple[str, ...], bool]] = None
-_saved_set: frozenset[str] = frozenset()
 _READ_RETRY_SECONDS = 5.0
 _retry_read_at = 0.0
 _blocked: "OrderedDict[str, tuple[float, float]]" = (
@@ -120,8 +120,12 @@ def _read_saved() -> Optional[tuple[tuple[str, ...], bool]]:
     )
 
 
+def needs_policy_read() -> bool:
+    return _saved is None and time.monotonic() >= _retry_read_at
+
+
 def saved_settings(*, for_update: bool = False) -> tuple[tuple[str, ...], bool]:
-    global _saved, _saved_set, _retry_read_at
+    global _saved, _retry_read_at
     with _lock:
         if _saved is None:
             # A busy SQLite read can block for seconds. Only an explicit edit retries immediately.
@@ -133,7 +137,6 @@ def saved_settings(*, for_update: bool = False) -> tuple[tuple[str, ...], bool]:
                 if for_update:
                     raise CorsSettingsUnavailable("Could not read saved web origins. Try again.")
                 return (), False
-            _saved_set = frozenset(_saved[0])
         return _saved
 
 
@@ -144,7 +147,7 @@ def update_settings(
     allow_loopback: Optional[bool] = None,
 ) -> tuple[tuple[str, ...], bool]:
     """Apply a change to the current list under one lock, so concurrent changes cannot overwrite each other."""
-    global _saved, _saved_set
+    global _saved
     added: list[str] = []
     for entry in add:
         origin = normalize_origin(entry)
@@ -163,23 +166,30 @@ def update_settings(
             raise ValueError(f"At most {MAX_ALLOWED_ORIGINS} origins can be allowed.")
         loopback = loopback if allow_loopback is None else allow_loopback
         values = {CORS_ORIGINS_KEY: origins, CORS_LOOPBACK_KEY: loopback}
-        upsert_app_settings(values) if is_owner_context() else run_as(
-            OWNER, upsert_app_settings, values
-        )
+        try:
+            run_as(OWNER, upsert_app_settings, values, read_back = False)
+        except Exception:
+            # SQLite may have committed. The next decision must reload its policy.
+            with _lock:
+                _saved = None
+            raise
         with _lock:
             _saved = (tuple(origins), loopback)
-            _saved_set = frozenset(origins)
+        with _blocked_lock:
             for origin in origins:
                 _blocked.pop(origin, None)
-            return _saved
+        return _saved
 
 
 def origin_allowed(origin: str) -> bool:
     canonical = normalize_origin(origin)
     if canonical is None:
         return False
-    _, allow_loopback = saved_settings()
-    if canonical in _saved_set:
+    snapshot = _saved
+    if snapshot is None:
+        return False
+    origins, allow_loopback = snapshot
+    if canonical in origins:
         return True
     return allow_loopback and _LOOPBACK_ORIGIN.match(canonical) is not None
 
@@ -194,7 +204,7 @@ def note_blocked(origin: str, *, request_host: Optional[str] = None) -> None:
         and normalize_origin(f"{canonical.split(':', 1)[0]}://{request_host}") == canonical
     ):
         return
-    with _lock:
+    with _blocked_lock:
         now = time.time()
         previous = _blocked.pop(canonical, None)
         since = previous[0] if previous and now - previous[1] <= INCIDENT_GAP_SECONDS else now
@@ -207,7 +217,7 @@ def blocked_origins() -> list[dict[str, Any]]:
     """Newest first, minus anything admitted since."""
     saved, allow_loopback = saved_settings()
     env = set(env_origins())
-    with _lock:
+    with _blocked_lock:
         items = list(_blocked.items())
     return [
         {"origin": origin, "since": since, "last_seen": last}
@@ -219,9 +229,9 @@ def blocked_origins() -> list[dict[str, Any]]:
 
 
 def _reset_for_tests() -> None:
-    global _saved, _saved_set, _retry_read_at
+    global _saved, _retry_read_at
     with _lock:
         _saved = None
-        _saved_set = frozenset()
         _retry_read_at = 0.0
+    with _blocked_lock:
         _blocked.clear()

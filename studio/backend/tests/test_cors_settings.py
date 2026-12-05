@@ -30,7 +30,12 @@ def stored(monkeypatch):
     monkeypatch.setattr(
         studio_db, "get_app_settings", lambda keys: {k: rows[k] for k in keys if k in rows}
     )
-    monkeypatch.setattr(studio_db, "upsert_app_settings", rows.update)
+
+    def write(values, *, read_back = True):
+        assert not read_back
+        rows.update(values)
+
+    monkeypatch.setattr(studio_db, "upsert_app_settings", write)
     for name in ("UNSLOTH_CORS_ORIGINS", "UNSLOTH_CORS_ALLOW_LOOPBACK"):
         monkeypatch.delenv(name, raising = False)
     cors_settings._reset_for_tests()
@@ -174,13 +179,13 @@ def test_overlapping_changes_apply_in_commit_order(stored, monkeypatch):
     paused, release = threading.Event(), threading.Event()
     commit = stored.update
 
-    def slow_first_readback(values):
+    def slow_first_write(values, *, read_back):
         commit(values)
         if values[cors_settings.CORS_ORIGINS_KEY] == ["http://first.example"]:
             paused.set()
             release.wait(5)
 
-    monkeypatch.setattr(studio_db, "upsert_app_settings", slow_first_readback)
+    monkeypatch.setattr(studio_db, "upsert_app_settings", slow_first_write)
     first = threading.Thread(
         target = cors_settings.update_settings, kwargs = {"add": ["http://first.example"]}
     )
@@ -198,6 +203,49 @@ def test_overlapping_changes_apply_in_commit_order(stored, monkeypatch):
     assert stored[cors_settings.CORS_ORIGINS_KEY] == []
     assert cors_settings.saved_settings() == ((), False)
     assert not cors_settings.origin_allowed("http://first.example")
+
+
+def test_an_uncertain_save_reloads_the_committed_settings(stored, monkeypatch):
+    first, second = "https://first.example", "https://second.example"
+
+    def commit_then_fail(values, *, read_back = True):
+        stored.update(values)
+        raise RuntimeError("write outcome unknown")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(studio_db, "upsert_app_settings", commit_then_fail)
+        with pytest.raises(RuntimeError, match = "write outcome unknown"):
+            cors_settings.update_settings(add = [first])
+
+    assert cors_settings.update_settings(add = [second])[0] == (first, second)
+
+
+def test_first_browser_request_loads_policy_off_the_event_loop(stored, monkeypatch):
+    import threading
+    from fastapi.testclient import TestClient
+
+    origin = "https://first.example"
+    stored[cors_settings.CORS_ORIGINS_KEY] = [origin]
+    read = studio_db.get_app_settings
+    read_threads = []
+
+    def record_read(keys):
+        if cors_settings.CORS_ORIGINS_KEY in keys:
+            read_threads.append(threading.get_ident())
+        return read(keys)
+
+    monkeypatch.setattr(studio_db, "get_app_settings", record_read)
+    middleware = _middleware()
+    middleware.app = FastAPI()
+    with TestClient(middleware) as client:
+        loop_thread = client.portal.call(threading.get_ident)
+        for _ in range(2):
+            response = client.options(
+                "/", headers = {"origin": origin, "access-control-request-method": "POST"}
+            )
+            assert response.status_code == 200
+    assert len(read_threads) == 1
+    assert read_threads[0] != loop_thread
 
 
 def test_the_saved_policy_is_read_from_the_owner_not_the_signed_in_account(monkeypatch):
@@ -263,6 +311,7 @@ def test_edit_preserves_saved_grants_after_a_failed_read(monkeypatch):
     with _client() as client:
         with monkeypatch.context() as patch:
             patch.setattr(studio_db, "get_app_settings", unavailable)
+            assert cors_settings.saved_settings() == ((), False)
             assert not cors_settings.origin_allowed(original)
             response = client.patch("/settings/cors-origins", json = {"add": [addition]})
             assert response.status_code == 503
@@ -291,12 +340,12 @@ def test_origin_checks_retry_a_failed_read_after_a_pause(monkeypatch):
 
     monkeypatch.setattr(studio_db, "get_app_settings", read_after_failure)
     monkeypatch.setattr(cors_settings, "time", SimpleNamespace(monotonic = lambda: now))
-    assert not cors_settings.origin_allowed(original)
-    assert not cors_settings.origin_allowed(original)
+    assert cors_settings.saved_settings() == ((), False)
+    assert cors_settings.saved_settings() == ((), False)
     assert attempts == [100.0]
 
     now += cors_settings._READ_RETRY_SECONDS
-    assert cors_settings.origin_allowed(original)
+    assert cors_settings.saved_settings() == ((original,), False)
     assert cors_settings.origin_allowed(original)
     assert attempts == [100.0, now]
 
