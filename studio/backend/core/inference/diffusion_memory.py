@@ -3933,11 +3933,11 @@ _MEASURED_DENSE_BF16_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
     "flux.1": (3581, 23800),
     # Not seeded: FLUX.2-klein-4B's 2446 used a tiled decode; Qwen-Image-2.1's 5486 was recorded resident, unstreamed.
 }
-# Dense bf16 compiled tiers, 1024^2, encoders streamed: family -> ({tier: worst whole-render peak MiB}, largest DiT MiB
-# covered). Read only beside a resident transformer, to size the encoders kept there.
+# Dense bf16 per tier (also "off" when the eager table lacks the family), 1024^2, encoders streamed: family -> ({tier:
+# worst whole-render peak MiB}, largest DiT MiB covered). Read only beside a resident transformer, to size the encoders.
 _MEASURED_DENSE_BF16_TIER_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
-    # A100-SXM4-40GB, 25 steps, worst of one image and a request of four
-    "qwen-image-2.1": ({"default": 3212}, 13600),
+    # A100-SXM4-40GB, 25 steps, worst of one image and a request of four (default); eager: its untiled VAE decode
+    "qwen-image-2.1": ({"default": 3212, "off": 4432}, 13600),
 }
 
 
@@ -4013,9 +4013,9 @@ def _dense_seed_mib(
     if bf16:
         if not tier_seeds or _env_off(MEASURED_ACTIVATION_BF16_ENV):
             return None
-        if speed_mode in _MEASURED_DENSE_SPEED_MODES:
-            entry = _MEASURED_DENSE_BF16_EAGER_PEAK_MIB.get(family)
-            peak, cover = (entry[0], entry[1]) if entry is not None else (None, 0)
+        entry = _MEASURED_DENSE_BF16_EAGER_PEAK_MIB.get(family)
+        if speed_mode in _MEASURED_DENSE_SPEED_MODES and entry is not None:
+            peak, cover = entry
         else:
             tiers, cover = _MEASURED_DENSE_BF16_TIER_PEAK_MIB.get(family, ({}, 0))
             peak = tiers.get(speed_mode)

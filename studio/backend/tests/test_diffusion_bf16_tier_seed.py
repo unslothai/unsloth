@@ -29,6 +29,7 @@ ENVS = (
     "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_BF16",
 )
 SEED_HEADROOM = 3840  # 3212 x 1.15 -> 3694, rounded up to 256 MiB
+EAGER_HEADROOM = 5120  # 4432 x 1.15 -> 5097, rounded up to 256 MiB
 
 
 @pytest.fixture
@@ -115,6 +116,14 @@ def test_the_fresh_plan_matches_a_returning_load(store, monkeypatch):
     assert both.resident_text_encoder_mib == fresh.resident_text_encoder_mib == 15535
 
 
+def test_a_fresh_eager_load_keeps_the_text_encoder_resident(store):
+    """Speed unset (the deferred profile) loads on the eager tier: its untiled-decode peak sizes the encoders."""
+    fresh = _refine(_pipe(), _plan(), speed = "off")
+    assert fresh.estimates["measured_runtime_headroom_mib"] == EAGER_HEADROOM
+    assert fresh.resident_text_encoder_mib == 15535
+    assert 13572 + 15535 + 645 + EAGER_HEADROOM + 2048 <= A100_BUDGET
+
+
 def test_the_bf16_kill_switch_restores_the_streamed_encoder(store, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_BF16", "0")
     plan = _plan()
@@ -122,7 +131,7 @@ def test_the_bf16_kill_switch_restores_the_streamed_encoder(store, monkeypatch):
 
 
 def test_a_streamed_transformer_plan_is_untouched(store):
-    """24 GB cards stream the transformer under the flat plan: the tier seed was not measured there."""
+    """A flat plan that streams the transformer: the tier seed was measured beside a resident one only."""
     plan = _plan(budget = L4_BUDGET, total = 22563, stream_transformer = True)
     assert _refine(_pipe(), plan) is plan
 
@@ -135,7 +144,7 @@ def test_a_tight_budget_streams_what_does_not_fit(store):
     )
 
 
-@pytest.mark.parametrize("speed", ["off", "max", "unknown"])
+@pytest.mark.parametrize("speed", ["max", "unknown"])
 def test_unmeasured_tiers_stay_learned_only(store, speed):
     plan = _plan()
     assert _refine(_pipe(), plan, speed = speed) is plan
@@ -159,7 +168,7 @@ def test_tier_seed_values_and_request_scaling(store):
     assert m("qwen-image-2.1", "default", **kw) == SEED_HEADROOM
     # 4 MP: 4 x 3212 x 1.15 = 14775 -> 14848
     assert m("qwen-image-2.1", "default", width = 2048, height = 2048, **kw) == 14848
-    assert m("qwen-image-2.1", "off", **kw) is None
+    assert m("qwen-image-2.1", "off", **kw) == EAGER_HEADROOM
     assert m("qwen-image-2.1", "max", **kw) is None
     assert m("qwen-image-2.1", "default", dense_transformer_mib = 13572, dense_bf16 = True) is None
     # the eager bf16 table is unchanged
