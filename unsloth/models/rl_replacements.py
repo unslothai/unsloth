@@ -6336,6 +6336,10 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             _pg_w = logits_to_keep + max_left_pad
                             if _pg_r.shape[1] > _pg_w:
                                 _pg_r = _pg_r[:, -_pg_w:]
+                            elif _pg_r.shape[1] < _pg_w:
+                                # Micro-batch scoring widens max_left_pad to the batch's; the layout
+                                # sized its window from these rows. The extra columns are prompt slots.
+                                _pg_r = torch.nn.functional.pad(_pg_r, (_pg_w - _pg_r.shape[1], 0))
                             return _pg_r
 
                         # Trust only within the verified envelope: re-verify when T or the longest segment grows, like the packed path.
