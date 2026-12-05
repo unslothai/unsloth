@@ -10,6 +10,7 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 registerBundlerResolver();
 
 const {
+  checkpointNamesMonitor,
   keptRunSettingsRequest,
   residentHasRunSettings,
   residentHasSlotsSetting,
@@ -192,4 +193,35 @@ test("a kept quant beside its repo's other quant saves under the repo, not its s
   );
   assert.equal(request.id, "unsloth/gemma-3-270m-it-GGUF");
   assert.equal(request.meta.ggufVariant, "Q8_0");
+});
+
+test("a model Chat loaded from a local file matches the monitor's file-stem id through the server's path", () => {
+  for (const path of ["/models/Qwen3-4B-Q4_K_M.gguf", "C:\\Models\\Qwen3-4B-Q4_K_M.gguf"]) {
+    const resident = { ...GGUF, checkpoint: path, ggufVariant: null };
+    const monitor = { id: "Qwen3-4B-Q4_K_M", ggufVariant: null };
+    assert.equal(checkpointNamesMonitor(path, monitor.id), true);
+    // The monitor never reports the path, so the stem alone can't pick between two files.
+    assert.equal(residentMatchesMonitor(resident, monitor), false);
+    assert.equal(residentMatchesMonitor(resident, { ...monitor, checkpoint: path }), true);
+  }
+});
+
+test("a same-named file elsewhere is not the resident, and a repo id still matches without a path", () => {
+  const resident = { ...GGUF, checkpoint: "/a/Qwen3-4B-Q4_K_M.gguf", ggufVariant: null };
+  const monitor = { id: "Qwen3-4B-Q4_K_M", ggufVariant: null };
+  assert.equal(
+    residentMatchesMonitor(resident, { ...monitor, checkpoint: "/b/Qwen3-4B-Q4_K_M.gguf" }),
+    false,
+  );
+  assert.equal(checkpointNamesMonitor("/b/other.gguf", monitor.id), false);
+  assert.equal(checkpointNamesMonitor(null, monitor.id), false);
+  const cache = "/home/u/.cache/huggingface/hub/models--unsloth--Qwen3-4B-GGUF/snapshots/abc";
+  assert.equal(
+    residentMatchesMonitor(GGUF, {
+      id: GGUF.checkpoint,
+      ggufVariant: GGUF.ggufVariant,
+      checkpoint: cache,
+    }),
+    true,
+  );
 });
