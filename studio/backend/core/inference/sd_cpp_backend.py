@@ -5980,8 +5980,35 @@ class SdCppDiffusionBackend:
         server_binary = find_sd_server_binary()
         if not server_binary:
             return None
+        # First rung on a Mac: the text encoder runs on Metal by default, so move only it to the CPU (for the rest of
+        # the process) before giving up on Metal for the whole graph; a second abort takes the CPU rung below.
+        te_rung = (
+            not after_device_loss
+            and "--clip-on-cpu" not in state.offload_flags
+            and sd_cpp_args_mod.latch_metal_te_on_cpu()
+        )
         if not self._begin_replacement(state):
             return None
+        if te_rung:
+            logger.warning(
+                "sd-server aborted on an op Metal cannot run; restarting it with the text encoder on the CPU "
+                "(the denoiser and VAE stay on Metal). Details: %s",
+                error_text[:300],
+            )
+            state.server.stop()
+            server = SdCppServer(server_binary)
+            with self._lock:
+                self._pending_server = server
+            return self._start_replacement(
+                state,
+                server,
+                cancel,
+                vae_format = state.vae_format,
+                offload = list(state.offload_flags),
+                native_speed = state.native_speed,
+                threads = state.threads,
+                env = state.spawn_env(),
+            )
         if after_device_loss:
             logger.warning(
                 "sd-server lost its Vulkan device again after a restart; this model now renders on the CPU "
@@ -6121,7 +6148,8 @@ class SdCppDiffusionBackend:
                             "different accelerator while this model was loaded. Load the model "
                             "again."
                         )
-                    engine.generate(
+                    oneshot = functools.partial(
+                        engine.generate,
                         state.files,
                         params,
                         output_path = out_path,
@@ -6138,6 +6166,23 @@ class SdCppDiffusionBackend:
                             else {}
                         ),
                     )
+                    try:
+                        oneshot()
+                    except RuntimeError as exc:
+                        # A Metal text-encoder abort: rerun once with the encoder on the CPU (latched, as the server).
+                        if not (
+                            is_ggml_unsupported_op_abort(str(exc))
+                            and "--clip-on-cpu" not in state.offload_flags
+                            and not cancel.is_set()
+                            and sd_cpp_args_mod.latch_metal_te_on_cpu()
+                        ):
+                            raise
+                        logger.warning(
+                            "sd-cli aborted on an op Metal cannot run; retrying with the text encoder on the CPU. "
+                            "Details: %s",
+                            str(exc)[:300],
+                        )
+                        oneshot()
                 outputs = sd_cli_output_paths(out_path, (layers + 1) if layers else 1)
                 for path in _keep_layers(outputs, layers or 0):
                     with Image.open(path) as im:
