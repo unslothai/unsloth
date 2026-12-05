@@ -216,3 +216,40 @@ def test_new_tokens_list_indices_skip_lora_head(monkeypatch, entry):
     )
     assert config.trainable_token_indices == NEW_TOKEN_IDS
     get_peft_model(_tiny_llama(tie = False), config)
+
+
+@pytest.mark.parametrize("tie, ensure_weight_tying", [(True, None), (True, False), (False, None)])
+def test_same_call_again_after_new_tokens_is_skipped(monkeypatch, tie, ensure_weight_tying):
+    # A re-run notebook cell: the first call added embed_tokens / lm_head itself, so the same request matches.
+    config = _lora_config_for(
+        _tiny_llama(tie = tie), monkeypatch, ensure_weight_tying = ensure_weight_tying
+    )
+    model = get_peft_model(_tiny_llama(tie = tie), config)
+    # Moves the embeddings to the GPU.
+    monkeypatch.setattr(llama_module, "_offload_frozen_module_for_training", lambda *a, **k: None)
+    again = FastLlamaModel.get_peft_model(
+        model,
+        r = 4,
+        target_modules = ["q_proj", "v_proj"],
+        use_gradient_checkpointing = False,
+        ensure_weight_tying = ensure_weight_tying,
+    )
+    assert again is model
+
+
+def test_same_call_again_with_trainable_token_indices_is_skipped(monkeypatch):
+    # With trainable_token_indices the first call adds neither embedding, so only lm_head is saved.
+    monkeypatch.setenv("UNSLOTH_USE_NEW_MODEL", "0")
+    monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
+    request = dict(modules_to_save = ["lm_head"], trainable_token_indices = NEW_TOKEN_IDS)
+    config = _lora_config_for(_tiny_llama(tie = False), monkeypatch, **request)
+    model = get_peft_model(_tiny_llama(tie = False), config)
+    monkeypatch.setattr(llama_module, "_offload_frozen_module_for_training", lambda *a, **k: None)
+    again = FastLlamaModel.get_peft_model(
+        model,
+        r = 4,
+        target_modules = ["q_proj", "v_proj"],
+        use_gradient_checkpointing = False,
+        **request,
+    )
+    assert again is model
