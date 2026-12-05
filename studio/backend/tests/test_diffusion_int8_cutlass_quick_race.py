@@ -462,3 +462,22 @@ def test_an_idle_gap_session_finishes_without_pacing(monkeypatch):
     got = _client(4, 0.05, 0.6)  # idle gaps longer than the race
     assert sorted(log) == [0, 1, 2, 3] and max(w for w, _ in got) < 0.25
     assert defer.status()["yields"] == 0
+
+
+def test_a_shape_longer_than_the_budget_still_finishes(monkeypatch):
+    """A 16384-row point is timed sustained even in a quick unit (a batch of 4 images at 1024^2 is 16-18k rows) and
+    starts over when it gives way: with a fixed budget shorter than one such shape, every render waited the whole budget
+    and the race never ended. A paced wait that runs out without a finished shape doubles the next one's budget."""
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0.2")
+    log: list = []
+    defer.schedule(
+        0, _units(3, 0.35, log), None, before = lambda: True, after = lambda: None, owner = "a"
+    )
+    assert defer.eager(0, "a")
+    got = _client(16, 0.05, 0.01)
+    waits = [w for w, _ in got]
+    assert sorted(log) == [0, 1, 2], (log, waits)
+    done = next(i for i, (_, r) in enumerate(got) if r)
+    assert done <= 12, (done, waits)
+    assert max(waits) < 0.8 + 0.1, waits  # at most one doubling past the shape's length
+    assert max(waits[done + 1 :]) < 0.05
