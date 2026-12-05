@@ -34,6 +34,8 @@ _lock = threading.Lock()
 _write_lock = threading.Lock()
 _saved: Optional[tuple[tuple[str, ...], bool]] = None
 _saved_set: frozenset[str] = frozenset()
+_READ_RETRY_SECONDS = 5.0
+_retry_read_at = 0.0
 _blocked: "OrderedDict[str, tuple[float, float]]" = (
     OrderedDict()
 )  # origin -> (incident start, last refusal)
@@ -119,11 +121,15 @@ def _read_saved() -> Optional[tuple[tuple[str, ...], bool]]:
 
 
 def saved_settings(*, for_update: bool = False) -> tuple[tuple[str, ...], bool]:
-    global _saved, _saved_set
+    global _saved, _saved_set, _retry_read_at
     with _lock:
         if _saved is None:
+            # A busy SQLite read can block for seconds. Only an explicit edit retries immediately.
+            if not for_update and time.monotonic() < _retry_read_at:
+                return (), False
             _saved = _read_saved()
             if _saved is None:
+                _retry_read_at = time.monotonic() + _READ_RETRY_SECONDS
                 if for_update:
                     raise CorsSettingsUnavailable("Could not read saved web origins. Try again.")
                 return (), False
@@ -213,8 +219,9 @@ def blocked_origins() -> list[dict[str, Any]]:
 
 
 def _reset_for_tests() -> None:
-    global _saved, _saved_set
+    global _saved, _saved_set, _retry_read_at
     with _lock:
         _saved = None
         _saved_set = frozenset()
+        _retry_read_at = 0.0
         _blocked.clear()

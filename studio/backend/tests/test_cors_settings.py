@@ -267,12 +267,38 @@ def test_edit_preserves_saved_grants_after_a_failed_read(monkeypatch):
             response = client.patch("/settings/cors-origins", json = {"add": [addition]})
             assert response.status_code == 503
 
-        assert cors_settings.origin_allowed(original)
         response = client.patch("/settings/cors-origins", json = {"add": [addition]})
         assert response.status_code == 200
+        assert cors_settings.origin_allowed(original)
 
     cors_settings._reset_for_tests()
     assert cors_settings.saved_settings() == ((original, addition), True)
+
+
+def test_origin_checks_retry_a_failed_read_after_a_pause(monkeypatch):
+    original = "https://first.example"
+    cors_settings.update_settings(add = [original])
+    cors_settings._reset_for_tests()
+    read = studio_db.get_app_settings
+    attempts = []
+    now = 100.0
+
+    def read_after_failure(keys):
+        attempts.append(now)
+        if len(attempts) == 1:
+            raise RuntimeError("database is locked")
+        return read(keys)
+
+    monkeypatch.setattr(studio_db, "get_app_settings", read_after_failure)
+    monkeypatch.setattr(cors_settings, "time", SimpleNamespace(monotonic = lambda: now))
+    assert not cors_settings.origin_allowed(original)
+    assert not cors_settings.origin_allowed(original)
+    assert attempts == [100.0]
+
+    now += cors_settings._READ_RETRY_SECONDS
+    assert cors_settings.origin_allowed(original)
+    assert cors_settings.origin_allowed(original)
+    assert attempts == [100.0, now]
 
 
 def test_the_route_applies_changes_validates_and_reports_refused_origins():
