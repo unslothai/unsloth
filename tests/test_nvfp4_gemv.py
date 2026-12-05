@@ -258,6 +258,29 @@ def test_config_table_is_consistent(N):
             assert R in (1, 2, 4, 8) and BK % 16 == 0 and warps in (2, 4, 8)
 
 
+def _table_configs():
+    from unsloth.kernels import nvfp4
+    buckets = list(nvfp4._GEMV_CFG.values()) + [nvfp4._GEMV_DEFAULT]
+    return sorted({cfg for bucket in buckets for _, cfg in bucket})
+
+
+# Tile shapes are not arch specific: every shipped config runs here, not only the one tuned for this GPU.
+@pytest.mark.parametrize("cfg", _table_configs())
+@pytest.mark.parametrize("M", [1, 3, 8])
+@pytest.mark.parametrize("N_out, K", [(200, 336), (1024, 2048)])
+def test_every_table_config_matches_the_fp64_oracle(N, live_env, monkeypatch, cfg, M, N_out, K):
+    dtype = _dtypes()[0]
+    monkeypatch.setattr(N, "_gemv_config", lambda rows, device: cfg)
+    packed, scale, gs = _random_nvfp4(N_out, K, seed = M + K)
+    X = torch.randn(M, K, device = "cuda", dtype = dtype)
+    ref = X.double() @ N.nvfp4_dequantize(packed, scale, gs, dtype).double().t()
+    Y = _gemv(N, X, packed, scale, gs)
+    D = _dense(N, X, packed, scale, gs, monkeypatch, live_env)
+    err = ((Y.double() - ref).abs().max() / ref.abs().max()).item()
+    err_dense = ((D.double() - ref).abs().max() / ref.abs().max()).item()
+    assert err <= max(2 * err_dense, torch.finfo(dtype).eps), (cfg, err, err_dense)
+
+
 @pytest.mark.parametrize("dtype", _dtypes())
 @pytest.mark.parametrize("M", [1, 2, 4])
 def test_negative_view_reads_its_logical_values(N, dtype, M):
