@@ -4,8 +4,8 @@
 """oMLX's fused Qwen4 runtime (studio/backend/vendor/omlx_qwen4_exp) served as mlx_vlm.models.qwen4_exp.
 
 On CPU MLX the Metal / NAX kernels cannot run, so these check registration, the opt-out, that both pack layouts load,
-and that the vendored model's logits match the compat layer over mlx-vlm's own qwen4_exp: bit for bit uncached, within
-1e-5 (float32 summation order) through the KV cache."""
+and that the vendored model's logits match the compat layer over mlx-vlm's own qwen4_exp within float32 rounding
+(1e-4; the fused Metal kernels and the gathered-QSA prefill sum in another order), with the same top-1 token."""
 
 from __future__ import annotations
 
@@ -180,13 +180,15 @@ def test_fused_logits_equal_the_mlx_vlm_path(monkeypatch, caplog, packs, pack):
     assert type(fused).__module__ == _PACKAGE + ".qwen4_exp"
     # The load-time fusions ran (compiled decode paths for every hyper-connection) and fell back cleanly.
     assert any("compiled decode paths" in r.getMessage() for r in caplog.records)
-    # Uncached: exact, the vendored kernels fall back to the same MLX ops as mlx-vlm's qwen4_exp.
-    np.testing.assert_array_equal(_full(fused), ref_full)
-    # Cached: the vendored gathered-QSA prefill (prompt past indexer_budget) sums in another order, float32 rounding.
+    # Float32 rounding only: on Metal the fused kernels reduce in another order (max abs diff ~3e-5), and through the
+    # cache the vendored gathered-QSA prefill (prompt past indexer_budget) does on CPU too.
+    full = _full(fused)
+    np.testing.assert_allclose(full, ref_full, rtol = 1e-4, atol = 1e-4)
+    assert (full.argmax(-1) == ref_full.argmax(-1)).all()
     out = _cached(fused)
-    np.testing.assert_allclose(out, ref_cached, rtol = 0, atol = 1e-5)
+    np.testing.assert_allclose(out, ref_cached, rtol = 1e-4, atol = 1e-4)
     assert (out.argmax(-1) == ref_cached.argmax(-1)).all()
-    np.testing.assert_allclose(out[:, -1], ref_full[:, -1], rtol = 0, atol = 1e-5)
+    np.testing.assert_allclose(out[:, -1], ref_full[:, -1], rtol = 1e-4, atol = 1e-4)
 
 
 def test_mlx_lm_layout_quantization_aliases(monkeypatch, packs):
