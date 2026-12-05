@@ -27,13 +27,13 @@ _TRL_DIGESTS = {
 }
 
 _logger = logging.getLogger(__name__)
-# torch 2.12-2.14 Dynamo fails tracing TRL's checkpointed chunk loop once a dynamic length crosses a chunk ("lift_tracked_
-# freevar_to_input should not be called on root SubgraphTracer"; fixed in 2.15). There a compiled call stays a graph
-# break and runs eagerly, as before; elsewhere it traces TRL's loop as one graph.
+# torch 2.12-2.14 Dynamo fails tracing a checkpointed chunk loop of more than one chunk ("lift_tracked_freevar_to_input
+# should not be called on root SubgraphTracer"; fixed in 2.15). There a compiled call longer than one chunk stays a
+# graph break running eagerly; every other compiled call traces the chunk loop as one graph.
 _TORCH_VERSION = tuple(
     int(v) for v in torch.__version__.split("+")[0].split(".")[:2] if v.isdigit()
 )
-_TRACE_TRL_LOOP = not ((2, 12) <= _TORCH_VERSION < (2, 15))
+_TRACE_MULTI_CHUNK = not ((2, 12) <= _TORCH_VERSION < (2, 15))
 _OOM = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 
 
@@ -251,6 +251,46 @@ def _fused_jsd_loss(
     )
 
 
+def _traced_chunk_loss(module, args, chunk_size):
+    # TRL's _chunked_jsd_loss (digest pinned) under compile: the same checkpointed chunks and sums, but iterating a
+    # ceil-div chunk count. TRL's range(0, n, chunk_size) makes Dynamo specialize n (a recompile per token count);
+    # the chunk count only guards n's chunk range.
+    hidden_valid, lm_head_weight, lm_head_bias, logit_scale, final_logit_softcapping = args[:5]
+    target_ids, teacher_target_logps, valid_candidate_mask, beta, temperature = args[5:10]
+    add_tail_bucket, teacher_id_idx, num_teachers = args[10:13]
+    loss = hidden_valid.new_zeros(())
+    jsd_sum = hidden_valid.new_zeros(())
+    entropy_sum = hidden_valid.new_zeros(())
+    teacher_entropy_sum = hidden_valid.new_zeros(())
+    per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)
+    for chunk in range((hidden_valid.size(0) + chunk_size - 1) // chunk_size):
+        start = chunk * chunk_size
+        end = start + chunk_size
+        out = torch.utils.checkpoint.checkpoint(
+            module._jsd_loss_chunk,
+            hidden_valid[start:end],
+            lm_head_weight,
+            lm_head_bias,
+            logit_scale,
+            final_logit_softcapping,
+            target_ids[start:end],
+            teacher_target_logps[start:end],
+            valid_candidate_mask[start:end],
+            beta,
+            temperature,
+            add_tail_bucket,
+            teacher_id_idx[start:end] if teacher_id_idx is not None else None,
+            num_teachers,
+            use_reentrant = False,
+        )
+        loss = loss + out[0]
+        jsd_sum = jsd_sum + out[1]
+        entropy_sum = entropy_sum + out[2]
+        teacher_entropy_sum = teacher_entropy_sum + out[3]
+        per_teacher_stats = per_teacher_stats + out[4]
+    return loss, jsd_sum, entropy_sum, teacher_entropy_sum, per_teacher_stats
+
+
 def _count(key):
     if not torch.compiler.is_compiling():
         ASYNC_DISTILL_FUSED_JSD_CALLS[key] = ASYNC_DISTILL_FUSED_JSD_CALLS.get(key, 0) + 1
@@ -304,8 +344,8 @@ def patch_async_distill_fused_jsd(module, log = None):
         )
         if torch.compiler.is_compiling():
             # The fused checks read tensor values, which would break the one-graph trace.
-            if _TRACE_TRL_LOOP:
-                return original(*args, chunk_size)
+            if _TRACE_MULTI_CHUNK or hidden_valid.size(0) <= chunk_size:
+                return _traced_chunk_loss(module, args, chunk_size)
             return _eager_loss_outside_graph(*args, chunk_size)
         return _eager_loss(*args, chunk_size)
 

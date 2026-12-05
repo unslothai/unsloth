@@ -474,16 +474,31 @@ def test_patch_is_called_from_patch_trl_async_distillation():
     )
 
 
-@pytest.mark.parametrize("lengths", [(70,), (70, 72, 260, 70)])
-def test_enclosing_compile_runs_trls_loop_or_stays_eager(tmp_path, zoo_kernel, lengths):
-    # torch 2.10-2.11 / 2.15+: TRL's loop traces as one graph (fullgraph). torch 2.12-2.14 fail tracing that loop once a
-    # dynamic length crosses a 256-token chunk, so there the call stays a graph break running the fused loss eagerly.
+@pytest.mark.parametrize(
+    "lengths",
+    [(70,), tuple(range(70, 80)), (70, 72, 260, 300, 70)],
+    ids = ["one", "one-chunk-sweep", "multi-chunk"],
+)
+def test_enclosing_compile_traces_the_chunk_loop_without_a_recompile_per_length(
+    tmp_path, zoo_kernel, lengths
+):
+    # A compiled call traces TRL's checkpointed chunks as one graph (fullgraph), guarding only the chunk count, so
+    # varying token counts reuse it. torch 2.12-2.14 fail tracing more than one chunk, so there a longer call stays a
+    # graph break running the fused loss eagerly.
     stock = _trl_copy(tmp_path, "fake_trl_stock")
     fused, head = _patched(tmp_path, zoo_kernel)
     real = head._chunked_jsd_loss
+    multi = max(lengths) > 256
+    fullgraph = fused._TRACE_MULTI_CHUNK or not multi
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
+
     torch._dynamo.reset()
     head._chunked_jsd_loss = torch.compile(
-        real, fullgraph = fused._TRACE_TRL_LOOP, dynamic = len(lengths) > 1, backend = "aot_eager"
+        real, fullgraph = fullgraph, dynamic = len(lengths) > 1, backend = backend
     )
     try:
         for n in lengths:
@@ -495,9 +510,19 @@ def test_enclosing_compile_runs_trls_loop_or_stays_eager(tmp_path, zoo_kernel, l
     finally:
         head._chunked_jsd_loss = real
         torch._dynamo.reset()
-    # Not counted while compiling (TRL loop) or counted as fused (eager outside the graph).
-    expected = 0 if fused._TRACE_TRL_LOOP else len(lengths)
-    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": expected, "stock": 0}
+    eager = 0 if fused._TRACE_MULTI_CHUNK else sum(n > 256 for n in lengths)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": eager, "stock": 0}
+    if fullgraph:
+        # one graph per chunk count (plus at most one static first compile), not one per length
+        assert len(graphs) <= len({(n + 255) // 256 for n in lengths}) + 1, len(graphs)
+
+
+def test_fp32_head_reference_runs_shape_only_on_meta():
+    from unsloth.models import rl
+    got = rl._async_distill_head_logits(
+        torch.empty(5, 64, device = "meta"), torch.empty(32, 64, device = "meta")
+    )
+    assert got.device.type == "meta" and got.shape == (5, 32) and got.dtype == torch.float32
 
 
 def test_fp32_head_reference_stays_fp32_under_autocast():
