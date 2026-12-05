@@ -164,6 +164,60 @@ class TestUnsupportedNonDiffusionArchitecture:
         assert "Images page" not in msg
 
 
+class TestATokenizerTheBuildPredates:
+    """#21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer and the user was told to check the file and memory."""
+
+    _GGUF = (
+        "/workspace/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/85a5/"
+        "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+    )
+    # The reporter's llama-server output, as Studio reads it.
+    _QWEN4_OUT = (
+        "print_info: file size   = 33.74 GiB (5.14 BPW)\n"
+        "llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) "
+        "(0000:01:00.0) - 23858 MiB free\n"
+        "llama_model_load: error loading model: error loading model vocabulary: "
+        "unknown pre-tokenizer type: 'qwen4'\n"
+        "llama_model_load_from_file_impl: failed to load model\n"
+        f"common_init_: failed to load model '{_GGUF}'\n"
+        f"srv    load_model: failed to load model, '{_GGUF}'\n"
+        "srv    operator(): operator(): cleaning up before exit...\n"
+        "srv  server_run_i: exiting due to model loading error\n"
+    )
+
+    def test_an_unknown_pre_tokenizer_asks_for_a_newer_llama_cpp(self):
+        msg = _classify(self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1)
+        assert "pre-tokenizer ('qwen4')" in msg
+        assert "newer than this llama.cpp build" in msg
+        assert "Settings > About > Engines" in msg
+        assert "unsloth studio update" in msg
+        assert "enough memory" not in msg.lower()
+        assert "GGUF file is valid" not in msg
+
+    def test_an_unknown_tokenizer_model_is_named_too(self):
+        out = (
+            "llama_model_load: error loading model: error loading model vocabulary: "
+            "unknown tokenizer: 'mmbert'\n"
+            "llama_model_load_from_file_impl: failed to load model\n"
+        )
+        msg = _classify(out, "/models/m.gguf", "local/m", 1)
+        assert "tokenizer ('mmbert')" in msg
+        assert "pre-tokenizer" not in msg
+        assert "unsloth studio update" in msg
+
+    def test_an_ollama_blob_keeps_the_ollama_guidance(self):
+        sep = os.sep
+        gguf = f"/home/u/.ollama{sep}ollama_links{sep}m.gguf"
+        msg = _classify(self._QWEN4_OUT, gguf, "ollama/qwen4")
+        assert "Ollama" in msg
+        assert "newer than this llama.cpp build" not in msg
+
+    def test_a_tokenizer_named_in_a_quoted_path_alone_is_not_a_refusal(self):
+        out = "llama_model_load_from_file_impl: failed to load model '/models/unknown tokenizer.gguf'\n"
+        msg = _classify(out, "/models/unknown tokenizer.gguf", "local/m", 1)
+        assert "newer than this llama.cpp build" not in msg
+
+
 class TestOllamaAndFallback:
     _OLLAMA_GGUF = f"/home/u/.ollama{__import__('os').sep}ollama_links{__import__('os').sep}m.gguf"
 
