@@ -14133,6 +14133,8 @@ class DiffusionBackend:
                                 )
                                 if plan.estimates.get("measured_reference_reserve_mib")
                                 else None,
+                                # MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX
+                                plan.estimates.get("measured_small_host_dense", False),
                             )
                             setattr(pipe, DECODE_LEND_ATTR, decode_lend_from_plan(plan))
 
@@ -16368,6 +16370,11 @@ class DiffusionBackend:
                 mib = prepare_streamed_encoder_(
                     module, dtype, keep_mapping = False, stored_dtype = stored
                 )
+                try:
+                    # diffusion_offload_prefetch.capture_refusal: its streamed groups never replay from a graph
+                    module._unsloth_small_host_mapped = True
+                except Exception:  # noqa: BLE001
+                    pass
                 info["components"][name] = (
                     f"{MAPPED_DENOISER_PREFIX} {decision.storage_dtypes[name]}, layerwise cast to "
                     f"{str(dtype).replace('torch.', '')} ({mib} MiB)"
