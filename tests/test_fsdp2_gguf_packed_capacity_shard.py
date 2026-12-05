@@ -241,7 +241,6 @@ _FP8 = getattr(torch, "float8_e4m3fn", None)
 
 
 def _fp8_toy(rows = 256, cols = 256):
-    """Fine-grained FP8 layers as transformers' FP8Linear stores them: float8 codes + float32 block scales."""
     model = nn.Module()
     model.layers = nn.ModuleList()
     for _ in range(2):
@@ -251,7 +250,7 @@ def _fp8_toy(rows = 256, cols = 256):
         block.proj.weight_scale_inv = nn.Parameter(
             torch.ones(rows // 128, cols // 128), requires_grad = False
         )
-        block.lora = nn.Linear(cols, 4, bias = False)  # trainable
+        block.lora = nn.Linear(cols, 4, bias = False)
         model.layers.append(block)
     model.config = types.SimpleNamespace(
         hidden_size = cols, num_hidden_layers = 2, vocab_size = 1000, intermediate_size = 512
@@ -301,8 +300,6 @@ def test_float8_packed_codes_are_the_frozen_fp8_weights_only():
 
 @pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
 def test_capacity_shards_fine_grained_fp8_when_it_would_not_fit(monkeypatch, capsys):
-    # A pre-quantized FP8 checkpoint (Qwen/Qwen4-35B-A3B-FP8: ~36 GiB of codes) would otherwise stay whole on
-    # every rank with UNSLOTH_FSDP2_SHARD_PACKED unset, so 2 GPUs of 24 GiB could not hold it.
     native, _ = _modules()
     model = _fp8_toy()
     codes, (shard, decided) = _fp8_capacity(native, model, monkeypatch, free = 0, fraction = 1e-6)
@@ -327,5 +324,23 @@ def test_replicated_need_counts_one_dequantized_fp8_weight(monkeypatch):
     units = list(model.layers)
     with_codes = native._gguf_replicated_need_bytes(model, codes, set(), units, 2, 4)
     whole = sum(p.numel() for p in codes)
-    # FP8 codes held whole, plus one bf16 dequantized weight and its transpose
     assert with_codes >= whole + 2 * 2 * 256 * 512
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_float8_packed_codes_skips_scales_of_integer_coded_weights():
+    native, _ = _modules()
+    model = _fp8_toy()
+    nvfp4 = nn.Module()
+    nvfp4.weight_packed = nn.Parameter(
+        torch.zeros(256, 128, dtype = torch.uint8), requires_grad = False
+    )
+    nvfp4.weight_scale = nn.Parameter(torch.zeros(256, 16, dtype = _FP8), requires_grad = False)
+    model.layers[0].nvfp4 = nvfp4
+    e8m0 = getattr(torch, "float8_e8m0fnu", None)
+    if e8m0 is not None:
+        model.layers[1].proj.weight_scale_inv = nn.Parameter(
+            torch.zeros(2, 2, dtype = e8m0), requires_grad = False
+        )
+    got = native._float8_packed_codes(model)
+    assert {id(p) for p in got} == {id(b.proj.weight) for b in model.layers}

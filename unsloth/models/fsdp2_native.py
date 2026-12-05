@@ -796,13 +796,18 @@ def _gguf_packed_codes(model):
 
 
 def _float8_packed_codes(model):
-    """Frozen plain float8 weights (transformers' fine-grained FP8: FP8Linear / FP8Experts codes, e.g. a
-    pre-quantized Qwen/Qwen4-35B-A3B-FP8): gathered byte for byte like GGUF blocks, their float32 block scales
-    stay replicated. torchao's Float8Tensor reports its high precision dtype and is not one of them."""
+    """Frozen float8 codes of transformers' fine-grained FP8 (FP8Linear / FP8Experts). Not e8m0 scales, nor
+    float8 scales beside integer codes (NVFP4 / MXFP4: not auto-sharded). torchao's Float8Tensor reports its high
+    precision dtype."""
+    codes = [t for t in _FLOAT8 if t != getattr(torch, "float8_e8m0fnu", None)]
     found = set()
-    for p in model.parameters():
-        if p.dtype in _FLOAT8 and not p.requires_grad and type(p).__name__ != "DTensor":
-            found.add(p)
+    for module in model.modules():
+        params = [p for p in module._parameters.values() if p is not None]
+        if any(not (p.is_floating_point() or p.is_complex()) for p in params):
+            continue
+        for p in params:
+            if p.dtype in codes and not p.requires_grad and type(p).__name__ != "DTensor":
+                found.add(p)
     return found
 
 
@@ -877,9 +882,7 @@ def _gguf_replicated_need_bytes(
         if getattr(module, "_unsloth_gguf_packed_linear", False) is True:
             dequant = max(dequant, module.in_features * module.out_features)
     for p in gguf:
-        if (
-            p.dtype in _FLOAT8 and p.dim() >= 2
-        ):  # one dequantized FP8 weight (an expert's, for a stack)
+        if p.dtype in _FLOAT8 and p.dim() >= 2:  # per expert for a stack
             dequant = max(dequant, p.shape[-1] * p.shape[-2])
     return static + 2 * 2 * dequant + _activation_bytes_estimate(model)
 
