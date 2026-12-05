@@ -4180,7 +4180,6 @@ def _run_validate_prebuilt_choice(
     monkeypatch.setattr(src, "preflight_macos_installed_binaries", lambda *a, **k: None)
     monkeypatch.setattr(src, "ensure_repo_shape", lambda *a, **k: None)
     monkeypatch.setattr(src, "write_prebuilt_metadata", lambda *a, **k: None)
-    # The fake bundle never runs: its GPU listing is stubbed like the other heavy steps.
     monkeypatch.setattr(src, "bundle_lists_vulkan_device", lambda *a, **k: True)
     monkeypatch.setattr(
         src,
@@ -4370,8 +4369,6 @@ def _run_gpu_device_gate(
     install_kind,
     listing = None,
 ):
-    """validate_prebuilt_choice on a stubbed GPU install. `listing` replaces
-    bundle_lists_vulkan_device (None keeps the real --list-devices probe); returns its calls."""
     src = INSTALL_LLAMA_PREBUILT
     server_path = tmp_path / "install" / "build" / "bin" / "llama-server"
     calls = []
@@ -4474,8 +4471,6 @@ def test_windows_cuda_bundle_that_lists_no_gpu_falls_back(tmp_path, monkeypatch)
 
 
 def test_windows_cuda_bundle_without_a_runtime_is_left_to_the_wheel_step(tmp_path, monkeypatch):
-    """Published Windows CUDA bundles ship no cudart; chat-only hosts get it from
-    ensure_cuda_runtime_wheels after the install, so the listing must not reject them first."""
     monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "windows_runtime_dirs", lambda: [])
     calls = _run_gpu_device_gate(
         monkeypatch,
@@ -4504,11 +4499,9 @@ def test_gpu_bundle_that_lists_its_gpu_is_kept_and_checked_once(tmp_path, monkey
 @pytest.mark.parametrize(
     "install_kind, host_kwargs",
     [
-        # No usable NVIDIA GPU (masked by CUDA_VISIBLE_DEVICES, or none): nothing to list.
         ("linux-cuda", dict(has_physical_nvidia = True, has_usable_nvidia = False)),
         # ROCm bundles are not checked yet (no real-host evidence for the probe environment).
         ("linux-rocm", dict(has_rocm = True)),
-        # CPU and Vulkan bundles keep their own rules.
         ("linux-cpu", _NVIDIA_HOST),
         ("linux-vulkan", _NVIDIA_HOST),
     ],
@@ -4528,8 +4521,7 @@ def test_gpu_device_gate_skips_hosts_and_bundles_it_does_not_cover(
 
 
 def _fake_dlopen_server(tmp_path: Path) -> Path:
-    """A llama-server that, like a GGML_BACKEND_DL build, lists CUDA0 only when libcudart.so.12
-    is on LD_LIBRARY_PATH (the CUDA backend dlopens it) and otherwise lists no device."""
+    """A llama-server that, like a GGML_BACKEND_DL build, lists CUDA0 only when libcudart.so.12 is on LD_LIBRARY_PATH."""
     server = tmp_path / "install" / "build" / "bin" / "llama-server"
     server.parent.mkdir(parents = True, exist_ok = True)
     server.write_text(
@@ -4546,7 +4538,6 @@ def _fake_dlopen_server(tmp_path: Path) -> Path:
 
 
 def _pip_cuda12_runtime(tmp_path: Path) -> Path:
-    """nvidia/*/lib dirs as the CUDA 12 runtime and cuBLAS pip wheels lay them out."""
     site_dir = tmp_path / "site-packages"
     for sub, names in (
         ("cuda_runtime", ("libcudart.so.12",)),
@@ -4561,8 +4552,6 @@ def _pip_cuda12_runtime(tmp_path: Path) -> Path:
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "fake server is a POSIX shell script")
 def test_cuda_bundle_whose_backend_cannot_load_falls_back(tmp_path, monkeypatch):
-    """No libcudart.so.12 anywhere: the CUDA backend cannot be dlopened and the server would run
-    on CPU. Before this check the install was kept; now it falls back."""
     _fake_dlopen_server(tmp_path)
     src = INSTALL_LLAMA_PREBUILT
     monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
@@ -4578,9 +4567,6 @@ def test_cuda_bundle_whose_backend_cannot_load_falls_back(tmp_path, monkeypatch)
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "fake server is a POSIX shell script")
 def test_cuda_bundle_with_the_runtime_in_pip_wheels_is_kept(tmp_path, monkeypatch):
-    """The usual Studio host: libcudart / libcublas only in the venv's nvidia wheels. The server
-    binary itself needs none of them (ldd finds nothing missing), so the probe must add the
-    runtime-line dirs the selection found, or every such host would fall back."""
     _fake_dlopen_server(tmp_path)
     site_dir = _pip_cuda12_runtime(tmp_path)
     src = INSTALL_LLAMA_PREBUILT

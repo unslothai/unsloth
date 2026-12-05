@@ -9251,7 +9251,6 @@ _CUDA_DEVICE_INSTALL_KINDS = frozenset(
 def _listed_gpu_device_check(
     install_kind: str, host: HostInfo, server_path: Path, runtime_line: str | None
 ) -> "tuple[str, re.Pattern[str]] | None":
-    """(label, --list-devices pattern) a CUDA bundle must match on a host with a usable NVIDIA GPU, else None."""
     if install_kind not in _CUDA_DEVICE_INSTALL_KINDS or not host.has_usable_nvidia:
         return None
     # Windows bundles without cudart get it from ensure_cuda_runtime_wheels after the install.
