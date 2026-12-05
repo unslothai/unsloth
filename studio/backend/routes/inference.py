@@ -6523,6 +6523,18 @@ def _thread_has_conversation_archive(thread_id) -> bool:
         return False
 
 
+def _thread_may_archive(payload) -> bool:
+    """Whether a trim this request asks for would archive turns for this saved thread."""
+    thread_id = getattr(payload, "thread_id", None)
+    if not thread_id or _rolling_context_policy(payload) is None:
+        return False
+    try:
+        from core.rag import conversation_archive
+        return conversation_archive.can_archive(str(thread_id))
+    except Exception:
+        return False
+
+
 def _as_plain_messages(messages):
     """Request messages as plain dicts, whatever shape the route received them in."""
     if not messages:
@@ -6714,10 +6726,13 @@ async def _select_request_tools(
     # Drop the RAG tool without a scope: nothing to search over.
     if not payload.rag_scope:
         tools = [t for t in tools if t["function"]["name"] != "search_knowledge_base"]
-    # Offer search_conversation only once this thread has an archive, regardless of allowlist.
+    # Regardless of allowlist. Offered from the first turn of a chat a trim could archive: added
+    # mid-chat it changes the tools block near the top of the prompt, so the whole chat is re-read.
     has_archive = _thread_has_conversation_archive(getattr(payload, "thread_id", None))
     tools = [t for t in tools if t["function"]["name"] != "search_conversation"]
-    if has_archive and (tools_on or (checkpoint_fitted and _checkpoint_needs_search(payload))):
+    if (tools_on and (has_archive or _thread_may_archive(payload))) or (
+        has_archive and checkpoint_fitted and _checkpoint_needs_search(payload)
+    ):
         tools = tools + [t for t in ALL_TOOLS if t["function"]["name"] == "search_conversation"]
         if not tools_on:
             # After a reset, offer search_conversation ALONE: models guess tool names in big catalogs.
@@ -6810,7 +6825,7 @@ def _tools_for_search_images(tools: list[dict]) -> list[dict]:
 
 
 _COMPACTED_SESSION_NUDGE = (
-    "This conversation is long, so older turns have been removed from your context. "
+    "When this conversation gets long, older turns are removed from your context. "
     "The relevant ones are retrieved and shown to you automatically when that happens. "
     "If the user refers to something you cannot see, call search_conversation before "
     "answering. Never tell the user you have no record of an earlier turn, and never "
@@ -33070,8 +33085,8 @@ async def _proxy_to_external_provider(
             user_folder = await _tools_run_in_user_folder(payload, external_studio_tools),
             full_access_only = True,
         )
-        # The compaction nudge is not part of the general nudge: once the thread has an archive
-        # the catalogue carries search_conversation, and without this the model is never told
+        # The compaction nudge is not part of the general nudge: when the catalogue carries
+        # search_conversation, without this the model is never told
         # that turns it cannot see exist, so it answers that it has no record of them. Not when
         # no call can happen: the loop withdraws the catalogue and inline recall still runs.
         if not _tool_calls_are_disabled(payload):
