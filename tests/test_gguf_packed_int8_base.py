@@ -68,6 +68,9 @@ def fake(monkeypatch):
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8", True)
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
     monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: None)
+    monkeypatch.delenv("UNSLOTH_GGUF_LORA_INT8", raising = False)
+    # The stand-in models have no fused LoRA modules: every LoRA base counts as a fused-kernel caller.
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: None)
     # CPU tensors stand in for CUDA ones
     monkeypatch.setattr(
         gp.GgufInt8PackedState,
@@ -79,10 +82,11 @@ def fake(monkeypatch):
     return k
 
 
-def test_state_class_follows_the_switch(monkeypatch, fake):
+def test_state_class_follows_the_prepared_flag(fake):
+    # The switch applies when preparing (prepare_gguf_int8); a layer runs int8 only once accepted there.
     m = _packed_linear()
     assert type(m.mxfp4_quant_state()) is gp.GgufInt8PackedState
-    monkeypatch.setattr(gp, "_GGUF_LORA_INT8", False)
+    m.__dict__["_unsloth_gguf_int8_ok"] = False
     assert type(m.mxfp4_quant_state()) is gp.GgufPackedState
 
 
@@ -412,3 +416,63 @@ def test_auto_classes(monkeypatch, capability, geforce, ok):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
     monkeypatch.setattr(float8_training, "_is_geforce", lambda index: geforce)
     assert gp._gguf_int8_auto_class_ok("cuda:0") is ok
+
+
+def test_only_fused_lora_bases_are_prepared(monkeypatch, fake):
+    bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 1
+    assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
+    assert fake.calls == ["quantize"]
+
+
+def test_fused_bases_follow_the_patched_modules():
+    from unsloth.models import llama
+
+    class _Proj(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.base_layer = nn.Linear(4, 4)
+
+    attn = nn.Module()
+    for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+        setattr(attn, name, _Proj())
+    attn.apply_qkv = llama.apply_lora_qkv  # QKV fused, O not
+    fused = gp._gguf_int8_fused_bases(nn.ModuleList([attn]))
+    assert fused == {
+        id(attn.q_proj.base_layer),
+        id(attn.k_proj.base_layer),
+        id(attn.v_proj.base_layer),
+    }
+
+
+def test_the_budget_honours_the_process_memory_cap(monkeypatch, fake, capsys):
+    from unsloth.models import _utils
+
+    base = _packed_linear(prepared = False)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    # The driver reports plenty free; the process cap leaves 1 MiB.
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: 1 << 20)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert "stays as is" in capsys.readouterr().out and fake.calls == []
+
+
+def test_auto_margin_is_a_quarter_of_the_capped_card(monkeypatch):
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device = None: types.SimpleNamespace(total_memory = 80 << 30),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda device = None: 0.5, raising = False
+    )
+    assert gp._gguf_int8_auto_margin("cuda:0") == 10 << 30
+
+
+def test_kill_switch_set_after_import(monkeypatch, fake):
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", True)  # the import-time default
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "0")
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert fake.calls == [] and "_unsloth_gguf_int8_ok" not in base.__dict__

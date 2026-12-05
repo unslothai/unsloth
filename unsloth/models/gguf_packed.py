@@ -959,20 +959,77 @@ def _gguf_int8_auto_class_ok(device):
         return False
 
 
-def _gguf_int8_auto_margin(device):
-    """Free GPU memory the automatic choice keeps beyond the codes: training still needs its activations, so
-    a quarter of the card, at least 4 GiB (an explicit UNSLOTH_GGUF_LORA_INT8=1 keeps 1 GiB)."""
+def _gguf_int8_live_mode():
+    """(may run int8, automatic), read when preparing: a UNSLOTH_GGUF_LORA_INT8 set after import counts."""
+    value = os.environ.get("UNSLOTH_GGUF_LORA_INT8")
+    if value is None:
+        return _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO
+    return _gguf_int8_mode(value)
+
+
+def _gguf_int8_capped_total(device):
+    """The card's memory under torch.cuda.set_per_process_memory_fraction (Studio caps its training worker)."""
     try:
         total = torch.cuda.get_device_properties(device).total_memory
     except Exception:
-        total = 0
-    return max(4 << 30, total // 4)
+        return 0
+    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+    try:
+        fraction = get_fraction(device) if get_fraction is not None else 1.0
+    except Exception:
+        fraction = 1.0
+    return int(total * min(fraction, 1.0))
+
+
+def _gguf_int8_usable_bytes(device):
+    """Bytes this process can still allocate on `device`, under its memory fraction; None if unknown."""
+    try:
+        from ._utils import usable_cuda_bytes
+        return usable_cuda_bytes(device)
+    except Exception:
+        pass
+    try:
+        return torch.cuda.mem_get_info(device)[0]
+    except Exception:
+        return None
+
+
+def _gguf_int8_auto_margin(device):
+    """Free GPU memory the automatic choice keeps beyond the codes: training still needs its activations, so
+    a quarter of the (capped) card, at least 4 GiB (an explicit UNSLOTH_GGUF_LORA_INT8=1 keeps 1 GiB)."""
+    return max(4 << 30, _gguf_int8_capped_total(device) // 4)
+
+
+def _gguf_int8_fused_bases(model):
+    """ids of the base Linears inside modules that got Unsloth's fused LoRA kernels (QKV, O, MLP): the only callers
+    of the int8 GEMMs (lora_first / dgrad / dgrad_accum). Anywhere else PEFT or a compiled forward runs the packed
+    layer itself and the codes would sit unused. None when the patcher is unavailable."""
+    try:
+        from . import llama as _llama
+    except Exception:
+        return None
+    groups = []
+    for module in model.modules():
+        if getattr(module, "apply_qkv", None) is _llama.apply_lora_qkv:
+            groups.append((module, ("q_proj", "k_proj", "v_proj")))
+        if getattr(module, "apply_o", None) is _llama.apply_lora_o:
+            groups.append((module, ("o_proj",)))
+        if _llama._fused_lora_mlp_slot(module) is not None:
+            groups.append((module, ("gate_proj", "up_proj", "down_proj")))
+    ids = set()
+    for module, names in groups:
+        for name in names:
+            proj = getattr(module, name, None)
+            base = getattr(proj, "base_layer", None)
+            if base is not None:
+                ids.add(id(base))
+    return ids
 
 
 def _gguf_int8_wanted(module):
     """Only layers prepare_gguf_int8 accepted (it checked the shape, device, block swap and free memory) run int8;
     a device move or densify turns a layer off until it runs again. Read only, so safe under tracing."""
-    return _GGUF_LORA_INT8 and module.__dict__.get("_unsloth_gguf_int8_ok") is True
+    return module.__dict__.get("_unsloth_gguf_int8_ok") is True
 
 
 def _gguf_int8_refusal(module):
@@ -1012,13 +1069,15 @@ def prepare_gguf_int8(model):
     """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes): with
     UNSLOTH_GGUF_LORA_INT8=1 on any GPU that runs the int8 kernels, unset or "auto" only on a measured GPU class and
     with room left to train. Skipped, with a message, when the codes do not fit. Returns the layer count."""
-    if not _GGUF_LORA_INT8 or model is None:
+    enabled, auto = _gguf_int8_live_mode()
+    if not enabled or model is None:
         return 0
     try:
         from .float8_training import _block_swapped_modules
         swapped = _block_swapped_modules(model)
     except Exception:
         swapped = set()
+    fused = _gguf_int8_fused_bases(model)
     bases = []
     for module in model.modules():
         base = module._modules.get("base_layer")
@@ -1027,14 +1086,19 @@ def prepare_gguf_int8(model):
             or base.__dict__.get("_unsloth_gguf_int8_ok") is not None
         ):
             continue
-        # A block-swapped layer's weight leaves the GPU between uses; int8 codes would stay there.
-        ok = id(base) not in swapped and _gguf_int8_refusal(base) is None
+        # A block-swapped layer's weight leaves the GPU between uses; int8 codes would stay there. Only the fused
+        # LoRA kernels read the codes: elsewhere they would only take memory.
+        ok = (
+            id(base) not in swapped
+            and (fused is None or id(base) in fused)
+            and _gguf_int8_refusal(base) is None
+        )
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
         if ok:
             bases.append(base)
     if not bases:
         return 0
-    if _GGUF_LORA_INT8_AUTO:
+    if auto:
         measured = []
         for base in bases:
             if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device):
@@ -1054,14 +1118,11 @@ def prepare_gguf_int8(model):
         transient = in_features * (2 * out_features + 12 * min(out_features, 4096))
         peak[device] = max(peak.get(device, 0), transient)
     for device, nbytes in need.items():
-        try:
-            free = torch.cuda.mem_get_info(device)[0]
-        except Exception:
-            free = None
-        margin = _gguf_int8_auto_margin(device) if _GGUF_LORA_INT8_AUTO else _GGUF_INT8_VRAM_MARGIN
+        free = _gguf_int8_usable_bytes(device)
+        margin = _gguf_int8_auto_margin(device) if auto else _GGUF_INT8_VRAM_MARGIN
         if free is None or free < nbytes + peak[device] + margin:
             have = "unknown" if free is None else f"{free / 2**30:.1f} GiB"
-            if _GGUF_LORA_INT8_AUTO:
+            if auto:
                 print(
                     f"Unsloth: the int8 GGUF LoRA base would need {nbytes / 2**30:.1f} GiB more on {device} and "
                     f"{margin / 2**30:.0f} GiB left to train ({have} free): the packed GGUF base stays as is "
@@ -1086,7 +1147,7 @@ def prepare_gguf_int8(model):
         )
         return 0
     total = sum(need.values())
-    if _GGUF_LORA_INT8_AUTO:
+    if auto:
         print(
             f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB), "
             "measured 1.3-1.7x faster training (L4, RTX 4090, RTX 3090). UNSLOTH_GGUF_LORA_INT8=0 keeps the "
