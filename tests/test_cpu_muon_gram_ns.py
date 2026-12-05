@@ -103,9 +103,9 @@ def test_optimizer_step_uses_gram_on_cpu(monkeypatch):
 def test_cpu_ns_dtype_follows_amx(monkeypatch):
     cpu = torch.device("cpu")
     monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS", raising = False)
-    for amx, want in ((True, torch.bfloat16), (False, torch.float32)):
+    for fast, want in ((True, torch.bfloat16), (False, torch.float32)):
         monkeypatch.setattr(muon, "_CPU_BF16_MATMUL", None)
-        monkeypatch.setattr(torch.cpu, "_is_amx_tile_supported", lambda amx = amx: amx, raising = False)
+        monkeypatch.setattr(muon, "_detect_cpu_bf16_matmul", lambda fast = fast: fast)
         assert muon._ns_dtype(cpu, None) == want
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "0")
     assert muon._ns_dtype(cpu, None) == torch.float32
@@ -113,3 +113,17 @@ def test_cpu_ns_dtype_follows_amx(monkeypatch):
     assert muon._ns_dtype(cpu, None) == torch.bfloat16
     # An explicit ns_dtype always wins.
     assert muon._ns_dtype(cpu, torch.float32) == torch.float32
+
+
+def test_cpu_bf16_detection(monkeypatch):
+    import platform
+    import sys
+
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    for amx in (True, False):
+        monkeypatch.setattr(torch.cpu, "_is_amx_tile_supported", lambda amx = amx: amx, raising = False)
+        assert muon._detect_cpu_bf16_matmul() is amx
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    for plat in ("darwin", "win32"):
+        monkeypatch.setattr(sys, "platform", plat)
+        assert muon._detect_cpu_bf16_matmul() is False

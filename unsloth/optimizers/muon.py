@@ -217,19 +217,37 @@ def _per_matrix_device(device):
 _CPU_BF16_MATMUL = None
 
 
+def _detect_cpu_bf16_matmul():
+    import platform
+    import sys
+
+    machine = platform.machine().lower()
+    if machine in ("aarch64", "arm64"):
+        # Linux on Arm with the BF16 extension (Neoverse N2 / V-series: oneDNN bfloat16 GEMM 4x float32).
+        # Windows and macOS on Arm stay float32: their bfloat16 CPU matmuls ran 15x to 60x slower.
+        if not sys.platform.startswith("linux"):
+            return False
+        try:
+            with open("/proc/cpuinfo") as f:
+                return any(line.startswith("Features") and "bf16" in line.split() for line in f)
+        except OSError:
+            return False
+    try:
+        return bool(torch.cpu._is_amx_tile_supported())
+    except Exception:
+        return False
+
+
 def _cpu_bf16_matmul():
-    # AMX tiles run bfloat16 GEMMs several times faster than float32 (Xeon 6975P: 3.0 vs 0.41 TFLOPS); elsewhere
-    # CPU bfloat16 matmuls are slower than float32, so Newton-Schulz stays float32.
+    # Newton-Schulz runs in bfloat16 (the GPU default) only where CPU bfloat16 GEMMs beat float32: Intel AMX
+    # (Xeon 6975P: 3.0 vs 0.41 TFLOPS) and Linux Arm with BF16. Elsewhere float32.
     # UNSLOTH_CPU_MUON_BF16_NS=1 forces bfloat16, =0 forces float32.
     global _CPU_BF16_MATMUL
     flag = os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "")
     if flag in ("0", "1"):
         return flag == "1"
     if _CPU_BF16_MATMUL is None:
-        try:
-            _CPU_BF16_MATMUL = bool(torch.cpu._is_amx_tile_supported())
-        except Exception:
-            _CPU_BF16_MATMUL = False
+        _CPU_BF16_MATMUL = _detect_cpu_bf16_matmul()
     return _CPU_BF16_MATMUL
 
 
