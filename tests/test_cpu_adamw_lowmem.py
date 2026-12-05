@@ -84,6 +84,21 @@ def test_variance_decays_like_float32(monkeypatch, fmt):
     assert abs(_values(L, v, False).mean().item() - 0.999**steps) < 2e-3
 
 
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_q8_first_moment_reaches_both_endpoints(sign):
+    """A constant gradient holds its block's absmax: the stored first moment reaches it whatever its sign (without
+    a -1 code, a negative one shrank to -0.934)."""
+    L = _load()
+    n = L.BLOCK
+    w = torch.zeros(n, dtype = torch.bfloat16)
+    m, v = L.q8_state(n), L.q8_state(n)
+    g = torch.full((n,), sign, dtype = torch.bfloat16)
+    step = torch.zeros(())
+    for _ in range(200):
+        L.adamw_lowmem_step_(w, g, m, v, step, 0, 1e-6, 0.9, 0.999, 1e-8, 0.0, 3407)
+    assert abs(L.q8_dequantize(*m, True).mean().item() - sign) < 1e-3
+
+
 def test_quiet_q8_elements_decay_beside_an_active_one():
     """One element per block keeps the absmax at 1.0: the others' 0.1% decay per step is under half a code step,
     so nearest codes froze them (0.497 after 300 steps); bracketing codes chosen stochastically decay them."""

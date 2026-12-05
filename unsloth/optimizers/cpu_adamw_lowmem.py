@@ -59,6 +59,9 @@ def _map(signed):
     entry = _MAPS.get(signed)
     if entry is None:
         code = _dynamic_map(signed)
+        if signed:
+            # bitsandbytes' map has +1 but not -1: a negative absmax element would shrink to -0.993 every step.
+            code[0] = -1.0
         entry = _MAPS[signed] = (code, (code[1:] + code[:-1]) * 0.5)
     return entry
 
