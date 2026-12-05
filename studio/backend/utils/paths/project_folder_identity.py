@@ -82,3 +82,27 @@ def project_working_folder_apfs_identity(path: str, device_inode: tuple[int, int
     except (AttributeError, OSError):
         return None
     return None
+
+
+def _linux_folder_identity(path: str, device_inode: tuple[int, int]) -> str | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            st = os.fstat(fd)
+            if (st.st_dev, st.st_ino) != device_inode:
+                return None
+            # ext4 and Btrfs derive this from the filesystem UUID (Btrfs adds the subvolume).
+            fsid = os.fstatvfs(fd).f_fsid
+        finally:
+            os.close(fd)
+    except (AttributeError, OSError):
+        return None
+    return f"fsid:{fsid:x}:{st.st_ino}" if fsid else None
+
+
+def project_working_folder_stable_identity(path: str, device_inode: tuple[int, int]) -> str | None:
+    return project_working_folder_apfs_identity(path, device_inode) or _linux_folder_identity(
+        path, device_inode
+    )

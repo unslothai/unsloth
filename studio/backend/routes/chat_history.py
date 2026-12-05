@@ -42,7 +42,7 @@ from loggers import get_logger
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
 from utils.account_context import is_owner_context, via_api_key_context
-from utils.paths.project_folder_identity import project_working_folder_apfs_identity
+from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
     ChatForkActiveGenerationError,
@@ -1514,7 +1514,7 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
             existing = find_chat_project_by_working_folder(working_folder[0])
             if existing is not None:
                 path, identity = working_folder
-                apfs_identity = project_working_folder_apfs_identity(path, identity)
+                apfs_identity = project_working_folder_stable_identity(path, identity)
                 saved_apfs_identity = existing.get("workingFolderApfsIdentity")
                 if apfs_identity != saved_apfs_identity or (
                     apfs_identity is None

@@ -44,7 +44,7 @@ from utils.paths import (
 from utils.paths.external_media import is_linux_run_media_path, is_local_filesystem_root
 from utils.paths import path_utils as _path_utils
 from utils.paths.path_utils import macos_volume_ignores_case
-from utils.paths.project_folder_identity import project_working_folder_apfs_identity
+from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.paths.scan_folder_health import is_readable_dir
 from utils.paths.sensitive import (
     contains_sensitive_path_component as _shared_contains_sensitive_path_component,
@@ -3561,7 +3561,7 @@ class ProjectWorkingFolderConflictError(ValueError):
 
 def _working_folder_identities(path: str, device_inode: tuple[int, int]) -> tuple[str, str | None]:
     identity = f"{device_inode[0]}:{device_inode[1]}"
-    apfs_identity = project_working_folder_apfs_identity(path, device_inode)
+    apfs_identity = project_working_folder_stable_identity(path, device_inode)
     # A selection saved by an older build changes the anchor and retires the APFS identity.
     return identity, f"{identity}|{apfs_identity}" if apfs_identity else None
 
@@ -3723,7 +3723,7 @@ def _working_folder_state(project: Optional[dict]) -> tuple[Optional[str], Optio
     identity = (project or {}).get("workingFolderIdentity")
     apfs_identity = (project or {}).get("workingFolderApfsIdentity")
     if apfs_identity:
-        if apfs_identity != project_working_folder_apfs_identity(path, (st.st_dev, st.st_ino)):
+        if apfs_identity != project_working_folder_stable_identity(path, (st.st_dev, st.st_ino)):
             return "replaced", None
     elif identity and identity != f"{st.st_dev}:{st.st_ino}":
         return "replaced", None
