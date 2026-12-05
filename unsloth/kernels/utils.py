@@ -2776,7 +2776,6 @@ def matmul_lora(
         A, B = A.t(), B.t()
         if XA is None:
             XA = torch_matmul(X, A.to(dtype))
-        # addmm_ is not autocast: XA (autocast dtype) and B follow out.
-        out = addmm_(out, XA.to(out.dtype), B.to(out.dtype), alpha = s)
+        out = addmm_(out, XA, B.to(dtype), alpha = s)
 
     return out.view(batch, seq_len, -1) if reshape else out
