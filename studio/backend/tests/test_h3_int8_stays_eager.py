@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 int8 LoRA trains eager: the trainer quantizes with torchao weight-only int8, which cannot trace.
-
-``_should_compile`` answers True for int8 because the DiT trainer builds the traceable W8A8 base by default; the H3
-trainer never does, so asking it wrapped every block over an untraceable Int8Tensor and reported compiled=True for a
-run that fell back to eager at step 1.
-"""
+"""MiniMax-H3 int8 LoRA trains eager: its torchao weight-only base cannot trace, unlike the DiT W8A8 base."""
 
 import random
 import sys

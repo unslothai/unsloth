@@ -832,9 +832,7 @@ def _prepare_h3_conditioning(
 
 
 def _compile_h3_transformer(transformer, cfg, device, on_event, base_precision) -> bool:
-    """Regional compile of the denoiser; dynamic=True keeps one graph per block across caption lengths.
-    int8 stays eager: this trainer quantizes with torchao weight-only int8 (``_int8_quantize_base``), which cannot trace
-    in training, while ``_should_compile`` answers for the W8A8 base the DiT trainer builds instead."""
+    """int8 stays eager: this base is torchao weight-only (cannot trace); ``_should_compile`` answers for DiT's W8A8."""
     if base_precision == "int8":
         return False
     from core.training.diffusion_dit_trainer import _maybe_compile_transformer
