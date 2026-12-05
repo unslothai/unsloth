@@ -76,8 +76,7 @@ def test_old_triton_gemv_declines_bf16_scales_below_sm80(N, monkeypatch):
 
 @pytest.mark.parametrize("force", [None, "1"])
 def test_old_triton_fused_route_declines_below_sm80(N, monkeypatch, force):
-    # Triton < 3.4 cannot assemble the fused kernels for sm75 (bf16 scales on 3.2, any scale on 3.3), also when
-    # UNSLOTH_NVFP4_FUSED=1 forces the route; the dense decode runs instead. sm80+ and newer Triton keep it.
+    # Forced (UNSLOTH_NVFP4_FUSED=1) or not.
     monkeypatch.setattr(N, "_IS_HIP", False)
     monkeypatch.setattr(N, "_fused_env", lambda: (force, 64))
     A = torch.zeros((1, 64), dtype = torch.float16, device = "meta")

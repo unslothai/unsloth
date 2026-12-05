@@ -49,7 +49,6 @@ def _operands():
     ],
 )
 def test_launch_refused_before_running_keeps_the_previous_route(N, monkeypatch, message):
-    # The kernel never ran and the context is healthy: fall back for this tile, as a Triton compile error does.
     monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", _launch_raising(message))
     assert N._nvfp4_matmul_fwd_gemv(*_operands()) is None
     assert len(N._GEMV_BROKEN) == 1

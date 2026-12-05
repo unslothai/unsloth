@@ -299,8 +299,7 @@ def test_bf16_linear_matches_the_fp64_oracle_on_every_gpu(N, live_env, monkeypat
 
 
 def test_launch_refused_by_the_driver_falls_back_to_main_route(N, live_env, monkeypatch):
-    # CUDA error 701 (Triton formats it as "Triton Error [CUDA]: ...") refuses the launch: nothing ran, so the call
-    # keeps main's route for this tile instead of raising.
+    # CUDA 701 refuses the launch before anything ran: keep main's route for this tile.
     packed, scale, gs = _random_nvfp4(128, 256)
     X = torch.randn(2, 256, device = "cuda", dtype = torch.float16)
     real = N._nvfp4_gemv_rows_kernel

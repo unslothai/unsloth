@@ -581,8 +581,7 @@ def _fused_ok(
         return False
     if A.dtype == torch.bfloat16 and _device_capability(index) < (8, 0):
         return False
-    # Below sm80 the fused kernels do not assemble on Triton < 3.4 (3.2: bf16 scale conversions; 3.3: "Unsupported
-    # conversion from f16 to f16", fp32 scales included), forced route too: the dense decode runs instead.
+    # Triton < 3.4 cannot assemble the fused kernels for sm75 (3.3: "Unsupported conversion from f16 to f16").
     if _FUSED_OLD_TRITON and _device_capability(index) < (8, 0):
         return False
     return (
@@ -838,8 +837,7 @@ def _gemv_config(M, device):
     return ROWS, BN, BK, warps
 
 
-# Driver refusals before the kernel runs (CUDA errors 701, 209, 218, 222): nothing ran and the context is fine, so they
-# keep main's route like a Triton compile / resource error.
+# CUDA 701, 209, 218, 222: refused before the kernel ran, context healthy, so fall back like a compile error.
 _GEMV_LAUNCH_REFUSED = (
     "too many resources requested for launch",
     "no kernel image is available",
