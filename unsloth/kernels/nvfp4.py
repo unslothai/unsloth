@@ -581,9 +581,9 @@ def _fused_ok(
         return False
     if A.dtype == torch.bfloat16 and _device_capability(index) < (8, 0):
         return False
-    # Triton < 3.3 cannot assemble the fused kernels' bf16 scale conversions for sm75 (forced route included); the
-    # dense decode widens them.
-    if torch.bfloat16 in (scale.dtype, global_scale.dtype) and _old_triton_pre_sm80(A):
+    # Below sm80 the fused kernels do not assemble on Triton < 3.4 (3.2: bf16 scale conversions; 3.3: "Unsupported
+    # conversion from f16 to f16", fp32 scales included), forced route too: the dense decode runs instead.
+    if _FUSED_OLD_TRITON and _device_capability(index) < (8, 0):
         return False
     return (
         packed.device == A.device
@@ -824,6 +824,7 @@ _GEMV_CFG = {
 
 # Triton < 3.3 spills registers on the 4x4x512 tile (BK halved), which loses to main's route past 4 rows on T4.
 _GEMV_OLD_TRITON = tuple(int(v) for v in triton.__version__.split(".")[:2] if v.isdigit()) < (3, 3)
+_FUSED_OLD_TRITON = tuple(int(v) for v in triton.__version__.split(".")[:2] if v.isdigit()) < (3, 4)
 _GEMV_OLD_TRITON_MAX_ROWS = 4
 
 

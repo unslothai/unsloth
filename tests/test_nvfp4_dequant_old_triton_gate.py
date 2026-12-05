@@ -75,10 +75,9 @@ def test_old_triton_gemv_declines_bf16_scales_below_sm80(N, monkeypatch):
 
 
 @pytest.mark.parametrize("force", [None, "1"])
-def test_old_triton_fused_route_declines_bf16_scales_below_sm80(N, monkeypatch, force):
-    # The fused kernels read the scales directly (no fp32 widening): Triton < 3.3 cannot assemble bf16 for sm75, also
-    # when UNSLOTH_NVFP4_FUSED=1 forces the route. The dense decode widens them instead.
-    monkeypatch.setattr(N, "_device_capability", lambda index: (7, 5))
+def test_old_triton_fused_route_declines_below_sm80(N, monkeypatch, force):
+    # Triton < 3.4 cannot assemble the fused kernels for sm75 (bf16 scales on 3.2, any scale on 3.3), also when
+    # UNSLOTH_NVFP4_FUSED=1 forces the route; the dense decode runs instead. sm80+ and newer Triton keep it.
     monkeypatch.setattr(N, "_IS_HIP", False)
     monkeypatch.setattr(N, "_fused_env", lambda: (force, 64))
     A = torch.zeros((1, 64), dtype = torch.float16, device = "meta")
@@ -86,9 +85,18 @@ def test_old_triton_fused_route_declines_bf16_scales_below_sm80(N, monkeypatch, 
     monkeypatch.setattr(type(A), "get_device", lambda self: 0)
     packed = torch.zeros((64, 32), dtype = torch.uint8, device = "meta")
     fp32 = torch.ones((64, 4), device = "meta"), torch.ones(1, device = "meta")
-    assert N._fused_ok(A, packed, *fp32, inner = 64) is True
-    for scale, gs in ((fp32[0].bfloat16(), fp32[1]), (fp32[0], fp32[1].bfloat16())):
-        assert N._fused_ok(A, packed, scale, gs, inner = 64) is False
-        assert N._fused_ok(A, packed, scale, gs, inner = 64, dx = True) is False
-    monkeypatch.setattr(N, "_GEMV_OLD_TRITON", False)
-    assert N._fused_ok(A, packed, fp32[0].bfloat16(), fp32[1], inner = 64) is True
+    bf16 = fp32[0].bfloat16(), fp32[1]
+    for capability, old, want in (
+        ((7, 5), True, False),
+        ((7, 5), False, True),
+        ((8, 0), True, True),
+    ):
+        monkeypatch.setattr(N, "_device_capability", lambda index, c = capability: c)
+        monkeypatch.setattr(N, "_FUSED_OLD_TRITON", old, raising = False)
+        for scale, gs in (fp32, bf16):
+            assert N._fused_ok(A, packed, scale, gs, inner = 64) is want, (
+                capability,
+                old,
+                scale.dtype,
+            )
+            assert N._fused_ok(A, packed, scale, gs, inner = 64, dx = True) is want
