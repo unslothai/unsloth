@@ -1118,11 +1118,9 @@ def _fsdp2_cpu_offload_fit(model: dict, host: dict, gpus: list) -> Optional[dict
     sm = _sm(gpus) if any(g.get("sm") is not None for g in gpus) else host.get("sm")
     if host.get("device") != "rocm" and (sm is None or sm < 8):
         # No bfloat16: Core upcasts full fine-tuning weights to float32 (models/vision.py "Float16 full finetuning
-        # uses more memory"), so weights and gradients cost twice the 16-bit estimate.
-        weights = model.get("weights_gb")
-        if not isinstance(weights, (int, float)) or weights <= 0:
-            return None
-        states += 2 * weights / world
+        # uses more memory"), and the offloaded float32 blocks step on the host: Layer split measured 3.75 s/step vs
+        # about 450 s/step for FSDP2 + auto CPU offload (2x T4, a 2.5B full fine-tune).
+        return None
     free = min(g["free_gb"] for g in gpus)
     budget = _fsdp2_offload_fraction() * free
     held = states - budget

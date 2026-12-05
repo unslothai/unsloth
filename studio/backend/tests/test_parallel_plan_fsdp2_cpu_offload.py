@@ -94,16 +94,17 @@ def test_auto_plans_fsdp2_cpu_offload_when_shards_do_not_fit():
     assert plan["estimate"]["per_gpu_gb"]["fsdp2"] == pytest.approx(10.7), plan
 
 
-def test_float16_gpus_charge_float32_weights_and_gradients():
-    # No bfloat16 (T4): Core trains full fine-tuning in float32, so 2 x 7.5 GB more over 2 GPUs: 21.5 GB per GPU,
-    # 12.8 GB of it on host, so host RAM must hold 2 x (1.5 x 12.8 + 4) = 46.4 GB.
-    assert pp.plan({"parallel_mode": "auto"}, _host(ram = 40.0), _model(*_BIG))["mode"] == "fsdp2"
-    t4 = pp.plan({"parallel_mode": "auto"}, _host(ram = 40.0, sm = 7), _model(*_BIG))
+def test_gpus_without_bfloat16_keep_layer_split():
+    # T4: Core trains full fine-tuning in float32 there and the offloaded blocks step on the host, far slower
+    # than Layer split.
+    t4 = pp.plan({"parallel_mode": "auto"}, _host(ram = 512.0, sm = 7), _model(*_BIG))
     assert t4["mode"] == "layer_split" and t4["env"] == {}, t4
-    ok = pp.plan({"parallel_mode": "auto"}, _host(ram = 47.0, sm = 7), _model(*_BIG))
-    assert ok["mode"] == "fsdp2" and "12.8 GB per GPU in host RAM" in ok["reason"], ok
-    unknown = dict(_model(*_BIG), weights_gb = None)
-    assert pp.plan({"parallel_mode": "auto"}, _host(sm = 7), unknown)["mode"] == "layer_split"
+    unknown = pp.plan({"parallel_mode": "auto"}, _host(sm = None), _model(*_BIG))
+    assert unknown["mode"] == "layer_split", unknown
+    rocm = pp.plan({"parallel_mode": "auto"}, dict(_host(sm = None), device = "rocm"), _model(*_BIG))
+    assert rocm["mode"] == "fsdp2" and rocm["env"].get(_UNITS) == "auto", rocm
+    explicit = pp.plan({"parallel_mode": "fsdp2"}, _host(sm = 7), _model(*_BIG))
+    assert explicit["env"] == {"UNSLOTH_FSDP2_LAYOUT": "sharded"}, explicit
 
 
 def test_low_host_ram_keeps_layer_split():
