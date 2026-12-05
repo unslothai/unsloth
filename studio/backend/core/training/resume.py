@@ -265,11 +265,11 @@ def _inventory(path: Path) -> Optional[dict]:
         raw = path.read_text(encoding = "utf-8")
     except FileNotFoundError:
         return None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return {}
     try:
         value = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
+    except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
 

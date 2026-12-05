@@ -96,8 +96,9 @@ def test_a_lost_last_rank_is_refused_once_the_rank_set_is_recorded(tmp_path, dir
     assert resume.is_resume_checkpoint_valid(checkpoint)
 
 
-def test_an_unreadable_rank_set_is_refused(tmp_path):
+@pytest.mark.parametrize("content", [b"{not json", b"\xff\xfe\x00garbage"])
+def test_an_unreadable_rank_set_is_refused(tmp_path, content):
     checkpoint = _checkpoint(tmp_path)
     _rank_files(checkpoint, "unsloth_tp", [0, 1])
-    (checkpoint / "unsloth_tp" / "ranks.json").write_text("{not json")
+    (checkpoint / "unsloth_tp" / "ranks.json").write_bytes(content)
     assert not resume.is_resume_checkpoint_valid(checkpoint)
