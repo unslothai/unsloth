@@ -4831,7 +4831,7 @@ def test_the_branch_seed_scores_an_in_order_run_not_a_set(conn):
     assert conversation_archive._occurrences(positions, branch[2:4]) == [1, 2]
 
 
-@pytest.mark.parametrize("restated", [False, True])
+@pytest.mark.parametrize("restated", [False, True, "with_exchange"])
 @pytest.mark.parametrize("retry_sibling", [False, True])
 def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(
     conn, retry_sibling, restated
@@ -4849,6 +4849,10 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
     followup = {"role": "user", "content": "Implement that plan."}
     branch = [question, *first, call, result, answer, followup]
     fitted = [dict(question), dict(answer), followup] if restated else [question, answer, followup]
+    if restated == "with_exchange":
+        from core.inference.checkpoint import _restated
+        branch[4] = {**result, "content": "Deployment log. " + "x" * 2000}
+        fitted = [*(copy for _, copy in _restated(branch, (0, 3, 4, 5))), followup]
     _save_rows(THREAD, [(m["role"], m["content"], None) for m in fitted])
     if retry_sibling:
         studio_db.upsert_chat_message(
@@ -4878,6 +4882,7 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
     ]
     # A restated turn is archived whole by the reset itself, so there is no partial copy to keep.
     assert sum("Deployment log." in text for text in texts) == 1 + (retry_sibling and not restated)
+    assert not any("Output compacted" in text for text in texts)
     assert (
         "propose a plan"
         in conversation_archive.recall(THREAD, "Inspect", branch_messages = branch)[0]

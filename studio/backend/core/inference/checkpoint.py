@@ -591,15 +591,17 @@ def fit_checkpoint_context(
         tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
         settled = (projected, block, tokens, 0)
-        for size in range(1, len(spans) + 1):
-            candidate, candidate_block = _project(kept, spans[:size], with_block)
+        chosen: list[tuple[int, ...]] = []
+        # Each turn on its own: an oversized previous reply must not cost the screenshot its place.
+        for span in spans:
+            candidate, candidate_block = _project(kept, [*chosen, span], with_block)
             try:
                 candidate_tokens = count_tokens(candidate)
             except (RuntimeError, ValueError):
                 break
-            if not 0 < candidate_tokens <= line:
-                break
-            settled = (candidate, candidate_block, candidate_tokens, size)
+            if 0 < candidate_tokens <= line:
+                chosen.append(span)
+                settled = (candidate, candidate_block, candidate_tokens, len(chosen))
         return settled
 
     # Replay the epoch in force, only when the prompt does not already fit; else each resend resets.

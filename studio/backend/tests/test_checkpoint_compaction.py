@@ -3764,6 +3764,31 @@ def test_checkpoint_keeps_a_recent_screenshot_and_replays_it_with_the_saved_boun
     assert replayed[-1] is next_user
 
 
+def test_an_oversized_previous_reply_does_not_cost_the_screenshot_its_recap():
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("The depot sign.", payload = 2)
+    report = {"role": "assistant", "content": "Report. " + "z" * 3000}
+    followup = {"role": "user", "content": "What number was on the depot sign?"}
+    messages = [
+        image,
+        {"role": "assistant", "content": "Image received."},
+        *_thread()[1:],
+        {"role": "user", "content": "Write the full report."},
+        report,
+        followup,
+    ]
+
+    def priced_count(messages):
+        return count(messages_with_priced_images(messages, lambda _part: 35))
+
+    fitted, truncation = _fit(messages, count_tokens = priced_count)
+
+    assert truncation["checkpoint_started"] and truncation["kept_turns"] == 1
+    assert image in fitted and report not in fitted
+    assert fitted[-1] is followup
+
+
 def test_a_later_screenshot_does_not_move_the_saved_boundary():
     from core.inference import llama_cpp
     from core.inference.context_window import messages_with_priced_images

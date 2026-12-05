@@ -833,18 +833,32 @@ def _evicted_groups(
     def last_equal(message: dict, before: int) -> Optional[int]:
         return next((i for i in range(before - 1, -1, -1) if branch[i] == message), None)
 
-    for group in group_turns(evicted):
-        # Adjacent only once tool exchanges are dropped; archive the branch's answer.
+    groups = group_turns(evicted)
+    index = 0
+    while index < len(groups):
+        group = groups[index]
+        index += 1
+        pair = group
+        exchange = groups[index] if index < len(groups) else []
         if (
-            len(group) == 2
+            len(group) == 1
             and group[0].get("role") == "user"
-            and group[1].get("role") == "assistant"
+            and id(group[0]) not in positions
+            and exchange
+            and exchange[0].get("tool_calls")
+            and exchange[-1].get("role") == "assistant"
+            and not exchange[-1].get("tool_calls")
+            and id(exchange[-1]) not in positions
         ):
-            start, end = (positions.get(id(message)) for message in group)
+            # A recap's restated exchange is elided, so it must resolve to the original turn.
+            pair = [group[0], exchange[-1]]
+        # Adjacent only once tool exchanges are dropped; archive the branch's answer.
+        if len(pair) == 2 and pair[0].get("role") == "user" and pair[1].get("role") == "assistant":
+            start, end = (positions.get(id(message)) for message in pair)
             if start is None or end is None or end == start + 1:
                 # A compaction recap restates a tool turn's request and answer in copies.
-                end = last_equal(group[1], len(branch) if start is None else start)
-                start = None if end is None else last_equal(group[0], end)
+                end = last_equal(pair[1], len(branch) if start is None else start)
+                start = None if end is None else last_equal(pair[0], end)
                 if start is not None and any(
                     message.get("role") not in ("assistant", "tool")
                     for message in branch[start + 1 : end]
@@ -854,7 +868,9 @@ def _evicted_groups(
                 turn = group_turns(branch[start + 1 : end + 1])[-1]
                 if superseded is not None:
                     superseded.append((turn, turn[:-1]))
-                yield group[:1]
+                if pair is not group:
+                    index += 1
+                yield pair[:1]
                 yield turn
                 continue
         yield group
