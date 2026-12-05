@@ -3342,6 +3342,9 @@ def native_full_state_dict(
         state = get_model_state_dict(model, options = options)
     if writer_rank != 0:
         state = _gather_to_writer(state, writer_rank)
+    from .fsdp2_float8 import plain_float8_state
+
+    state = plain_float8_state(state)
     if not trainable_only:
         # The tables, read from their own files where the full state dict is (never gathered): the writer, or
         # every rank without cpu_offload (full_state_dict then returns the whole state everywhere).

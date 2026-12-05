@@ -12,6 +12,7 @@ __all__ = [
     "float8_shard_problem",
     "make_float8_shardable",
     "gather_full_float8",
+    "plain_float8_state",
 ]
 
 
@@ -325,3 +326,14 @@ def gather_full_float8(param, DTensor):
     full_scale = _full(scale)
     base = float8_tensor_class()
     return _make(base, full_codes, full_scale, _attrs(local), local.dtype)
+
+
+def plain_float8_state(state):
+    """Full state dict values as plain Float8Tensor: the subclass is defined lazily, so a pickle naming it fails to load."""
+    if _CLASS[0] is None:
+        return state
+    base = float8_tensor_class()
+    for k, v in state.items():
+        if isinstance(v, _CLASS[0]):
+            state[k] = _make(base, v.qdata, v.scale, _attrs(v), v.dtype)
+    return state

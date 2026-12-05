@@ -223,7 +223,9 @@ def _fsdp_sharded_case(
             v = state[n]
             codes, scale, _ = before[n]
             state_bitwise += int(
-                torch.equal(v.qdata.view(torch.uint8), codes) and torch.equal(v.scale, scale)
+                type(v).__name__ == "Float8Tensor"
+                and torch.equal(v.qdata.view(torch.uint8), codes)
+                and torch.equal(v.scale, scale)
             )
     return {
         "old_alive": old_alive,
