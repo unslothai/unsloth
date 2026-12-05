@@ -17072,7 +17072,7 @@ class LlamaCppBackend:
     def _vulkan_only_build_lists_no_gpu(
         binary: Optional[str] = None, env: Optional[Mapping[str, str]] = None
     ) -> bool:
-        """True when Vulkan is the build's only GPU backend and --list-devices ran cleanly and named no hardware GPU (none, or a software rasterizer): a CPU host for Auto sizing. A failed or unreadable probe, another GPU backend, or GGML_BACKEND_PATH / GGML_VK_VISIBLE_DEVICES answer False, so a transient probe failure on a real GPU keeps the unsized launch."""
+        """Vulkan-only build whose --list-devices names no hardware GPU: a CPU host for Auto sizing. A failed probe answers False, so a real GPU keeps the unsized launch."""
         binary = binary or LlamaCppBackend._find_llama_server_binary()
         if not binary:
             return False
@@ -31335,8 +31335,7 @@ class LlamaCppBackend:
 
                     elif (
                         not explicit_ctx
-                        # The paravirtual Metal pin rewrites Auto to manual/0 (Intel macOS VMs reach here, not the
-                        # Apple budget branch); without this they launched the native window, unsized to RAM.
+                        # The paravirtual Metal pin rewrites Auto to manual/0; Intel macOS VMs reach only this branch.
                         and (
                             gpu_memory_mode != "manual"
                             or (_paravirtual_cpu_forced and not _caller_owns_budget)
@@ -31345,8 +31344,6 @@ class LlamaCppBackend:
                         and (
                             _arch_gate_forced_cpu
                             or self._binary_ships_no_gpu_backend(binary)
-                            # A Vulkan build on a box whose Vulkan lists no hardware GPU (none, or llvmpipe)
-                            # is a CPU host: it launched the native window unsized (GitHub runners, 262144).
                             or self._vulkan_only_build_lists_no_gpu(binary)
                         )
                         and not (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
@@ -31388,9 +31385,7 @@ class LlamaCppBackend:
                             # Weights over budget come back unfitted at the requested size.
                             if model_size_fit >= _host_budget_mib * 1024 * 1024:
                                 effective_ctx = min(effective_ctx, _FIT_MIN_CTX)
-                            # Past the 65536 floor only while weights + KV + compute stay inside a share
-                            # of total RAM: small models get their native window (Qwen3.5-0.8B 262144 is
-                            # 3 GB of KV on a 16 GB runner), large ones keep the floor fitted above.
+                            # Past the 65536 floor only while weights + KV + compute fit a share of total RAM.
                             _host_total_mib = self._host_memory_capacity_mib()
                             if (
                                 self._can_estimate_kv()
