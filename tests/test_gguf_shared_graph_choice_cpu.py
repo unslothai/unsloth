@@ -136,7 +136,8 @@ def test_a_linear_built_on_cpu_shares_once_moved_to_cuda(monkeypatch):
     with FakeTensorMode(allow_non_fake_inputs = True):
         linear = _linear("Q4_K", 512, 256)
         assert linear._unsloth_gguf_shared is False
-        linear.to("cuda")
+        # Module._apply with a fake CUDA copy: CPU-only torch refuses .to("cuda") even on fake tensors.
+        linear._apply(lambda t: torch.empty_like(t, device = "cuda"))
         assert linear.weight_packed.is_cuda
         assert linear._unsloth_gguf_shared is True and linear._ggml_tag.is_cuda
         assert gp._shared_graph_args(linear) is not None
