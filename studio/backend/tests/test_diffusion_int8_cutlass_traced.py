@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A compiled (traced) sm75 fp16 no-bias native W8A8 Linear launches its GEMM through an opaque op, so the graph keeps
-the CUTLASS tile its race picked instead of cuBLAS ``_int_mm`` + an inductor epilogue (that path was eager only). The op
-is armed per Linear at load, only from a shipped verdict whose tiles pass the card's probe; any other shape keeps the
-stock graph and races at idle (stored, never armed from), never on a render. CPU: the trace runs on fake CUDA tensors; the card, the probe, the store and the kernel are stubbed."""
+"""Compiled sm75 fp16 no-bias native W8A8 Linears run CUTLASS through an opaque op only when armed at load from a
+shipped verdict (others keep _int_mm and race at idle). CPU: fake CUDA tensors; card, probe, store, kernel stubbed."""
 
 from __future__ import annotations
 
@@ -49,7 +47,6 @@ def _trace(
     rows = 1104,
     dtype = torch.float16,
 ):
-    """Graphs Dynamo builds for the layer's forward inside a (stubbed) compile session, on fake CUDA tensors."""
     monkeypatch.setattr(nq, "_thread_compiling", lambda: True)
     graphs = []
 
@@ -98,7 +95,7 @@ def test_the_op_passes_opcheck_on_cpu():
     ws = torch.rand(48, generator = g) * 0.002 + 1e-5
     try:
         want = cut.reference_native(xq, wq, xs.reshape(-1), ws, torch.float16)
-    except RuntimeError as exc:  # a CPU build without int8 _int_mm
+    except RuntimeError as exc:
         pytest.skip(str(exc))
     assert torch.equal(op(xq, xs, wq, ws), want)
     torch.library.opcheck(op, (xq, xs, wq, ws))
@@ -109,7 +106,7 @@ def test_a_compiled_forward_keeps_the_cutlass_op(monkeypatch):
     layer = _layer()
     layer._cut16_traced = True
     out, graphs, targets = _trace(layer, monkeypatch)
-    assert len(graphs) == 1  # fullgraph: no break
+    assert len(graphs) == 1
     assert cut._TRACED["op"] in targets
     assert torch._int_mm not in targets
     assert tuple(out.shape) == (1104, 128) and out.dtype == torch.float16
@@ -133,8 +130,6 @@ def test_bias_or_non_fp16_keeps_int_mm(monkeypatch, bias, dtype):
 
 
 class _Cuda:
-    """A CUDA-looking operand for the op's run-time body (shape and card only)."""
-
     is_cuda = True
     device = torch.device("cuda", 0)
 
@@ -196,7 +191,6 @@ _WON = {m: 2 for m in cut._NATIVE_RACE_M}
 
 @pytest.fixture
 def card(monkeypatch):
-    """An sm75 card, its probe, a shipped table, a local verdict store and an armed (image load) defer queue."""
     state = {
         "cap": (7, 5),
         "probed": (1, 2),
@@ -249,29 +243,25 @@ def _ship(
 
 def test_install_arms_only_linears_with_a_shipped_verdict(card):
     a, b, other = _layer(), _layer(), _layer()
-    other.weight_q = torch.zeros(64, 512, dtype = torch.int8)  # a shape nothing ships for
+    other.weight_q = torch.zeros(64, 512, dtype = torch.int8)
     _ship(card, 128, 512)
     dit = torch.nn.Sequential(a, b, other, torch.nn.Linear(4, 4))
     assert cut.install_traced(dit, device = torch.device("cuda", 0)) == 2
     assert a._cut16_traced and b._cut16_traced and not other._cut16_traced
     assert cut._NATIVE_PLAN[(0, 128, 512)] == _WON and (0, 64, 512) not in cut._NATIVE_PLAN
     assert cut.traced_enabled_for(0)
-    # the shape without one races at idle only, never promoted into back-to-back renders
     [(index, units, kw)] = card["scheduled"]
     assert index == 0 and len(units) == 1 and kw["drain"] is False and kw["promote_after"] == 0
     assert cut._NATIVE_DEFERRED == {(0, 64, 512): 7}
 
 
 def test_a_local_verdict_never_arms(card):
-    """A local idle race's verdict is stored, but arming from it would compile the armed graph on the next load where
-    the unarmed one was already cached (render 1 slower than main): only shipped verdicts arm."""
     card["local"][(0, 128, 512)] = dict(_WON)
     layer = _layer()
     assert cut.install_traced(torch.nn.Sequential(layer), device = torch.device("cuda", 0)) == 0
     assert layer._cut16_traced is False and not cut._NATIVE_PLAN and not cut._TRACED["cards"]
-    assert card["probes"] == 0  # no shipped verdict: no load-time probe either
+    assert card["probes"] == 0
     assert [len(u) for _i, u, _k in card["scheduled"]] == [1]
-    # a second install in the same process queues nothing twice
     cut.install_traced(torch.nn.Sequential(_layer()), device = torch.device("cuda", 0))
     assert len(card["scheduled"]) == 1
 
@@ -292,7 +282,7 @@ def test_outside_an_image_load_nothing_is_queued(card):
     layer = _layer()
     assert cut.install_traced(torch.nn.Sequential(layer), device = torch.device("cuda", 0)) == 0
     assert not card["scheduled"] and not cut._NATIVE_DEFERRED
-    _ship(card, 128, 512)  # a shipped verdict arms without the queue
+    _ship(card, 128, 512)
     assert cut.install_traced(torch.nn.Sequential(layer), device = torch.device("cuda", 0)) == 1
 
 
@@ -309,11 +299,10 @@ def test_shipped_verdicts_map_by_tile_geometry(monkeypatch):
     ]
     monkeypatch.setattr(cut, "tiles", lambda fam: tuple(real))
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: "Tesla T4")
-    assert set(t4) == {(12288, 4096), (4096, 12288)}  # only points stable across fresh T4 VMs ship
+    assert set(t4) == {(12288, 4096), (4096, 12288)}
     assert cut.shipped_native_verdict(0, (0, 12288, 4096)) == {4096: 4}
     assert cut.shipped_native_verdict(0, (0, 4096, 12288)) == {4096: 4}
     assert cut.shipped_native_verdict(0, (0, 4096, 4096)) is None
-    # another card, or a library whose tile table moved, matches nothing
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: "NVIDIA L4")
     assert cut.shipped_native_verdict(0, (0, 12288, 4096)) is None
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: "Tesla T4")
@@ -382,12 +371,11 @@ def test_the_idle_unit_races_a_stand_in_and_stores_the_verdict(monkeypatch):
     cut._NATIVE_DEFERRED[(0, 64, 512)] = 7
     assert cut._traced_defer_unit((0, 64, 512)) == 1
     assert raced == [((64, 512), torch.int8, torch.float16, False)] and not cut._NATIVE_DEFERRED
-    # cancelled meanwhile: nothing races
     assert cut._traced_defer_unit((0, 64, 512)) == 0 and len(raced) == 1
 
 
 def test_the_idle_unit_gives_way_to_a_render(monkeypatch):
-    """As the other idle units (#21548): a render arriving fires the unit's stop; the shape stays queued, nothing stored."""
+    """Gives way to a render as the other idle units do (#21548)."""
     from core.inference import diffusion_cuda_graph as cg
     from core.inference import diffusion_int8_cutlass_defer as defer
 
@@ -415,7 +403,7 @@ def test_the_idle_unit_gives_way_to_a_render(monkeypatch):
     def prepare(w, dt, bias):
         seen.append(getattr(cut._RACE_STOP, "fn", None))
         cut._NATIVE_PLAN[(0, 64, 512)] = {}
-        stop.fired = True  # a render arrived mid-race
+        stop.fired = True
 
     monkeypatch.setattr(cut, "native_prepare", prepare)
     cut._NATIVE_DEFERRED[(0, 64, 512)] = 7

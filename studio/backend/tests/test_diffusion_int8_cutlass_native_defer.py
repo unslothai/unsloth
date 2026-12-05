@@ -23,7 +23,6 @@ from core.inference import diffusion_int8_gemm as g8
 torch = pytest.importorskip("torch")
 
 _DEV = torch.device("cuda", 0)
-# one race per native row band; the large bands keep tile 2
 _TILES = {m: (2 if m >= 4096 else None) for m in cut._NATIVE_RACE_M}
 _P = len(cut._NATIVE_RACE_M)
 

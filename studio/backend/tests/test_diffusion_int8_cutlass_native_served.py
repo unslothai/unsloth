@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The sm75 native CUTLASS race (``native_prepare``) times its tiles against the path that serves when no tile does:
-the compiled GEMM + epilogue where the compiled linear runs (``native_mm``), the eager three-launch epilogue only
-where it does not. CPU only: the card, the probe and the race are stubbed."""
+"""sm75 native race baseline: compiled native_mm where it serves, else eager. CPU only: card, probe, race stubbed."""
 
 from __future__ import annotations
 
@@ -51,7 +49,7 @@ def env(monkeypatch):
     ):
         a = torch.zeros(m, w.shape[1], dtype = torch.int8)
         xs = torch.ones(m, dtype = xs_dt)
-        out = today(a, w, xs, ws, bias)  # the race's baseline, called as race() calls it
+        out = today(a, w, xs, ws, bias)
         raced.append((w.shape, m, tuple(out.shape), out.dtype))
         return {"tile": 2, "us": {}}
 
@@ -96,7 +94,6 @@ def test_the_race_times_the_compiled_path_where_it_serves(env, monkeypatch):
 
     monkeypatch.setattr(cut, "reference_native", eager)
     cut.native_prepare(_Wq(64, 32), torch.float16, False)
-    # one baseline call per race, with the [M, 1] fp32 row scales the compiled linear hands it
     assert calls == [((m, 32), (m, 1)) for m in cut._NATIVE_RACE_M]
     assert all(o == (m, 64) and d == torch.float16 for _s, m, o, d in raced)
     assert all(r["today"] == "compiled" for r in cut._NATIVE_RACES[(None, 64, 32)].values())
@@ -128,14 +125,12 @@ def test_a_verdict_against_the_eager_epilogue_never_serves_a_compiled_load(env, 
     )
     cut.native_prepare(_Wq(64, 32), torch.float16, False)
     assert len(raced) == len(cut._NATIVE_RACE_M)
-    # a fresh process where the compiled linear serves
     monkeypatch.setattr(cut, "_NATIVE_PLAN", {})
     del raced[:]
     _served(monkeypatch, True)
     cut.native_prepare(_Wq(64, 32), torch.float16, False)
     assert len(raced) == len(cut._NATIVE_RACE_M)
     assert len(table) == 2
-    # and the next compiled process reads its own verdict back
     monkeypatch.setattr(cut, "_NATIVE_PLAN", {})
     del raced[:]
     cut.native_prepare(_Wq(64, 32), torch.float16, False)
@@ -150,7 +145,7 @@ def test_native_mm_is_the_native_epilogue_bit_for_bit():
     ws = torch.rand(48, generator = g) * 0.002 + 1e-5
     try:
         want = cut.reference_native(a, w, xs, ws, torch.float16)
-    except RuntimeError as exc:  # a CPU build without int8 _int_mm
+    except RuntimeError as exc:
         pytest.skip(str(exc))
     got = cut.native_mm(a, xs.reshape(-1, 1), w, ws)
     assert got.dtype == torch.float16 and torch.equal(got, want)

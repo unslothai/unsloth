@@ -1086,7 +1086,6 @@ _RACE_SOURCES = {
         "pick",
         "_NATIVE_LARGE_M",
         "native_prepare",
-        # the path the native race times (the compiled epilogue where it serves)
         "_NATIVE_RACE_M",
         "native_served_kind",
         "_native_today",

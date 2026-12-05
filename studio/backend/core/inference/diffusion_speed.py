@@ -1505,14 +1505,14 @@ def _compile_repeated_blocks(
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "native int8 rotation + act quant", exc)
-        # sm75 fp16 native W8A8 Linears: arm the opaque CUTLASS op on their card before the compile traces them.
+        # arm the opaque CUTLASS op before the compile traces the Linears
         try:
             from .diffusion_int8_cutlass import install_traced as install_cutlass_traced
             moved = offload_active if denoiser_offloaded is None else bool(denoiser_offloaded)
             transformer._unsloth_cutlass_traced = install_cutlass_traced(
                 transformer, logger, device = onload_device if moved else None
             )
-        except Exception as exc:  # noqa: BLE001 - optimisation only
+        except Exception as exc:  # noqa: BLE001
             _warn(logger, "sm75 traced CUTLASS int8 GEMM", exc)
         # Patches run after the int8 GEMM swap; ConvRot sharing reads the swap's leftovers.
         _install_compile_patches(

@@ -446,8 +446,7 @@ def _fused_w8a8(device: Any = None) -> Optional[Callable[..., Any]]:
 
 
 def served_native_mm_ready(index: Any) -> bool:
-    """Whether card ``index``'s sm75 native calls that CUTLASS does not take run the compiled ``_w8a8_rows`` (inductor
-    available, not switched off, not failed there); reads state only, never compiles or raises."""
+    """Whether card index serves non-CUTLASS native calls compiled: reads state only, never compiles or raises."""
     try:
         if _FUSED_STATE["failed"] is not None or int8_fused_disabled():
             return False
@@ -468,8 +467,6 @@ def served_native_mm_ready(index: Any) -> bool:
 
 
 def served_native_mm(index: Any) -> Optional[Callable[..., Any]]:
-    """The compiled GEMM + epilogue (``diffusion_int8_cutlass.native_mm``) of what serves card ``index`` without
-    CUTLASS, else None."""
     try:
         import torch
 
@@ -823,7 +820,7 @@ def native_linear_class():
                 and _thread_compiling()
                 and getattr(self, "_cut16_traced", False)
             ):
-                # traced, armed at load from a stored verdict: an opaque op keeps the CUTLASS GEMM (the same bits)
+                # armed from a shipped verdict: an opaque op keeps the CUTLASS GEMM (same bits)
                 return cut16.traced_gemm(xq, x_scale, self.weight_q, w_scale)
             if (
                 self.bias is None

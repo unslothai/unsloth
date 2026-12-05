@@ -1083,8 +1083,7 @@ def race(
 
 
 def native_mm(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
-    """``_w8a8_rows``' GEMM + epilogue from its codes (fp32 [M, 1] / [N] scales), fp16 out: compiled, what an sm75
-    native call runs where no CUTLASS tile serves it (``diffusion_native_quant``), so the race baseline there."""
+    """GEMM + epilogue on codes (fp32 [M, 1] / [N] scales, fp16 out): compiled by native_quant as the race baseline."""
     import torch
 
     acc = torch._int_mm(xq, weight_q.t())
@@ -1097,18 +1096,14 @@ def native_mm(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
 _NATIVE_PLAN: dict = {}
 _NATIVE_RACES: dict = {}
 _NATIVE_LARGE_M = 1024
-# sm75 native race rows: the small race serves calls below ``_NATIVE_LARGE_M`` rows, the large race the rest.
 _NATIVE_RACE_M = _RACE_M
 
 
 def native_point(m: int) -> int:
-    """The race row count whose winner serves an ``m``-row sm75 native call."""
     return max(_NATIVE_RACE_M) if int(m) >= _NATIVE_LARGE_M else min(_NATIVE_RACE_M)
 
 
 def native_served_kind(index: Any) -> str:
-    """What serves an sm75 fp16 no-bias native call CUTLASS does not take: ``compiled`` (``_w8a8_rows``, one inductor
-    epilogue) or ``eager`` (the three-launch epilogue of ``reference_native``)."""
     try:
         from . import diffusion_native_quant as nq
         return "compiled" if nq.served_native_mm_ready(index) else "eager"
@@ -1117,9 +1112,7 @@ def native_served_kind(index: Any) -> str:
 
 
 def _native_today(index: Any) -> tuple:
-    """(kind, race baseline): the compiled GEMM + epilogue where it serves, else ``reference_native``."""
     import torch
-
     if native_served_kind(index) == "compiled":
         try:
             from . import diffusion_native_quant as nq
@@ -1304,8 +1297,7 @@ def native_cancel(owner: Any = None) -> None:
 
 
 def _native_cache_key(index: int, kind: Optional[str] = None) -> Optional[str]:
-    """The torchao plan's disk-cache key (card, toolchain, library, sources, timing mode) plus the native kind and the
-    path it raced (a verdict against the eager epilogue never serves a compiled load)."""
+    """Disk-cache key of the torchao plan + native kind: an eager-epilogue verdict never serves a compiled load."""
     from . import diffusion_int8_gemm as g8
 
     ckey = g8._cut_cache_key(index)
@@ -1400,12 +1392,10 @@ def native_gemm(xq: Any, weight_q: Any, x_scale: Any, w_scale: Any, tile: int) -
     )
 
 
-# Compiled forwards (a regional compile traces the Linear): sm75 fp16 no-bias native calls launch through an opaque op,
-# so the traced graph keeps the CUTLASS GEMM where it won instead of cuBLAS ``_int_mm`` + an inductor epilogue.
+# Opaque op so a compiled trace keeps the CUTLASS GEMM where it won, not cuBLAS ``_int_mm`` + an inductor epilogue.
 TRACED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_TRACED"
 _TRACED_OP = "unsloth_studio::i8_cutlass16_rt"
 _TRACED: dict = {"op": None, "op_error": None, "cards": {}}
-# op calls no tile served: (compiled native_mm, eager epilogue)
 _TRACED_FALLBACK = [0, 0]
 
 
@@ -1415,7 +1405,6 @@ def traced_disabled() -> bool:
 
 
 def _traced_fallback(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
-    """What the traced graph ran before: ``native_mm`` compiled (outside any capture), else its eager maths."""
     import torch
 
     if xq.is_cuda and not torch.cuda.is_current_stream_capturing():
@@ -1428,15 +1417,14 @@ def _traced_fallback(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
                 return out
         except torch.cuda.OutOfMemoryError:
             raise
-        except Exception:  # noqa: BLE001 - the same maths in eager below
+        except Exception:  # noqa: BLE001
             pass
     _TRACED_FALLBACK[1] += 1
     return native_mm(xq, x_scale, weight_q, w_scale)
 
 
 def _traced_run(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
-    """The op at graph run time: the plan's tile (stored before the load armed this shape), else the fallback. It
-    never races: an unarmed shape keeps ``_int_mm`` in the graph and races at idle (``install_traced``)."""
+    """The op at run time: the plan's tile, else the fallback; it never races (unarmed shapes keep _int_mm)."""
     import torch
 
     from . import diffusion_native_quant as nq
@@ -1450,13 +1438,12 @@ def _traced_run(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
                 return out
             except torch.cuda.OutOfMemoryError:
                 raise
-            except Exception:  # noqa: BLE001 - the fallback below
+            except Exception:  # noqa: BLE001
                 _NATIVE_PLAN.clear()
     return _traced_fallback(xq, x_scale, weight_q, w_scale)
 
 
 def traced_op() -> Any:
-    """The opaque op (registered once per process), None where it cannot register."""
     if _TRACED["op"] is not None or _TRACED["op_error"] is not None:
         return _TRACED["op"]
     with _LOCK:
@@ -1481,13 +1468,12 @@ def traced_op() -> Any:
                     return xq.new_empty((xq.shape[0], weight_q.shape[0]), dtype = torch.float16)
 
             _TRACED["op"] = getattr(getattr(torch.ops, ns), name).default
-        except Exception as exc:  # noqa: BLE001 - torch without custom_op: compiled graphs keep _int_mm
+        except Exception as exc:  # noqa: BLE001
             _TRACED["op_error"] = f"{type(exc).__name__}: {exc}"[:2000]
     return _TRACED["op"]
 
 
 def traced_enabled_for(index: Any) -> bool:
-    """Card ``index`` has Linears armed by ``install_traced`` this load."""
     return bool(_TRACED["cards"].get(index))
 
 
@@ -1495,16 +1481,12 @@ def traced_gemm(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
     return _TRACED["op"](xq, x_scale, weight_q, w_scale)
 
 
-# Shipped sm75 native verdicts, per card name and (N, K): race point -> the tile's geometry (``tiles(75)`` row: M, N,
-# K block, M, N, K warp, stages, swizzle). Compiled graphs arm the opaque op only from these, at load, where the first
-# render compiles cold on every path: a verdict a local idle race stores never arms, since the first load reading it
-# would compile the armed graph where the unarmed one was already cached. Only points whose tile stayed within ~2% of
-# the fastest on every fresh Colab T4 measured (interleaved GEMM timings at 4096 / 4105 / 4128 rows, and the in-Studio
-# sustained race) ship; Qwen-Image-2.1 4096 x 4096 (t1 vs t4 swapped by method) and every 512-row point did not.
+# Compiled graphs arm the op only from these, at load (a local idle verdict never arms: the cached unarmed graph would
+# be recompiled). A point ships only if its tile stayed within ~2% of the fastest on every fresh Colab T4; the 4096 x
+# 4096 (Qwen-Image-2.1, t1 vs t4 swapped by method) and every 512-row point did not.
 _T4_128x256x64_S2_SW4 = (128, 256, 64, 64, 64, 64, 2, 4)
 _SHIPPED_NATIVE: dict = {
     "Tesla T4": {
-        # Qwen-Image-2.1 SwiGLU up / gate (N = 12288) and down (K = 12288) projections
         (12288, 4096): {4096: _T4_128x256x64_S2_SW4},
         (4096, 12288): {4096: _T4_128x256x64_S2_SW4},
     },
@@ -1512,9 +1494,7 @@ _SHIPPED_NATIVE: dict = {
 
 
 def shipped_native_verdict(index: int, key: tuple) -> Optional[dict]:
-    """{race point: tile index} shipped for card ``index`` and ``key`` = (card, N, K), mapped onto this library's
-    tile table by geometry (a library whose tiles differ matches nothing); None when none ships or its large point is
-    missing. Never raises."""
+    """{race point: tile index} shipped for ``key`` (card, N, K), or None if unshipped, incomplete or unmatched."""
     try:
         import torch
 
@@ -1524,8 +1504,7 @@ def shipped_native_verdict(index: int, key: tuple) -> Optional[dict]:
             return None
         rows = [tuple(int(v) for v in t) for t in tiles(75)]
         entry = {m: rows.index(tuple(d)) if tuple(d) in rows else None for m, d in dims.items()}
-        # only race points whose winner held across VMs ship; the large point must (it serves every call of 1024+
-        # rows), a missing small point leaves those calls to the compiled epilogue
+        # the large point must ship (it serves every 1024+ row call); a missing small point uses the compiled epilogue
         if not set(entry) <= set(_NATIVE_RACE_M) or max(_NATIVE_RACE_M) not in entry:
             return None
         if any(t is None for t in entry.values()):
@@ -1536,9 +1515,6 @@ def shipped_native_verdict(index: int, key: tuple) -> Optional[dict]:
 
 
 def _traced_verdict(index: int, key: tuple) -> Optional[dict]:
-    """The shipped verdict a compiled load serves for ``key``, when the compiled epilogue serves the calls no tile
-    takes and every tile in it passed this card's bit-exact probe; else None (the graph keeps ``_int_mm``). The probe
-    runs here only for a card with a shipped verdict (once per card; stored for later processes)."""
     try:
         entry = shipped_native_verdict(index, key)
         if entry is None or native_served_kind(index) != "compiled":
@@ -1552,18 +1528,15 @@ def _traced_verdict(index: int, key: tuple) -> Optional[dict]:
 
 
 def _traced_defer_unit(key: tuple) -> Any:
-    """One unarmed shape, at idle: ``native_prepare`` on a stand-in weight of its shape on the card (the race times
-    shapes, not values; a streamed weight sits on the host between renders). Its verdict is stored, never armed from.
-    Gives way to an arriving render (``defer.unit_stop``): the shape stays queued, nothing stored."""
+    """One unarmed shape, at idle: raced on a stand-in weight; stored, never armed from. A render stops it."""
     from . import diffusion_int8_cutlass_defer as defer
     from .diffusion_cuda_graph import hold_device_off_capture
 
     if key not in _NATIVE_DEFERRED:
-        return 0  # cancelled meanwhile
+        return 0
     import torch
 
     card = key[0] if key[0] is not None else 0
-    # idle-only (``defer.race_idle``): a render arriving stops the race at its next timing check
     stop = defer.unit_stop()
     with hold_device_off_capture(card) as safe:
         if not safe:
@@ -1576,13 +1549,13 @@ def _traced_defer_unit(key: tuple) -> Any:
                 w = torch.randint(
                     -127, 128, (key[1], key[2]), generator = g, dtype = torch.int8, device = dev
                 )
-                # a stored verdict for the next load; this load never arms mid-session
+                # re-race: stored for the next load, never armed in this one
                 _NATIVE_PLAN.pop(key, None)
                 native_prepare(w, torch.float16, False)
                 del w
         finally:
             if stop is not None and stop.fired:
-                _NATIVE_PLAN.pop(key, None)  # nothing stored: queued for a later idle spell
+                _NATIVE_PLAN.pop(key, None)
                 if races is None:
                     _NATIVE_RACES.pop(key, None)
                 else:
@@ -1595,7 +1568,6 @@ def _traced_defer_unit(key: tuple) -> Any:
 
 
 def _traced_defer(index: int, keys: list) -> int:
-    """Queue ``keys`` for idle spells only (never inside or between back-to-back renders); 0 when not armed."""
     from functools import partial
 
     from . import diffusion_int8_cutlass_defer as defer
@@ -1631,10 +1603,6 @@ def install_traced(
     logger: Any = None,
     device: Any = None,
 ) -> int:
-    """Before a compile traces ``transformer``, per sm75 fp16 no-bias native W8A8 Linear: arm the opaque op
-    (``_cut16_traced``, read once by the trace) only from a shipped verdict (``_SHIPPED_NATIVE``) whose tiles pass
-    this card's probe. Other shapes keep the stock ``_int_mm`` graph, exactly as before; their race runs at idle and
-    is stored, never armed from. Returns the Linears armed."""
     if transformer is None:
         return 0
     try:
@@ -1681,7 +1649,7 @@ def install_traced(
         queued = _traced_defer(index, waiting) if waiting else 0
         if armed:
             _TRACED["cards"][index] = True
-    except Exception:  # noqa: BLE001 - the traced graph keeps _int_mm
+    except Exception:  # noqa: BLE001
         return 0
     if logger is not None and (armed or queued):
         logger.info(
