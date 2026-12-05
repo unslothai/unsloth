@@ -13,6 +13,7 @@ from filelock import FileLock
 
 CLIENT_PREFERENCES_KEY = "client_preferences"
 CHAT_BACKGROUND_KEY = "chat_background"
+FIELD_MERGED_SECTIONS = ("browser", "chat", "plusMenu", "material")
 MAX_BACKGROUND_IMAGE_BYTES = 20 * 1024 * 1024
 BACKGROUND_IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp")
 
@@ -42,11 +43,11 @@ def update_client_preferences(changes: dict) -> dict:
     while True:
         previous = get_app_setting(CLIENT_PREFERENCES_KEY, None)
         stored = previous if isinstance(previous, dict) else {}
-        merged = {
-            **stored,
-            **{k: v for k, v in changes.items() if v is not None},
-            "updatedAt": _now_ms(),
-        }
+        merged = {**stored, **{k: v for k, v in changes.items() if v is not None}}
+        for key in FIELD_MERGED_SECTIONS:
+            if isinstance(stored.get(key), dict) and isinstance(changes.get(key), dict):
+                merged[key] = {**stored[key], **changes[key]}
+        merged["updatedAt"] = _now_ms()
         if compare_and_set_app_setting(CLIENT_PREFERENCES_KEY, previous, merged):
             return merged
 
