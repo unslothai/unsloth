@@ -251,6 +251,30 @@ def _client(*, via_api_key = False, restricted = True):
     return TestClient(app)
 
 
+def test_edit_preserves_saved_grants_after_a_failed_read(monkeypatch):
+    original = "https://first.example"
+    addition = "https://second.example"
+    cors_settings.update_settings(add = [original], allow_loopback = True)
+    cors_settings._reset_for_tests()
+
+    def unavailable(_keys):
+        raise RuntimeError("database is locked")
+
+    with _client() as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(studio_db, "get_app_settings", unavailable)
+            assert not cors_settings.origin_allowed(original)
+            response = client.patch("/settings/cors-origins", json = {"add": [addition]})
+            assert response.status_code == 503
+
+        assert cors_settings.origin_allowed(original)
+        response = client.patch("/settings/cors-origins", json = {"add": [addition]})
+        assert response.status_code == 200
+
+    cors_settings._reset_for_tests()
+    assert cors_settings.saved_settings() == ((original, addition), True)
+
+
 def test_the_route_applies_changes_validates_and_reports_refused_origins():
     cors_settings.note_blocked("http://localhost:3000")
     with _client() as client:

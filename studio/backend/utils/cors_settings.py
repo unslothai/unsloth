@@ -97,8 +97,11 @@ def env_allow_loopback() -> bool:
     return os.environ.get("UNSLOTH_CORS_ALLOW_LOOPBACK") == "1"
 
 
-def _read_saved() -> tuple[tuple[str, ...], bool]:
-    """Unreadable means nothing admitted."""
+class CorsSettingsUnavailable(RuntimeError):
+    pass
+
+
+def _read_saved() -> Optional[tuple[tuple[str, ...], bool]]:
     try:
         from storage.studio_db import get_app_settings
         keys = [CORS_ORIGINS_KEY, CORS_LOOPBACK_KEY]
@@ -107,7 +110,7 @@ def _read_saved() -> tuple[tuple[str, ...], bool]:
             get_app_settings(keys) if is_owner_context() else run_as(OWNER, get_app_settings, keys)
         )
     except Exception:
-        return (), False
+        return None
     raw = stored.get(CORS_ORIGINS_KEY)
     cleaned = (normalize_origin(item) for item in raw) if isinstance(raw, list) else ()
     return tuple(dict.fromkeys(origin for origin in cleaned if origin is not None)), (
@@ -115,11 +118,15 @@ def _read_saved() -> tuple[tuple[str, ...], bool]:
     )
 
 
-def saved_settings() -> tuple[tuple[str, ...], bool]:
+def saved_settings(*, for_update: bool = False) -> tuple[tuple[str, ...], bool]:
     global _saved, _saved_set
     with _lock:
         if _saved is None:
             _saved = _read_saved()
+            if _saved is None:
+                if for_update:
+                    raise CorsSettingsUnavailable("Could not read saved web origins. Try again.")
+                return (), False
             _saved_set = frozenset(_saved[0])
         return _saved
 
@@ -144,7 +151,7 @@ def update_settings(
     from storage.studio_db import upsert_app_settings
 
     with _write_lock:
-        current, loopback = saved_settings()
+        current, loopback = saved_settings(for_update = True)
         origins = list(dict.fromkeys([*(o for o in current if o not in removed), *added]))
         if len(origins) > MAX_ALLOWED_ORIGINS:
             raise ValueError(f"At most {MAX_ALLOWED_ORIGINS} origins can be allowed.")

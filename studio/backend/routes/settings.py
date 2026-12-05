@@ -5086,6 +5086,8 @@ def update_cors_origins(
         origins, allow_loopback = cors_settings.update_settings(
             add = payload.add, remove = payload.remove, allow_loopback = payload.allow_loopback
         )
+    except cors_settings.CorsSettingsUnavailable as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code = 422, detail = str(exc))
     logger.info(
