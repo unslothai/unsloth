@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import platform
 import sys
@@ -13,6 +14,11 @@ from .engine_specs import Command, Launch, ServerEngine, register
 _LISTENER_FILE = "listener.json"
 
 _RELEASES = "https://github.com/Niko1221/Strata/releases/download"
+# Release assets are mutable: pin the installers of `Strata.version`; each checks the rest itself.
+_INSTALLER_SHA256 = {
+    "install.sh": "d67f9fb21904dad2f19909452e67b79ba7f0fc93454b9447c3a02b91fc0002e4",
+    "install.ps1": "231b6323ecd99b42ac645056a9c5d162b2e1610ad6d4a8956b24de996c86dde9",
+}
 _FETCH = """
 import sys, urllib.request
 with urllib.request.urlopen(sys.argv[1], timeout = 120) as response:
@@ -59,6 +65,12 @@ class Strata(ServerEngine):
         installer = env_path / ("install.ps1" if windows else "install.sh")
         progress("downloading", "Downloading Strata")
         run([sys.executable, "-I", "-c", _FETCH, f"{feed}/{installer.name}", installer])
+        digest = hashlib.sha256(installer.read_bytes()).hexdigest()
+        if digest != _INSTALLER_SHA256[installer.name]:
+            installer.unlink(missing_ok = True)
+            raise RuntimeError(
+                f"The Strata {self.version} installer does not match its pinned checksum."
+            )
         progress("installing", "Installing Strata")
         argv = (
             [
@@ -84,7 +96,7 @@ class Strata(ServerEngine):
             current = Path(env["STRATA_DATA_DIR"]) / "terminal" / "current"
             pointer = current / "current.txt"
             if pointer.is_file():
-                current = Path(pointer.read_text(encoding = "ascii").strip())
+                current = Path(pointer.read_text(encoding = "utf-8", errors = "replace").strip())
             cli = [current / "python" / "python.exe", current / "strata.py"]
             env["STRATA_COMPONENTS_DIR"] = str(launch.env_path / "components")
             # Scope launch --stop to this load, including when another terminal is serving.

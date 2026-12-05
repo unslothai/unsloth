@@ -320,6 +320,15 @@ UD-IQ4_XS, UD-IQ3_XXS and UD-Q4_K_XL GGUF builds. Other quantizations may
 require the default engine. To use Strata, install it under **Settings > System >
 Inference engines**, then select it when loading the GGUF.
 
+Strata limits:
+- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.27 rejects
+  a local copy of these files ("not a model size Strata knows"), even an identical one.
+- The first load downloads Strata's engine (about 0.6 GB) and its own copy of the build
+  plus derived files into the engine folder: about 59 GB for UD-Q4_K_XL, separate from
+  the Hugging Face cache. Later loads reuse it; the first load needs the network.
+- Strata needs the full Unsloth install. A GGUF-only install (`UNSLOTH_NO_TORCH=1`)
+  cannot assign a GPU to an engine.
+
 A server you start yourself, including Project Maya, is added under
 **Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata
 and Maya from their `/health` reply, reads the served chat template from `/props`,

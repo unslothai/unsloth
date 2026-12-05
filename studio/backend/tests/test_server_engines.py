@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import hashlib
 import json
 import os
 import shlex
@@ -977,3 +978,27 @@ def test_strata_official_qwen4_build_uses_setup_only_for_hub_selections(tmp_path
     assert argv[argv.index("--model-path") + 1] == launch.model_path
     launch.served_name = "another-org/Qwen4-35B-A3B-GGUF"
     assert "--family" not in engine.command(launch).argv
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
+    from core.inference import engine_strata
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
+    name = "install.ps1" if system == "Windows" else "install.sh"
+    payload = b"echo installer"
+    calls = []
+
+    def run(argv, env = None):
+        calls.append(argv)
+        if "-c" in argv:
+            Path(argv[-1]).write_bytes(payload)
+
+    engine = engine_specs.SERVER_ENGINES["strata"]
+    with pytest.raises(RuntimeError, match = "pinned checksum"):
+        engine.install(tmp_path, run, lambda *_: None)
+    assert len(calls) == 1 and not (tmp_path / name).exists()
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setitem(engine_strata._INSTALLER_SHA256, name, digest)
+    engine.install(tmp_path, run, lambda *_: None)
+    assert len(calls) == 3 and Path(calls[-1][-1]) == tmp_path / name
