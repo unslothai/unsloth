@@ -454,14 +454,15 @@ export function WorldPlayer({
     view === "3d" ? spec.view3d?.ambient : null,
   );
   const [envoyTalking, setEnvoyTalking] = useState(false);
-  const lockedRef = useRef(true);
-  lockedRef.current =
+  const locked =
     !started ||
     talking !== null ||
     envoyTalking ||
     panel === "save" ||
     !!ws.auto?.encounter ||
     editor !== null;
+  const lockedRef = useRef(true);
+  lockedRef.current = locked;
 
   const toast = useCallback((text: string) => {
     const id = Date.now() + Math.random();
@@ -991,9 +992,9 @@ export function WorldPlayer({
   }, [ready, started, direct]);
 
   useEffect(() => {
-    queue.setPaused(!ready || lockedRef.current);
+    queue.setPaused(!ready || locked);
     queue.pump();
-  }, [queue, ready, started, talking, panel, envoyTalking]);
+  }, [queue, ready, locked, panel]);
 
   const planDay = useCallback(
     async (npcId: string, day: number, signal: AbortSignal) => {

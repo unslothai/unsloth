@@ -250,6 +250,30 @@ test("scheduler: paused while the player talks, and the call in flight is aborte
   assert.ok(!seen.includes("never"));
 });
 
+test("the scheduler pause follows every interaction lock, encounters and the editor included", async () => {
+  const { readFileSync } = await import("node:fs");
+  const player = readFileSync(
+    new URL(
+      "../src/features/flows/player/world/world-player.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const locked = /const locked =([\s\S]*?);/.exec(player)?.[1] ?? "";
+  for (const part of [
+    "!started",
+    "talking !== null",
+    'panel === "save"',
+    "ws.auto?.encounter",
+    "editor !== null",
+  ])
+    assert.ok(locked.includes(part), part);
+  assert.match(
+    player,
+    /queue\.setPaused\(!ready \|\| locked\);\s*queue\.pump\(\);\s*\}, \[queue, ready, locked, panel\]\);/,
+  );
+});
+
 test("a re-roll skips every player entry point, plan and chat included", async () => {
   const { rerollTargets, PLAYER_ENTRYPOINTS } = await import(
     "../src/features/flows/player/player-api.ts"
