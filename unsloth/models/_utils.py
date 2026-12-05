@@ -10571,8 +10571,27 @@ def _merged_torchao_config_for_peft_qat(model):
     return TorchAoConfig(quant_type = ModuleFqnToConfig(module_to_fqn_dict), **kwargs)
 
 
-# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device).
-_TORCHAO_CONVERT_DEVICE = []
+class _ThreadStack(threading.local):
+    """A per-thread list (append / pop / [-1] / truth): one export's setting never reaches another thread's."""
+
+    def __init__(self):
+        self.items = []
+
+    def append(self, item):
+        self.items.append(item)
+
+    def pop(self):
+        return self.items.pop()
+
+    def __getitem__(self, index):
+        return self.items[index]
+
+    def __len__(self):
+        return len(self.items)
+
+
+# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device), per thread.
+_TORCHAO_CONVERT_DEVICE = _ThreadStack()
 
 
 def _convert_module_by_module(model, base_config, filter_fn, device):

@@ -998,12 +998,47 @@ def _host_available_bytes():
     return available
 
 
-def _accelerator_convert_bytes(gathered, baked = 0):
+def _accelerator_convert_bytes(
+    gathered,
+    baked = 0,
+    extra = 0,
+):
     # The gathered weights stay alive while the convert allocates their quantized copies (int8 of
     # 16-bit weights is half their size, int4 a quarter), so both must fit at once. Baked MoE QAT
-    # stacks are full-size 16-bit copies beside the kept originals (`_module_tree_kept`).
+    # stacks are full-size 16-bit copies beside the kept originals (`_module_tree_kept`); `extra` is
+    # what the bake adds beyond the gathered weights (_qat_bake_extra_bytes).
     baked = min(max(baked, 0), gathered)
-    return gathered + (gathered - baked) // 2 + baked
+    return gathered + (gathered - baked) // 2 + baked + max(extra, 0)
+
+
+# Peak temporaries of one stack's bake per byte of the stack (fp32 groups, codes, scales; measured
+# 32.3 MiB for a 4 MiB bf16 int4 stack on CPU). Stacks bake one at a time.
+_QAT_BAKE_WORKSPACE = 8
+
+
+def _qat_bake_extra_bytes(model):
+    """Bytes a torchao export's MoE QAT bake allocates beyond the gathered weights: baked copies of
+    replicated (not sharded, so not gathered) expert stacks, plus the largest stack's bake workspace."""
+    try:
+        from .qat_expert_stacks import _HOOKS
+    except Exception:
+        return 0
+    replicated, largest = 0, 0
+    seen = set()
+    for module in model.modules():
+        plan = module.__dict__.get(_HOOKS)
+        if not plan:
+            continue
+        for name in plan:
+            param = module._parameters.get(name)
+            if param is None or id(param) in seen:
+                continue
+            seen.add(id(param))
+            size = param.numel() * param.element_size()
+            largest = max(largest, size)
+            if not _is_dtensor_param(param):
+                replicated += size
+    return replicated + _QAT_BAKE_WORKSPACE * largest
 
 
 def _is_dtensor_param(param):
@@ -1066,6 +1101,7 @@ def gather_on_accelerator_if_it_fits(model):
     need = _accelerator_convert_bytes(
         _gathered_host_bytes(model, offload_to_cpu = True, offload_4bit = True),
         _qat_baked_stack_bytes(model),
+        _qat_bake_extra_bytes(model),
     )
     if need + max(_GIB, total // 10) > free:
         if mesh_writer_rank(model) == (_dist().get_rank() if _dist() is not None else 0):
@@ -1234,6 +1270,7 @@ def fsdp2_export_on_writer(
                 _accelerator_convert_bytes(
                     need,
                     _qat_baked_stack_bytes(model) if isinstance(model, torch.nn.Module) else 0,
+                    _qat_bake_extra_bytes(model) if isinstance(model, torch.nn.Module) else 0,
                 ),
                 "gathered weights and their converted copy",
             )
