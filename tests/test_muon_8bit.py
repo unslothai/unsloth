@@ -9,6 +9,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
@@ -34,7 +35,7 @@ def _load():
 
 Q8, M = _load()
 _SHAPES = [(48, 24), (24, 48), (16, 300), (300, 16), (3, 40, 70)]
-DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+DEVICES = ["cpu"] + (["cuda"] if has_real_cuda() else [])
 
 
 def _params(
@@ -168,7 +169,7 @@ def test_switching_between_full_and_8bit_momentum():
         assert "momentum_q" not in st and st["momentum_buffer"].dtype == torch.float32
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_kernel_matches_torch_route_and_split_stacks(monkeypatch):
     g = torch.Generator().manual_seed(0)
     grad = torch.randn(5, 40, 70, generator = g).cuda()
@@ -352,9 +353,7 @@ def test_late_param_groups_resume_exactly():
         assert torch.equal(opt.state[p]["momentum_q"], opt2.state[q]["momentum_q"])
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None, reason = "CUDA graphs"
-)
+@pytest.mark.skipif(not has_real_cuda() or torch.version.hip is not None, reason = "CUDA graphs")
 def test_capture_is_refused():
     grad = torch.randn(4, 300, device = "cuda")
     codes, absmax = Q8.q8_state(grad)
@@ -367,7 +366,7 @@ def test_capture_is_refused():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU")
 def test_state_offload_resume_keeps_8bit_state_on_the_host():
     spec = importlib.util.spec_from_file_location(
         "_muon8_pkg.state_offload", os.path.join(_OPT, "state_offload.py")
