@@ -23,7 +23,9 @@ from core.inference import diffusion_int8_gemm as g8
 torch = pytest.importorskip("torch")
 
 _DEV = torch.device("cuda", 0)
-_TILES = {512: None, 4096: 2}
+# one race per native row band; the large bands keep tile 2
+_TILES = {m: (2 if m >= 4096 else None) for m in cut._NATIVE_RACE_M}
+_P = len(cut._NATIVE_RACE_M)
 
 
 class _Wq:
@@ -138,10 +140,7 @@ def test_idle_runs_the_race_and_the_next_render_re_records_on_its_tiles(env):
     defer.render_end()
     _wait_state("done")
     assert [(s, m) for s, m, _t in raced] == [
-        ((3072, 3072), 512),
-        ((3072, 3072), 4096),
-        ((9216, 3072), 512),
-        ((9216, 3072), 4096),
+        (s, m) for s in ((3072, 3072), (9216, 3072)) for m in cut._NATIVE_RACE_M
     ]
     assert all(t == "unsloth-int8-cutlass-defer" for _s, _m, t in raced)
     assert (
@@ -193,11 +192,11 @@ def test_a_request_arriving_mid_race_waits_for_one_unit_only(env):
     t.join()
     time.sleep(0.3)
     # only the unit in flight ran; the other shapes wait for the render to end
-    assert [s for s, _m, _t in raced] == [(3072, 3072), (3072, 3072)]
+    assert [s for s, _m, _t in raced] == [(3072, 3072)] * _P
     assert defer.status()["waits"] == 1
     defer.render_end()
     _wait_state("done")
-    assert len(raced) == 6
+    assert len(raced) == 3 * _P
 
 
 def test_a_back_to_back_client_waits_for_nothing_in_its_first_renders(env, monkeypatch):
@@ -220,7 +219,7 @@ def test_a_back_to_back_client_waits_for_nothing_in_its_first_renders(env, monke
     with defer._COND:
         defer._COND.notify_all()
     _wait_state("done")
-    assert len(raced) == 2
+    assert len(raced) == _P
 
 
 def test_a_never_idle_client_still_converges_one_shape_per_render(env, monkeypatch):
@@ -235,10 +234,10 @@ def test_a_never_idle_client_still_converges_one_shape_per_render(env, monkeypat
     _render(w1, w2)
     defer.render_end()  # the Nth: its end races one shape
     _render(w1, w2)  # waits for it, if still in flight
-    assert [s for s, _m, _t in raced] == [(3072, 3072), (3072, 3072)]
+    assert [s for s, _m, _t in raced] == [(3072, 3072)] * _P
     defer.render_end()
     _wait_state("done")
-    assert len(raced) == 4 and defer.status()["drains"] == 0
+    assert len(raced) == 2 * _P and defer.status()["drains"] == 0
     assert (
         cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES and cut._NATIVE_PLAN[(0, 9216, 3072)] == _TILES
     )
@@ -256,7 +255,7 @@ def test_a_weight_offloaded_at_idle_races_inline_in_the_next_forward(env):
     assert raced == [] and (0, 3072, 3072) in cut._NATIVE_INLINE
     w.is_cuda = True  # onloaded for the next forward
     _render(w)
-    assert len(raced) == 2 and cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES
+    assert len(raced) == _P and cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES
     defer.render_end()
     g8.cancel_deferred_race()
     assert not cut._NATIVE_INLINE
@@ -279,7 +278,9 @@ def test_the_verdict_persists_and_a_fresh_process_races_nothing(env):
     _render(w)
     defer.render_end()
     _wait_state("done")
-    assert table == {"T4|ck|native|auto": {"3072x3072": {"512": None, "4096": 2}}}
+    assert table == {
+        "T4|ck|native|auto|vs-eager": {"3072x3072": {str(m): t for m, t in _TILES.items()}}
+    }
     # a fresh process
     cut._NATIVE_PLAN.clear()
     defer._reset_for_tests()
@@ -293,11 +294,11 @@ def test_the_verdict_persists_and_a_fresh_process_races_nothing(env):
 def test_a_load_that_is_not_armed_races_inline_as_before(env, monkeypatch):
     table, raced, _ = env
     cut.native_prepare_or_defer(_Wq(3072, 3072), torch.float16, False)  # video / no image load arm
-    assert len(raced) == 2 and cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES
+    assert len(raced) == _P and cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES
     monkeypatch.setenv(defer.DEFER_ENV, "0")
     with defer.allow():
         cut.native_prepare_or_defer(_Wq(9216, 3072), torch.float16, False)
-    assert len(raced) == 4 and defer.status()["state"] == "none"
+    assert len(raced) == 2 * _P and defer.status()["state"] == "none"
 
 
 def test_unload_drops_the_queued_race_and_a_later_load_queues_it_again(env):
@@ -313,7 +314,7 @@ def test_unload_drops_the_queued_race_and_a_later_load_queues_it_again(env):
     assert defer.status()["state"] == "pending"
     defer.render_end()
     _wait_state("done")
-    assert len(raced) == 2
+    assert len(raced) == _P
 
 
 def test_a_freed_weight_races_nothing(env):
@@ -349,7 +350,7 @@ def test_a_capture_recording_on_the_card_holds_the_unit_off(env, monkeypatch):
     )
     held[0] = False
     _wait_state("done")
-    assert len(raced) == 2
+    assert len(raced) == _P
 
 
 def test_the_layer_forward_calls_the_request_path_hook():

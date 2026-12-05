@@ -437,9 +437,49 @@ def _fused_w8a8(device: Any = None) -> Optional[Callable[..., Any]]:
     # One graph for every slice offset and chunk height (dynamic storage offset), written in place by inductor.
     _FUSED_STATE["into"] = torch.compile(_w8a8_rows_into, dynamic = True, fullgraph = True)
     _FUSED_STATE["codes"] = torch.compile(_w8a8_codes, dynamic = True, fullgraph = True)
+    from .diffusion_int8_cutlass import native_mm  # noqa: PLC0415
+
+    _FUSED_STATE["mm"] = torch.compile(native_mm, dynamic = True, fullgraph = True)
     _FUSED_STATE["fn"] = fn
     log.info("diffusion.native_quant: int8 W8A8 linear runs as one compiled function")
     return fn
+
+
+def served_native_mm_ready(index: Any) -> bool:
+    """Whether card ``index``'s sm75 native calls that CUTLASS does not take run the compiled ``_w8a8_rows`` (inductor
+    available, not switched off, not failed there); reads state only, never compiles or raises."""
+    try:
+        if _FUSED_STATE["failed"] is not None or int8_fused_disabled():
+            return False
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        key = _device_key(torch.device("cuda", index) if index is not None else None)
+        if _FUSED_STATE.get("devices", {}).get(key, None) is not None:
+            return False
+        if _FUSED_STATE["fn"] is not None:
+            return True
+        from .diffusion_speed import torch_compile_runtime_available
+
+        return bool(torch_compile_runtime_available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def served_native_mm(index: Any) -> Optional[Callable[..., Any]]:
+    """The compiled GEMM + epilogue (``diffusion_int8_cutlass.native_mm``) of what serves card ``index`` without
+    CUTLASS, else None."""
+    try:
+        import torch
+
+        if not served_native_mm_ready(index):
+            return None
+        if _fused_w8a8(torch.device("cuda", index) if index is not None else None) is None:
+            return None
+        return _FUSED_STATE.get("mm")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _key_label(key: Any) -> str:
@@ -949,15 +989,7 @@ def native_linear_class():
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS
                 else torch.tensor_split(x2, -(-rows // chunk))
             )
-            if any(
-                entry.get(
-                    max(_cut._RACE_M)
-                    if part.shape[0] >= _cut._NATIVE_LARGE_M
-                    else min(_cut._RACE_M)
-                )
-                is None
-                for part in parts
-            ):
+            if any(entry.get(_cut.native_point(part.shape[0])) is None for part in parts):
                 return None
             if len(parts) == 1:
                 return self._cutlass16_rows(codes, x2, rot_h, _cut)
