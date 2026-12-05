@@ -24,6 +24,15 @@ from utils.host_policy import (
 )
 
 
+@pytest.fixture(autouse = True)
+def _no_origins_saved_in_settings(monkeypatch):
+    """The lockdown tests describe the defaults, not whatever this machine saved in Settings."""
+    from utils import cors_settings
+
+    monkeypatch.setattr(cors_settings, "_saved", ((), False))
+    monkeypatch.setattr(cors_settings, "_saved_set", frozenset())
+
+
 def _middleware(
     *,
     api_only = True,

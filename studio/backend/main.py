@@ -9,6 +9,7 @@ from pathlib import Path as _Path
 import asyncio
 from dataclasses import asdict
 
+from contextvars import ContextVar
 from typing import Any, Optional
 
 os.environ["PYTHONWARNINGS"] = "ignore"
@@ -2194,6 +2195,10 @@ from utils.host_policy import (
     cors_origin_regex_for_mode,
     cors_origins_for_mode,
 )  # noqa: E402
+from utils import cors_settings as _cors_settings  # noqa: E402
+
+
+_cors_request_host: ContextVar[Optional[str]] = ContextVar("cors_request_host", default = None)
 
 
 class RemoteAccessCORSMiddleware(CORSMiddleware):
@@ -2203,6 +2208,17 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
         self.remote_access_state = remote_access_state
         super().__init__(cors_app, **kwargs)
 
+    async def __call__(self, scope, receive, send):
+        token = None
+        if scope["type"] == "http":
+            host = next((v for k, v in scope["headers"] if k == b"host"), b"")
+            token = _cors_request_host.set(host.decode("latin-1") or None)
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if token is not None:
+                _cors_request_host.reset(token)
+
     def is_allowed_origin(self, origin: str) -> bool:
         # The tunnel admits ONE origin; api-only stays locked to the Tauri app.
         published = getattr(self.remote_access_state, "cloudflare_url", None)
@@ -2210,7 +2226,12 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
             tunnel_origin = _origin_of(published)
             if tunnel_origin is not None and tunnel_origin == _origin_of(origin):
                 return True
-        return super().is_allowed_origin(origin)
+        if super().is_allowed_origin(origin):
+            return True
+        if _cors_settings.origin_allowed(origin):
+            return True
+        _cors_settings.note_blocked(origin, request_host = _cors_request_host.get())
+        return False
 
 
 _cors_origins = cors_origins_for_mode(
@@ -2221,6 +2242,8 @@ _cors_origin_regex = cors_origin_regex_for_mode(
     api_only = os.environ.get("UNSLOTH_API_ONLY") == "1",
     secure = os.environ.get("UNSLOTH_SECURE") == "1",
 )
+
+app.state.cors_restricted = "*" not in _cors_origins
 
 app.add_middleware(
     RemoteAccessCORSMiddleware,
