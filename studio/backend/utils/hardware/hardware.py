@@ -6862,6 +6862,8 @@ def estimate_required_model_memory_gb(
     training_method = (
         "full" if training_type == "Full Finetuning" else ("qlora" if load_in_4bit else "lora")
     )
+    is_dpo = training_type == "DPO"
+    metadata["training_objective"] = "DPO" if is_dpo else "SFT"
     vram_config = TrainingVramConfig(
         training_method = training_method,
         batch_size = batch_size,
@@ -6893,6 +6895,9 @@ def estimate_required_model_memory_gb(
 
     if arch is not None:
         breakdown = estimate_training_vram(arch, vram_config)
+        if is_dpo:
+            breakdown.activations *= 2
+            breakdown.activations_computed *= 2
         # extract_arch_config only sees text_config; add the vision/audio tower bytes the text-arch fp16 total misses.
         arch_fp16_bytes = compute_total_params(arch) * 2
         # Host/disk-resident, not GPU weights.
@@ -6944,10 +6949,14 @@ def estimate_required_model_memory_gb(
         base_4bit_gb = model_size_gb / QUANT_4BIT_FACTOR
         lora_overhead_gb = model_size_gb * 0.04
         act_gb = model_size_gb * 0.15 * (batch_size / 4) * (max_seq_length / 2048)
+        if is_dpo:
+            act_gb *= 2
         required_gb = base_4bit_gb + lora_overhead_gb + act_gb + overhead_gb
     else:
         lora_overhead_gb = model_size_gb * 0.04
         act_gb = model_size_gb * 0.15 * (batch_size / 4) * (max_seq_length / 2048)
+        if is_dpo:
+            act_gb *= 2
         required_gb = model_size_gb + lora_overhead_gb + act_gb + overhead_gb
 
     metadata["required_gb"] = round(required_gb, 3)
@@ -7393,6 +7402,9 @@ def prepare_gpu_selection(
     max_gpus: Optional[int] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """Resolve which physical GPUs to use for a model load. Explicit (gpu_ids=[5, 6, 7]) uses exactly those, sharded via device_map="balanced" even if fewer would do, validated against the parent-visible set; auto (None or []) lets auto_select_gpu_ids estimate VRAM and pick the minimum, preferring the most free memory. The result is passed to get_device_map() and to apply_gpu_ids() in the worker, which narrows CUDA_VISIBLE_DEVICES before torch init."""
+    if training_type == "DPO" and gpu_ids and len(gpu_ids) > 1:
+        raise ValueError("DPO currently supports only one GPU.")
+
     if gpu_ids and get_device() not in (DeviceType.CUDA, DeviceType.XPU):
         raise ValueError(
             f"gpu_ids {list(gpu_ids)} is only supported on CUDA and Intel XPU "
@@ -7422,6 +7434,21 @@ def prepare_gpu_selection(
         required_override_gb = required_override_gb,
         max_gpus = max_gpus,
     )
+    if training_type == "DPO" and selected_gpu_ids and len(selected_gpu_ids) > 1:
+        raise ValueError(
+            "DPO currently supports only one GPU; automatic selection requires "
+            f"{len(selected_gpu_ids)} GPUs for this model and configuration."
+        )
+    if (
+        training_type == "DPO"
+        and not selected_gpu_ids
+        and get_device() in (DeviceType.CUDA, DeviceType.XPU)
+        and get_visible_gpu_count() != 1
+    ):
+        raise ValueError(
+            "DPO currently supports only one GPU; automatic selection could not "
+            "resolve a single visible GPU. Select one GPU explicitly."
+        )
     return selected_gpu_ids, metadata
 
 

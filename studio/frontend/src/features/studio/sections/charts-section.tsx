@@ -25,6 +25,10 @@ interface ChartsSectionProps {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
+  chosenRewardsHistory?: TrainingSeriesPoint[];
+  rejectedRewardsHistory?: TrainingSeriesPoint[];
+  rewardMarginsHistory?: TrainingSeriesPoint[];
+  rewardAccuraciesHistory?: TrainingSeriesPoint[];
 }
 
 export function ChartsSection({
@@ -36,6 +40,10 @@ export function ChartsSection({
   lrHistory,
   gradNormHistory,
   evalLossHistory,
+  chosenRewardsHistory = [],
+  rejectedRewardsHistory = [],
+  rewardMarginsHistory = [],
+  rewardAccuraciesHistory = [],
 }: ChartsSectionProps): ReactElement | null {
   const series = useMemo(
     () => ({
@@ -57,14 +65,45 @@ export function ChartsSection({
         step: point.step,
         loss: point.value,
       })),
+      chosenRewardsHistory: chosenRewardsHistory.map((point) => ({
+        step: point.step,
+        chosenRewards: point.value,
+      })),
+      rejectedRewardsHistory: rejectedRewardsHistory.map((point) => ({
+        step: point.step,
+        rejectedRewards: point.value,
+      })),
+      rewardMarginsHistory: rewardMarginsHistory.map((point) => ({
+        step: point.step,
+        rewardMargins: point.value,
+      })),
+      rewardAccuraciesHistory: rewardAccuraciesHistory.map((point) => ({
+        step: point.step,
+        rewardAccuracies: point.value,
+      })),
     }),
-    [currentStep, evalLossHistory, gradNormHistory, lossHistory, lrHistory, totalSteps],
+    [
+      chosenRewardsHistory,
+      currentStep,
+      evalLossHistory,
+      gradNormHistory,
+      lossHistory,
+      lrHistory,
+      rejectedRewardsHistory,
+      rewardAccuraciesHistory,
+      rewardMarginsHistory,
+      totalSteps,
+    ],
   );
 
   if (
     series.lossHistory.length === 0 &&
     series.lrHistory.length === 0 &&
-    series.gradNormHistory.length === 0
+    series.gradNormHistory.length === 0 &&
+    series.chosenRewardsHistory.length === 0 &&
+    series.rejectedRewardsHistory.length === 0 &&
+    series.rewardMarginsHistory.length === 0 &&
+    series.rewardAccuraciesHistory.length === 0
   ) {
     return null;
   }

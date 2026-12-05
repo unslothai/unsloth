@@ -112,7 +112,7 @@ export function drafterRequestFrom(
   };
 }
 
-/** Runs the backend's drafter phase cannot take: embeddings, decision models, CPT, and image / audio fine-tunes. */
+/** Runs the backend's drafter phase cannot take: DPO, embeddings, decision models, CPT, and image / audio fine-tunes. */
 export function drafterEligible(
   config: Pick<
     TrainingConfigState,
@@ -130,6 +130,7 @@ export function drafterEligible(
     config.modelType !== "embeddings" &&
     !config.isEmbeddingModel &&
     config.trainingMethod !== "cpt" &&
+    config.trainingMethod !== "dpo" &&
     // A vision / audio model on a text dataset trains the text path, which the drafter supports.
     !(config.isVisionModel && config.isDatasetImage === true) &&
     !(config.isAudioModel && config.isDatasetAudio)

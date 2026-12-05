@@ -33,6 +33,7 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   learning_rate: "extra",
   max_steps: "extra",
   training_type: "extra",
+  dpo_beta: "extra",
   load_in_4bit: "extra",
   max_seq_length: "extra",
   vision_image_size: "extra",
@@ -110,6 +111,7 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
 
 /** Extras sent only where they differ from the route's defaults (null = sent whenever set). */
 const EXTRA_DEFAULTS = {
+  "dpo_beta": 0.1,
   "vision_image_size": null,
   "trust_remote_code": false,
   "dataset_slice_start": null,

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { DEFAULT_HYPERPARAMS } from "@/config/training";
+import { isAdapterMethod } from "@/types/training";
 import {
   isRawTextDatasetFormat,
   toBackendTrainingType,
@@ -43,15 +45,46 @@ function buildS3PayloadConfig(config: TrainingConfigState) {
 
 /** The backend refuses 4-bit for models routed to the latest-transformers sidecar. */
 export function trainingLoadsIn4Bit(
-  config: Pick<TrainingConfigState, "trainingMethod" | "selectedModel">,
+  config: Pick<
+    TrainingConfigState,
+    "trainingMethod" | "selectedModel"
+  > &
+    Partial<Pick<TrainingConfigState, "dpoLoadIn4Bit">>,
 ): boolean {
   const isCpt = config.trainingMethod === "cpt";
-  const adapterMethod = config.trainingMethod !== "full";
+  const isDpo = config.trainingMethod === "dpo";
+  const adapterMethod = isAdapterMethod(config.trainingMethod);
   const isQloraMethod = config.trainingMethod === "qlora";
   const isFourBitModel = (config.selectedModel ?? "")
     .toLowerCase()
     .includes("4bit");
-  return (adapterMethod && isQloraMethod) || (isCpt && isFourBitModel);
+  return (
+    (isDpo && config.dpoLoadIn4Bit === true) ||
+    (adapterMethod && isQloraMethod) ||
+    (isCpt && isFourBitModel)
+  );
+}
+
+export function normalizeTrainingStartRequest(
+  payload: TrainingStartRequest,
+): TrainingStartRequest {
+  if (payload.training_type !== "DPO") return payload;
+  return {
+    ...payload,
+    dpo_beta:
+      typeof payload.dpo_beta === "number" &&
+      Number.isFinite(payload.dpo_beta) &&
+      payload.dpo_beta > 0 &&
+      payload.dpo_beta <= 1
+        ? payload.dpo_beta
+        : DEFAULT_HYPERPARAMS.dpoBeta,
+    format_type: "preference",
+    dataset_streaming: false,
+    packing: false,
+    train_on_completions: false,
+    use_lora: true,
+    load_in_4bit: payload.load_in_4bit ?? DEFAULT_HYPERPARAMS.dpoLoadIn4Bit,
+  };
 }
 
 /** Whether a run can offload layers: LoRA on the main trainer (embedding and decision models
@@ -175,7 +208,8 @@ export function buildTrainingStartPayload(
   // The platform store's isCpuTrainingHost(): settled with the health verdict, unlike /api/system.
   cpuTrainingHost = false,
 ): TrainingStartRequest {
-  const isDecision = config.modelType === "decision";
+  const isDecision =
+    config.modelType === "decision" && config.trainingMethod !== "dpo";
   // Laya trains in 16-bit (LoRA or full); Clef and an LLM decision model also take QLoRA.
   const hasLlmBackbone =
     isDecision &&
@@ -187,7 +221,8 @@ export function buildTrainingStartPayload(
       ? "lora"
       : config.trainingMethod;
   const isCpt = trainingMethod === "cpt";
-  const adapterMethod = trainingMethod !== "full";
+  const isDpo = trainingMethod === "dpo";
+  const adapterMethod = isAdapterMethod(trainingMethod);
   const loraVariants = adapterMethod && !isDecision;
   const _selectedModelLower = (config.selectedModel ?? "").toLowerCase();
   // DeepSeek OCR ignores user-selected image size; do not send it.
@@ -212,7 +247,7 @@ export function buildTrainingStartPayload(
   const hasAdvisorMeta =
     config.datasetSystemPrompt ||
     Object.keys(config.datasetLabelMapping).length > 0;
-  if (customFormatMapping && hasAdvisorMeta) {
+  if (customFormatMapping && hasAdvisorMeta && !isDpo) {
     if (config.datasetSystemPrompt) {
       customFormatMapping.__system_prompt = config.datasetSystemPrompt;
     }
@@ -221,7 +256,7 @@ export function buildTrainingStartPayload(
     }
   }
 
-  return {
+  return normalizeTrainingStartRequest({
     model_name: config.selectedModel ?? "",
     project_name: (config.projectName || "").trim() || null,
     training_type: toBackendTrainingType(trainingMethod),
@@ -257,8 +292,9 @@ export function buildTrainingStartPayload(
         ? [config.uploadedEvalFile]
         : [],
     s3_config: s3Config,
-    format_type: config.datasetFormat,
+    format_type: isDpo ? "preference" : config.datasetFormat,
     custom_format_mapping: customFormatMapping,
+    ...(isDpo ? { dpo_beta: config.dpoBeta } : {}),
     num_epochs: config.epochs,
     learning_rate: String(config.learningRate),
     embedding_learning_rate:
@@ -282,7 +318,7 @@ export function buildTrainingStartPayload(
     // tests/training-start-payload-grad-norm.test.ts.
     max_grad_value: null,
     random_seed: config.randomSeed,
-    packing: isEmbedding || isDecision ? false : config.packing,
+    packing: isEmbedding || isDecision || isDpo ? false : config.packing,
     // Laya's recipe needs torch AdamW; Clef keeps its recipe's (8-bit) optimizer.
     optim:
       isDecision && config.decisionLayout !== "clef"
@@ -301,7 +337,7 @@ export function buildTrainingStartPayload(
     use_dora: loraVariants && config.loraVariant === "dora",
     // CPT always trains on full sequences (no chat format masking)
     train_on_completions:
-      isEmbedding || isDecision || isCpt || isRawText
+      isEmbedding || isDecision || isCpt || isDpo || isRawText
         ? false
         : config.trainOnCompletions,
     finetune_vision_layers: config.finetuneVisionLayers,
@@ -324,10 +360,10 @@ export function buildTrainingStartPayload(
       ? config.tensorboardDir.trim() || null
       : null,
     // Spread only when sent: a run without a drafter posts exactly the fields it did before.
-    ...(sendsDrafter(config, system, cpuTrainingHost)
+    ...(!isDpo && sendsDrafter(config, system, cpuTrainingHost)
       ? { drafter: drafterRequestFrom(config) }
       : {}),
-  };
+  });
 }
 
 /** On, a run type with a drafter phase, not MLX or the CPU backend, and not a model the backend said cannot train one.
@@ -345,6 +381,7 @@ export function sendsDrafter(
     !capability.supported &&
     !capability.inconclusive;
   return (
+    config.trainingMethod !== "dpo" &&
     config.drafterEnabled &&
     drafterEligible(config) &&
     system?.device_backend !== "mlx" &&

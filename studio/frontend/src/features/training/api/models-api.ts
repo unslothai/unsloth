@@ -19,6 +19,8 @@ interface BackendTrainingDefaults {
   num_epochs?: number;
   learning_rate?: number | string;
   embedding_learning_rate?: number | string | null;
+  dpo_beta?: number | string;
+  load_in_4bit?: boolean;
   optim?: string;
   lr_scheduler_type?: string;
   batch_size?: number;

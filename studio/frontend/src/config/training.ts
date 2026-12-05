@@ -143,6 +143,7 @@ export const LR_DEFAULT_LORA = 2e-4;
 export const LR_DEFAULT_FULL = 2e-5;
 export const LR_DEFAULT_CPT = 5e-5;
 export const LR_DEFAULT_DECISION_FULL = 2.5e-5;
+export const LR_DEFAULT_DPO = 5e-6;
 
 // Also the advanced-settings summary's "unchanged" reference while CPT is selected.
 export const CPT_LORA_HYPERPARAMS = {
@@ -158,6 +159,8 @@ export const DEFAULT_HYPERPARAMS = {
   learningRate: LR_DEFAULT_LORA,
   // null = let backend auto-compute (lr/10 per Unsloth CPT recipe). Only used by CPT.
   embeddingLearningRate: null as number | null,
+  dpoBeta: 0.1,
+  dpoLoadIn4Bit: true,
   optimizerType: "adamw_8bit",
   lrSchedulerType: "linear",
   loraRank: 16,

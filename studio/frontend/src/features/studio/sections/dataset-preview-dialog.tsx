@@ -16,6 +16,7 @@ import {
   aiAssistMapping,
   checkDatasetFormat,
   clearDeletedDataset,
+  isPreferenceMappingComplete,
   isRawTextDatasetFormat,
   useTrainingActions,
   useTrainingConfigStore,
@@ -42,6 +43,7 @@ import {
   DatasetMappingCard,
   DatasetMappingFooter,
   HeaderRolePicker,
+  PreferenceMappingFields,
 } from "./dataset-preview-dialog-mapping";
 import {
   deriveDefaultMapping,
@@ -75,6 +77,8 @@ type DatasetPreviewRequest = {
   subset: string | null | undefined;
   split: string | null | undefined;
   isVlm: boolean;
+  trainingType: string | null;
+  objective: string | null;
   preferLocalCache: boolean;
   localPath: string | null;
 };
@@ -111,6 +115,10 @@ export function DatasetPreviewDialog({
   isVlm = false,
 }: DatasetPreviewDialogProps) {
   const t = useT();
+  const trainingMethod = useTrainingConfigStore(
+    (state) => state.trainingMethod,
+  );
+  const isDpo = trainingMethod === "dpo";
   const previewRequest = useMemo<DatasetPreviewRequest | null>(() => {
     if (!open) {
       return null;
@@ -128,7 +136,9 @@ export function DatasetPreviewDialog({
       hfToken,
       subset: datasetSubset,
       split: datasetSplit,
-      isVlm,
+      isVlm: isDpo ? false : isVlm,
+      trainingType: isDpo ? "DPO" : null,
+      objective: isDpo ? "preference" : null,
       preferLocalCache:
         datasetSource === "huggingface" &&
         datasetKnownCached &&
@@ -149,6 +159,7 @@ export function DatasetPreviewDialog({
     datasetSubset,
     datasetSplit,
     isVlm,
+    isDpo,
     initialData,
   ]);
   const requestKey = previewRequest?.requestKey ?? null;
@@ -186,25 +197,29 @@ export function DatasetPreviewDialog({
   const { startError, startBlocked, stopRequested, startTrainingRun } =
     useTrainingActions();
 
-  const effectiveIsAudio = !!data?.is_audio;
-  const effectiveIsVlm = isVlm || !!data?.is_image;
+  // Treat backend-reported image data as VLM even if the prop hasn't caught up.
+  const effectiveIsAudio = !isDpo && !!data?.is_audio;
+  const effectiveIsVlm = !isDpo && (isVlm || !!data?.is_image);
 
-  const isRawFormat = isRawTextDatasetFormat(datasetFormat);
+  const isRawFormat = !isDpo && isRawTextDatasetFormat(datasetFormat);
   const isDecisionModel = modelType === "decision";
   const hasHeuristicMapping =
     !data?.requires_manual_mapping && !!data?.suggested_mapping;
   const mappingEnabled =
-    !(isRawFormat || isDecisionModel) &&
-    (!!data?.requires_manual_mapping || hasHeuristicMapping);
+    !isDecisionModel &&
+    (isDpo ||
+      (!isRawFormat &&
+        (!!data?.requires_manual_mapping || hasHeuristicMapping)));
   const showMappingFooter = mode === "mapping" && mappingEnabled;
-  const mappingOk =
-    isRawFormat ||
-    isMappingComplete(
-      manualMapping,
-      effectiveIsVlm,
-      datasetFormat,
-      effectiveIsAudio,
-    );
+  const mappingOk = isDpo
+    ? isPreferenceMappingComplete(manualMapping, data?.columns)
+    : isRawFormat ||
+      isMappingComplete(
+        manualMapping,
+        effectiveIsVlm,
+        datasetFormat,
+        effectiveIsAudio,
+      );
   const availableRoles = getAvailableRoles(
     effectiveIsVlm,
     datasetFormat,
@@ -212,6 +227,7 @@ export function DatasetPreviewDialog({
   );
   const isHfDataset = datasetSource === "huggingface";
   const readyForTraining =
+    !isDpo &&
     !(isRawFormat || mappingEnabled) &&
     !data?.requires_manual_mapping &&
     !!data?.detected_format &&
@@ -246,7 +262,7 @@ export function DatasetPreviewDialog({
   );
 
   const handleAiAssist = useCallback(async () => {
-    if (!data?.columns || !data?.preview_samples) return;
+    if (isDpo || !data?.columns || !data?.preview_samples) return;
     aiAssistControllerRef.current?.abort();
     const controller = new AbortController();
     aiAssistControllerRef.current = controller;
@@ -309,6 +325,7 @@ export function DatasetPreviewDialog({
     datasetFormat,
     datasetName,
     hfToken,
+    isDpo,
     setManualMapping,
     setDatasetAdvisorFields,
     selectedModel,
@@ -330,10 +347,10 @@ export function DatasetPreviewDialog({
   useEffect(() => {
     const prev = prevFormatRef.current;
     prevFormatRef.current = datasetFormat;
-    if (prev === datasetFormat) return;
+    if (prev === datasetFormat || isDpo) return;
     if (Object.keys(manualMapping).length === 0) return;
     setManualMapping(remapRolesForFormat(manualMapping, datasetFormat));
-  }, [datasetFormat, manualMapping, setManualMapping]);
+  }, [datasetFormat, isDpo, manualMapping, setManualMapping]);
 
   const handleRoleChange = useCallback(
     (colName: string, role: string | undefined) => {
@@ -363,6 +380,8 @@ export function DatasetPreviewDialog({
       subset: previewRequest.subset,
       split: previewRequest.split,
       isVlm: previewRequest.isVlm,
+      trainingType: previewRequest.trainingType ?? undefined,
+      objective: previewRequest.objective ?? undefined,
       preferLocalCache: previewRequest.preferLocalCache,
       localPath: previewRequest.localPath,
       signal: controller.signal,
@@ -397,8 +416,9 @@ export function DatasetPreviewDialog({
 
   // Pre-fill mapping from suggested_mapping when data arrives; never overwrite existing entries.
   useEffect(() => {
-    if (!open || !datasetName || isDecisionModel) return;
-    if (!data?.requires_manual_mapping && !data?.suggested_mapping) return;
+    if (!open || !datasetName || !data || isDecisionModel) return;
+    if (!isDpo && !data.requires_manual_mapping && !data.suggested_mapping)
+      return;
     if (Object.keys(manualMapping).length > 0) return;
     const derived = deriveDefaultMapping(
       data,
@@ -416,6 +436,7 @@ export function DatasetPreviewDialog({
     effectiveIsVlm,
     datasetFormat,
     effectiveIsAudio,
+    isDpo,
     manualMapping,
     setManualMapping,
   ]);
@@ -508,7 +529,7 @@ export function DatasetPreviewDialog({
       }),
     );
 
-    if (datasetSystemPrompt) {
+    if (!isDpo && datasetSystemPrompt) {
       dataCols.unshift({
         id: "__system_generated",
         header: () => (
@@ -548,6 +569,7 @@ export function DatasetPreviewDialog({
     mappingEnabled,
     availableRoles,
     datasetSystemPrompt,
+    isDpo,
   ]);
 
   return (
@@ -611,7 +633,11 @@ export function DatasetPreviewDialog({
                 <MetaRow
                   label="Format"
                   value={
-                    isRawFormat ? "Raw Text" : data.detected_format || "--"
+                    isDpo
+                      ? t("studio.dataset.preference.label")
+                      : isRawFormat
+                        ? "Raw Text"
+                        : data.detected_format || "--"
                   }
                 />
                 <MetaRow
@@ -663,6 +689,15 @@ export function DatasetPreviewDialog({
                 </div>
               )}
 
+              {mappingEnabled && isDpo && (
+                <PreferenceMappingFields
+                  columns={columns}
+                  mapping={manualMapping}
+                  previewSample={rows[0]}
+                  onMappingChange={setManualMapping}
+                />
+              )}
+
               {mappingEnabled && (
                 <DatasetMappingCard
                   mapping={manualMapping}
@@ -671,11 +706,15 @@ export function DatasetPreviewDialog({
                   isVlm={effectiveIsVlm}
                   isAudio={effectiveIsAudio}
                   format={datasetFormat}
-                  onAiAssist={handleAiAssist}
+                  onAiAssist={isDpo ? undefined : handleAiAssist}
                   isAiLoading={isAiLoading}
                   aiError={aiError}
-                  advisorNotification={datasetAdvisorNotification}
-                  advisorSystemPrompt={datasetSystemPrompt || undefined}
+                  advisorNotification={
+                    isDpo ? null : datasetAdvisorNotification
+                  }
+                  advisorSystemPrompt={
+                    isDpo ? undefined : datasetSystemPrompt || undefined
+                  }
                 />
               )}
 
@@ -701,6 +740,7 @@ export function DatasetPreviewDialog({
                 {showMappingFooter && (
                   <DatasetMappingFooter
                     mappingOk={mappingOk}
+                    preference={isDpo}
                     startBlocked={startBlocked}
                     stopRequested={stopRequested}
                     startError={startError}

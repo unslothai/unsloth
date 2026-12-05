@@ -4378,6 +4378,11 @@ export const ptBR = {
         hint: "Pré-treinamento contínuo para novos domínios ou idiomas.",
         note: "contínuo",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Treina com pares de respostas preferidas e rejeitadas.",
+        note: "preferência",
+      },
     },
     subtitles: {
       configure: "Configure e inicie o treinamento",
@@ -4472,6 +4477,7 @@ export const ptBR = {
             "Este dataset parece conter imagens e não pode ser usado em streaming.",
           audioDataset:
             "Este dataset parece conter áudio e não pode ser usado em streaming.",
+          dpo: "DPO requer o dataset completo e não oferece suporte a streaming.",
         },
         options: {
           trainOnCompletions: "apenas respostas do assistente",
@@ -4492,6 +4498,20 @@ export const ptBR = {
         },
       },
       auto: "Auto",
+      preference: {
+        label: "Pares de preferência (DPO)",
+        mapColumns: "Mapear colunas de preferência",
+        selectColumn: "Selecione uma coluna",
+        previewPlaceholder:
+          "Mapeie as colunas de prompt, resposta preferida e resposta rejeitada para visualizar os pares de preferência.",
+        mappingTip:
+          "Cada função deve usar uma coluna diferente. Há suporte para texto simples e mensagens de chat somente de texto.",
+        roles: {
+          prompt: "Prompt",
+          chosen: "Resposta preferida",
+          rejected: "Resposta rejeitada",
+        },
+      },
       rawText: "Texto Bruto",
       trainSplitStart: "Início da Divisão de Treino",
       trainSplitStartTooltip:
@@ -4556,6 +4576,7 @@ export const ptBR = {
         instructionAndOutput: "instrução e saída",
         humanAndGpt: "humano e GPT",
         userAndAssistant: "usuário e assistente",
+        promptChosenRejected: "prompt, resposta preferida e resposta rejeitada",
       },
       mappingStatus: {
         heuristicTitle: "Mapeamento detectado por heurística",
@@ -4595,6 +4616,12 @@ export const ptBR = {
       projectNameDescription:
         "Usado nos nomes das pastas de saída do treinamento, nos padrões de exportação e no histórico.",
       loraSettings: "Configurações do LoRA",
+      precision: "Precisão",
+      precisionTooltip:
+        "QLoRA treina adaptadores de 4 bits para reduzir o uso de memória; LoRA mantém o modelo base sem quantização.",
+      dpoBeta: "DPO Beta",
+      dpoBetaTooltip:
+        "A intensidade da regularização DPO deve ser maior que 0 e no máximo 1. Valores maiores mantêm o modelo mais próximo do modelo de referência; padrão: 0.1.",
       trainingHyperparameters: "Hiperparâmetros de Treinamento",
       drafterSettings: "Drafter de decodificação especulativa",
       drafterTrain: "Treinar um drafter de decodificação especulativa",
@@ -4793,6 +4820,15 @@ export const ptBR = {
           "Selecione ou insira primeiro uma divisão de treino.",
         localDatasetRequired: "Selecione primeiro um dataset local.",
         unsupportedDatasetSource: "Fonte de dataset não compatível.",
+        dpoRequiresCudaRocm:
+          "DPO requer atualmente CUDA ou ROCm e não é compatível com Apple Silicon.",
+        dpoTextOnly:
+          "DPO oferece suporte atualmente apenas a modelos e datasets de texto, sem conteúdo de imagem ou áudio.",
+        dpoBetaRange: "Insira um valor beta DPO maior que 0 e no máximo 1.",
+        dpoStreamingUnsupported:
+          "DPO requer o dataset completo; desative o streaming do dataset.",
+        preferenceMappingRequired:
+          "Selecione o formato de dataset «Pares de preferência (DPO)».",
       },
       startFailed: "Falha ao iniciar o treinamento",
       startUnconfirmed:
@@ -4923,6 +4959,11 @@ export const ptBR = {
       lr: "LR",
       gradNorm: "Norma do Grad.",
       gradientNorm: "Norma do Gradiente",
+      dpoRewards: "Recompensas DPO",
+      dpoChosenRewards: "Recompensa da resposta preferida",
+      dpoRejectedRewards: "Recompensa da resposta rejeitada",
+      dpoRewardMargins: "Margem de recompensa",
+      dpoRewardAccuracies: "Acurácia da recompensa",
       step: "Passo {step}",
       averageValue: "média {value}",
       waitingForFirstEvaluationStep: "Aguardando o primeiro passo de validação...",

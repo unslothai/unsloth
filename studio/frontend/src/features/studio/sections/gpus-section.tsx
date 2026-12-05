@@ -25,6 +25,7 @@ import {
   overrideIssue,
   planSummary,
   showsGpuSection,
+  singleGpuSelection,
   toggleGpuSelection,
 } from "@/features/training/lib/parallel-plan";
 import { useTrainingParallelStore } from "@/features/training/stores/training-parallel-store";
@@ -321,19 +322,74 @@ function ModeSelect({
   );
 }
 
-function GpusPanel({ gpus }: { gpus: ParallelGpu[] }): ReactElement {
+function SingleGpuPlan({
+  hasModel,
+  automatic,
+}: {
+  hasModel: boolean;
+  automatic: boolean;
+}): ReactElement {
+  const t = useT();
+  if (!hasModel) {
+    return (
+      <p className="text-ui-11p5 text-muted-foreground/85">
+        {t("studio.gpus.pickModel")}
+      </p>
+    );
+  }
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2"
+      data-testid="gpus-plan"
+      data-mode="single"
+    >
+      <span className="inline-flex h-5 items-center rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] px-2 text-ui-10p5 font-medium text-foreground/90 dark:bg-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]">
+        {t(
+          automatic
+            ? PARALLEL_MODE_LABEL_KEYS.auto
+            : PARALLEL_MODE_LABEL_KEYS.single,
+        )}
+      </span>
+      <p className="text-ui-12p5 text-foreground/90">
+        {t("studio.gpus.summary.single")}
+      </p>
+    </div>
+  );
+}
+
+function GpusPanel({
+  gpus,
+  singleGpuOnly,
+}: {
+  gpus: ParallelGpu[];
+  singleGpuOnly: boolean;
+}): ReactElement {
   const t = useT();
   const hasModel = useTrainingConfigStore((s) => Boolean(s.selectedModel));
-  const { override, setOverrideEnabled, setOverrideGpuIds } =
-    useTrainingParallelStore(
-      useShallow((s) => ({
-        override: s.override,
-        setOverrideEnabled: s.setOverrideEnabled,
-        setOverrideGpuIds: s.setOverrideGpuIds,
-      })),
-    );
+  const {
+    override,
+    capabilities,
+    setOverrideEnabled,
+    setOverrideMode,
+    setOverrideGpuIds,
+  } = useTrainingParallelStore(
+    useShallow((s) => ({
+      override: s.override,
+      capabilities: s.capabilities,
+      setOverrideEnabled: s.setOverrideEnabled,
+      setOverrideMode: s.setOverrideMode,
+      setOverrideGpuIds: s.setOverrideGpuIds,
+    })),
+  );
   const allGpuIds = useMemo(() => gpus.map((g) => g.index), [gpus]);
-  const selected = new Set(override.gpuIds ?? allGpuIds);
+  const selectedGpu = singleGpuSelection(override, capabilities);
+  const selected = new Set(
+    singleGpuOnly
+      ? selectedGpu === null
+        ? []
+        : [selectedGpu]
+      : (override.gpuIds ?? allGpuIds),
+  );
 
   return (
     <div className="flex flex-col gap-5">
@@ -342,35 +398,50 @@ function GpusPanel({ gpus }: { gpus: ParallelGpu[] }): ReactElement {
           <DeviceRow
             key={gpu.index}
             gpu={gpu}
-            selectable={override.enabled}
+            selectable={singleGpuOnly || override.enabled}
             checked={selected.has(gpu.index)}
-            onToggle={() =>
+            onToggle={() => {
+              if (singleGpuOnly) {
+                setOverrideEnabled(true);
+                setOverrideMode("single");
+                setOverrideGpuIds(selected.has(gpu.index) ? null : [gpu.index]);
+                return;
+              }
               setOverrideGpuIds(
                 toggleGpuSelection(override.gpuIds, gpu.index, allGpuIds),
-              )
-            }
+              );
+            }}
           />
         ))}
       </div>
-      <PlanLine hasModel={hasModel} />
-      <Collapsible open={override.enabled} onOpenChange={setOverrideEnabled}>
-        <CollapsibleTrigger
-          className="flex w-full cursor-pointer items-center gap-1.5 text-xs text-muted-foreground"
-          data-testid="gpus-override-trigger"
-        >
-          <HugeiconsIcon
-            icon={ChevronDownStandardIcon}
-            className={`size-3.5 transition-transform ${override.enabled ? "rotate-180" : ""}`}
-          />
-          {t("studio.gpus.override")}
-        </CollapsibleTrigger>
-        <CollapsibleContent className="mt-4 flex flex-col gap-2 data-[state=open]:overflow-visible">
-          <p className="text-ui-11 leading-relaxed text-muted-foreground/85">
-            {t("studio.gpus.overrideHint")}
-          </p>
-          <ModeSelect allGpuIds={allGpuIds} />
-        </CollapsibleContent>
-      </Collapsible>
+      {singleGpuOnly ? (
+        <SingleGpuPlan hasModel={hasModel} automatic={selectedGpu === null} />
+      ) : (
+        <>
+          <PlanLine hasModel={hasModel} />
+          <Collapsible
+            open={override.enabled}
+            onOpenChange={setOverrideEnabled}
+          >
+            <CollapsibleTrigger
+              className="flex w-full cursor-pointer items-center gap-1.5 text-xs text-muted-foreground"
+              data-testid="gpus-override-trigger"
+            >
+              <HugeiconsIcon
+                icon={ChevronDownStandardIcon}
+                className={`size-3.5 transition-transform ${override.enabled ? "rotate-180" : ""}`}
+              />
+              {t("studio.gpus.override")}
+            </CollapsibleTrigger>
+            <CollapsibleContent className="mt-4 flex flex-col gap-2 data-[state=open]:overflow-visible">
+              <p className="text-ui-11 leading-relaxed text-muted-foreground/85">
+                {t("studio.gpus.overrideHint")}
+              </p>
+              <ModeSelect allGpuIds={allGpuIds} />
+            </CollapsibleContent>
+          </Collapsible>
+        </>
+      )}
     </div>
   );
 }
@@ -381,6 +452,7 @@ export function GpusSection(): ReactElement | null {
   const systemGpuCount = useSystemTrainingGpuCount();
   useParallelPlan(systemGpuCount);
   const capabilities = useTrainingParallelStore((s) => s.capabilities);
+  const trainingMethod = useTrainingConfigStore((s) => s.trainingMethod);
   if (
     !showsGpuSection(systemGpuCount) ||
     !capabilities ||
@@ -395,7 +467,10 @@ export function GpusSection(): ReactElement | null {
       icon={GpuIcon}
       chipTint="var(--chart-1)"
     >
-      <GpusPanel gpus={capabilities.gpus} />
+      <GpusPanel
+        gpus={capabilities.gpus}
+        singleGpuOnly={trainingMethod === "dpo"}
+      />
     </SectionBox>
   );
 }

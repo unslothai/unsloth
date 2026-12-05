@@ -4652,6 +4652,11 @@ export const tr = {
         hint: "Yeni alanlar veya diller için sürekli ön eğitim.",
         note: "sürekli",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Tercih edilen ve reddedilen yanıt çiftleriyle eğitim yapın.",
+        note: "tercih",
+      },
     },
     subtitles: {
       configure: "Yapılandırın ve eğitimi başlatın",
@@ -4748,6 +4753,8 @@ export const tr = {
             "Bu veri kümesi görüntülerden oluşuyor gibi görünüyor; görüntüler akış olarak alınamaz.",
           audioDataset:
             "Bu veri kümesi seslerden oluşuyor gibi görünüyor; sesler akış olarak alınamaz.",
+          dpo:
+            "DPO veri kümesinin tamamını gerektirir ve akışı desteklemez.",
         },
         options: {
           trainOnCompletions: "yalnızca asistan yanıtları",
@@ -4767,6 +4774,20 @@ export const tr = {
         },
       },
       auto: "Otomatik",
+      preference: {
+        label: "Tercih çiftleri (DPO)",
+        mapColumns: "Tercih sütunlarını eşleyin",
+        selectColumn: "Bir sütun seçin",
+        previewPlaceholder:
+          "Tercih çiftlerini önizlemek için istem, seçilen yanıt ve reddedilen yanıt sütunlarını eşleyin.",
+        mappingTip:
+          "Her rol farklı bir sütun kullanmalıdır. Düz metin ve yalnızca metin içeren sohbet mesajları desteklenir.",
+        roles: {
+          prompt: "İstem",
+          chosen: "Seçilen yanıt",
+          rejected: "Reddedilen yanıt",
+        },
+      },
       rawText: "Ham Metin",
       trainSplitStart: "Eğitim Bölümü Başlangıcı",
       trainSplitStartTooltip:
@@ -4839,6 +4860,8 @@ export const tr = {
         instructionAndOutput: "talimat ve çıktı",
         humanAndGpt: "human ve GPT",
         userAndAssistant: "kullanıcı ve asistan",
+        promptChosenRejected:
+          "istem, seçilen yanıt ve reddedilen yanıt",
       },
       mappingStatus: {
         heuristicTitle: "Sezgisel olarak algılanan eşleme",
@@ -4879,6 +4902,12 @@ export const tr = {
       projectNameDescription:
         "Eğitim çıktı klasörü adlarında, dışa aktarma varsayılanlarında ve geçmişte kullanılır.",
       loraSettings: "LoRA Ayarları",
+      precision: "Hassasiyet",
+      precisionTooltip:
+        "QLoRA belleği azaltmak için 4 bitlik adaptörler eğitir; LoRA temel modeli nicelemeden bırakır.",
+      dpoBeta: "DPO Betası",
+      dpoBetaTooltip:
+        "DPO düzenlileştirme kuvveti 0'dan büyük ve en fazla 1 olmalıdır. Daha yüksek değerler modeli referans modele daha yakın tutar; varsayılan: 0,1.",
       trainingHyperparameters: "Eğitim Hiperparametreleri",
       drafterSettings: "Spekülatif Kod Çözme Taslakçısı",
       drafterTrain: "Spekülatif kod çözme taslakçısı eğit",
@@ -5072,6 +5101,16 @@ export const tr = {
         hfDatasetSplitRequired: "Önce bir eğitim bölümü seçin veya girin.",
         localDatasetRequired: "Önce yerel bir veri kümesi seçin.",
         unsupportedDatasetSource: "Desteklenmeyen veri kümesi kaynağı.",
+        dpoRequiresCudaRocm:
+          "DPO şu anda CUDA veya ROCm gerektirir ve Apple Silicon'da desteklenmez.",
+        dpoTextOnly:
+          "DPO şu anda yalnızca metin tabanlı modelleri ve veri kümelerini, görüntü veya ses içeriği olmadan destekler.",
+        dpoBetaRange:
+          "0'dan büyük ve en fazla 1 olan bir DPO betası değeri girin.",
+        dpoStreamingUnsupported:
+          "DPO veri kümesinin tamamını gerektirir; veri kümesi akışını kapatın.",
+        preferenceMappingRequired:
+          "Tercih çiftleri (DPO) veri kümesi biçimini seçin.",
       },
       startFailed: "Eğitim başlatılamadı",
       startUnconfirmed:
@@ -5216,6 +5255,11 @@ export const tr = {
       lr: "LR",
       gradNorm: "Grad. Normu",
       gradientNorm: "Gradyan Normu",
+      dpoRewards: "DPO Ödülleri",
+      dpoChosenRewards: "Seçilen yanıt ödülü",
+      dpoRejectedRewards: "Reddedilen yanıt ödülü",
+      dpoRewardMargins: "Ödül marjı",
+      dpoRewardAccuracies: "Ödül doğruluğu",
       step: "Adım {step}",
       averageValue: "ort. {value}",
       waitingForFirstEvaluationStep: "İlk değerlendirme adımı bekleniyor...",

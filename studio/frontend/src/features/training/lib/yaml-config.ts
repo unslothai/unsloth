@@ -84,8 +84,9 @@ export function serializeConfigToYaml(
     early_stopping_patience: state.earlyStoppingPatience,
     weight_decay: state.weightDecay,
     random_seed: state.randomSeed,
-    packing: state.packing,
-    train_on_completions: state.trainOnCompletions,
+    packing: state.trainingMethod === "dpo" ? false : state.packing,
+    train_on_completions:
+      state.trainingMethod === "dpo" ? false : state.trainOnCompletions,
     gradient_checkpointing: state.gradientCheckpointing,
     offload_layers: state.offloadLayers,
     offload_vram_gb: state.offloadVramGb,
@@ -97,6 +98,11 @@ export function serializeConfigToYaml(
   // Only when on, so a file exported without the feature reads exactly as before.
   if (state.drafterEnabled) {
     training.drafter = drafterRequestFrom(state);
+  }
+
+  if (state.trainingMethod === "dpo") {
+    training.dpo_beta = state.dpoBeta;
+    training.load_in_4bit = state.dpoLoadIn4Bit;
   }
 
   if (includeVisionImageSize) {

@@ -3,7 +3,7 @@
 
 """Dataset Pydantic models for the legacy API aliases."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -11,6 +11,9 @@ from pydantic import BaseModel, Field, model_validator
 class CheckFormatRequest(BaseModel):
     dataset_name: str
     is_vlm: bool = False
+    training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining", "DPO"] = (
+        "LoRA/QLoRA"
+    )
     hf_token: Optional[str] = None
     subset: Optional[str] = None
     train_split: Optional[str] = "train"

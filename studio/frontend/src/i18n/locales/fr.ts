@@ -4414,6 +4414,11 @@ export const fr = {
         hint: "Pré-entraînement continu pour de nouveaux domaines ou de nouvelles langues.",
         note: "continu",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Entraîne à partir de paires de réponses préférées et rejetées.",
+        note: "préférence",
+      },
     },
     subtitles: {
       configure: "Configurer et démarrer l'entraînement",
@@ -4513,6 +4518,7 @@ export const fr = {
             "Ce jeu de données semble contenir des images, ce qui empêche son utilisation en streaming.",
           audioDataset:
             "Ce jeu de données semble contenir de l'audio, ce qui empêche son utilisation en streaming.",
+          dpo: "DPO nécessite le jeu de données complet et ne prend pas en charge le streaming.",
         },
         options: {
           trainOnCompletions: "réponses de l'assistant uniquement",
@@ -4533,6 +4539,20 @@ export const fr = {
         },
       },
       auto: "Auto",
+      preference: {
+        label: "Paires de préférences (DPO)",
+        mapColumns: "Mapper les colonnes de préférence",
+        selectColumn: "Sélectionnez une colonne",
+        previewPlaceholder:
+          "Mappez les colonnes du prompt, de la réponse préférée et de la réponse rejetée pour prévisualiser les paires de préférences.",
+        mappingTip:
+          "Chaque rôle doit utiliser une colonne différente. Le texte brut et les messages de chat contenant uniquement du texte sont pris en charge.",
+        roles: {
+          prompt: "Prompt",
+          chosen: "Réponse préférée",
+          rejected: "Réponse rejetée",
+        },
+      },
       rawText: "Texte brut",
       trainSplitStart: "Début du split d'entraînement",
       trainSplitStartTooltip:
@@ -4597,6 +4617,7 @@ export const fr = {
         instructionAndOutput: "instruction et sortie",
         humanAndGpt: "humain et GPT",
         userAndAssistant: "utilisateur et assistant",
+        promptChosenRejected: "prompt, réponse préférée et réponse rejetée",
       },
       mappingStatus: {
         heuristicTitle: "Mappage détecté par heuristique",
@@ -4637,6 +4658,12 @@ export const fr = {
       projectNameDescription:
         "Utilisé dans les noms des dossiers de sortie d'entraînement, les valeurs d'export par défaut et l'historique.",
       loraSettings: "Paramètres LoRA",
+      precision: "Précision",
+      precisionTooltip:
+        "QLoRA entraîne des adaptateurs 4 bits pour réduire la mémoire ; LoRA laisse le modèle de base non quantifié.",
+      dpoBeta: "Bêta DPO",
+      dpoBetaTooltip:
+        "La force de régularisation DPO doit être supérieure à 0 et ne pas dépasser 1. Des valeurs plus élevées rapprochent le modèle du modèle de référence ; valeur par défaut : 0.1.",
       trainingHyperparameters: "Hyperparamètres d'entraînement",
       drafterSettings: "Drafter de décodage spéculatif",
       drafterTrain: "Entraîner un drafter de décodage spéculatif",
@@ -4843,6 +4870,15 @@ export const fr = {
         localDatasetRequired: "Sélectionnez d'abord un jeu de données local.",
         unsupportedDatasetSource:
           "Source de jeu de données non prise en charge.",
+        dpoRequiresCudaRocm:
+          "DPO nécessite actuellement CUDA ou ROCm et n’est pas pris en charge sur Apple Silicon.",
+        dpoTextOnly:
+          "DPO prend actuellement en charge uniquement les modèles et jeux de données textuels, sans contenu image ou audio.",
+        dpoBetaRange: "Saisissez une bêta DPO supérieure à 0 et inférieure ou égale à 1.",
+        dpoStreamingUnsupported:
+          "DPO nécessite le jeu de données complet ; désactivez le streaming du jeu de données.",
+        preferenceMappingRequired:
+          "Sélectionnez le format de jeu de données « Paires de préférences (DPO) ».",
       },
       startFailed: "Échec du démarrage de l'entraînement",
       startUnconfirmed:
@@ -4976,6 +5012,11 @@ export const fr = {
       lr: "LR",
       gradNorm: "Norme du gradient",
       gradientNorm: "Norme du gradient",
+      dpoRewards: "Récompenses DPO",
+      dpoChosenRewards: "Récompense de la réponse préférée",
+      dpoRejectedRewards: "Récompense de la réponse rejetée",
+      dpoRewardMargins: "Marge de récompense",
+      dpoRewardAccuracies: "Exactitude de la récompense",
       step: "Étape {step}",
       averageValue: "moy {value}",
       waitingForFirstEvaluationStep:

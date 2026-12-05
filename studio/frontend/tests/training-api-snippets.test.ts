@@ -26,6 +26,7 @@ function payload(overrides: Partial<TrainingStartRequest> = {}): TrainingStartRe
     model_name: "unsloth/Qwen3-0.6B",
     project_name: "my run",
     training_type: "LoRA/QLoRA",
+    dpo_beta: 0.1,
     hf_token: "hf_SECRET",
     model_known_cached: true,
     model_local_path: "/home/me/.cache/models/qwen",
@@ -130,6 +131,7 @@ test("every extra setting the form changes reaches the example, and nothing host
     learning_rate: "1e-5",
     max_steps: 60,
     training_type: "Continued Pretraining",
+    dpo_beta: 0.25,
     load_in_4bit: true,
     max_seq_length: 8192,
     vision_image_size: 448,
@@ -199,6 +201,27 @@ test("full finetuning names its training type and drops the LoRA settings", () =
   for (const key of ["lora_r", "lora_alpha", "lora_dropout", "target_modules", "use_dora"]) {
     assert.ok(!(key in request.extras), key);
   }
+});
+
+test("a DPO run carries a non-default beta and the preference format", () => {
+  const request = trainingApiRequestFromPayload(
+    payload({
+      training_type: "DPO",
+      format_type: "preference",
+      dpo_beta: 0.25,
+      packing: false,
+      train_on_completions: false,
+    }),
+    null,
+  );
+  assert.equal(request.extras.training_type, "DPO");
+  assert.equal(request.extras.format_type, "preference");
+  assert.equal(request.extras.dpo_beta, 0.25);
+  const defaultBeta = trainingApiRequestFromPayload(
+    payload({ training_type: "DPO", format_type: "preference" }),
+    null,
+  );
+  assert.ok(!("dpo_beta" in defaultBeta.extras));
 });
 
 test("a vision, audio, embedding or decision run keeps its run type and layer choices", () => {

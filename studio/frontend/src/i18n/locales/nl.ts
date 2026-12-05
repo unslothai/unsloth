@@ -4703,6 +4703,11 @@ export const nl = {
         hint: "Voortgezette pretraining voor nieuwe domeinen of talen.",
         note: "voortgezet",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Train op paren van voorkeursantwoorden en afgewezen antwoorden.",
+        note: "voorkeur",
+      },
     },
     subtitles: {
       configure: "Training configureren en starten",
@@ -4801,6 +4806,7 @@ export const nl = {
             "Deze dataset lijkt uit afbeeldingen te bestaan, die niet kunnen worden gestreamd.",
           audioDataset:
             "Deze dataset lijkt uit audio te bestaan, die niet kan worden gestreamd.",
+          dpo: "DPO vereist de volledige dataset en ondersteunt geen streamen.",
         },
         options: {
           trainOnCompletions: "alleen assistentaanvullingen",
@@ -4820,6 +4826,20 @@ export const nl = {
         },
       },
       auto: "Automatisch",
+      preference: {
+        label: "Voorkeursparen (DPO)",
+        mapColumns: "Voorkeurskolommen toewijzen",
+        selectColumn: "Selecteer een kolom",
+        previewPlaceholder:
+          "Wijs de kolommen voor prompt, gekozen antwoord en afgewezen antwoord toe om voorkeursparen te bekijken.",
+        mappingTip:
+          "Elke rol moet een andere kolom gebruiken. Gewone tekst en chatberichten met alleen tekst worden ondersteund.",
+        roles: {
+          prompt: "Prompt",
+          chosen: "Gekozen antwoord",
+          rejected: "Afgewezen antwoord",
+        },
+      },
       rawText: "Ruwe tekst",
       trainSplitStart: "Begin van trainingssplitsing",
       trainSplitStartTooltip:
@@ -4890,6 +4910,7 @@ export const nl = {
         instructionAndOutput: "instructie en uitvoer",
         humanAndGpt: "mens en GPT",
         userAndAssistant: "gebruiker en assistent",
+        promptChosenRejected: "prompt, gekozen antwoord en afgewezen antwoord",
       },
       mappingStatus: {
         heuristicTitle: "Heuristisch gedetecteerde toewijzing",
@@ -4930,6 +4951,12 @@ export const nl = {
       projectNameDescription:
         "Gebruikt in mapnamen voor trainingsuitvoer, standaardwaarden voor export en de geschiedenis.",
       loraSettings: "LoRA-instellingen",
+      precision: "Precisie",
+      precisionTooltip:
+        "QLoRA traint 4-bitadapters om het geheugengebruik te verlagen; LoRA houdt het basismodel ongekwantiseerd.",
+      dpoBeta: "DPO-beta",
+      dpoBetaTooltip:
+        "De regularisatiesterkte van DPO moet groter zijn dan 0 en maximaal 1. Hogere waarden houden het model dichter bij het referentiemodel; standaard: 0,1.",
       trainingHyperparameters: "Trainingshyperparameters",
       drafterSettings: "Drafter voor speculatieve decodering",
       drafterTrain: "Een drafter voor speculatieve decodering trainen",
@@ -5121,6 +5148,16 @@ export const nl = {
           "Selecteer of voer eerst een trainingssplit in.",
         localDatasetRequired: "Selecteer eerst een lokale dataset.",
         unsupportedDatasetSource: "Niet-ondersteunde datasetbron.",
+        dpoRequiresCudaRocm:
+          "DPO vereist momenteel CUDA of ROCm en wordt niet ondersteund op Apple Silicon.",
+        dpoTextOnly:
+          "DPO ondersteunt momenteel alleen tekstmodellen en datasets met alleen tekst, zonder beeld- of audio-inhoud.",
+        dpoBetaRange:
+          "Voer een DPO-beta-waarde in die groter is dan 0 en maximaal 1.",
+        dpoStreamingUnsupported:
+          "DPO vereist de volledige dataset; schakel datasetstreaming uit.",
+        preferenceMappingRequired:
+          "Selecteer de datasetindeling Voorkeursparen (DPO).",
       },
       startFailed: "Kan training niet starten",
       startUnconfirmed:
@@ -5267,6 +5304,11 @@ export const nl = {
       lr: "LR",
       gradNorm: "Gradiëntnorm",
       gradientNorm: "Gradiëntnorm",
+      dpoRewards: "DPO-beloningen",
+      dpoChosenRewards: "Beloning voor gekozen antwoord",
+      dpoRejectedRewards: "Beloning voor afgewezen antwoord",
+      dpoRewardMargins: "Beloningsmarge",
+      dpoRewardAccuracies: "Beloningsnauwkeurigheid",
       step: "Stap {step}",
       averageValue: "gem. {value}",
       waitingForFirstEvaluationStep: "Wachten op eerste evaluatiestap...",

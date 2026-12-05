@@ -4373,6 +4373,11 @@ export const en = {
         hint: "Continued pretraining for new domains or languages.",
         note: "continued",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Train from preferred and rejected response pairs.",
+        note: "preference",
+      },
     },
     subtitles: {
       configure: "Configure and start training",
@@ -4466,6 +4471,7 @@ export const en = {
             "Embedding models don't support streaming (training needs the full dataset).",
           imageDataset: "This dataset looks like images, which can't stream.",
           audioDataset: "This dataset looks like audio, which can't stream.",
+          dpo: "DPO requires the full dataset and doesn't support streaming.",
         },
         options: {
           trainOnCompletions: "assistant completions only",
@@ -4485,6 +4491,20 @@ export const en = {
         },
       },
       auto: "Auto",
+      preference: {
+        label: "Preference pairs (DPO)",
+        mapColumns: "Map preference columns",
+        selectColumn: "Select a column",
+        previewPlaceholder:
+          "Map prompt, chosen, and rejected columns to preview preference pairs.",
+        mappingTip:
+          "Each role must use a different column. Plain text and text-only chat messages are supported.",
+        roles: {
+          prompt: "Prompt",
+          chosen: "Chosen response",
+          rejected: "Rejected response",
+        },
+      },
       rawText: "Raw Text",
       trainSplitStart: "Train Split Start",
       trainSplitStartTooltip:
@@ -4549,6 +4569,7 @@ export const en = {
         instructionAndOutput: "instruction and output",
         humanAndGpt: "human and GPT",
         userAndAssistant: "user and assistant",
+        promptChosenRejected: "prompt, chosen, and rejected",
       },
       mappingStatus: {
         heuristicTitle: "Heuristic-detected mapping",
@@ -4589,6 +4610,12 @@ export const en = {
       projectNameDescription:
         "Used in training output folder names, export defaults, and history.",
       loraSettings: "LoRA Settings",
+      precision: "Precision",
+      precisionTooltip:
+        "QLoRA trains 4-bit adapters to reduce memory; LoRA keeps the base model unquantized.",
+      dpoBeta: "DPO Beta",
+      dpoBetaTooltip:
+        "DPO regularization strength must be greater than 0 and at most 1. Higher values keep the model closer to the reference model; default: 0.1.",
       trainingHyperparameters: "Training Hyperparameters",
       drafterSettings: "Speculative Decoding Drafter",
       drafterTrain: "Train a speculative decoding drafter",
@@ -4768,6 +4795,15 @@ export const en = {
         hfDatasetSplitRequired: "Select or enter a train split first.",
         localDatasetRequired: "Select a local dataset first.",
         unsupportedDatasetSource: "Unsupported dataset source.",
+        dpoRequiresCudaRocm:
+          "DPO currently requires CUDA or ROCm and is not supported on Apple Silicon.",
+        dpoTextOnly:
+          "DPO currently supports text-only models and datasets, without image or audio content.",
+        dpoBetaRange: "Enter a DPO beta value greater than 0 and at most 1.",
+        dpoStreamingUnsupported:
+          "DPO requires the full dataset; turn off dataset streaming.",
+        preferenceMappingRequired:
+          "Select the Preference pairs (DPO) dataset format.",
       },
       startFailed: "Failed to start training",
       startUnconfirmed:
@@ -4911,6 +4947,11 @@ export const en = {
       lr: "LR",
       gradNorm: "Grad Norm",
       gradientNorm: "Gradient Norm",
+      dpoRewards: "DPO Rewards",
+      dpoChosenRewards: "Chosen reward",
+      dpoRejectedRewards: "Rejected reward",
+      dpoRewardMargins: "Reward margin",
+      dpoRewardAccuracies: "Reward accuracy",
       step: "Step {step}",
       averageValue: "avg {value}",
       waitingForFirstEvaluationStep: "Waiting for first evaluation step...",

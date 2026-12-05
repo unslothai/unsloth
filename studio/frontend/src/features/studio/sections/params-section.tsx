@@ -46,6 +46,13 @@ function parsePositiveNumber(input: string): number | null {
   return input !== "" && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function parseDpoBeta(input: string): number | null {
+  const value = Number(input);
+  return input !== "" && Number.isFinite(value) && value > 0 && value <= 1
+    ? value
+    : null;
+}
+
 function parseEmbeddingLearningRate(input: string): number | null {
   const value = Number(input);
   return Number.isFinite(value) && value > 0 && value < 1 ? value : null;
@@ -70,6 +77,7 @@ export function ParamsSection({
       contextLength: state.contextLength,
       learningRate: state.learningRate,
       embeddingLearningRate: state.embeddingLearningRate,
+      dpoBeta: state.dpoBeta,
       maxSteps: state.maxSteps,
       saveSteps: state.saveSteps,
       batchSize: state.batchSize,
@@ -90,6 +98,7 @@ export function ParamsSection({
       setContextLength: state.setContextLength,
       setLearningRate: state.setLearningRate,
       setEmbeddingLearningRate: state.setEmbeddingLearningRate,
+      setDpoBeta: state.setDpoBeta,
       setMaxSteps: state.setMaxSteps,
       setSaveSteps: state.setSaveSteps,
     })),
@@ -97,6 +106,7 @@ export function ParamsSection({
   useMlxTrainingConfigPolicy();
 
   const isCpt = store.trainingMethod === "cpt";
+  const isDpo = store.trainingMethod === "dpo";
   const showAdvanced = mode === "advanced";
   const [contextDraft, setContextDraft] = useState(() => ({
     contextLength: store.contextLength,
@@ -130,6 +140,14 @@ export function ParamsSection({
     store.embeddingLearningRate
       ? embeddingLearningRateDraft.value
       : String(store.embeddingLearningRate ?? "");
+  const [dpoBetaDraft, setDpoBetaDraft] = useState(() => ({
+    dpoBeta: store.dpoBeta,
+    value: String(store.dpoBeta),
+  }));
+  const dpoBetaInput =
+    dpoBetaDraft.dpoBeta === store.dpoBeta
+      ? dpoBetaDraft.value
+      : String(store.dpoBeta);
 
   const trySetContextLength = (input: string): number | null => {
     const value = Number(input);
@@ -518,6 +536,43 @@ export function ParamsSection({
               className="w-full font-mono"
             />
           </div>
+
+          {isDpo && (
+            <div className="flex flex-col gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                {t("studio.params.dpoBeta")}
+                <FieldHint
+                  text={t("studio.params.dpoBetaTooltip")}
+                  label={t("studio.params.dpoBeta")}
+                />
+              </span>
+              <Input
+                type="number"
+                step="any"
+                min="0"
+                max="1"
+                value={dpoBetaInput}
+                onChange={(event) => {
+                  const input = event.target.value;
+                  setDpoBetaDraft({ dpoBeta: store.dpoBeta, value: input });
+                  const dpoBeta = parseDpoBeta(input);
+                  if (dpoBeta !== null) {
+                    store.setDpoBeta(dpoBeta);
+                    setDpoBetaDraft({ dpoBeta, value: input });
+                  }
+                }}
+                onBlur={() => {
+                  if (parseDpoBeta(dpoBetaInput) === null) {
+                    setDpoBetaDraft({
+                      dpoBeta: store.dpoBeta,
+                      value: String(store.dpoBeta),
+                    });
+                  }
+                }}
+                className="w-full font-mono"
+              />
+            </div>
+          )}
 
           {isCpt && (
             <div className="flex flex-col gap-2">

@@ -4471,6 +4471,11 @@ export const th = {
         hint: "การเทรนล่วงหน้าต่อเนื่องสำหรับโดเมนหรือภาษาใหม่",
         note: "ต่อเนื่อง",
       },
+      dpo: {
+        label: "DPO",
+        hint: "เทรนจากคู่คำตอบที่ถูกเลือกและถูกปฏิเสธ",
+        note: "ความชอบ",
+      },
     },
     subtitles: {
       configure: "กำหนดค่าและเริ่มการเทรน",
@@ -4560,6 +4565,7 @@ export const th = {
             "โมเดล embedding ไม่รองรับการสตรีม (การเทรนต้องใช้ชุดข้อมูลทั้งหมด)",
           imageDataset: "ชุดข้อมูลนี้ดูเหมือนเป็นรูปภาพ ซึ่งสตรีมไม่ได้",
           audioDataset: "ชุดข้อมูลนี้ดูเหมือนเป็นเสียง ซึ่งสตรีมไม่ได้",
+          dpo: "DPO ต้องใช้ชุดข้อมูลทั้งหมดและไม่รองรับการสตรีม",
         },
         options: {
           trainOnCompletions: "เฉพาะคำตอบของผู้ช่วย",
@@ -4576,6 +4582,20 @@ export const th = {
         },
       },
       auto: "อัตโนมัติ",
+      preference: {
+        label: "คู่ข้อมูลความชอบ (DPO)",
+        mapColumns: "แมปคอลัมน์ความชอบ",
+        selectColumn: "เลือกคอลัมน์",
+        previewPlaceholder:
+          "แมปคอลัมน์พรอมต์ คำตอบที่เลือก และคำตอบที่ปฏิเสธ เพื่อดูตัวอย่างคู่ข้อมูลความชอบ",
+        mappingTip:
+          "แต่ละบทบาทต้องใช้คนละคอลัมน์ รองรับข้อความธรรมดาและข้อความแชทที่เป็นข้อความเท่านั้น",
+        roles: {
+          prompt: "พรอมต์",
+          chosen: "คำตอบที่เลือก",
+          rejected: "คำตอบที่ปฏิเสธ",
+        },
+      },
       rawText: "ข้อความดิบ",
       trainSplitStart: "จุดเริ่มต้นของส่วนข้อมูลเทรน",
       trainSplitStartTooltip:
@@ -4642,6 +4662,8 @@ export const th = {
         instructionAndOutput: "คำสั่งและเอาต์พุต",
         humanAndGpt: "human และ GPT",
         userAndAssistant: "ผู้ใช้และผู้ช่วย",
+        promptChosenRejected:
+          "พรอมต์ คำตอบที่เลือก และคำตอบที่ปฏิเสธ",
       },
       mappingStatus: {
         heuristicTitle: "การแมปที่ตรวจพบด้วยฮิวริสติก",
@@ -4681,6 +4703,12 @@ export const th = {
       projectNameDescription:
         "ใช้ในชื่อโฟลเดอร์เอาต์พุตการเทรน ค่าเริ่มต้นของการส่งออก และประวัติ",
       loraSettings: "การตั้งค่า LoRA",
+      precision: "ความแม่นยำ",
+      precisionTooltip:
+        "QLoRA เทรนอะแดปเตอร์ 4 บิตเพื่อลดการใช้หน่วยความจำ ส่วน LoRA จะไม่ควอนไทซ์โมเดลฐาน",
+      dpoBeta: "DPO Beta",
+      dpoBetaTooltip:
+        "ค่าการ regularization ของ DPO ต้องมากกว่า 0 และน้อยกว่าหรือเท่ากับ 1 ค่ายิ่งสูง โมเดลจะยิ่งใกล้โมเดลอ้างอิงมากขึ้น ค่าเริ่มต้น: 0.1",
       trainingHyperparameters: "ไฮเปอร์พารามิเตอร์การเทรน",
       drafterSettings: "Drafter สำหรับ Speculative Decoding",
       drafterTrain: "เทรน drafter สำหรับ speculative decoding",
@@ -4861,6 +4889,16 @@ export const th = {
         hfDatasetSplitRequired: "เลือกหรือป้อน Split สำหรับเทรนก่อน",
         localDatasetRequired: "เลือกชุดข้อมูลภายในเครื่องก่อน",
         unsupportedDatasetSource: "ไม่รองรับแหล่งที่มาของชุดข้อมูลนี้",
+        dpoRequiresCudaRocm:
+          "DPO ปัจจุบันต้องใช้ CUDA หรือ ROCm และไม่รองรับบน Apple Silicon",
+        dpoTextOnly:
+          "DPO ปัจจุบันรองรับเฉพาะโมเดลและชุดข้อมูลที่เป็นข้อความเท่านั้น ไม่รองรับเนื้อหารูปภาพหรือเสียง",
+        dpoBetaRange:
+          "ป้อนค่า beta ของ DPO ที่มากกว่า 0 และน้อยกว่าหรือเท่ากับ 1",
+        dpoStreamingUnsupported:
+          "DPO ต้องใช้ชุดข้อมูลทั้งหมด จึงต้องปิดการสตรีมชุดข้อมูล",
+        preferenceMappingRequired:
+          "เลือกรูปแบบชุดข้อมูลคู่ข้อมูลความชอบ (DPO)",
       },
       startFailed: "ไม่สามารถเริ่มการเทรนได้",
       startUnconfirmed:
@@ -5001,6 +5039,11 @@ export const th = {
       lr: "LR",
       gradNorm: "Grad Norm",
       gradientNorm: "Gradient Norm",
+      dpoRewards: "รางวัล DPO",
+      dpoChosenRewards: "รางวัลของคำตอบที่เลือก",
+      dpoRejectedRewards: "รางวัลของคำตอบที่ปฏิเสธ",
+      dpoRewardMargins: "ความต่างของรางวัล",
+      dpoRewardAccuracies: "ความแม่นยำของรางวัล",
       step: "สเต็ป {step}",
       averageValue: "เฉลี่ย {value}",
       waitingForFirstEvaluationStep: "กำลังรอสเต็ปการประเมินผลแรก...",

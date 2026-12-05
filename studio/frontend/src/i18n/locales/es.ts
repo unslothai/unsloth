@@ -4404,6 +4404,11 @@ export const es = {
         hint: "Preentrenamiento continuo para nuevos dominios o idiomas.",
         note: "continuo",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Entrena con pares de respuestas preferidas y rechazadas.",
+        note: "preferencia",
+      },
     },
     subtitles: {
       configure: "Configura e inicia el entrenamiento",
@@ -4501,6 +4506,7 @@ export const es = {
             "Este conjunto de datos parece contener imágenes, que no se pueden transmitir.",
           audioDataset:
             "Este conjunto de datos parece contener audio, que no se puede transmitir.",
+          dpo: "DPO requiere el conjunto de datos completo y no admite streaming.",
         },
         options: {
           trainOnCompletions: "solo respuestas del asistente",
@@ -4521,6 +4527,20 @@ export const es = {
         },
       },
       auto: "Automático",
+      preference: {
+        label: "Pares de preferencias (DPO)",
+        mapColumns: "Asignar columnas de preferencia",
+        selectColumn: "Selecciona una columna",
+        previewPlaceholder:
+          "Asigna columnas al prompt, a la respuesta preferida y a la respuesta rechazada para previsualizar los pares de preferencias.",
+        mappingTip:
+          "Cada rol debe usar una columna diferente. Se admiten texto plano y mensajes de chat que solo contienen texto.",
+        roles: {
+          prompt: "Prompt",
+          chosen: "Respuesta preferida",
+          rejected: "Respuesta rechazada",
+        },
+      },
       rawText: "Texto sin procesar",
       trainSplitStart: "Inicio de la partición de entrenamiento",
       trainSplitStartTooltip:
@@ -4585,6 +4605,7 @@ export const es = {
         instructionAndOutput: "instrucción y salida",
         humanAndGpt: "humano y GPT",
         userAndAssistant: "usuario y asistente",
+        promptChosenRejected: "prompt, respuesta preferida y respuesta rechazada",
       },
       mappingStatus: {
         heuristicTitle: "Asignación detectada mediante heurísticas",
@@ -4625,6 +4646,12 @@ export const es = {
       projectNameDescription:
         "Se usa en los nombres de las carpetas de salida del entrenamiento, los valores predeterminados de exportación y el historial.",
       loraSettings: "Configuración de LoRA",
+      precision: "Precisión",
+      precisionTooltip:
+        "QLoRA entrena adaptadores de 4 bits para reducir la memoria; LoRA mantiene el modelo base sin cuantizar.",
+      dpoBeta: "Beta de DPO",
+      dpoBetaTooltip:
+        "La intensidad de regularización de DPO debe ser mayor que 0 y no superar 1. Los valores más altos mantienen el modelo más cerca del modelo de referencia; valor predeterminado: 0.1.",
       trainingHyperparameters: "Hiperparámetros de entrenamiento",
       drafterSettings: "Drafter de decodificación especulativa",
       drafterTrain: "Entrenar un drafter de decodificación especulativa",
@@ -4828,6 +4855,15 @@ export const es = {
           "Selecciona o introduce primero una división de entrenamiento.",
         localDatasetRequired: "Selecciona primero un conjunto de datos local.",
         unsupportedDatasetSource: "Origen de conjunto de datos no compatible.",
+        dpoRequiresCudaRocm:
+          "DPO requiere actualmente CUDA o ROCm y no es compatible con Apple Silicon.",
+        dpoTextOnly:
+          "DPO actualmente solo admite modelos y conjuntos de datos de texto, sin contenido de imagen o audio.",
+        dpoBetaRange: "Introduce una beta de DPO mayor que 0 y no superior a 1.",
+        dpoStreamingUnsupported:
+          "DPO requiere el conjunto de datos completo; desactiva el streaming del conjunto de datos.",
+        preferenceMappingRequired:
+          "Selecciona el formato de conjunto de datos «Pares de preferencias (DPO)».",
       },
       startFailed: "No se pudo iniciar el entrenamiento",
       startUnconfirmed:
@@ -4963,6 +4999,11 @@ export const es = {
       lr: "LR",
       gradNorm: "Norma de grad.",
       gradientNorm: "Norma del gradiente",
+      dpoRewards: "Recompensas de DPO",
+      dpoChosenRewards: "Recompensa de la respuesta preferida",
+      dpoRejectedRewards: "Recompensa de la respuesta rechazada",
+      dpoRewardMargins: "Margen de recompensa",
+      dpoRewardAccuracies: "Exactitud de la recompensa",
       step: "Paso {step}",
       averageValue: "prom. {value}",
       waitingForFirstEvaluationStep:

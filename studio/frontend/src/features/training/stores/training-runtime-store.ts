@@ -5,6 +5,11 @@ import { create } from "zustand";
 // Clears with the session. Relative and extensioned because the test runs under
 // `node --experimental-strip-types`, which cannot resolve `@/`.
 import { AUTH_SESSION_CLEARED_EVENT } from "../../auth/session-events.ts";
+import {
+  DPO_METRIC_KEYS,
+  normalizeDpoMetricValues,
+  toDpoMetricSeries,
+} from "../lib/dpo-metrics.ts";
 import { normalizeRunParallel } from "../lib/parallel-plan.ts";
 import { isTrainingProgressForJob } from "../lib/training-stream-scope.ts";
 import type { RunParallelInfo } from "../types/parallel";
@@ -102,6 +107,10 @@ const initialState: TrainingRuntimeState = {
   lrHistory: [],
   gradNormHistory: [],
   evalLossHistory: [],
+  chosenRewardsHistory: [],
+  rejectedRewardsHistory: [],
+  rewardMarginsHistory: [],
+  rewardAccuraciesHistory: [],
   resetGeneration: 0,
   stopRequested: false,
   configureRequest: 0,
@@ -222,6 +231,10 @@ function applyMetricHistoryFromStatus(payload: TrainingStatusResponse): {
   lrHistory: TrainingSeriesPoint[] | null;
   gradNormHistory: TrainingSeriesPoint[] | null;
   evalLossHistory: TrainingSeriesPoint[] | null;
+  chosenRewardsHistory: TrainingSeriesPoint[] | null;
+  rejectedRewardsHistory: TrainingSeriesPoint[] | null;
+  rewardMarginsHistory: TrainingSeriesPoint[] | null;
+  rewardAccuraciesHistory: TrainingSeriesPoint[] | null;
 } {
   const history = payload.metric_history;
   if (!history || !history.steps?.length) {
@@ -230,6 +243,10 @@ function applyMetricHistoryFromStatus(payload: TrainingStatusResponse): {
       lrHistory: null,
       gradNormHistory: null,
       evalLossHistory: null,
+      chosenRewardsHistory: null,
+      rejectedRewardsHistory: null,
+      rewardMarginsHistory: null,
+      rewardAccuraciesHistory: null,
     };
   }
 
@@ -244,8 +261,38 @@ function applyMetricHistoryFromStatus(payload: TrainingStatusResponse): {
     history.eval_loss && history.eval_steps
       ? toSeries(history.eval_steps, history.eval_loss)
       : null;
+  const chosenRewardsHistory = history.dpo_chosen_rewards
+    ? toSeries(
+        history.dpo_chosen_rewards_steps ?? steps,
+        history.dpo_chosen_rewards,
+      )
+    : null;
+  const rejectedRewardsHistory = history.dpo_rejected_rewards
+    ? toSeries(
+        history.dpo_rejected_rewards_steps ?? steps,
+        history.dpo_rejected_rewards,
+      )
+    : null;
+  const rewardMarginsHistory = history.dpo_reward_margins
+    ? toSeries(history.dpo_reward_margins_steps ?? steps, history.dpo_reward_margins)
+    : null;
+  const rewardAccuraciesHistory = history.dpo_reward_accuracies
+    ? toSeries(
+        history.dpo_reward_accuracies_steps ?? steps,
+        history.dpo_reward_accuracies,
+      )
+    : null;
 
-  return { lossHistory, lrHistory, gradNormHistory, evalLossHistory };
+  return {
+    lossHistory,
+    lrHistory,
+    gradNormHistory,
+    evalLossHistory,
+    chosenRewardsHistory,
+    rejectedRewardsHistory,
+    rewardMarginsHistory,
+    rewardAccuraciesHistory,
+  };
 }
 
 export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
@@ -306,6 +353,10 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
         lrHistory: [],
         gradNormHistory: [],
         evalLossHistory: [],
+        chosenRewardsHistory: [],
+        rejectedRewardsHistory: [],
+        rewardMarginsHistory: [],
+        rewardAccuraciesHistory: [],
         resetGeneration: state.resetGeneration + 1,
       })),
 
@@ -349,6 +400,10 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           lrHistory: [],
           gradNormHistory: [],
           evalLossHistory: [],
+          chosenRewardsHistory: [],
+          rejectedRewardsHistory: [],
+          rewardMarginsHistory: [],
+          rewardAccuraciesHistory: [],
           resetGeneration: state.resetGeneration + 1,
         };
       }),
@@ -430,6 +485,10 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
               lrHistory: [],
               gradNormHistory: [],
               evalLossHistory: [],
+              chosenRewardsHistory: [],
+              rejectedRewardsHistory: [],
+              rewardMarginsHistory: [],
+              rewardAccuraciesHistory: [],
               resetGeneration: state.resetGeneration + 1,
               stopRequested: false,
             }
@@ -505,6 +564,30 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
                 metricHistory.evalLossHistory,
               )
             : runtimeState.evalLossHistory,
+          chosenRewardsHistory: metricHistory.chosenRewardsHistory
+            ? mergeSeries(
+                runtimeState.chosenRewardsHistory,
+                metricHistory.chosenRewardsHistory,
+              )
+            : runtimeState.chosenRewardsHistory,
+          rejectedRewardsHistory: metricHistory.rejectedRewardsHistory
+            ? mergeSeries(
+                runtimeState.rejectedRewardsHistory,
+                metricHistory.rejectedRewardsHistory,
+              )
+            : runtimeState.rejectedRewardsHistory,
+          rewardMarginsHistory: metricHistory.rewardMarginsHistory
+            ? mergeSeries(
+                runtimeState.rewardMarginsHistory,
+                metricHistory.rewardMarginsHistory,
+              )
+            : runtimeState.rewardMarginsHistory,
+          rewardAccuraciesHistory: metricHistory.rewardAccuraciesHistory
+            ? mergeSeries(
+                runtimeState.rewardAccuraciesHistory,
+                metricHistory.rewardAccuraciesHistory,
+              )
+            : runtimeState.rewardAccuraciesHistory,
         };
       }),
 
@@ -521,6 +604,26 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
         const gradNormHistory = toSeries(
           payload.grad_norm_step_history,
           payload.grad_norm_history,
+        );
+        const chosenRewardsHistory = toDpoMetricSeries(
+          "chosenRewards",
+          payload.dpo_metric_history,
+          payload.dpo_metric_step_history,
+        );
+        const rejectedRewardsHistory = toDpoMetricSeries(
+          "rejectedRewards",
+          payload.dpo_metric_history,
+          payload.dpo_metric_step_history,
+        );
+        const rewardMarginsHistory = toDpoMetricSeries(
+          "rewardMargins",
+          payload.dpo_metric_history,
+          payload.dpo_metric_step_history,
+        );
+        const rewardAccuraciesHistory = toDpoMetricSeries(
+          "rewardAccuracies",
+          payload.dpo_metric_history,
+          payload.dpo_metric_step_history,
         );
         const latestStep =
           payload.current_step ??
@@ -539,6 +642,22 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           lossHistory: mergeSeries(state.lossHistory, lossHistory),
           lrHistory: mergeSeries(state.lrHistory, lrHistory),
           gradNormHistory: mergeSeries(state.gradNormHistory, gradNormHistory),
+          chosenRewardsHistory: mergeSeries(
+            state.chosenRewardsHistory,
+            chosenRewardsHistory,
+          ),
+          rejectedRewardsHistory: mergeSeries(
+            state.rejectedRewardsHistory,
+            rejectedRewardsHistory,
+          ),
+          rewardMarginsHistory: mergeSeries(
+            state.rewardMarginsHistory,
+            rewardMarginsHistory,
+          ),
+          rewardAccuraciesHistory: mergeSeries(
+            state.rewardAccuraciesHistory,
+            rewardAccuraciesHistory,
+          ),
           currentStep:
             normalizedLatestStep !== null
               ? Math.max(normalizedLatestStep, state.currentStep)
@@ -575,6 +694,12 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
         const currentLearningRate = toFiniteNumber(payload.learning_rate);
         const currentGradNorm = toFiniteNumber(payload.grad_norm);
         const evalLoss = toFiniteNumber(payload.eval_loss);
+        const dpoMetrics = normalizeDpoMetricValues(payload.dpo_metrics);
+        const chosenRewards = dpoMetrics[DPO_METRIC_KEYS.chosenRewards];
+        const rejectedRewards = dpoMetrics[DPO_METRIC_KEYS.rejectedRewards];
+        const rewardMargins = dpoMetrics[DPO_METRIC_KEYS.rewardMargins];
+        const rewardAccuracies =
+          dpoMetrics[DPO_METRIC_KEYS.rewardAccuracies];
         const totalSteps = toFiniteNumber(payload.total_steps);
         const progressPercent = toFiniteNumber(payload.progress_percent);
         const currentEpoch = toFiniteNumber(payload.epoch);
@@ -631,6 +756,22 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
             step > 0 && evalLoss !== null
               ? upsertPoint(state.evalLossHistory, step, evalLoss)
               : state.evalLossHistory,
+          chosenRewardsHistory:
+            step > 0 && chosenRewards !== undefined
+              ? upsertPoint(state.chosenRewardsHistory, step, chosenRewards)
+              : state.chosenRewardsHistory,
+          rejectedRewardsHistory:
+            step > 0 && rejectedRewards !== undefined
+              ? upsertPoint(state.rejectedRewardsHistory, step, rejectedRewards)
+              : state.rejectedRewardsHistory,
+          rewardMarginsHistory:
+            step > 0 && rewardMargins !== undefined
+              ? upsertPoint(state.rewardMarginsHistory, step, rewardMargins)
+              : state.rewardMarginsHistory,
+          rewardAccuraciesHistory:
+            step > 0 && rewardAccuracies !== undefined
+              ? upsertPoint(state.rewardAccuraciesHistory, step, rewardAccuracies)
+              : state.rewardAccuraciesHistory,
         };
       }),
   }),

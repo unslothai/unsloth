@@ -141,6 +141,19 @@ _STUDIO_DEFAULT_TARGETS = (
     "down_proj",
 )
 _CPT_EMBEDDING_TARGETS = ("embed_tokens", "lm_head")
+_DPO_LOG_METRICS = {
+    "rewards/chosen": "dpo_chosen_rewards",
+    "rewards/rejected": "dpo_rejected_rewards",
+    "rewards/margins": "dpo_reward_margins",
+    "rewards/accuracies": "dpo_reward_accuracies",
+    "eval_rewards/chosen": "dpo_eval_chosen_rewards",
+    "eval_rewards/rejected": "dpo_eval_rejected_rewards",
+    "eval_rewards/margins": "dpo_eval_reward_margins",
+    "eval_rewards/accuracies": "dpo_eval_reward_accuracies",
+}
+
+# Streaming eval has no __len__, so cap it or an unbounded eval iterates the whole source on every eval step.
+STREAMING_EVAL_MAX_SAMPLES = 500
 
 
 def _build_report_targets(training_args) -> list[str] | str:
@@ -617,6 +630,8 @@ class UnslothTrainer:
         self.load_in_4bit = True
 
         self.is_cpt = False
+        self.is_dpo = False
+        self._is_vision_model = False
         self.is_vlm = False
         self.is_audio = False
         self.is_audio_vlm = False
@@ -823,7 +838,8 @@ class UnslothTrainer:
             if not self.is_audio
             else False
         )
-        self.is_vlm = not self.is_audio_vlm and vision and is_dataset_image
+        self._is_vision_model = not self.is_audio and vision
+        self.is_vlm = not self.is_audio_vlm and self._is_vision_model and is_dataset_image
         self._detect_diffusion_lm(lookup_name, hf_token, local_files_only, model_revision)
 
         logger.info(
@@ -1199,6 +1215,17 @@ class UnslothTrainer:
                 )
 
                 num_tokens = getattr(state, "num_input_tokens_seen", None)
+                dpo_metrics = {}
+                for log_key, metric_key in _DPO_LOG_METRICS.items():
+                    value = logs.get(log_key)
+                    if value is None:
+                        continue
+                    try:
+                        value = float(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(value):
+                        dpo_metrics[metric_key] = value
 
                 trainer_ref._update_progress(
                     step = current_step,
@@ -1216,6 +1243,7 @@ class UnslothTrainer:
                     is_run_summary = is_run_summary,
                     offload = trainer_ref._offload_snapshot(),
                     status_message = "" if trainer_ref.should_stop else startup.log(logs) or "",
+                    **({"dpo_metrics": dpo_metrics} if dpo_metrics else {}),
                 )
 
             def on_epoch_end(self, args, state, control, **kwargs):
@@ -1539,7 +1567,8 @@ class UnslothTrainer:
                 if not self.is_audio
                 else False
             )
-            self.is_vlm = not self.is_audio_vlm and vision and is_dataset_image
+            self._is_vision_model = not self.is_audio and vision
+            self.is_vlm = not self.is_audio_vlm and self._is_vision_model and is_dataset_image
             # Only a definitive no (not an unreadable config) takes the multimodal class.
             audio_vlm_multimodal = False
             if self.is_audio_vlm and not vision:
@@ -3472,6 +3501,7 @@ class UnslothTrainer:
         dataset_slice_start: Optional[int] = None,
         dataset_slice_end: Optional[int] = None,
         is_cpt: bool = False,
+        is_dpo: bool = False,
         s3_config: dict = None,
         dataset_local_files_only: bool = False,
         dataset_local_path: Optional[str] = None,
@@ -3514,6 +3544,7 @@ class UnslothTrainer:
             # Not `eval_steps > 0`: inf and NaN pass that and codec-encode a split later discarded.
             eval_enabled = evaluation_enabled(eval_steps)
             raw_text_mode = is_cpt or format_type == "raw"
+            self.is_dpo = is_dpo
             dataset_loaded_from_cache = False
 
             def _load_selected_cached_dataset(
@@ -3969,6 +4000,28 @@ class UnslothTrainer:
                 logger.info("Stopped before applying chat template\n")
                 # No separate HF eval split - caller handles programmatic splitting
                 return None
+
+            if is_dpo:
+                from utils.datasets.preference import format_preference_dataset
+
+                logger.info("Formatting DPO preference dataset...\n")
+                dataset_info = format_preference_dataset(dataset, custom_format_mapping)
+                dataset_info["success"] = True
+                if has_separate_eval_source and eval_dataset is not None:
+                    eval_dataset = format_preference_dataset(eval_dataset, custom_format_mapping)[
+                        "dataset"
+                    ]
+                elif eval_enabled and not dataset_streaming:
+                    split_result = self._resolve_eval_split_from_dataset(dataset_info["dataset"])
+                    if split_result is not None:
+                        train_portion, eval_dataset = split_result
+                        dataset_info["dataset"] = train_portion
+
+                final_ds = dataset_info["dataset"]
+                self._update_progress(
+                    status_message = f"DPO dataset ready ({len(final_ds):,} preference pairs)"
+                )
+                return (dataset_info, eval_dataset)
 
             if (
                 s3_download is not None
@@ -4634,6 +4687,148 @@ class UnslothTrainer:
             f"columns are mapped correctly for '{model}'."
         )
 
+    def _train_dpo(self, dataset, output_dir: str, training_args: dict) -> None:
+        import trl
+        from transformers import ProcessorMixin
+
+        if getattr(trl.DPOTrainer, "__name__", "") != "UnslothDPOTrainer":
+            from unsloth.models.rl import PatchFastRL
+            PatchFastRL()
+
+        from trl import DPOConfig, DPOTrainer
+
+        train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
+        eval_dataset = training_args.get("eval_dataset")
+        tokenizer = self.tokenizer
+        if isinstance(tokenizer, ProcessorMixin) and hasattr(tokenizer, "tokenizer"):
+            tokenizer = tokenizer.tokenizer
+
+        max_length = int(training_args.get("max_seq_length", 2048))
+        model_cap = getattr(self.model, "max_seq_length", None)
+        if model_cap is not None:
+            try:
+                model_cap = int(model_cap)
+            except (TypeError, ValueError, OverflowError):
+                model_cap = None
+            if model_cap is not None and 0 < model_cap < max_length:
+                max_length = model_cap
+
+        gradient_checkpointing = self._use_gradient_checkpointing
+        if isinstance(gradient_checkpointing, str) and gradient_checkpointing.lower() in (
+            "",
+            "false",
+            "none",
+        ):
+            gradient_checkpointing = False
+
+        dpo_beta = float(training_args.get("dpo_beta", 0.1))
+        if not math.isfinite(dpo_beta) or not 0 < dpo_beta <= 1:
+            raise ValueError("DPO beta must be greater than 0 and at most 1.")
+
+        if eval_dataset is not None and len(eval_dataset) == 0:
+            self._record_warning(
+                "Evaluation is enabled, but the evaluation dataset is empty. "
+                "Training will continue without evaluation."
+            )
+            eval_dataset = None
+
+        from utils.datasets.online_tokenization import (
+            host_memory_fork_veto,
+            host_memory_snapshot,
+        )
+
+        self._fork_host_memory = host_memory_snapshot()
+        fork_veto = host_memory_fork_veto(_block_swap_engaged(self), self._fork_host_memory)
+        if fork_veto:
+            logger.info(f"Tokenizing in process: {fork_veto}\n")
+
+        config_args = {
+            "per_device_train_batch_size": training_args.get("batch_size", 2),
+            "gradient_accumulation_steps": training_args.get("gradient_accumulation_steps", 4),
+            "num_train_epochs": training_args.get("num_epochs", 3),
+            "learning_rate": float(training_args.get("learning_rate", 5e-6)),
+            "fp16": not is_bfloat16_supported(),
+            "bf16": is_bfloat16_supported(),
+            "logging_steps": 1,
+            "weight_decay": training_args.get("weight_decay", 0.001),
+            "seed": training_args.get("random_seed", 3407),
+            "output_dir": output_dir,
+            "report_to": _build_report_targets(training_args),
+            "disable_tqdm": _hf_stdout_progress_disabled(),
+            "include_num_input_tokens_seen": True,
+            "dataset_num_proc": dataset_map_num_proc(
+                1 if (_tokenizer_blocks_map_workers(tokenizer) or fork_veto) else None,
+                serial_as_none = False,
+            ),
+            "max_length": max_length,
+            "truncation_mode": "keep_end",
+            "beta": dpo_beta,
+            "gradient_checkpointing": bool(gradient_checkpointing),
+            "optim": training_args.get("optim", "adamw_8bit"),
+            "lr_scheduler_type": training_args.get("lr_scheduler_type", "linear"),
+            "remove_unused_columns": False,
+        }
+        if training_args.get("enable_tensorboard", False):
+            config_args["logging_dir"] = str(
+                resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+            )
+        if sys.platform in ("win32", "darwin"):
+            import transformers as _tf
+            if _tf.__version__.startswith("5."):
+                config_args["dataloader_num_workers"] = 0
+
+        if training_args.get("warmup_ratio") is not None:
+            config_args["warmup_ratio"] = training_args["warmup_ratio"]
+        elif training_args.get("warmup_steps") is not None:
+            config_args["warmup_steps"] = training_args["warmup_steps"]
+        else:
+            config_args["warmup_steps"] = 5
+
+        apply_save_strategy(config_args, training_args.get("save_steps", 0))
+        max_steps = int(training_args.get("max_steps", 0) or 0)
+        if max_steps > 0:
+            del config_args["num_train_epochs"]
+            config_args["max_steps"] = max_steps
+
+        if eval_dataset is not None and evaluation_enabled(training_args.get("eval_steps", 0)):
+            config_args["eval_strategy"] = "steps"
+            config_args["eval_steps"] = float(training_args["eval_steps"])
+            config_args["per_device_eval_batch_size"] = config_args["per_device_train_batch_size"]
+
+        logger.info(f"DPO configuration: {config_args}")
+        trainer_kwargs = {
+            "model": self.model,
+            "args": DPOConfig(**config_args),
+            "train_dataset": train_dataset,
+            "processing_class": tokenizer,
+        }
+        if eval_dataset is not None:
+            trainer_kwargs["eval_dataset"] = eval_dataset
+        self.trainer = DPOTrainer(**trainer_kwargs)
+        self.trainer.add_callback(self._create_progress_callback())
+        self._attach_early_stopping(training_args)
+        _drop_hf_stdout_callbacks(self.trainer)
+
+        total_steps = self._calculate_total_steps(
+            len(train_dataset),
+            config_args["per_device_train_batch_size"],
+            config_args["gradient_accumulation_steps"],
+            config_args.get("num_train_epochs", 3),
+            max_steps,
+        )
+        self._update_progress(total_steps = total_steps)
+        preflight_error = self._preflight_first_batch()
+        if preflight_error:
+            self._update_progress(error = preflight_error, is_training = False)
+            return
+
+        self._update_progress(total_steps = total_steps, status_message = "Starting DPO training...")
+        try:
+            self.trainer.train(resume_from_checkpoint = training_args.get("resume_from_checkpoint"))
+        finally:
+            self._release_online_dataloader()
+        self._finalize_training(output_dir, "DPO")
+
     def _train_worker(self, dataset: Dataset | dict, **training_args):
         """Streaming datasets always arrive wrapped in the dict, never as a bare IterableDataset."""
         try:
@@ -4661,6 +4856,12 @@ class UnslothTrainer:
 
             output_dir = str(resolve_output_dir(training_args.get("output_dir")))
             ensure_dir(Path(output_dir))
+
+            is_dpo = bool(training_args.get("is_dpo", False))
+            self.is_dpo = is_dpo
+            if is_dpo:
+                self._train_dpo(dataset, output_dir, training_args)
+                return
 
             if self._audio_type == "csm":
                 # CSM uses plain HF Trainer with remove_unused_columns=False for the depth decoder.
@@ -5642,6 +5843,8 @@ class UnslothTrainer:
 
             if self.is_cpt:
                 method = "CPT"
+            elif self.is_dpo:
+                method = "DPO"
             elif trained_in_4bit:
                 method = "qlora"
             else:

@@ -4369,6 +4369,11 @@ export const hi = {
         hint: "नए डोमेन या भाषाओं के लिए निरंतर प्री-ट्रेनिंग।",
         note: "निरंतर",
       },
+      dpo: {
+        label: "DPO",
+        hint: "पसंदीदा और अस्वीकृत जवाबों के जोड़ों से ट्रेन करता है।",
+        note: "पसंद",
+      },
     },
     subtitles: {
       configure: "कॉन्फ़िगर करें और ट्रेनिंग शुरू करें",
@@ -4461,6 +4466,7 @@ export const hi = {
             "यह डेटासेट इमेज वाला लगता है, जिसे स्ट्रीम नहीं किया जा सकता।",
           audioDataset:
             "यह डेटासेट ऑडियो वाला लगता है, जिसे स्ट्रीम नहीं किया जा सकता।",
+          dpo: "DPO के लिए पूरा डेटासेट चाहिए और स्ट्रीमिंग समर्थित नहीं है।",
         },
         options: {
           trainOnCompletions: "केवल असिस्टेंट completions",
@@ -4480,6 +4486,20 @@ export const hi = {
         },
       },
       auto: "स्वतः",
+      preference: {
+        label: "प्राथमिकता जोड़े (DPO)",
+        mapColumns: "प्राथमिकता कॉलम मैप करें",
+        selectColumn: "कॉलम चुनें",
+        previewPlaceholder:
+          "प्रॉम्प्ट, चुने गए और अस्वीकृत जवाबों के कॉलम मैप करके प्राथमिकता जोड़ों का पूर्वावलोकन देखें।",
+        mappingTip:
+          "हर भूमिका के लिए अलग कॉलम होना चाहिए। सादा टेक्स्ट और केवल-टेक्स्ट चैट संदेश समर्थित हैं।",
+        roles: {
+          prompt: "प्रॉम्प्ट",
+          chosen: "चुना गया जवाब",
+          rejected: "अस्वीकृत जवाब",
+        },
+      },
       rawText: "कच्चा टेक्स्ट",
       trainSplitStart: "ट्रेन स्प्लिट प्रारंभ",
       trainSplitStartTooltip:
@@ -4544,6 +4564,7 @@ export const hi = {
         instructionAndOutput: "निर्देश और आउटपुट",
         humanAndGpt: "ह्यूमन और GPT",
         userAndAssistant: "यूज़र और असिस्टेंट",
+        promptChosenRejected: "प्रॉम्प्ट, चुना गया जवाब और अस्वीकृत जवाब",
       },
       mappingStatus: {
         heuristicTitle: "ह्यूरिस्टिक से पहचानी गई मैपिंग",
@@ -4583,6 +4604,12 @@ export const hi = {
       projectNameDescription:
         "ट्रेनिंग आउटपुट फ़ोल्डर नामों, एक्सपोर्ट डिफ़ॉल्ट, और इतिहास में उपयोग किया जाता है।",
       loraSettings: "LoRA सेटिंग्स",
+      precision: "प्रिसिज़न",
+      precisionTooltip:
+        "QLoRA मेमोरी कम करने के लिए 4-बिट एडेप्टर ट्रेन करता है; LoRA बेस मॉडल को बिना क्वांटाइज़ किए रखता है।",
+      dpoBeta: "DPO बीटा",
+      dpoBetaTooltip:
+        "DPO रेगुलराइज़ेशन का स्तर 0 से अधिक और 1 या उससे कम होना चाहिए। अधिक मान मॉडल को रेफरेंस मॉडल के अधिक करीब रखते हैं। डिफ़ॉल्ट: 0.1।",
       trainingHyperparameters: "ट्रेनिंग हाइपरपैरामीटर",
       drafterSettings: "स्पेक्युलेटिव डिकोडिंग ड्राफ्टर",
       drafterTrain: "स्पेक्युलेटिव डिकोडिंग ड्राफ्टर ट्रेन करें",
@@ -4778,6 +4805,15 @@ export const hi = {
         hfDatasetSplitRequired: "पहले ट्रेनिंग स्प्लिट चुनें या दर्ज करें।",
         localDatasetRequired: "पहले स्थानीय डेटासेट चुनें।",
         unsupportedDatasetSource: "असमर्थित डेटासेट स्रोत।",
+        dpoRequiresCudaRocm:
+          "DPO के लिए अभी CUDA या ROCm आवश्यक है और Apple Silicon पर इसका समर्थन नहीं है।",
+        dpoTextOnly:
+          "DPO अभी केवल टेक्स्ट मॉडल और डेटासेट समर्थित करता है, जिनमें इमेज या ऑडियो सामग्री नहीं होती।",
+        dpoBetaRange: "0 से अधिक और 1 या उससे कम DPO बीटा मान दर्ज करें।",
+        dpoStreamingUnsupported:
+          "DPO के लिए पूरा डेटासेट चाहिए; डेटासेट स्ट्रीमिंग बंद करें।",
+        preferenceMappingRequired:
+          "प्राथमिकता जोड़े (DPO) डेटासेट प्रारूप चुनें।",
       },
       startFailed: "ट्रेनिंग शुरू करने में विफल",
       startUnconfirmed:
@@ -4906,6 +4942,11 @@ export const hi = {
       lr: "LR",
       gradNorm: "ग्रेडिएंट नॉर्म",
       gradientNorm: "ग्रेडिएंट नॉर्म",
+      dpoRewards: "DPO रिवॉर्ड",
+      dpoChosenRewards: "चुने गए जवाब का रिवॉर्ड",
+      dpoRejectedRewards: "अस्वीकृत जवाब का रिवॉर्ड",
+      dpoRewardMargins: "रिवॉर्ड मार्जिन",
+      dpoRewardAccuracies: "रिवॉर्ड सटीकता",
       step: "स्टेप {step}",
       averageValue: "औसत {value}",
       waitingForFirstEvaluationStep: "पहले मूल्यांकन स्टेप की प्रतीक्षा में...",

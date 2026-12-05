@@ -108,6 +108,14 @@ export function mapBackendModelConfigToTrainingPatch(
     }
   }
 
+  const dpoBeta = toNumber(training?.dpo_beta);
+  if (dpoBeta !== undefined && dpoBeta > 0 && dpoBeta <= 1) {
+    patch.dpoBeta = dpoBeta;
+  }
+
+  const loadIn4Bit = toBoolean(training?.load_in_4bit);
+  if (loadIn4Bit !== undefined) patch.dpoLoadIn4Bit = loadIn4Bit;
+
   const optim = toStringValue(training?.optim);
   if (optim !== undefined) patch.optimizerType = optim;
 

@@ -1446,7 +1446,9 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
         hardware.current_chat_only_verdict()[0]
     ):
         # The CPU backend (unsloth/_cpu_init.py) trains text models with SFTTrainer only.
-        if request.is_dataset_image or request.is_dataset_audio:
+        if request.training_type == "DPO":
+            unsupported = "DPO training"
+        elif request.is_dataset_image or request.is_dataset_audio:
             unsupported = "Vision and audio training"
         elif request.is_embedding:
             unsupported = "Embedding model training"
@@ -1465,6 +1467,11 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
         )
     if hardware.DEVICE != hardware.DeviceType.MLX:
         return
+    if request.training_type == "DPO":
+        raise HTTPException(
+            status_code = 400,
+            detail = "DPO is not supported for MLX training yet.",
+        )
     if request.is_embedding:
         raise HTTPException(
             status_code = 400,
@@ -1652,6 +1659,7 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "optim",
     "lr_scheduler_type",
     "embedding_learning_rate",
+    "dpo_beta",
 )
 
 
@@ -2410,6 +2418,7 @@ async def _admit_training_request(
         "save_steps": request.save_steps,
         "save_total_limit": request.save_total_limit,
         "weight_decay": request.weight_decay,
+        "dpo_beta": request.dpo_beta,
         "max_grad_norm": request.max_grad_norm,
         "max_grad_value": request.max_grad_value,
         "max_grad_leaf_norm": request.max_grad_leaf_norm,
@@ -3285,6 +3294,14 @@ def _build_training_status(
             "grad_norm_steps": list(getattr(backend, "grad_norm_step_history", [])),
             "eval_loss": list(backend.eval_loss_history),
             "eval_steps": list(backend.eval_step_history),
+            **{
+                key: list(values)
+                for key, values in getattr(backend, "dpo_metric_history", {}).items()
+            },
+            **{
+                f"{key}_steps": list(getattr(backend, "dpo_metric_step_history", {}).get(key, []))
+                for key in getattr(backend, "dpo_metric_history", {})
+            },
         }
 
     return TrainingStatus(
@@ -3390,6 +3407,14 @@ async def get_training_metrics(
             step_history = step_history,
             grad_norm_history = grad_norm_history,
             grad_norm_step_history = grad_norm_step_history,
+            dpo_metric_history = {
+                key: list(values)
+                for key, values in getattr(backend, "dpo_metric_history", {}).items()
+            },
+            dpo_metric_step_history = {
+                key: list(values)
+                for key, values in getattr(backend, "dpo_metric_step_history", {}).items()
+            },
             current_loss = current_loss,
             current_lr = current_lr,
             current_step = current_step,
@@ -3461,6 +3486,7 @@ async def stream_training_progress(
             progress: Optional[Any] = None,
             grad_norm_override: Optional[float] = None,
             eval_loss_override: Optional[float] = None,
+            dpo_metrics_override: Optional[dict[str, float]] = None,
         ) -> TrainingProgress:
             total = max(total_steps, 0)
             if step < 0 or total == 0:
@@ -3494,6 +3520,11 @@ async def stream_training_progress(
                 num_tokens = num_tokens,
                 eval_loss = eval_loss,
                 memory_peaks = getattr(progress, "memory_peaks", None) if progress else None,
+                dpo_metrics = (
+                    dict(getattr(progress, "dpo_metrics", {}) or {})
+                    if dpo_metrics_override is None
+                    else dict(dpo_metrics_override)
+                ),
             )
 
         def format_sse(
@@ -3509,6 +3540,18 @@ async def stream_training_progress(
             lines.append("")
             lines.append("")
             return "\n".join(lines)
+
+        def dpo_metrics_at_step(step: int) -> dict[str, float]:
+            metrics = {}
+            for key, steps in getattr(backend, "dpo_metric_step_history", {}).items():
+                values = getattr(backend, "dpo_metric_history", {}).get(key, [])
+                try:
+                    index = steps.index(step)
+                except ValueError:
+                    continue
+                if index < len(values):
+                    metrics[key] = values[index]
+            return metrics
 
         if not is_current_job():
             return
@@ -3547,6 +3590,7 @@ async def stream_training_progress(
                         epoch_replay,
                         progress = tp_replay,
                         grad_norm_override = grad_norm_by_step.get(step_val),
+                        dpo_metrics_override = dpo_metrics_at_step(step_val),
                     )
                     if not is_current_job():
                         return
@@ -3572,6 +3616,7 @@ async def stream_training_progress(
                 total_steps = initial_total_steps,
                 epoch = initial_epoch,
                 progress = tp,
+                dpo_metrics_override = {},
             )
             if not is_current_job():
                 return

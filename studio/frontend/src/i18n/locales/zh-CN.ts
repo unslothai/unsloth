@@ -4284,6 +4284,11 @@ export const zhCN = {
         hint: "针对新领域或新语言继续进行预训练。",
         note: "持续",
       },
+      dpo: {
+        label: "DPO",
+        hint: "通过优选回答和拒绝回答的配对进行训练。",
+        note: "偏好",
+      },
     },
     subtitles: {
       configure: "配置并开始训练",
@@ -4370,6 +4375,7 @@ export const zhCN = {
             "Embedding 模型不支持流式传输（训练需要完整数据集）。",
           imageDataset: "此数据集似乎包含图像，无法进行流式传输。",
           audioDataset: "此数据集似乎包含音频，无法进行流式传输。",
+          dpo: "DPO 需要完整数据集，不支持流式传输。",
         },
         options: {
           trainOnCompletions: "仅助手回复",
@@ -4389,6 +4395,20 @@ export const zhCN = {
         },
       },
       auto: "自动",
+      preference: {
+        label: "偏好配对（DPO）",
+        mapColumns: "映射偏好列",
+        selectColumn: "选择列",
+        previewPlaceholder:
+          "映射提示词、优选回答和拒绝回答的列，以预览偏好配对。",
+        mappingTip:
+          "每个角色必须使用不同的列。支持纯文本和仅含文本的聊天消息。",
+        roles: {
+          prompt: "提示词",
+          chosen: "优选回答",
+          rejected: "拒绝回答",
+        },
+      },
       rawText: "原始文本",
       trainSplitStart: "训练切分起始",
       trainSplitStartTooltip:
@@ -4451,6 +4471,7 @@ export const zhCN = {
         instructionAndOutput: "指令和输出",
         humanAndGpt: "human 和 gpt",
         userAndAssistant: "用户和助手",
+        promptChosenRejected: "提示词、优选回答和拒绝回答",
       },
       mappingStatus: {
         heuristicTitle: "通过启发式方法检测到的映射",
@@ -4488,6 +4509,12 @@ export const zhCN = {
       optional: "可选",
       projectNameDescription: "用于训练输出文件夹名称、导出默认值和历史记录。",
       loraSettings: "LoRA 设置",
+      precision: "精度",
+      precisionTooltip:
+        "QLoRA 训练 4 位适配器以减少内存占用；LoRA 不对基础模型进行量化。",
+      dpoBeta: "DPO 贝塔",
+      dpoBetaTooltip:
+        "DPO 正则化强度必须大于 0 且不超过 1。值越大，模型越接近参考模型；默认值：0.1。",
       trainingHyperparameters: "训练超参数",
       drafterSettings: "推测解码草稿模型",
       drafterTrain: "训练推测解码草稿模型",
@@ -4682,6 +4709,14 @@ export const zhCN = {
         hfDatasetSplitRequired: "请先选择或输入训练拆分。",
         localDatasetRequired: "请先选择本地数据集。",
         unsupportedDatasetSource: "不支持此数据集来源。",
+        dpoRequiresCudaRocm:
+          "DPO 目前需要 CUDA 或 ROCm，且不支持 Apple Silicon。",
+        dpoTextOnly:
+          "DPO 目前仅支持纯文本模型和数据集，不支持图像或音频内容。",
+        dpoBetaRange: "请输入大于 0 且不超过 1 的 DPO 贝塔值。",
+        dpoStreamingUnsupported:
+          "DPO 需要完整数据集；请关闭数据集流式传输。",
+        preferenceMappingRequired: "请选择“偏好配对（DPO）”数据集格式。",
       },
       uploadConfigTooltip: "加载已保存的 YAML 配置",
       saveConfigTooltip: "将当前配置下载为 YAML",
@@ -4794,6 +4829,11 @@ export const zhCN = {
       lr: "LR",
       gradNorm: "梯度范数",
       gradientNorm: "梯度范数",
+      dpoRewards: "DPO 奖励",
+      dpoChosenRewards: "优选回答奖励",
+      dpoRejectedRewards: "拒绝回答奖励",
+      dpoRewardMargins: "奖励差值",
+      dpoRewardAccuracies: "奖励准确率",
       step: "步数 {step}",
       averageValue: "平均 {value}",
       waitingForFirstEvaluationStep: "等待首次评估步...",

@@ -4639,6 +4639,11 @@ export const fa = {
         hint: "ادامهٔ پیش‌آموزش برای حوزه‌ها یا زبان‌های جدید.",
         note: "ادامه‌دار",
       },
+      dpo: {
+        label: "DPO",
+        hint: "آموزش روی جفت‌های پاسخ ترجیح‌شده و ردشده.",
+        note: "ترجیح",
+      },
     },
     subtitles: {
       configure: "پیکربندی و شروع آموزش",
@@ -4736,6 +4741,8 @@ export const fa = {
             "به نظر می‌رسد این مجموعه‌داده شامل تصویر است که قابل جریان‌دهی نیست.",
           audioDataset:
             "به نظر می‌رسد این مجموعه‌داده شامل صدا است که قابل جریان‌دهی نیست.",
+          dpo:
+            "DPO به کل مجموعه‌داده نیاز دارد و از جریان‌دهی پشتیبانی نمی‌کند.",
         },
         options: {
           trainOnCompletions: "فقط تکمیل‌های دستیار",
@@ -4755,6 +4762,20 @@ export const fa = {
         },
       },
       auto: "خودکار",
+      preference: {
+        label: "جفت‌های ترجیح (DPO)",
+        mapColumns: "نگاشت ستون‌های ترجیح",
+        selectColumn: "انتخاب یک ستون",
+        previewPlaceholder:
+          "برای پیش‌نمایش جفت‌های ترجیح، ستون‌های پرامپت، پاسخ انتخاب‌شده و پاسخ ردشده را نگاشت کنید.",
+        mappingTip:
+          "هر نقش باید از یک ستون متفاوت استفاده کند. متن ساده و پیام‌های گفتگوی فقط متنی پشتیبانی می‌شوند.",
+        roles: {
+          prompt: "پرامپت",
+          chosen: "پاسخ انتخاب‌شده",
+          rejected: "پاسخ ردشده",
+        },
+      },
       rawText: "متن خام",
       trainSplitStart: "شروع بخش آموزش",
       trainSplitStartTooltip:
@@ -4826,6 +4847,7 @@ export const fa = {
         instructionAndOutput: "دستور و خروجی",
         humanAndGpt: "انسان و GPT",
         userAndAssistant: "کاربر و دستیار",
+        promptChosenRejected: "پرامپت، پاسخ انتخاب‌شده و پاسخ ردشده",
       },
       mappingStatus: {
         heuristicTitle: "نگاشت تشخیص‌داده‌شده به‌صورت اکتشافی",
@@ -4866,6 +4888,12 @@ export const fa = {
       projectNameDescription:
         "در نام پوشه‌های خروجی آموزش، پیش‌فرض‌های خروجی گرفتن و تاریخچه استفاده می‌شود.",
       loraSettings: "تنظیمات LoRA",
+      precision: "دقت",
+      precisionTooltip:
+        "QLoRA برای کاهش حافظه آداپتورهای 4 بیتی را آموزش می‌دهد؛ LoRA مدل پایه را بدون کوانتیزه کردن نگه می‌دارد.",
+      dpoBeta: "بتای DPO",
+      dpoBetaTooltip:
+        "قدرت نظم‌دهی DPO باید بیشتر از 0 و حداکثر 1 باشد. مقادیر بالاتر مدل را به مدل مرجع نزدیک‌تر نگه می‌دارند؛ پیش‌فرض: 0٫1.",
       trainingHyperparameters: "ابرپارامترهای آموزش",
       drafterSettings: "پیش‌نویس‌ساز رمزگشایی گمانه‌زنانه",
       drafterTrain: "آموزش یک پیش‌نویس‌ساز رمزگشایی گمانه‌زنانه",
@@ -5051,6 +5079,16 @@ export const fa = {
         hfDatasetSplitRequired: "ابتدا یک بخش آموزش را انتخاب یا وارد کنید.",
         localDatasetRequired: "ابتدا یک مجموعه‌دادهٔ محلی انتخاب کنید.",
         unsupportedDatasetSource: "منبع مجموعه‌داده پشتیبانی نمی‌شود.",
+        dpoRequiresCudaRocm:
+          "DPO در حال حاضر به CUDA یا ROCm نیاز دارد و روی Apple Silicon پشتیبانی نمی‌شود.",
+        dpoTextOnly:
+          "DPO در حال حاضر فقط از مدل‌ها و مجموعه‌داده‌های متنی، بدون محتوای تصویری یا صوتی، پشتیبانی می‌کند.",
+        dpoBetaRange:
+          "مقدار بتای DPO را بیشتر از 0 و حداکثر 1 وارد کنید.",
+        dpoStreamingUnsupported:
+          "DPO به کل مجموعه‌داده نیاز دارد؛ جریان‌دهی مجموعه‌داده را خاموش کنید.",
+        preferenceMappingRequired:
+          "قالب مجموعه‌دادهٔ «جفت‌های ترجیح (DPO)» را انتخاب کنید.",
       },
       startFailed: "شروع آموزش انجام نشد",
       startUnconfirmed:
@@ -5193,6 +5231,11 @@ export const fa = {
       lr: "LR",
       gradNorm: "نرم گرادیان",
       gradientNorm: "نرم گرادیان",
+      dpoRewards: "پاداش‌های DPO",
+      dpoChosenRewards: "پاداش پاسخ انتخاب‌شده",
+      dpoRejectedRewards: "پاداش پاسخ ردشده",
+      dpoRewardMargins: "حاشیهٔ پاداش",
+      dpoRewardAccuracies: "دقت پاداش‌ها",
       step: "گام {step}",
       averageValue: "میانگین {value}",
       waitingForFirstEvaluationStep: "در انتظار نخستین گام ارزیابی...",

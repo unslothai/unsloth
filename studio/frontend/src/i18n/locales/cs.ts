@@ -4674,6 +4674,11 @@ export const cs = {
         hint: "Pokračující předtrénování pro nové domény nebo jazyky.",
         note: "pokračující",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Trénujte na párech preferovaných a odmítnutých odpovědí.",
+        note: "preference",
+      },
     },
     subtitles: {
       configure: "Nastavte a spusťte trénování",
@@ -4770,6 +4775,7 @@ export const cs = {
             "Tato datová sada vypadá jako obrázky, které nelze streamovat.",
           audioDataset:
             "Tato datová sada vypadá jako zvuk, který nelze streamovat.",
+          dpo: "DPO vyžaduje celou datovou sadu a nepodporuje streamování.",
         },
         options: {
           trainOnCompletions: "pouze odpovědi asistenta",
@@ -4790,6 +4796,20 @@ export const cs = {
         },
       },
       auto: "Automaticky",
+      preference: {
+        label: "Páry preferencí (DPO)",
+        mapColumns: "Namapovat sloupce preferencí",
+        selectColumn: "Vyberte sloupec",
+        previewPlaceholder:
+          "Namapujte sloupce pro prompt, vybranou odpověď a odmítnutou odpověď a zobrazte si náhled párů preferencí.",
+        mappingTip:
+          "Každá role musí používat jiný sloupec. Podporován je prostý text a zprávy chatu obsahující pouze text.",
+        roles: {
+          prompt: "Prompt",
+          chosen: "Vybraná odpověď",
+          rejected: "Odmítnutá odpověď",
+        },
+      },
       rawText: "Prostý text",
       trainSplitStart: "Začátek trénovacího rozdělení",
       trainSplitStartTooltip:
@@ -4860,6 +4880,7 @@ export const cs = {
         instructionAndOutput: "instrukci a výstup",
         humanAndGpt: "člověka a GPT",
         userAndAssistant: "uživatele a asistenta",
+        promptChosenRejected: "prompt, vybraná odpověď a odmítnutá odpověď",
       },
       mappingStatus: {
         heuristicTitle: "Mapování zjištěné heuristikou",
@@ -4900,6 +4921,12 @@ export const cs = {
       projectNameDescription:
         "Používá se v názvech výstupních složek trénování, ve výchozích hodnotách exportu a v historii.",
       loraSettings: "Nastavení LoRA",
+      precision: "Přesnost",
+      precisionTooltip:
+        "QLoRA trénuje 4bitové adaptéry, aby snížilo využití paměti; LoRA ponechává základní model nekvantizovaný.",
+      dpoBeta: "Beta DPO",
+      dpoBetaTooltip:
+        "Síla regularizace DPO musí být větší než 0 a nejvýše 1. Vyšší hodnoty drží model blíže referenčnímu modelu; výchozí hodnota: 0,1.",
       trainingHyperparameters: "Hyperparametry trénování",
       drafterSettings: "Návrhový model pro spekulativní dekódování",
       drafterTrain: "Natrénovat návrhový model pro spekulativní dekódování",
@@ -5088,6 +5115,16 @@ export const cs = {
           "Nejprve vyberte nebo zadejte trénovací rozdělení.",
         localDatasetRequired: "Nejprve vyberte místní datovou sadu.",
         unsupportedDatasetSource: "Nepodporovaný zdroj datové sady.",
+        dpoRequiresCudaRocm:
+          "DPO nyní vyžaduje CUDA nebo ROCm a není podporováno na Apple Silicon.",
+        dpoTextOnly:
+          "DPO nyní podporuje pouze textové modely a čistě textové datové sady, bez obrazového nebo zvukového obsahu.",
+        dpoBetaRange:
+          "Zadejte hodnotu beta DPO větší než 0 a nejvýše 1.",
+        dpoStreamingUnsupported:
+          "DPO vyžaduje celou datovou sadu; vypněte streamování datové sady.",
+        preferenceMappingRequired:
+          "Vyberte formát datové sady Páry preferencí (DPO).",
       },
       startFailed: "Trénování se nepodařilo spustit",
       startUnconfirmed:
@@ -5235,6 +5272,11 @@ export const cs = {
       lr: "LR",
       gradNorm: "Norma grad.",
       gradientNorm: "Norma gradientu",
+      dpoRewards: "Odměny DPO",
+      dpoChosenRewards: "Odměna vybrané odpovědi",
+      dpoRejectedRewards: "Odměna odmítnuté odpovědi",
+      dpoRewardMargins: "Rozdíl odměn",
+      dpoRewardAccuracies: "Přesnost odměn",
       step: "Krok {step}",
       averageValue: "prům. {value}",
       waitingForFirstEvaluationStep: "Čekání na první krok vyhodnocení...",

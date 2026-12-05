@@ -8,15 +8,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  layoutExample,
   normalizeParallelCapabilities,
   normalizeParallelPlan,
   normalizeRunParallel,
-  layoutExample,
   overrideIssue,
   parallelRequestFields,
   planSummary,
   runGpuCount,
   showsGpuSection,
+  singleGpuSelection,
   toggleGpuSelection,
 } from "../src/features/training/lib/parallel-plan.ts";
 
@@ -185,6 +186,60 @@ test("a multi-GPU host sends auto, so the run does what the section showed", () 
   assert.deepEqual(parallelRequestFields(OFF, two), { parallel_mode: "auto" });
 });
 
+test("a single-GPU-only run stays capacity-aware until a valid card is pinned", () => {
+  const four = normalizeParallelCapabilities({
+    ...capabilitiesBody(4),
+    gpus: capabilitiesBody(4).gpus.map((gpu) => ({
+      ...gpu,
+      free_gb: gpu.index === 3 ? 1 : gpu.index === 2 ? 15 : 8,
+    })),
+  });
+  assert.ok(four);
+  assert.equal(singleGpuSelection(OFF, four), null);
+  assert.deepEqual(parallelRequestFields(OFF, four, true), {});
+  assert.deepEqual(
+    parallelRequestFields(
+      { enabled: true, mode: "single", gpuIds: [1], spec: "" },
+      four,
+      true,
+    ),
+    { parallel_mode: "single", gpu_ids: [1] },
+  );
+  assert.deepEqual(
+    parallelRequestFields(
+      { enabled: true, mode: "single", gpuIds: [7], spec: "" },
+      four,
+      true,
+    ),
+    {},
+  );
+  assert.deepEqual(
+    parallelRequestFields(
+      { enabled: true, mode: "ddp", gpuIds: [1, 2], spec: "" },
+      four,
+      true,
+    ),
+    {},
+  );
+  assert.deepEqual(
+    parallelRequestFields(
+      { enabled: true, mode: "single", gpuIds: null, spec: "" },
+      four,
+      true,
+    ),
+    {},
+  );
+  assert.deepEqual(parallelRequestFields(OFF, null, true), {});
+  assert.deepEqual(
+    parallelRequestFields(
+      OFF,
+      normalizeParallelCapabilities(capabilitiesBody(1)),
+      true,
+    ),
+    {},
+  );
+});
+
 test("the override sends its mode, the spec only for custom, and only GPUs that still exist", () => {
   const four = normalizeParallelCapabilities(capabilitiesBody(4));
   assert.deepEqual(
@@ -269,6 +324,7 @@ test("the plan request carries packing, which decides pipeline parallel", () => 
     hook.indexOf("const override"),
   );
   assert.match(key, /s\.packing/);
+  assert.match(hook, /config\.trainingMethod === "dpo"/);
 });
 
 test("the plan request names a GGUF selection, so the backend sizes the GGUF", () => {
@@ -329,6 +385,26 @@ test("the wizard section renders nothing until capabilities list two or more GPU
   assert.match(body, /return null;/);
 });
 
+test("DPO uses the GPU list as a one-GPU picker without the multi-GPU planner", () => {
+  const src = readFileSync(
+    new URL(
+      "../src/features/studio/sections/gpus-section.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const panel = src.slice(src.indexOf("function GpusPanel"));
+  assert.match(panel, /singleGpuOnly \|\| override\.enabled/);
+  assert.match(panel, /setOverrideMode\("single"\)/);
+  assert.match(
+    panel,
+    /setOverrideGpuIds\(selected\.has\(gpu\.index\) \? null : \[gpu\.index\]\)/,
+  );
+  assert.match(panel, /<SingleGpuPlan/);
+  assert.match(panel, /automatic=\{selectedGpu === null\}/);
+  assert.doesNotMatch(panel, /fetchParallelPlan/);
+});
+
 test("a GPU override edit while Start is pending counts as an edit, like any other form change", () => {
   const src = readFileSync(
     new URL(
@@ -346,6 +422,10 @@ test("a GPU override edit while Start is pending counts as an edit, like any oth
     /parallelOverride: useTrainingParallelStore\.getState\(\)\.override/,
   );
   assert.doesNotMatch(capture, /currentParallelRequestFields|\.capabilities/);
+  assert.match(
+    src,
+    /currentParallelRequestFields\(attempt\.config\.trainingMethod === "dpo"\)/,
+  );
 });
 
 test("an auto layer split with gpu_ids null counts the host's GPUs, not 1", () => {

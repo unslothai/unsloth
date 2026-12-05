@@ -20,6 +20,11 @@ import {
   isRawTextDatasetFormat,
   useTrainingConfigStore,
 } from "@/features/training";
+import {
+  offloadHardwareSupported,
+  offloadSupported,
+} from "@/features/training/api/mappers";
+import { useSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import type { GradientCheckpointing } from "@/types/training";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
@@ -28,8 +33,6 @@ import type { ReactElement } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ParamsRow } from "./params-section-controls";
 import { OffloadLayersParams } from "./training-offload-params";
-import { offloadHardwareSupported, offloadSupported } from "@/features/training/api/mappers";
-import { useSystemInfo } from "@/hooks/use-system";
 
 const VISION_IMAGE_SIZE_PRESETS = [256, 384, 512, 768, 1024, 1536, 2048];
 
@@ -134,13 +137,18 @@ export function TrainingMemoryParams(): ReactElement {
       modelType: state.modelType,
       isDatasetImage: state.isDatasetImage,
       visionImageSize: state.visionImageSize,
+      dpoLoadIn4Bit: state.dpoLoadIn4Bit,
       setVisionImageSize: state.setVisionImageSize,
+      setDpoLoadIn4Bit: state.setDpoLoadIn4Bit,
       setPacking: state.setPacking,
       setTrainOnCompletions: state.setTrainOnCompletions,
       setGradientCheckpointing: state.setGradientCheckpointing,
     })),
   );
-  const showVisionLora = store.isVisionModel && store.isDatasetImage === true;
+  const showVisionLora =
+    store.trainingMethod !== "dpo" &&
+    store.isVisionModel &&
+    store.isDatasetImage === true;
   const selectedModelLower = (store.selectedModel ?? "").toLowerCase();
   const showVisionImageSize =
     showVisionLora &&
@@ -151,17 +159,42 @@ export function TrainingMemoryParams(): ReactElement {
   const showPacking = !(
     showVisionLora ||
     store.isEmbeddingModel ||
-    store.isDecision
+    store.isDecision ||
+    store.trainingMethod === "dpo"
   );
   const showTrainOnCompletions = !(
     store.isEmbeddingModel ||
     store.isDecision ||
     store.trainingMethod === "cpt" ||
+    store.trainingMethod === "dpo" ||
     isRawTextDatasetFormat(store.datasetFormat)
   );
 
   return (
     <TabsContent value="memory" className="mt-3 flex flex-col gap-3">
+      {store.trainingMethod === "dpo" && (
+        <ParamsRow
+          label={t("studio.params.precision")}
+          tooltip={t("studio.params.precisionTooltip")}
+        >
+          <Select
+            value={store.dpoLoadIn4Bit ? "qlora" : "lora"}
+            onValueChange={(value) => store.setDpoLoadIn4Bit(value === "qlora")}
+          >
+            <SelectTrigger className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="qlora">
+                {t("studio.methods.qlora.label")}
+              </SelectItem>
+              <SelectItem value="lora">
+                {t("studio.methods.lora.label")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </ParamsRow>
+      )}
       {showVisionImageSize && (
         <ParamsRow
           label="Image Size"
@@ -249,9 +282,9 @@ export function TrainingMemoryParams(): ReactElement {
           </SelectContent>
         </Select>
       </ParamsRow>
-      {!isMac && offloadHardwareSupported(system) && offloadSupported(store) && (
-        <OffloadLayersParams />
-      )}
+      {!isMac &&
+        offloadHardwareSupported(system) &&
+        offloadSupported(store) && <OffloadLayersParams />}
       {showPacking && (
         <PackingOption
           isMac={isMac}

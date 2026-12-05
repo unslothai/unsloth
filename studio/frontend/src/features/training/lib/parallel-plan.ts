@@ -250,14 +250,41 @@ export function toggleGpuSelection(
   return next.length === allGpuIds.length ? null : next;
 }
 
+/** An explicit valid single-GPU choice, or null to let the backend select by capacity. */
+export function singleGpuSelection(
+  override: ParallelOverride,
+  capabilities: ParallelCapabilities | null,
+): number | null {
+  if (!capabilities?.gpus.length) return null;
+  if (
+    override.enabled &&
+    override.mode === "single" &&
+    override.gpuIds?.length === 1
+  ) {
+    const selected = override.gpuIds[0];
+    if (capabilities.gpus.some((gpu) => gpu.index === selected))
+      return selected;
+  }
+  return null;
+}
+
 /** The fields /plan and /start carry. Nothing on a 0 or 1 GPU host, or when the backend has no
  * multi-GPU routes, so those requests stay byte-identical to before. A multi-GPU host sends "auto",
- * so the run does what the GPUs section showed. */
+ * so the run does what the GPUs section showed. Single-GPU-only runs stay automatic until a card is
+ * pinned, preserving the backend's capacity-aware selection. */
 export function parallelRequestFields(
   override: ParallelOverride,
   capabilities: ParallelCapabilities | null,
+  singleGpuOnly = false,
 ): ParallelRequestFields {
-  if (!capabilities || !showsGpuSection(capabilities.gpus.length)) return {};
+  if (!capabilities) return {};
+  if (!showsGpuSection(capabilities.gpus.length)) return {};
+  if (singleGpuOnly) {
+    const selected = singleGpuSelection(override, capabilities);
+    return selected === null
+      ? {}
+      : { parallel_mode: "single", gpu_ids: [selected] };
+  }
   if (!override.enabled) return { parallel_mode: "auto" };
   const known = new Set(capabilities.gpus.map((g) => g.index));
   const fields: ParallelRequestFields = { parallel_mode: override.mode };

@@ -4654,6 +4654,11 @@ export const vi = {
         hint: "Tiếp tục tiền huấn luyện cho lĩnh vực hoặc ngôn ngữ mới.",
         note: "tiếp tục",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Huấn luyện từ các cặp phản hồi được chọn và bị từ chối.",
+        note: "ưu tiên",
+      },
     },
     subtitles: {
       configure: "Cấu hình và bắt đầu huấn luyện",
@@ -4749,6 +4754,8 @@ export const vi = {
             "Tập dữ liệu này có vẻ là hình ảnh, loại không thể truyền trực tuyến.",
           audioDataset:
             "Tập dữ liệu này có vẻ là âm thanh, loại không thể truyền trực tuyến.",
+          dpo:
+            "DPO yêu cầu toàn bộ tập dữ liệu và không hỗ trợ truyền trực tuyến.",
         },
         options: {
           trainOnCompletions: "chỉ phần trả lời của trợ lý",
@@ -4768,6 +4775,20 @@ export const vi = {
         },
       },
       auto: "Tự động",
+      preference: {
+        label: "Cặp ưu tiên (DPO)",
+        mapColumns: "Ánh xạ các cột ưu tiên",
+        selectColumn: "Chọn một cột",
+        previewPlaceholder:
+          "Ánh xạ các cột lời nhắc, phản hồi được chọn và phản hồi bị từ chối để xem trước các cặp ưu tiên.",
+        mappingTip:
+          "Mỗi vai trò phải dùng một cột khác nhau. Hỗ trợ văn bản thuần và tin nhắn trò chuyện chỉ có văn bản.",
+        roles: {
+          prompt: "Lời nhắc",
+          chosen: "Phản hồi được chọn",
+          rejected: "Phản hồi bị từ chối",
+        },
+      },
       rawText: "Văn bản thô",
       trainSplitStart: "Điểm bắt đầu phần chia huấn luyện",
       trainSplitStartTooltip:
@@ -4839,6 +4860,8 @@ export const vi = {
         instructionAndOutput: "chỉ dẫn và đầu ra",
         humanAndGpt: "human và GPT",
         userAndAssistant: "người dùng và trợ lý",
+        promptChosenRejected:
+          "lời nhắc, phản hồi được chọn và phản hồi bị từ chối",
       },
       mappingStatus: {
         heuristicTitle: "Ánh xạ được phát hiện theo heuristic",
@@ -4879,6 +4902,12 @@ export const vi = {
       projectNameDescription:
         "Dùng trong tên thư mục đầu ra huấn luyện, giá trị mặc định khi xuất và lịch sử.",
       loraSettings: "Cài đặt LoRA",
+      precision: "Độ chính xác",
+      precisionTooltip:
+        "QLoRA huấn luyện adapter 4-bit để giảm bộ nhớ; LoRA giữ mô hình gốc không được lượng tử hóa.",
+      dpoBeta: "DPO Beta",
+      dpoBetaTooltip:
+        "Cường độ chuẩn hóa DPO phải lớn hơn 0 và nhỏ hơn hoặc bằng 1. Giá trị càng cao, mô hình càng gần với mô hình tham chiếu; mặc định: 0.1.",
       trainingHyperparameters: "Siêu tham số huấn luyện",
       drafterSettings: "Mô hình nháp cho giải mã suy đoán",
       drafterTrain: "Huấn luyện mô hình nháp cho giải mã suy đoán",
@@ -5068,6 +5097,16 @@ export const vi = {
           "Hãy chọn hoặc nhập phần chia huấn luyện trước.",
         localDatasetRequired: "Hãy chọn tập dữ liệu cục bộ trước.",
         unsupportedDatasetSource: "Nguồn tập dữ liệu không được hỗ trợ.",
+        dpoRequiresCudaRocm:
+          "DPO hiện yêu cầu CUDA hoặc ROCm và không được hỗ trợ trên Apple Silicon.",
+        dpoTextOnly:
+          "DPO hiện chỉ hỗ trợ mô hình và tập dữ liệu chỉ có văn bản, không có nội dung hình ảnh hoặc âm thanh.",
+        dpoBetaRange:
+          "Hãy nhập giá trị beta DPO lớn hơn 0 và nhỏ hơn hoặc bằng 1.",
+        dpoStreamingUnsupported:
+          "DPO yêu cầu toàn bộ tập dữ liệu; hãy tắt truyền trực tuyến tập dữ liệu.",
+        preferenceMappingRequired:
+          "Hãy chọn định dạng tập dữ liệu Cặp ưu tiên (DPO).",
       },
       startFailed: "Không thể bắt đầu huấn luyện",
       startUnconfirmed:
@@ -5214,6 +5253,11 @@ export const vi = {
       lr: "LR",
       gradNorm: "Chuẩn grad",
       gradientNorm: "Chuẩn gradient",
+      dpoRewards: "Phần thưởng DPO",
+      dpoChosenRewards: "Phần thưởng cho phản hồi được chọn",
+      dpoRejectedRewards: "Phần thưởng cho phản hồi bị từ chối",
+      dpoRewardMargins: "Chênh lệch phần thưởng",
+      dpoRewardAccuracies: "Độ chính xác phần thưởng",
       step: "Bước {step}",
       averageValue: "tb {value}",
       waitingForFirstEvaluationStep: "Đang chờ bước đánh giá đầu tiên...",

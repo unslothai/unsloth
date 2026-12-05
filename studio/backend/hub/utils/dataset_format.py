@@ -31,7 +31,16 @@ def _column_names(dataset, sample: Optional[dict] = None) -> list[str]:
     return list((sample or {}).keys())
 
 
-def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
+def check_dataset_format(
+    dataset,
+    is_vlm: bool = False,
+    training_type: str = "LoRA/QLoRA",
+    custom_format_mapping = None,
+) -> dict:
+    if training_type == "DPO":
+        from utils.datasets.preference import check_preference_dataset_format
+        return check_preference_dataset_format(dataset, custom_format_mapping)
+
     sample = _first_row(dataset)
     columns = _column_names(dataset, sample)
     multimodal_info = detect_multimodal_dataset(dataset)

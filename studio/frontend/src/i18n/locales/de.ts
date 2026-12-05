@@ -4411,6 +4411,11 @@ export const de = {
         hint: "Fortgesetztes Vortraining für neue Domänen oder Sprachen.",
         note: "fortgesetzt",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Trainiert mit Paaren aus bevorzugten und abgelehnten Antworten.",
+        note: "Präferenz",
+      },
     },
     subtitles: {
       configure: "Training konfigurieren und starten",
@@ -4506,6 +4511,7 @@ export const de = {
             "Dieser Datensatz scheint Bilder zu enthalten, die nicht gestreamt werden können.",
           audioDataset:
             "Dieser Datensatz scheint Audio zu enthalten, das nicht gestreamt werden kann.",
+          dpo: "DPO erfordert den vollständigen Datensatz und unterstützt kein Streaming.",
         },
         options: {
           trainOnCompletions: "nur Assistenten-Antworten",
@@ -4525,6 +4531,20 @@ export const de = {
         },
       },
       auto: "Automatisch",
+      preference: {
+        label: "Präferenzpaare (DPO)",
+        mapColumns: "Präferenzspalten zuordnen",
+        selectColumn: "Spalte auswählen",
+        previewPlaceholder:
+          "Ordnen Sie die Spalten für Prompt, bevorzugte und abgelehnte Antworten zu, um eine Vorschau der Präferenzpaare anzuzeigen.",
+        mappingTip:
+          "Jede Rolle muss eine andere Spalte verwenden. Klartext sowie Chatnachrichten, die nur Text enthalten, werden unterstützt.",
+        roles: {
+          prompt: "Prompt",
+          chosen: "Bevorzugte Antwort",
+          rejected: "Abgelehnte Antwort",
+        },
+      },
       rawText: "Rohtext",
       trainSplitStart: "Trainings-Split-Start",
       trainSplitStartTooltip:
@@ -4589,6 +4609,7 @@ export const de = {
         instructionAndOutput: "Anweisung und Ausgabe",
         humanAndGpt: "Mensch und GPT",
         userAndAssistant: "Benutzer und Assistent",
+        promptChosenRejected: "Prompt, bevorzugte und abgelehnte Antworten",
       },
       mappingStatus: {
         heuristicTitle: "Heuristisch erkannte Zuordnung",
@@ -4629,6 +4650,12 @@ export const de = {
       projectNameDescription:
         "Wird für Namen der Trainingsausgabe-Ordner, Export-Standardwerte und den Verlauf verwendet.",
       loraSettings: "LoRA-Einstellungen",
+      precision: "Präzision",
+      precisionTooltip:
+        "QLoRA trainiert 4-Bit-Adapter, um den Speicherbedarf zu senken; LoRA lässt das Basismodell unquantisiert.",
+      dpoBeta: "DPO-Beta",
+      dpoBetaTooltip:
+        "Die Stärke der DPO-Regularisierung muss größer als 0 und höchstens 1 sein. Höhere Werte halten das Modell näher am Referenzmodell; Standard: 0.1.",
       trainingHyperparameters: "Trainings-Hyperparameter",
       drafterSettings: "Speculative-Decoding-Drafter",
       drafterTrain: "Speculative-Decoding-Drafter trainieren",
@@ -4833,6 +4860,15 @@ export const de = {
           "Wählen Sie zuerst eine Trainingsaufteilung aus oder geben Sie sie ein.",
         localDatasetRequired: "Wählen Sie zuerst einen lokalen Datensatz aus.",
         unsupportedDatasetSource: "Nicht unterstützte Datensatzquelle.",
+        dpoRequiresCudaRocm:
+          "DPO erfordert derzeit CUDA oder ROCm und wird auf Apple Silicon nicht unterstützt.",
+        dpoTextOnly:
+          "DPO unterstützt derzeit nur textbasierte Modelle und Datensätze ohne Bild- oder Audioinhalte.",
+        dpoBetaRange: "Geben Sie einen DPO-Beta-Wert größer als 0 und höchstens 1 ein.",
+        dpoStreamingUnsupported:
+          "DPO erfordert den vollständigen Datensatz; deaktivieren Sie das Datensatz-Streaming.",
+        preferenceMappingRequired:
+          "Wählen Sie das Datensatzformat „Präferenzpaare (DPO)“.",
       },
       startFailed: "Training konnte nicht gestartet werden",
       startUnconfirmed:
@@ -4966,6 +5002,11 @@ export const de = {
       lr: "LR",
       gradNorm: "Grad-Norm",
       gradientNorm: "Gradientennorm",
+      dpoRewards: "DPO-Belohnungen",
+      dpoChosenRewards: "Belohnung der bevorzugten Antwort",
+      dpoRejectedRewards: "Belohnung der abgelehnten Antwort",
+      dpoRewardMargins: "Belohnungsdifferenz",
+      dpoRewardAccuracies: "Belohnungsgenauigkeit",
       step: "Schritt {step}",
       averageValue: "Ø {value}",
       waitingForFirstEvaluationStep:

@@ -4430,6 +4430,11 @@ export const he = {
         hint: "המשך אימון מקדים עבור תחומים או שפות חדשות.",
         note: "המשך",
       },
+      dpo: {
+        label: "DPO",
+        hint: "אמן מזוגות תשובות מועדפות ודחויות.",
+        note: "העדפה",
+      },
     },
     subtitles: {
       configure: "הגדר והתחל אימון",
@@ -4524,6 +4529,7 @@ export const he = {
           imageDataset:
             "מערך נתונים זה נראה כמכיל תמונות, שאינן ניתנות להזרמה.",
           audioDataset: "מערך נתונים זה נראה כמכיל אודיו, שאינו ניתן להזרמה.",
+          dpo: "DPO דורש את מערך הנתונים המלא ואינו תומך בהזרמה.",
         },
         options: {
           trainOnCompletions: "השלמות עוזר בלבד",
@@ -4542,6 +4548,20 @@ export const he = {
         },
       },
       auto: "אוטומטי",
+      preference: {
+        label: "זוגות העדפה (DPO)",
+        mapColumns: "מיפוי עמודות העדפה",
+        selectColumn: "בחר עמודה",
+        previewPlaceholder:
+          "מפה את עמודות ההנחיה, התשובה המועדפת והתשובה הדחויה כדי לצפות בזוגות ההעדפה.",
+        mappingTip:
+          "כל תפקיד חייב להשתמש בעמודה אחרת. נתוני טקסט רגיל והודעות צ'אט המכילות טקסט בלבד נתמכים.",
+        roles: {
+          prompt: "הנחיה",
+          chosen: "תשובה מועדפת",
+          rejected: "תשובה דחויה",
+        },
+      },
       rawText: "טקסט גולמי",
       trainSplitStart: "תחילת פיצול אימון",
       trainSplitStartTooltip:
@@ -4606,6 +4626,7 @@ export const he = {
         instructionAndOutput: "הוראה ותוצר",
         humanAndGpt: "אדם ו-GPT",
         userAndAssistant: "משתמש ועוזר",
+        promptChosenRejected: "הנחיה, תשובה מועדפת ותשובה דחויה",
       },
       mappingStatus: {
         heuristicTitle: "מיפוי שזוהה באופן היוריסטי",
@@ -4645,6 +4666,12 @@ export const he = {
       projectNameDescription:
         "משמש בשמות תיקיות פלט האימון, ברירות מחדל של ייצוא והיסטוריה.",
       loraSettings: "הגדרות LoRA",
+      precision: "דיוק",
+      precisionTooltip:
+        "QLoRA מאמן מתאמים של 4-bit כדי לצמצם את השימוש בזיכרון; LoRA משאיר את המודל הבסיסי ללא קוונטיזציה.",
+      dpoBeta: "DPO Beta",
+      dpoBetaTooltip:
+        "עוצמת הרגולריזציה של DPO חייבת להיות גדולה מ-0 ובכל היותר 1. ערכים גבוהים שומרים את המודל קרוב יותר למודל הייחוס; ברירת המחדל: 0.1.",
       trainingHyperparameters: "היפר-פרמטרים של אימון",
       drafterSettings: "מנסח לפענוח ספקולטיבי",
       drafterTrain: "אימון מנסח לפענוח ספקולטיבי",
@@ -4823,6 +4850,15 @@ export const he = {
         hfDatasetSplitRequired: "בחר או הזן תחילה פיצול אימון.",
         localDatasetRequired: "בחר תחילה מערך נתונים מקומי.",
         unsupportedDatasetSource: "מקור מערך נתונים שאינו נתמך.",
+        dpoRequiresCudaRocm:
+          "DPO דורש כרגע CUDA או ROCm ואינו נתמך ב-Apple Silicon.",
+        dpoTextOnly:
+          "DPO תומך כרגע במודלים ובמערכי נתונים של טקסט בלבד, ללא תוכן תמונה או אודיו.",
+        dpoBetaRange: "הזן ערך beta של DPO גדול מ-0 ובכל היותר 1.",
+        dpoStreamingUnsupported:
+          "DPO דורש את מערך הנתונים המלא; כבה את הזרמת מערך הנתונים.",
+        preferenceMappingRequired:
+          "בחר את פורמט מערך הנתונים זוגות העדפה (DPO).",
       },
       startFailed: "התחלת האימון נכשלה",
       startUnconfirmed:
@@ -4963,6 +4999,11 @@ export const he = {
       lr: "LR",
       gradNorm: "נורמת הגרדיאנט",
       gradientNorm: "נורמת גרדיאנט",
+      dpoRewards: "תגמולי DPO",
+      dpoChosenRewards: "תגמול מועדף",
+      dpoRejectedRewards: "תגמול דחוי",
+      dpoRewardMargins: "מרווח תגמול",
+      dpoRewardAccuracies: "דיוק תגמול",
       step: "צעד {step}",
       averageValue: "ממוצע {value}",
       waitingForFirstEvaluationStep: "ממתין לצעד ההערכה הראשון...",

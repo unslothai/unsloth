@@ -15,6 +15,7 @@ import binascii
 import hashlib
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -452,10 +453,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             epoch REAL,
             num_tokens INTEGER,
             elapsed_seconds REAL,
+            extra_metrics TEXT,
             UNIQUE(run_id, step)
         )
         """
     )
+    existing_metric_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(training_metrics)").fetchall()
+    }
+    if "extra_metrics" not in existing_metric_cols:
+        conn.execute("ALTER TABLE training_metrics ADD COLUMN extra_metrics TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_run_id ON training_metrics(run_id)")
     # Partial on the resumed_later subquery's exact status list so no other query (or its tie order) changes plan.
     conn.execute(
@@ -1827,8 +1834,8 @@ def finish_run(
 
 _INSERT_METRICS_SQL = """
     INSERT INTO training_metrics
-        (run_id, step, loss, learning_rate, grad_norm, eval_loss, epoch, num_tokens, elapsed_seconds)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (run_id, step, loss, learning_rate, grad_norm, eval_loss, epoch, num_tokens, elapsed_seconds, extra_metrics)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(run_id, step) DO UPDATE SET
         loss = COALESCE(excluded.loss, loss),
         learning_rate = COALESCE(excluded.learning_rate, learning_rate),
@@ -1836,28 +1843,48 @@ _INSERT_METRICS_SQL = """
         eval_loss = COALESCE(excluded.eval_loss, eval_loss),
         epoch = COALESCE(excluded.epoch, epoch),
         num_tokens = COALESCE(excluded.num_tokens, num_tokens),
-        elapsed_seconds = COALESCE(excluded.elapsed_seconds, elapsed_seconds)
+        elapsed_seconds = COALESCE(excluded.elapsed_seconds, elapsed_seconds),
+        extra_metrics = excluded.extra_metrics
 """
 
 
 def _insert_metrics_rows(conn: sqlite3.Connection, run_id: str, metrics: list[dict]) -> None:
-    conn.executemany(
-        _INSERT_METRICS_SQL,
-        [
+    rows = []
+    pending_extra_metrics: dict[object, dict] = {}
+    for metric in metrics:
+        step = metric.get("step")
+        existing = conn.execute(
+            "SELECT extra_metrics FROM training_metrics WHERE run_id = ? AND step = ?",
+            (run_id, step),
+        ).fetchone()
+        merged_metrics: dict = {}
+        if existing is not None and existing["extra_metrics"]:
+            try:
+                stored_metrics = json.loads(existing["extra_metrics"])
+            except (TypeError, ValueError):
+                stored_metrics = {}
+            if isinstance(stored_metrics, dict):
+                merged_metrics.update(stored_metrics)
+        merged_metrics.update(pending_extra_metrics.get(step, {}))
+        incoming_metrics = metric.get("extra_metrics")
+        if isinstance(incoming_metrics, dict):
+            merged_metrics.update(incoming_metrics)
+        pending_extra_metrics[step] = merged_metrics
+        rows.append(
             (
                 run_id,
-                m.get("step"),
-                m.get("loss"),
-                m.get("learning_rate"),
-                m.get("grad_norm"),
-                m.get("eval_loss"),
-                m.get("epoch"),
-                m.get("num_tokens"),
-                m.get("elapsed_seconds"),
+                step,
+                metric.get("loss"),
+                metric.get("learning_rate"),
+                metric.get("grad_norm"),
+                metric.get("eval_loss"),
+                metric.get("epoch"),
+                metric.get("num_tokens"),
+                metric.get("elapsed_seconds"),
+                json.dumps(merged_metrics, separators = (",", ":")),
             )
-            for m in metrics
-        ],
-    )
+        )
+    conn.executemany(_INSERT_METRICS_SQL, rows)
 
 
 def insert_metrics_batch(run_id: str, metrics: list[dict]) -> None:
@@ -1865,8 +1892,12 @@ def insert_metrics_batch(run_id: str, metrics: list[dict]) -> None:
         return
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         _insert_metrics_rows(conn, run_id, metrics)
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -1882,6 +1913,7 @@ def insert_metrics_with_progress(
     """insert_metrics_batch + update_run_progress in one commit: a failure writes neither."""
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         if metrics:
             _insert_metrics_rows(conn, run_id, metrics)
         conn.execute(
@@ -1889,6 +1921,9 @@ def insert_metrics_with_progress(
             (step, loss, duration_seconds, run_id),
         )
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -2081,7 +2116,7 @@ def get_run_metrics(id: str) -> dict:
         rows = conn.execute(
             """
             SELECT step, loss, learning_rate, grad_norm, eval_loss, epoch,
-                   num_tokens, elapsed_seconds
+                   num_tokens, elapsed_seconds, extra_metrics
             FROM training_metrics
             WHERE run_id = ?
             ORDER BY step
@@ -2098,6 +2133,8 @@ def get_run_metrics(id: str) -> dict:
         grad_norm_step_history: list[int] = []
         eval_loss_history: list[float] = []
         eval_step_history: list[int] = []
+        dpo_metric_history: dict[str, list[float]] = {}
+        dpo_metric_step_history: dict[str, list[int]] = {}
         final_epoch: float | None = None
         final_num_tokens: int | None = None
 
@@ -2120,6 +2157,24 @@ def get_run_metrics(id: str) -> dict:
                 final_epoch = row["epoch"]
             if row["num_tokens"] is not None:
                 final_num_tokens = row["num_tokens"]
+            if row["extra_metrics"]:
+                try:
+                    extra_metrics = json.loads(row["extra_metrics"])
+                except (TypeError, ValueError):
+                    extra_metrics = {}
+                if isinstance(extra_metrics, dict):
+                    for key, value in extra_metrics.items():
+                        if (
+                            not isinstance(key, str)
+                            or not key.startswith("dpo_")
+                            or isinstance(value, bool)
+                            or not isinstance(value, (int, float))
+                            or not math.isfinite(value)
+                        ):
+                            continue
+                        if step > 0:
+                            dpo_metric_history.setdefault(key, []).append(float(value))
+                            dpo_metric_step_history.setdefault(key, []).append(step)
 
         return {
             "step_history": step_history,
@@ -2131,6 +2186,8 @@ def get_run_metrics(id: str) -> dict:
             "grad_norm_step_history": grad_norm_step_history,
             "eval_loss_history": eval_loss_history,
             "eval_step_history": eval_step_history,
+            "dpo_metric_history": dpo_metric_history,
+            "dpo_metric_step_history": dpo_metric_step_history,
             "final_epoch": final_epoch,
             "final_num_tokens": final_num_tokens,
         }

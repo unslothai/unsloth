@@ -4443,6 +4443,11 @@ export const zhTW = {
         hint: "針對新領域或新語言進行持續預訓練。",
         note: "持續",
       },
+      dpo: {
+        label: "DPO",
+        hint: "以偏好回應與非偏好回應的配對進行訓練。",
+        note: "偏好",
+      },
     },
     subtitles: {
       configure: "設定並開始訓練",
@@ -4528,6 +4533,7 @@ export const zhTW = {
           embeddingModel: "嵌入模型不支援串流（訓練需要完整的資料集）。",
           imageDataset: "此資料集看起來是圖片，無法串流。",
           audioDataset: "此資料集看起來是音訊，無法串流。",
+          dpo: "DPO 需要完整資料集，不支援串流。",
         },
         options: {
           trainOnCompletions: "僅訓練助理回覆",
@@ -4545,6 +4551,20 @@ export const zhTW = {
         },
       },
       auto: "自動",
+      preference: {
+        label: "偏好配對（DPO）",
+        mapColumns: "對應偏好欄位",
+        selectColumn: "選取欄位",
+        previewPlaceholder:
+          "對應提示、偏好回應與非偏好回應欄位，即可預覽偏好配對。",
+        mappingTip:
+          "每個角色必須使用不同的欄位。支援純文字與僅含文字的聊天訊息。",
+        roles: {
+          prompt: "提示",
+          chosen: "偏好回應",
+          rejected: "非偏好回應",
+        },
+      },
       rawText: "純文字",
       trainSplitStart: "訓練分割起點",
       trainSplitStartTooltip:
@@ -4610,6 +4630,7 @@ export const zhTW = {
         instructionAndOutput: "指令和輸出",
         humanAndGpt: "human 和 GPT",
         userAndAssistant: "使用者和助理",
+        promptChosenRejected: "提示、偏好回應和非偏好回應",
       },
       mappingStatus: {
         heuristicTitle: "以啟發式偵測的對應",
@@ -4647,6 +4668,12 @@ export const zhTW = {
       optional: "選填",
       projectNameDescription: "用於訓練輸出資料夾名稱、匯出預設值與記錄。",
       loraSettings: "LoRA 設定",
+      precision: "精確度",
+      precisionTooltip:
+        "QLoRA 訓練 4-bit 配接器以減少記憶體用量；LoRA 則保持基礎模型不量化。",
+      dpoBeta: "DPO Beta",
+      dpoBetaTooltip:
+        "DPO 正規化強度必須大於 0 且小於或等於 1。值越高，模型會越接近參考模型；預設值：0.1。",
       trainingHyperparameters: "訓練超參數",
       drafterSettings: "推測解碼草稿模型",
       drafterTrain: "訓練推測解碼草稿模型",
@@ -4821,6 +4848,13 @@ export const zhTW = {
         hfDatasetSplitRequired: "請先選取或輸入訓練分割。",
         localDatasetRequired: "請先選取本機資料集。",
         unsupportedDatasetSource: "不支援的資料集來源。",
+        dpoRequiresCudaRocm:
+          "DPO 目前需要 CUDA 或 ROCm，且不支援 Apple Silicon。",
+        dpoTextOnly:
+          "DPO 目前僅支援純文字模型與資料集，不支援圖片或音訊內容。",
+        dpoBetaRange: "請輸入大於 0 且小於或等於 1 的 DPO beta 值。",
+        dpoStreamingUnsupported: "DPO 需要完整資料集；請關閉資料集串流。",
+        preferenceMappingRequired: "請選取「偏好配對（DPO）」資料集格式。",
       },
       startFailed: "無法開始訓練",
       startUnconfirmed: "Unsloth 無法確認訓練是否已開始。正在背景檢查狀態。",
@@ -4958,6 +4992,11 @@ export const zhTW = {
       lr: "LR",
       gradNorm: "梯度範數",
       gradientNorm: "梯度範數",
+      dpoRewards: "DPO 獎勵",
+      dpoChosenRewards: "偏好回應獎勵",
+      dpoRejectedRewards: "非偏好回應獎勵",
+      dpoRewardMargins: "獎勵差距",
+      dpoRewardAccuracies: "獎勵準確率",
       step: "步驟 {step}",
       averageValue: "平均 {value}",
       waitingForFirstEvaluationStep: "正在等待第一個評估步驟…",

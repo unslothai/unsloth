@@ -4345,6 +4345,11 @@ export const ko = {
         hint: "새로운 도메인이나 언어를 위해 사전학습을 이어갑니다.",
         note: "지속",
       },
+      dpo: {
+        label: "DPO",
+        hint: "선호되는 응답과 거부된 응답의 쌍으로 학습합니다.",
+        note: "선호",
+      },
     },
     subtitles: {
       configure: "구성하고 학습 시작",
@@ -4437,6 +4442,7 @@ export const ko = {
             "이 데이터셋에는 이미지가 포함된 것으로 보여 스트리밍할 수 없습니다.",
           audioDataset:
             "이 데이터셋에는 오디오가 포함된 것으로 보여 스트리밍할 수 없습니다.",
+          dpo: "DPO에는 전체 데이터셋이 필요하며 스트리밍을 지원하지 않습니다.",
         },
         options: {
           trainOnCompletions: "어시스턴트 응답만",
@@ -4456,6 +4462,20 @@ export const ko = {
         },
       },
       auto: "자동",
+      preference: {
+        label: "선호도 쌍 (DPO)",
+        mapColumns: "선호도 열 매핑",
+        selectColumn: "열 선택",
+        previewPlaceholder:
+          "프롬프트, 선택된 응답, 거부된 응답의 열을 매핑하여 선호도 쌍을 미리 봅니다.",
+        mappingTip:
+          "각 역할에는 서로 다른 열을 사용해야 합니다. 일반 텍스트와 텍스트 전용 채팅 메시지를 지원합니다.",
+        roles: {
+          prompt: "프롬프트",
+          chosen: "선택된 응답",
+          rejected: "거부된 응답",
+        },
+      },
       rawText: "원시 텍스트",
       trainSplitStart: "학습 분할 시작",
       trainSplitStartTooltip:
@@ -4520,6 +4540,7 @@ export const ko = {
         instructionAndOutput: "지시문 및 출력",
         humanAndGpt: "human 및 gpt",
         userAndAssistant: "사용자 및 어시스턴트",
+        promptChosenRejected: "프롬프트, 선택된 응답 및 거부된 응답",
       },
       mappingStatus: {
         heuristicTitle: "휴리스틱으로 감지된 매핑",
@@ -4559,6 +4580,12 @@ export const ko = {
       projectNameDescription:
         "학습 출력 폴더 이름, 내보내기 기본값 및 기록에 사용됩니다.",
       loraSettings: "LoRA 설정",
+      precision: "정밀도",
+      precisionTooltip:
+        "QLoRA는 메모리를 줄이기 위해 4비트 어댑터를 학습하고, LoRA는 기본 모델을 양자화하지 않고 유지합니다.",
+      dpoBeta: "DPO 베타",
+      dpoBetaTooltip:
+        "DPO 정규화 강도는 0보다 크고 1 이하이어야 합니다. 값이 클수록 모델을 참조 모델에 가깝게 유지합니다. 기본값: 0.1.",
       trainingHyperparameters: "학습 하이퍼파라미터",
       drafterSettings: "추측 디코딩 드래프터",
       drafterTrain: "추측 디코딩 드래프터 학습",
@@ -4765,6 +4792,15 @@ export const ko = {
         hfDatasetSplitRequired: "먼저 학습 분할을 선택하거나 입력하세요.",
         localDatasetRequired: "로컬 데이터셋을 먼저 선택하세요.",
         unsupportedDatasetSource: "지원되지 않는 데이터셋 소스입니다.",
+        dpoRequiresCudaRocm:
+          "DPO에는 현재 CUDA 또는 ROCm이 필요하며 Apple Silicon에서는 지원되지 않습니다.",
+        dpoTextOnly:
+          "DPO는 현재 이미지나 오디오 콘텐츠가 없는 텍스트 전용 모델과 데이터셋만 지원합니다.",
+        dpoBetaRange: "0보다 크고 1 이하인 DPO 베타 값을 입력하세요.",
+        dpoStreamingUnsupported:
+          "DPO에는 전체 데이터셋이 필요합니다. 데이터셋 스트리밍을 끄세요.",
+        preferenceMappingRequired:
+          "선호도 쌍 (DPO) 데이터셋 형식을 선택하세요.",
       },
       uploadConfigTooltip: "저장된 YAML 구성 불러오기",
       saveConfigTooltip: "현재 구성을 YAML로 다운로드",
@@ -4882,6 +4918,11 @@ export const ko = {
       lr: "LR",
       gradNorm: "그래디언트 노름",
       gradientNorm: "그래디언트 노름",
+      dpoRewards: "DPO 보상",
+      dpoChosenRewards: "선택된 응답의 보상",
+      dpoRejectedRewards: "거부된 응답의 보상",
+      dpoRewardMargins: "보상 마진",
+      dpoRewardAccuracies: "보상 정확도",
       step: "스텝 {step}",
       averageValue: "평균 {value}",
       waitingForFirstEvaluationStep: "첫 평가 스텝을 기다리는 중...",

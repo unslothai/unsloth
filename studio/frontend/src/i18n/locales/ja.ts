@@ -4327,6 +4327,11 @@ export const ja = {
         hint: "新しいドメインや言語向けに事前学習を継続します。",
         note: "継続",
       },
+      dpo: {
+        label: "DPO",
+        hint: "選択された回答と拒否された回答のペアから学習します。",
+        note: "選好",
+      },
     },
     subtitles: {
       configure: "設定とトレーニングの開始",
@@ -4418,6 +4423,7 @@ export const ja = {
             "このデータセットには画像が含まれているように見えるため、ストリーミングできません。",
           audioDataset:
             "このデータセットには音声が含まれているように見えるため、ストリーミングできません。",
+          dpo: "DPO にはデータセット全体が必要で、ストリーミングには対応していません。",
         },
         options: {
           trainOnCompletions: "アシスタントの応答のみ学習",
@@ -4437,6 +4443,20 @@ export const ja = {
         },
       },
       auto: "自動",
+      preference: {
+        label: "選好ペア (DPO)",
+        mapColumns: "選好列をマッピング",
+        selectColumn: "列を選択",
+        previewPlaceholder:
+          "プロンプト、選択された回答、拒否された回答の列をマッピングして、選好ペアをプレビューします。",
+        mappingTip:
+          "各ロールには異なる列を使用してください。プレーンテキストとテキストのみのチャットメッセージに対応しています。",
+        roles: {
+          prompt: "プロンプト",
+          chosen: "選択された回答",
+          rejected: "拒否された回答",
+        },
+      },
       rawText: "生テキスト",
       trainSplitStart: "トレーニング分割の開始行",
       trainSplitStartTooltip: "開始行のインデックス（0から始まる包含的なインデックス）を指定して、データセットの一部のみをトレーニングします。最初の行から開始する場合は空のままにしてください。",
@@ -4497,6 +4517,7 @@ export const ja = {
         instructionAndOutput: "指示と出力",
         humanAndGpt: "human と gpt",
         userAndAssistant: "ユーザーとアシスタント",
+        promptChosenRejected: "プロンプト、選択された回答、拒否された回答",
       },
       mappingStatus: {
         heuristicTitle: "ヒューリスティックで検出されたマッピング",
@@ -4535,6 +4556,12 @@ export const ja = {
       optional: "オプション",
       projectNameDescription: "トレーニング出力フォルダ名、エクスポートのデフォルト値、および履歴で使用されます。",
       loraSettings: "LoRA 設定",
+      precision: "精度",
+      precisionTooltip:
+        "QLoRA はメモリを抑えるために 4-bit アダプターを学習します。LoRA はベースモデルを量子化せず、そのまま使用します。",
+      dpoBeta: "DPO ベータ",
+      dpoBetaTooltip:
+        "DPO 正則化の強さは 0 より大きく 1 以下である必要があります。値が大きいほどモデルを参照モデルに近づけます。デフォルト: 0.1。",
       trainingHyperparameters: "トレーニングハイパーパラメーター",
       drafterSettings: "投機的デコーディング用ドラフター",
       drafterTrain: "投機的デコーディング用ドラフターをトレーニング",
@@ -4733,6 +4760,15 @@ export const ja = {
         localDatasetRequired: "先にローカルデータセットを選択してください。",
         unsupportedDatasetSource:
           "サポートされていないデータセットソースです。",
+        dpoRequiresCudaRocm:
+          "DPO は現在 CUDA または ROCm が必要で、Apple Silicon には対応していません。",
+        dpoTextOnly:
+          "DPO は現在、画像や音声を含まないテキスト専用モデルとデータセットのみに対応しています。",
+        dpoBetaRange: "0 より大きく 1 以下の DPO ベータ値を入力してください。",
+        dpoStreamingUnsupported:
+          "DPO にはデータセット全体が必要です。データセットのストリーミングをオフにしてください。",
+        preferenceMappingRequired:
+          "「選好ペア (DPO)」データセット形式を選択してください。",
       },
       uploadConfigTooltip: "保存された YAML 構成を読み込みます",
       saveConfigTooltip: "現在の構成を YAML としてダウンロードします",
@@ -4844,6 +4880,11 @@ export const ja = {
       lr: "LR",
       gradNorm: "勾配ノルム",
       gradientNorm: "勾配ノルム",
+      dpoRewards: "DPO リワード",
+      dpoChosenRewards: "選択された回答のリワード",
+      dpoRejectedRewards: "拒否された回答のリワード",
+      dpoRewardMargins: "リワードのマージン",
+      dpoRewardAccuracies: "リワードの正確さ",
       step: "ステップ {step}",
       averageValue: "平均 {value}",
       waitingForFirstEvaluationStep: "最初の評価ステップを待機中...",

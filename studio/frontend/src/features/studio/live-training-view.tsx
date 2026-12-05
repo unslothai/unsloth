@@ -64,6 +64,10 @@ export function LiveTrainingView(): ReactElement {
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
+      chosenRewardsHistory: state.chosenRewardsHistory,
+      rejectedRewardsHistory: state.rejectedRewardsHistory,
+      rewardMarginsHistory: state.rewardMarginsHistory,
+      rewardAccuraciesHistory: state.rewardAccuraciesHistory,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -159,6 +163,10 @@ export function LiveTrainingView(): ReactElement {
     lrHistory: runtime.lrHistory,
     gradNormHistory: runtime.gradNormHistory,
     evalLossHistory: runtime.evalLossHistory,
+    chosenRewardsHistory: runtime.chosenRewardsHistory,
+    rejectedRewardsHistory: runtime.rejectedRewardsHistory,
+    rewardMarginsHistory: runtime.rewardMarginsHistory,
+    rewardAccuraciesHistory: runtime.rewardAccuraciesHistory,
   };
 
   const isPreparingPhase =
@@ -200,6 +208,10 @@ export function LiveTrainingView(): ReactElement {
           lrHistory={viewData.lrHistory}
           gradNormHistory={viewData.gradNormHistory}
           evalLossHistory={viewData.evalLossHistory}
+          chosenRewardsHistory={viewData.chosenRewardsHistory}
+          rejectedRewardsHistory={viewData.rejectedRewardsHistory}
+          rewardMarginsHistory={viewData.rewardMarginsHistory}
+          rewardAccuraciesHistory={viewData.rewardAccuraciesHistory}
         />
       </div>
       {showOverlay ? (

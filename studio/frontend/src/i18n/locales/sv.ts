@@ -4544,6 +4544,11 @@ export const sv = {
         hint: "Fortsatt förträning för nya domäner eller språk.",
         note: "fortsatt",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Träna på par av föredragna och avvisade svar.",
+        note: "föredrag",
+      },
     },
     subtitles: {
       configure: "Konfigurera och starta träning",
@@ -4641,6 +4646,7 @@ export const sv = {
             "Den här datauppsättningen verkar innehålla bilder, som inte kan strömmas.",
           audioDataset:
             "Den här datauppsättningen verkar innehålla ljud, som inte kan strömmas.",
+          dpo: "DPO kräver hela datauppsättningen och stöder inte strömning.",
         },
         options: {
           trainOnCompletions: "endast assistentslutföranden",
@@ -4660,6 +4666,20 @@ export const sv = {
         },
       },
       auto: "Auto",
+      preference: {
+        label: "Preferenspar (DPO)",
+        mapColumns: "Mappa preferenskolumner",
+        selectColumn: "Välj en kolumn",
+        previewPlaceholder:
+          "Mappa kolumner för prompt, valt svar och avvisat svar för att förhandsgranska preferenspar.",
+        mappingTip:
+          "Varje roll måste använda en egen kolumn. Ren text och chattmeddelanden som endast innehåller text stöds.",
+        roles: {
+          prompt: "Prompt",
+          chosen: "Valt svar",
+          rejected: "Avvisat svar",
+        },
+      },
       rawText: "Råtext",
       trainSplitStart: "Start för träningsdelning",
       trainSplitStartTooltip:
@@ -4724,6 +4744,7 @@ export const sv = {
         instructionAndOutput: "instruktion och utdata",
         humanAndGpt: "människa och GPT",
         userAndAssistant: "användare och assistent",
+        promptChosenRejected: "prompt, valt svar och avvisat svar",
       },
       mappingStatus: {
         heuristicTitle: "Heuristiskt identifierad mappning",
@@ -4764,6 +4785,12 @@ export const sv = {
       projectNameDescription:
         "Används i namn på träningsutdatakataloger, exportstandardvärden och historik.",
       loraSettings: "LoRA-inställningar",
+      precision: "Precision",
+      precisionTooltip:
+        "QLoRA tränar 4-bitarsadaptrar för att minska minnesanvändningen; LoRA behåller basmodellen okvantiserad.",
+      dpoBeta: "DPO-beta",
+      dpoBetaTooltip:
+        "DPO:s regulariseringsstyrka måste vara större än 0 och högst 1. Högre värden håller modellen närmare referensmodellen; standardvärde: 0,1.",
       trainingHyperparameters: "Träningshyperparametrar",
       drafterSettings: "Drafter för spekulativ avkodning",
       drafterTrain: "Träna en drafter för spekulativ avkodning",
@@ -4947,6 +4974,16 @@ export const sv = {
         hfDatasetSplitRequired: "Välj eller ange först en träningsdelning.",
         localDatasetRequired: "Välj först en lokal datauppsättning.",
         unsupportedDatasetSource: "Datakällan stöds inte.",
+        dpoRequiresCudaRocm:
+          "DPO kräver för närvarande CUDA eller ROCm och stöds inte på Apple Silicon.",
+        dpoTextOnly:
+          "DPO stöder för närvarande endast textmodeller och datauppsättningar med enbart text, utan bild- eller ljudinnehåll.",
+        dpoBetaRange:
+          "Ange ett DPO-beta-värde som är större än 0 och högst 1.",
+        dpoStreamingUnsupported:
+          "DPO kräver hela datauppsättningen; stäng av strömning av datauppsättning.",
+        preferenceMappingRequired:
+          "Välj datauppsättningsformatet Preferenspar (DPO).",
       },
       startFailed: "Det gick inte att starta träningen",
       startUnconfirmed:
@@ -5092,6 +5129,11 @@ export const sv = {
       lr: "LR",
       gradNorm: "Grad-norm",
       gradientNorm: "Gradientnorm",
+      dpoRewards: "DPO-belöningar",
+      dpoChosenRewards: "Belöning för valt svar",
+      dpoRejectedRewards: "Belöning för avvisat svar",
+      dpoRewardMargins: "Belöningsmarginal",
+      dpoRewardAccuracies: "Belöningsprecision",
       step: "Steg {step}",
       averageValue: "medel {value}",
       waitingForFirstEvaluationStep: "Väntar på första utvärderingssteget ...",

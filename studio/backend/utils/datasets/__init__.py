@@ -45,6 +45,8 @@ from .model_mappings import (
     is_gpt_oss_model_name,
 )
 
+from .preference import check_preference_dataset_format, format_preference_dataset
+
 # Legacy dataset_utils.py imports kept for backward compat
 from .dataset_utils import (
     check_dataset_format,
@@ -81,4 +83,6 @@ __all__ = [
     "check_dataset_format",
     "format_and_template_dataset",
     "format_dataset",
+    "check_preference_dataset_format",
+    "format_preference_dataset",
 ]

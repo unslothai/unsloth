@@ -171,9 +171,11 @@ class TrainingStartRequest(BaseModel):
         pattern = TRAINING_REQUEST_ID_PATTERN,
         description = "Opaque client-generated identifier used to reconcile an ambiguous start response",
     )
-    training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining"] = Field(
+    training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining", "DPO"] = Field(
         ...,
-        description = "Training type: 'LoRA/QLoRA', 'Full Finetuning', or 'Continued Pretraining'",
+        description = (
+            "Training type: 'LoRA/QLoRA', 'Full Finetuning', 'Continued Pretraining', or 'DPO'"
+        ),
     )
     hf_token: Optional[str] = Field(None, description = "HuggingFace token")
     load_in_4bit: bool = Field(True, description = "Load model in 4-bit quantization")
@@ -303,6 +305,15 @@ class TrainingStartRequest(BaseModel):
         except (TypeError, ValueError):
             pass
         return value
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _set_dpo_defaults(cls, values: Any) -> Any:
+        if isinstance(values, dict) and values.get("training_type") == "DPO":
+            values.setdefault("learning_rate", "5e-6")
+            values.setdefault("packing", False)
+            values.setdefault("train_on_completions", False)
+        return values
 
     # After-validators run in definition order; keep these order-independent.
     @model_validator(mode = "after")
@@ -568,6 +579,13 @@ class TrainingStartRequest(BaseModel):
     )
     # NaN clears _check_weight_decay's 0..10 range check (every comparison with it is False), so it is refused here.
     weight_decay: float = Field(0.001, allow_inf_nan = False, description = "Weight decay")
+    dpo_beta: float = Field(
+        0.1,
+        gt = 0.0,
+        le = 1.0,
+        allow_inf_nan = False,
+        description = "DPO regularization strength (>0 to 1) controlling deviation from the reference model",
+    )
     # Reject inf too: JSON 1e309 parses to inf, which passes ge=0 but never binds the clip.
     max_grad_norm: Optional[float] = Field(
         None,
@@ -756,6 +774,42 @@ class TrainingStartRequest(BaseModel):
             or getattr(self, "format_type", None) in ("raw", "raw_text")
         ):
             self.train_on_completions = False
+        return self
+
+    @model_validator(mode = "after")
+    def _validate_dpo_options(self) -> "TrainingStartRequest":
+        if getattr(self, "training_type", None) != "DPO":
+            return self
+        if not getattr(self, "use_lora", True):
+            raise ValueError("DPO requires an adapter method (use_lora=True).")
+        if getattr(self, "is_decision", False):
+            raise ValueError("DPO currently supports text generation models only.")
+        drafter = getattr(self, "drafter", None)
+        if drafter is not None and drafter.enabled:
+            raise ValueError("Drafter training is not supported for DPO.")
+        if getattr(self, "dataset_streaming", False):
+            raise ValueError("DPO does not support streaming datasets yet.")
+        if (
+            getattr(self, "is_dataset_image", False)
+            or getattr(self, "is_dataset_audio", False)
+            or getattr(self, "is_embedding", False)
+        ):
+            raise ValueError("DPO currently supports text-only preference datasets.")
+        if str(getattr(self, "format_type", "")).lower() not in ("preference", "auto"):
+            raise ValueError("DPO requires format_type='preference' or 'auto'.")
+        if getattr(self, "packing", False) or getattr(self, "train_on_completions", False):
+            raise ValueError("Packing and train_on_completions are not supported for DPO.")
+        gpu_ids = getattr(self, "gpu_ids", None)
+        if gpu_ids and len(gpu_ids) > 1:
+            raise ValueError("DPO currently supports only one GPU.")
+        if getattr(self, "parallel_mode", None) not in (None, "auto", "single") or getattr(
+            self, "parallel_spec", None
+        ):
+            raise ValueError(
+                "DPO currently supports only single-GPU training without a parallel layout."
+            )
+        if getattr(self, "vision_image_size", None) is not None:
+            raise ValueError("vision_image_size is not supported for DPO.")
         return self
 
     @model_validator(mode = "after")
@@ -1025,6 +1079,10 @@ class TrainingProgress(BaseModel):
     memory_peaks: Optional[TrainingMemoryPeaks] = Field(
         None, description = "Memory peaks of the training process so far"
     )
+    dpo_metrics: Dict[str, float] = Field(
+        default_factory = dict,
+        description = "Latest DPO reward, margin, and accuracy measurements",
+    )
 
 
 class TrainingRunSummary(BaseModel):
@@ -1088,6 +1146,8 @@ class TrainingRunMetrics(BaseModel):
     grad_norm_step_history: List[int] = Field(default_factory = list)
     eval_loss_history: List[float] = Field(default_factory = list)
     eval_step_history: List[int] = Field(default_factory = list)
+    dpo_metric_history: Dict[str, List[float]] = Field(default_factory = dict)
+    dpo_metric_step_history: Dict[str, List[int]] = Field(default_factory = dict)
     final_epoch: Optional[float] = None
     final_num_tokens: Optional[int] = None
 

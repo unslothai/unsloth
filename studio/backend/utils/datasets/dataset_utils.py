@@ -39,6 +39,7 @@ from .chat_templates import (
 from .cells import cell_text, cell_turns, message_list_columns, unwrap_message_column
 from .raw_text import prepare_raw_text_dataset
 from .pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
+from .preference import check_preference_dataset_format, format_preference_dataset
 from .vlm_processing import generate_smart_vlm_instruction
 from .data_collators import DeepSeekOCRDataCollator, VLMDataCollator
 from .model_mappings import TEMPLATE_TO_MODEL_MAPPER
@@ -47,8 +48,16 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 
-def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
+def check_dataset_format(
+    dataset,
+    is_vlm: bool = False,
+    training_type: str = "LoRA/QLoRA",
+    custom_format_mapping = None,
+) -> dict:
     """check whether frontend column mapping is required without processing the dataset."""
+    if training_type == "DPO":
+        return check_preference_dataset_format(dataset, custom_format_mapping)
+
     columns = (
         list(dataset.column_names)
         if hasattr(dataset, "column_names")
@@ -439,8 +448,12 @@ def _format_dataset(
     custom_format_mapping = None,
     split_name = None,
     raw_text_column = None,
+    training_type = "LoRA/QLoRA",
 ):
     """Formats dataset and returns {dataset, detected_format, final_format, chat_column, is_standardized, requires_manual_mapping, warnings}."""
+
+    if format_type == "preference" or training_type == "DPO":
+        return format_preference_dataset(dataset, custom_format_mapping, batch_size)
 
     multimodal_info = detect_multimodal_dataset(dataset)
 

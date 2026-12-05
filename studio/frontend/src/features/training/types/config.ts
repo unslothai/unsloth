@@ -59,6 +59,10 @@ export interface TrainingMethodProvenance {
   loraAlphaBeforeCpt: number | null;
   loraVariantBeforeCpt: LoraVariant | null;
   trainOnCompletionsBeforeCpt: boolean | null;
+  datasetFormatBeforeDpo?: DatasetFormat | null;
+  datasetManualMappingBeforeDpo?: DatasetManualMapping | null;
+  packingBeforeDpo?: boolean | null;
+  trainOnCompletionsBeforeDpo?: boolean | null;
 }
 
 export type DatasetManualMapping = Record<string, string>;
@@ -115,6 +119,8 @@ export interface TrainingConfigState {
   contextLength: number;
   learningRate: number;
   embeddingLearningRate: number | null;
+  dpoBeta: number;
+  dpoLoadIn4Bit: boolean;
   optimizerType: string;
   lrSchedulerType: string;
   loraRank: number;
@@ -276,6 +282,8 @@ export interface TrainingConfigActions {
   setVisionImageSize: (size: number | null) => void;
   setLearningRate: (rate: number) => void;
   setEmbeddingLearningRate: (rate: number | null) => void;
+  setDpoBeta: (beta: number) => void;
+  setDpoLoadIn4Bit: (value: boolean) => void;
   setOptimizerType: (value: string) => void;
   setLrSchedulerType: (value: string) => void;
   setLoraRank: (rank: number) => void;

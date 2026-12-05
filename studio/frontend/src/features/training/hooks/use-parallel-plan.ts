@@ -38,7 +38,7 @@ export function buildParallelPlanRequest(
   override: ParallelOverride,
 ): Record<string, unknown> | null {
   const config = useTrainingConfigStore.getState();
-  if (!config.selectedModel) return null;
+  if (!config.selectedModel || config.trainingMethod === "dpo") return null;
   const payload = buildTrainingStartPayload(config, null) as unknown as Record<
     string,
     unknown

@@ -126,7 +126,9 @@ export const useTrainingParallelStore = create<
 );
 
 /** What /start and the API example add for the GPUs section; {} on a 0 or 1 GPU host. */
-export function currentParallelRequestFields(): ParallelRequestFields {
+export function currentParallelRequestFields(
+  singleGpuOnly = false,
+): ParallelRequestFields {
   const { override, capabilities } = useTrainingParallelStore.getState();
-  return parallelRequestFields(override, capabilities);
+  return parallelRequestFields(override, capabilities, singleGpuOnly);
 }

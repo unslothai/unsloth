@@ -4652,6 +4652,11 @@ export const id = {
         hint: "Pretraining lanjutan untuk domain atau bahasa baru.",
         note: "lanjutan",
       },
+      dpo: {
+        label: "DPO",
+        hint: "Melatih dari pasangan respons yang dipilih dan ditolak.",
+        note: "preferensi",
+      },
     },
     subtitles: {
       configure: "Konfigurasikan dan mulai pelatihan",
@@ -4748,6 +4753,8 @@ export const id = {
             "Dataset ini tampaknya berupa gambar, yang tidak dapat di-streaming.",
           audioDataset:
             "Dataset ini tampaknya berupa audio, yang tidak dapat di-streaming.",
+          dpo:
+            "DPO memerlukan dataset lengkap dan tidak mendukung streaming.",
         },
         options: {
           trainOnCompletions: "hanya completion asisten",
@@ -4767,6 +4774,20 @@ export const id = {
         },
       },
       auto: "Otomatis",
+      preference: {
+        label: "Pasangan preferensi (DPO)",
+        mapColumns: "Petakan kolom preferensi",
+        selectColumn: "Pilih kolom",
+        previewPlaceholder:
+          "Petakan kolom prompt, respons yang dipilih, dan respons yang ditolak untuk melihat pratinjau pasangan preferensi.",
+        mappingTip:
+          "Setiap peran harus menggunakan kolom yang berbeda. Teks biasa dan pesan chat khusus teks didukung.",
+        roles: {
+          prompt: "Prompt",
+          chosen: "Respons yang dipilih",
+          rejected: "Respons yang ditolak",
+        },
+      },
       rawText: "Teks Mentah",
       trainSplitStart: "Awal Split Pelatihan",
       trainSplitStartTooltip:
@@ -4839,6 +4860,8 @@ export const id = {
         instructionAndOutput: "instruksi dan output",
         humanAndGpt: "human dan GPT",
         userAndAssistant: "pengguna dan asisten",
+        promptChosenRejected:
+          "prompt, respons yang dipilih, dan respons yang ditolak",
       },
       mappingStatus: {
         heuristicTitle: "Pemetaan terdeteksi secara heuristik",
@@ -4879,6 +4902,12 @@ export const id = {
       projectNameDescription:
         "Digunakan dalam nama folder output pelatihan, default ekspor, dan riwayat.",
       loraSettings: "Pengaturan LoRA",
+      precision: "Presisi",
+      precisionTooltip:
+        "QLoRA melatih adapter 4-bit untuk mengurangi memori; LoRA mempertahankan model dasar tanpa kuantisasi.",
+      dpoBeta: "DPO Beta",
+      dpoBetaTooltip:
+        "Kekuatan regularisasi DPO harus lebih besar dari 0 dan kurang dari atau sama dengan 1. Nilai yang lebih tinggi menjaga model tetap lebih dekat dengan model referensi; default: 0.1.",
       trainingHyperparameters: "Hyperparameter Pelatihan",
       drafterSettings: "Drafter Decoding Spekulatif",
       drafterTrain: "Latih drafter decoding spekulatif",
@@ -5073,6 +5102,16 @@ export const id = {
           "Pilih atau masukkan split pelatihan terlebih dahulu.",
         localDatasetRequired: "Pilih dataset lokal terlebih dahulu.",
         unsupportedDatasetSource: "Sumber dataset tidak didukung.",
+        dpoRequiresCudaRocm:
+          "DPO saat ini memerlukan CUDA atau ROCm dan tidak didukung di Apple Silicon.",
+        dpoTextOnly:
+          "DPO saat ini hanya mendukung model dan dataset khusus teks, tanpa konten gambar atau audio.",
+        dpoBetaRange:
+          "Masukkan nilai beta DPO yang lebih besar dari 0 dan kurang dari atau sama dengan 1.",
+        dpoStreamingUnsupported:
+          "DPO memerlukan dataset lengkap; nonaktifkan streaming dataset.",
+        preferenceMappingRequired:
+          "Pilih format dataset Pasangan preferensi (DPO).",
       },
       startFailed: "Gagal memulai pelatihan",
       startUnconfirmed:
@@ -5220,6 +5259,11 @@ export const id = {
       lr: "LR",
       gradNorm: "Norma Gradien",
       gradientNorm: "Norma Gradien",
+      dpoRewards: "Reward DPO",
+      dpoChosenRewards: "Reward respons yang dipilih",
+      dpoRejectedRewards: "Reward respons yang ditolak",
+      dpoRewardMargins: "Margin reward",
+      dpoRewardAccuracies: "Akurasi reward",
       step: "Langkah {step}",
       averageValue: "rata-rata {value}",
       waitingForFirstEvaluationStep: "Menunggu langkah evaluasi pertama...",
