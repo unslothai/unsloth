@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 
 import { FileContextMenu, loadSandboxFile } from "./link-context-menu";
 import { saveSandboxFile } from "./sandbox-download";
-import type { SandboxFile } from "./sandbox-files";
+import { type SandboxFile, sandboxFilePath } from "./sandbox-files";
 import { revealSandbox } from "./sandbox-reveal";
 
 function SandboxFileRow({
@@ -53,6 +53,7 @@ function SandboxFileRow({
     >
       <button
         type="button"
+        data-chat-sandbox-path={sandboxFilePath(sessionId, file.name)}
         onClick={save}
         disabled={busy}
         title={`Save ${file.name}`}

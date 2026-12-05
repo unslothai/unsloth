@@ -13228,15 +13228,13 @@ def _edit_file_replace_all(value: object) -> "bool | None":
     return None
 
 
-def _edit_file_created_sentinel(target: str, workdir: str) -> str:
-    """__FILES__ row offering a download for a new file; only servable paths (inside workdir, within
-    depth) qualify; edits are skipped since the creating row already serves current bytes."""
+def _edit_file_downloadable_name(target: str, workdir: str) -> "str | None":
+    """Return the canonical relative path only when the sandbox route can serve it."""
     try:
         root = os.path.realpath(workdir)
         relative = os.path.relpath(target, root)
-        size = os.stat(target).st_size
     except (OSError, ValueError):
-        return ""
+        return None
     parts = relative.split(os.sep)
     if (
         parts[0] == os.pardir
@@ -13244,8 +13242,19 @@ def _edit_file_created_sentinel(target: str, workdir: str) -> str:
         or len(_user_path_parts(parts, root)) > _MAX_SANDBOX_PATH_SEGMENTS
         or not all(_servable_segment(part) for part in parts)
     ):
+        return None
+    return "/".join(parts)
+
+
+def _edit_file_created_sentinel(target: str, workdir: str) -> str:
+    name = _edit_file_downloadable_name(target, workdir)
+    if name is None:
         return ""
-    return "\n__FILES__:" + json.dumps([{"name": "/".join(parts), "size": size}])
+    try:
+        size = os.stat(target).st_size
+    except OSError:
+        return ""
+    return "\n__FILES__:" + json.dumps([{"name": name, "size": size}])
 
 
 def _edit_file_parent(
@@ -13581,6 +13590,11 @@ def _edit_file_apply(
     )
     if error:
         return error
+    if session_id:
+        relative = _edit_file_downloadable_name(target, _get_workdir(session_id))
+        if relative is not None:
+            # The ./ form records the resolved sandbox path without adding another download chip.
+            name = f"./{relative}"
     # Windowed around the first replacement, rather than diffing the whole file.
     return _edit_file_receipt(
         before,

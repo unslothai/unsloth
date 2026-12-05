@@ -895,8 +895,10 @@ export const zhCN = {
     compactUnsupported: "对话压缩需要支持工具调用的 GGUF 或 MLX 模型",
   },
   chatFiles: {
+    search: "搜索文件名或提示词",
+    otherFiles: "其他文件",
+    preview: "预览 {name}",
     title: "此聊天中的文件",
-    code: "代码片段",
     showInChat: "在聊天中显示",
     download: "下载 {name}",
     saveFailed: "无法保存 {name}。",
