@@ -296,6 +296,12 @@ test("saving and reloading a config keeps the LoRA base precision and QAT scheme
   importConfig("training:\n  lora_base_precision: NVFP4\n  qat_scheme: int4\n");
   assert.equal(useTrainingConfigStore.getState().loraBasePrecision, "nvfp4");
   assert.equal(useTrainingConfigStore.getState().qatScheme, "none");
+  importConfig("training:\n  qat_scheme: int4\n");
+  assert.equal(useTrainingConfigStore.getState().loraBasePrecision, "default");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "int4");
+  importConfig("training:\n  lora_base_precision: mxfp4\n");
+  assert.equal(useTrainingConfigStore.getState().loraBasePrecision, "mxfp4");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "none");
 });
 
 test("a low-bit base and QAT turn each other off", () => {

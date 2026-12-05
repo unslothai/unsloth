@@ -1739,6 +1739,9 @@ def _prepare_resume_resource_provenance(
             continue
         value = stored[field]
         setattr(request, field, list(value) if isinstance(value, list) else value)
+    # Runs older than these fields trained on the default base without QAT.
+    request.lora_base_precision = stored.get("lora_base_precision") or "default"
+    request.qat_scheme = stored.get("qat_scheme") or None
 
     stored_dataset = _normalized_optional_string(stored.get("hf_dataset"))
     requested_dataset = _normalized_optional_string(request.hf_dataset)

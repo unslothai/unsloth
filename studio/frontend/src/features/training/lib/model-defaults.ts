@@ -195,9 +195,11 @@ export function mapBackendModelConfigToTrainingPatch(
       patch.qatScheme = qatScheme as QatScheme;
     }
   }
-  // The backend takes one of the two: a config naming both keeps the low-bit base.
-  if (patch.loraBasePrecision && patch.loraBasePrecision !== "default" && patch.qatScheme) {
+  // The backend takes one of the two: a low-bit base wins, and either one clears the other in the store.
+  if (patch.loraBasePrecision && patch.loraBasePrecision !== "default") {
     patch.qatScheme = "none";
+  } else if (patch.qatScheme && patch.qatScheme !== "none") {
+    patch.loraBasePrecision = "default";
   }
 
   // Only patch when the config carries the key; model-switch reset lives in setSelectedModel.
