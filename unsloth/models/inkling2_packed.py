@@ -45,12 +45,17 @@ def inkling2_packed_experts_enabled() -> bool:
     """Opt-in; full finetuning trains the experts, so they load dequantized as before."""
     if os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
         return False
-    return os.environ.get(INKLING2_PACKED_EXPERTS_ENV, "0").strip().lower() in (
+    if os.environ.get(INKLING2_PACKED_EXPERTS_ENV, "0").strip().lower() in (
         "1",
         "true",
         "on",
         "yes",
-    )
+    ):
+        return True
+    # The default load of a released checkpoint picked them (inkling2_default_load), for this load only.
+    from .inkling2_default_load import inkling2_auto_packed_experts
+
+    return inkling2_auto_packed_experts()
 
 
 _INERT_WARNED = False
