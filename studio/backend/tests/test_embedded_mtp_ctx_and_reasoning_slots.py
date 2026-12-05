@@ -359,3 +359,146 @@ def _spilled_at(tmp_path, slots, **kwargs):
         return _spilled(tmp_path, **kwargs)
     finally:
         placement._launch = orig
+
+
+# Rule A for drafter files Auto engages: DSpark / DFlash sidecars and an MTP sidecar (gemma).
+
+_KV_PER_TOKEN = 60 * 1024
+
+
+def _drafter_file_backend(
+    tmp_path,
+    *,
+    card_mib = 24_576,
+    native = 262144,
+    drafter_gib = 0.3,
+    drafter_per_token = 2 * 1024,
+    kind = "dspark",
+):
+    """A 10 GB target with a drafter file: KV 60 KiB a token, the drafter ``drafter_gib`` plus
+    ``drafter_per_token`` a token; the fit is the largest 256-step context the budget holds."""
+    backend, gguf = placement._backend(tmp_path, vulkan = False, memory = [(0, card_mib, card_mib)])
+    name = "dspark-model-Q8_0.gguf" if kind == "dspark" else "mtp-gemma-4-26B-A4B-it.gguf"
+    sidecar = tmp_path / name
+    sidecar.write_bytes(b"draft")
+    backend._get_gguf_size_bytes = lambda path: (
+        int(drafter_gib * GIB) if str(path) == str(sidecar) else 10 * GIB
+    )
+
+    def read_metadata(_path):
+        backend._nextn_predict_layers = 0
+        backend._context_length = native
+
+    backend._read_gguf_metadata = read_metadata
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * _KV_PER_TOKEN
+    backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
+    backend._estimate_compute_buffer_bytes = lambda **k: 1
+    backend._mtp_draft_kv_bytes = lambda *a, **k: 0
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, **k: int(
+        drafter_gib * GIB + int(n_ctx) * drafter_per_token
+    )
+
+    def fit(
+        requested,
+        budget_mib,
+        base,
+        *a,
+        mtp_engaged = False,
+        mtp_overhead_fn = None,
+        **k,
+    ):
+        room = budget_mib * 1024**2 - base
+        per = _KV_PER_TOKEN + (drafter_per_token if mtp_engaged else 0)
+        room -= int(drafter_gib * GIB) if mtp_engaged else 0
+        return max(0, min(int(requested), int(room // per) // 256 * 256))
+
+    backend._fit_context_to_vram = fit
+    backend._select_gpus = lambda *a, **k: ([0], False)
+    backend._select_gpus_split_aware = lambda *a, **k: ([0], False)
+    caps = {
+        "supports_dspark": True,
+        "mtp_token": "draft-mtp",
+        "supports_ngram_mod": True,
+        "spec_draft_n_max_flag": "--spec-draft-n-max",
+    }
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    drafter = (
+        {"dspark_draft_path": str(sidecar)}
+        if kind == "dspark"
+        else {"mtp_draft_path": str(sidecar), "model_identifier": "unsloth/gemma-4-26B-A4B-it-GGUF"}
+    )
+    return backend, gguf, drafter
+
+
+def _drafter_kept(backend, result, kind):
+    spec = spilled._last_value(result["cmd"], "--spec-type")
+    return spec == ("draft-dspark" if kind == "dspark" else "draft-mtp")
+
+
+@pytest.mark.parametrize("kind", ["dspark", "mtp_sidecar"])
+def test_a_drafter_file_pays_a_bounded_context(tmp_path, kind):
+    (tmp_path / "alone").mkdir()
+    (tmp_path / "drafter").mkdir()
+    alone, gguf, _ = _drafter_file_backend(tmp_path / "alone", kind = kind)
+    plain = placement._launch_auto_8k(alone, gguf, n_ctx = 0, n_parallel = 1)
+    ctx_alone = int(placement._launched(plain, "-c"))
+    backend, gguf, drafter = _drafter_file_backend(tmp_path / "drafter", kind = kind)
+    result = placement._launch_auto_8k(backend, gguf, n_ctx = 0, n_parallel = 1, **drafter)
+    ctx = int(placement._launched(result, "-c"))
+    assert _drafter_kept(backend, result, kind), result["cmd"]
+    assert backend.spec_fallback_reason != "drafter_no_vram"
+    # The 24 GB card holds the target alone under its native context; the drafter costs at most
+    # the bound of that.
+    assert ctx_alone < 262144
+    assert ctx_alone * (1 - lc._EMBEDDED_MTP_CTX_LOSS_MAX) <= ctx < ctx_alone
+
+
+def test_the_drafter_file_context_floor():
+    pays = lc._drafter_file_pays_ctx
+    floor = lc._FAST_MTP_MIN_CTX
+    assert pays(171008, 108288)  # Inkling + DSpark on a 24 GB card: -37%, still over 64K
+    assert pays(floor + 4096, floor)
+    assert not pays(floor + 4096, floor - 256)
+    assert pays(8192, 8192) and not pays(8192, 7168)
+    assert not pays(8192, 0)
+
+
+@pytest.mark.parametrize("kind", ["dspark", "mtp_sidecar"])
+def test_a_drafter_file_pays_any_share_down_to_the_floor(tmp_path, kind):
+    # The drafter's weights take far more than 15% of the context; it stays while 64K remains.
+    (tmp_path / "alone").mkdir()
+    (tmp_path / "drafter").mkdir()
+    alone, gguf, _ = _drafter_file_backend(tmp_path / "alone", drafter_gib = 3.0, kind = kind)
+    ctx_alone = int(
+        placement._launched(placement._launch_auto_8k(alone, gguf, n_ctx = 0, n_parallel = 1), "-c")
+    )
+    backend, gguf, drafter = _drafter_file_backend(tmp_path / "drafter", drafter_gib = 3.0, kind = kind)
+    result = placement._launch_auto_8k(backend, gguf, n_ctx = 0, n_parallel = 1, **drafter)
+    ctx = int(placement._launched(result, "-c"))
+    assert _drafter_kept(backend, result, kind), result["cmd"]
+    assert lc._FAST_MTP_MIN_CTX <= ctx < ctx_alone * (1 - lc._EMBEDDED_MTP_CTX_LOSS_MAX)
+
+
+@pytest.mark.parametrize("kind", ["dspark", "mtp_sidecar"])
+def test_a_drafter_file_is_still_dropped_under_64k(tmp_path, kind):
+    backend, gguf, drafter = _drafter_file_backend(
+        tmp_path, native = 73728, card_mib = 14_000, kind = kind
+    )
+    result = placement._launch_auto_8k(backend, gguf, n_ctx = 0, n_parallel = 1, **drafter)
+    assert not _drafter_kept(backend, result, kind), result["cmd"]
+    assert backend.spec_fallback_reason == "drafter_no_vram"
+
+
+@pytest.mark.parametrize("kind", ["dspark", "mtp_sidecar"])
+def test_a_bigger_card_never_loses_a_drafter_a_smaller_one_keeps(tmp_path, kind):
+    kept = {}
+    for gib in (16, 24, 32):
+        (tmp_path / str(gib)).mkdir()
+        backend, gguf, drafter = _drafter_file_backend(
+            tmp_path / str(gib), card_mib = gib * 1024, kind = kind
+        )
+        result = placement._launch_auto_8k(backend, gguf, n_ctx = 0, n_parallel = 1, **drafter)
+        kept[gib] = _drafter_kept(backend, result, kind)
+    assert kept[16], kept
+    assert kept == {16: True, 24: True, 32: True}

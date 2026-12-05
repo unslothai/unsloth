@@ -4952,6 +4952,15 @@ def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
     )
 
 
+def _drafter_file_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
+    """Whether Auto keeps a separate drafter file (DSpark, DFlash, an mtp-*.gguf sidecar) at
+    ``ctx_with`` rather than drop it for ``ctx_without``: only the _FAST_MTP_MIN_CTX floor (or the
+    target-only context, if smaller) applies, whatever share it costs, as for a fast MLA head.
+    A share bound would drop the drafter on a bigger card that holds the native context while a
+    smaller card, spilled under --fit, keeps it."""
+    return 0 < ctx_with <= ctx_without and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
+
+
 # Tokens per slot a reasoning model keeps on a spilled Auto load before default slots are cut.
 _REASONING_SLOT_CTX_FLOOR = 32768
 # Share of available host RAM a reasoning model's spill may take to reach that floor.
@@ -27886,6 +27895,8 @@ class LlamaCppBackend:
 
             # Resolve the canonical MTP mode once; it decides which drafter is downloaded and launched.
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
+            # The mode asked for, before Auto promotes it to a DSpark / DFlash sidecar.
+            _spec_canon_requested = _spec_canon
             # #11308: DFlash2 + --split-mode tensor aborts at startup (ggml-org/llama.cpp#27819) and the
             # route falls back to layer split, so Auto prefers a loadable MTP sidecar on tensor instead.
             # _estimate_gguf_required_gb mirrors this.
@@ -30062,6 +30073,22 @@ class LlamaCppBackend:
                         _target_fits_somewhere = False
                         _both_fit_somewhere = False
                         _qwen4_ctx_shrink: Optional[tuple] = None
+                        # The drafter Auto may pay a bounded context for (_embedded_mtp_pays_ctx):
+                        # an embedded non-MLA head, or a drafter file Auto engaged itself.
+                        _drafter_pays_ctx_kind: Optional[str] = None
+                        if _auto_studio_mtp and _spec_canon_requested == "auto":
+                            if _mtp_effective == "dspark":
+                                _drafter_pays_ctx_kind = "DSpark drafter"
+                            elif _mtp_effective == "dflash":
+                                _drafter_pays_ctx_kind = "DFlash drafter"
+                            elif mtp_draft_path:
+                                _drafter_pays_ctx_kind = "MTP drafter"
+                            elif (
+                                _engaged_is_mtp
+                                and self._nextn_predict_layers
+                                and self._kv_lora_rank is None
+                            ):
+                                _drafter_pays_ctx_kind = "embedded MTP head"
                         _probe_ctx = 0
                         _probe_need = _probe_have = 0.0
                         # (GPU count, target-only ctx, budget with drafter, checkpoints) per
@@ -30306,17 +30333,19 @@ class LlamaCppBackend:
                                             _ctx_w,
                                             _budget_w / 1024,
                                         )
-                                    elif _engaged_is_mtp and (
-                                        self._moe_cache_on_any_spill(model_path)
-                                        # Any other embedded (non-MLA) head, within the loss bound.
-                                        or (
-                                            bool(self._nextn_predict_layers)
-                                            and not mtp_draft_path
-                                            and self._kv_lora_rank is None
-                                            and _embedded_mtp_pays_ctx(_ctx_wo, _ctx_w)
+                                    elif (
+                                        _engaged_is_mtp and self._moe_cache_on_any_spill(model_path)
+                                    ) or (
+                                        _drafter_pays_ctx_kind is not None
+                                        and (
+                                            _embedded_mtp_pays_ctx(_ctx_wo, _ctx_w)
+                                            if _drafter_pays_ctx_kind == "embedded MTP head"
+                                            else _drafter_file_pays_ctx(_ctx_wo, _ctx_w)
                                         )
                                     ):
-                                        # Qwen4 (by name, like the expert cache): slots shrink first, then context.
+                                        # Qwen4 (by name, like the expert cache) at any cost, an
+                                        # embedded head within the loss bound, a drafter file down
+                                        # to the floor: slots shrink first, then context.
                                         _qwen4_ctx_shrink = (_ctx_wo, _ctx_w, _budget_w)
                                     break
                         # Fewer slots before no drafter; the first drafter subset keeps target-only
@@ -30363,8 +30392,9 @@ class LlamaCppBackend:
                         if _target_fits_somewhere and not _both_fit_somewhere and _qwen4_ctx_shrink:
                             _both_fit_somewhere = True
                             logger.info(
-                                "Auto: keeping the embedded MTP head; context %d -> %d so it fits "
+                                "Auto: keeping the %s; context %d -> %d so it fits "
                                 "(%.1f GB budget).",
+                                _drafter_pays_ctx_kind or "embedded MTP head",
                                 _qwen4_ctx_shrink[0],
                                 _qwen4_ctx_shrink[1],
                                 _qwen4_ctx_shrink[2] / 1024,
