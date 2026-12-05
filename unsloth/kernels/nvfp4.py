@@ -581,6 +581,10 @@ def _fused_ok(
         return False
     if A.dtype == torch.bfloat16 and _device_capability(index) < (8, 0):
         return False
+    # Triton < 3.3 cannot assemble the fused kernels' bf16 scale conversions for sm75 (forced route included); the
+    # dense decode widens them.
+    if torch.bfloat16 in (scale.dtype, global_scale.dtype) and _old_triton_pre_sm80(A):
+        return False
     return (
         packed.device == A.device
         and scale.device == A.device
@@ -833,6 +837,25 @@ def _gemv_config(M, device):
     return ROWS, BN, BK, warps
 
 
+# Driver refusals before the kernel runs (CUDA errors 701, 209, 218, 222): nothing ran and the context is fine, so they
+# keep main's route like a Triton compile / resource error.
+_GEMV_LAUNCH_REFUSED = (
+    "too many resources requested for launch",
+    "no kernel image is available",
+    "PTX JIT compilation failed",
+    "unsupported toolchain",
+)
+
+
+def _gemv_error_is_fatal(error):
+    message = str(error)
+    if "out of memory" in message.lower():
+        return True
+    if "Triton Error [CUDA]" in message or "CUDA error" in message:
+        return not any(refused in message for refused in _GEMV_LAUNCH_REFUSED)
+    return False
+
+
 def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
     K = X.shape[-1]
     N = packed.shape[0]
@@ -868,12 +891,7 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
             raise
         # A driver error (Triton's launcher raises "Triton Error [CUDA]: ...", out of memory or a sticky fault)
         # is not a reason to materialize the dense weight: raise it, as a typed out-of-memory error is.
-        message = str(error)
-        if (
-            "Triton Error [CUDA]" in message
-            or "CUDA error" in message
-            or "out of memory" in message.lower()
-        ):
+        if _gemv_error_is_fatal(error):
             raise
         # Triton compile / resource errors raise before launch: keep main's route for this device, dtype and tile.
         _GEMV_BROKEN.add(_gemv_key(X2, *key))
