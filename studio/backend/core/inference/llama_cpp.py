@@ -4862,6 +4862,45 @@ _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 _FAST_MTP_MIN_CTX = 65536
 # Max share of the target-only Auto context a drafter may take at one slot.
 _MTP_SLOT_CTX_TRIM = 0.10
+# Max share of the target-only Auto context Auto pays to keep an embedded MTP / NextN head.
+_EMBEDDED_MTP_CTX_LOSS_MAX = 0.15
+
+
+def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
+    """Whether Auto keeps an embedded MTP head at ``ctx_with`` rather than drop it for
+    ``ctx_without``: the head costs at most _EMBEDDED_MTP_CTX_LOSS_MAX of the context and the
+    kept context stays at or above _FAST_MTP_MIN_CTX (or the target-only one, if smaller)."""
+    return (
+        0 < ctx_with <= ctx_without
+        and ctx_with >= ctx_without * (1 - _EMBEDDED_MTP_CTX_LOSS_MAX)
+        and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
+    )
+
+
+# Tokens per slot a reasoning model keeps on a spilled Auto load before default slots are cut.
+_REASONING_SLOT_CTX_FLOOR = 32768
+
+
+def _reasoning_floor_slot_steps(n_parallel: int) -> list[int]:
+    """Slot counts the reasoning floor tries below ``n_parallel``, halving to one (4 -> 2 -> 1)."""
+    steps: list[int] = []
+    s = int(n_parallel)
+    while s > 1:
+        s = max(1, s // 2)
+        steps.append(s)
+    return steps
+
+
+def _reasoning_floor_slots(
+    n_parallel: int,
+    ctx: int,
+    floor: int = _REASONING_SLOT_CTX_FLOOR,
+) -> int:
+    """Most slots (halving from ``n_parallel``) at which a total ``ctx`` keeps ``floor`` tokens
+    per slot; one when none does, and ``n_parallel`` when it already does."""
+    if n_parallel <= 1 or ctx <= 0 or ctx // n_parallel >= floor:
+        return n_parallel
+    return next((s for s in _reasoning_floor_slot_steps(n_parallel) if ctx // s >= floor), 1)
 
 
 def _arch_has_fast_mla_mtp(architecture: Optional[str]) -> bool:
@@ -30137,8 +30176,15 @@ class LlamaCppBackend:
                                             _ctx_w,
                                             _budget_w / 1024,
                                         )
-                                    elif _engaged_is_mtp and self._moe_cache_on_any_spill(
-                                        model_path
+                                    elif _engaged_is_mtp and (
+                                        self._moe_cache_on_any_spill(model_path)
+                                        # Any other embedded (non-MLA) head, within the loss bound.
+                                        or (
+                                            bool(self._nextn_predict_layers)
+                                            and not mtp_draft_path
+                                            and self._kv_lora_rank is None
+                                            and _embedded_mtp_pays_ctx(_ctx_wo, _ctx_w)
+                                        )
                                     ):
                                         # Qwen4 (by name, like the expert cache): slots shrink first, then context.
                                         _qwen4_ctx_shrink = (_ctx_wo, _ctx_w, _budget_w)
@@ -31737,6 +31783,71 @@ class LlamaCppBackend:
                             logger.debug(f"MoE resident share unpriceable ({e})")
                             return None
 
+                    # A reasoning model on a spilled load at Studio's default slot count keeps
+                    # _REASONING_SLOT_CTX_FLOOR tokens per slot: slots drop (4 -> 2 -> 1) before the
+                    # context per slot goes under it. A count the user set is never touched.
+                    _reasoning_slot_floor = bool(
+                        n_parallel > 1
+                        and intent.n_parallel_from_default
+                        and _extra_args_n_parallel(extra_args, env = {}) is None
+                        and self._supports_reasoning
+                        and not explicit_ctx
+                        and use_fit
+                        and gpus
+                        and gpu_memory_mode != "manual"
+                        and not intent.cpu_fallback
+                        and not tensor_parallel
+                    )
+                    _floor_slots_asked = n_parallel
+                    # The context Auto would have launched at the asked count.
+                    _floor_slots_ctx_before = 0
+
+                    def _floor_slot_batch(slots: int, batch: tuple) -> tuple:
+                        # ``batch``'s (n_batch, n_ubatch) with the slot-bound terms at ``slots``.
+                        nonlocal n_batch, n_ubatch
+                        _held = (n_batch, n_ubatch)
+                        n_batch, n_ubatch = batch[0], batch[1]
+                        _ub = _ubatch_for_slots(slots)
+                        n_batch, n_ubatch = _held
+                        return (
+                            batch[0],
+                            batch[1],
+                            _ub,
+                            self._estimate_compute_buffer_bytes(
+                                n_ubatch = _ub, n_parallel = slots, per_device_tensor = False
+                            )
+                            or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024),
+                            self._estimate_compute_buffer_bytes(
+                                n_ubatch = _ub, n_parallel = slots, per_device_tensor = True
+                            )
+                            or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024),
+                        )
+
+                    def _set_floor_slots(slots: int) -> None:
+                        # The slot-bound state the drafter and small-card cuts reset.
+                        nonlocal n_parallel, _effective_ubatch, planned_kv_unified, mtp_overhead_fn
+                        nonlocal _compute_buffer_pipeline, _compute_buffer_tensor
+                        n_parallel = (
+                            slots  # allow-slot-clamp: a reasoning model's per-slot context floor
+                        )
+                        (
+                            _,
+                            _,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        ) = _floor_slot_batch(slots, (n_batch, n_ubatch))
+                        planned_kv_unified = _kv_unified_from_args(
+                            extra_args,
+                            default = n_parallel > 1
+                            and server_caps.get("supports_kv_unified", False),
+                        )
+                        if mtp_overhead_fn is not None:
+                            # Its defaults were bound at the requested count.
+                            mtp_overhead_fn = functools.partial(
+                                mtp_overhead_fn, _np = n_parallel, _kv_unified = planned_kv_unified
+                            )
+
                     # MoE host-RAM experts: larger micro-batch (_MOE_SPILL_N_UBATCH) amortises
                     # expert copies; runs before every micro-batch term so spill planner and fitter
                     # price it; fitting models keep today's launch; manual --fit off and GPU-only
@@ -31987,19 +32098,66 @@ class LlamaCppBackend:
                                     _before, _moe_resident_share_now(), switch = _moe_ub_switch
                                 )
 
-                            _kept_ctx = None
-                            if _raise_passes(_spilled_ctx_floor):
+                            def _largest_raise_ctx() -> Optional[int]:
+                                if not _raise_passes(_spilled_ctx_floor):
+                                    return None
                                 # Largest passing context on a 256 grid in (floor, searched).
-                                _kept_ctx = _spilled_ctx_floor
+                                _kept = _spilled_ctx_floor
                                 _lo = _spilled_ctx_floor // 256 + 1
                                 _hi = -(-_searched_ctx // 256)
                                 while _lo < _hi:
                                     _mid = (_lo + _hi) // 2
                                     if _raise_passes(_mid * 256):
-                                        _kept_ctx = _mid * 256
+                                        _kept = _mid * 256
                                         _lo = _mid + 1
                                     else:
                                         _hi = _mid
+                                return _kept
+
+                            _kept_ctx = _largest_raise_ctx()
+                            if (
+                                _reasoning_slot_floor
+                                and _kept_ctx is not None
+                                and _kept_ctx // n_parallel < _REASONING_SLOT_CTX_FLOOR
+                            ):
+                                # Fewer slots before a capped context under the per-slot floor: at
+                                # each count the raise is tried as above (whole context, then a
+                                # smaller raise, then the capped context); the first count that keeps
+                                # the floor wins, else the one with the most context per slot.
+                                _floor_slots_ctx_before = _kept_ctx
+                                _floor_best = (n_parallel, _kept_ctx, _pre_raise, _raised)
+                                _floor_full = _raised
+                                _floor_default_ub = (
+                                    _pre_raise[1]
+                                    if _pre_raise[1] is not None
+                                    else _DEFAULT_LLAMA_N_UBATCH
+                                )
+                                for _s in _reasoning_floor_slot_steps(n_parallel):
+                                    _pre_raise = _floor_slot_batch(_s, _pre_raise)
+                                    _set_floor_slots(_s)
+                                    _k = None
+                                    for _ub in (_floor_full[1], *_MOE_SPILL_PARTIAL_N_UBATCHES):
+                                        if _ub != _floor_full[1] and not (
+                                            _floor_default_ub < _ub < _spill_n_ubatch
+                                        ):
+                                            continue
+                                        _raised = _floor_slot_batch(_s, (_floor_full[0], _ub))
+                                        if _raise_passes(_searched_ctx):
+                                            _k = _searched_ctx
+                                            break
+                                    if _k is None:
+                                        _raised = _floor_slot_batch(_s, _floor_full)
+                                        _k = _largest_raise_ctx()
+                                    if _k is None:
+                                        continue
+                                    if _k // _s > _floor_best[1] // _floor_best[0]:
+                                        _floor_best = (_s, _k, _pre_raise, _raised)
+                                    if _k // _s >= _REASONING_SLOT_CTX_FLOOR:
+                                        break
+                                _s, _kept_ctx, _pre_raise, _raised = _floor_best
+                                n_batch, n_ubatch = _raised[0], _raised[1]
+                                _set_floor_slots(_s)
+                                effective_ctx = _kept_ctx
                             if _kept_ctx is not None:
                                 effective_ctx = _kept_ctx
                                 logger.info(
@@ -32011,7 +32169,7 @@ class LlamaCppBackend:
                                         if _pre_raise[1] is not None
                                         else _DEFAULT_LLAMA_N_UBATCH
                                     ),
-                                    _spill_n_ubatch,
+                                    n_ubatch,
                                     _searched_ctx,
                                     effective_ctx,
                                 )
@@ -32048,6 +32206,34 @@ class LlamaCppBackend:
                                 100 * (_share_before or 0.0),
                                 100 * (_share_after or 0.0),
                             )
+
+                    if (
+                        _reasoning_slot_floor
+                        and effective_ctx > 0
+                        and effective_ctx // n_parallel < _REASONING_SLOT_CTX_FLOOR
+                    ):
+                        # A context already sized: fewer slots only shrink the footprint above.
+                        _floor_slots = _reasoning_floor_slots(n_parallel, effective_ctx)
+                        _floor_slots_ctx_before = _floor_slots_ctx_before or effective_ctx
+                        if self._moe_spill_batch_restore is not None:
+                            # The paths that undo the raise restore this, at the cut count.
+                            _pre_raise = _floor_slot_batch(_floor_slots, _pre_raise)
+                        _set_floor_slots(_floor_slots)
+                    if _reasoning_slot_floor and n_parallel < _floor_slots_asked:
+                        logger.info(
+                            "Auto: serving slots reduced %d -> %d so this reasoning model keeps "
+                            "%d tokens per slot (context %d; %d at %d slots) with its weights "
+                            "spilled to host RAM. Set Parallel Slots to keep %d.",
+                            _floor_slots_asked,
+                            n_parallel,
+                            effective_ctx // n_parallel,
+                            effective_ctx,
+                            _floor_slots_ctx_before // _floor_slots_asked,
+                            _floor_slots_asked,
+                            _floor_slots_asked,
+                        )
+                        if _host_ram_slots_asked is None:
+                            _host_ram_slots_asked = _floor_slots_asked
 
                     # Inkling 2 fully on GPU raises micro-batch to 1024 (_INKLING_RESIDENT_N_UBATCH)
                     # after the spill raise (wins when experts sit in host RAM); only pinned --fit
