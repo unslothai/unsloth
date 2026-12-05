@@ -217,10 +217,18 @@ export function MayorHud({
       if (kind === "month" && conf?.advisor === false) return;
       const l = life.current;
       if (!l) return;
+      if (queue.perMinute <= 0) {
+        // Background calls are off for this world: the queue never runs a job, so the report is local.
+        const digest = cityDigest(spec, sim, kind);
+        if (kind === "month") sim.claimMonth(digest.month);
+        sim.setAdvisor(localAdvice(digest), "local");
+        commit();
+        return;
+      }
       queue.push(l.job(kind, (signal) => ask(kind, signal, l)));
       queue.pump();
     },
-    [ask, conf?.advisor, queue],
+    [ask, commit, conf?.advisor, queue, sim, spec],
   );
 
   const cycle = useCallback(
