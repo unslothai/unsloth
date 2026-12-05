@@ -6429,19 +6429,19 @@ def _revert_weight_conversion_fn():
     )
 
 
-def converted_checkpoint_values(model, missing, saved_keys, read, shapes):
-    """{key: CPU tensor} for `missing` keys that transformers 5 saves converted; found by reverting element ids."""
+def iter_converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+    """Per numbered block, {key: CPU tensor} for `missing` keys that transformers 5 saves converted; found by
+    reverting element ids. One block at a time, so callers can release each before the next."""
     import torch
 
     revert = _revert_weight_conversion_fn()
     if revert is None or not hasattr(model, "config") or not missing or not saved_keys:
-        return {}
+        return
     saved_keys = set(saved_keys)
     groups = {}
     for key in missing:
         groups.setdefault(_group_of_state_dict_key(key), []).append(key)
 
-    out = {}
     for group_keys in groups.values():
         sizes = [math.prod(shapes[key]) for key in group_keys]
         id_dtype = torch.int32 if sum(sizes) < 2**31 else torch.int64
@@ -6487,9 +6487,17 @@ def converted_checkpoint_values(model, missing, saved_keys, read, shapes):
                     covered[key] = torch.zeros(sizes[j], dtype = torch.bool)
                 values[key][local] = saved[sel].to(values[key].dtype)
                 covered[key][local] = True
-        for key, value in values.items():
-            if bool(covered[key].all()):
-                out[key] = value.view(tuple(shapes[key]))
+        yield {
+            key: value.view(tuple(shapes[key]))
+            for key, value in values.items()
+            if bool(covered[key].all())
+        }
+
+
+def converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+    out = {}
+    for values in iter_converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+        out.update(values)
     return out
 
 
@@ -6521,16 +6529,14 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
 
     restored = []
     try:
-        values = converted_checkpoint_values(
-            model, missing, unexpected, read, {key: tuple(targets[key].shape) for key in missing}
-        )
-        with torch.no_grad():
-            for key in missing:
-                if key not in values:
-                    continue
-                target = targets[key]
-                target.copy_(values[key].to(device = target.device, dtype = target.dtype))
-                restored.append(key)
+        shapes = {key: tuple(targets[key].shape) for key in missing}
+        for values in iter_converted_checkpoint_values(model, missing, unexpected, read, shapes):
+            with torch.no_grad():
+                for key, value in values.items():
+                    target = targets[key]
+                    target.copy_(value.to(device = target.device, dtype = target.dtype))
+                    restored.append(key)
+            del values
     finally:
         handles.clear()
     return restored
