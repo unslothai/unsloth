@@ -8596,6 +8596,10 @@ class _BackgroundHostCopy:
         self.stop = threading.Event()
         self.copied = 0
         self.paused = 0
+        self.stage = "start"
+        # quiet confirmed and not interrupted since: the next group starts at once, not after another quiet spell
+        self.quiet_ok = False
+        self.stream: Any = None
         self.cuda_index: Optional[int] = None
         try:
             import torch
@@ -8627,11 +8631,18 @@ class _BackgroundHostCopy:
             )
 
     def _quiet(self) -> bool:
-        return not (self.stop.is_set() or self.busy() or self.lock.locked())
+        quiet = not (self.stop.is_set() or self.busy() or self.lock.locked())
+        if not quiet:
+            self.quiet_ok = False
+        return quiet
 
     def _wait_quiet(self) -> bool:
         """Block until a quiet spell of ``_BG_RESTORE_QUIET_S``; False when stopped or the pipeline is gone."""
         import time
+
+        self.stage = "wait_quiet"
+        if self.quiet_ok and self._quiet():
+            return True
 
         quiet_since: Optional[float] = None
         while not self.stop.is_set() and self.pipe() is not None:
@@ -8643,6 +8654,7 @@ class _BackgroundHostCopy:
             if quiet_since is None:
                 quiet_since = now
             if now - quiet_since >= _BG_RESTORE_QUIET_S:
+                self.quiet_ok = True
                 return True
             time.sleep(_BG_RESTORE_POLL_S)
         return False
@@ -8678,15 +8690,18 @@ class _BackgroundHostCopy:
                     budget,
                 )
             return False
+        self.stage = f"register {total >> 20} MiB"
         slab = registered_pinned_empty(total)
         if slab is None:
             self._stopped(
                 f"no registered pin for {total >> 20} MiB"
             )  # releases keep copying back from the card
             return False
+        self.stage = "copy"
         hosts = self._copy_into(lives, offsets, slab)
         if hosts is None:
             return False
+        self.stage = "install"
         # install atomically with respect to a render (which takes the lock before any release)
         while True:
             if self.stop.is_set() or self.pipe() is None:
@@ -8721,7 +8736,9 @@ class _BackgroundHostCopy:
         from .diffusion_cuda_graph import hold_off_capture
 
         device = next(iter(lives.values())).device
-        stream = torch.cuda.Stream(device = device)
+        if self.stream is None:
+            self.stream = torch.cuda.Stream(device = device)
+        stream = self.stream
         piece = _BG_HOST_COPY_PIECE_MIB << 20
         hosts: dict = {}
         with torch.no_grad():
@@ -8738,6 +8755,7 @@ class _BackgroundHostCopy:
                         self.paused += 1
                         if not self._wait_quiet():
                             return None
+                    self.stage = "copy piece"
                     with hold_off_capture() as clear:
                         if clear:
                             stream.wait_stream(torch.cuda.current_stream(device))
@@ -8750,8 +8768,10 @@ class _BackgroundHostCopy:
                                     dst[start:end].copy_(flat[start:end], non_blocking = True)
                                     start = end
                     if not clear:
+                        self.stage = "capture held"
                         time.sleep(_BG_RESTORE_POLL_S)
                 hosts[key] = host
+            self.stage = "copy sync"
             stream.synchronize()
         return hosts
 

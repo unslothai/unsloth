@@ -353,3 +353,18 @@ def test_a_weightless_group_counts_as_copied():
     empty = types.SimpleNamespace(cpu_param_dict = {})
     assert dm._group_holds_pinned_copy(empty)
     assert not dm._group_holds_pinned_copy(types.SimpleNamespace(cpu_param_dict = None))
+
+
+def test_one_quiet_spell_covers_consecutive_groups(monkeypatch):
+    """Each group must not wait out a fresh quiet spell: 576 leaf groups x 0.25 s left the copy at ~18 MiB/s."""
+    import threading
+    import time
+
+    groups = [_Res(1) for _ in range(40)]
+    pipe, copied = _copy_pipe(monkeypatch, groups)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10_000)
+    assert dm.start_host_copy_build(pipe, lock = threading.Lock(), busy = lambda: False, logger = None)
+    t0 = time.monotonic()
+    getattr(pipe, dm._BG_HOST_COPY_ATTR).thread.join(5)
+    assert len(copied) == 40
+    assert time.monotonic() - t0 < 40 * dm._BG_RESTORE_QUIET_S / 2
