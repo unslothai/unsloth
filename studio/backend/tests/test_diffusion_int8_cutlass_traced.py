@@ -438,9 +438,10 @@ def test_a_split_denoiser_arms_each_linear_by_its_own_card(card, monkeypatch, t4
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: caps[index])
     _ship(card, 128, 512)
     t4, l4 = _layer(), _layer()
-    with FakeTensorMode(allow_non_fake_inputs = True):
-        for m, i in ((t4, 0), (l4, 1)):
-            m.weight_q = torch.empty(m.weight_q.shape, dtype = torch.int8, device = f"cuda:{i}")
+    for m, i in ((t4, 0), (l4, 1)):
+        # CPU-only torch cannot build cuda tensors, fake or not: a stand-in with the device and shape
+        shape = m._buffers.pop("weight_q").shape
+        m.weight_q = type("_W", (), {"device": torch.device("cuda", i), "shape": shape})()
     order = (t4, l4) if t4_first else (l4, t4)
     assert cut.install_traced(torch.nn.Sequential(*order)) == 1
     assert t4._cut16_traced and not l4._cut16_traced
