@@ -401,6 +401,10 @@ def _check_end(busy: Optional[Callable[[], bool]]) -> Optional[tuple]:
         busy_now = bool(busy is not None and busy())
     except Exception:  # noqa: BLE001
         busy_now = True
+    if busy_now and _CHECK["phase"] == "t":
+        _CHECK[
+            "t"
+        ].clear()  # a background compile changes what a render runs: earlier Triton samples are stale
     if key is None or t0 is None or skip or busy_now:
         return None
     side = _CHECK[_CHECK["phase"]]
@@ -410,7 +414,8 @@ def _check_end(busy: Optional[Callable[[], bool]]) -> Optional[tuple]:
     tri, cut_ = _CHECK["t"].get(key) or [], _CHECK["c"][key]
     if len(tri) < _CHECK_RENDERS or len(cut_) < _CHECK_RENDERS:
         return None
-    t_s, c_s = sorted(tri)[len(tri) // 2], sorted(cut_)[len(cut_) // 2]
+    # the faster render of each side: what slows one render (a compile, a stalled host) is not the kernel
+    t_s, c_s = min(tri), min(cut_)
     fn = _CHECK["fn"]
     _check_clear()
     return fn, c_s < t_s * (1.0 - _CHECK_MARGIN), t_s, c_s
@@ -614,9 +619,15 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
                     _CHECK["phase"] = (
                         "c"  # this render re-records on the released winners: the next ones are timed
                     )
-                # neither the load's first render (compiles, records graphs) nor one that re-records them is timed
+                # not timed: the load's first render (compiles, records graphs), one that re-records them, one that
+                # starts with a background compile running (it waits for / pauses it) or a race unit in flight
+                compiling = _busy()
+                if compiling and _CHECK["phase"] == "t":
+                    _CHECK["t"].clear()  # renders before a background compile ran another program
                 _CHECK.update(
-                    key = key, t0 = time.perf_counter(), skip = refresh or not _STATE["rendered"]
+                    key = key,
+                    t0 = time.perf_counter(),
+                    skip = refresh or not _STATE["rendered"] or _STATE["running"] or compiling,
                 )
         loggers = [job.logger for job in _JOBS.values() if job.logger is not None]
         if not loggers and _STATE["job"] is not None and _STATE["job"].logger is not None:

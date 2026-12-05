@@ -680,3 +680,72 @@ def test_the_render_verdict_sends_every_cutlass_entry_back(monkeypatch):
     finally:
         for d in _cut_dicts():
             d.pop(5, None)
+
+
+def _checked_race(monkeypatch):
+    verdicts: list = []
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "4")
+    log: list = []
+    defer.schedule(
+        0, _units(2, 0.02, log), None, before = lambda: True, after = lambda: None, owner = "a"
+    )
+    assert defer.eager(0, "a")
+    assert defer.verify(lambda keep, t_s, c_s: verdicts.append((keep, t_s, c_s)))
+    return verdicts
+
+
+def test_one_slow_triton_render_does_not_keep_slower_winners(monkeypatch):
+    """RTX 4090, FLUX.2 klein 4B INT8: winners that ran 0.71-0.77 s per image against 0.61 s on Triton stayed. With
+    two samples per side the upper median is the slower one: one render slowed by something the GEMM does not
+    change (the background compile finishing, a stalled host) made the Triton side look slower. The faster render of
+    each side decides."""
+    verdicts = _checked_race(monkeypatch)
+    on_cutlass = False
+    for r in range(10):
+        refresh = defer.render_begin(key = "1024x1024x4")
+        if refresh:
+            on_cutlass = not on_cutlass
+        time.sleep((0.09 if on_cutlass else 0.06) + (0.4 if r == 1 else 0.0))
+        defer.render_end()
+        time.sleep(0.01)
+    assert len(verdicts) == 1 and verdicts[0][0] is False, verdicts
+    assert verdicts[0][1] < 0.1, verdicts
+
+
+def test_a_render_that_starts_while_the_background_compile_runs_is_not_timed(monkeypatch):
+    """The render that waits for (or pauses) a background compile runs it inside its own wall time: it starts with
+    the compile running and ends with it done. Such a render is no sample of either kernel."""
+    _checked_race(monkeypatch)
+    compiling = [True]
+    busy = lambda: compiling[0]  # noqa: E731
+    defer.render_begin(key = "k")
+    defer.render_end(busy = busy)  # the load's first render, never timed
+    time.sleep(0.01)
+    defer.render_begin(key = "k")
+    time.sleep(0.2)
+    compiling[0] = False  # the compile ends inside this render
+    defer.render_end(busy = busy)
+    assert defer._CHECK["t"] == {}, defer._CHECK["t"]
+    defer.render_begin(key = "k")
+    time.sleep(0.02)
+    defer.render_end(busy = busy)
+    assert [len(v) for v in defer._CHECK["t"].values()] == [1]
+
+
+def test_triton_samples_from_before_a_background_compile_are_dropped(monkeypatch):
+    """Renders 2-6 ran ~0.60 s and 0.55 s from render 7 on an A100 in every arm, whatever the kernel: what a render
+    runs changes when a background compile lands. Triton samples from before it are not compared with renders after."""
+    _checked_race(monkeypatch)
+    compiling = [False]
+    busy = lambda: compiling[0]  # noqa: E731
+    for _ in range(2):
+        defer.render_begin(key = "k")
+        time.sleep(0.02)
+        defer.render_end(busy = busy)
+        time.sleep(0.01)
+    assert [len(v) for v in defer._CHECK["t"].values()] == [1]
+    compiling[0] = True
+    defer.render_begin(key = "k")
+    time.sleep(0.02)
+    defer.render_end(busy = busy)
+    assert defer._CHECK["t"] == {}
