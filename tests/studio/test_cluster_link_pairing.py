@@ -679,6 +679,19 @@ async def test_pair_rejects_addresses_no_worker_could_decode(master_dir, addrs):
     assert window._server is None  # refused before listening
 
 
+@_async
+async def test_pair_caps_discovered_addresses_at_the_token_limit(master_dir, monkeypatch):
+    # A host with more addresses than a token carries still pairs: best first, the rest dropped.
+    found = ["10.0.0.%d" % i for i in range(1, 18)]
+    monkeypatch.setattr(pairing, "local_ipv4_addresses", lambda: list(found))
+    window = pairing.PairingWindow(identity.master_identity(), host = "127.0.0.1", port = 0)
+    try:
+        token = await window.start()
+        assert tokens.decode(token).addrs == found[: tokens.MAX_ADDRS]
+    finally:
+        window.close()
+
+
 @pytest.mark.parametrize("deadline", ["ttl_timer", "caller_wait"])
 @_async
 async def test_a_deadline_after_the_proof_does_not_fail_a_pairing_that_completes(

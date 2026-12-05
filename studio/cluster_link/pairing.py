@@ -161,7 +161,8 @@ class PairingWindow:
         return self._server.sockets[0].getsockname()[1]
 
     async def start(self) -> str:
-        addrs = self.addrs or local_ipv4_addresses() or ["127.0.0.1"]
+        # Discovered addresses are capped at what a token carries; an explicit --addr list is not.
+        addrs = self.addrs or local_ipv4_addresses()[: tokens.MAX_ADDRS] or ["127.0.0.1"]
         try:
             tokens.check_addrs(addrs)
         except tokens.TokenError as exc:
