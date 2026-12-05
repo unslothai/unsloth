@@ -310,3 +310,18 @@ def test_the_archive_indexes_the_thought_of_a_dropped_copy():
     turn = {"role": "assistant", "content": "", "reasoning_content": _THOUGHT}
     text, _ = _render_turn([{"role": "user", "content": "q"}, turn])
     assert _THOUGHT.strip() in text
+
+
+def test_the_archived_thought_stays_on_the_live_branch():
+    from core.rag.conversation_archive import (
+        _document_matches_one_run,
+        branch_message_texts,
+        render_turn,
+    )
+
+    group = [
+        {"role": "user", "content": "Build a retro racing game."},
+        {"role": "assistant", "content": "", "reasoning_content": _THOUGHT},
+    ]
+    document = [{"text": render_turn(group)}]
+    assert _document_matches_one_run(document, branch_message_texts(group), len(group))

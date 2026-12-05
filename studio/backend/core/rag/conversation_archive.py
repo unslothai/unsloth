@@ -219,7 +219,11 @@ def _probe_text(message: dict) -> str:
             if value:
                 calls.append(str(value))
     flush()
-    return "\n".join(chunks)
+    text = "\n".join(chunks)
+    if not text.strip() and message.get("role") == "assistant" and not message.get("tool_calls"):
+        # Same fallback as _render_turn, so a dropped answer copy stays on the live branch.
+        return str(message.get("reasoning_content") or "")
+    return text
 
 
 def _is_injected(message: dict) -> bool:
