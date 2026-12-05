@@ -5006,6 +5006,10 @@ export const vi = {
       ggufInt8Base: "Nền int8 cho GGUF",
       ggufInt8BaseTooltip: "LoRA trên tệp GGUF: các trọng số nền bị đóng băng chạy ở int8 để huấn luyện nhanh hơn. Dùng thêm khoảng 1 byte VRAM cho mỗi trọng số. Tự động sẽ bật ở nơi đã đo được nhanh hơn và bản sao vừa trong VRAM trống.",
       ggufInt8On: "Bật",
+      offloadOptimizerState: "Chuyển trạng thái optimizer ra RAM",
+      offloadOptimizerStateTooltip: "Giữ trạng thái optimizer trong RAM hệ thống và truyền sang GPU ở mỗi bước. Giải phóng phần lớn VRAM của optimizer, hữu ích nhất khi tinh chỉnh toàn bộ. Dùng thêm RAM hệ thống và làm mỗi bước chậm hơn một chút.",
+      asyncCheckpoint: "Lưu checkpoint trong nền",
+      asyncCheckpointTooltip: "Ghi checkpoint trong nền khi quá trình huấn luyện vẫn tiếp tục, nên mỗi lần lưu chỉ tạm dừng huấn luyện trong chốc lát. Dùng thêm RAM hệ thống cho bản sao. Các lượt chạy FSDP2, tensor, pipeline và expert parallel lưu như bình thường và từ chối cài đặt này.",
       offloadCount: "Số lượng",
       offloadVramBudget: "Ngân sách VRAM (GiB)",
       offloadVramBudgetTooltip:
