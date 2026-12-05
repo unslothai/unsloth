@@ -78,3 +78,24 @@ def test_route_gate_refuses_adapters_where_nothing_exports(monkeypatch):
     cap = {**_ADAPTER_ONLY, "adapter_export_supported": False, "export_unsupported_message": "none"}
     with pytest.raises(HTTPException):
         _gate(monkeypatch, cap, adapter = True)
+
+
+def test_export_worker_takes_the_cpu_backend_where_training_does():
+    """The export subprocess imports Unsloth under the server's UNSLOTH_DISABLE_CPU_FALLBACK=1; without the
+    training worker's UNSLOTH_FORCE_CPU it fails "Unsloth cannot find any torch accelerator? You need a GPU."."""
+    import ast
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parent.parent / "core" / "export" / "worker.py").read_text(
+        encoding = "utf-8"
+    )
+    fn = next(
+        n
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.FunctionDef) and n.name == "run_export_process"
+    )
+    body = ast.get_source_segment(src, fn)
+    force = body.find('os.environ["UNSLOTH_FORCE_CPU"] = "1"')
+    assert force != -1
+    assert "if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):" in body[:force]
+    assert force < body.find("from core.export.export import ExportBackend")

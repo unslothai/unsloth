@@ -829,6 +829,14 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
 
         ensure_real_packages("unsloth_zoo", "unsloth")
 
+        # A host that trains on the CPU backend exports its LoRA adapters there too: like the training worker,
+        # let Unsloth take the CPU path over the server's inherited UNSLOTH_DISABLE_CPU_FALLBACK=1.
+        from utils.hardware import hardware as _hw
+
+        _hw.detect_hardware()
+        if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):
+            os.environ["UNSLOTH_FORCE_CPU"] = "1"
+
         from core.export.export import ExportBackend
 
         import transformers
