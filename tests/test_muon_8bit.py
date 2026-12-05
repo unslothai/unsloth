@@ -405,3 +405,21 @@ def test_state_offload_resume_keeps_8bit_state_on_the_host():
     for p, q in zip(params, params2):
         assert torch.equal(p, q)
         assert opt2.state[q]["momentum_q"].device.type == "cpu"
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason = "CUDA graphs on NVIDIA GPUs",
+)
+def test_8bit_momentum_never_builds_a_cuda_graph(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MUON_CUDA_GRAPH", "1")
+    params = _params(torch.float32, "cuda")
+    opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02, momentum_8bit = True)
+    for step in range(4):
+        g = torch.Generator().manual_seed(step)
+        for p in params:
+            p.grad = torch.randn(p.shape, generator = g).to(p.device)
+        opt.step()
+    assert not opt.__dict__.get("_muon_graphs")
+    assert all("momentum_q" in opt.state[p] for p in params)
