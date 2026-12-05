@@ -19,9 +19,7 @@ def _stub_grouped(monkeypatch, parity):
     monkeypatch.setattr(ml, "_grouped_disabled", lambda: False)
     monkeypatch.setattr(ml.MultiLoraExperts, "_grouped_unsupported", lambda self, *a: None)
     monkeypatch.setattr(ml.MultiLoraExperts, "_grouped_parity", parity)
-    monkeypatch.setattr(
-        ml.MultiLoraExperts, "_grouped", lambda self, hidden, *a: torch.full_like(hidden, 7.0)
-    )
+    monkeypatch.setattr(ml.MultiLoraExperts, "_grouped", lambda self, hidden, *a: hidden * 7.0)
     T, k, E = 24, 2, 5
     ids = torch.tensor([0, 1, 2, -1] * 6)
     index, weights = _routes(T, k, E)
@@ -43,11 +41,11 @@ def test_grouped_probe_out_of_memory_is_not_latched(monkeypatch):
     experts, args = _stub_grouped(monkeypatch, oom_once)
     before = dict(ml.MULTI_LORA_MOE_STATS)
     first = experts(*args)
-    assert experts.mode in ("stash", "fold") and not bool((first == 7.0).all())
+    assert experts.mode in ("stash", "fold") and not torch.equal(first, args[0] * 7.0)
     assert ml.MULTI_LORA_MOE_STATS["per_adapter_calls"] == before["per_adapter_calls"] + 1
     assert ml.MULTI_LORA_MOE_STATS["grouped_fallbacks"] == before["grouped_fallbacks"]
     second = experts(*args)
-    assert len(calls) == 2 and experts.mode == "grouped" and bool((second == 7.0).all())
+    assert len(calls) == 2 and experts.mode == "grouped" and torch.equal(second, args[0] * 7.0)
     assert ml.MULTI_LORA_MOE_STATS["grouped_calls"] == before["grouped_calls"] + 1
     experts(*args)
     assert len(calls) == 2  # a verdict is kept: no third probe
@@ -66,3 +64,52 @@ def test_grouped_probe_other_errors_still_fall_back(monkeypatch):
     experts(*args)
     assert experts.mode in ("stash", "fold") and len(calls) == 1
     assert ml.MULTI_LORA_MOE_STATS["grouped_fallbacks"] == before["grouped_fallbacks"] + 1
+
+
+def _oom_once(calls):
+    def parity(self, *args):
+        calls.append(1)
+        if len(calls) == 1:
+            raise torch.OutOfMemoryError("CUDA out of memory (simulated)")
+        return None
+
+    return parity
+
+
+@pytest.mark.parametrize("reentrant", [False, True])
+def test_checkpoint_recompute_keeps_the_forward_mode(monkeypatch, reentrant):
+    """The re-probe never runs inside backward: a checkpoint recomputation must take its forward's path."""
+    from torch.utils.checkpoint import checkpoint
+
+    calls = []
+    experts, (hidden, index, weights) = _stub_grouped(monkeypatch, _oom_once(calls))
+    hidden = hidden.clone().requires_grad_()
+    out = checkpoint(experts, hidden, index, weights, use_reentrant = reentrant)
+    out.sum().backward()  # recomputation inside backward: same per-adapter path
+    assert len(calls) == 1 and experts.mode in ("stash", "fold")
+    assert hidden.grad is not None
+    experts(hidden, index, weights)  # the next forward probes again
+    assert len(calls) == 2 and experts.mode == "grouped"
+
+
+def test_base_only_batch_keeps_the_pending_reprobe(monkeypatch):
+    calls = []
+    experts, args = _stub_grouped(monkeypatch, _oom_once(calls))
+    experts(*args)
+    assert len(calls) == 1
+    ml.set_multi_lora_batch(experts, torch.full((args[0].shape[0],), -1))
+    experts(*args)  # no adapter rows: nothing to probe
+    ml.set_multi_lora_batch(experts, torch.tensor([0, 1, 2, -1] * 6))
+    experts(*args)
+    assert len(calls) == 2 and experts.mode == "grouped"
+
+
+def test_capability_check_out_of_memory_is_raised_not_cached(monkeypatch):
+    class _Utils:
+        @staticmethod
+        def _grouped_mm_supported_on(device):
+            raise torch.OutOfMemoryError("CUDA out of memory (simulated)")
+
+    monkeypatch.setattr(ml, "_zoo_moe_utils", lambda: _Utils)
+    with pytest.raises(torch.OutOfMemoryError):
+        ml._grouped_supported(torch.device("cuda", 0), torch.float32)

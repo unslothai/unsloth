@@ -988,6 +988,12 @@ def _triton_routes_lora(moe_utils, device: torch.device) -> bool:
     return max_rows(index, "lora") != 0
 
 
+def _in_backward() -> bool:
+    """A checkpoint recomputation runs inside backward: it must take the mode its forward took."""
+    task = getattr(torch._C, "_current_graph_task_id", None)
+    return task is not None and task() != -1
+
+
 def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
     """Zoo's grouped GEMM runs as a kernel here: its Triton grouped GEMM (CUDA, half) or torch's grouped GEMM.
     Elsewhere it loops over groups, which at E * (U + 1) groups is slower than one adapter at a time."""
@@ -1002,6 +1008,8 @@ def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
             if moe_grouped_fp16.triton_grouped_available(device):
                 return True
         return bool(moe_utils._grouped_mm_supported_on(device))
+    except torch.OutOfMemoryError:
+        raise  # no verdict: the caller probes again later instead of recording "unsupported"
     except Exception:  # noqa: BLE001
         return False
 
@@ -1145,14 +1153,14 @@ class MultiLoraExperts(nn.Module):
         return out
 
     def _choose_mode(self, hidden_states: torch.Tensor, args, groups) -> None:
-        self._reprobe = False
         adapter, rows = None, None
         for u, candidate_rows in groups:
             if u is not None:
                 adapter, rows = u, candidate_rows
                 break
         if adapter is None:
-            return
+            return  # a base-only batch keeps a pending re-probe
+        self._reprobe = False
         # Probes run without autograd, so a checkpointed forward and its recompute run the same ops.
         with torch.no_grad():
             probe = self._run_stash(
@@ -1428,7 +1436,9 @@ class MultiLoraExperts(nn.Module):
                 "Call set_multi_lora_batch(model, ...) with this batch's adapter ids first."
             )
         if self.mode is None or (
-            getattr(self, "_reprobe", False) and not torch.compiler.is_compiling()
+            getattr(self, "_reprobe", False)
+            and not torch.compiler.is_compiling()
+            and not _in_backward()
         ):
             self._choose_mode(hidden_states, args, _adapter_groups(batch))
         grouped = self.mode == "grouped"
