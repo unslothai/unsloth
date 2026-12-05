@@ -194,6 +194,7 @@ import {
   templateOptions,
 } from "./translate-text";
 import { useDictation, useReadAloud } from "./use-translate-voice";
+import { InterpreterPage } from "./interpreter-page";
 
 const AUTO_TRANSLATE_DELAY_MS = 800;
 const TEXT_FILE_EXTENSIONS =
@@ -1290,6 +1291,22 @@ function useRunStatusText(phase: TranslatePhase | null, model: string) {
 }
 
 export function TranslatePage() {
+  const [interpreting, setInterpreting] = useState(false);
+  return (
+    <>
+      <StandardTranslatePage active={!interpreting} onInterpreter={() => setInterpreting(true)} />
+      {interpreting && <InterpreterPage onExit={() => setInterpreting(false)} />}
+    </>
+  );
+}
+
+function StandardTranslatePage({
+  active,
+  onInterpreter,
+}: {
+  active: boolean;
+  onInterpreter: () => void;
+}) {
   const t = useT();
   const locale = useLocale();
   const { prefs, source, output, phase, error, result, readyModels } =
@@ -1460,7 +1477,7 @@ export function TranslatePage() {
   }, [busy, offeredModels, inventoryVersion]);
 
   useEffect(() => {
-    if (!prefs.autoTranslate || busy || !canTranslate) return;
+    if (!active || !prefs.autoTranslate || busy || !canTranslate) return;
     if (!readyModels.includes(modelKey) || prefs.from === prefs.target) return;
     // Only a draft that differs from the last one sent: a stopped or failed run is not retried.
     if (
@@ -1482,6 +1499,7 @@ export function TranslatePage() {
     );
     return () => window.clearTimeout(timer);
   }, [
+    active,
     prefs,
     modelKey,
     busy,
@@ -1609,6 +1627,7 @@ export function TranslatePage() {
   // Marking main on mount spares main:has(.translate-page), which Chromium re-matched per
   // keystroke.
   useLayoutEffect(() => {
+    if (!active) return;
     const host = document
       .querySelector(".translate-page")
       ?.parentElement?.closest("main");
@@ -1617,7 +1636,7 @@ export function TranslatePage() {
     }
     host.setAttribute("data-translate-page", "");
     return () => host.removeAttribute("data-translate-page");
-  }, []);
+  }, [active]);
 
   const {
     ref: dropRef,
@@ -1627,7 +1646,7 @@ export function TranslatePage() {
     onFiles: (files) => void openFile(files[0]),
     accept: DROP_ACCEPT,
     multiple: false,
-    disabled: readingFile !== null,
+    disabled: !active || readingFile !== null,
     disabledReason: readingFile
       ? t("translate.readingFile", { name: readingFile })
       : undefined,
@@ -1735,6 +1754,8 @@ export function TranslatePage() {
 
   return (
     <main
+      hidden={!active}
+      style={active ? undefined : { display: "none" }}
       ref={dropRef}
       {...dragHandlers}
       className="translate-page mx-auto flex w-full max-w-[calc(96rem*var(--ui-space-scale,1))] flex-col gap-6 px-6 pb-10 pt-8 font-heading max-sm:px-4 sm:px-8 lg:px-12"
@@ -1752,6 +1773,20 @@ export function TranslatePage() {
           </Badge>
         </div>
         <div className="flex items-center gap-1">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={
+              busy || readingFile !== null || dictation.dictating || dictation.finalizing
+            }
+            onClick={() => {
+              if (checkingDownload.current) return;
+              stopReading();
+              onInterpreter();
+            }}
+          >
+            {t("translate.interpreter.title")}
+          </Button>
           <ModelMenu
             value={prefs.modelId}
             custom={prefs.customModel}

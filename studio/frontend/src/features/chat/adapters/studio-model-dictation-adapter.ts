@@ -56,6 +56,8 @@ const SEGMENT_TIMESLICE_MS = 250;
 const MIN_SEGMENT_MS = 20_000;
 const MAX_SEGMENT_MS = 28_000;
 const SILENCE_CUT_MS = 280;
+const HANDS_FREE_PAUSE_MS = 800;
+const FRAME_GAP_MS = 1_000;
 // Raw RMS (0..1) above which a frame counts as speech (well above the room floor after noise suppression).
 const VOICE_RMS = 0.015;
 
@@ -525,17 +527,23 @@ export class StudioModelDictationAdapter implements DictationAdapter {
   private readonly chatId: string | null | undefined;
   private readonly language: string | undefined;
   private readonly detectLanguage: boolean;
+  private readonly stopOnSilence: boolean;
+  private readonly onFinalizing: (() => void) | undefined;
 
   constructor(
     options: {
       chatId?: string | null;
       language?: string;
       detectLanguage?: boolean;
+      stopOnSilence?: boolean;
+      onFinalizing?: () => void;
     } = {},
   ) {
     this.chatId = options.chatId;
     this.language = options.language;
     this.detectLanguage = options.detectLanguage === true;
+    this.stopOnSilence = options.stopOnSilence === true;
+    this.onFinalizing = options.onFinalizing;
   }
 
   private sessionLanguage(
@@ -643,6 +651,10 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     let lastFrameAt = 0;
     let cutting = false;
     let finalCutDone = false;
+    let heardSpeech = false;
+    let pauseMs = 0;
+    const silentSegments = new Set<number>();
+    const gapSegments = new Set<number>();
     let reportedTranscriptionError = false;
 
     const reportTranscriptionError = (
@@ -756,9 +768,9 @@ export class StudioModelDictationAdapter implements DictationAdapter {
 
     // Never discard audio on RMS: a quiet mic can stay below VOICE_RMS for real speech.
     const enqueueSegment = (index: number, blob: Blob) => {
-      if (blob.size > 0) {
+      if (blob.size > 0 && !silentSegments.has(index)) {
         queue.push({ index, blob });
-        processQueue();
+        if (!this.stopOnSilence || !stream) processQueue();
       } else {
         results[index] = "";
         maybeComplete();
@@ -831,17 +843,39 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         lastFrameAt = now;
         return;
       }
+      // A hidden tab pauses the meter while the recorder keeps going: keep that audio.
+      if (this.stopOnSilence && now - (lastFrameAt || seg.startedAt) > FRAME_GAP_MS) {
+        gapSegments.add(seg.index);
+        silenceMs = 0;
+        pauseMs = 0;
+        lastFrameAt = now;
+      }
       if (rawRms > VOICE_RMS) {
         seg.voiced = true;
         silenceMs = 0;
+        pauseMs = 0;
       } else if (lastFrameAt) {
         silenceMs += now - lastFrameAt;
+        pauseMs += now - lastFrameAt;
       }
       lastFrameAt = now;
       const duration = now - seg.startedAt;
+      if (this.stopOnSilence) {
+        heardSpeech ||= seg.voiced;
+        if (heardSpeech && pauseMs >= HANDS_FREE_PAUSE_MS) {
+          if (!seg.voiced && !gapSegments.has(seg.index)) {
+            silentSegments.add(seg.index);
+          }
+          void session.stop();
+          return;
+        }
+      }
       const pauseBreak =
         seg.voiced && duration > MIN_SEGMENT_MS && silenceMs > SILENCE_CUT_MS;
       if (!cutting && (pauseBreak || duration > MAX_SEGMENT_MS)) {
+        if (this.stopOnSilence && !heardSpeech && !gapSegments.has(seg.index)) {
+          silentSegments.add(seg.index);
+        }
         cutSegment();
       }
     };
@@ -851,6 +885,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       stop: async () => {
         if (!ended && !finalizing) {
           finalizing = true;
+          this.onFinalizing?.();
           // Stop publishing zero-valued frames at once so the UI can switch to its transcription shimmer.
           stopLevelMeter();
           const seg = currentSeg;
@@ -876,6 +911,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           }
           stopStream(stream);
           stream = null;
+          if (this.stopOnSilence) processQueue();
         }
         await endedPromise;
       },
