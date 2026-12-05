@@ -1827,6 +1827,17 @@ def _read_rank_state(model, directory):
             "the expert shards and their optimizer state belong to other experts. Resume on the same rank "
             "layout (the same ep mesh over the same global ranks)."
         )
+    # Experts per rank is not in the layout (UNSLOTH_EP_ONE_EXPERT_SHARD, or a save before one-expert shards);
+    # only an expert shard can change shape with it, so a replicated tensor of another shape still refuses.
+    held = {n: tuple(p.shape) for n, p in _ep_params(model)}
+    moved = next(
+        (n for n, v in payload["weights"].items() if n in held and held[n] != tuple(v.shape)), None
+    )
+    if moved is not None:
+        raise EPLayoutChanged(
+            f"Unsloth: {path} holds the expert shard {moved} as {tuple(payload['weights'][moved].shape)}, "
+            f"but this run holds {held[moved]}: another number of experts per rank."
+        )
     if (
         saved_b is None
     ):  # written before the layout was recorded: only the default rank_major existed then
