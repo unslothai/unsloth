@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 attention fast paths, each off with its env var set to 0: UNSLOTH_H3_STRIDED_ATTN
-(permuted SDPA views, no copies), UNSLOTH_H3_FUSED_QKV (one row-concatenated int8 to_qkv),
-UNSLOTH_H3_SHARED_QKV_QUANT (unfused Q / K / V on one rotation + act quant), UNSLOTH_H3_ATTN_ARCH
-(flash only on H3_FLASH_FASTER_ARCHS when flash SDPA is available), UNSLOTH_H3_STRIDED_SAGE (a SageAttention
-backend runs inside the strided processor instead of the stock one); all but the arch pick are bit-identical."""
+"""MiniMax-H3 attention fast paths, each off at env var 0: UNSLOTH_H3_STRIDED_ATTN (permuted views),
+UNSLOTH_H3_FUSED_QKV (one to_qkv: int8, or per-row fp8 on Blackwell), UNSLOTH_H3_SHARED_QKV_QUANT (one rotation,
+act quant), UNSLOTH_H3_ATTN_ARCH (flash only on H3_FLASH_FASTER_ARCHS if flash SDPA is available),
+UNSLOTH_H3_STRIDED_SAGE (Sage in strided processor); bit-identical except the arch pick and fp8 QKV (sm100 cuBLASLt
+reorders the wider GEMM's reduction from ~8192 tokens: 1 bf16 ulp, same fp64 error)."""
 
 from __future__ import annotations
 
@@ -34,8 +34,9 @@ H3_INT8_AUTO_OFF_ARCHS: frozenset = frozenset()
 # and INT8 runs after (device-generic; Auto engages it only on the CUDA kernel today, never on ROCm). INT8 on every
 # step moved frames and audio past the fp32-reference gate on L4 and A100-40 alike (its drift from off is about the
 # same on every card); teacher-forced on L4, step 0 carried 4.2x the kernel-swap floor's audio velocity error and
-# later steps 0.8-1.6x. 4 steps passed the L4 gate where 2 did not (frames); 4 keeps ~85% of INT8's denoise speedup.
-H3_INT8_EXACT_START_STEPS = 4
+# later steps 0.8-1.6x. Regated against the fp32 reference with the bf16 kernel-swap floor as the margin (L4, A100-40,
+# RTX PRO 6000; 12 rows each): 2 steps stay within the floor of 4 on every card, 1 step does not; one count for all.
+H3_INT8_EXACT_START_STEPS = 2
 # Overrides the exact-start step count under Auto (0 = INT8 on every step); unset = H3_INT8_EXACT_START_STEPS.
 H3_INT8_EXACT_STEPS_ENV = "UNSLOTH_H3_INT8_EXACT_STEPS"
 
@@ -126,11 +127,9 @@ def h3_int8_load_gate(
     adapters: bool,
     capability: Optional[tuple],
 ) -> H3Int8Gate:
-    """``mode`` is the resolved policy (``off`` | ``auto`` | ``force``: per-load On / Off over
-    ``UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL``), ``auto_attention`` whether the load left the attention pick to Studio,
-    ``capability`` the load card's (None on ROCm / unknown). Forced (On, env ``1`` or an explicit INT8 backend pick)
-    never looks at the arch and runs INT8 on every step; Auto runs only on the evidenced config and off
-    ``H3_INT8_AUTO_OFF_ARCHS``, with ``h3_int8_exact_steps()`` (installed only if Auto engages the kernel)."""
+    """Gate for off/auto/force (per-load On/Off over UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL); force
+    (env 1 or explicit INT8 backend) runs INT8 every step, no arch check; auto only on evidenced
+    config, off on H3_INT8_AUTO_OFF_ARCHS; h3_int8_exact_steps() only if auto engages."""
     forced = mode == "force" or (mode != "off" and _i8.requested(attention_backend))
     # Auto only on the evidenced config: Studio attention, speed on, hosted INT8 ConvRot, diffusers, no adapters
     auto_config = (
@@ -189,8 +188,7 @@ def h3_attention_backend(
     requested: Optional[str] = None,
     target: Any = None,
 ) -> Optional[str]:
-    """Moves only the automatic cuDNN pick (``requested`` auto / unset), and only to flash on a measured-faster arch
-    whose torch build actually has flash SDPA; anything else unchanged (keep ``selected`` so ``_AutoCudnn`` survives)."""
+    """Auto cuDNN goes to flash on measured-faster archs with flash SDPA; _AutoCudnn kept."""
     if selected != _CUDNN or not _enabled(ATTN_ARCH_ENV):
         return selected
     try:
@@ -219,8 +217,7 @@ def _diffusers_h3_processor() -> Any:
 
 
 def strided_processor_class(base: Any = None) -> Any:
-    """Strided subclass of the H3-layout processor ``base`` (diffusers' when None). One cached class per base: dynamo
-    guards on the class id, so a class per call would retrace every block."""
+    """One cached class per base: dynamo guards on the class id, so a class per call retraces."""
     return _strided_processor_for(_diffusers_h3_processor() if base is None else base)
 
 
@@ -265,6 +262,13 @@ def _strided_processor_for(base: Any) -> Any:
         # True: the reference kernel's single-rounding rotation (torch.ops.unsloth_h3.qk_norm_rope_once)
         _unsloth_qk_rope_once = False
         _unsloth_shared_qkv = False
+        # a native pin skips the sdpa_kernel wrapper: no per-call cost, no Dynamo graph break
+        _unsloth_native_kernel = False
+        # no kernel picked (an fp16 card's auto): the strided layout still runs, native SDPA called unwrapped
+        _unsloth_native_default = False
+        # a backend with no SDPA kernel to pin (ROCm flash_attn, native): attention runs the stock processor's own
+        # dispatch, so the shared Q / K / V quant is the only change (ROCm RDNA W8A8 Q / K / V)
+        _unsloth_stock_dispatch = False
         # set from UNSLOTH_H3_STRIDED_SAGE at install: a sage backend runs here, not in the stock processor
         _unsloth_sage = False
         # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
@@ -289,11 +293,19 @@ def _strided_processor_for(base: Any) -> Any:
             name = _backend_value(self._attention_backend)
             kernel = kernels.get(name)
             dispatch = None
-            if kernel is None and self._unsloth_sage and name in STRIDED_SAGE_BACKENDS:
+            if kernel is None and (
+                (self._unsloth_sage and name in STRIDED_SAGE_BACKENDS)
+                or self._unsloth_stock_dispatch
+            ):
                 dispatch = getattr(base_module, "dispatch_attention_fn", None)
             sage = dispatch is not None
             if (
-                (kernel is None and not sage and not self._unsloth_int8)
+                (
+                    kernel is None
+                    and not sage
+                    and not self._unsloth_int8
+                    and not self._unsloth_native_default
+                )
                 or attention_mask is not None
                 or self._parallel_config is not None
             ):
@@ -322,6 +334,16 @@ def _strided_processor_for(base: Any) -> Any:
                 and self._unsloth_qk_rope
                 and _fusable_norm(attn.norm_q)
                 and _fusable_norm(attn.norm_k)
+                # The fused op has no backward, so gradient calls take the stock norm + rope.
+                and not (
+                    torch.is_grad_enabled()
+                    and (
+                        query.requires_grad
+                        or key.requires_grad
+                        or attn.norm_q.weight.requires_grad
+                        or attn.norm_k.weight.requires_grad
+                    )
+                )
             ):
                 # Through torch.ops, not the Python wrapper: dynamo graph-breaks inside the wrapper's lru_cache.
                 cos, sin = rotary_emb
@@ -351,8 +373,7 @@ def _strided_processor_for(base: Any) -> Any:
             ):
                 mode = self._unsloth_int8_sinks
                 if self._unsloth_int8_exact:
-                    # opaque op on the denoiser's flag tensor: the per-step choice is made at run time, so it never
-                    # guards or recompiles a block
+                    # Opaque op reads its flag at run time, so it never guards or recompiles.
                     hidden_states = torch.ops.unsloth_h3.int8_attention_exact_start(
                         query,
                         key,
@@ -368,7 +389,8 @@ def _strided_processor_for(base: Any) -> Any:
                     )
                 hidden_states = hidden_states.flatten(2, 3).type_as(query)
             elif sage:
-                # NHD in and out via guarded dispatch; calls Sage cannot take still run native.
+                # NHD in and out via guarded dispatch; calls Sage cannot take still run native. The stock dispatch
+                # (``_unsloth_stock_dispatch``) is this same call with the processor's own backend.
                 hidden_states = dispatch(
                     query,
                     key,
@@ -382,7 +404,8 @@ def _strided_processor_for(base: Any) -> Any:
                 hidden_states = hidden_states.flatten(2, 3).type_as(query)
             else:
                 # an INT8 route over a default SDPA pick has no kernel to pin
-                with sdpa_kernel(kernel) if kernel is not None else contextlib.nullcontext():
+                pin = kernel is not None and not self._unsloth_native_kernel
+                with sdpa_kernel(kernel) if pin else contextlib.nullcontext():
                     out = F.scaled_dot_product_attention(
                         query.permute(0, 2, 1, 3),
                         key.permute(0, 2, 1, 3),
@@ -454,17 +477,25 @@ def install_strided_attention(
     logger: Any = None,
     qk_rope: Optional[bool] = None,
     qk_rope_rounding: str = "eager",
+    shared_qkv: Optional[bool] = None,
+    native_default: bool = False,
+    stock_dispatch: bool = False,
 ) -> int:
     """Swap every H3 attention processor for the strided one, keeping its backend. Returns the count.
     ``qk_rope=False`` keeps the stock q/k norm + rope; ``None`` follows UNSLOTH_H3_QK_ROPE.
+    ``shared_qkv=False`` keeps each projection's own forward (``None`` follows UNSLOTH_H3_SHARED_QKV_QUANT).
+    ``native_default``: no kernel is picked; the strided layout calls native SDPA unwrapped instead of the stock path.
+    ``stock_dispatch``: a backend with no SDPA kernel to pin runs the stock processor's own attention dispatch.
     ``qk_rope_rounding="once"``: the fused q/k norm + rope rounds the rotation once, as the reference kernel."""
     if not _enabled(STRIDED_ATTN_ENV):
         return 0
     modules = _h3_attention_modules(transformer)
     if not modules:
         return 0
+    from .diffusion_attention import NATIVE_KERNEL_ATTR
     from .video_minimax_h3_qknorm import qk_norm_rope_op, qk_rope_enabled
 
+    native_kernel = bool(getattr(transformer, "__dict__", {}).get(NATIVE_KERNEL_ATTR))
     qk_rope_on = qk_rope_enabled() and qk_rope is not False
     if qk_rope_on:
         try:
@@ -487,7 +518,10 @@ def install_strided_attention(
         new = cls()
         new._unsloth_qk_rope = qk_rope_on
         new._unsloth_qk_rope_once = qk_rope_on and qk_rope_rounding == "once"
-        new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV)
+        new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV) and shared_qkv is not False
+        new._unsloth_native_default = bool(native_default)
+        new._unsloth_stock_dispatch = bool(stock_dispatch)
+        new._unsloth_native_kernel = native_kernel
         new._unsloth_sage = _enabled(STRIDED_SAGE_ENV)
         new._attention_backend = getattr(old, "_attention_backend", None)
         new._parallel_config = getattr(old, "_parallel_config", None)
@@ -499,7 +533,6 @@ def install_strided_attention(
 
 
 def strided_attention_count(transformer: Any) -> int:
-    """Engagement census."""
     count = 0
     for m in _h3_attention_modules(transformer):
         try:
@@ -520,8 +553,7 @@ _EXACT_HOOK_ATTR = "_unsloth_h3_int8_exact_start"
 # the denoiser attribute diffusion_cuda_graph reads to refuse graphs (block or whole forward) for this load
 GRAPH_UNSAFE_ATTR = "_unsloth_cuda_graph_unsafe"
 EXACT_GRAPH_REASON = "INT8 attention exact start routes per denoise step (not CUDA-graph safe)"
-# per denoiser (key -> state): the scheduler it reads, its step count and the render's first step index. Each
-# denoiser's route lives in its own flag tensor (1 = exact), so overlapping denoisers never read each other's.
+# Per-denoiser state; its own flag tensor (1 = exact) keeps overlapping denoisers from mixing.
 _EXACT_REGISTRY: dict = {}
 _EXACT_KEYS = itertools.count(1)
 # calls served per path since import (engagement census; the op body runs eagerly, also under torch.compile)
@@ -575,8 +607,7 @@ def int8_attention_exact_start_impl(q: Any, k: Any, v: Any, flag: Any, kernel: i
         raise RuntimeError(EXACT_GRAPH_REASON)
     import torch
 
-    # V's dtype on both branches whatever autocast says: the fake runs with autocast off (the dispatcher drops it
-    # before fake kernels), so the 16-bit SDPA must not follow an autocast dtype the fake cannot see
+    # Keep V's dtype, not autocast's: the fake runs with autocast off and cannot see it.
     with torch.autocast(q.device.type, enabled = False):
         if int(flag.reshape(-1)[0]):
             EXACT_START_STATS["exact"] += 1
@@ -596,9 +627,7 @@ def int8_attention_exact_start_impl(q: Any, k: Any, v: Any, flag: Any, kernel: i
 
 
 def _exact_start_taken(state: dict) -> Optional[int]:
-    """Steps the render has taken, read off its video scheduler (None: no step index, so INT8). Its step index is None
-    before a render's first step; the first index seen after that, less one, is where the render began (0, or a later
-    grid point with a begin index / strength), so N exact steps run wherever it starts."""
+    """Steps taken (None if no index, so INT8); N exact steps run wherever the render starts."""
     pipe = state["pipe"]()
     scheduler = getattr(pipe, "scheduler", None) if pipe is not None else None
     if scheduler is None or not hasattr(scheduler, "_step_index"):
@@ -682,9 +711,8 @@ def install_int8_exact_start(
     steps: int,
     logger: Any = None,
 ) -> int:
-    """Route the INT8 calls of ``transformer``'s strided processors through the exact-start op: the first ``steps``
-    denoise steps of each render (read off ``pipe.scheduler``, held weakly) run each processor's 16-bit kernel, the
-    rest the INT8 kernel. Returns the processors switched (0: nothing installed)."""
+    """Routes INT8 calls of strided processors via the exact-start op: the first N denoise steps of
+    each render use the 16-bit kernel (scheduler held weakly); returns the count switched."""
     import weakref
 
     import torch
@@ -767,7 +795,6 @@ def finish_h3_int8_auto(
 
 
 def int8_exact_start_count(transformer: Any) -> int:
-    """Engagement census: strided processors whose INT8 calls go through the exact-start op."""
     return sum(
         bool(getattr(getattr(m, "processor", None), "_unsloth_int8_exact", False))
         for m in _h3_attention_modules(transformer)
@@ -775,7 +802,6 @@ def int8_exact_start_count(transformer: Any) -> int:
 
 
 def strided_sage_count(transformer: Any) -> int:
-    """Engagement census: strided processors that run a Sage backend themselves."""
     count = 0
     for m in _h3_attention_modules(transformer):
         proc = getattr(m, "processor", None)
@@ -788,7 +814,7 @@ def strided_sage_count(transformer: Any) -> int:
 
 def shared_qkv_count(transformer: Any) -> int:
     """Engagement census: unfused attention modules whose Q / K / V take the shared rotation + act quant."""
-    from .diffusion_int8_gemm import _swapped_rec
+    from .diffusion_int8_gemm import _swapped_rec, rdna_native_rotated
 
     count = 0
     for m in _h3_attention_modules(transformer):
@@ -797,6 +823,10 @@ def shared_qkv_count(transformer: Any) -> int:
         if not getattr(getattr(m, "processor", None), "_unsloth_shared_qkv", False):
             continue
         parts = [getattr(m, n, None) for n in ("to_q", "to_k", "to_v")]
+        if all(rdna_native_rotated(p) for p in parts):
+            # ROCm RDNA W8A8 (``_rdna_shared``): one rotation + act quant on the native Linears' own kernels
+            count += 1
+            continue
         recs = [None if p is None else _swapped_rec(p) for p in parts]
         if all(r is not None and r[2] for r in recs) and len({(r[0], r[1]) for r in recs}) == 1:
             count += 1
@@ -819,6 +849,23 @@ def _per_token_int8(weight: Any) -> bool:
         from .diffusion_int8_fused import _plain_int8_weight
         return _plain_int8_weight(weight)
     return False
+
+
+def _cuda_index(device: Any) -> Optional[int]:
+    if getattr(device, "type", None) != "cuda":
+        return None
+    import torch
+    return device.index if device.index is not None else torch.cuda.current_device()
+
+
+def _fp8_rows(parts: tuple) -> bool:
+    """Per-row fp8 on a card ``card_ok`` admits (Blackwell; UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0 off, =1 forced)."""
+    from . import diffusion_merged_quant_linear as mql
+
+    if not mql.mergeable(tuple(parts)):
+        return False
+    index = _cuda_index(parts[0].weight.qdata.device)
+    return index is not None and mql.card_ok(index)
 
 
 def _same_attr(a: Any, b: Any) -> bool:
@@ -901,7 +948,7 @@ def _fusable_parts(module: Any) -> Optional[tuple]:
     # never a wrapper: an unpadded token refiner (PadToMinM) hits _int_mm's M > 16 assert on a short compiled prompt
     if not all(isinstance(p, nn.Linear) for p in parts):
         return None
-    if not all(_per_token_int8(getattr(p, "weight", None)) for p in parts):
+    if not all(_per_token_int8(getattr(p, "weight", None)) for p in parts) and not _fp8_rows(parts):
         return None
     if any(getattr(p, "bias", None) is not None for p in parts):
         return None
@@ -941,6 +988,10 @@ def _self_check(parts: tuple, fused: Any) -> bool:
     return out.shape == ref.shape and torch.equal(out, ref)
 
 
+# engagement census since import
+FUSED_QKV_STATS = {"int8": 0, "fp8": 0, "refused": 0}
+
+
 def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
     """Fuse ``to_q``/``to_k``/``to_v`` into ``to_qkv`` in place where ``_fusable_parts`` allows and ``_self_check``
     passes; one module at a time, so the transient extra memory is one block's QKV."""
@@ -959,20 +1010,32 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         if spec is None:
             continue
         to_q, to_k, to_v, group = spec
+        kind = "int8" if _per_token_int8(getattr(to_q, "weight", None)) else "fp8"
         try:
-            weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
-            linear = nn.Linear(
-                int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta"
-            )
-            linear.weight = nn.Parameter(weight, requires_grad = False)
-            if group is not None:
-                _install_rotation(linear, group)
+            if kind == "fp8":
+                from . import diffusion_merged_quant_linear as mql
+
+                # the parts now read views of the merged codes: a refusal below leaves them valid
+                rec = mql.merge((to_q, to_k, to_v))
+                if rec is None:
+                    raise ValueError("fp8 projections did not merge")
+                linear = rec.module
+            else:
+                weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
+                linear = nn.Linear(
+                    int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta"
+                )
+                linear.weight = nn.Parameter(weight, requires_grad = False)
+                if group is not None:
+                    _install_rotation(linear, group)
             if not _self_check((to_q, to_k, to_v), linear):
+                FUSED_QKV_STATS["refused"] += 1
                 raise ValueError("fused output differs from the three projections")
         except Exception as exc:  # noqa: BLE001 -- leave this module unfused
             if logger is not None:
-                logger.info("video.h3_attn: QKV left unfused: %s", exc)
+                logger.info("video.h3_attn: %s QKV left unfused: %s", kind, exc)
             continue
+        FUSED_QKV_STATS[kind] += 1
         module.to_qkv = linear
         module.fused_projections = True
         for name in ("to_q", "to_k", "to_v"):
@@ -987,12 +1050,11 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         except Exception:  # noqa: BLE001
             pass
         if logger is not None:
-            logger.info("video.h3_attn: fused int8 QKV on %d attention modules", fused)
+            logger.info("video.h3_attn: fused QKV on %d attention modules", fused)
     return fused
 
 
 def fused_qkv_count(transformer: Any) -> int:
-    """Engagement census."""
     return sum(
         1 for m in _h3_attention_modules(transformer) if getattr(m, "fused_projections", False)
     )

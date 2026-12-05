@@ -25,3 +25,4 @@ export interface S3Config {
 }
 export type DatasetFormat = "auto" | "alpaca" | "chatml" | "sharegpt" | "raw";
 export type GradientCheckpointing = "none" | "true" | "unsloth" | "mlx";
+export type GgufInt8Base = "auto" | "on" | "off";

@@ -17,6 +17,9 @@ const PLAN_DEBOUNCE_MS = 400;
 /** The /start fields the planner reads (contract section 3); the rest of the form cannot move the plan. */
 const PLAN_FIELDS = [
   "model_name",
+  // A GGUF selection: the backend sizes the GGUF /start would train.
+  "model_format",
+  "model_local_path",
   "training_type",
   "load_in_4bit",
   "batch_size",
@@ -66,6 +69,9 @@ export function useParallelPlan(systemGpuCount: number): void {
           s.isDatasetImage,
           s.isDatasetAudio,
           s.modelType,
+          s.modelFormat,
+          s.modelKnownCached,
+          s.modelLocalPath,
         ])
       : null,
   );
@@ -105,6 +111,9 @@ export function useParallelPlan(systemGpuCount: number): void {
       store.clearPlan();
       return;
     }
+    // Marked at once, not after the debounce: until the answer for this key lands, the shown plan is stale.
+    const requestKey = JSON.stringify(request);
+    store.setWantedPlanKey(requestKey);
     const controller = new AbortController();
     const timer = setTimeout(() => {
       store.setPlanLoading();
@@ -112,7 +121,7 @@ export function useParallelPlan(systemGpuCount: number): void {
         .then((result) => {
           if (controller.signal.aborted) return;
           const s = useTrainingParallelStore.getState();
-          if (result.kind === "ok") s.setPlan(result.value);
+          if (result.kind === "ok") s.setPlan(result.value, requestKey);
           else if (result.kind === "unsupported")
             s.setPlanUnavailable("unsupported");
           else s.setPlanUnavailable("error", result.message);

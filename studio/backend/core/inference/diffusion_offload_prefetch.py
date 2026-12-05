@@ -19,6 +19,10 @@ PREFETCH_DEPTH_ENV = "UNSLOTH_DIFFUSION_PREFETCH_DEPTH"
 CROSS_FORWARD_ENV = "UNSLOTH_DIFFUSION_PREFETCH_CROSS_FORWARD"
 # "0": pins always count on top of the host copies they replace
 PIN_REPLACES_HOST_ENV = "UNSLOTH_DIFFUSION_PIN_REPLACES_HOST"
+# "0": a streamed list's first forward records its order instead of prefetching in list order
+SEED_LIST_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
+# "0": a block_level streamed module's first forward records its order instead of prefetching in block order
+SEED_GROUP_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_GROUP_ORDER"
 # Groups carried while the last streamed block still runs (see GroupPrefetcher._carry).
 TAIL_CARRY_GROUPS = 1
 DEFAULT_PREFETCH_DEPTH = 2
@@ -66,6 +70,24 @@ def pin_replaces_host_enabled() -> bool:
     )
 
 
+def seed_list_order_enabled() -> bool:
+    return (os.environ.get(SEED_LIST_ORDER_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def seed_group_order_enabled() -> bool:
+    return (os.environ.get(SEED_GROUP_ORDER_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 # Per thread: the prefetcher whose forward began last (detects interleaved prefetchers).
 _LAST_BEGUN = threading.local()
 
@@ -77,6 +99,93 @@ def prefetch_depth() -> int:
     except ValueError:
         depth = DEFAULT_PREFETCH_DEPTH
     return max(1, min(MAX_PREFETCH_DEPTH, depth))
+
+
+def prefetch_depth_override() -> Optional[int]:
+    """The depth ``UNSLOTH_DIFFUSION_PREFETCH_DEPTH`` pins (clamped), or None when unset or unparsable."""
+    raw = (os.environ.get(PREFETCH_DEPTH_ENV) or "").strip()
+    if not raw:
+        return None
+    try:
+        return max(1, min(MAX_PREFETCH_DEPTH, int(raw)))
+    except ValueError:
+        return None
+
+
+def tight_prefetch_depth(
+    *,
+    available_mib: int,
+    required_mib: int,
+    largest_group_mib: int,
+    planned_depth: Optional[int] = None,
+) -> int:
+    """Groups to copy ahead for one request. ``required_mib`` is the request's admission need with ONE group copied
+    ahead (the placement floor prices the running group plus one, diffusers' own footprint); every further group of
+    depth adds ``largest_group_mib`` in flight. The deepest depth up to ``planned_depth`` (default ``prefetch_depth``)
+    whose need fits ``available_mib``; 1 when even that does not (memory-tight: the budget cannot hold a second group
+    ahead beside the plan's margin). An ``UNSLOTH_DIFFUSION_PREFETCH_DEPTH`` override always wins."""
+    override = prefetch_depth_override()
+    if override is not None:
+        return override
+    planned = max(1, int(planned_depth if planned_depth is not None else prefetch_depth()))
+    largest = max(0, int(largest_group_mib))
+    if largest <= 0:
+        return planned
+    for depth in range(planned, 1, -1):
+        if int(required_mib) + (depth - 1) * largest <= int(available_mib):
+            return depth
+    return 1
+
+
+def module_prefetchers(module: Any) -> list:
+    """The ``GroupPrefetcher`` objects driving ``module``'s offload groups (installed or block-streamer), once each."""
+    found: dict = {}
+    pf = getattr(module, PREFETCHER_ATTR, None) if module is not None else None
+    if pf is not None:
+        found[id(pf)] = pf
+    try:
+        from .diffusion_memory import _offload_groups
+        groups = _offload_groups(module) if module is not None else []
+    except Exception:  # noqa: BLE001 - not group-offloaded
+        groups = []
+    for group in groups or ():
+        pf = getattr(group, "_unsloth_prefetcher", None)
+        if pf is not None:
+            found[id(pf)] = pf
+    return list(found.values())
+
+
+def streamed_group_mib(prefetchers: Sequence[Any]) -> int:
+    """MiB of the largest group the prefetchers still stream (resident groups never fill the window)."""
+    largest = 0
+    for pf in prefetchers:
+        for group in getattr(pf, "groups", ()) or ():
+            if getattr(group, "_unsloth_resident", False):
+                continue
+            largest = max(largest, int(getattr(pf, "nbytes", {}).get(id(group), 0)))
+    return -(-largest // (1 << 20))
+
+
+def set_request_prefetch_depth(prefetchers: Sequence[Any], depth: int) -> int:
+    """Run the next forwards ``depth`` groups ahead (never deeper than each prefetcher was built for), the window
+    shrunk by the groups dropped; restores the built depth when ``depth`` reaches it. A prefetcher replaying through
+    fixed slots (CUDA graphs) keeps its ring. Returns how many prefetchers changed."""
+    changed = 0
+    for pf in prefetchers:
+        if getattr(pf, "slot_of", None):
+            continue
+        base_depth = int(getattr(pf, "_unsloth_base_depth", pf.depth))
+        base_window = int(getattr(pf, "_unsloth_base_window", pf.window))
+        pf._unsloth_base_depth = base_depth
+        pf._unsloth_base_window = base_window
+        new = max(1, min(int(depth), base_depth))
+        largest = max(pf.nbytes.values()) if getattr(pf, "nbytes", None) else 0
+        window = max(largest, base_window - (base_depth - new) * largest)
+        if new != pf.depth or window != pf.window:
+            pf.depth = new
+            pf.window = window
+            changed += 1
+    return changed
 
 
 def _go() -> Any:
@@ -322,6 +431,10 @@ def _group_nbytes(group: Any) -> int:
     return int(total)
 
 
+def _kept_noop(*_a: Any, **_k: Any) -> None:
+    return None
+
+
 class GroupPrefetcher:
     """``ready``: group id -> CUDA event of its queued copy (None once waited on); a group is on the device exactly
     while its id is in ``ready``."""
@@ -422,9 +535,11 @@ class GroupPrefetcher:
             if getattr(self, "capturing", False) and not _pinned_done(pinner, group):
                 raise RuntimeError("a background pin is still swapping this group's host copies")
             pinner.wait(group)
+        from . import diffusion_go_compat as go_compat
+
         go = _go()
-        is_torchao = getattr(go, "_is_torchao_tensor", lambda t: False)
-        swap = getattr(go, "_swap_torchao_tensor", None)
+        is_torchao = go_compat.is_wrapper_or_false(go)
+        swap = go_compat.swap_fn(go)
         cpu = group.cpu_param_dict
         stream = group.stream
         where = self.slot_of.get(id(group)) if slot else None
@@ -517,6 +632,9 @@ class GroupPrefetcher:
         carried = getattr(self, "carried", None)
         if carried:
             carried.discard(gid)
+        if gid in getattr(self, "keep_wanted", ()) and self._keep(group):
+            self._fill()
+            return
         if gid in self.ready and self._keeps_for_next(gid):
             # the next forward runs it first: re-uploading the same weights would only wait on the copy
             self.__dict__.setdefault("carried", set()).add(gid)
@@ -668,6 +786,80 @@ class GroupPrefetcher:
         self.stats["carried_dropped"] = self.stats.get("carried_dropped", 0) + n
         return n
 
+    def keep_through_phase(self, gids: Sequence[int]) -> int:
+        """Keep streamed groups until ``release_kept``; only between forwards, never under a slot ring or capture."""
+        if (
+            getattr(self, "active", False)
+            or getattr(self, "slot_of", None)
+            or getattr(self, "capturing", False)
+        ):
+            return 0
+        wanted = {gid for gid in gids if gid in self.by_id and self.owns(self.by_id[gid])}
+        self.keep_wanted = wanted
+        return len(wanted)
+
+    def _keep(self, group: Any) -> bool:
+        gid = id(group)
+        self.keep_wanted.discard(gid)
+        if (
+            gid not in self.ready
+            or self.ready[gid] is not None
+            or getattr(self, "capturing", False)
+        ):
+            return False
+        if getattr(self, "slot_of", None):
+            return False
+        self.ready.pop(gid)
+        self.inflight_bytes -= self.nbytes.get(gid, 0)
+        kept = self.__dict__.setdefault("kept", {})
+        kept[gid] = (group.__dict__.get("onload_"), group.__dict__.get("offload_"))
+        group.onload_ = _kept_noop
+        group.offload_ = _kept_noop
+        if gid in self.order:
+            at = self.order.index(gid)
+            del self.order[at]
+            if at < self.pos:
+                self.pos -= 1
+        self.seen = [g for g in self.seen if g != gid]
+        self.stats["phase_kept"] = self.stats.get("phase_kept", 0) + 1
+        return True
+
+    def kept_bytes(self) -> int:
+        return sum(self.nbytes.get(gid, 0) for gid in getattr(self, "kept", {}) or {})
+
+    def release_kept(self) -> int:
+        self.keep_wanted = set()
+        kept = getattr(self, "kept", None)
+        if not kept:
+            return 0
+        import torch
+
+        if getattr(self, "active", False):
+            self.end()
+        done = torch.cuda.Event()
+        done.record(self._compute())
+        for gid, (onload_, offload_) in list(kept.items()):
+            group = self.by_id.get(gid)
+            if group is None:
+                continue
+            for name, fn in (("onload_", onload_), ("offload_", offload_)):
+                if fn is None:
+                    group.__dict__.pop(name, None)
+                else:
+                    setattr(group, name, fn)
+            # the copy stream reuses the freed blocks only after the compute that read them
+            group.stream.wait_event(done)
+            type(group).offload_(group)
+        released = len(kept)
+        position = {id(g): i for i, g in enumerate(self.groups)}
+        if self.order and all(gid in position for gid in self.order):
+            merged = set(self.order) | set(kept)
+            if [position[g] for g in self.order] == sorted(position[g] for g in self.order):
+                self.order = sorted(merged, key = position.__getitem__)
+        kept.clear()
+        self.stats["phase_released"] = self.stats.get("phase_released", 0) + released
+        return released
+
     def _holds_slot(self, group: Any) -> bool:
         where = self.slot_of.get(id(group))
         return where is not None and self.slot_owner.get(where) == id(group)
@@ -694,6 +886,12 @@ class GroupPrefetcher:
             size = max(size, need)
         if not members:
             return 0
+        # a ring built after a memory-tight request (set_request_prefetch_depth) is sized for the built depth, which
+        # it runs from now on: requests never resize a ring, so a depth-1 ring would pin every later request at 1
+        base_depth = int(getattr(self, "_unsloth_base_depth", self.depth))
+        if base_depth != self.depth:
+            self.depth = base_depth
+            self.window = int(getattr(self, "_unsloth_base_window", self.window))
         count = min(self.depth + 1, len(members))
         # pinned groups never fill their slot unless a release streams them again; the ring is allocated on first use
         self.slot_streamed = sum(1 for g in members if not getattr(g, "_unsloth_resident", False))
@@ -810,6 +1008,12 @@ class GroupPrefetcher:
         self.on_order = bool(self.order)
         self.pending = True
         self.capturing = False
+        if self.__dict__.pop("seeded", False):
+            # groups made resident since the order was seeded never reach ``onload``: the recorded order skips them
+            self.order = [
+                gid for gid in self.order if gid in self.by_id and self.owns(self.by_id[gid])
+            ]
+            self.on_order = bool(self.order)
         if capturing:
             self.capturing = True
             self.stream.wait_stream(self._compute())
@@ -944,7 +1148,9 @@ def _adopt_top_group(
     ):
         return None
     tensors = _group_tensors(group)
-    is_torchao = getattr(go, "_is_torchao_tensor", lambda t: False)
+    from . import diffusion_go_compat as go_compat
+
+    is_torchao = go_compat.is_wrapper_or_false(go)
     if not tensors or not any(is_torchao(t) for t in tensors):
         return None  # dense: _pin_top_level_group's compute-stream upload already has no host wait
     holder = _tensor_holder(tensors)
@@ -986,6 +1192,36 @@ def _tensor_holder(tensors: list) -> Any:
             return iter(())
 
     return _Holder()
+
+
+def seeded_group_order(
+    module: Any,
+    groups: list,
+    top: Any = None,
+) -> list:
+    """Group ids in run order when the groups other than ``top`` are, in order, one each of the members of
+    ``module``'s only block list (diffusers ``block_level``): ``top`` first, then the blocks. Anything else (leaf_level
+    groups, several block lists, a group spanning blocks or outside the list): [], the first forward records it."""
+    import torch
+
+    lists = [
+        c for c in module.children() if isinstance(c, (torch.nn.ModuleList, torch.nn.Sequential))
+    ]
+    if len(lists) != 1 or not len(lists[0]):
+        return []
+    index = {id(block): i for i, block in enumerate(lists[0])}
+    rest = [g for g in groups if g is not top]
+    if top is not None and (not groups or groups[0] is not top):
+        return []
+    last = -1
+    for group in rest:
+        members = list(getattr(group, "modules", None) or ())
+        at = index.get(id(members[0])) if len(members) == 1 else None
+        if at is None or at <= last:
+            return []
+        last = at
+    order = [id(g) for g in rest]
+    return [id(top)] + order if top is not None else order
 
 
 def install_group_prefetch(
@@ -1052,6 +1288,10 @@ def install_group_prefetch(
             groups = [top] + groups
         pf = GroupPrefetcher(module, groups, device, prefetch_depth() if depth is None else depth)
         pf.fence_first = top is None
+        if seed_group_order_enabled():
+            # block_level runs the top group, then the list in order: prefetch from the first forward
+            pf.order = seeded_group_order(module, groups, top)
+            pf.seeded = bool(pf.order)
         disable = getattr(getattr(torch, "compiler", None), "disable", None)
 
         def _eager(fn: Any) -> Any:
@@ -1387,8 +1627,8 @@ def spread_stream_indices(
 
 class PrefetchedListStreamer:
     """Streams ``blocks[resident:]`` (or as many members spread among the resident ones) via pinned slabs and
-    event-fenced copies ``depth`` members ahead, from the second forward on (the first records the order); a forward
-    that raises still releases its queued copies."""
+    event-fenced copies ``depth`` members ahead, in list order from the first forward (``SEED_LIST_ORDER_ENV`` = 0:
+    from the second, the first records the order); a forward that raises still releases its queued copies."""
 
     def __init__(self) -> None:
         self.handles: list = []
@@ -1427,6 +1667,20 @@ class PrefetchedListStreamer:
         self.streamed = 0
         return out
 
+    def keep_for_phase(self, count: int) -> int:
+        pf = self.prefetcher
+        count = max(0, min(len(self.groups), int(count)))
+        if pf is None or not count:
+            return 0
+        groups = list(self.groups)
+        return pf.keep_through_phase(
+            [id(groups[i]) for i in spread_stream_indices(len(groups), count)]
+        )
+
+    def release_phase(self) -> int:
+        pf = self.prefetcher
+        return pf.release_kept() if pf is not None else 0
+
     def _unhook(self, offload: bool) -> dict:
         for handle in self.handles:
             handle.remove()
@@ -1434,6 +1688,8 @@ class PrefetchedListStreamer:
         pf = self.prefetcher
         if pf is not None and getattr(pf, "active", False):
             pf.end()
+        if pf is not None and getattr(pf, "kept", None):
+            pf.release_kept()
         if offload and pf is not None and callable(getattr(pf, "drop_carried", None)):
             pf.drop_carried()  # a copy carried into the next forward goes back with the rest
         out = {}
@@ -1632,6 +1888,9 @@ def stream_module_list(
             block.to(onload)
         pf = GroupPrefetcher(owner, streamer.groups, onload, depth)
         pf.fence_first = True
+        if seed_list_order_enabled():
+            # a forward leaving list order stops prefetching (``onload``); ``end`` records the order that ran
+            pf.order = [id(g) for g in streamer.groups]
         disable = getattr(getattr(torch, "compiler", None), "disable", None)
 
         def _eager(fn: Any) -> Any:

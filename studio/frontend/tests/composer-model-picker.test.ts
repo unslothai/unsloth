@@ -28,7 +28,6 @@ import {
   pickerSide,
   pickerWidth,
   pickerZoomOut,
-  pinCoversId,
   repoSection,
   sectionsHaveRows,
   sliderLevels,
@@ -136,13 +135,6 @@ test("an on-device model also lists under its maker's tab", () => {
     filterRows(rows, DEVICE_TAB, "", none).map((r) => r.key),
     ["g", "q", "s"],
   );
-});
-
-test("favorites read the header picker's keys: a repo or any of its quants", () => {
-  const pinned = ["unsloth/gemma-4-E2B-it-GGUF::UD-Q4_K_XL", "org/plain-model"];
-  assert.equal(pinCoversId(pinned, "unsloth/gemma-4-E2B-it-GGUF"), true);
-  assert.equal(pinCoversId(pinned, "org/plain-model"), true);
-  assert.equal(pinCoversId(pinned, "unsloth/gemma-4-E2B"), false);
 });
 
 test("rows dedupe by id, first wins", () => {
@@ -343,7 +335,7 @@ test("the composer renders the model chip where the Thinking pill was", () => {
     page,
     /<ComposerModelPickerContext\.Provider value=\{composerPickerSource\}>/,
   );
-  assert.match(page, /onPick: handleCheckpointChange,/);
+  assert.match(page, /onPick: handleModelPickerChange,/);
 });
 
 test("favorites are one list in both pickers, drawn as stars", () => {
@@ -530,10 +522,26 @@ test("On Device sort and format filter follow the header picker's options", asyn
     ["c", "b", "a"],
   );
   assert.deepEqual(
-    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10 : -1)).map(
+    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10_000 : -1)).map(
       (r) => r.label,
     ),
     ["c", "a", "b"],
+  );
+  const sec = 1_700_000_000;
+  const recent = [
+    row("old-load", "gguf", 1, sec),
+    row("new-download", "gguf", 1, sec + 3600),
+    row("never-loaded", "gguf", 1, sec + 60),
+  ];
+  const loadedAt = (when: number) => (r: { label: string }) =>
+    r.label === "old-load" ? when * 1000 : -1;
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 1800)).map((r) => r.label),
+    ["new-download", "old-load", "never-loaded"],
+  );
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 7200)).map((r) => r.label),
+    ["old-load", "new-download", "never-loaded"],
   );
   assert.deepEqual(
     rows.filter((r) => matchesFormat(r, "safetensors")).map((r) => r.label),
@@ -981,7 +989,10 @@ test("a folder row the scan calls GGUF lists its quants", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /!lora\.isDirectGguf &&\s*\(lora\.isGguf === true \|\|/);
+  assert.match(
+    picker,
+    /!lora\.isDirectGguf &&\s*!lora\.ggufBase &&\s*\(lora\.isGguf === true \|\|/,
+  );
   assert.match(picker, /lora\.isDirectGguf \|\|\s*lora\.isGguf \|\|/);
 });
 
@@ -1251,7 +1262,7 @@ test("trained native-audio adapters stay out of the picker unless merged; on-dis
   );
   assert.match(
     picker,
-    /\(lora\.audioType && !listsAudio\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
+    /\(lora\.audioType &&\s*!listsAudio &&\s*!\(source\?\.listsAudioChat && lora\.audioType === "audio_vlm"\)\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
   );
 });
 

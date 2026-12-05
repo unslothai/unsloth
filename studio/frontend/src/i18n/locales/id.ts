@@ -692,6 +692,12 @@ export const id = {
       clearDataFailed: "Tidak dapat menghapus data situs. Coba lagi.",
     },
   },
+  toolApproval: {
+    sandboxed: "Tetap di sandbox OS. Hanya dapat melihat: {paths}.",
+    sandboxedNoPaths: "Tetap di sandbox OS. Jalur yang disebut tetap tersembunyi.",
+    readOnly: "{path} (hanya baca)",
+    writable: "{path} (dapat ditulis)",
+  },
   computerUse: {
     label: "Penggunaan komputer",
     pill: "Komputer",
@@ -846,9 +852,9 @@ export const id = {
     shareDraft: "Bagikan draf antarobrolan",
     shareDraftDescription: "Gunakan satu draf untuk obrolan dan perbandingan. Nonaktif secara default; setiap obrolan menyimpan drafnya sendiri.",
     title: "Kolom pesan",
-    plainText: "Kolom pesan teks biasa",
-    plainTextDescription:
-      "Pertahankan kode, Markdown, dan tautan sebagai teks literal. Nonaktifkan untuk menampilkan pratinjau berformat.",
+    draftPreview: "Pratinjau berformat saat mengetik",
+    draftPreviewDescription:
+      "Menampilkan draf Anda di atas kotak pesan dengan Markdown, kode, dan tabel yang sudah diformat. Pesan yang dikirim tidak berubah.",
     richPaste: "Tempel teks berformat",
     richPasteDescription: "Menempel tautan, tabel, dan format sebagai Markdown. {shortcut} menempel teks biasa. Composer teks kaya lengkap segera hadir.",
     showContext: "Penggunaan jendela konteks",
@@ -1177,6 +1183,39 @@ export const id = {
       actions: "Tindakan",
       chat: "Chat",
       searchChats: "Cari chat...",
+      loadedModels: "Model termuat",
+      unloadModel: "Keluarkan",
+      unloadingModel: "Mengeluarkan...",
+      unloadAllModels: "Keluarkan semua model termuat ({count})",
+      unloadAllSuccess: "{count} model dikeluarkan",
+      unloadAllPartial: "{succeeded} dari {attempted} model dikeluarkan",
+      unloadAllFailed: "Tidak dapat mengeluarkan model termuat",
+      quickControls: "Kontrol cepat",
+      switchChatModel: "Ganti model obrolan",
+      toggleMcp: "MCP",
+      manageMcpServers: "Kelola server MCP",
+      toggleSkills: "Keahlian",
+      permissionModePrefix: "Izin:",
+      permissionAsk: "Minta persetujuan",
+      permissionAuto: "Setujui untuk saya",
+      permissionOff: "Jalankan otomatis",
+      permissionSwitched: "Mode izin diatur ke {mode}",
+      mcpEnabledToast: "MCP diaktifkan untuk obrolan",
+      mcpDisabledToast: "MCP dinonaktifkan untuk obrolan",
+      skillsEnabledToast: "Keahlian diaktifkan",
+      skillsDisabledToast: "Keahlian dinonaktifkan",
+      statusOn: "Aktif",
+      statusOff: "Nonaktif",
+      statusActive: "Aktif",
+      scheduledTasks: "Tugas terjadwal",
+      runTaskNow: "Jalankan sekarang",
+      taskRunning: "Berjalan...",
+      taskPaused: "Dijeda",
+      taskTriggered: "Memulai \"{name}\"",
+      newTemporaryChat: "Obrolan sementara baru",
+      toggleSidebar: "Alihkan bilah sisi",
+      findInPage: "Cari di halaman",
+      keyboardShortcuts: "Pintasan keyboard",
     },
     search: {
       placeholder: "Cari",
@@ -1494,10 +1533,11 @@ export const id = {
       sandbox: "Keamanan",
       accounts: "Akun",
       general: "Umum",
-      profile: "Profil",
+      profile: "Akun",
       appearance: "Tampilan",
       resources: "Sistem",
       chat: "Chat",
+      personalization: "Personalisasi",
       voice: "Suara",
       connections: "Koneksi",
       data: "Data",
@@ -1830,6 +1870,9 @@ export const id = {
       memoryAuto: "Otomatis",
       memoryLocked: "Diatur oleh UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Masukkan bilangan bulat dari {min} hingga {max}.",
+      fileSizeLabel: "Batas ukuran file",
+      fileSizeDescription: "File terbesar yang dapat ditulis oleh satu panggilan Python atau Terminal di sandbox. Naikkan untuk build yang menulis biner besar. Berlaku mulai panggilan berikutnya. Default {defaultSize} MB.",
+      fileSizeLocked: "Diatur oleh UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Akses dicabut dari {count} folder.",
       hostPrepLabel: "Penyiapan administrator",
       prepPrepared: "Selesai",
@@ -1874,6 +1917,7 @@ export const id = {
       levelHigh: "Tinggi",
       levelLow: "Rendah",
       levelHighShort: "Menambahkan isolasi OS ke Python dan Terminal",
+      editorMcpWarning: "{name} MCP menjalankan kode dengan izin aplikasi di luar sandbox Unsloth, meski tingkat sandbox Tinggi aktif. Kode itu dapat mengakses berkas di luar proyek Anda.",
       levelLowShort:
         "Hanya perangkat lunak. Kode berisiko meminta izin terlebih dahulu",
       levelFullAccessNote:
@@ -1886,6 +1930,9 @@ export const id = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Tidak dapat memuat folder tepercaya.",
       trustedFoldersSaveError: "Tidak dapat menyimpan folder tepercaya.",
+      trustedFoldersAdd: "Tambah folder",
+      trustedFoldersChooseTitle: "Pilih folder tepercaya",
+      trustedFoldersInvalidPathError: "Folder yang jalurnya berisi jeda baris atau spasi di awal maupun akhir tidak dapat ditambahkan.",
     },
     debugging: {
       description: "Baca log Unsloth tanpa meninggalkan aplikasi.",
@@ -2374,7 +2421,7 @@ export const id = {
         details: {
           ask: "Meminta izin sebelum setiap panggilan alat, termasuk kode terminal dan Python, pencarian web, pengeditan file, dan alat MCP. Alat yang dijalankan oleh penyedia eksternal tidak dijeda.",
           auto: "Menjalankan panggilan alat rutin secara mandiri dan hanya meminta izin saat suatu tindakan terlihat berisiko, seperti membaca kredensial, menaikkan hak akses, atau menjalankan perintah yang merusak.",
-          off: "Menjalankan setiap panggilan alat tanpa meminta izin. Kode Python dan terminal tetap berjalan di sandbox, yang membatasi file yang dapat dijangkau di komputer Anda. Tanpa sandbox OS yang berfungsi, panggilan berisiko akan meminta izin terlebih dahulu.",
+          off: "Alat MCP yang diaktifkan menggunakan izin server dan dapat berjalan tanpa meminta persetujuan. Python dan Terminal menggunakan tingkat sandbox yang dipilih. Panggilan berisiko ke alat tersebut tetap meminta persetujuan jika isolasi OS tidak tersedia atau tingkat sandbox Rendah dipilih.",
           full: "Menjalankan setiap panggilan alat tanpa meminta izin dan menonaktifkan sandbox kode, sehingga kode Python dan terminal dapat membaca dan mengubah file apa pun yang dapat diakses akun Anda.",
         },
       },
@@ -2570,18 +2617,6 @@ export const id = {
         deviceGpu: "GPU",
         deviceLocked: "Diatur oleh {name}.",
         deviceSaveError: "Tidak dapat mengubah perangkat embedding",
-        offlineDocs: {
-          folderLabel: "Dokumentasi Unsloth offline",
-          folderDescription: "Simpan dokumentasi Unsloth lengkap ke folder agar bisa dipakai tanpa internet.",
-          folderHint: "Unsloth mengunduh unsloth.ai/docs/llms-full.txt ke folder ini sebagai \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" dan mengganti salinan sebelumnya. Tautkan folder ke basis pengetahuan untuk mencari dokumentasi di chat saat offline. Folder tetap tersimpan saat pembaruan.",
-          choose: "Pilih",
-          autoUpdateLabel: "Perbarui dokumentasi setiap rilis",
-          autoUpdateDescription: "Unduh salinan baru saat versi Unsloth baru pertama kali dijalankan.",
-          downloadNow: "Unduh sekarang",
-          downloading: "Mengunduh dokumentasi…",
-          notDownloaded: "Belum diunduh",
-          lastUpdated: "Diperbarui {date} untuk {release}",
-        },
       },
       storage: {
         sectionTitle: "Penyimpanan",
@@ -2624,6 +2659,10 @@ export const id = {
         confirmDescriptionChatOnly:
           "Menghentikan server dan menjalankan ulang penginstal. Ini adalah instalasi Hanya chat, jadi penginstal juga meningkatkannya ke instalasi lengkap dengan PyTorch, total beberapa gigabyte. Chat dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmAction: "Perbaiki sekarang",
+        recommendedTorch:
+          "Perbaikan disarankan: instalasi ini memakai PyTorch {torch}, lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50.",
+        recommendedDriver:
+          "PyTorch {torch} lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50, tetapi driver GPU ini tidak mendukung CUDA 13. Perbarui driver GPU terlebih dahulu, lalu perbaiki instalasi.",
       },
       resetPreferences: {
         sectionTitle: "Zona berbahaya",
@@ -2638,7 +2677,7 @@ export const id = {
       },
     },
     profile: {
-      title: "Profil",
+      title: "Akun",
       description: "Tampilan profil Anda di Unsloth.",
       changePicture: "Ubah foto profil",
       uploadPhoto: "Unggah foto",
@@ -3219,6 +3258,16 @@ export const id = {
           "Tempat model yang diunduh disimpan. Ubah untuk menyimpan model di luar drive sistem Anda. Hanya berlaku untuk unduhan baru. Model yang sudah Anda miliki tetap berada di tempatnya.",
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face folder model direktori jalur lokasi unduh unduhan penyimpanan pindahkan",
+        projectsFolder: {
+          label: "Lokasi default untuk proyek baru",
+          description: "Tempat ruang kerja proyek baru dibuat. Proyek yang sudah ada tetap di lokasinya.",
+          chooseTitle: "Pilih folder proyek",
+          chooseAction: "Gunakan untuk proyek baru",
+          saved: "Folder proyek diperbarui",
+          loadError: "Tidak dapat memuat folder proyek",
+          saveError: "Tidak dapat memperbarui folder proyek",
+          keywords: "Folder proyek projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Hanya unduhan baru",
         environmentManaged: "Dikelola oleh variabel lingkungan {variable}.",
         locationFree: "{free} kosong",
@@ -3497,6 +3546,7 @@ export const id = {
         chatWithFiles: "Chat dengan file (RAG)",
         mcp: "MCP",
         skills: "Skill",
+        memory: "Memori",
         savedPrompts: "Prompt tersimpan",
         compareChat: "Bandingkan chat",
         exportChat: "Ekspor chat",
@@ -3638,6 +3688,15 @@ export const id = {
           "Sertakan tanggal hari ini agar pencarian dan riset menemukan sumber terbaru.",
         loadError: "Gagal memuat pengaturan tanggal saat ini",
         saveError: "Gagal memperbarui pengaturan tanggal saat ini",
+      },
+      globalSystemPrompt: {
+        label: "Prompt sistem global",
+        description: "Dikirim ke setiap model, sebelum prompt sistem di pengaturan jalankan.",
+        edit: "Buka editor",
+        placeholder: "Contoh: Jawab dalam bahasa Inggris Britania dan buat balasan singkat.",
+        dialogTitle: "Prompt Sistem Global",
+        dialogDescription: "Berlaku untuk setiap chat dan model, sebelum prompt sistem milik masing-masing model.",
+        helperText: "Perubahan berlaku mulai pesan berikutnya di setiap chat.",
       },
       tools: {
         visibility: "Panggilan alat",
@@ -4102,6 +4161,9 @@ export const id = {
         backendNone: "tidak tersedia",
         mediaImages: "Membaca teks dan gambar.",
         mediaText: "Hanya membaca teks.",
+        connectionImages: "Kirim gambar",
+        connectionImagesDescription:
+          "Teruskan gambar ke koneksi ini. Hanya jika model jarak jauh membacanya: server khusus teks akan menolak permintaan.",
         checking: "Memeriksa…",
         notDownloaded: "Belum diunduh · {size}",
         downloading: "Mengunduh…",
@@ -4545,7 +4607,10 @@ export const id = {
       reasonTypeMismatch:
         "Model ini tidak cocok dengan jenis pelatihan yang dipilih di langkah sebelumnya.",
       reasonEmptyId: "Masukkan ID model atau jalur model lokal.",
-      reasonGguf: "Model GGUF tidak dapat digunakan untuk pelatihan.",
+      reasonGguf:
+        "Hanya GGUF yang sudah diunduh di perangkat ini yang dapat dilatih. Unduh terlebih dahulu di Chat.",
+      reasonGgufNeedsLora:
+        "Pelatihan pada GGUF melatih LoRA di atas bobot GGUF itu sendiri. Pilih LoRA sebagai metode pelatihan.",
       reasonAdapter:
         "Output adapter tidak dapat digunakan sebagai model dasar pelatihan.",
       reasonNotTrainable: "Model di perangkat ini tidak dapat dilatih.",
@@ -4759,6 +4824,8 @@ export const id = {
       unsupportedFileType: "Jenis file tidak didukung",
       uploadOneFileType: "Unggah satu file {types}.",
       datasetUploaded: "Dataset diunggah",
+      importPandasJson: "Impor .json sebagai kolom pandas",
+      importSemicolonCsv: "Gunakan titik koma sebagai pemisah untuk .csv",
       evalDatasetUploaded: "Dataset evaluasi diunggah",
       uploadOneFileAtATime: "Unggah satu file sekaligus",
       uploadSingleFileDescription:
@@ -4835,6 +4902,12 @@ export const id = {
       epochs: "Epoch",
       useMaxSteps: "Gunakan Langkah Maks",
       useEpochs: "Gunakan Epoch",
+      stepGuidancePass: "Sekitar {steps} langkah adalah satu putaran atas {rows} baris Anda dengan batch efektif {batch}.",
+      stepGuidanceFloor: "Satu putaran atas {rows} baris Anda hanya {passSteps} langkah dengan batch efektif {batch}, jadi sekitar {steps} langkah (beberapa putaran) adalah batas bawah yang wajar.",
+      stepGuidanceCap: "Satu putaran atas {rows} baris Anda adalah {passSteps} langkah dengan batch efektif {batch}; {steps} langkah melatih sebagian darinya, yang sering cukup untuk percobaan pertama.",
+      stepGuidanceEpoch: "Satu epoch sekitar {passSteps} langkah atas {rows} baris Anda dengan batch efektif {batch}.",
+      stepGuidancePacking: "Packing menggabungkan baris pendek, jadi satu putaran bisa butuh lebih sedikit langkah.",
+      useSuggestedSteps: "Gunakan {steps}",
       maxStepsTooltip: "Ganti total langkah optimizer.",
       epochsTooltip: "Jumlah lintasan penuh atas dataset.",
       contextLength: "Konteks",
@@ -4874,7 +4947,7 @@ export const id = {
       memory: "Memori",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "Algoritme optimisasi. Varian 8-bit mengurangi penggunaan memori. Fused disarankan untuk model vision.",
+        "Algoritme optimisasi. Varian 8-bit mengurangi penggunaan memori. Fused disarankan untuk model vision. Lion dan AdEMAMix biasanya memerlukan learning rate yang lebih rendah daripada AdamW.",
       optimizerTooltipMlx:
         "Algoritme optimisasi. AdamW adalah default. Lion menggunakan lebih sedikit memori tetapi biasanya memerlukan laju pembelajaran yang lebih rendah.",
       lrScheduler: "Penjadwal LR",
@@ -4883,10 +4956,18 @@ export const id = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4908,6 +4989,10 @@ export const id = {
       saveSteps: "Langkah Simpan",
       saveStepsTooltip:
         "Simpan checkpoint setiap N langkah. 0 untuk menonaktifkan.",
+      keepLatestCheckpoints: "Batasi jumlah checkpoint",
+      keepLatestCheckpointsTooltip:
+        "Simpan sejumlah checkpoint terbaru sesuai pengaturan dan hapus yang lebih lama. Nonaktifkan untuk menyimpan semua checkpoint.",
+      checkpointLimit: "Jumlah checkpoint yang disimpan",
       evalSteps: "Langkah Evaluasi",
       evalStepsTooltip:
         "Fraksi total langkah pelatihan di antara evaluasi (0-1). Atur ke 0 untuk menonaktifkan evaluasi. Mis. 0.01 = evaluasi setiap 1% langkah.",
@@ -4921,6 +5006,9 @@ export const id = {
         "Simpan lapisan decoder di RAM sistem dan alirkan masing-masing ke GPU tepat sebelum dijalankan, sehingga model yang lebih besar dari VRAM Anda dapat dilatih dengan LoRA. Otomatis meng-offload sesedikit mungkin agar muat; jumlah tertentu meng-offload tepat sebanyak itu. Memerlukan gradient checkpointing.",
       offloadOff: "Nonaktif",
       offloadAuto: "Otomatis",
+      ggufInt8Base: "Basis int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA pada file GGUF: bobot dasar yang dibekukan berjalan sebagai int8 agar pelatihan lebih cepat. Memakai sekitar 1 byte VRAM tambahan per bobot. Otomatis menyalakannya di tempat yang terukur lebih cepat dan salinannya muat di VRAM kosong.",
+      ggufInt8On: "Aktif",
       offloadCount: "Jumlah",
       offloadVramBudget: "Anggaran VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -4978,6 +5066,8 @@ export const id = {
           "Masukkan laju pembelajaran yang lebih besar dari nol.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        cptLoraTargetRequired:
+          "Pilih setidaknya satu modul proyeksi, seperti q_proj. embed_tokens dan lm_head dilatih bersama LoRA, bukan sendiri.",
         decisionColumnsMissing:
           "Model keputusan memerlukan kolom state, questions, dan gold (atau answers). Tidak ada: {columns}.",
         decisionOwnerOnly:
@@ -5406,19 +5496,22 @@ export const id = {
       auto: "Terjemahkan saat mengetik",
       autoDescription: "Mulai otomatis saat model dimuat.",
       saveHistory: "Simpan riwayat",
-      saveHistoryDescription: "Hanya disimpan di browser ini.",
+      saveHistoryDescription: "Disimpan di Unsloth dan dibagikan ke semua perangkat Anda.",
       showPrompt: "Tampilkan prompt",
       showPromptDescription: "Lihat instruksi persis yang dikirim ke model.",
+      keepNames: "Pertahankan nama asli",
+      keepNamesDescription:
+        "Tampilkan ejaan asli setiap nama setelahnya, seperti डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Tidak disimpan ke Riwayat: penyimpanan browser penuh.",
+      notSaved: "Tidak disimpan ke Riwayat.",
       title: "Riwayat",
       search: "Cari riwayat",
       empty: "Terjemahan Anda muncul di sini.",
       noMatches: "Tidak ada terjemahan yang cocok.",
       clearAll: "Hapus semua",
       clearTitle: "Hapus riwayat terjemahan?",
-      clearDescription: "Tindakan ini menghapus semua terjemahan tersimpan dari browser ini.",
+      clearDescription: "Ini menghapus semua terjemahan tersimpan di semua perangkat Anda.",
       delete: "Hapus terjemahan",
       export: "Ekspor",
       chatRecent: "Chat dengan terjemahan terbaru",
@@ -5521,14 +5614,13 @@ export const id = {
       projectNone: "Tidak ada",
       model: "Model",
       modelLoaded: "Model apa pun yang sedang dimuat",
-      modelOnDevice: "Di perangkat ini",
       modelNote:
         "Jika model ini belum dimuat saat tugas dijalankan, Unsloth akan bertanya terlebih dahulu.",
       modelNoteAllowed:
         "Memuat model ini hanya saat Anda tidak menggunakan Unsloth, lalu mengembalikan model yang sebelumnya Anda gunakan.",
-      modelEmpty:
-        "Unduh model di Hub model atau tambahkan koneksi untuk memilih model lain.",
       modelMissing: "{model} (tidak ada di perangkat ini)",
+      modelIncompatible: "{model} (tidak mendukung keluaran teks)",
+      modelAdapter: "{model} adalah adaptor. Pilih model tempat Anda menggabungkan atau mengekspornya.",
       allowLoad: "Beralih otomatis saat saya tidak ada",
       allowLoadHint:
         "Saat tugas ini jatuh tempo dan Anda belum menggunakan Unsloth selama 5 menit, Unsloth memuat model ini tanpa bertanya, menjalankan tugas, lalu beralih kembali ke model yang sebelumnya Anda gunakan. Jika Anda sedang menggunakan Unsloth atau melatih model pada saat itu, proses dilewati dan model Anda tidak diubah. Jika nonaktif, Unsloth bertanya sebelum memuat.",

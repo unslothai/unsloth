@@ -16,6 +16,8 @@ import dataclasses
 import inspect
 from typing import Optional
 
+import types
+
 import pytest
 import torch
 
@@ -157,7 +159,13 @@ class _Engine:
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    for var in (mg.MULTIGPU_ENV, mg.CFG_PARALLEL_ENV, lsp.LAYER_SPLIT_ENV, "CUDA_VISIBLE_DEVICES"):
+    for var in (
+        mg.MULTIGPU_ENV,
+        mg.CFG_PARALLEL_ENV,
+        lsp.LAYER_SPLIT_ENV,
+        mg.PARK_ENCODERS_ENV,
+        "CUDA_VISIBLE_DEVICES",
+    ):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr(mg, "models_kept_loaded", lambda: False)
     # The fake cards below are sized against the Linux per-card reserve (1200 MiB). Windows keeps 300 MiB more,
@@ -184,6 +192,13 @@ def _sizes(
     out["text_encoder"] = (te, "text_encoder")
     out["vae"] = (vae, "other")
     return out
+
+
+def _unparked(plan: dm.MemoryPlan, one_card: dm.MemoryPlan) -> dm.MemoryPlan:
+    """``plan`` without the encoder park (#21551): the one-card plan it was refined from, if nothing else moved."""
+    return dataclasses.replace(
+        plan, parked_ordinal = None, parked_components = None, reasons = one_card.reasons
+    )
 
 
 @dataclasses.dataclass
@@ -334,11 +349,22 @@ def test_c_denoiser_too_big_for_one_card_is_layer_split(monkeypatch, _env):
     assert rejected[0] == "one_card" and "companion_split" in rejected
 
 
-# D: nothing fits -> one-card offload, with the layer split's reason.
-def test_d_nothing_fits_offloads_on_one_card(monkeypatch, _env):
+# D: nothing fits -> one-card offload, with the layer split's reason. The idle second card keeps the text encoder
+# resident (#21551); with the park off the plan is the one-card plan itself.
+@pytest.mark.parametrize("park", [True, False])
+def test_d_nothing_fits_offloads_on_one_card(monkeypatch, _env, park):
+    if not park:
+        monkeypatch.setenv(mg.PARK_ENCODERS_ENV, "0")
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 32000, te = 7600))
-    assert d.plan is d.one_card and d.plan.offload_policy != dm.OFFLOAD_NONE
+    assert d.plan.offload_policy != dm.OFFLOAD_NONE
+    assert d.plan.secondary_ordinal is None and d.plan.layer_split is None
+    if park:
+        assert d.plan.parked_ordinal == 1 and "text_encoder" in d.plan.parked_components
+        assert "transformer" not in d.plan.parked_components
+        assert _unparked(d.plan, d.one_card) == d.one_card
+    else:
+        assert d.plan is d.one_card
     assert not _env.placed
     p = _placement(d)
     assert p["chosen"] == "offload"
@@ -379,7 +405,8 @@ def test_f_mixed_sizes_layer_split_cuts_in_proportion(monkeypatch, _env):
 def test_f_older_second_card_takes_no_component(monkeypatch):
     host = Host([Card(0, 24576, 400, cap = (8, 9)), Card(1, 24576, 400, cap = (7, 5))])
     d = decide(monkeypatch, host, _sizes(dit = 15000, te = 9000))
-    assert d.selection is None
+    # the T4 stays in the selection; the planner keeps the (bf16, sm 8.0) text encoder off it
+    assert d.selection is not None and d.selection.secondaries == (1,)
     assert d.plan.secondary_ordinal is None and d.plan.offload_policy != dm.OFFLOAD_NONE
 
 
@@ -461,8 +488,10 @@ def test_unet_family_keeps_todays_refinement(monkeypatch):
         "vae": (160, "other"),
     }
     d = decide(monkeypatch, host, sdxl, headroom = 1200, preload_split = False)
-    assert d.plan is d.one_card
+    # The U-Net stays on the primary, unsplit; only encoders / VAE may park on the idle card (#21551).
+    assert _unparked(d.plan, d.one_card) == d.one_card
     assert d.plan.secondary_ordinal is None and d.plan.layer_split is None
+    assert "unet" not in (d.plan.parked_components or ())
 
 
 def test_video_umt5_text_encoder_moves_to_a_second_t4(monkeypatch):
@@ -937,6 +966,85 @@ def test_unguided_flux2_with_per_call_activation_scaling_keeps_the_layer_split(m
 
 # a default request whose size clears MIN_TOKENS, priced like the Wan 5B fixture (5070 tokens) plus a 512-token prompt
 _KLEIN_1024 = {"tokens": 5070, "text_tokens": 512}
+
+
+def test_klein_replica_placed_for_the_token_split_also_splits_a_smaller_request(monkeypatch):
+    # Kaggle 2x T4 regression: the fixed 4096 floor refused a 512 px render, idling the replica.
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.delenv(sp.SP_ENV, raising = False)
+    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
+    d = _wan5b(monkeypatch, guided = False, cls = Flux2Transformer2DModel, **_KLEIN_1024)
+    recorded = _recorded(d)
+    assert recorded.chosen == "cfg_replica", recorded
+    denoiser = d.pipe.transformer
+    with torch.no_grad():
+        assert sp.refusal(denoiser, 1024 + 512) is None
+    floor = sp.min_tokens(denoiser)
+    assert floor == sp.priced_min_tokens(9e9, 25.0) == 209 < sp.MIN_TOKENS
+    with torch.no_grad():
+        assert sp.refusal(denoiser, 128 + 64) == f"{128 + 64} tokens, under {floor}"
+    assert (
+        f"single-branch steps of {floor} tokens or more split by tokens; smaller ones run whole on cuda:0"
+        in recorded.summary
+    )
+
+
+def test_unmeasured_card_keeps_the_shipped_split_floor(monkeypatch):
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.delenv(sp.SP_ENV, raising = False)
+    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
+    monkeypatch.setattr(mg, "_gemm_tflops", lambda o, d: None)
+    monkeypatch.setattr(mg, "probe_devices", lambda ordinals: {})
+    denoiser = Flux2Transformer2DModel()
+    note = mg._note_split_floor(denoiser, types.SimpleNamespace(primary = 0), 1)
+    assert sp.min_tokens(denoiser) == sp.MIN_TOKENS
+    assert f"single-branch steps of {sp.MIN_TOKENS} tokens or more" in note
+
+
+def test_guided_flux2_replica_also_splits_its_single_branch_requests(monkeypatch):
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.delenv(sp.SP_ENV, raising = False)
+    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
+    d = _wan5b(monkeypatch, guided = True, cls = Flux2Transformer2DModel, **_KLEIN_1024)
+    assert _recorded(d).chosen == "cfg_replica"
+    assert sp.min_tokens(d.pipe.transformer) == 209
+    with torch.no_grad():
+        assert sp.refusal(d.pipe.transformer, 1024 + 512) is None
+
+
+def test_wan_replica_keeps_the_shipped_split_floor(monkeypatch):
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
+    d = _wan5b(monkeypatch)
+    assert _recorded(d).chosen == "cfg_replica"
+    assert sp.min_tokens(d.pipe.transformer) == sp.MIN_TOKENS
+
+
+def test_two_different_cards_keep_single_branch_steps_whole(monkeypatch):
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.delenv(sp.SP_ENV, raising = False)
+    monkeypatch.setattr(mg, "_NAMES", {})
+    monkeypatch.setenv(mg.CFG_PARALLEL_ENV, "force")
+    d = _wan5b(
+        monkeypatch,
+        guided = True,
+        cls = Flux2Transformer2DModel,
+        names = ("NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 5080"),
+        **_KLEIN_1024,
+    )
+    assert _recorded(d).chosen == "cfg_replica", _recorded(d)
+    assert "single-branch steps run whole on cuda:0" in _recorded(d).summary
+    assert sp.min_tokens(d.pipe.transformer) == sp.MIN_TOKENS
 
 
 @pytest.mark.parametrize(

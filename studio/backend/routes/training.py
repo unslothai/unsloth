@@ -50,6 +50,13 @@ if str(backend_path) not in sys.path:
 
 try:
     from core.training import get_training_backend
+    from core.training.diffusion_caption_files import (
+        caption_sidecar_index,
+        caption_sidecars,
+        canonical_caption_file_name,
+        find_caption_sidecar,
+        metadata_caption_files,
+    )
     from core.training.diffusion_clip_formats import CLIP_EXTS as _CLIP_EXTS
     from core.training.eval_dataset import evaluation_enabled
     from core.training.training import (
@@ -76,6 +83,13 @@ except ImportError:
     if str(parent_backend) not in sys.path:
         sys.path.insert(0, str(parent_backend))
     from core.training import get_training_backend
+    from core.training.diffusion_caption_files import (
+        caption_sidecar_index,
+        caption_sidecars,
+        canonical_caption_file_name,
+        find_caption_sidecar,
+        metadata_caption_files,
+    )
     from core.training.diffusion_clip_formats import CLIP_EXTS as _CLIP_EXTS
     from core.training.eval_dataset import evaluation_enabled
     from core.training.training import (
@@ -231,6 +245,7 @@ class _ModelPreflightResult:
     cached_model_pin: Optional[tuple[str, str]]
     # The base an admitted adapter named at preflight; the worker refuses a different one.
     adapter_base_pin: Optional[str] = None
+    gguf_file: Optional[str] = None
 
 
 # ~30 min of 1s polls. Applied only once stepping: model load + tokenization can take far longer.
@@ -1025,18 +1040,78 @@ def _is_decision_checkpoint(request: TrainingStartRequest) -> bool:
     return bool(request.is_decision) and request.decision_layout != "llm"
 
 
+def _repo_cache_path(model_name: str, model_local_path: Optional[str]) -> Optional[str]:
+    """The client's model_local_path only when it is a snapshot of this repo's cache, as for safetensors."""
+    if not model_local_path:
+        return None
+    from hub.utils.hf_cache_state import latest_snapshot_from_cache_path
+
+    return latest_snapshot_from_cache_path(
+        model_local_path, "model", canonical_model_repo_id(model_name)
+    )
+
+
+def _gguf_training_preflight(
+    request: TrainingStartRequest,
+    model_name: str,
+    model_local_path: Optional[str],
+    search_path: Optional[str] = None,
+) -> _ModelPreflightResult:
+    """Find the GGUF chat would load and refuse, with the picker's reason, if it or the run's settings cannot train."""
+    from utils.models.gguf_training import (
+        gguf_architecture,
+        gguf_training_block_reason,
+        resolve_training_gguf,
+    )
+
+    gguf_file = resolve_training_gguf(
+        model_name, request.gguf_variant, search_path or model_local_path
+    )
+    if gguf_file is None:
+        raise _training_start_error(
+            400,
+            "training_gguf_not_downloaded",
+            "This GGUF is not on this device. Download it from Chat first, then train on it.",
+        )
+    reason = gguf_training_block_reason(gguf_file)
+    if reason is not None:
+        raise _training_start_error(400, "training_gguf_unsupported", reason)
+    refused = []
+    if request.training_type != "LoRA/QLoRA" or not request.use_lora:
+        refused.append("full finetuning or continued pretraining")
+    if request.is_dataset_image or request.is_dataset_audio:
+        refused.append("image or audio datasets")
+    if request.is_embedding or request.is_decision:
+        refused.append("embedding or decision training")
+    if request.use_dora or request.use_loftq:
+        refused.append("DoRA or LoftQ")
+    if request.drafter is not None and request.drafter.enabled:
+        refused.append("drafter training")
+    if refused:
+        raise _training_start_error(
+            400,
+            "training_gguf_settings_unsupported",
+            "Training on a GGUF trains a LoRA on the frozen GGUF weights; it does not support "
+            + ", ".join(refused)
+            + ".",
+        )
+    from utils.transformers_version import gguf_training_transformers_ready
+
+    ready, detail = gguf_training_transformers_ready()
+    if not ready:
+        raise _training_start_error(409, "training_gguf_needs_transformers", detail)
+    logger.info(
+        "Training a LoRA on GGUF %s (architecture %s)", gguf_file, gguf_architecture(gguf_file)
+    )
+    return _ModelPreflightResult(model_name, model_local_path, None, gguf_file = gguf_file)
+
+
 def _reject_untrainable_model_request(
     request: TrainingStartRequest,
     actual_model_repo_id: Optional[str] = None,
     hf_token: HfTokenArg = None,
 ) -> _ModelPreflightResult:
     model_format = (request.model_format or "").strip().lower()
-    if model_format == "gguf":
-        raise _training_start_error(
-            400,
-            "training_model_gguf_not_trainable",
-            "GGUF models are inference-only and cannot be trained.",
-        )
     if model_format == "adapter" and not _continue_from_adapter_allowed(request):
         raise _training_start_error(
             400,
@@ -1161,6 +1236,15 @@ def _reject_untrainable_model_request(
             ):
                 refuse_unauthorized_cache(lambda: True)
                 return _ModelPreflightResult(model_name, model_local_path, None)
+        if snapshot is None and (request.model_format or "").strip().lower() == "gguf":
+            from utils.models.gguf_training import resolve_training_gguf
+
+            # A GGUF snapshot has no config.json, so the lookup above misses it; train the cached file, offline too.
+            gguf_local = _repo_cache_path(request.model_name, model_local_path)
+            if resolve_training_gguf(request.model_name, request.gguf_variant, gguf_local):
+                refuse_unauthorized_cache(lambda: True)
+                _authorize_cache_fallback(request.model_name)
+                return _gguf_training_preflight(request, model_name, gguf_local)
     if path is None and offline_mode:
         raise _hf_preflight_error(
             409,
@@ -1228,10 +1312,8 @@ def _reject_untrainable_model_request(
                     _authorize_adapter_base(request.model_name, hf_token)
                 return _ModelPreflightResult(model_name, model_local_path, cached_model_pin)
             if remote_format == "gguf":
-                raise _training_start_error(
-                    400,
-                    "training_remote_model_gguf_only",
-                    "GGUF-only remote models are inference-only and cannot be trained.",
+                return _gguf_training_preflight(
+                    request, model_name, _repo_cache_path(request.model_name, model_local_path)
                 )
             if not _continue_from_adapter_allowed(request):
                 raise _training_start_error(
@@ -1273,7 +1355,10 @@ def _reject_untrainable_model_request(
             pin = None if request.model_subfolder else base or ""
             return _ModelPreflightResult(model_name, model_local_path, None, adapter_base_pin = pin)
         return _ModelPreflightResult(model_name, model_local_path, None)
-    has_trainable_weights = _has_trainable_local_weights(path, request.model_name)
+    # A picked GGUF row trains its GGUF even when the folder also holds safetensors.
+    has_trainable_weights = model_format != "gguf" and _has_trainable_local_weights(
+        path, request.model_name
+    )
     if has_trainable_weights:
         if managed_account() and _has_adapter_metadata(path):
             # The loader still follows adapter_config.json to its base, so check and pin it.
@@ -1310,8 +1395,15 @@ def _reject_untrainable_model_request(
         return _ModelPreflightResult(
             model_name, model_local_path, cached_model_pin, adapter_base_pin = adapter_base or ""
         )
+    selected = Path(normalize_path(request.model_name)).expanduser().absolute()
+    if selected.suffix.lower() == ".gguf" and selected != path and path.is_file():
+        # A symlinked .gguf (Hub snapshot layout) resolves to an extensionless blob; the loader needs the name.
+        return _gguf_training_preflight(
+            request, str(selected), model_local_path, search_path = str(selected)
+        )
     try:
-        has_gguf = _detect_local_gguf(path) is not None
+        gguf_hit = _detect_local_gguf(path)
+        has_gguf = gguf_hit is not None
     except _LocalModelProbeIncomplete:
         raise _training_start_error(
             400,
@@ -1322,10 +1414,12 @@ def _reject_untrainable_model_request(
             ),
         )
     if has_gguf:
-        raise _training_start_error(
-            400,
-            "training_local_model_gguf_only",
-            "GGUF-only local models are inference-only and cannot be trained.",
+        # The folder's default (largest complete) GGUF, as chat picks it; the scan hit only when that finds none.
+        search_path = str(path)
+        if not request.gguf_variant and detect_gguf_model(search_path) is None:
+            search_path = gguf_hit
+        return _gguf_training_preflight(
+            request, model_name, model_local_path, search_path = search_path
         )
     if metadata_error is not None:
         raise metadata_error
@@ -1765,6 +1859,27 @@ async def get_parallel_capabilities(current_subject: str = Depends(get_current_s
         return await asyncio.to_thread(parallel_plan.capabilities)
 
 
+def _plan_gguf_file(values: dict) -> Optional[str]:
+    """The GGUF /start would train for a GGUF selection (files already on this device, never a download), so the
+    plan sizes it as /start's plan does; None otherwise."""
+    name = values["model_name"]
+    if (values.get("model_format") or "").strip().lower() != "gguf" and not name.lower().endswith(
+        ".gguf"
+    ):
+        return None
+    from utils.models.gguf_training import resolve_training_gguf
+    from utils.paths import is_local_path
+
+    try:
+        # As /start: a client path counts only as a snapshot of this repo's cache.
+        local = (
+            None if is_local_path(name) else _repo_cache_path(name, values.get("model_local_path"))
+        )
+        return resolve_training_gguf(name, values.get("gguf_variant"), local)
+    except Exception:  # noqa: BLE001 -- unresolved plans as before, without a GGUF size
+        return None
+
+
 @router.post("/parallel/plan")
 async def plan_parallel_training(
     request: ParallelPlanRequest,
@@ -1775,6 +1890,7 @@ async def plan_parallel_training(
     """A refused mode comes back in `error`, not as a 400, so the Train page can show it inline."""
     from core.training import parallel_plan
     from models.inference import resolve_inventory_handle
+    from utils.models.model_config import shared_hub_model_info
 
     values = request.model_dump()
     values["drafter"] = (
@@ -1796,7 +1912,10 @@ async def plan_parallel_training(
                 _authorize_cache_fallback(name)
             except HTTPException:
                 sizing = {**values, "model_name": None}  # host-only plan, no model facts
-        return parallel_plan.plan_for_request(sizing, hf_token = token, inline_error = True)
+        if sizing["model_name"]:
+            sizing = {**sizing, "gguf_file": _plan_gguf_file(sizing)}
+        with shared_hub_model_info():
+            return parallel_plan.plan_for_request(sizing, hf_token = token, inline_error = True)
 
     return await asyncio.to_thread(_plan)
 
@@ -1896,6 +2015,7 @@ async def token_preview(
             "rows": rows,
             "text": request.text,
             "final_format": request.final_format,
+            "alpaca_serialization": request.alpaca_serialization,
             "dataset_name": request.dataset_name,
             "format_type": request.format_type,
             "custom_format_mapping": request.custom_format_mapping,
@@ -2262,6 +2382,9 @@ async def _admit_training_request(
         "local_datasets": request.local_datasets,
         "local_eval_datasets": request.local_eval_datasets,
         "format_type": request.format_type,
+        # A checkpoint created before native Alpaca used the legacy format even in Auto.
+        "prefer_native_alpaca": resume_run is None
+        or training_run_config(resume_run).get("prefer_native_alpaca", False),
         "subset": request.subset,
         "train_split": request.train_split,
         "dataset_streaming": request.dataset_streaming,
@@ -2285,6 +2408,7 @@ async def _admit_training_request(
         "warmup_ratio": request.warmup_ratio,
         "max_steps": request.max_steps,
         "save_steps": request.save_steps,
+        "save_total_limit": request.save_total_limit,
         "weight_decay": request.weight_decay,
         "max_grad_norm": request.max_grad_norm,
         "max_grad_value": request.max_grad_value,
@@ -2306,6 +2430,7 @@ async def _admit_training_request(
         "offload_vram_gb": request.offload_vram_gb,
         "offload_vram_gb_per_device": request.offload_vram_gb_per_device,
         "prefetch_depth": request.prefetch_depth,
+        "gguf_int8_base": request.gguf_int8_base,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
@@ -2333,6 +2458,7 @@ async def _admit_training_request(
         "require_exact_dataset_resource": resume_requires_exact_dataset,
         "require_validated_model_snapshot": cached_model_pin is not None,
         "adapter_base_pin": getattr(model_preflight, "adapter_base_pin", None),
+        "gguf_file": model_preflight.gguf_file,
         # A managed account never forwards remote code to the worker.
         "trust_remote_code": request.trust_remote_code and not managed_remote_code_refused(),
         "approved_remote_code_fingerprint": request.approved_remote_code_fingerprint,
@@ -2341,6 +2467,9 @@ async def _admit_training_request(
         "s3_config": request.s3_config.model_dump() if request.s3_config else None,
     }
     training_kwargs.update(resume_overrides)
+    if training_kwargs["gguf_file"]:
+        # gguf_packed trains on the GGUF's own packed blocks; there is no 4-bit load of it.
+        training_kwargs["load_in_4bit"] = False
 
     # Latest-sidecar models size and train 16-bit (same flip as chat load): 4-bit is disabled for brand-new
     # architectures, so VRAM checks must not underestimate a load the worker refuses.
@@ -2424,6 +2553,7 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "is_decision",
         "batch_members",
         "drafter",
+        "gguf_file",
     )
     values = {key: training_kwargs.get(key) for key in keys}
     values["batch_members"] = _PENDING_BATCH.get() is not None
@@ -3171,6 +3301,9 @@ def _build_training_status(
         details = details,
         parallel = getattr(backend, "parallel_plan", None) if exposes_owner_state else None,
         metric_history = metric_history,
+        memory_peaks = (
+            getattr(progress, "memory_peaks", None) if progress and exposes_owner_state else None
+        ),
     )
 
 
@@ -3361,6 +3494,7 @@ async def stream_training_progress(
                 grad_norm = grad_norm,
                 num_tokens = num_tokens,
                 eval_loss = eval_loss,
+                memory_peaks = getattr(progress, "memory_peaks", None) if progress else None,
             )
 
         def format_sse(
@@ -4048,7 +4182,7 @@ async def start_diffusion_training(
     from core.training.diffusion_train_common import training_precision_preflight_error
 
     _precision_reason = training_precision_preflight_error(
-        normalized_cfg.resolved_family, normalized_cfg.base_precision
+        normalized_cfg.resolved_family, normalized_cfg.base_precision, cfg = normalized_cfg
     )
     if _precision_reason:
         raise HTTPException(status_code = 400, detail = _precision_reason)
@@ -4342,21 +4476,22 @@ def _reserved_diffusion_dataset_names() -> frozenset[str]:
 
 
 def _resolve_dataset_caption(
-    folder: Path, image_path: Path, meta_captions: dict[str, str]
+    folder: Path,
+    image_path: Path,
+    meta_captions: dict[str, str],
+    sidecars: Optional[dict[tuple[str, str], list[str]]] = None,
 ) -> Optional[str]:
     """An empty sidecar still shadows metadata and yields no caption, so it must not count as captioned."""
     caption: Optional[str] = None
     sidecar_present = False
-    for ext in (".txt", ".caption"):
-        sidecar = image_path.with_suffix(ext)
-        if sidecar.is_file():
-            sidecar_present = True
-            try:
-                caption = sidecar.read_text(encoding = "utf-8").strip()
-            except (OSError, UnicodeError):
-                # Unreadable sidecar is the EMPTY TOMBSTONE, not absent: reading it as absent shows a stale caption.
-                caption = ""
-            break
+    sidecar = find_caption_sidecar(image_path, sidecars)
+    if sidecar is not None:
+        sidecar_present = True
+        try:
+            caption = sidecar.read_text(encoding = "utf-8").strip()
+        except (OSError, UnicodeError):
+            # Unreadable sidecar is the EMPTY TOMBSTONE, not absent: reading it as absent shows a stale caption.
+            caption = ""
     if not sidecar_present:
         try:
             rel = image_path.relative_to(folder).as_posix()
@@ -4402,6 +4537,7 @@ def _import_response(
 def _diffusion_dataset_summary(folder: Path) -> DiffusionDatasetSummary:
     # Captioned only when it resolves to a NON-EMPTY caption (sidecar over metadata), as the trainer.
     meta_captions = _load_metadata_captions(folder)
+    sidecars = caption_sidecar_index(folder)
     images = clips = captions = 0
     for f in drop_appledouble_metadata(list(folder.iterdir())):
         if not f.is_file():
@@ -4413,7 +4549,7 @@ def _diffusion_dataset_summary(folder: Path) -> DiffusionDatasetSummary:
             clips += 1
         else:
             continue
-        if _resolve_dataset_caption(folder, f, meta_captions):
+        if _resolve_dataset_caption(folder, f, meta_captions, sidecars):
             captions += 1
     return DiffusionDatasetSummary(
         name = folder.name,
@@ -4754,7 +4890,9 @@ def _store_diffusion_dataset_upload(
         existing_media_by_stem_cf: Optional[dict] = None
         for f in files:
             # Path.name does not split on a backslash on POSIX, so fold them first.
-            filename = Path((f.filename or "").replace("\\", "/")).name.strip().replace("\x00", "")
+            filename = canonical_caption_file_name(
+                Path((f.filename or "").replace("\\", "/")).name.strip().replace("\x00", "")
+            )
             ext = Path(filename).suffix.lower()
             if not filename or ".." in filename or ext not in allowed:
                 exts = ", ".join(sorted(allowed))
@@ -5020,10 +5158,7 @@ def _load_metadata_captions(folder: Path) -> dict[str, str]:
     import json
 
     out: dict[str, str] = {}
-    for meta_name in ("metadata.jsonl", "captions.jsonl"):
-        meta_path = folder / meta_name
-        if not meta_path.is_file():
-            continue
+    for meta_path in metadata_caption_files(folder):
         # Tolerate a bad upload (invalid UTF-8, or non-object JSON): skip the record so these endpoints do not 500.
         # split("\n"), not splitlines(): JSON keeps U+2028, U+2029 and U+0085 raw inside a string.
         try:
@@ -5082,24 +5217,25 @@ def _dataset_image_size(image_path: Path, info: Optional[os.stat_result]) -> tup
 
 
 def _image_record(
-    folder: Path, image_path: Path, meta_captions: dict[str, str]
+    folder: Path,
+    image_path: Path,
+    meta_captions: dict[str, str],
+    sidecars: Optional[dict[tuple[str, str], list[str]]] = None,
 ) -> DiffusionDatasetImageRecord:
     """A sidecar beats metadata or captions rows: it is the user's explicit edit from the labeling grid."""
     caption: Optional[str] = None
     source = "none"
     sidecar_present = False
-    for ext in (".txt", ".caption"):
-        sidecar = image_path.with_suffix(ext)
-        if sidecar.is_file():
-            sidecar_present = True
-            try:
-                caption = sidecar.read_text(encoding = "utf-8").strip()
-                source = "sidecar"
-            except (OSError, UnicodeError):
-                # UnicodeDecodeError is a ValueError, not OSError; the trainer treats any sidecar as a tombstone.
-                caption = None
-                source = "sidecar"
-            break
+    sidecar = find_caption_sidecar(image_path, sidecars)
+    if sidecar is not None:
+        sidecar_present = True
+        try:
+            caption = sidecar.read_text(encoding = "utf-8").strip()
+            source = "sidecar"
+        except (OSError, UnicodeError):
+            # UnicodeDecodeError is a ValueError, not OSError; the trainer treats any sidecar as a tombstone.
+            caption = None
+            source = "sidecar"
     if caption is None and not sidecar_present:
         # Basename first, then the relative posix path: discover_image_caption_pairs order.
         meta = meta_captions.get(image_path.name)
@@ -5146,10 +5282,11 @@ async def list_diffusion_dataset_images(
 
     def scan() -> DiffusionDatasetImagesResponse:
         meta = _load_metadata_captions(folder)
+        sidecars = caption_sidecar_index(folder)
         records: list[DiffusionDatasetImageRecord] = []
         for p in drop_appledouble_metadata(sorted(folder.iterdir())):
             if p.is_file() and p.suffix.lower() in _DIFFUSION_DATASET_MEDIA_EXTS:
-                records.append(_image_record(folder, p, meta))
+                records.append(_image_record(folder, p, meta, sidecars))
         return DiffusionDatasetImagesResponse(name = folder.name, path = str(folder), images = records)
 
     return await asyncio.to_thread(scan)
@@ -5228,9 +5365,11 @@ async def set_diffusion_dataset_caption(
 
     def write() -> DiffusionDatasetImageRecord:
         sidecar = image_path.with_suffix(".txt")
+        stale = [p for p in caption_sidecars(image_path) if p != sidecar]
         if caption:
             sidecar.write_text(caption, encoding = "utf-8")
-            image_path.with_suffix(".caption").unlink(missing_ok = True)
+            for p in stale:
+                p.unlink(missing_ok = True)
             return _image_record(folder, image_path, _load_metadata_captions(folder))
         # Write an EMPTY sidecar (tombstone): unlinking would resurface the metadata caption.
         meta = _load_metadata_captions(folder)
@@ -5242,7 +5381,8 @@ async def set_diffusion_dataset_caption(
             sidecar.write_text("", encoding = "utf-8")
         else:
             sidecar.unlink(missing_ok = True)
-        image_path.with_suffix(".caption").unlink(missing_ok = True)
+        for p in stale:
+            p.unlink(missing_ok = True)
         return _image_record(folder, image_path, meta)
 
     return await asyncio.to_thread(write)
@@ -5285,8 +5425,8 @@ async def delete_diffusion_dataset_image(
             for p in folder.iterdir()
         )
         if not stem_still_used:
-            for ext in (".txt", ".caption"):
-                image_path.with_suffix(ext).unlink(missing_ok = True)
+            for sidecar in caption_sidecars(image_path):
+                sidecar.unlink(missing_ok = True)
         thumbs_dir = folder / _THUMBS_DIRNAME
         if thumbs_dir.is_dir():
             # Thumbs keyed on full filename; escape it so glob metacharacters cannot match siblings.

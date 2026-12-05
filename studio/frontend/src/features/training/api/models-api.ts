@@ -27,6 +27,7 @@ interface BackendTrainingDefaults {
   warmup_ratio?: number;
   max_steps?: number;
   save_steps?: number;
+  save_total_limit?: number;
   eval_steps?: number;
   early_stopping_patience?: number;
   /** Drafter training block (same shape as the start request's `drafter`). */
@@ -37,6 +38,7 @@ interface BackendTrainingDefaults {
   offload_vram_gb?: number | null;
   offload_vram_gb_per_device?: Record<string, number | null> | (number | null)[] | null;
   prefetch_depth?: number | "auto";
+  gguf_int8_base?: string;
   vision_image_size?: number | string | null;
   packing?: boolean;
   train_on_completions?: boolean;
@@ -97,6 +99,9 @@ export interface ModelConfigResponse {
   model_type?: "text" | "vision" | "audio" | "embeddings" | "decision" | null;
   max_position_embeddings?: number | null;
   model_size_bytes?: number | null;
+  bnb_4bit?: boolean;
+  training_gguf_file?: string | null;
+  training_gguf_quant?: string | null;
 }
 
 // laya: a Laya checkpoint. clef: Cloudflare Clef. llm: a text or vision LLM trained with a Clef decision head.

@@ -63,16 +63,20 @@ def _compiling():
 
 
 def _xformers_runs_on_device(device = "cuda", supports_bf16 = None) -> bool:
-    """One tiny attention forward; True iff the xformers kernel actually runs here."""
+    """One tiny attention forward + backward; True iff both xformers kernels actually run here.
+    A build can ship the forward kernel for a card but not the backward one, which would pass a
+    forward-only probe and then fail on the first training step."""
     try:
-        # Pre-Ampere GPUs (sm < 80: Turing/Volta) have no bfloat16 attention kernel but run xformers fine in
-        # float16, so pick the dtype the device supports.
+        # Pre-Ampere (sm < 80) has no bfloat16 attention kernel but runs xformers in float16.
         if supports_bf16 is None:
             supports_bf16 = SUPPORTS_BFLOAT16
         dtype = torch.bfloat16 if supports_bf16 else torch.float16
-        q = torch.zeros((1, 8, 1, 64), device = device, dtype = dtype)
-        attn_bias = xformers.attn_bias.BlockDiagonalCausalMask.from_seqlens([8])
-        xformers_attention(q, q, q, attn_bias = attn_bias)
+        # The lazy per-device probe can run during generation, so force autograd on here.
+        with torch.inference_mode(False), torch.enable_grad():
+            q = torch.zeros((1, 8, 1, 64), device = device, dtype = dtype, requires_grad = True)
+            attn_bias = xformers.attn_bias.BlockDiagonalCausalMask.from_seqlens([8])
+            out = xformers_attention(q, q, q, attn_bias = attn_bias)
+            out.backward(torch.ones_like(out))
         # Launches are async, so synchronize or a deferred kernel failure escapes this probe.
         torch.cuda.synchronize(device)
         return True
@@ -90,7 +94,7 @@ def _xformers_disabled_for_capability(
     fa3_enabled = _xformers_fa3_enabled,
 ) -> bool:
     # At sm_120 (RTX 50-series) xformers' cutlass op is capability-rejected (it caps at sm_90) and its
-    # flash-2 op runs only if the build ships an sm_120 kernel, so run one real forward to decide.
+    # flash-2 op runs only if the build ships an sm_120 kernel, so run one real forward + backward to decide.
     # On sm_90 FA3 is off only for builds without sm_90a (_utils), which may also ship no sm_90 kernel
     # at all (conda-forge xformers >= 0.0.33), so probe those too; elsewhere xformers works.
     if capability[0] >= 12 or (tuple(capability) == (9, 0) and not fa3_enabled()):
@@ -125,6 +129,17 @@ def scaled_dot_product_attention(*args, **kwargs):
 
 # ROCm: AOTriton kernels that failed rocm_sdpa_check on a device are kept out of every SDPA call here.
 _ROCM_SDPA_GUARD = torch.version.hip is not None
+
+
+def _rocm_training_contiguous(Q: Tensor, K: Tensor, V: Tensor):
+    """ROCm: AOTriton's flash backward is slow on strided views, so copy only for calls that will backward."""
+    if (
+        _ROCM_SDPA_GUARD
+        and torch.is_grad_enabled()
+        and (Q.requires_grad or K.requires_grad or V.requires_grad)
+    ):
+        return Q.contiguous(), K.contiguous(), V.contiguous()
+    return Q, K, V
 
 
 def _avoids_cudnn(Q, training):
@@ -284,8 +299,7 @@ def _cudnn_length_bucketed_sdpa(
     is_causal = False,
     **kwargs,
 ):
-    # Always pad by 1..bucket rows and slice: a zero pad specialises under dynamo (a recompile when the
-    # length becomes a bucket multiple), so an exact multiple carries one spare bucket instead.
+    # Pad 1..bucket rows, never 0 (dynamo specialises it); exact multiples get a spare bucket.
     q_len = Q.shape[-2]
     pad = _CUDNN_LENGTH_BUCKET - q_len % _CUDNN_LENGTH_BUCKET
     Q, K, V = (F.pad(x, (0, 0, 0, pad)) for x in (Q, K, V))
@@ -445,8 +459,7 @@ def decode_scaled_dot_product_attention(query, key, value, *args, **kwargs):
             )
         )  # fmt: skip
     ):
-        # Only the caller's own non-cuDNN backends (sdpa_kernel([MATH]) stays math); a cuDNN-only
-        # policy is left as is.
+        # Caller's non-cuDNN backends are kept (MATH stays math); cuDNN-only is left as is.
         backends = _CUDNN_FREE_BACKENDS[_cudnn_free_index()]
         if backends is not None:
             with _sdpa_kernel(backends):
@@ -471,8 +484,7 @@ decode_scaled_dot_product_attention.__doc__ = (
 ) + decode_scaled_dot_product_attention.__doc__
 
 
-# Mixed-generation hosts only (e.g. sm_86 + sm_75): the backend is re-checked against Q's device, since a
-# device-0 verdict is wrong for layers a device_map places on another card.
+# Mixed-generation hosts: re-check per Q's device; device 0's verdict is wrong for other cards.
 _DEVICE_BACKENDS = _per_device_backends(_visible_capabilities())
 # Read at import so a traced call only indexes a tuple.
 _XFORMERS_FP32_UNSUPPORTED_BY_INDEX = tuple(c[0] >= 10 for c in _visible_capabilities())
@@ -874,8 +886,7 @@ def _sdpa_gqa_choices(
     causal = is_causal and not has_mask
 
     def probe(key, **kwargs):
-        # Each on its own: torch raises when no enabled backend fits, and a GQA call nothing
-        # takes must still learn whether the expanded call would run.
+        # Probe separately: torch raises if no backend fits; GQA then needs the expanded probe.
         try:
             with torch.set_grad_enabled(needs_grad):
                 return int(
@@ -1160,7 +1171,7 @@ def _sdpa_packed_segments(
             kwargs["enable_gqa"] = True
         K_run, V_run = kv(gqa)
         out = (_training_sdpa if training else _inference_sdpa)(
-            Q_run, split(K_run), split(V_run), **kwargs
+            *_rocm_training_contiguous(Q_run, split(K_run), split(V_run)), **kwargs
         )
         outs.append(out.transpose(1, 2).flatten(0, 1))
         start, i = end, j
@@ -1189,8 +1200,7 @@ SDPA = "sdpa"
 XFORMERS_BLOCK_DIAG_CLS = xformers.attn_bias.BlockDiagonalCausalMask if HAS_XFORMERS else None
 
 
-# flash-attn 2 varlen backward indexes dq_accum with int32: at 2**31 elements it faults and poisons
-# the CUDA context. Forward-only never allocates it.
+# flash-attn 2 varlen backward: int32 dq_accum at 2**31 elements poisons CUDA; forward safe.
 _INT32_ELEMENTS = 2**31
 _VARLEN_INT32_GUARD_DISABLED = os.environ.get(
     "UNSLOTH_DISABLE_VARLEN_INT32_GUARD", "0"
@@ -1201,6 +1211,21 @@ _VARLEN_INT32_GUARD_DISABLED = os.environ.get(
     "on",
 )
 _VARLEN_INT32_WARNED = [False]
+# Kill switch: an overflowing flash varlen row reverts to the SDPA reroute (softcap: the error).
+_VARLEN_INT32_SPLIT_DISABLED = os.environ.get(
+    "UNSLOTH_DISABLE_VARLEN_INT32_SPLIT", "0"
+).lower() in ("1", "true", "yes", "on")
+VARLEN_INT32_SPLIT_STATS = {"split": 0}
+
+
+def _varlen_int32_groups(seq_info, total_q: int, n_heads: int, head_dim: int):
+    """Whole-document groups (pad tail included, as in cover_padded_cu_seqlens) each under the int32
+    limit; None when one document alone overflows."""
+    from .hf_packed_attention import _int32_safe_groups
+    from .packing import _host_segment_lengths, _with_padding_segment
+
+    lengths = _with_padding_segment(_host_segment_lengths(seq_info[0]), total_q)
+    return _int32_safe_groups(lengths, n_heads, head_dim)
 
 
 def _varlen_backward_dq_accum_elements(
@@ -1764,8 +1789,7 @@ def _run_attention_as(traced, config, context, Q, K, V):
 
 
 def _auto_saves_attention(config, context) -> bool:
-    # Automatic mode (unsloth_zoo decides the GPU and the memory budget): only long, unpacked SDPA
-    # calls, where the saved recompute was measured faster; a plain shape check otherwise, no graph break.
+    # Auto (unsloth_zoo): only long unpacked SDPA calls, measured faster; else no graph break.
     return (
         context.q_len >= _SAVE_ATTENTION_MIN_SEQ
         and config.backend == SDPA
@@ -1801,17 +1825,15 @@ def _saved_attention_frames_possible() -> bool:
 
 
 def _may_cross_into_saved_attention() -> bool:
-    # Eager code, Unsloth's own blocks and a compile that may graph break all cross compiler.disable,
-    # so both checkpoint passes route alike even when only one is traced (zoo matches replay calls by
-    # position). Only a compile where a graph break is fatal stays in the graph.
+    # Eager code, Unsloth blocks, breakable compiles cross compiler.disable so both checkpoint
+    # passes route alike (zoo matches replays by position); only fatal-break compiles stay in graph.
     if not torch.compiler.is_compiling() or _in_unsloth_compiled_region():
         return True
     return not _graph_break_is_fatal()
 
 
 def _in_unsloth_compiled_region() -> bool:
-    # Unsloth's own per-layer compile (fullgraph=False, a graph break is legal); not set when the block
-    # is inlined into a user's torch.compile, which may be fullgraph=True.
+    # Own compile: fullgraph=False; unset if inlined in user's compile (may be fullgraph=True).
     flag = getattr(sys.modules.get("unsloth.models._block_compile"), "_IN_COMPILED_REGION", None)
     return bool(flag) and bool(flag[0])
 
@@ -1842,8 +1864,7 @@ def _explicit_saves_attention() -> bool:
         sys.modules.get("unsloth_zoo.saved_attention"), "saved_attention_skip_slot", None
     )
     if skip_slot is None:
-        # An older zoo: ROCm keeps nothing, so no pass can consume another call's entry; other builds
-        # route every call as before.
+        # Old zoo (no skip slot): ROCm keeps nothing to consume; other builds route as before.
         return not _ROCM_SDPA_GUARD
     if not _saved_attention_active():
         return False
@@ -1909,8 +1930,7 @@ _saved_attention_active = getattr(
 def _run_attention(
     *, config: AttentionConfig, context: AttentionContext, Q: Tensor, K: Tensor, V: Tensor
 ) -> Tensor:
-    # PrefixGrouper shared-prefix attention (GRPO dedup): Q/K/V here are [bsz, H, T, D] while the kernel
-    # takes and returns [1, T, H, D], matching the other backends.
+    # PrefixGrouper: kernel in/out [1, T, H, D] like other backends; Q/K/V are [bsz, H, T, D].
     if context.prefix_seg_info is not None:
         flex_shared_prefix_attention = _flex_shared_prefix_attention
         if flex_shared_prefix_attention is None:
@@ -1960,10 +1980,10 @@ def _run_attention(
     ):
         backend = SDPA
 
+    int32_groups = None
     # Both varlen backends hit the flash-attn 2 backward kernel, so guard both.
     if backend in (FLASH_VARLEN, XFORMERS) and not _VARLEN_INT32_GUARD_DISABLED:
-        # LoRA q/k/v yield a grad-requiring Q from frozen inputs; checkpointing's first forward runs under
-        # no_grad, so tensors alone would pick a different backend per pass.
+        # Checkpoint's no_grad pass and LoRA's grad-requiring Q would pick different backends.
         will_backward = context.requires_grad or (
             torch.is_grad_enabled() and (Q.requires_grad or K.requires_grad or V.requires_grad)
         )
@@ -1977,9 +1997,14 @@ def _run_attention(
                 else context.bsz
             )
             if _varlen_backward_overflows_int32(n_seqs, total_q, context.n_heads, context.head_dim):
+                # Documents are independent: flash on groups of them stays under the limit, exactly.
+                if backend == FLASH_VARLEN and not _VARLEN_INT32_SPLIT_DISABLED:
+                    int32_groups = _varlen_int32_groups(
+                        context.seq_info, total_q, context.n_heads, context.head_dim
+                    )
                 # SDPA cannot apply logit softcapping, so rerouting Gemma 2 would train on wrong logits.
                 softcap = _configured_softcap(config)
-                if softcap:
+                if int32_groups is None and softcap:
                     raise RuntimeError(
                         f"Unsloth: A packed row holds {n_seqs} documents over {total_q} "
                         f"tokens, so the {backend} backward kernel would index a "
@@ -1992,15 +2017,16 @@ def _run_attention(
                         "Pack fewer documents per row: lower the packing length, or filter "
                         "out very short documents so one row cannot collect thousands of them."
                     )
-                _warn_varlen_int32_overflow_once(
-                    backend,
-                    n_seqs,
-                    total_q,
-                    _varlen_backward_dq_accum_elements(
-                        n_seqs, total_q, context.n_heads, context.head_dim
-                    ),
-                )
-                backend = SDPA
+                elif int32_groups is None:
+                    _warn_varlen_int32_overflow_once(
+                        backend,
+                        n_seqs,
+                        total_q,
+                        _varlen_backward_dq_accum_elements(
+                            n_seqs, total_q, context.n_heads, context.head_dim
+                        ),
+                    )
+                    backend = SDPA
 
     # Traced xformers bias objects break the graph per layer: plain causal calls take SDPA.
     xformers_rerouted = False
@@ -2086,6 +2112,25 @@ def _run_attention(
         K_f = K.transpose(1, 2).reshape(bsz * q_len, config.n_kv_heads, head_dim)
         V_f = V.transpose(1, 2).reshape(bsz * q_len, config.n_kv_heads, head_dim)
         cu_seqlens, max_seqlen = cover_padded_cu_seqlens(context.seq_info, bsz * q_len)
+        if int32_groups is not None:
+            outs = []
+            for first, end, start, stop, longest in int32_groups:
+                cu = cu_seqlens[first : end + 1] - start
+                rows = slice(start, stop)
+                outs.append(
+                    flash_attn_varlen_func(
+                        Q_f[rows],
+                        K_f[rows],
+                        V_f[rows],
+                        cu,
+                        cu,
+                        longest,
+                        longest,
+                        **flash_varlen_kwargs,
+                    )
+                )
+            VARLEN_INT32_SPLIT_STATS["split"] += 1
+            return torch.cat(outs, dim = 0).view(bsz, q_len, n_heads, head_dim)
         return flash_attn_varlen_func(
             Q_f,
             K_f,
@@ -2236,8 +2281,7 @@ def _run_attention(
         else:
             q_len_local = Q.shape[-2]
             k_len_local = K.shape[-2]
-            # The queries are the last q_len of the context's kv_seq_len filled keys. K can have more
-            # columns than that (a preallocated cache), so K's last q_len columns are not their positions.
+            # Queries are the last q_len filled keys; K may have spare preallocated columns.
             filled = context.kv_seq_len
             q_offset_local = (
                 filled - q_len_local
@@ -2286,8 +2330,7 @@ def _run_attention(
                 # Avoid NaNs from fully-masked rows, common with left padding.
                 if local_mask.dtype == torch.bool:
                     if context.is_causal:
-                        # Causal: the row attends to its own key only. Every key would let a left pad
-                        # query, whose logits predict the first real token, read that token and later ones.
+                        # Causal: own key only, so left-pad queries cannot read real tokens.
                         if local_mask.shape[-2] != q_len_local:
                             local_mask = local_mask.expand(
                                 *local_mask.shape[:-2], q_len_local, local_mask.shape[-1]
@@ -2355,7 +2398,9 @@ def _run_attention(
         if use_sdpa_gqa:
             kwargs.setdefault("enable_gqa", True)
             with ring_kernels:
-                out = (_rerouted_sdpa if xformers_rerouted else sdpa)(Q, K, V, **kwargs)
+                out = (_rerouted_sdpa if xformers_rerouted else sdpa)(
+                    *_rocm_training_contiguous(Q, K, V), **kwargs
+                )
             out = out.transpose(1, 2)
             return out if cp_out_dtype is None else out.to(cp_out_dtype)
 

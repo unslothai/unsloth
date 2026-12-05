@@ -41,6 +41,15 @@ def _inkling2(monkeypatch):
     unsloth_utils.lora_relative_to_original_base = contextlib.nullcontext
     unsloth_save = types.ModuleType("unsloth.save")
     unsloth_save._refuse_private_push_to_public_repo = lambda *a, **kw: None
+    import unsloth_zoo.saving_utils
+
+    if not hasattr(unsloth_zoo.saving_utils, "_shard_name_stays_inside"):
+        monkeypatch.setattr(
+            unsloth_zoo.saving_utils,
+            "_shard_name_stays_inside",
+            lambda filename: True,
+            raising = False,
+        )
     monkeypatch.setitem(sys.modules, "unsloth", unsloth_pkg)
     monkeypatch.setitem(sys.modules, "unsloth.models", unsloth_models)
     monkeypatch.setitem(sys.modules, "unsloth.models._utils", unsloth_utils)

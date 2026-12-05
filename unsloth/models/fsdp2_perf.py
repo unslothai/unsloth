@@ -31,6 +31,38 @@ def _env_tristate(name):
     return None
 
 
+def _float8_stored_bytes(p):
+    """Codes + scales bytes of a torchao Float8Tensor (its element_size() is 2x the real bytes); else None."""
+    local = getattr(p, "_local_tensor", p)
+    qdata = getattr(local, "qdata", None)
+    if (
+        not isinstance(qdata, torch.Tensor)
+        or qdata.element_size() != 1
+        or local.element_size() == 1
+    ):
+        return None
+    if not any(c.__name__ == "Float8Tensor" for c in type(local).__mro__):
+        return None
+    scale = getattr(local, "scale", None)
+    total = qdata.numel()
+    if isinstance(scale, torch.Tensor):
+        total += scale.numel() * scale.element_size()
+    return total
+
+
+_FLOAT8_DTYPES = frozenset(
+    getattr(torch, name)
+    for name in (
+        "float8_e4m3fn",
+        "float8_e4m3fnuz",
+        "float8_e5m2",
+        "float8_e5m2fnuz",
+        "float8_e8m0fnu",
+    )
+    if hasattr(torch, name)
+)
+
+
 def _param_bytes(params, dtype = None):
     total = 0
     seen = set()
@@ -38,7 +70,10 @@ def _param_bytes(params, dtype = None):
         if id(p) in seen:
             continue
         seen.add(id(p))
-        # bitsandbytes Params4bit keeps its packed storage: count what is really resident.
+        stored = _float8_stored_bytes(p)
+        if stored is not None:
+            total += stored
+            continue
         size = dtype.itemsize if dtype is not None and p.is_floating_point() else p.element_size()
         total += p.numel() * size
     return total
@@ -71,7 +106,6 @@ def _device_free_bytes(device = None):
 
 
 def _resident_bytes(params, device):
-    """Bytes of `params` already stored on `device`."""
     if device is None:
         return 0
     target = torch.device(device)
@@ -148,8 +182,7 @@ def plan_fsdp2_layout(
     except ValueError:
         free_fraction = default_free_fraction
     model_bytes = layout.frozen_bytes + layout.trainable_bytes
-    # Fits = the whole model uses at most a fraction of one device; CPU offload keeps the sharded
-    # layout.
+    # Fits: the model uses at most a fraction of one device; CPU offload keeps sharded layout.
     forced = os.environ.get("UNSLOTH_FSDP2_LAYOUT", "auto").strip().lower()
     if fits is None and forced in ("fit", "sharded"):
         fits = forced == "fit"
@@ -242,8 +275,7 @@ def apply_fsdp2_prefetch(
     forward_depth = 1,
     backward_depth = 1,
 ):
-    """Explicit prefetch: forward gathers blocks i+1..i+forward_depth while i runs, backward gathers
-    i-1..i-backward_depth (NeMo Automodel defaults to forward 1 / backward 2)."""
+    """Prefetch i+1..i+forward_depth ahead, i-1..i-backward_depth behind (NeMo defaults 1 / 2)."""
     units = [u for u in units if hasattr(u, "set_modules_to_forward_prefetch")]
     for i, unit in enumerate(units):
         ahead = units[i + 1 : i + 1 + forward_depth]
@@ -294,6 +326,189 @@ def _skip_forward_prefetch_in_backward(unit, ahead):
     unit._unsloth_recompute_prefetch_hooked = True
 
 
+# Explicit prefetch depth of the sharded layout's current-stream gathers (fsdp2_native, untied frozen io tables
+# kept whole): two units ahead in forward and behind in backward. 2x T4, Qwen3-8B 16-bit LoRA, GA 4: 21.0 s/step
+# at one, 19.4 at two (+0.36 GiB peak).
+SHARDED_PREFETCH_DEPTH = 2
+
+
+def sharded_prefetch_depths():
+    """(forward, backward) depths for the sharded layout's explicit prefetch: UNSLOTH_FSDP2_PREFETCH_FWD / _BWD,
+    else SHARDED_PREFETCH_DEPTH (1 restores one ahead / behind)."""
+    return (
+        _env_int("UNSLOTH_FSDP2_PREFETCH_FWD", SHARDED_PREFETCH_DEPTH),
+        _env_int("UNSLOTH_FSDP2_PREFETCH_BWD", SHARDED_PREFETCH_DEPTH),
+    )
+
+
+def _offload_budget_bytes(device, params):
+    free = _device_free_bytes(device)
+    if free is None:
+        return None
+    try:
+        fraction = float(os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION", "0.6"))
+    except ValueError:
+        fraction = 0.6
+    return int(fraction * (free + _resident_bytes(params, device)))
+
+
+def _static_bytes(
+    params,
+    world,
+    state_bytes = None,
+):
+    total = 0
+    for p in params:
+        stored = None if p.requires_grad else _float8_stored_bytes(p)
+        if stored is not None:
+            total += stored
+            continue
+        size = p.element_size()
+        if p.requires_grad:
+            total += p.numel() * (2 * size + (8 if state_bytes is None else state_bytes(p)))
+        else:
+            total += p.numel() * size
+    return total / max(1, world)
+
+
+# bnb 8-bit AdamW: two uint8 moments, each with an fp32 absmax per 256-element block.
+# nn.Embedding (Trainer's 32-bit override) and params under 4096 keep fp32 moments.
+_BNB_8BIT_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit")
+_BNB_8BIT_STATE_BYTES = 2 + 2 * 4 / 256
+_BNB_MIN_8BIT_SIZE = 4096
+
+
+def _state_size_module():
+    """unsloth/optimizers/state_size.py by path: this module is also loaded without the unsloth package."""
+    import importlib.util
+    import sys
+
+    key = "_unsloth_fsdp2_perf_state_size"
+    module = sys.modules.get(key)
+    if module is None:
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "optimizers",
+            "state_size.py",
+        )
+        spec = importlib.util.spec_from_file_location(key, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[key] = module
+    return module
+
+
+def optimizer_state_bytes(
+    model,
+    optim,
+    world = 1,
+):
+    flag = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "1").strip().lower()
+    if optim is None or flag in ("0", "false", "no", "off"):
+        return None
+    name = str(getattr(optim, "value", optim)).strip().lower()
+    if name not in _BNB_8BIT_OPTIMS:
+        # torchao low-bit / Unsloth optimizers; None keeps the float32 AdamW charge. _static_bytes multiplies by
+        # numel, so turn state_size's per-weight total into bytes per element.
+        total = _state_size_module().state_bytes_fn(name, model, world = world)
+        if total is None:
+            return None
+        return lambda p: total(p) / max(1, p.numel())
+    fp32 = {
+        id(p)
+        for m in model.modules()
+        if isinstance(m, torch.nn.Embedding)
+        for p in m.parameters(recurse = False)
+    }
+
+    def state_bytes(p):
+        if id(p) in fp32 or p.numel() < _BNB_MIN_8BIT_SIZE:
+            return 8
+        return _BNB_8BIT_STATE_BYTES
+
+    return state_bytes
+
+
+def plan_cpu_offload_units(unit_bytes, fixed_bytes, budget):
+    on_gpu = sum(unit_bytes)
+    for n in range(len(unit_bytes) + 1):
+        if fixed_bytes + on_gpu <= budget:
+            return n
+        if n < len(unit_bytes):
+            on_gpu -= unit_bytes[len(unit_bytes) - 1 - n]
+    return None
+
+
+def auto_cpu_offload_units(
+    model,
+    units,
+    layout,
+    ignored,
+    device,
+    world,
+    param_dtype = None,
+    agree = None,
+    unit_reshard_after_forward = None,
+    prefetch = (0, 0),
+    on_cpu = (),
+    optim = None,
+):
+    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
+    ignored = set(ignored or ())
+    targets = []
+    for unit in [] if layout.root_only else units:
+        own = ignored | (unit_ignored_params(unit, layout) or set())
+        params = [p for p in unit.parameters() if p not in own]
+        if params:
+            targets.append((unit, params))
+    in_units = {id(p) for _, params in targets for p in params}
+    skip = in_units | set(on_cpu)
+    rest = [p for p in model.parameters() if id(p) not in skip]
+    whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
+    sharded = [p for p in rest if not whole(p)]
+    replicated = [p for p in rest if whole(p)]
+    state = optimizer_state_bytes(model, optim, world)
+    whole_state = optimizer_state_bytes(model, optim) if world > 1 else state
+    fixed = _static_bytes(sharded, world, state) + _static_bytes(replicated, 1, whole_state)
+    gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
+
+    def gathered(params):
+        # Packed uint8 / float8 codes gather uncast (fsdp2_qlora's init_dtype_attrs).
+        return sum(
+            _float8_stored_bytes(p)
+            or p.numel()
+            * (
+                gather_size
+                if p.is_floating_point() and p.dtype not in _FLOAT8_DTYPES
+                else p.element_size()
+            )
+            for p in params
+        )
+
+    fixed += gathered(sharded)
+    # Mirrors shard_model_layout: root and kept units (offloaded too) stay gathered; resharded peak: (1 + depth) units.
+    kept, resharded = [], []
+    for i, (unit, params) in enumerate(targets):
+        reshard = layout.reshard_after_forward
+        if unit_reshard_after_forward is not None:
+            chosen = unit_reshard_after_forward(i, unit)
+            reshard = reshard if chosen is None else chosen
+        (resharded if reshard is True else kept).append(gathered(params))
+    depth = max(*prefetch, *sharded_prefetch_depths())
+    fixed += sum(kept) + (1 + depth) * max(resharded, default = 0)
+    budget = _offload_budget_bytes(device, list(model.parameters()))
+    n = None
+    if budget is not None:
+        n = plan_cpu_offload_units(
+            [_static_bytes(params, world, state) for _, params in targets], fixed, budget
+        )
+    encoded = len(targets) + 1 if n is None else n
+    if agree is not None:
+        encoded = agree(encoded)
+    n = None if encoded > len(targets) else encoded
+    return n, len(targets), budget
+
+
 def _env_int(name, default):
     try:
         return max(1, int(os.environ.get(name, default)))
@@ -316,6 +531,7 @@ def shard_model_layout(
     forward_prefetch = 0,
     backward_prefetch = 0,
     shard_kwargs = None,
+    offload_units = None,
 ):
     """fully_shard each unit then the root following `layout`. Returns the units that were wrapped.
 
@@ -348,8 +564,15 @@ def shard_model_layout(
             own = own | {p for p in module.parameters() if p in extra_ignored}
         return own or None
 
-    def _wrap(module, reshard, ignored):
+    def _wrap(
+        module,
+        reshard,
+        ignored,
+        offload = True,
+    ):
         kw = dict(kwargs)
+        if not offload:
+            kw.pop("offload_policy", None)
         if ignored:
             kw["ignored_params"] = ignored
         fully_shard_fn(module, reshard_after_forward = reshard, **kw)
@@ -362,19 +585,21 @@ def shard_model_layout(
             targets.append((unit, ignored))
     wrapped = []
     last = len(targets) - 1
+    partial = offload_policy is not None and offload_units is not None
+    first_offloaded = len(targets) - max(0, int(offload_units)) if partial else 0
     for i, (unit, ignored) in enumerate(targets):
         reshard = reshard_last_block if i == last else layout.reshard_after_forward
         if unit_reshard_after_forward is not None:
             chosen = unit_reshard_after_forward(i, unit)
             reshard = reshard if chosen is None else chosen
-        _wrap(unit, reshard, ignored)
+        _wrap(unit, reshard, ignored, offload = i >= first_offloaded)
         wrapped.append(unit)
     for unit in [] if layout.root_only else extra_units:
         ignored = _ignored(unit)
         if _has_managed_params(unit, ignored):
-            _wrap(unit, layout.reshard_after_forward, ignored)
+            _wrap(unit, layout.reshard_after_forward, ignored, offload = not partial)
     # The root holds embeddings / final norm / lm_head; it is used again first in backward.
-    _wrap(model, False, _ignored(model))
+    _wrap(model, False, _ignored(model), offload = not partial)
     if len(wrapped) > 1:
         if forward_prefetch > 0 or backward_prefetch > 0:
             apply_fsdp2_prefetch(wrapped, forward_prefetch, backward_prefetch)

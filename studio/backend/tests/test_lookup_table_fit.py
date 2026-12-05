@@ -389,11 +389,22 @@ def test_a_stale_spelling_from_another_build_is_not_the_users_choice(
     assert _lazy_values(_flash_next_launch(tmp_path)[1]) == ["off"]
 
 
-def test_the_resident_table_is_charged_once_in_the_load_mode_fit(tmp_path, _moe_cache_host):
+def test_the_resident_table_is_charged_once_in_the_load_mode_fit(
+    tmp_path, _moe_cache_host, monkeypatch
+):
     """After the resident verdict the table moves from the pooled weights to host-only RAM."""
+    # Without the MoE cache: with it the table is read lazily so RAM can pin the experts.
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
     _backend, cmd = _flash_next_launch(tmp_path, ram_gib = 72)
     assert _lazy_values(cmd) == ["off"], cmd
     assert _arg(cmd, "--load-mode") == "none", cmd
+
+
+def test_the_moe_cache_reads_the_table_lazily_to_pin_the_experts(tmp_path, _moe_cache_host):
+    """About a third of the experts stay resident here: the cache is admitted and the table is read lazily."""
+    _backend, cmd = _flash_next_launch(tmp_path, ram_gib = 72)
+    assert _arg(cmd, "--moe-cache-mib") == "auto", cmd
+    assert _lazy_values(cmd) == [], cmd
 
 
 def test_a_retry_hands_the_table_back_to_llama_cpp():

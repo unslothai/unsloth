@@ -211,6 +211,62 @@ def test_ep_env_load_refuses_unsupported_precision_before_loading(monkeypatch, f
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    "key, value", [("offload_layers", 2), ("offload_layers", "auto"), ("block_swap_layers", 1)]
+)
+def test_ep_env_refuses_offload_layers_before_loading_or_attaching(monkeypatch, key, value):
+    from unsloth_models_loader import load_models_module
+
+    for name in _ENV:
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_EP_SIZE", "2")
+    tp_env = load_models_module("tp_env")
+    calls = []
+
+    def from_pretrained(
+        model_name,
+        load_in_4bit = True,
+        offload_layers = None,
+        **kwargs,
+    ):
+        calls.append(model_name)
+        return torch.nn.Linear(2, 2)
+
+    def get_peft_model(
+        model,
+        r = 16,
+        offload_layers = None,
+        **kwargs,
+    ):
+        calls.append(model)
+        return model
+
+    with pytest.raises(NotImplementedError, match = "offload_layers \\(block swap\\)"):
+        tp_env.tensor_parallel_env_load(from_pretrained)("x", **{key: value})
+    with pytest.raises(NotImplementedError, match = f"got {key} = "):
+        tp_env.tensor_parallel_env_peft(get_peft_model)(torch.nn.Linear(2, 2), **{key: value})
+    assert calls == []
+    epn = load_models_module("ep_native")  # the registry rule says the same
+    from unsloth import parallel_capabilities as registry
+
+    with pytest.raises(NotImplementedError, match = "ep x memory"):
+        registry.check(registry.Query(dp = 2, ep = 2, moe = True, block_swap = True))
+    assert "block swap (offload_layers) under expert parallel" in registry.markdown_table("rules")
+    assert epn.ep_refuse_offload_layers({key: 0, "offload_layers": None}) is None
+
+
+def test_registry_counts_ep_as_an_axis():
+    from unsloth_models_loader import load_models_module
+
+    load_models_module("ep_native")
+    from unsloth import parallel_capabilities as registry
+
+    # A family with no ep cell: unverified (refused under UNSLOTH_PARALLEL_STRICT=1), not "single".
+    status, _ = registry.cell_status(registry.Query(dp = 2, ep = 2, moe = True, family = "phimoe"))
+    assert status == "unverified", status
+    assert registry.cell_status(registry.Query(dp = 2))[0] == "single"
+
+
 def _snapshot(model):
     return (
         [(n, p.data_ptr(), tuple(p.shape), type(p).__name__) for n, p in model.named_parameters()],
@@ -265,6 +321,14 @@ def _case_entry_points(rank, world, tmp):
     out["ep_on_pp_same"] = _snapshot(stage) == snap and not epn.is_expert_parallel(stage)
 
     model = _moe()
+    model._unsloth_offload_layers_auto = (
+        2  # as install_block_swap(offload_layers = "auto") leaves it
+    )
+    snap = _snapshot(model)
+    out["ep_on_block_swap"] = _refused(lambda: epn.apply_expert_parallel(model, mesh))
+    out["ep_on_block_swap_same"] = _snapshot(model) == snap and not epn.is_expert_parallel(model)
+
+    model = _moe()
     model.vllm_engine = object()  # as FastLanguageModel(fast_inference = True) leaves it
     snap = _snapshot(model)
     out["ep_on_vllm"] = _refused(lambda: epn.apply_expert_parallel(model, mesh))
@@ -280,6 +344,7 @@ def test_manual_entry_points_refuse_before_any_change():
         assert r["pp"] and "NotImplementedError" in r["pp"] and "expert parallel" in r["pp"], r
         assert r["ep_on_pp"] and "pipeline parallel stage" in r["ep_on_pp"], r
         assert r["ep_on_vllm"] and "vLLM" in r["ep_on_vllm"], r
+        assert r["ep_on_block_swap"] and "offload_layers (block swap)" in r["ep_on_block_swap"], r
         assert all(r[k] for k in r if k.endswith("_same")), r
 
 

@@ -488,6 +488,7 @@ def _cache_inventory_fields(
         requires_variant = requires_variant,
         # cached encoders classify their config; adapters classify the selected snapshot's exact base.
         can_chat_override = can_chat_override,
+        gguf_path = (gguf_snapshot or classify_snapshot) if model_format == "gguf" else None,
     ).model_dump()
     if model_format == "gguf" and (
         hf_cache_scan.snapshot_has_gguf_projector(gguf_snapshot)

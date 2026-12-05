@@ -90,6 +90,19 @@ def is_inkling2_config(config) -> bool:
     return bool(_model_types(config) & INKLING2_MODEL_TYPES)
 
 
+# The release's float32 tensors, in checkpoint and transformers names; vLLM refuses a mismatched release dtype.
+_INKLING2_RELEASE_FLOAT32 = re.compile(
+    r"(^|\.)(attn_res\.|middle_cycle_cross_pass_|(attention|mlp|final|message)_input\.)"
+    r"|\.mlp\.gate\.(bias|e_score_correction_bias)$"
+    r"|_weight_(amax|outer_scale_denominator)$"
+)
+
+
+def inkling2_release_dtype(key, dtype):
+    import torch
+    return torch.float32 if _INKLING2_RELEASE_FLOAT32.search(key) else dtype
+
+
 def raise_if_merging_inkling2(model, save_method):
     """Only ``lora``, ``merged_16bit`` and GGUF exports are supported for Inkling 2: the merged 16-bit save is
     ``save_inkling2_merged_16bit``, which rewrites the checkpoint in its own layout. ``merged_4bit`` and the other
@@ -379,10 +392,10 @@ def save_inkling2_merged_16bit(
     token = None,
     private = None,
     dtype = None,
+    dequantize_experts = None,
 ):
     """Merge LoRA into Inkling 2 and write the checkpoint in its original layout (``model.llm.*``, ``attn.wq_du``,
-    ``controllers.*``) with the MoE experts dequantized to bfloat16, which transformers, vLLM's loader and llama.cpp's
-    converter all read. Every other tensor is copied unchanged; the LoRA deltas are added in float32.
+    ``controllers.*``). NVFP4 / MXFP8 experts stay unless they carry LoRA or dequantize_experts is set (vLLM 0.35 refuses BF16).
 
     ``dtype = torch.float32`` (or ``"float32"``) instead writes every floating tensor, experts included, in float32
     without rounding the merged deltas; any other non-None ``dtype`` is refused."""
@@ -412,7 +425,7 @@ def save_inkling2_merged_16bit(
         float32 = True
     else:
         raise NotImplementedError(
-            f"Unsloth: merged Inkling 2 exports support `dtype = None` (checkpoint dtype, experts in bfloat16) "
+            f"Unsloth: merged Inkling 2 exports support `dtype = None` (checkpoint dtype) "
             f"or `torch.float32`, not {dtype!r}."
         )
     expert_dtype = torch.float32 if float32 else torch.bfloat16
@@ -511,6 +524,24 @@ def save_inkling2_merged_16bit(
             renamed, pattern = rename_source_key(key, renamings, converters)
             return renamed, pattern_to_converter.get(pattern)
 
+        if dequantize_experts is None:
+            dequantize_experts = os.environ.get("UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS", "0") == "1"
+        expert_names = {hf_name(key)[0] for key in weight_map if _EXPERT_KEY.search(key)}
+        expert_lora = sorted(set(deltas) & expert_names)
+        keep_experts = (
+            not float32
+            and not dequantize_experts
+            and not expert_lora
+            and os.path.isfile(os.path.join(source, "hf_quant_config.json"))
+            and any(_EXPERT_KEY.search(key) and key + "_scale" in weight_map for key in weight_map)
+        )
+        if expert_lora and not float32:
+            print(
+                f"Unsloth: {len(expert_lora)} Inkling 2 expert weights carry LoRA, so the export dequantizes every "
+                "expert to bfloat16: transformers and llama.cpp read it, vLLM 0.35's native Inkling 2 does not "
+                "(it serves NVFP4 / MXFP8 experts only)."
+            )
+
         dequant = Inkling2LoopDequantizeExperts()
         patterns = ["weight", "weight_scale", "weight_amax", "weight_outer_scale_denominator"]
 
@@ -574,9 +605,11 @@ def save_inkling2_merged_16bit(
         # original checkpoint, so measure every delta against it.
         with lora_relative_to_original_base(model):
             for key in sorted(weight_map, key = lambda k: (weight_map[k], k)):
-                if key in companions:
+                if key in companions and not keep_experts:
                     continue
-                if _EXPERT_KEY.search(key):
+                if keep_experts and (key in companions or _EXPERT_KEY.search(key)):
+                    W = tensor(key)
+                elif _EXPERT_KEY.search(key):
                     W = merged_experts(key)
                 else:
                     W = tensor(key)
@@ -636,13 +669,20 @@ def save_inkling2_merged_16bit(
         with open(os.path.join(source, "config.json"), encoding = "utf-8") as f:
             config = json.load(f)
         for cfg in (config, config.get("text_config") or {}):
-            cfg.pop("quantization_config", None)
+            if not keep_experts:
+                cfg.pop("quantization_config", None)
             if float32:
                 for field in ("dtype", "torch_dtype"):
                     if field in cfg:
                         cfg[field] = "float32"
         with open(os.path.join(save_directory, "config.json"), "w", encoding = "utf-8") as f:
             json.dump(config, f, indent = 2)
+        stale_quant_config = os.path.join(save_directory, "hf_quant_config.json")
+        if keep_experts:
+            shutil.copy(os.path.join(source, "hf_quant_config.json"), stale_quant_config)
+        elif os.path.isfile(stale_quant_config):
+            # A previous save's hf_quant_config.json would mislabel these unquantized experts.
+            os.remove(stale_quant_config)
         for filename in os.listdir(source):
             if filename in ("config.json", "hf_quant_config.json", "model.safetensors.index.json"):
                 continue
@@ -651,7 +691,8 @@ def save_inkling2_merged_16bit(
         if tokenizer is not None:
             tokenizer.save_pretrained(save_directory)
         print(
-            f"Unsloth: Merged {len(used)} LoRA weights; saved Inkling 2 in {'float32' if float32 else '16-bit'} to '{save_directory}'."
+            f"Unsloth: Merged {len(used)} LoRA weights; saved Inkling 2 in {'float32' if float32 else '16-bit'} to '{save_directory}'"
+            + (" (MoE experts kept in the checkpoint's NVFP4 / MXFP8)." if keep_experts else ".")
         )
 
         if push_to_hub:
@@ -660,7 +701,8 @@ def save_inkling2_merged_16bit(
             stale = sorted(
                 name
                 for name in api.list_repo_files(final_directory)
-                if name not in new_map.values() and _STALE_WEIGHT_FILE.fullmatch(name)
+                if (name not in new_map.values() and _STALE_WEIGHT_FILE.fullmatch(name))
+                or (name == "hf_quant_config.json" and not keep_experts)
             )
             api.upload_folder(
                 folder_path = save_directory,
@@ -768,6 +810,13 @@ def drop_inkling2_quantization_config(
             except Exception:
                 pass
     if verbose:
+        from .inkling2_packed import INKLING2_PACKED_EXPERTS_ENV, inkling2_packed_experts_enabled
+        if inkling2_packed_experts_enabled():
+            print(
+                f"Unsloth: Inkling 2 stores its MoE experts in NVFP4 / MXFP8; {INKLING2_PACKED_EXPERTS_ENV}=1 keeps "
+                "them packed as released."
+            )
+            return
         print(
             "Unsloth: Inkling 2 stores its MoE experts in NVFP4 / MXFP8; transformers dequantizes them while "
             "loading" + (", then bitsandbytes quantizes them to 4bit." if load_in_4bit else ".")
@@ -882,6 +931,69 @@ def inkling2_lora_target_modules(
     return result
 
 
+_VLLM_LORA_ALIASES = ("q_proj", "k_proj", "v_proj", "o_proj")
+
+
+def inkling2_fast_inference_lora_targets(
+    model,
+    target_modules,
+    target_parameters = None,
+    finetune_language_layers = True,
+    finetune_attention_modules = True,
+    finetune_mlp_modules = True,
+    finetune_vision_layers = False,
+):
+    if getattr(model, "vllm_engine", None) is None or not is_inkling2_config(
+        getattr(model, "config", None)
+    ):
+        return target_modules, finetune_vision_layers
+    fix = (
+        "Use target_modules = None (Unsloth then picks the attention projections), "
+        "target_modules = ['q_proj', 'k_proj', 'v_proj', 'o_proj'], finetune_mlp_modules = False, "
+        "or load with fast_inference = False to train the experts."
+    )
+    if target_parameters:
+        raise NotImplementedError(
+            f"Unsloth: Inkling 2 with fast_inference = True cannot train target_parameters ({list(target_parameters)}): "
+            "vLLM 0.35's native Inkling 2 keeps the routed experts in NVFP4 / MXFP8 and serves LoRA on the "
+            f"attention projections only, so rollouts would never see them. {fix}"
+        )
+    auto = target_modules is None or target_modules == "all-linear"
+    if not auto and isinstance(target_modules, (list, tuple, set)):
+        experts = sorted({str(x) for x in target_modules} & _EXPERT_ALIASES)
+        if experts and finetune_language_layers and finetune_mlp_modules:
+            raise NotImplementedError(
+                f"Unsloth: Inkling 2 with fast_inference = True cannot train the routed experts ({', '.join(experts)} "
+                "in target_modules): vLLM 0.35's native Inkling 2 keeps them in NVFP4 / MXFP8 and serves LoRA on "
+                f"the attention projections only, so rollouts would never see the expert adapters. {fix}"
+            )
+    dropped = []
+    if auto:
+        if finetune_language_layers and finetune_mlp_modules:
+            dropped.append(
+                "the routed experts (gate_proj, up_proj, down_proj): vLLM keeps them in NVFP4 / MXFP8 and "
+                "serves expert LoRA only on BF16 experts"
+            )
+        target_modules = list(_VLLM_LORA_ALIASES)
+    if finetune_vision_layers:
+        dropped.append("the vision tower: the vLLM engine is loaded with image inputs off")
+        finetune_vision_layers = False
+    if auto and not (finetune_language_layers and finetune_attention_modules):
+        raise NotImplementedError(
+            "Unsloth: Inkling 2 with fast_inference = True serves LoRA on the language attention projections only, "
+            "and finetune_language_layers / finetune_attention_modules = False leaves none to train. "
+            "Turn them on, or load with fast_inference = False."
+        )
+    if dropped:
+        print(
+            "Unsloth: Inkling 2 with fast_inference = True: vLLM 0.35's native Inkling 2 serves LoRA on the "
+            "attention projections only, so LoRA is not added to "
+            + "; nor to ".join(dropped)
+            + ". Load with fast_inference = False to train them."
+        )
+    return target_modules, finetune_vision_layers
+
+
 # transformers Linear leaf -> the original checkpoint leaf llama.cpp's Inkling 2 converter maps (transformers'
 # own conversion mapping, reversed). Leaves the converter already maps under their transformers name (sink_proj,
 # the router, the loop controllers) are absent.
@@ -923,7 +1035,11 @@ def _expert_lora_b_layout(lora_config, parameter):
     return layout
 
 
-def inkling2_lora_gguf_adapter(model, adapter_dir):
+def inkling2_lora_gguf_adapter(
+    model,
+    adapter_dir,
+    converted = (),
+):
     """Copy of the adapter saved in ``adapter_dir`` that llama.cpp's convert_lora_to_gguf.py can map, in a new
     temporary directory the caller removes.
 
@@ -935,7 +1051,8 @@ def inkling2_lora_gguf_adapter(model, adapter_dir):
     swap a 3D parameter's features, trains the transposed pair, so its factors swap roles). transformers keeps
     gate_up halved (gate rows, then up rows), which is the order the converter writes the base expert stack in.
     A LoRA scaling other than ``lora_alpha / r`` (rsLoRA, alpha_pattern, rank_pattern) is folded into lora_B, since
-    the GGUF carries one alpha and llama.cpp scales every tensor by ``alpha / rank``."""
+    the GGUF carries one alpha and llama.cpp scales every tensor by ``alpha / rank``. Modules in ``converted`` were
+    saved relative to the original base with the live scale already folded, so they keep the configured one."""
     import json
     import os
     import shutil
@@ -954,8 +1071,7 @@ def inkling2_lora_gguf_adapter(model, adapter_dir):
         lora_config = json.load(f)
     alpha = float(lora_config.get("lora_alpha") or 0)
 
-    # PEFT saves the "default" adapter at the top of adapter_dir (others go to subfolders), and that is the one the
-    # converter reads, so its live scaling is the one to fold, whichever adapter is active.
+    # Converter reads the default adapter; fold its live scaling even if another is active.
     if "default" in (getattr(model, "peft_config", None) or {}):
         adapter = "default"
     else:
@@ -981,6 +1097,7 @@ def inkling2_lora_gguf_adapter(model, adapter_dir):
             out[key] = tensor  # the converter reports anything it cannot place
             continue
         prefix, kind = match.groups()
+        live_name = prefix
         module = layers.get(prefix)
         rank = None
         if ParamWrapper and isinstance(module, ParamWrapper):
@@ -998,9 +1115,8 @@ def inkling2_lora_gguf_adapter(model, adapter_dir):
             else:
                 tensor = tensor.reshape(tensor.shape[0], rank, experts).permute(2, 0, 1)
             tensor = tensor.contiguous()
-            # PEFT >= 0.19 swaps a (experts, out, in) parameter's features, so lora_A reads its last dim. PEFT 0.18
-            # does not: lora_A then reads dim 1 and the delta is A^T @ B^T, which llama.cpp sees as
-            # b = A^T, a = B^T.
+            # PEFT >= 0.19 swaps a (experts, out, in) parameter's features so lora_A reads the last
+            # dim; PEFT 0.18 reads dim 1, giving A^T @ B^T (b = A^T, a = B^T in llama.cpp).
             if kind == "lora_A" and not getattr(module, "_did_swap_in_out_features", False):
                 swapped_roles.append(prefix)
         else:
@@ -1011,7 +1127,11 @@ def inkling2_lora_gguf_adapter(model, adapter_dir):
             if module is not None:
                 rank = tensor.shape[0 if kind == "lora_A" else -1]
         if kind == "lora_B" and module is not None and rank:
-            scaling = float(module.scaling[adapter])
+            if live_name in converted:
+                from ._utils import _configured_scaling
+                scaling = float(_configured_scaling(model, module, adapter))
+            else:
+                scaling = float(module.scaling[adapter])
             factor = scaling * rank / alpha if alpha else scaling
             if abs(factor - 1.0) > 1e-6:
                 tensor = (tensor.float() * factor).to(tensor.dtype)
@@ -1092,8 +1212,7 @@ def _checkpoint_use_reentrant(text_model):
 
 
 def _weights_offloaded(module):
-    """True when accelerate keeps the module's weights elsewhere until its hook runs (CPU / disk offload: the
-    parameter sits on ``meta``) or the hook executes on another device than the parameter's."""
+    """True when accelerate offloads the weights (on meta) or its hook runs on another device."""
     query = getattr(module, "query", None)
     if query is None or query.device.type == "meta":
         return True
@@ -1504,8 +1623,7 @@ def _stage_text_forward(
         # The layers' short convolutions hand out time-major (transposed) outputs; the wire needs dense rows.
         hidden_states, block_states = hidden_states.contiguous(), block_states.contiguous()
         if torch.is_grad_enabled() and not block_states.requires_grad:
-            # Only frozen embeddings in it (a cut before the second block): a leaf, so the next stage's gradient has
-            # somewhere to go.
+            # Frozen-only: detach to a leaf so the next stage's gradient has somewhere to go.
             block_states = block_states.detach().requires_grad_()
         raise stage_output((hidden_states, block_states))
     hidden_states = decoder.final_input(block_states, hidden_states)[0]

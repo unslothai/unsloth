@@ -38,7 +38,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowDownIcon } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useDeferredValue, useMemo, useState } from "react";
 import { chatAboutTranslations } from "./chat-handoff";
 import { IconAction } from "./icon-action";
 import { findTranslateLanguage, translateLanguageLabel } from "./languages";
@@ -78,13 +78,14 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
   const removeHistory = useTranslateStore((state) => state.removeHistory);
   const clearHistory = useTranslateStore((state) => state.clearHistory);
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [newestFirst, setNewestFirst] = useState(true);
   const [confirmingClear, setConfirmingClear] = useState(false);
   // History is stored newest first.
   const shown = useMemo(() => {
-    const found = searchHistory(history, query);
+    const found = searchHistory(history, deferredQuery);
     return newestFirst ? found : [...found].reverse();
-  }, [history, query, newestFirst]);
+  }, [history, deferredQuery, newestFirst]);
   const navigate = useNavigate();
   const chat = (entries: readonly TranslateHistoryEntry[]) =>
     chatAboutTranslations(entries, navigate);

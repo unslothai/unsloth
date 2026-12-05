@@ -3,6 +3,13 @@
 
 // No path aliases here, so node:test can import it directly.
 
+import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+  compactSearchTerms,
+} from "../../../lib/search-match.ts";
+
 export const FAVORITES_TAB = "favorites";
 export const RECOMMENDED_TAB = "recommended";
 export const DEVICE_TAB = "device";
@@ -199,6 +206,9 @@ export function sortDeviceRows<T extends PickerRow>(
     (b.updatedAt ?? -1) - (a.updatedAt ?? -1) ||
     rankOf(a) - rankOf(b) ||
     a.label.localeCompare(b.label);
+  // Load times are ms, inventory times seconds.
+  const recency = (row: T) =>
+    Math.max(lastLoaded(row), normalizeTimestamp(row.updatedAt) ?? -1);
   const sorted = [...rows].sort((a, b) => {
     if (key === "name") {
       return a.label.localeCompare(b.label);
@@ -209,7 +219,7 @@ export function sortDeviceRows<T extends PickerRow>(
         a.label.localeCompare(b.label)
       );
     }
-    return lastLoaded(b) - lastLoaded(a) || byDate(a, b);
+    return recency(b) - recency(a) || byDate(a, b);
   });
   return desc === DEVICE_SORT_DESC[key] ? sorted : sorted.reverse();
 }
@@ -275,6 +285,17 @@ export function findChosenRow<T extends PickerRow>(
   );
 }
 
+const rowHaystacks = new WeakMap<PickerRow, string>();
+
+function rowHaystack(row: PickerRow): string {
+  let haystack = rowHaystacks.get(row);
+  if (haystack === undefined) {
+    haystack = compactSearchHaystack(row.label, row.id, row.providerName);
+    rowHaystacks.set(row, haystack);
+  }
+  return haystack;
+}
+
 export function filterRows<T extends PickerRow>(
   rows: readonly T[],
   tab: string,
@@ -283,7 +304,7 @@ export function filterRows<T extends PickerRow>(
   /** Rows a Hub search already matched (it expands maker aliases), kept without a text match. */
   matched?: (row: T) => boolean,
 ): T[] {
-  const q = norm(query);
+  const terms = compactSearchTerms(query);
   const seen = new Set<string>();
   return rows.filter((row) => {
     if (tab === FAVORITES_TAB) {
@@ -295,11 +316,9 @@ export function filterRows<T extends PickerRow>(
       return false;
     }
     return (
-      !q ||
+      terms.length === 0 ||
       matched?.(row) === true ||
-      norm(row.label).includes(q) ||
-      norm(row.id).includes(q) ||
-      norm(row.providerName).includes(q)
+      compactHaystackHasTerms(rowHaystack(row), terms)
     );
   });
 }
@@ -316,14 +335,6 @@ export function dedupeRows<T extends PickerRow>(rows: readonly T[]): T[] {
     out.push(row);
   }
   return out;
-}
-
-export function pinCoversId(pinned: readonly string[], id: string): boolean {
-  const base = norm(id);
-  return pinned.some((key) => {
-    const k = norm(key);
-    return k === base || k.startsWith(`${base}::`);
-  });
 }
 
 /** Favorites lists each pinned quant of a repo as its own row, as the header picker did. */

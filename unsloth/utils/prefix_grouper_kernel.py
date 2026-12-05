@@ -72,8 +72,13 @@ _flex_attention_dynamic = torch.compile(flex_attention, dynamic = True)
 
 def _is_rocm_torch():
     # AMD SDK / Radeon wheels leave torch.version.hip unset and carry the ROCm tag in __version__
-    # (import_fixes._is_rocm_torch; this module also loads standalone, so it keeps its own copy).
-    return bool(getattr(torch.version, "hip", None)) or "rocm" in str(torch.__version__).lower()
+    # Standalone copy of import_fixes._is_rocm_torch: never str() a TorchVersion (Dynamo can't trace it).
+    if getattr(torch.version, "hip", None):
+        return True
+    version = torch.__version__
+    if type(version) is not str:
+        version = getattr(torch.version, "__version__", "")
+    return "rocm" in (version if type(version) is str else "").lower()
 
 
 def _rocm_static_flex_entry(query, key, value, **kwargs):
@@ -87,8 +92,7 @@ _ROCM_FLEX_STATIC = _is_rocm_torch() and (os.environ.get("UNSLOTH_ROCM_FLEX_STAT
 _flex_attention_static = (
     torch.compile(_rocm_static_flex_entry, dynamic = False) if _ROCM_FLEX_STATIC else None
 )
-# Inside an enclosing graph the dynamic = False compile above is inlined into the caller's graph, so the padded
-# length would stay symbolic there: unsloth_zoo specializes the Q / K / V sequence sizes at trace time instead.
+# Inlined into caller's graph, padded length is symbolic; unsloth_zoo specializes Q/K/V sizes.
 _specialize_flex_shapes = None
 if _ROCM_FLEX_STATIC:
     try:
@@ -197,6 +201,13 @@ def _small_smem(device) -> bool:
     return limit is not None and limit < _SMALL_SMEM_BELOW_BYTES
 
 
+# Fallback after a one-stage compile runs out of resources: head_dim 256 (Qwen3.5) needs 114688 B, over sm86/89/120's 101376 B.
+_SMALLER_TILES = {
+    2: {"BLOCK_M": 64, "BLOCK_N": 32},
+    3: {"BLOCK_M": 32, "BLOCK_N": 32},
+}
+
+
 def _kernel_options_for_dtype(
     dtype,
     one_stage = False,
@@ -208,6 +219,8 @@ def _kernel_options_for_dtype(
             # Stages are already pinned per pass, so the one-stage retry has nothing to change.
             return dict(_SMALL_SMEM_16BIT_OPTIONS)
         options = {"BLOCK_M": _BF16_BLOCK_M, "BLOCK_N": _BF16_BLOCK_N}
+        if one_stage in _SMALLER_TILES:
+            options = dict(_SMALLER_TILES[one_stage])
     else:
         options = {"BLOCK_M": _FP32_BLOCK_M, "BLOCK_N": _FP32_BLOCK_N}
     if one_stage:
@@ -419,8 +432,7 @@ _BLOCK_MASK_CACHE: Dict[Tuple, BlockMask] = {}
 
 
 def _make_mask_mod(group_of_kv, is_prefix, suffix_of_kv):
-    """Same group, and kv is a prefix token or in the same suffix as q; one kv <= q guard covers
-    both, since every prefix index precedes every suffix index; matches the SDPA oracle."""
+    """Same group; kv is prefix or q's suffix; kv <= q covers both, prefixes precede suffixes."""
 
     def mask_mod(b, h, q_idx, kv_idx):
         same_group = group_of_kv[q_idx] == group_of_kv[kv_idx]
@@ -529,6 +541,7 @@ class PrefixGrouperCompileError(RuntimeError):
 _COMPILE_CHECKED: Dict[Tuple, bool] = {}
 # Setups whose 3-stage tiles overflow shared memory (sm86 / sm89 / sm120 on torch 2.7 / 2.8).
 _ONE_STAGE_KEYS: set = set()
+_TILE_LEVELS: Dict[Tuple, int] = {}
 # Setup (key without the padded length) -> one stage, for setups that passed any check: an enclosing graph
 # reuses that verdict for an unseen ROCm padded length, since the eager check cannot run inside it.
 _CHECKED_SETUPS: Dict[Tuple, bool] = {}
@@ -566,8 +579,7 @@ def _keep_saved(tensor):
 
 
 def _detach_saved(tensor):
-    # Returning the input saves an op's output on its own node, a cycle gc cannot break: a probe whose
-    # backward fails (out of resource retry, compile failure) would keep its Q / K / V copies alive.
+    # detach() avoids a cycle gc cannot break, so failed probes do not keep Q / K / V alive.
     return tensor.detach()
 
 
@@ -630,8 +642,24 @@ def _checked_first_call(q, k, v, seg, block_mask, enable_gqa, scale, T, T_pad, k
         except Exception as exc:
             if "out of resource" not in str(_root_exception(exc)):
                 raise
-            out = strict_calls(True)
+            ladder = (1,) + (
+                tuple(_SMALLER_TILES) if q.dtype in (torch.float16, torch.bfloat16) else ()
+            )
+            for level in ladder:
+                try:
+                    out = strict_calls(True if level == 1 else level)
+                    break
+                except torch.cuda.OutOfMemoryError:
+                    raise
+                except Exception as smaller:
+                    if level == ladder[-1] or "out of resource" not in str(
+                        _root_exception(smaller)
+                    ):
+                        raise
             _ONE_STAGE_KEYS.add(key)
+            if level > 1:
+                _TILE_LEVELS[key] = level
+                _TILE_LEVELS[key[:6]] = max(level, _TILE_LEVELS.get(key[:6], 0))
     except torch.cuda.OutOfMemoryError:
         raise  # transient: not cached, callers fall back
     except Exception as exc:
@@ -699,6 +727,10 @@ def flex_shared_prefix_attention(
         one_stage = compiled and (
             key in _ONE_STAGE_KEYS or (in_graph_reuse and _CHECKED_SETUPS[setup])
         )
+        if one_stage:
+            one_stage = _TILE_LEVELS.get(
+                key, _TILE_LEVELS.get(setup, True) if in_graph_reuse else True
+            )
         out = _run_flex(q, k, v, block_mask, enable_gqa, scale, compiled, T, T_pad, one_stage)
     return out.transpose(1, 2).contiguous()
 

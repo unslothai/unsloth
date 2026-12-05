@@ -30,6 +30,8 @@ import sys  # noqa: E402
 import pytest  # noqa: E402
 import torch  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("test_fsdp2_exports_gloo")
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TINY = "trl-internal-testing/tiny-Qwen3ForCausalLM"  # tokenizer only; the weights are built here
 
@@ -132,8 +134,7 @@ def _all_dtensor(model):
 
 
 class _StubGGUF:
-    """Stands in for unsloth.save.save_to_gguf: records the call and writes a fake GGUF that lists
-    the 16-bit checkpoint it was handed."""
+    """Stub for unsloth.save.save_to_gguf: writes a fake GGUF listing the 16-bit checkpoint."""
 
     def __init__(
         self,
@@ -171,8 +172,7 @@ class _StubHub:
 
 
 def _run_cases(rank, world_size, base, out):
-    """Every export once, each case on its own so one refusal does not hide the others. `world_size`
-    0 is the one-process reference (no process group). A case's exception lands in `<case>_raised`."""
+    """Each case isolated; world_size 0 = one-process reference; errors go to <case>_raised."""
     import huggingface_hub
     import unsloth.save as save
     from unsloth.models import fsdp2_save
@@ -206,6 +206,30 @@ def _run_cases(rank, world_size, base, out):
         result["gguf_calls"] = stub.calls
         result["gguf_wrote"] = os.path.isdir(mine("gguf"))
         result["all_dtensor_after_gguf"] = _all_dtensor(model) if sharded else None
+
+    def lora_gguf():
+        class _Converter(Exception):
+            pass
+
+        def converter(*args, **kwargs):
+            raise _Converter("converter reached")
+
+        model, tokenizer = load()
+        real = save.install_llama_cpp
+        save.install_llama_cpp = converter
+        try:
+            model.save_pretrained_gguf(
+                mine("lora_gguf"), tokenizer, save_method = "lora", quantization_method = "q8_0"
+            )
+            result["lora_gguf_error"] = None
+        except Exception as e:
+            result["lora_gguf_error"] = f"{type(e).__name__}: {e}"
+        finally:
+            save.install_llama_cpp = real
+        result["lora_gguf_wrote"] = os.path.isfile(
+            os.path.join(mine("lora_gguf"), "adapter_model.safetensors")
+        )
+        result["all_dtensor_after_lora_gguf"] = _all_dtensor(model) if sharded else None
 
     def push_gguf():
         model, tokenizer = load()
@@ -243,8 +267,7 @@ def _run_cases(rank, world_size, base, out):
         result["ram_wrote"] = os.path.isdir(mine("gguf_ram"))
 
     def estimate():
-        # An eval forward leaves the root unit gathered; the RAM and placement estimates must
-        # still count those weights, as the gather (which reshards first) will move them.
+        # Eval forward leaves root unit gathered, so estimates must still count those weights.
         model, tokenizer = load()
         full = fsdp2_save._gathered_host_bytes(model, offload_to_cpu = True, offload_4bit = True)
         model.eval()
@@ -276,8 +299,7 @@ def _run_cases(rank, world_size, base, out):
             result["qat_loss_after"] = float(loss)
 
     def qat_fallback():
-        # Too big for rank 0's GPU: gathered to the CPU and converted one module at a time on the
-        # accelerator (the CPU stands in here), which must equal the whole-model convert.
+        # Too big for rank 0's GPU: module-by-module convert must match whole-model convert.
         from unsloth.models import _utils
 
         calls = []
@@ -345,9 +367,8 @@ def _run_cases(rank, world_size, base, out):
             builtins.open = real_open
 
     def restore_devices():
-        # A replicated bias on another device than the gathered weight goes back to its own device
-        # (the meta device stands in for the GPU; CPU <-> CUDA keeps the Parameter object via .data,
-        # CPU -> meta cannot, so it gets a new one). A tensor already home is left untouched.
+        # A replicated bias on a device other than its gathered weight's goes home; CPU<->CUDA keeps
+        # the Parameter via .data, CPU to meta makes a new one; home tensors are untouched.
         from unsloth.models import _utils
 
         layer = torch.nn.Linear(4, 4)
@@ -365,7 +386,7 @@ def _run_cases(rank, world_size, base, out):
         # 10 GiB gathered converts on a 16 GiB card only with the quantized copy counted too.
         result["placement_need"] = fsdp2_save._accelerator_convert_bytes(10 * 1024**3)
 
-    cases = [merged, gguf, push_gguf, placement, restore_devices]
+    cases = [merged, gguf, lora_gguf, push_gguf, placement, restore_devices]
     if sharded:
         cases += [fail, ram, estimate, cgroup]
     if HAS_TORCHAO:
@@ -511,7 +532,6 @@ def test_gguf_runs_on_rank0_only_from_the_same_merge(runs):
     assert r0["gguf_calls"] == [["q8_0"]] and r1["gguf_calls"] == [], (r0, r1)
     assert not r1["gguf_wrote"]
     assert r0["all_dtensor_after_gguf"] and r1["all_dtensor_after_gguf"]
-    # Every rank returns rank 0's answer.
     assert r0["gguf_return"] == r1["gguf_return"]
     single = runs["single"]["gguf_return"]
     assert [os.path.basename(p) for p in single["gguf_files"]] == [
@@ -519,6 +539,21 @@ def test_gguf_runs_on_rank0_only_from_the_same_merge(runs):
     ]
     # The 16-bit checkpoint the converter was handed equals the one-process one.
     _assert_same_files(runs["single_dir"] / "gguf", runs["sharded_dir"] / "gguf")
+
+
+def test_lora_gguf_saves_the_adapter_on_rank0_and_equals_one_process(runs):
+    _no_raise(runs, "lora_gguf")
+    r0, r1 = runs["ranks"][0], runs["ranks"][1]
+    # Rank 1 mirrors rank 0's outcome.
+    assert "converter reached" in runs["single"]["lora_gguf_error"]
+    assert "converter reached" in r0["lora_gguf_error"], r0["lora_gguf_error"]
+    assert "converter reached" in r1["lora_gguf_error"], r1["lora_gguf_error"]
+    assert "version_counter" not in r0["lora_gguf_error"] + r1["lora_gguf_error"]
+    assert r0["lora_gguf_wrote"] and not r1["lora_gguf_wrote"]
+    assert r0["all_dtensor_after_lora_gguf"] and r1["all_dtensor_after_lora_gguf"]
+    single = _tensors(runs["single_dir"] / "lora_gguf")
+    assert single and all(".lora_" in k for k in single), sorted(single)
+    _assert_same_files(runs["single_dir"] / "lora_gguf", runs["sharded_dir"] / "lora_gguf")
 
 
 def test_push_to_hub_gguf_uploads_from_rank0_only(runs):

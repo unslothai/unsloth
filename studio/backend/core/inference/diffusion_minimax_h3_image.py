@@ -37,6 +37,9 @@ from typing import Any, Callable, Optional, Sequence
 
 from loggers import get_logger
 
+from . import diffusion_minimax_h3_image_batch as h3_batch
+from .diffusion_compiling import is_compiling as _thread_compiling
+
 logger = get_logger(__name__)
 
 H3_IMAGE_FAMILY_NAME = "minimax-h3-image"
@@ -118,8 +121,18 @@ H3_IMAGE_DIT_BF16_GB = 66.3
 H3_IMAGE_DIT_TABLE_BF16_GB = 40.3
 H3_IMAGE_DIT_TABLE_INT8_GB = 21.9
 H3_IMAGE_VAE_GB = 2.34
+# The whole released Qwen3-VL-32B; what a stock-class load (or a local folder's files) is priced at.
 H3_IMAGE_TE_BF16_GB = 66.7
 H3_IMAGE_TE_INT8_GB = 27.2
+
+
+def _te_read_layers_gb(stock_gb: float) -> float:
+    from .video_minimax_h3_te import h3_te_read_layers_gb
+    return h3_te_read_layers_gb(stock_gb)
+
+
+# The bf16 encoder this backend loads: only the layers hidden_states[50] reads (no layers 50+, norm or head).
+H3_IMAGE_TE_BF16_READ_GB = _te_read_layers_gb(H3_IMAGE_TE_BF16_GB)
 
 PDD_HEADS_FILE = "pdd_fused_heads.safetensors"
 PDD_CONFIG_FILE = "pdd_config.json"
@@ -135,6 +148,10 @@ H3_IMAGE_BASE_PATTERNS = (
     "processor/*",
 )
 H3_IMAGE_DENSE_DIT_PATTERNS = (PDD_HEADS_FILE, "transformer/*")
+# What the encoder load reads from the text-encoder repo: the config alone beside the hosted int8 file, or the
+# released bf16 subfolder (config + index name the shards).
+H3_IMAGE_TE_CONFIG_FILE = "text_encoder/config.json"
+H3_IMAGE_TE_INDEX_FILE = "text_encoder/model.safetensors.index.json"
 
 # "0" keeps the dense AdaLN projections (diagnostic: the table is the default and exact to the dense math).
 ADALN_TABLE_ENV = "UNSLOTH_H3_IMAGE_ADALN_TABLE"
@@ -154,6 +171,7 @@ TRIM_AFTER_LOAD_ENV = "UNSLOTH_H3_IMAGE_TRIM_AFTER_LOAD"
 PARK_ENV = "UNSLOTH_H3_IMAGE_PARK"
 # Overrides the measured host-to-device GiB/s.
 H2D_ENV = "UNSLOTH_H3_IMAGE_H2D_GIBS"
+DENOISE_KEEP_ENV = "UNSLOTH_H3_IMAGE_DENOISE_KEEP"
 # "0": old stream pricing (activation_gb + 1.5 GB margin, no per-render fit)
 MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
 # Posteriors kept per pipeline (a 2720x1536 reference is about 3 MB of mean / log-variance on the device)
@@ -622,7 +640,7 @@ def _grid_embedder_class() -> Any:
             dist = (t - grid[None, :]).abs()
             best, index = dist.min(dim = 1)
             # A timestep off the grid has no table row: refuse rather than return a neighbour's modulation.
-            if not torch.compiler.is_compiling() and bool((best > 1e-6).any()):
+            if not _thread_compiling() and bool((best > 1e-6).any()):
                 raise ValueError(
                     "MiniMax-H3-Image's AdaLN table holds only the reference sampler's timesteps for 1 to "
                     f"{H3_IMAGE_MAX_STEPS} steps; got timesteps {timestep.tolist()}"
@@ -1055,6 +1073,14 @@ def reference_noise(rows: Any, seed: int) -> Any:
 VAE_ENCODE_HALF_ENV = "UNSLOTH_H3_IMAGE_VAE_ENCODE_HALF"
 
 
+def _reference_cache_key(image: Any, array: Any, vae: Any, vae_dtype: Any, device: Any) -> tuple:
+    digest = (
+        getattr(image, "digest", None)
+        or hashlib.blake2b(array.tobytes(), digest_size = 16).hexdigest()
+    )
+    return (id(vae), str(vae_dtype), str(device), tuple(array.shape), digest)
+
+
 def reference_encode_dtype(device: Any, vae: Any = None) -> Any:
     """The reference VAE's working dtype for an encode: float16 on CUDA, float32 elsewhere, with
     ``UNSLOTH_H3_IMAGE_VAE_ENCODE_HALF=0``, or once fp16 overflowed on this VAE."""
@@ -1301,7 +1327,9 @@ def _h3_image_forward(
             else:
                 hidden_states = block(hidden_states, temb, adaln_indices, rotary_emb)
         states[0][0] = hidden_states
-    outputs = [_h3_image_head(self, state[0], state[1], kw) for state, kw in zip(states, calls)]
+    outputs = [
+        _h3_image_head_rows(self, state[0], state[1], kw) for state, kw in zip(states, calls)
+    ]
     if lockstep:
         return tuple(outputs)
     if not return_dict:
@@ -1357,7 +1385,7 @@ def _h3_image_block_inputs(
             f"{list(token_tags.shape)} and {list(timestep_indices.shape)} for seq_len={sequence_length}."
         )
     rotary_emb = self.rope(position_ids)
-    image_embeds = self.proj_in(hidden_states.to(get_parameter_dtype(self.proj_in)))
+    image_embeds = _per_row(self.proj_in, hidden_states.to(get_parameter_dtype(self.proj_in)))
     if text_embeds is None:
         text_embeds = refined_text(self, encoder_hidden_states)
     hidden_states = text_embeds.new_zeros(
@@ -1369,6 +1397,19 @@ def _h3_image_block_inputs(
     temb = self.time_embedder(temb.to(get_parameter_dtype(self.time_embedder)))
     adaln_indices = timestep_indices * H3_IMAGE_MODALITY_NUM + token_tags
     return [hidden_states, temb, adaln_indices, rotary_emb]
+
+
+def _per_row(fn: Callable, x: Any) -> Any:
+    """``fn`` per row at batch 1: keeps batch-1 GEMM roundings (the sampler amplifies a 1e-7 head diff in 6 steps)."""
+    import torch
+
+    if int(x.shape[0]) == 1:
+        return fn(x)
+    return torch.cat([fn(x[b : b + 1]) for b in range(int(x.shape[0]))])
+
+
+def _h3_image_head_rows(self: Any, hidden_states: Any, temb: Any, kw: dict) -> Any:
+    return _per_row(lambda rows: _h3_image_head(self, rows, temb, kw), hidden_states)
 
 
 def _h3_image_head(self: Any, hidden_states: Any, temb: Any, kw: dict) -> Any:
@@ -1704,6 +1745,27 @@ def render_resident_blocks(
     return max(0, resident - int(math.ceil(short / plan.block_gb - 1e-9)))
 
 
+def denoise_keep_setting() -> Optional[int]:
+    raw = (os.environ.get(DENOISE_KEEP_ENV) or "auto").strip().lower()
+    if raw in ("", "auto", "on", "true", "yes"):
+        return None
+    if raw in ("0", "off", "false", "no"):
+        return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return None
+
+
+def denoise_keep_blocks(
+    *, available_bytes: int, working_bytes: int, window_bytes: int, block_bytes: int, streamed: int
+) -> int:
+    if block_bytes <= 0 or streamed <= 0:
+        return 0
+    room = int(available_bytes) - int(working_bytes) - int(window_bytes)
+    return max(0, min(int(streamed), room // int(block_bytes)))
+
+
 # "0": the images of one stream-tier request render one after another, each streaming every block itself.
 LOCKSTEP_ENV = "UNSLOTH_H3_IMAGE_LOCKSTEP"
 
@@ -1738,6 +1800,39 @@ def lockstep_state_gb(
     return per / 1e9
 
 
+def _module_gb_off(module: Any, device: Any) -> float:
+    try:
+        import torch
+
+        dev = torch.device(device)
+        total = 0
+        for t in list(module.parameters()) + list(module.buffers()):
+            if t.device.type != dev.type:
+                total += t.numel() * t.element_size()
+        return total / 1e9
+    except Exception:  # noqa: BLE001 - unreadable: no deduction
+        return 0.0
+
+
+def resident_room_gb(device: Any) -> Optional[float]:
+    """GB a resident DiT's device leaves for more images now: CUDA free memory (allocator cache included) less the
+    stream reserve; the host's available RAM on CPU; None elsewhere (not priced)."""
+    try:
+        import torch
+
+        dev = torch.device(device)
+        if dev.type == "cuda":
+            free, total = torch.cuda.mem_get_info(dev)
+            cached = torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
+            reserve = max(STREAM_RESERVE_GB, STREAM_RESERVE_FRACTION * total / 1e9)
+            return max(0.0, (free + max(0, cached)) / 1e9 - reserve)
+        if dev.type == "cpu":
+            return _host_available_gb()
+    except Exception:  # noqa: BLE001 - unpriced: the images render one after another
+        return None
+    return None
+
+
 def lockstep_room_gb(
     plan: "H3ImagePlan",
     width: int,
@@ -1769,7 +1864,8 @@ def dit_gb_for(scheme: Optional[str], table: bool = True) -> float:
 
 
 def te_gb_for(scheme: Optional[str]) -> float:
-    return H3_IMAGE_TE_INT8_GB if scheme == "int8" else H3_IMAGE_TE_BF16_GB
+    # Every bf16 encoder this backend loads itself is the read-layer one (load_h3_image_text_encoder).
+    return H3_IMAGE_TE_INT8_GB if scheme == "int8" else H3_IMAGE_TE_BF16_READ_GB
 
 
 # Device-side pieces that are not in the streamed lists: the DiT's refiner, embedders and heads (bf16 refiner,
@@ -1789,8 +1885,9 @@ BLOCK_PARAMS = 385e6
 INT8_BLOCK_EFFICIENCY = 0.67
 # Extra decode seconds per 4 MP without tile graphs (A100: 0.47 against 0.33 s).
 UNGRAPHED_DECODE_S = 0.15
-# Minimum priced per-render saving for a more parked layout to win.
+# Priced saving a more parked layout needs: 10%, or 5% under spread (A100-40: 9.2% priced, 5.6% measured).
 PARK_MIN_SAVING = 0.10
+PARK_MIN_SAVING_SPREAD = 0.05
 
 
 def park_setting() -> Optional[bool]:
@@ -1814,22 +1911,31 @@ def stream_render_seconds(
     height: int,
     uploaded_gb: float = 0.0,
     extra_s: float = 0.0,
+    kept: int = 0,
+    spread: bool = False,
 ) -> float:
-    """Priced seconds of one stream-tier render; a streamed block costs max(compute, copy) (one-ahead prefetch).
-    A100 check: 30 + 20 streamed price 0.98 s/step against 0.953 measured."""
+    """``spread`` overlaps copies with compute (the tail formula misprices A100-40: 1.36 vs 1.235 s/step measured)."""
     tokens = max(1, int(width) * int(height) // (H3_IMAGE_VAE_SCALE * 2) ** 2)
     compute = 2.0 * BLOCK_PARAMS * tokens / (max(float(block_tops), 1e-6) * 1e12)
     bandwidth = max(float(h2d_gib_s), 1e-6) * 2**30
     copy = float(block_gb) * 1e9 / bandwidth
-    streamed = max(0, int(num_blocks) - int(resident))
-    step = (int(num_blocks) - streamed) * compute + streamed * max(compute, copy)
-    return max(1, int(steps)) * step + float(uploaded_gb) * 1e9 / bandwidth + float(extra_s)
+    blocks = int(num_blocks)
+
+    def step(streamed: int) -> float:
+        streamed = max(0, min(blocks, int(streamed)))
+        if spread:
+            return max(blocks * compute, streamed * copy)
+        return (blocks - streamed) * compute + streamed * max(compute, copy)
+
+    streamed = max(0, blocks - int(resident))
+    steps = max(1, int(steps))
+    total = step(streamed) + (steps - 1) * step(streamed - max(0, int(kept)))
+    return total + float(uploaded_gb) * 1e9 / bandwidth + float(extra_s)
 
 
 def _choose_layout(
     candidates: list, *, park: Optional[bool], priced: Optional[dict]
 ) -> tuple[Optional[tuple], str]:
-    """``candidates``: (layout, spare GB, resident blocks, GB uploaded per render, extra s), least parked first."""
     fitting = [c for c in candidates if c[1] >= 0]
     if park is True:
         fitting = fitting[-1:]
@@ -1851,14 +1957,28 @@ def _choose_layout(
         why = "encoder, token refiner and VAE stay on the device"
     if priced is None:
         return best, why + " (link unmeasured)"
-    cost = {
-        c[0]: stream_render_seconds(resident = c[2], uploaded_gb = c[3], extra_s = c[4], **priced)
+    tail = dict(priced, spread = False)
+    cost_tail = {
+        c[0]: stream_render_seconds(resident = c[2], uploaded_gb = c[3], extra_s = c[4], **tail)
         for c in fitting
     }
-    for c in fitting[1:]:
-        if c[2] > best[2] and cost[c[0]] < cost[best[0]] * (1.0 - PARK_MIN_SAVING):
-            best = c
-            why = f"{c[0]} layout priced faster"
+    cost = {
+        c[0]: stream_render_seconds(
+            resident = c[2], uploaded_gb = c[3], extra_s = c[4], kept = c[5] if len(c) > 5 else 0, **priced
+        )
+        for c in fitting
+    }
+    chosen = {best[0]: best}
+    for prices, floor in ((cost_tail, PARK_MIN_SAVING), (cost, PARK_MIN_SAVING_SPREAD)):
+        pick = fitting[0]
+        for c in fitting[1:]:
+            if c[2] > pick[2] and prices[c[0]] < prices[pick[0]] * (1.0 - floor):
+                pick = c
+        chosen[pick[0]] = pick
+    pick = max(chosen.values(), key = lambda c: fitting.index(c))
+    if pick is not best:
+        best = pick
+        why = f"{pick[0]} layout priced faster"
     numbers = ", ".join(f"{c[0]} {c[2]} resident {cost[c[0]]:.2f} s" for c in fitting)
     return best, (
         f"{why} ({priced['h2d_gib_s']:.1f} GiB/s host-to-device, {priced['block_tops']:.0f} effective TOPS per "
@@ -1970,11 +2090,27 @@ def plan_placement(
         ungraphed = (
             UNGRAPHED_DECODE_S * max(width * height, H3_IMAGE_MIN_GENERATION_AREA) / (2048 * 2048)
         )
+        keep_setting = denoise_keep_setting() if pinned_stream_enabled() else 0
+        keep_room = {
+            LAYOUT_TODAY: 0.0,
+            LAYOUT_PARKED: max(phases) - inflight * block_gb,
+            LAYOUT_PARKED_VAE: max(phases + [vae_gb]) - inflight * block_gb,
+        }
+
+        def _keep(layout: str, resident: int) -> int:
+            if keep_setting == 0:
+                return 0
+            room = _kept(max(0.0, keep_room[layout]))
+            if keep_setting is not None:
+                room = keep_setting
+            return max(0, min(num_blocks - resident, room))
+
         candidates = [
             (LAYOUT_TODAY, spare, _kept(spare), 0.0, 0.0),
             (LAYOUT_PARKED, parked_spare, _kept(parked_spare), DIT_REFINER_GB, 0.0),
             (LAYOUT_PARKED_VAE, vae_spare, _kept(vae_spare), DIT_REFINER_GB + vae_gb, ungraphed),
         ]
+        candidates = [c + (_keep(c[0], c[2]),) for c in candidates]
         priced = None
         if h2d_gib_s and block_tops:
             priced = dict(
@@ -1985,6 +2121,7 @@ def plan_placement(
                 block_tops = block_tops,
                 width = width,
                 height = height,
+                spread = pinned_stream_enabled() and stream_spread_enabled(),
             )
         chosen, why = _choose_layout(candidates, park = park, priced = priced)
         if chosen is None:
@@ -1995,7 +2132,7 @@ def plan_placement(
                 f"in system memory, and {vram_gb:.1f} GB is free. Free GPU memory (close other GPU applications) "
                 f"or use a GPU with more memory."
             )
-        layout, room, kept_blocks, _up, _extra = chosen
+        layout, room, kept_blocks = chosen[:3]
         parked = layout != LAYOUT_TODAY
         plan.layout = layout
         plan.block_gb = block_gb
@@ -2447,6 +2584,79 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         )
         return demote_dit_blocks(self, max(0, resident - step), "out of memory")
 
+    def _keep_for_denoise(self, jobs: list) -> int:
+        plan = self._unsloth_h3_plan
+        setting = denoise_keep_setting()
+        if (
+            plan is None
+            or plan.placement != PLACE_STREAM
+            or setting == 0
+            or self.__dict__.get("_unsloth_h3_keep_off")
+        ):
+            return 0
+        streamer = self._dit_streamer()
+        pf = getattr(streamer, "prefetcher", None)
+        if pf is None or not callable(getattr(streamer, "keep_for_phase", None)) or not pf.nbytes:
+            return 0
+        device = self._device()
+        if device.type != "cuda":
+            return 0
+        block = max(pf.nbytes.values())
+        streamed = len(streamer.groups)
+        if setting is None:
+            import torch
+
+            free, _total = torch.cuda.mem_get_info(device)
+            cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+            working = 0.0
+            for job in jobs:
+                w, h = job["stats"].get("canvas") or (2048, 2048)
+                need = stream_working_gb(
+                    plan.layout or LAYOUT_TODAY,
+                    int(w),
+                    int(h),
+                    int(job.get("ref_images", 0)),
+                    plan.vram_gb,
+                )
+                working = max(working, need)
+            count = denoise_keep_blocks(
+                available_bytes = int(free) + max(0, int(cached)),
+                working_bytes = int(working * 1e9),
+                window_bytes = int(pf.window),
+                block_bytes = int(block),
+                streamed = streamed,
+            )
+        else:
+            count = min(streamed, int(setting))
+        armed = streamer.keep_for_phase(count) if count else 0
+        self.__dict__["_unsloth_h3_keep_armed"] = armed
+        for job in jobs:
+            job["stats"]["denoise_keep_armed"] = armed
+        return armed
+
+    def _keep_oom(self) -> bool:
+        if not self.__dict__.pop("_unsloth_h3_keep_armed", 0):
+            return False
+        self.__dict__["_unsloth_h3_keep_off"] = True
+        logger.warning(
+            "diffusion.minimax_h3_image: a render that kept streamed DiT blocks through its denoise ran out of GPU "
+            "memory: later renders stream them every step"
+        )
+        return True
+
+    def _release_denoise_keep(self, jobs: Sequence[dict] = ()) -> int:
+        streamer = self._dit_streamer()
+        pf = getattr(streamer, "prefetcher", None)
+        if pf is None or not callable(getattr(streamer, "release_phase", None)):
+            return 0
+        kept = len(getattr(pf, "kept", None) or ())
+        for job in jobs:
+            job["stats"]["denoise_kept"] = kept
+        released = streamer.release_phase()
+        if released:
+            _empty_cache()
+        return released
+
     def _enter(self, name: str) -> Any:
         """Put component ``name`` where its phase runs; returns it."""
         module = getattr(self, name, None)
@@ -2588,6 +2798,33 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         stats = getattr(cache, "stats", None)
         return int(stats.get("hits", 0)) if isinstance(stats, dict) else 0
 
+    def _cached_references(self, images: list, device: Any) -> Optional[list]:
+        """Cached latents if every picture hits, else None; a miss counts and reorders nothing."""
+        import numpy as np
+
+        cache = self.__dict__.get("_unsloth_h3_ref_posteriors")
+        vae = getattr(self, "vae", None)
+        if not images or not cache or vae is None or not ref_cache_enabled():
+            return None
+        vae_dtype = reference_encode_dtype(device, vae)
+        r = H3_IMAGE_VAE_SCALE
+        keys = []
+        for image in images:
+            array = np.asarray(image)
+            if array.shape[0] % (2 * r) or array.shape[1] % (2 * r):
+                return None
+            key = _reference_cache_key(image, array, vae, vae_dtype, device)
+            if key not in cache:
+                return None
+            keys.append(key)
+        stats = self.__dict__.setdefault("_unsloth_h3_ref_stats", {"hits": 0, "misses": 0})
+        out = []
+        for key in keys:
+            cache.move_to_end(key)
+            stats["hits"] += 1
+            out.append(cache[key])
+        return out
+
     def _encode_references(self, images: list) -> list:
         """Normalized reference latents ``(1, C, h, w)`` float32, one per picture (sized to multiples of 32 by
         ``prepare_references``). The posterior sample is seeded, so the whole latent is cached per picture."""
@@ -2595,6 +2832,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         import torch
 
         device = self._device()
+        cached = self._cached_references(images, device)
+        if cached is not None:
+            return cached
         vae = self._enter("vae")
         try:
             vae_dtype = reference_encode_dtype(device, vae)
@@ -2613,13 +2853,11 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     raise ValueError(
                         f"a reference must be sized to multiples of {2 * r} pixels, got {array.shape[1]}x{array.shape[0]}"
                     )
-                key = None
-                if ref_cache_enabled():
-                    digest = (
-                        getattr(image, "digest", None)
-                        or hashlib.blake2b(array.tobytes(), digest_size = 16).hexdigest()
-                    )
-                    key = (id(vae), str(vae_dtype), str(device), tuple(array.shape), digest)
+                key = (
+                    _reference_cache_key(image, array, vae, vae_dtype, device)
+                    if ref_cache_enabled()
+                    else None
+                )
                 cache = self.__dict__.setdefault("_unsloth_h3_ref_posteriors", OrderedDict())
                 stats = self.__dict__.setdefault("_unsloth_h3_ref_stats", {"hits": 0, "misses": 0})
                 latents = cache.get(key) if key is not None else None
@@ -2732,7 +2970,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         callback_on_step_end_tensor_inputs: Optional[list] = None,
         min_generation_area: Optional[int] = None,
         max_sequence_length: int = H3_IMAGE_MAX_SEQUENCE_LENGTH,
+        row_images: Any = None,
     ) -> Any:
+        """``row_images``: per-prompt reference image(s) (None = text-to-image), replacing the shared ``image``."""
         import torch
 
         steps = H3_IMAGE_STEPS if num_inference_steps is None else num_inference_steps
@@ -2764,21 +3004,28 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         generators = [generator] * len(jobs) if shared else generator
         if len(generators) != len(jobs):
             raise ValueError(f"got {len(generators)} generators for {len(jobs)} images")
-        vae_refs, vision_refs = self.prepare_references(image)
-        # no size: an edit takes the reference edit size of Picture 1 (as the API and UI); text-to-image 2048x2048
-        if not vae_refs:
-            default_w, default_h = H3_IMAGE_DEFAULT_SIZE, H3_IMAGE_DEFAULT_SIZE
-        elif source_resize_enabled():
-            first = image[0] if isinstance(image, (list, tuple)) else image
-            default_w, default_h = reference_edit_size(*upright_size(first))
+        if row_images is None:
+            vae_refs, vision_refs = self.prepare_references(image)
+            height, width = self._output_size(image, vae_refs, height, width)
+            per_job = None
         else:
-            default_w, default_h = picture_size(vae_refs[0])
-        height = int(height or default_h)
-        width = int(width or default_w)
+            if image is not None:
+                raise ValueError("MiniMax-H3-Image takes `image` or `row_images`, not both.")
+            row_images = list(row_images)
+            if len(row_images) != len(prompts):
+                raise ValueError(f"got {len(row_images)} row_images for {len(prompts)} prompts")
+            per_prompt = []
+            for refs in row_images:
+                vae_j, vision_j = self.prepare_references(refs)
+                per_prompt.append((vae_j, vision_j, *self._output_size(refs, vae_j, height, width)))
+            n = max(1, int(num_images_per_prompt or 1))
+            per_job = [spec for spec in per_prompt for _ in range(n)]
+            vae_refs, vision_refs, height, width = per_job[0]
         self._interrupt = False
         images = []
         done = 0
-        refusal = self._lockstep_refusal(len(jobs))
+        refusal = self._together_refusal(len(jobs), (width, height, steps))
+        self._unsloth_h3_together_refusal = refusal
         if refusal is None:
             done, finished = self._render_together(
                 jobs,
@@ -2794,6 +3041,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 callback_on_step_end,
                 callback_on_step_end_tensor_inputs or ["latents"],
                 output_type,
+                per_job = per_job,
             )
             images.extend(finished)
             if done < 0:
@@ -2807,6 +3055,8 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         for index, (text, gen) in enumerate(zip(jobs, generators)):
             if index < done:
                 continue
+            if per_job is not None:
+                vae_refs, vision_refs, height, width = per_job[index]
             args = (
                 text,
                 vae_refs,
@@ -2821,18 +3071,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 callback_on_step_end_tensor_inputs or ["latents"],
                 output_type,
             )
-            oom = None
-            try:
-                pixels = self._render_one(*args, batch_index = index if shared else 0)
-            except torch.OutOfMemoryError as exc:
-                # retry outside this handler: its traceback holds the failed render's tensors
-                if not self._oom_demotable():
-                    raise
-                oom = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
-            if oom is not None:
-                if not self._oom_demote(oom):
-                    raise torch.OutOfMemoryError(oom)
-                pixels = self._render_one(*args, batch_index = index if shared else 0)
+            pixels = self._render_one_retrying(args, index if shared else 0)
             if pixels is None:
                 break
             images.extend(pixels)
@@ -2841,6 +3080,45 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if not return_dict:
             return (images,)
         return _image_output(images)
+
+    def _render_one_retrying(self, args: tuple, batch_index: int) -> Optional[list]:
+        import torch
+
+        oom = None
+        kept = False
+        try:
+            return self._render_one(*args, batch_index = batch_index)
+        except torch.OutOfMemoryError as exc:
+            # retry outside this handler: its traceback holds the failed render's tensors
+            kept = self._keep_oom()
+            if not kept and not self._oom_demotable():
+                raise
+            oom = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
+        if kept:
+            gc.collect()
+            _empty_cache()
+            oom = None
+            try:
+                return self._render_one(*args, batch_index = batch_index)
+            except torch.OutOfMemoryError as exc:
+                if not self._oom_demotable():
+                    raise
+                oom = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
+        if not self._oom_demote(oom):
+            raise torch.OutOfMemoryError(oom)
+        return self._render_one(*args, batch_index = batch_index)
+
+    @staticmethod
+    def _output_size(image: Any, vae_refs: list, height: Any, width: Any) -> tuple:
+        """No size: an edit takes Picture 1's reference edit size (as the API and UI); text-to-image 2048x2048."""
+        if not vae_refs:
+            default_w, default_h = H3_IMAGE_DEFAULT_SIZE, H3_IMAGE_DEFAULT_SIZE
+        elif source_resize_enabled():
+            first = image[0] if isinstance(image, (list, tuple)) else image
+            default_w, default_h = reference_edit_size(*upright_size(first))
+        else:
+            default_w, default_h = picture_size(vae_refs[0])
+        return int(height or default_h), int(width or default_w)
 
     @torch_no_grad
     def _render_together(
@@ -2858,20 +3136,24 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         callback: Optional[Callable],
         callback_inputs: list,
         output_type: str,
+        per_job: Optional[list] = None,
     ) -> tuple:
         """Render ``jobs`` in lockstep groups the plan has room for: ``(images done, their pixels)``, -1 done when
         interrupted. Jobs are set up one at a time and join the group while the plan has room for every image's
         state (one that does not fit is set up again for the next group); a group of one, or one that runs out of
-        memory, leaves the rest to separate renders."""
+        memory, leaves the rest to separate renders. ``per_job`` overrides the shared refs and size per image."""
         import torch
 
         def setup(index: int) -> dict:
+            refs_v, refs_e, out_h, out_w = (
+                (vae_refs, vision_refs, height, width) if per_job is None else per_job[index]
+            )
             job = self._render_setup(
                 jobs[index],
-                vae_refs,
-                vision_refs,
-                height,
-                width,
+                refs_v,
+                refs_e,
+                out_h,
+                out_w,
                 generators[index],
                 latents if index == 0 else None,
                 min_generation_area,
@@ -2880,6 +3162,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             )
             # each image steps its own scheduler; the next set-up resets the pipe's
             job["scheduler"] = copy.deepcopy(self.scheduler)
+            job["out_size"] = (out_h, out_w)
             return job
 
         done, out = 0, []
@@ -2890,7 +3173,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             try:
                 # set-up (prompt / reference encode, per-image state) can run out of memory too: same fallback
                 group.append(setup(done))
-                room = self._lockstep_room(group[0])
+                room = self._together_room(group[0])
                 while room is not None and done + len(group) < len(jobs):
                     nxt = setup(done + len(group))
                     if not self._lockstep_fits(group + [nxt], room):
@@ -2905,10 +3188,17 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     del group
                     return done, out
                 pixels = self._render_lockstep(
-                    group, callback, callback_inputs, output_type, height, width
+                    group,
+                    callback,
+                    callback_inputs,
+                    output_type,
+                    height,
+                    width,
+                    cap = self._batch_cap(group, room),
                 )
             except torch.OutOfMemoryError as exc:
                 # fall back outside this handler: its traceback holds the failed render's tensors
+                self._keep_oom()
                 oom = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
             if oom is not None:
                 count = len(group)
@@ -2962,6 +3252,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         job["t1"] = time.perf_counter()
         try:
             self._denoise_setup(job, transformer)
+            self._keep_for_denoise([job])
             for i, t in enumerate(job["timesteps"]):
                 if self.interrupt:
                     return None
@@ -2970,6 +3261,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 if callback is not None:
                     callback(self, i, t, self._step_payload(job, callback_inputs))
         finally:
+            self._release_denoise_keep([job])
             self._leave("transformer")
         return self._render_finish(job, height, width, output_type)
 
@@ -2991,6 +3283,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
 
         stats: dict = {"canvas": None}
         t0 = time.perf_counter()
+        self.__dict__.pop("_unsloth_h3_keep_armed", None)
         device = self._device()
         if min_generation_area is None:
             m = H3_IMAGE_CANVAS_MULTIPLE
@@ -3211,6 +3504,140 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             return "the stock forward runs each image"
         return None
 
+    def _together_refusal(
+        self,
+        images: int,
+        shape: Optional[tuple] = None,
+    ) -> Optional[str]:
+        """Why ``images`` images cannot denoise together; None = they can. ``shape``: the call's (width, height,
+        steps), which a resident DiT's Auto batched forward needs a race verdict for."""
+        if images < 2 or self._placement() == PLACE_STREAM:
+            return self._lockstep_refusal(images)
+        if self._placement() == PLACE_SEQUENTIAL:
+            return self._sequential_refusal()
+        mode = h3_batch.batched_mode()
+        if mode == h3_batch.MODE_OFF:
+            return "the batched forward is off (forced by the env or a race arm)"
+        if mode == h3_batch.MODE_AUTO and (
+            shape is None or self._measured_size(images, *shape) is None
+        ):
+            return "no race on this card measured the batched forward faster at this size"
+        if self._placement() not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
+            return "the DiT is offloaded"
+        if not h3_image_forward_active(self.transformer):
+            return "the transformer's forward is wrapped"
+        if not (
+            target_head_enabled()
+            or refiner_cache_enabled()
+            or self.transformer.__dict__.get(FP16_CONTRACT_ATTR)
+        ):
+            return "the stock forward runs each image"
+        if self._compiled_blocks():
+            return "compiled blocks (a new batch would recompile on the request)"
+        return None
+
+    def _sequential_refusal(self) -> Optional[str]:
+        """Sequential tier: why images cannot denoise together (one DiT upload for all); None = they can."""
+        if not lockstep_enabled():
+            return f"{LOCKSTEP_ENV}=0"
+        if not h3_image_forward_active(self.transformer):
+            return "the transformer's forward is wrapped"
+        if not (
+            target_head_enabled()
+            or refiner_cache_enabled()
+            or self.transformer.__dict__.get(FP16_CONTRACT_ATTR)
+        ):
+            return "the stock forward runs each image"
+        return None
+
+    def _compiled_blocks(self) -> bool:
+        return "h3_compiled" in (getattr(self, "_unsloth_h3_speed_levers", None) or ())
+
+    def _together_room(self, job: dict) -> Optional[float]:
+        if self._placement() == PLACE_STREAM:
+            return self._lockstep_room(job)
+        room = resident_room_gb(job["device"])
+        if room is not None and self._placement() == PLACE_SEQUENTIAL:
+            # DiT is on the host now: its room is taken when the denoise brings it in
+            room = max(0.0, room - _module_gb_off(self.transformer, job["device"]))
+        return room
+
+    def _measured_size(
+        self,
+        images: int,
+        width: Any,
+        height: Any,
+        steps: Any,
+        canvas: Any = None,
+    ) -> Optional[int]:
+        """Auto: ``images`` when a race on this load and card measured them faster as one batched call at this shape."""
+        from .diffusion_minimax_h3_image_batch_race import measured_size
+        try:
+            return measured_size(self, width, height, steps, images, canvas)
+        except Exception:  # noqa: BLE001 - no verdict: lockstep
+            return None
+
+    def _jobs_measured_size(self, jobs: list) -> Optional[int]:
+        """``_measured_size`` for set-up jobs: one output size, step count and canvas, else None."""
+        first = jobs[0]
+        keys = {
+            (
+                tuple(job.get("out_size") or ()),
+                int(job["steps"]),
+                tuple(job["stats"].get("canvas") or ()),
+            )
+            for job in jobs
+        }
+        if len(keys) != 1 or not first.get("out_size"):
+            return None
+        out_h, out_w = first["out_size"]
+        return self._measured_size(
+            len(jobs), out_w, out_h, int(first["steps"]), first["stats"].get("canvas")
+        )
+
+    def _batch_cap(self, jobs: list, room: Optional[float]) -> int:
+        if room is None or len(jobs) < 2 or self._compiled_blocks():
+            return 1
+        mode = h3_batch.batched_mode()
+        if mode == h3_batch.MODE_OFF:
+            return 1
+        measured = self._jobs_measured_size(jobs) if mode == h3_batch.MODE_AUTO else None
+        if mode == h3_batch.MODE_AUTO and measured is None:
+            return 1
+        config = self.transformer.config
+        hidden = int(getattr(config, "hidden_size", 5376))
+        rope = 6 * int(getattr(config, "rope_freq_dim", 16))
+        state = max(
+            lockstep_state_gb(
+                job["seq"],
+                job["text_rows"],
+                int(job["rows"].shape[0]),
+                int(job["rows"].shape[-1]),
+                hidden,
+                rope,
+            )
+            for job in jobs
+        )
+        heads_dim = int(getattr(config, "num_attention_heads", 0) or 0) * int(
+            getattr(config, "attention_head_dim", 0) or 0
+        )
+        row = max(
+            h3_batch.batched_row_gb(
+                job["seq"],
+                hidden,
+                int(
+                    getattr(config, "ffn_dim", 0)
+                    or getattr(config, "ffn_hidden_size", 0)
+                    or 4 * hidden
+                ),
+                heads_dim or None,
+            )
+            for job in jobs
+        )
+        return h3_batch.batch_cap(
+            len(jobs), room, state, row, max(int(job["seq"]) for job in jobs), measured = measured
+        )
+
     def _lockstep_room(self, job: dict) -> Optional[float]:
         """GB the plan leaves for more images beside ``job`` (set up), None = not priced."""
         canvas_w, canvas_h = job["stats"]["canvas"]
@@ -3242,14 +3669,14 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         output_type: str,
         height: int,
         width: int,
+        cap: int = 1,
     ) -> Optional[list]:
-        """Denoise set-up ``jobs`` together: every step runs one transformer forward in which each block runs each
-        image as its own batch-1 call (``lockstep_blocks``), so a streamed block is uploaded once per step for all of
-        them. Each image keeps its own noise, scheduler and conditioning, so its pixels are those of its own render.
-        The callback runs once per step with the first image's latents. None = interrupted."""
+        """Denoise ``jobs`` together, same-layout images batched up to ``cap`` rows per block call; a streamed block
+        uploads once per step. Callback gets the first image's latents. None = interrupted."""
         transformer = self._enter("transformer")
         t1 = time.perf_counter()
         gate = None
+        batches = [[j] for j in range(len(jobs))]
         try:
             streamer = self._dit_streamer()
             gate = LockstepGate(transformer.transformer_blocks, getattr(streamer, "handles", ()))
@@ -3261,24 +3688,45 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             for job in jobs:
                 job["t1"] = t1
                 self._denoise_setup(job, transformer)
+            if cap > 1:
+                batches = h3_batch.batch_groups(jobs, cap)
+                if h3_batch.batched_mode() == h3_batch.MODE_AUTO and len(batches) != 1:
+                    # Auto's verdict covers one call of every image; layout groups are sizes nobody raced
+                    batches = [[j] for j in range(len(jobs))]
+            self._keep_for_denoise(jobs)
+            statics = None
             for i, t in enumerate(jobs[0]["timesteps"]):
                 if self.interrupt:
                     return None
                 calls = [self._step_inputs(job, i) for job in jobs]
-                velocities = transformer(**calls[0], lockstep = calls[1:])
-                for job, velocity in zip(jobs, velocities):
-                    self._step_update(job, velocity, i, t)
+                if statics is None:
+                    statics = [h3_batch.merged_static([calls[j] for j in b]) for b in batches]
+                merged = [
+                    h3_batch.merge_step_calls([calls[j] for j in b], static)
+                    for b, static in zip(batches, statics)
+                ]
+                if len(merged) == 1:
+                    outputs = transformer(**merged[0])
+                else:
+                    outputs = transformer(**merged[0], lockstep = merged[1:])
+                for b, output in zip(batches, outputs):
+                    for j, velocity in zip(b, h3_batch.split_rows(output, len(b))):
+                        self._step_update(jobs[j], velocity, i, t)
                 if callback is not None:
                     callback(self, i, t, self._step_payload(jobs[0], callback_inputs))
         finally:
             transformer.__dict__.pop(LOCKSTEP_GATE_ATTR, None)
             if gate is not None:
                 gate.remove()
+            self._release_denoise_keep(jobs)
             self._leave("transformer")
         out = []
+        shape = [len(b) for b in batches]
         for job in jobs:
             job["stats"]["lockstep"] = len(jobs)
-            out.append(self._render_finish(job, height, width, output_type))
+            job["stats"]["batched"] = shape
+            out_h, out_w = job.get("out_size") or (height, width)
+            out.append(self._render_finish(job, out_h, out_w, output_type))
         return out
 
     def _decode(self, latents: Any, height: int, width: int, output_type: str) -> list:
@@ -3504,6 +3952,20 @@ def _hub_files(
     return Path(root)
 
 
+def dense_dit_cached(root: Path) -> bool:
+    """Every file load_h3_image_transformer opens is already under ``root``."""
+    native = _native_layout(root, "transformer", DIFFUSERS_TRANSFORMER_SUBFOLDER)
+    if native and not (root / PDD_HEADS_FILE).is_file():
+        return False
+    try:
+        shards = native_shard_map(
+            root / ("transformer" if native else DIFFUSERS_TRANSFORMER_SUBFOLDER)
+        )
+    except Exception:  # noqa: BLE001 - unreadable counts as missing
+        return False
+    return bool(shards) and all(path.is_file() for path in set(shards.values()))
+
+
 def _native_layout(root: Path, native: str, converted: str) -> bool:
     """True to read ``root/native``: whenever it is there, else only when no converted copy is."""
     return (root / native / "config.json").is_file() or not (
@@ -3611,6 +4073,26 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
 ROW_MULTIPLE = 32
 
 
+def _is_float8_linear(linear: Any) -> bool:
+    """fp8 GEMMs (torch._scaled_mm, unit-scale, Triton) have no row floor, so the int8 row pad would only copy x."""
+    import torch
+
+    from .diffusion_quant_pad import _weight_tensors
+
+    fp8 = tuple(
+        getattr(torch, name)
+        for name in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
+        if hasattr(torch, name)
+    )
+    for tensor in _weight_tensors(linear):
+        if "Float8" in type(tensor).__name__:
+            return True
+        qdata = getattr(tensor, "qdata", None)
+        if getattr(qdata, "dtype", None) in fp8:
+            return True
+    return False
+
+
 def _row_pad_class() -> Any:
     from torch import nn
     class H3ImageRowPad(nn.Module):
@@ -3650,7 +4132,7 @@ _ROW_PAD_CLASS: Any = None
 
 
 def wrap_row_multiple(module: Any, names: Sequence[str]) -> int:
-    """Wrap each named quantized Linear (per-row activation scales only) in the row pad; returns the count."""
+    """Wrap each named per-row int8 Linear in the row pad (fp8 stays bare); returns the count."""
     global _ROW_PAD_CLASS
     from .diffusion_quant_pad import activation_granularity_is_per_row, is_quantized_linear
 
@@ -3662,6 +4144,8 @@ def wrap_row_multiple(module: Any, names: Sequence[str]) -> int:
         parent = module.get_submodule(parent_name) if parent_name else module
         linear = getattr(parent, leaf)
         if not is_quantized_linear(linear) or activation_granularity_is_per_row(linear) is not True:
+            continue
+        if _is_float8_linear(linear):
             continue
         setattr(parent, leaf, _ROW_PAD_CLASS(linear))
         wrapped += 1
@@ -3739,9 +4223,12 @@ def resolve_dit_scheme(
     host_gb: Optional[float] = None,
     te_gb: Optional[float] = None,
     inflight: int = 1,
+    measured_bf16: bool = True,
+    hosted_int8: bool = False,
 ) -> tuple[Optional[str], str]:
-    """(scheme or None for bf16, reason). Auto on NVIDIA sm_75+: int8, fp8, bf16 (int8 beat bf16 even where bf16 fits:
-    RTX PRO 6000 2048px 2.30 vs 3.52 s/image); ROCm and pre-Turing keep the fit-based pick. Explicit fp8 needs SM 8.9+."""
+    """(scheme or None for bf16, reason). Auto on NVIDIA: int8 beats bf16 even where bf16 fits (RTX PRO 6000 2048px,
+    2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick, except an RDNA card that reads the
+    hosted INT8-ConvRot DiT as native W8A8 (``hosted_int8``: the load can take that file; measured on gfx1151)."""
     import torch
 
     req = (requested or "auto").strip().lower()
@@ -3752,9 +4239,13 @@ def resolve_dit_scheme(
         if req in QUANT_SCHEMES:
             return None, f"{req} needs a CUDA device; {dev.type} runs bf16"
         return None, f"{dev.type}: bf16"
-    try:
-        import torchao  # noqa: F401
-    except Exception:  # noqa: BLE001 - torchao absent
+    from .diffusion_precision import torchao_quantize_importable
+
+    # Not a bare import: on Windows ROCm torchao is Studio's stub, which imports but cannot quantize.
+    if not torchao_quantize_importable():
+        # an RDNA card reads the hosted INT8-ConvRot DiT without torchao (diffusion_minimax_h3_image_rdna)
+        if req == "int8" and _rdna_reason(dev, probe = False) is not None:
+            return "int8", "int8 requested"
         return None, "torchao unavailable: bf16"
     if req == "fp8":
         cap = torch.cuda.get_device_capability(dev)
@@ -3768,18 +4259,90 @@ def resolve_dit_scheme(
         return "int8", "int8 requested"
     from core._torchao_stub import torch_is_rocm
 
-    from .diffusion_transformer_quant import hosted_auto_scheme_order
+    from .diffusion_transformer_quant import (
+        auto_bf16_when_resident_cap_reason,
+        hosted_auto_scheme_order,
+    )
 
     cap = tuple(torch.cuda.get_device_capability(dev))
+    if torch_is_rocm() and hosted_int8:
+        from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_reason
+        rdna_auto = rdna_h3_image_auto_reason(dev)
+        if rdna_auto is not None:
+            return "int8", rdna_auto
     if torch_is_rocm() or cap < (7, 5):
         # ROCm reports gfx versions through the capability API, and pre-Turing cards have no int8 tensor cores: no
         # measurement covers either, so they keep the fit-based choice (bf16 only when it fits, else int8).
         return _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
+    # measured_bf16=False: a cache-only load without the dense DiT keeps the hosted ladder.
+    keep_bf16 = (
+        auto_bf16_when_resident_cap_reason(H3_IMAGE_FAMILY_NAME, cap) if measured_bf16 else None
+    )
+    if keep_bf16 is not None:
+        scheme, why = _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
+        return scheme, (f"{why}; {keep_bf16}" if scheme is None else why)
     order = hosted_auto_scheme_order(H3_IMAGE_FAMILY_NAME, cap)
     if not order:
         return None, f"auto: no int8 or fp8 rung on compute capability {cap[0]}.{cap[1]}, bf16"
     label = "int8 ConvRot" if order[0] == "int8" else order[0]
     return order[0], f"auto: {label} (auto order int8, fp8, bf16)"
+
+
+def _rdna_auto_reason_text() -> str:
+    from .diffusion_minimax_h3_image_rdna import RDNA_H3_IMAGE_AUTO_REASON
+    return RDNA_H3_IMAGE_AUTO_REASON
+
+
+def _rdna_auto_may_apply(requested: Optional[str]) -> bool:
+    """Auto on ROCm with the RDNA opt-in: only then is the hosted int8 Hub lookup worth making."""
+    if (requested or "auto").strip().lower() in (*QUANT_SCHEMES, "bf16", "none", "off", "dense"):
+        return False
+    try:
+        from core._torchao_stub import torch_is_rocm
+
+        from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_enabled
+        return bool(torch_is_rocm()) and rdna_h3_image_auto_enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _hosted_int8_reachable(
+    repo_id: str, hf_token: Optional[str], cache_dir: Optional[str], local_files_only: bool
+) -> bool:
+    """Whether the family's hosted int8 DiT can be read (cache first, then one Hub lookup). Never raises."""
+    try:
+        from .diffusion_families import (
+            detect_family,
+            family_prequant_filename,
+            family_prequant_repo,
+        )
+
+        fam = detect_family(repo_id) or detect_family("", override = H3_IMAGE_FAMILY_NAME)
+        if fam is None:
+            return False
+        repo = family_prequant_repo(fam, "int8", repo_id)
+        if not repo:
+            return False
+        from huggingface_hub.constants import HF_HUB_OFFLINE
+
+        return hosted_prequant_available(
+            repo,
+            family_prequant_filename(fam, "int8"),
+            hf_token = hf_token,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only or bool(HF_HUB_OFFLINE),
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rdna_reason(
+    device: Any,
+    dtype: Any = None,
+    probe: bool = True,
+) -> Optional[str]:
+    from .diffusion_minimax_h3_image_rdna import rdna_h3_image_w8a8_reason
+    return rdna_h3_image_w8a8_reason(device, dtype, probe = probe)
 
 
 _INT8_RATE_PROBES: dict = {}
@@ -3873,8 +4436,14 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     return vram, host
 
 
-def explicit_scheme_refusal(scheme: str, device: Any) -> Optional[str]:
-    """Why an explicit ``scheme`` cannot run as asked (resolve_dit_scheme would silently downgrade), or None."""
+def explicit_scheme_refusal(
+    scheme: str,
+    device: Any,
+    repo_id: Optional[str] = None,
+    has_lora: bool = False,
+) -> Optional[str]:
+    """Why an explicit ``scheme`` cannot run as asked (resolve_dit_scheme would silently downgrade), or None.
+    ``repo_id`` / ``has_lora``: the RDNA route reads only the hosted file, never a local folder or a LoRA load."""
     import torch
 
     from .diffusion_precision import torchao_quantize_importable
@@ -3883,12 +4452,17 @@ def explicit_scheme_refusal(scheme: str, device: Any) -> Optional[str]:
         return (
             f"MiniMax-H3-Image runs {' or '.join(QUANT_SCHEMES)} transformer weights, not {scheme}"
         )
-    if not torchao_quantize_importable():
+    dev = torch.device(device)
+    if not torchao_quantize_importable() and not (
+        scheme == "int8"
+        and not has_lora
+        and not (repo_id and os.path.isdir(str(repo_id)))
+        and _rdna_reason(dev, probe = False) is not None
+    ):
         return (
             "torchao is not importable on this install, and MiniMax-H3-Image's int8 and fp8 weights "
             "need it"
         )
-    dev = torch.device(device)
     if scheme == "fp8" and dev.type == "cuda" and torch.cuda.is_available():
         cap = tuple(torch.cuda.get_device_capability(dev))
         if cap < (8, 9):
@@ -3905,6 +4479,30 @@ def h3_image_te_scheme(requested: Optional[str]) -> Optional[str]:
     return None if str(requested or "").strip().lower() in DENSE_TE_REQUESTS else "int8"
 
 
+def h3_image_te_fetch_repo(
+    text_encoder_repo: str,
+    scheme: Optional[str],
+    cache_dir: Optional[str] = None,
+) -> str:
+    """The repo the encoder's files are fetched from: the byte-identical unsloth mirror of ``text_encoder_repo``,
+    unless the path is local, the upstream is already cached, or ``UNSLOTH_DIFFUSION_NO_MIRROR`` is set."""
+    from .diffusion_families import _root_holds_upstream, prefer_ungated_mirror
+
+    files = (
+        (H3_IMAGE_TE_CONFIG_FILE,)
+        if scheme == "int8"
+        else (H3_IMAGE_TE_CONFIG_FILE, H3_IMAGE_TE_INDEX_FILE)
+    )
+    # The loader reads the caller's cache_dir, not only the active hub cache: an upstream copy there keeps the upstream.
+    if cache_dir and not os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
+        try:
+            if _root_holds_upstream(Path(cache_dir), text_encoder_repo, files):
+                return text_encoder_repo
+        except Exception:  # noqa: BLE001 - an unreadable cache_dir just means "not cached"
+            pass
+    return prefer_ungated_mirror(text_encoder_repo, files = files)
+
+
 def planned_dit_scheme(
     transformer_quant: Optional[str],
     device: Any,
@@ -3916,11 +4514,7 @@ def planned_dit_scheme(
     import torch
 
     dev = torch.device(device)
-    vram, host = device_budgets(dev)
-    if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
-        vram = torch.cuda.mem_get_info(dev)[1] / 1e9
-    if host is not None and not os.environ.get(HOST_BUDGET_ENV):
-        host += max(0.0, float(reclaimable_host_gb))
+    vram, host = _planning_budgets(dev, reclaimable_host_gb)
     return resolve_dit_scheme(
         transformer_quant,
         device = dev,
@@ -3928,7 +4522,99 @@ def planned_dit_scheme(
         host_gb = host,
         te_gb = te_gb_for(h3_image_te_scheme(text_encoder_quant)),
         inflight = stream_inflight() if dev.type == "cuda" else 1,
+        # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves. A forced
+        # streamed placement drops the native route at load, as here.
+        hosted_int8 = (os.environ.get(PLACEMENT_ENV) or "").strip().lower()
+        not in (PLACE_STREAM, PLACE_SEQUENTIAL),
     )[0]
+
+
+def _planning_budgets(
+    dev: Any, reclaimable_host_gb: float = 0.0
+) -> tuple[Optional[float], Optional[float]]:
+    """(VRAM GB, host GB): whole card, since the load evicts the resident model."""
+    import torch
+
+    vram, host = device_budgets(dev)
+    if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
+        vram = torch.cuda.mem_get_info(dev)[1] / 1e9
+    if host is not None and not os.environ.get(HOST_BUDGET_ENV):
+        host += max(0.0, float(reclaimable_host_gb))
+    return vram, host
+
+
+def te_bf16_fits(
+    vram_gb: Optional[float],
+    dit_gb: float,
+    *,
+    te_gb: float = H3_IMAGE_TE_BF16_READ_GB,
+    width: int = 2048,
+    height: int = 2048,
+) -> tuple[bool, str]:
+    from .diffusion_precision import te_bf16_auto_margin_mib
+
+    if vram_gb is None:
+        return False, "no accelerator budget"
+    need = dit_gb + te_gb + H3_IMAGE_VAE_GB + activation_gb(width, height) + 1.5
+    margin = te_bf16_auto_margin_mib(int(need * 1e9 / 2**20)) * 2**20 / 1e9
+    why = f"needs {need:.1f} + {margin:.1f} GB, card {vram_gb:.1f} GB"
+    return need + margin <= vram_gb, why
+
+
+def planned_te_bf16_auto(
+    transformer_quant: Optional[str],
+    device: Any,
+    text_encoder_quant: Optional[str],
+    reclaimable_host_gb: float = 0.0,
+) -> tuple[bool, str]:
+    import torch
+
+    from .diffusion_precision import te_bf16_auto_enabled, te_quant_is_auto
+
+    if not te_bf16_auto_enabled():
+        return False, "switched off"
+    if not te_quant_is_auto(text_encoder_quant):
+        return False, "explicit request"
+    dev = torch.device(device)
+    if dev.type != "cuda":
+        return False, f"{dev.type}: no CUDA card"
+    # Unified memory (ROCm APU, Jetson) would count one pool as both VRAM and host; the generic rule refuses it too.
+    try:
+        props = torch.cuda.get_device_properties(dev)
+        integrated = bool(
+            getattr(props, "integrated", False) or getattr(props, "is_integrated", False)
+        )
+    except Exception:  # noqa: BLE001 - unreadable keeps int8
+        return False, "device properties unreadable"
+    if integrated:
+        return False, "unified memory: no discrete VRAM"
+    vram, host = _planning_budgets(dev, reclaimable_host_gb)
+    te_gb = te_gb_for(None)
+    scheme, _ = resolve_dit_scheme(
+        transformer_quant,
+        device = dev,
+        vram_gb = vram,
+        host_gb = host,
+        te_gb = te_gb,
+        inflight = stream_inflight(),
+    )
+    dit_gb = dit_gb_for(scheme, adaln_table_enabled())
+    fits, why = te_bf16_fits(vram, dit_gb, te_gb = te_gb)
+    if fits:
+        # The loader stages the encoder through host memory; one it would reload per prompt keeps int8.
+        try:
+            plan = plan_placement(
+                vram_gb = vram,
+                host_gb = host,
+                dit_gb = dit_gb,
+                te_gb = te_gb,
+                inflight = stream_inflight(),
+            )
+        except RuntimeError as exc:
+            return False, f"{why}; host: {exc}"
+        if not plan.te_kept_on_host:
+            return False, f"{why}; host {host:.1f} GB would reload the bf16 encoder per prompt"
+    return fits, f"{why}, DiT {scheme or 'bf16'}"
 
 
 def build_transformer_skeleton(config: dict, *, table_grid: Optional[Sequence[float]]) -> Any:
@@ -4521,8 +5207,11 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
     """``{diffusers module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` LoRA files in the
     diffusers / PEFT layout (``<module>.lora_A.weight`` + ``lora_B``, or ``lora_down`` / ``lora_up`` + ``.alpha``).
     The scale is ``lora_alpha / r`` from the file's adapter config (``/ sqrt(r)`` under rsLoRA), else ``alpha / r``
-    from an ``.alpha`` key, else 1 (alpha = r, as diffusers reads a file without either)."""
+    from an ``.alpha`` key, else 1 (alpha = r, as diffusers reads a file without either). Kohya ``lora_unet_`` names
+    read as the native module they spell."""
     from safetensors.torch import load_file
+
+    from .video_lora import h3_kohya_module
 
     out = into if into is not None else {}
     for path, weight in loras:
@@ -4544,7 +5233,9 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
             ):
                 hit = next((sfx for sfx in suffixes if name.endswith(sfx)), None)
                 if hit is not None:
-                    parts.setdefault(name[: -len(hit)], {})[slot] = tensor
+                    module = name[: -len(hit)]
+                    # musubi-tuner's kohya spelling of the native names: the same module, read as its dotted path
+                    parts.setdefault(h3_kohya_module(module) or module, {})[slot] = tensor
                     break
         if not parts:
             raise ValueError(f"{Path(str(path)).name} holds no LoRA weights this loader recognises")
@@ -4557,7 +5248,8 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
             r = int(a.shape[0])
             rank = int(_pattern_value(meta.get("rank_pattern"), module, meta.get("r", r)) or r)
             if "alpha" in slots:
-                alpha = float(slots["alpha"].float().reshape(-1)[0])
+                # kohya reads alpha 0 as alpha = rank
+                alpha = float(slots["alpha"].float().reshape(-1)[0]) or float(rank)
             else:
                 alpha = float(
                     _pattern_value(meta.get("alpha_pattern"), module, meta.get("lora_alpha", rank))
@@ -4574,6 +5266,7 @@ _NATIVE_LORA_PREFIXES = (
     "final_layer.",
     "video_patch_proj",
     "condition_proj",
+    "time_embedder.proj_",
 )
 
 
@@ -4835,17 +5528,20 @@ def load_h3_image_text_encoder(
     fallback_check: Optional[Callable[[], None]] = None,
 ) -> tuple[Any, Optional[str]]:
     """(encoder on the host, scheme engaged). int8 = Studio's hosted ConvRot conditioner (the video family's file),
-    bf16 = the released encoder; a broken hosted file falls back to bf16 (66.7 GB). ``fallback_check`` runs before
+    bf16 = the released encoder; a broken hosted file falls back to bf16 (the read layers only,
+    ``H3_IMAGE_TE_BF16_READ_GB``). ``fallback_check`` runs before
     that fallback allocates anything and raises when the plan cannot hold it."""
     if scheme == "int8":
         from .video_minimax_h3_te import load_h3_quantized_text_encoder
 
+        # The config comes from the unsloth mirror of the H3 release (h3_image_te_fetch_repo), never MiniMaxAI.
+        int8_repo = h3_image_te_fetch_repo(text_encoder_repo, "int8", cache_dir)
         # __wrapped__: this backend owns the encoder's lifetime (the low-host tier frees it after each prompt).
         loader = getattr(
             load_h3_quantized_text_encoder, "__wrapped__", load_h3_quantized_text_encoder
         )
         encoder = loader(
-            text_encoder_repo,
+            int8_repo,
             "int8",
             dtype = dtype,
             hf_token = hf_token,
@@ -4860,19 +5556,20 @@ def load_h3_image_text_encoder(
         logger.warning(
             "diffusion.minimax_h3_image: hosted int8 encoder unusable, loading the bf16 encoder"
         )
-    import transformers
-
     from .diffusion_families import pinned_revision_kwargs
+    from .video_minimax_h3_te import h3_read_layers_text_encoder_class
 
-    encoder = transformers.Qwen3VLForConditionalGeneration.from_pretrained(
-        text_encoder_repo,
+    bf16_repo = h3_image_te_fetch_repo(text_encoder_repo, None, cache_dir)
+    # Only the 50 layers hidden_states[50] reads, as the hosted int8 one: layers 50+, norm and head are never read.
+    encoder = h3_read_layers_text_encoder_class().from_pretrained(
+        bf16_repo,
         subfolder = "text_encoder",
         torch_dtype = dtype,
         token = hf_token,
         cache_dir = cache_dir,
         local_files_only = local_files_only,
         low_cpu_mem_usage = True,
-        **pinned_revision_kwargs(text_encoder_repo),
+        **pinned_revision_kwargs(bf16_repo),
     )
     encoder.eval()
     return encoder, None
@@ -5886,6 +6583,8 @@ def load_minimax_h3_image_pipeline(
     loras: Sequence[tuple] = (),
     int8_policy: Any = None,
     attention_backend: Optional[str] = None,
+    on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
+    on_te_source: Optional[Callable[[str], None]] = None,
 ) -> Any:
     """A ready ``MiniMaxH3ImagePipeline`` for ``repo_id`` (Hub id or local folder) placed for ``device``.
 
@@ -5899,10 +6598,23 @@ def load_minimax_h3_image_pipeline(
 
     ``transformer_quant``: None/"auto" (int8, then fp8, then bf16), "int8", "fp8", "bf16". ``text_encoder_quant``:
     "int8" (Studio's hosted ConvRot conditioner) or None (bf16). ``text_encoder`` / ``transformer`` hand in prebuilt
-    components (tests, a hosted prequant DiT)."""
+    components (tests, a hosted prequant DiT).
+
+    ``on_dit_source(scheme)`` announces the DiT files before they are fetched (None = bf16 shards);
+    ``on_te_source(source)`` announces an encoder that is "deferred" or falls back to "bf16". Both let the
+    progress plan follow the files really read; their errors never fail the load."""
     import torch
 
     t0 = time.perf_counter()
+
+    def _announce_dit(source: Optional[str]) -> None:
+        if on_dit_source is None:
+            return
+        try:
+            on_dit_source(source)
+        except Exception as exc:  # noqa: BLE001 - progress bookkeeping only
+            logger.debug("diffusion.minimax_h3_image: DiT source hook failed: %r", exc)
+
     # What release() may empty in place: never a component the caller handed in.
     owned = (
         {"vae"}
@@ -5930,6 +6642,9 @@ def load_minimax_h3_image_pipeline(
     te_repo = te_repo or H3_IMAGE_TEXT_ENCODER_REPO
     te_scheme = "int8" if (text_encoder_quant or "").strip().lower() == "int8" else None
     inflight = stream_inflight() if device.type == "cuda" else 1
+    from huggingface_hub.constants import HF_HUB_OFFLINE
+
+    hosted_reachable = transformer is None and not loras and not os.path.isdir(str(repo_id))
     scheme, scheme_reason = resolve_dit_scheme(
         transformer_quant,
         device = device,
@@ -5939,7 +6654,14 @@ def load_minimax_h3_image_pipeline(
         host_gb = host,
         te_gb = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder),
         inflight = inflight,
+        measured_bf16 = not (hosted_reachable and (local_files_only or HF_HUB_OFFLINE))
+        or dense_dit_cached(root),
+        hosted_int8 = hosted_reachable
+        and _rdna_auto_may_apply(transformer_quant)
+        and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
     )
+    # The hosted INT8-ConvRot DiT as native W8A8 Linears on the RDNA Triton kernels (ROCm), else None.
+    rdna_reason = _rdna_reason(device, dtype) if scheme == "int8" and hosted_reachable else None
     table = adaln_table_enabled()
     h2d, block_tops = link_measurements(device, scheme) if device.type == "cuda" else (None, None)
     plan_args = {
@@ -5958,6 +6680,18 @@ def load_minimax_h3_image_pipeline(
         te_gb = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder),
         **plan_args,
     )
+    if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
+        # the native Linears hold their codes as buffers, which the DiT streamers do not move
+        rdna_reason = None
+    if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
+        # Auto took int8 for the native route only (fp16, a failed probe or a streamed placement drop it)
+        te_gb_now = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
+        scheme, scheme_reason = _auto_scheme_by_fit(
+            vram, plan_width, plan_height, host, te_gb_now, inflight
+        )
+        plan_args["dit_gb"] = dit_gb_for(scheme, table)
+        plan_args["h2d_gib_s"], plan_args["block_tops"] = link_measurements(device, scheme)
+        plan = plan_placement(te_gb = te_gb_now, **plan_args)
     logger.info(
         "diffusion.minimax_h3_image: dit=%s (%s) te=%s placement=%s reasons=%s",
         scheme or "bf16",
@@ -5966,6 +6700,17 @@ def load_minimax_h3_image_pipeline(
         plan.placement,
         "; ".join(plan.reasons),
     )
+
+    def _announce_te(source: str) -> None:
+        if on_te_source is None:
+            return
+        try:
+            on_te_source(source)
+        except Exception as exc:  # noqa: BLE001 - progress bookkeeping only
+            logger.debug("diffusion.minimax_h3_image: encoder source hook failed: %r", exc)
+
+    if text_encoder is None and not plan.te_kept_on_host:
+        _announce_te("deferred")
     stats: dict = {"layout": "supplied", "quantized_linears": 0, "bytes_read": 0}
     # Any selection (a weight-0 one included) loads the release DiT, so weights 0 and 1 run the same base weights.
     lora_deltas = read_lora_deltas(list(loras)) if loras else None
@@ -5979,17 +6724,38 @@ def load_minimax_h3_image_pipeline(
         and not os.path.isdir(str(repo_id))
         and not loras
     ):
-        transformer = load_hosted_prequant_transformer(
-            scheme,
-            base = repo_id,
-            device = device,
-            dtype = dtype,
-            hf_token = hf_token,
-            cache_dir = cache_dir,
-            local_files_only = local_files_only,
-            keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
-        )
-        if transformer is not None:
+        _announce_dit(scheme)
+        if rdna_reason is not None:
+            from .diffusion_minimax_h3_image_rdna import load_h3_image_rdna_transformer
+            transformer = load_h3_image_rdna_transformer(
+                repo_id,
+                device = device,
+                hf_token = hf_token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                logger = logger,
+            )
+            if transformer is not None:
+                follow_compute_dtype(transformer, dtype)
+                if rdna_reason not in scheme_reason:
+                    scheme_reason = f"{scheme_reason}; {rdna_reason}"
+                stats = {
+                    "layout": "hosted_native_w8a8_rdna",
+                    "quantized_linears": 0,
+                    "bytes_read": 0,
+                }
+        if transformer is None:
+            transformer = load_hosted_prequant_transformer(
+                scheme,
+                base = repo_id,
+                device = device,
+                dtype = dtype,
+                hf_token = hf_token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+                keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
+            )
+        if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
             for block in transformer.transformer_blocks:
                 wrap_row_multiple(block, QUANT_LINEAR_SUFFIXES)
             densified = densify_conditioning_path(transformer, dtype)
@@ -6004,7 +6770,16 @@ def load_minimax_h3_image_pipeline(
                 "bytes_read": 0,
                 "dense_conditioning_linears": densified,
             }
+    if transformer is None and scheme in QUANT_SCHEMES:
+        from .diffusion_precision import torchao_quantize_importable
+        if not torchao_quantize_importable():
+            # Windows ROCm: only the RDNA route above reads int8 without torchao
+            raise RuntimeError(
+                "MiniMax-H3-Image: the hosted int8 DiT could not be read for the RDNA int8 kernels, and this "
+                "install has no torchao to quantize the release with. Load it as bf16 instead."
+            )
     if transformer is None:
+        _announce_dit(None)
         root = _hub_files(repo_id, H3_IMAGE_DENSE_DIT_PATTERNS, **hub)
         transformer, stats = load_h3_image_transformer(
             root,
@@ -6074,20 +6849,23 @@ def load_minimax_h3_image_pipeline(
         local_gb = sum(f.stat().st_size for f in local_te.glob("*.safetensors")) / 1e9
         if local_gb > plan.te_gb + 1.0:
             _encoder_fits(local_gb, "the text encoder in this model folder")
-        import transformers
+        from .video_minimax_h3_te import h3_read_layers_text_encoder_class
 
-        text_encoder = transformers.Qwen3VLForConditionalGeneration.from_pretrained(
-            str(root / "text_encoder"), torch_dtype = dtype, low_cpu_mem_usage = True
-        ).eval()
+        text_encoder = (
+            h3_read_layers_text_encoder_class()
+            .from_pretrained(str(root / "text_encoder"), torch_dtype = dtype, low_cpu_mem_usage = True)
+            .eval()
+        )
         engaged_te = None
     if text_encoder is None and plan.te_kept_on_host:
 
         def _bf16_fits() -> None:
             _encoder_fits(
-                H3_IMAGE_TE_BF16_GB,
+                H3_IMAGE_TE_BF16_READ_GB,
                 "Studio's hosted int8 text encoder could not be loaded (check the network or the Hugging Face "
                 "cache), and the bf16 encoder it would fall back to",
             )
+            _announce_te("bf16")
 
         text_encoder, engaged_te = load_h3_image_text_encoder(
             te_scheme, fallback_check = _bf16_fits, **te_kwargs
@@ -6095,6 +6873,17 @@ def load_minimax_h3_image_pipeline(
     check()
     if text_encoder is not None:
         plan = replan_for_encoder(plan, _module_gb(text_encoder), plan_args)
+        if stats.get("layout") == "hosted_native_w8a8_rdna" and plan.placement not in (
+            PLACE_RESIDENT,
+            PLACE_DIT_RESIDENT,
+        ):
+            # the DiT streamers do not move the native Linears' code buffers
+            free_module_storage(text_encoder)
+            raise RuntimeError(
+                "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and with the bf16 "
+                "encoder in its place the int8 DiT no longer fits on the card. Check the network or the Hugging "
+                "Face cache and load the model again, or load the DiT as bf16."
+            )
     pipe = MiniMaxH3ImagePipeline(
         transformer = transformer,
         vae = vae,
@@ -6110,7 +6899,8 @@ def load_minimax_h3_image_pipeline(
 
         def _refuse_bf16() -> None:
             raise RuntimeError(
-                "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and the 66.7 GB bf16 "
+                "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and the "
+                f"{H3_IMAGE_TE_BF16_READ_GB:.1f} GB bf16 "
                 "encoder it would fall back to does not fit this machine's memory plan (it loads the encoder "
                 "for each prompt because host memory is short). Check the network or the Hugging Face cache "
                 "and load the model again."
@@ -6124,7 +6914,8 @@ def load_minimax_h3_image_pipeline(
                 # Placed under this plan, the bf16 fallback would overrun the budget the plan made for the int8 one.
                 free_module_storage(encoder)
                 raise RuntimeError(
-                    "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and the 66.7 GB bf16 "
+                    "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and the "
+                    f"{H3_IMAGE_TE_BF16_READ_GB:.1f} GB bf16 "
                     "encoder it would fall back to does not fit this machine's memory plan (it loads the encoder "
                     "for each prompt because host memory is short). Check the network or the Hugging Face cache "
                     "and load the model again."
@@ -6205,7 +6996,8 @@ def load_minimax_h3_image_pipeline(
         plan = plan,
         classes = classes_source(),
         layout = stats.get("layout", "native"),
-        table = table and stats.get("layout") not in ("supplied", "hosted_prequant"),
+        table = table
+        and stats.get("layout") not in ("supplied", "hosted_prequant", "hosted_native_w8a8_rdna"),
         load_s = time.perf_counter() - t0,
         quantized_linears = int(stats.get("quantized_linears", 0)),
         bytes_read = int(stats.get("bytes_read", 0)),

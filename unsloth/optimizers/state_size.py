@@ -1,0 +1,202 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Optimizer state bytes per weight for the memory planners (optimizers/auto_fit.py, models/fsdp2_perf.py), for
+the optimizers whose state is not torch AdamW's two moments in the weight's dtype."""
+
+import importlib
+import importlib.util
+import os
+import sys
+
+import torch
+
+__all__ = ["resolve_optim_name", "state_bytes_fn", "total_state_bytes", "muon_workspace_bytes"]
+
+
+def _sibling(name):
+    """unsloth.optimizers.<name>, or the file beside this one when this module was loaded by path (tests)."""
+    if __package__:
+        return importlib.import_module(f"{__package__}.{name}")
+    key = f"_unsloth_state_size_{name}"
+    module = sys.modules.get(key)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(
+            key, os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[key] = module
+    return module
+
+
+# torchao low-bit AdamW (optim = "adamw_torch_8bit" / "adamw_torch_4bit"): blocks of 256 / 128 elements, int8 or
+# packed 4-bit codes plus one float32 scale per block and a float32 code map (256 / 16 entries), for each of the two
+# moments. Weights under 4096 elements or not a whole number of blocks keep zeros_like(weight) moments
+# (torchao.optim.adam._AdamBase._new_buffer).
+_TORCHAO = {"adamw_torch_8bit": (256, 1.0, 256), "adamw_torch_4bit": (128, 0.5, 16)}
+_TORCHAO_MIN = 4096
+# optim = "adamw_4bit_unsloth" (optimizers/adamw_4bit.py): packed 4-bit m and v codes plus a float32 scale per 128
+# elements each, and v's float32 column scale; others keep float32 moments.
+_4BIT_BLOCK = 128
+_4BIT_MIN = 4096
+
+
+def resolve_optim_name(args):
+    """TrainingArguments.optim, with the placeholder + optim_args marker optims (muon, adamw_4bit_unsloth) by name."""
+    optim = getattr(args, "optim", "") or ""
+    name = str(getattr(optim, "value", optim)).strip().lower()
+    if _sibling("muon").is_muon_marked(args):
+        return "muon"
+    if _sibling("adamw_4bit").is_adamw_4bit_marked(args):
+        return "adamw_4bit_unsloth"
+    return name
+
+
+def _parsed_optim_args(module, args):
+    try:
+        return (
+            module._parse_optim_args(getattr(args, "optim_args", None)) if args is not None else {}
+        )
+    except ValueError:
+        return {}  # the Trainer raises on it when it builds the optimizer
+
+
+def _adamw_4bit_options(args, model, options):
+    """(min_4bit_numel, embedding numels kept in float32): optim_args, then explicit optimizer kwargs."""
+    settings = {**_parsed_optim_args(_sibling("adamw_4bit"), args), **(options or {})}
+    embeddings = set()
+    if settings.get("embedding_32bit") and hasattr(model, "get_input_embeddings"):
+        # AdamW4bitFromTrainer matches input / output embeddings by element count.
+        found = [
+            model.get_input_embeddings(),
+            getattr(model, "get_output_embeddings", lambda: None)(),
+        ]
+        embeddings = {m.weight.numel() for m in found if m is not None and hasattr(m, "weight")}
+    return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings
+
+
+def _muon_adamw_ids(model, options):
+    """Weights UnslothMuon routes to AdamW: explicit adamw_param_ids (a custom optimizer's kwargs), else the
+    model's embeddings / lm_head (get_muon_cls_and_kwargs)."""
+    if options and "adamw_param_ids" in options:
+        return set(options["adamw_param_ids"] or ())
+    return set(_sibling("muon").adamw_param_ids_for(model)) if model is not None else set()
+
+
+def _rank_rows(rows, world):
+    """Dim-0 rows of each FSDP2 shard (torch.chunk: equal shards, then a short or empty tail)."""
+    chunk = -(-rows // world)
+    return {max(0, min(chunk, rows - r * chunk)) for r in range(world)}
+
+
+def state_bytes_fn(
+    name,
+    model = None,
+    args = None,
+    world = 1,
+    options = None,
+):
+    """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
+    options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
+    rank's FSDP2 dim-0 shard; charged as the costliest rank's shard times world."""
+    name = str(getattr(name, "value", name) or "").strip().lower()
+    options = options or {}
+    if name in _TORCHAO:
+        block, code_bytes, qmap = _TORCHAO[name]
+        block = int(options.get("block_size", block))
+
+        def per_shard(p, shape, n):
+            if n >= _TORCHAO_MIN and n % block == 0:
+                return int(2 * (n * code_bytes + (n // block) * 4 + qmap * 4))
+            return 2 * n * p.element_size()
+
+    elif name == "adamw_4bit_unsloth":
+        min_numel, embeddings = _adamw_4bit_options(args, model, options)
+
+        def per_shard(p, shape, n):
+            if p.numel() not in embeddings and n >= min_numel and n % _4BIT_BLOCK == 0:
+                cols = shape[-1] if len(shape) >= 2 and shape[-1] % _4BIT_BLOCK == 0 else 0
+                return n + 2 * (n // _4BIT_BLOCK) * 4 + cols * 4
+            return 8 * n
+
+    elif name == "muon":
+        # UnslothMuon: one momentum buffer in the gradient's dtype for 2-D / 3-D hidden weights; embeddings,
+        # lm_head, norms and biases take AdamW (two moments in the weight's dtype).
+        adamw_ids = _muon_adamw_ids(model, options)
+        eight_bit = bool(
+            options.get(
+                "momentum_8bit",
+                _parsed_optim_args(_sibling("muon"), args).get("momentum_8bit", False),
+            )
+        )
+
+        def per_shard(p, shape, n):
+            if p.ndim in (2, 3) and id(p) not in adamw_ids:
+                if eight_bit:
+                    matrices = shape[0] if len(shape) == 3 else 1
+                    per = n // max(1, matrices)
+                    return n + 4 * matrices * (-(-per // 256))
+                return n * p.element_size()
+            return 2 * n * p.element_size()
+
+    else:
+        return None
+    world = max(1, int(world))
+
+    def state_bytes(p):
+        shape = tuple(p.shape)
+        if world == 1 or not shape:
+            return per_shard(p, shape, p.numel())
+        rest = p.numel() // shape[0] if shape[0] else 0
+        return world * max(
+            per_shard(p, (rows,) + shape[1:], rows * rest) for rows in _rank_rows(shape[0], world)
+        )
+
+    return state_bytes
+
+
+def total_state_bytes(
+    name,
+    params,
+    model = None,
+    args = None,
+    world = 1,
+    options = None,
+):
+    fn = state_bytes_fn(name, model, args, world, options)
+    if fn is None:
+        return None
+    return int(sum(fn(p) for p in params))
+
+
+def muon_workspace_bytes(
+    params,
+    model = None,
+    args = None,
+    options = None,
+):
+    """Peak UnslothMuon step workspace: the larger of the AdamW group's foreach temporary and one Newton-Schulz
+    stack (matrices of one shape, at most _MAX_STACK_BYTES of stack dtype: the stack, normalized and next
+    iterates and two Gram matrices per matrix in the NS dtype)."""
+    M = _sibling("muon")
+    settings = {**_parsed_optim_args(M, args), **(options or {})}
+    adamw_ids = _muon_adamw_ids(model, options)
+    counts = {}
+    # The AdamW-routed weights step through torch's foreach AdamW (CUDA): one moment-sized temporary over them.
+    adamw_temp = sum(
+        p.numel() * p.element_size() for p in params if p.ndim not in (2, 3) or id(p) in adamw_ids
+    )
+    for p in params:
+        if p.ndim in (2, 3) and id(p) not in adamw_ids:
+            dtype = M._ns_dtype(p.device, settings.get("ns_dtype"))
+            key = (tuple(p.shape[-2:]), dtype)
+            counts[key] = counts.get(key, 0) + (1 if p.ndim == 2 else p.shape[0])
+    peak = adamw_temp
+    for ((m, n), dtype), count in counts.items():
+        ns = torch.empty((), dtype = dtype).element_size()
+        stack = 4 if dtype == torch.float16 else ns  # fp16 NS keeps an fp32 stack
+        k = min(count, max(1, M._MAX_STACK_BYTES // max(1, m * n * stack)))
+        s = min(m, n)
+        peak = max(peak, k * (m * n * stack + 2 * m * n * ns + 2 * s * s * ns))
+    return peak

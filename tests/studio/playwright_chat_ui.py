@@ -578,8 +578,12 @@ def exercise_permission_mode_controls(page, shoot):
     if stored != "off":
         fail(f"Full access overwrote persisted mode with {stored!r}")
 
+    saved = page.evaluate("() => localStorage.getItem('unsloth_chat_full_access_saved')")
+    if saved != "true":
+        fail(f"Full access was not saved for the next launch: flag={saved!r}")
+
     reload_and_wait_for_pill()
-    expect_mode("Run automatically")
+    expect_mode("Full access")
 
     # Without a sandbox: Run automatically applies at once, the Sandbox chip reads Low, and picking
     # High in its level picker opens the install popup, whose "Use Low sandbox" keeps Low.

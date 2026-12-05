@@ -186,14 +186,22 @@ def shard_fused_lists(block, mesh, rank, ep):
     shard = _ListShard(block, lo, hi, per_rank, E, mesh.get_group(), ep)
     for name in _linear_lists(leaf):
         full = leaf._modules[name]
+        _refuse_remote_local([full[e] for e in range(lo, hi)], block)
+    shard.uniform_buffers = all(
+        len({_persistent_buffer_layout(m) for m in leaf._modules[name]}) == 1
+        for name in _linear_lists(leaf)
+    )
+    for name in _linear_lists(leaf):
+        full = leaf._modules[name]
         local = LocalExpertList({e: full[e] for e in range(lo, hi)}, lo)
-        local.__dict__["_template"] = _meta_copy(full[0])
+        local.__dict__["_template"] = _meta_copy(full[lo])
         leaf._modules[name] = local
         shard.containers.append(local)
         for p in local.parameters():
             setattr(p, epn._EP, (LIST, E, ep))
     exchange = tpn._ExpertShard(block, leaf, lo, hi, per_rank, E, mesh.get_group())
     exchange.ep, exchange.calls = ep, 0
+    exchange.idle_skips_experts, exchange.idle_skips = True, 0
     exchange.full_attrs.append((leaf, "num_experts", E))
     leaf.num_experts = per_rank
     prior = leaf.__dict__.get("forward", leaf.forward)
@@ -201,12 +209,148 @@ def shard_fused_lists(block, mesh, rank, ep):
     block.__dict__["_unsloth_tp_expert_shard"] = exchange
     block.__dict__[_SHARD] = shard
     shard.exchange = exchange
+    _drop_load_guard(block)
     return exchange
 
 
 def _logical_shape(p):
+    remote = getattr(p, _REMOTE, None)
+    if remote is not None:
+        return remote[0]
     shape = getattr(getattr(p, "quant_state", None), "shape", None)
     return tuple(shape) if shape is not None else tuple(p.shape)
+
+
+# Loading only this rank's experts (tp_native.expert_parallel_loading): another rank's expert keeps meta parameters
+# tagged (logical shape, (experts, ep, rank)); apply_expert_parallel drops them.
+_REMOTE = "_unsloth_ep_remote_expert"
+
+
+def load_remote_experts(block, ep, rank):
+    """Other ranks' expert modules under the shard_expert_list / shard_fused_lists split, else None."""
+    if not isinstance(ep, int) or ep < 2 or _tpn().expert_shard_problem(block, ep) is None:
+        return None
+    if list_shard_problem(block, ep) is None:
+        experts = block._modules["experts"]
+        E = len(experts)
+        per = -(-E // ep)
+        lo = min(rank * per, E)
+        hi = min(lo + per, E)
+        return [experts[e] for e in range(E) if not lo <= e < hi]
+    if fused_list_problem(block, ep) is None:
+        leaf = block._modules["experts"]
+        E = leaf.num_experts
+        lo, hi = rank * (E // ep), (rank + 1) * (E // ep)
+        return [
+            leaf._modules[n][e] for n in _linear_lists(leaf) for e in range(E) if not lo <= e < hi
+        ]
+    return None
+
+
+def _keep_meta(
+    module,
+    fn,
+    recurse = True,
+):
+    return module
+
+
+def keep_remote_on_meta(expert):
+    expert.__dict__["_apply"] = functools.partial(_keep_meta, expert)
+
+
+def remote_stand_in(p, tag):
+    """A meta parameter in place of `p` (another rank's expert). A bitsandbytes 4-bit weight stays a packed
+    Params4bit with a meta QuantState (PEFT reads quant_type, Unsloth sets quant_state.dtype after the load); its
+    logical shape is kept for list_shard_problem."""
+    shape = _logical_shape(p)
+    new = None
+    if _tpn()._is_params4bit(p):
+        try:
+            new = _params4bit_stand_in(p, shape)
+        except Exception:
+            new = None
+    if new is None:
+        new = nn.Parameter(
+            torch.empty(p.shape, dtype = p.dtype, device = "meta"), requires_grad = p.requires_grad
+        )
+    if hasattr(p, "_is_hf_initialized"):
+        new._is_hf_initialized = p._is_hf_initialized
+    setattr(new, _REMOTE, (shape, tag))
+    return new
+
+
+def _params4bit_stand_in(p, shape):
+    from bitsandbytes.functional import QuantState
+
+    state = getattr(p, "quant_state", None)
+    dtype = getattr(state, "dtype", None) or (
+        p.dtype if p.dtype.is_floating_point else torch.float16
+    )
+    blocksize = getattr(p, "blocksize", None) or 64
+    numel = 1
+    for n in shape:
+        numel *= n
+    storage = getattr(p, "quant_storage", torch.uint8)
+    packed = torch.empty((-(-numel // 2) // storage.itemsize, 1), dtype = storage, device = "meta")
+    meta_state = QuantState(
+        absmax = torch.empty(-(-numel // blocksize), dtype = torch.float32, device = "meta"),
+        shape = torch.Size(shape),
+        code = torch.empty(16, dtype = torch.float32, device = "meta"),
+        blocksize = blocksize,
+        quant_type = getattr(p, "quant_type", "nf4"),
+        dtype = dtype,
+    )
+    return type(p)(
+        packed,
+        requires_grad = False,
+        quant_state = meta_state,
+        blocksize = blocksize,
+        compress_statistics = getattr(p, "compress_statistics", True),
+        quant_type = getattr(p, "quant_type", "nf4"),
+        quant_storage = storage,
+        module = getattr(p, "module", None),
+        bnb_quantized = True,
+    )
+
+
+def is_remote(p):
+    return getattr(p, _REMOTE, None) is not None
+
+
+def replace_remote(module, pname, tag):
+    """module.<pname> becomes another rank's meta stand-in; a Linear4bit's own quant_state reference goes too."""
+    old = module._parameters[pname]
+    module._parameters[pname] = new = remote_stand_in(old, tag)
+    state = getattr(old, "quant_state", None)
+    if state is not None and module.__dict__.get("quant_state") is state:
+        module.__dict__["quant_state"] = new.quant_state
+
+
+def check_remote_layout(model, ep, rank, ranks):
+    """Before apply_expert_parallel changes anything: every stand-in was loaded for this ep mesh and rank."""
+    for name, p in model.named_parameters():
+        tag = getattr(p, _REMOTE, None)
+        if tag is not None and tuple(tag[1][1:]) != (ep, rank, tuple(ranks)):
+            raise ValueError(
+                f"Unsloth: expert_parallel_loading kept only some experts ({name}) for ep {tag[1][1]} rank "
+                f"{tag[1][2]} of ranks {tag[1][3]}, but apply_expert_parallel shards over ep {ep} rank {rank} of "
+                f"ranks {tuple(ranks)}; load and shard with the same ep mesh."
+            )
+
+
+def _refuse_remote_local(lst_items, block):
+    if any(is_remote(p) for m in lst_items for p in m.parameters()):
+        raise ValueError(
+            f"Unsloth: expert_parallel_loading kept other experts of {type(block).__name__} on this rank than "
+            "apply_expert_parallel shards to it; load and shard with the same ep mesh."
+        )
+
+
+def _drop_load_guard(block):
+    guard = block.__dict__.pop("_unsloth_tp_load_guard", None)  # set by expert_parallel_loading
+    if guard is not None:
+        guard.remove()
 
 
 class _ListShard:
@@ -217,6 +361,8 @@ class _ListShard:
         self.experts, self.group, self.ep = experts, group, ep
         self.calls = 0  # block forwards that went through the exchange (engagement count)
         self.containers = []  # modules holding this rank's experts under their global indices
+        # Children pass 1 may skip, per block.training; learned by _learn_skips.
+        self.skip = {}
 
 
 class _Proxy:
@@ -392,23 +538,28 @@ def _exchange(shard, calls, like):
     tie = got_x[
         :0
     ].sum()  # keeps this rank's backward exchanges in the graph when it receives nothing
+    grouped = _grouped_locals(shard, lst, got_x, perm, counts)
     pieces, start = [], 0
-    for j, count in enumerate(counts):
-        if count == 0:
+    # One gather then split: per-expert gathers make each expert's backward allocate a grad as big as all rows.
+    x_sorted = got_x.index_select(0, perm).split(counts) if grouped is None and any(counts) else ()
+    for j, rows_j in enumerate(x_sorted):
+        if counts[j] == 0:
             continue  # no rank routed to it: its gradients stay None, as in one process
         expert = lst._modules[str(lo + j)]
-        pieces.append(
-            (
-                perm[start : start + count],
-                expert(got_x.index_select(0, perm[start : start + count])),
+        pieces.append(expert(rows_j))
+        start += counts[j]
+    if grouped is not None:
+        y_got = grouped
+    elif pieces:
+        # perm covers each row once: one index_copy restores order; per-expert index_add would copy [rows, H] each time.
+        if len(counts) != hi - lo or start != got_x.shape[0]:
+            raise RuntimeError(
+                f"Unsloth: expert parallel received {got_x.shape[0]} rows for experts {lo}..{hi - 1} but "
+                f"routed {start} to {len(counts)} local experts."
             )
-        )
-        start += count
-    if pieces:
-        out_width = pieces[0][1].shape[-1]
-        y_got = pieces[0][1].new_zeros((got_x.shape[0], out_width))
-        for index, y in pieces:
-            y_got = y_got.index_add(0, index, y)
+        y_cat = pieces[0] if len(pieces) == 1 else torch.cat(pieces)
+        y_got = y_cat.new_zeros((got_x.shape[0], y_cat.shape[-1])).index_copy(0, perm, y_cat)
+        shard.list_calls = getattr(shard, "list_calls", 0) + 1
     else:
         y_got = got_x.new_zeros((got_x.shape[0], width))
     y_got = y_got + tie.to(y_got.dtype)
@@ -422,6 +573,263 @@ def _exchange(shard, calls, like):
         outputs[i] = (calls[i][0], y_back[start : start + n])
         start += n
     return outputs, y_back
+
+
+# Local experts as one grouped GEMM per projection instead of a module call each: the received rows are already
+# sorted by local expert. The per-expert MLPs whose forward is down(act(gate(x)) * up(x)) (transformers 4.x).
+_GROUPED_MLPS = {
+    "Qwen3MoeMLP": ("gate_proj", "up_proj", "down_proj"),
+    "Qwen2MoeMLP": ("gate_proj", "up_proj", "down_proj"),
+    "OlmoeMLP": ("gate_proj", "up_proj", "down_proj"),
+    "MixtralBlockSparseTop2MLP": ("w1", "w3", "w2"),
+    "DeepseekV3MLP": ("gate_proj", "up_proj", "down_proj"),
+    "Glm4MoeMLP": ("gate_proj", "up_proj", "down_proj"),
+    "Qwen3NextMLP": ("gate_proj", "up_proj", "down_proj"),
+    "HunYuanMoEV1MLP": ("gate_proj", "up_proj", "down_proj"),
+}
+_GROUPED_ENV = "UNSLOTH_EP_GROUPED_EXPERTS"
+
+
+def _grouped_spec(shard, lst, counts):
+    """(the experts that received rows as one ModuleList, projection names), or a reason. Only routed experts go in,
+    so an expert with no rows keeps unset gradients, as in the loop. The checks run every call (hooks and patched
+    forwards can appear later); the ModuleList, which the zoo kernels cache their dequant tables on, is reused."""
+    lo, hi = shard.lo, shard.hi
+    if hi <= lo or os.environ.get(_GROUPED_ENV, "1") == "0":
+        return "no local experts" if hi <= lo else f"{_GROUPED_ENV}=0"
+    experts = [lst._modules[str(lo + j)] for j, count in enumerate(counts) if count]
+    kind = type(experts[0])
+    names = _GROUPED_MLPS.get(kind.__name__)
+    if (
+        names is None
+        or kind.forward.__module__ != kind.__module__
+        or not callable(getattr(experts[0], "act_fn", None))
+    ):
+        return f"{kind.__name__} is not a known expert MLP"
+    if _global_hooks() or any(
+        type(m) is not kind or "forward" in m.__dict__ or _has_hooks(m) for m in experts
+    ):
+        return "experts of different types, or with hooks"
+    if _fake_quantized(experts, names):
+        return "fake-quantized (QAT) expert projections"
+    if _projection_hooks(experts, names):
+        return "hooks on expert projections"
+    cache = shard.__dict__.setdefault("_grouped", {})
+    key = tuple(id(m) for m in experts)
+    hit = cache.get(key)
+    if hit is None:
+        if len(cache) >= 8:
+            cache.pop(next(iter(cache)))
+        cache[key] = hit = nn.ModuleList(experts)  # not attached to the model
+    return hit, names
+
+
+def _fake_quantized(experts, names):
+    # QAT: the grouped builders read raw weights and would skip the projections' fake quantizers.
+    from ..kernels.fast_lora import _has_activation_fake_quantizer
+    for expert in experts:
+        for name in names:
+            proj = expert._modules[name]
+            base = proj._modules.get("base_layer", proj)
+            if getattr(
+                base, "weight_fake_quantizer", None
+            ) is not None or _has_activation_fake_quantizer(proj):
+                return True
+    return False
+
+
+def _has_hooks(m):
+    # The grouped GEMMs never call the module, so its hooks would silently not fire.
+    return bool(
+        m._forward_hooks or m._forward_pre_hooks or m._backward_hooks or m._backward_pre_hooks
+    )
+
+
+def _global_hooks():
+    g = nn.modules.module
+    return bool(
+        g._global_forward_hooks
+        or g._global_forward_pre_hooks
+        or g._global_backward_hooks
+        or g._global_backward_pre_hooks
+    )
+
+
+def _projection_hooks(experts, names):
+    # The grouped builders read the weights without calling the projections, so their hooks would not run.
+    for expert in experts:
+        for name in names:
+            for m in expert._modules[name].modules():
+                if _has_hooks(m):
+                    return True
+    return False
+
+
+def _decline(shard, reason):
+    shard.grouped_declined = reason
+    declines = shard.__dict__.setdefault("grouped_declines", {})
+    declines[reason] = declines.get(reason, 0) + 1
+
+
+def _grouped_locals(shard, lst, got_x, perm, counts):
+    """This rank's experts over the received rows with unsloth_zoo's grouped GEMMs (bitsandbytes 4-bit or 16-bit
+    frozen bases, one LoRA adapter), rows in got_x order; None keeps the per-expert loop (reason on the shard)."""
+    if got_x.shape[0] == 0:
+        return None
+    found = (
+        f"{got_x.device.type} {got_x.dtype} rows"
+        if not got_x.is_cuda or got_x.dtype not in (torch.float16, torch.bfloat16)
+        else _grouped_spec(shard, lst, counts)
+    )
+    if isinstance(found, str):
+        _decline(shard, found)
+        return None
+    experts, names = found
+    try:
+        from unsloth_zoo.temporary_patches import moe_grouped_modulelist as zoo
+        from unsloth_zoo.temporary_patches.moe_utils import _grouped_mm_supported_on
+    except Exception as exc:
+        _decline(shard, f"unsloth_zoo grouped MoE unavailable: {type(exc).__name__}")
+        return None
+    if not _grouped_mm_supported_on(got_x.device):
+        _decline(shard, "grouped GEMM unsupported on this GPU")
+        return None
+    spec = (*names, None)
+    dtype = got_x.dtype
+    lora = zoo._experts_grouped_state(experts, spec, got_x.device, dtype)
+    if not isinstance(lora, dict):
+        _decline(shard, lora)
+        return None
+    projs = zoo._expert_projs(experts, spec)
+    routed = [count for count in counts if count]
+    offsets = torch.tensor(routed, dtype = torch.int64).cumsum(0).to(torch.int32).to(got_x.device)
+    x = got_x.index_select(0, perm)
+    gate_up = zoo._grouped_expert_gemm(
+        x, offsets, lambda: zoo._build_gate_up_stack(experts, spec, dtype, projs), True
+    )
+    gate, up = gate_up.chunk(2, dim = -1)
+    if lora["gate"] is not None:
+        gate = gate + zoo._lora_delta(x, offsets, projs.gate, lora["gate"], dtype)
+    if lora["up"] is not None:
+        up = up + zoo._lora_delta(x, offsets, projs.up, lora["up"], dtype)
+    inter = experts[0].act_fn(gate) * up
+    down = zoo._grouped_expert_gemm(
+        inter, offsets, lambda: zoo._build_down_stack(experts, spec, dtype, projs), True
+    )
+    if lora["down"] is not None:
+        down = down + zoo._lora_delta(inter, offsets, projs.down, lora["down"], dtype)
+    shard.grouped_calls = getattr(shard, "grouped_calls", 0) + 1
+    return down.new_zeros((got_x.shape[0], down.shape[-1])).index_copy(0, perm, down)
+
+
+class _Zeros(nn.Module):
+    def __init__(self, dtype):
+        super().__init__()
+        self.dtype = dtype
+
+    def forward(self, x, *args, **kwargs):
+        return x.new_zeros(x.shape, dtype = self.dtype)
+
+
+@contextlib.contextmanager
+def _skipping(block, skip):
+    held = {name: block._modules[name] for name, _ in skip}
+    try:
+        for name, dtype in skip:
+            block._modules[name] = _Zeros(dtype)
+        yield
+    finally:
+        block._modules.update(held)
+
+
+# The 4.x shared expert children, whose output is only added after routing; a router of width H is never one.
+_SHARED = ("shared_expert", "shared_experts", "shared_mlp")
+
+
+def _draws_rng(block, skip):
+    # A dropout active now (PEFT set_adapter, train mode) must run in pass 1 too: the RNG ends after pass 1.
+    return any(
+        isinstance(m, nn.Dropout) and m.training and m.p > 0
+        for name, _ in skip
+        for m in block._modules[name].modules()
+    )
+
+
+@contextlib.contextmanager
+def _watch_shapes(block):
+    """Shared expert children mapping H to H: {name: output dtype}."""
+    seen, handles = {}, []
+
+    def hook(name):
+        def record(module, args, output):
+            x = next((a for a in args if isinstance(a, torch.Tensor)), None)
+            same = isinstance(output, torch.Tensor) and x is not None and output.shape == x.shape
+            dtype = seen.get(name)
+            if not same or (dtype is not None and dtype != output.dtype):
+                seen[name] = False
+            elif dtype is None:
+                seen[name] = output.dtype
+
+        return record
+
+    for name in _SHARED:
+        child = block._modules.get(name)
+        if child is not None:
+            handles.append(child.register_forward_hook(hook(name)))
+    found = {}
+    try:
+        yield found
+    finally:
+        for h in handles:
+            h.remove()
+        found.update({n: d for n, d in seen.items() if isinstance(d, torch.dtype)})
+
+
+def _same_calls(a, b):
+    return len(a) == len(b) and all(
+        ea == eb and xa.shape == xb.shape and torch.equal(xa, xb)
+        for (ea, xa), (eb, xb) in zip(a, b)
+    )
+
+
+def _same_rng(a, b):
+    return torch.equal(a[0], b[0]) and all(torch.equal(x, y) for x, y in zip(a[1], b[1]))
+
+
+def _pass1(shard, prior, args, kwargs, calls):
+    lst = shard.block._modules["experts"]
+    lst._mode = ("record", calls)
+    try:
+        prior(
+            *(_detach_inplace(a) for a in args),
+            **{k: _detach_inplace(v) for k, v in kwargs.items()},
+        )
+    finally:
+        lst._mode = None
+
+
+def _learn_skips(shard, prior, args, kwargs, before, devices):
+    """No-grad pass 1 trials from `before`: children are skippable only if expert calls and RNG draws stay bitwise
+    equal. Restores the RNG to `before` so later passes (checkpoint recompute too) choose the same."""
+    full, trial = [], []
+    try:
+        with torch.no_grad():
+            _rng_set(before, devices)
+            with _watch_shapes(shard.block) as candidates:
+                _pass1(shard, prior, args, kwargs, full)
+            skip = tuple(sorted(candidates.items()))
+            if not skip:
+                return ()
+            drawn = _rng_get(devices)
+            _rng_set(before, devices)
+            with _skipping(shard.block, skip):
+                _pass1(shard, prior, args, kwargs, trial)
+            same = _same_rng(_rng_get(devices), drawn) and _same_calls(trial, full)
+    except Exception:
+        return ()
+    finally:
+        _rng_set(before, devices)
+    return skip if same else ()
 
 
 def _list_forward(shard, prior):
@@ -444,14 +852,15 @@ def _list_forward(shard, prior):
         devices = _rng_devices(args, kwargs)
         # Both passes draw the same randomness; the RNG ends where one process would leave it.
         before = _rng_get(devices)
-        lst._mode = ("record", calls)
-        try:
-            prior(
-                *(_detach_inplace(a) for a in args),
-                **{k: _detach_inplace(v) for k, v in kwargs.items()},
-            )
-        finally:
-            lst._mode = None
+        mode = bool(shard.block.training)
+        if mode not in shard.skip:
+            shard.skip[mode] = _learn_skips(shard, prior, args, kwargs, before, devices)
+        skip = shard.skip[mode]
+        if skip and _draws_rng(shard.block, skip):
+            skip = ()
+        # Pass 1 output is discarded, so skip children that cannot change the expert calls.
+        with _skipping(shard.block, skip):
+            _pass1(shard, prior, args, kwargs, calls)
         outputs, y_back = _exchange(shard, calls, like)
         shard.calls += 1
         after = _rng_get(devices)
@@ -489,16 +898,20 @@ def shard_expert_list(block, mesh, rank, ep):
     lo = min(rank * per_rank, E)
     hi = min(lo + per_rank, E)
     local = {e: experts[e] for e in range(lo, hi)}
+    _refuse_remote_local(local.values(), block)
+    layouts = {_persistent_buffer_layout(m) for m in experts}
     lst = ExpertList(local, E, type(block).__name__)
-    lst.__dict__["_template"] = _meta_copy(experts[0])
+    lst.__dict__["_template"] = _meta_copy(experts[lo if lo < hi else 0])
     block._modules["experts"] = lst
     shard = _ListShard(block, lo, hi, per_rank, E, mesh.get_group(), ep)
     shard.containers.append(lst)
+    shard.uniform_buffers = len(layouts) == 1  # every expert, so every rank agrees
     for p in lst.parameters():
         setattr(p, epn._EP, (LIST, E, ep))
     prior = block.__dict__.get("forward", block.forward)
     block.forward = _list_forward(shard, prior)
     block.__dict__[_SHARD] = shard
+    _drop_load_guard(block)
     return shard
 
 
@@ -508,8 +921,8 @@ def gather_list_state(
     dst = None,
     adapter = False,
 ):
-    """{name: tensor} of every expert's parameters (adapter only if `adapter`) from all ep ranks; only `dst`
-    receives when given, None elsewhere. Collective."""
+    """{name: tensor} of every expert's parameters (adapter only if `adapter`, else also its persistent buffers)
+    from all ep ranks; only `dst` receives when given, None elsewhere. Collective."""
     import torch.distributed as dist
 
     epn = _ep()
@@ -519,12 +932,23 @@ def gather_list_state(
     for block, shard, lst in _containers(model):
         prefix = names[id(lst)]
         template = lst.__dict__["_template"]
+        named = list(template.named_parameters())
+        if not adapter:
+            named += [
+                (name, _tensor(template, name))
+                for name, _, _ in _persistent_buffer_layout(template)
+            ]
         entries = [
             (j, suffix, meta)
             for j in range(shard.per_rank)
-            for suffix, meta in template.named_parameters()
+            for suffix, meta in named
             if not adapter or meta.requires_grad or "lora_" in suffix
         ]
+        if not adapter and not getattr(shard, "uniform_buffers", True):
+            raise NotImplementedError(
+                f"Unsloth: save_pretrained of the whole model under expert parallel needs every expert of "
+                f"{type(block).__name__} to hold the same persistent buffers (names, shapes, dtypes)."
+            )
         if not adapter and any(_tpn()._is_params4bit(p) for p in lst.parameters()):
             raise NotImplementedError(
                 "Unsloth: save_pretrained of the whole model under expert parallel would gather 4-bit expert "
@@ -538,11 +962,13 @@ def gather_list_state(
                 e = shard.lo + j
                 if e < shard.hi:
                     local.append(
-                        lst._modules[str(e)].get_parameter(suffix).detach().reshape(-1).to(device)
+                        _tensor(lst._modules[str(e)], suffix).detach().reshape(-1).to(device)
                     )
                 else:
                     local.append(torch.zeros(meta.numel(), dtype = dtype, device = device))
             flat = torch.cat(local) if local else torch.zeros(0, dtype = dtype, device = device)
+            if dtype in epn._BYTE_GATHER_DTYPES:
+                flat = flat.view(torch.uint8)
             if dst is None:
                 parts = [torch.empty_like(flat) for _ in range(shard.ep)]
                 dist.all_gather(parts, flat, group = group)
@@ -551,6 +977,7 @@ def gather_list_state(
                 dist.gather(flat, parts, dst = dst, group = group)
             if not receives:
                 continue
+            parts = [part.view(dtype) for part in parts]
             for s, part in enumerate(parts):
                 offset = 0
                 for j, suffix, meta in items:
@@ -562,6 +989,20 @@ def gather_list_state(
                         )
                     offset += n
     return merged
+
+
+def _persistent_buffer_layout(module):
+    return tuple(
+        (name, tuple(b.shape), b.dtype)
+        for name, b in module.named_buffers()
+        if name.rpartition(".")[2]
+        not in module.get_submodule(name.rpartition(".")[0])._non_persistent_buffers_set
+    )
+
+
+def _tensor(module, name):
+    owner, _, leaf = name.rpartition(".")
+    return getattr(module.get_submodule(owner), leaf)
 
 
 def list_blocks(model):

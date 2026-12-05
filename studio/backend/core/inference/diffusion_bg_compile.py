@@ -19,6 +19,7 @@ import time
 from _thread import get_ident as _thread_ident
 from pathlib import Path
 from typing import Any, Callable, Optional
+from .diffusion_compiling import install as install_thread_compiling
 
 _ENV = "UNSLOTH_DIFFUSION_BG_COMPILE"
 OFFLOADED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_OFFLOADED"
@@ -246,8 +247,7 @@ def wait_prewarm(timeout: Optional[float] = 60.0) -> bool:
 
 
 def slice_seconds(eager_render_s: Optional[float]) -> float:
-    """Compile seconds a render lets run before it pauses the compile: ``SLICE_ENV`` when set, else the load's
-    fastest eager render (0 when none was timed), clamped to [0, 30]."""
+    """Compile seconds: SLICE_ENV, else fastest eager render (0 if untimed), clamped [0, 30]."""
     raw = (os.environ.get(SLICE_ENV) or "").strip()
     value: Optional[float] = None
     if raw:
@@ -1011,8 +1011,7 @@ def capture_suppressed() -> bool:
 
 @contextlib.contextmanager
 def no_capture():
-    """No CUDA graph record or replay: a two-card split call (diffusion_sequence_parallel) issues
-    CUDA work on two threads, so a recording would wait out the other's hold (OUTSIDE_WAIT_S)."""
+    """No CUDA graph in two-card splits: a recording waits out the other thread's hold."""
     token = _NO_CAPTURE.set(True)
     try:
         yield
@@ -1035,8 +1034,7 @@ def auxiliary() -> bool:
 
 @contextlib.contextmanager
 def auxiliary_pass():
-    """Detailer crop inpaints: eager, uncaptured, unrecorded, uncounted. Each box is its own size, so compiling
-    them recompiled per detection and used up the per-module graph cap the main render needs."""
+    """Detailer crops: eager, uncaptured; per-box sizes recompile and exhaust the graph cap."""
     tokens = (_AUXILIARY.set(True), _NO_RECORD.set(True), _FORCE_EAGER.set(True))
     try:
         yield
@@ -1288,6 +1286,17 @@ class BackgroundCompile:
 
     def yields(self) -> bool:
         return bool(getattr(self.module, "_unsloth_bg_yield", False)) and yield_enabled()
+
+    def stoppable(self) -> bool:
+        return self.yields() or (self.idle and freeze_enabled())
+
+    def _boundary(self) -> None:
+        if not self.idle:
+            return
+        if self._pause_depth or time.perf_counter() < self._release_at:
+            self._park(frozen = False)
+        if self._closed.is_set():
+            raise _Closed()
 
     def pause(
         self,
@@ -1688,13 +1697,14 @@ class BackgroundCompile:
             self._remove_hook()
             self.state = "compiling"
             if self.idle:
-                # kicked from the render's finally: start once its response is out (the first block boundary waits)
                 self._release_at = time.perf_counter() + self._idle_grace_s
                 self._lock_proxy = (
-                    self.yields() and freeze_enabled() and _install_compile_lock_proxy()
+                    self.stoppable() and freeze_enabled() and _install_compile_lock_proxy()
                 )
             # Before the thread starts: its first fx trace would patch nn.Module under a concurrent render.
             warm_fx_interpreter_shim(self.logger)
+            # Before the thread starts, so its compile session is counted
+            install_thread_compiling()
             self._thread = threading.Thread(
                 target = self._run, name = "unsloth-diffusion-bg-compile", daemon = True
             )
@@ -1733,19 +1743,27 @@ class BackgroundCompile:
             diffusion_compile_config.apply()
             seeds = self._seed_floats()
             _flatten, _rebuild, graph_key = _cuda_graph_helpers()
-            for spec, clones, inference, grad, device in list(self.samples):
-                if self._closed.is_set():
-                    self._finish("failed", "closed before the compile finished")
-                    return
-                if device is not None:
-                    torch.cuda.set_device(device)
-                args, kwargs = _rebuild(spec, clones)
-                mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
-                with mode:
-                    self.module(*args, **kwargs)
-                if torch.cuda.is_available():
-                    from .diffusion_cuda_graph import synchronize_outside_capture
-                    synchronize_outside_capture()
+            try:
+                for spec, clones, inference, grad, device in list(self.samples):
+                    self._boundary()
+                    if self._closed.is_set():
+                        self._finish("failed", "closed before the compile finished")
+                        return
+                    if device is not None:
+                        torch.cuda.set_device(device)
+                    args, kwargs = _rebuild(spec, clones)
+                    mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
+                    # Past the gate: a frame of this module on the stack refuses every freeze.
+                    call = self._gate[1] if self._gate is not None else self.module
+                    with mode:
+                        call(*args, **kwargs)
+                    if torch.cuda.is_available():
+                        from .diffusion_cuda_graph import synchronize_outside_capture
+                        synchronize_outside_capture()
+                self._boundary()
+            finally:
+                # Before _finish: a render may start as soon as the state leaves "compiling".
+                self._offload()
             self.compile_s = time.perf_counter() - t0
             self._keep_floats(seeds)
             self._finish("done")
@@ -1786,6 +1804,19 @@ class BackgroundCompile:
             with self._cv:
                 self._disarm_freeze()
                 self._cv.notify_all()
+
+    def _offload(self) -> None:
+        """Under model offload nothing else moves the denoiser back before the next render's text encoder loads."""
+        hook = getattr(self.module, "_hf_hook", None)
+        if hook is None:
+            return
+        try:
+            from accelerate.hooks import CpuOffload
+            if isinstance(hook, CpuOffload):
+                hook.init_hook(self.module)
+        except Exception as exc:  # noqa: BLE001 - the denoiser stays resident, as before
+            if self.logger is not None:
+                self.logger.debug("diffusion.bg_compile: offload after the compile failed: %s", exc)
 
     def _seed_floats(self) -> Optional[tuple]:
         """Pre-seed the SymFloat specialisations this key's last compile learned; returns what ``_keep_floats`` needs."""

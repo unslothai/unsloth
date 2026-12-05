@@ -206,6 +206,11 @@ class TrainingStartRequest(BaseModel):
         None,
         description = "Server-verified model snapshot directory pinned for this run",
     )
+    gguf_variant: Optional[str] = Field(
+        None,
+        max_length = 512,
+        description = "GGUF quant (or file name) to train on when the selected model is a GGUF folder or repo",
+    )
 
     hf_dataset: Optional[str] = Field(None, description = "HuggingFace dataset identifier")
     dataset_known_cached: bool = Field(
@@ -558,6 +563,9 @@ class TrainingStartRequest(BaseModel):
     warmup_ratio: Optional[float] = Field(None, description = "Warmup ratio")
     max_steps: Optional[int] = Field(None, description = "Maximum training steps")
     save_steps: int = Field(100, description = "Steps between checkpoints")
+    save_total_limit: int = Field(
+        2, ge = 0, le = 100, description = "How many checkpoints to keep; 0 keeps every one"
+    )
     # NaN clears _check_weight_decay's 0..10 range check (every comparison with it is False), so it is refused here.
     weight_decay: float = Field(0.001, allow_inf_nan = False, description = "Weight decay")
     # Reject inf too: JSON 1e309 parses to inf, which passes ge=0 but never binds the clip.
@@ -648,6 +656,14 @@ class TrainingStartRequest(BaseModel):
     prefetch_depth: Union[Literal["auto"], Annotated[int, Field(ge = 1, le = 8)]] = Field(
         2,
         description = "Offloaded layers fetched ahead of the one running ('auto' = measured)",
+    )
+    gguf_int8_base: Literal["auto", "on", "off"] = Field(
+        "auto",
+        description = (
+            "LoRA on a GGUF file: run the frozen base GEMMs on Unsloth's rotated int8 kernels "
+            "(UNSLOTH_GGUF_LORA_INT8). 'auto' leaves it to Unsloth (on where it was measured faster and "
+            "free VRAM covers the int8 copy of the weights), 'on' whenever the GPU can run it, 'off' never"
+        ),
     )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
     use_loftq: bool = Field(False, description = "Use LoftQ")
@@ -827,6 +843,10 @@ class ParallelPlanRequest(BaseModel):
     """POST /api/train/parallel/plan body."""
 
     model_name: str = Field(..., max_length = 512)
+    # A GGUF selection is sized from the GGUF /start would train, as /start reads these.
+    model_format: Optional[ModelFormat] = None
+    model_local_path: Optional[str] = None
+    gguf_variant: Optional[str] = Field(None, max_length = 512)
     training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining"] = "LoRA/QLoRA"
     load_in_4bit: bool = TrainingStartRequest.model_fields["load_in_4bit"].default
     batch_size: int = Field(TrainingStartRequest.model_fields["batch_size"].default, ge = 1)
@@ -883,6 +903,7 @@ class TokenPreviewRequest(BaseModel):
     text: Optional[str] = Field(None, max_length = 200_000)
     # The dataset's format from an earlier preview, so typed text gets the template and markers it would.
     final_format: Optional[str] = None
+    alpaca_serialization: Optional[Literal["legacy", "native"]] = None
 
     _resolve_the_handles = field_validator("model_name", "dataset_name")(_resolve_inventory_handle)
 
@@ -894,6 +915,33 @@ class TrainingStartRequestStatus(BaseModel):
     message: str
     error: Optional[str] = None
     error_code: Optional[str] = None
+
+
+class TrainingMemoryPeaks(BaseModel):
+    """Memory peaks of the process that trains the run (not the whole GPU or host), in bytes.
+
+    GPU values are summed over every device visible to the training process. A field is None
+    when the host cannot measure it (no CUDA, or commit outside Windows).
+    """
+
+    gpu_peak_allocated_bytes: Optional[int] = Field(
+        None,
+        description = "torch.cuda.max_memory_allocated summed over visible devices "
+        "(running max of torch.mps.current_allocated_memory on MPS)",
+    )
+    gpu_peak_reserved_bytes: Optional[int] = Field(
+        None,
+        description = "torch.cuda.max_memory_reserved summed over visible devices "
+        "(running max of torch.mps.driver_allocated_memory on MPS)",
+    )
+    gpu_device_count: Optional[int] = Field(None, description = "Devices the GPU sums cover")
+    host_peak_rss_bytes: Optional[int] = Field(
+        None,
+        description = "Peak resident set (ru_maxrss on Linux/macOS, peak working set on Windows)",
+    )
+    host_peak_commit_bytes: Optional[int] = Field(
+        None, description = "Peak committed private memory (Windows only)"
+    )
 
 
 class TrainingStatus(BaseModel):
@@ -942,13 +990,19 @@ class TrainingStatus(BaseModel):
         description = "Full metric history arrays for chart recovery after SSE reconnection. "
         "Keys: 'steps', 'loss', 'lr', 'grad_norm', 'grad_norm_steps' — each a list of numeric values.",
     )
+    memory_peaks: Optional[TrainingMemoryPeaks] = Field(
+        None,
+        description = "Memory peaks of the training process so far; absent until it reports them.",
+    )
 
     @model_serializer(mode = "wrap")
     def _omit_absent_layout(self, handler):
-        # Byte-identical status JSON for runs without a layout.
+        # Byte-identical status JSON for runs without a layout or memory peaks.
         data = handler(self)
-        if isinstance(data, dict) and data.get("parallel") is None:
-            data.pop("parallel", None)
+        if isinstance(data, dict):
+            for key in ("parallel", "memory_peaks"):
+                if data.get(key) is None:
+                    data.pop(key, None)
         return data
 
 
@@ -976,6 +1030,9 @@ class TrainingProgress(BaseModel):
     eval_loss: Optional[float] = Field(
         None, description = "Eval loss from the most recent evaluation step"
     )
+    memory_peaks: Optional[TrainingMemoryPeaks] = Field(
+        None, description = "Memory peaks of the training process so far"
+    )
 
 
 class TrainingRunSummary(BaseModel):
@@ -996,6 +1053,11 @@ class TrainingRunSummary(BaseModel):
     duration_seconds: Optional[float] = None
     error_message: Optional[str] = None
     loss_sparkline: Optional[List[float]] = None
+    # Peaks of the process that trained the run, in bytes (see TrainingMemoryPeaks); None on older runs.
+    gpu_peak_allocated_bytes: Optional[int] = None
+    gpu_peak_reserved_bytes: Optional[int] = None
+    host_peak_rss_bytes: Optional[int] = None
+    host_peak_commit_bytes: Optional[int] = None
     can_resume: bool = False
     # Why resume is unavailable when the reason is the recorded resource provenance rather than the checkpoint itself.
     resume_blocked_reason: Optional[str] = None
@@ -1237,7 +1299,13 @@ class DiffusionTrainingStartRequest(BaseModel):
         ),
     )
     save_total_limit: int = Field(
-        2, ge = 0, le = 100, description = "How many checkpoints to keep; 0 keeps every one"
+        2,
+        ge = 0,
+        le = 100,
+        description = (
+            "How many checkpoints to keep during training. 0 keeps every checkpoint and "
+            "moves them into a completed-checkpoints folder when the run finishes."
+        ),
     )
     sample_every: int = Field(
         0,
@@ -1360,13 +1428,16 @@ class DiffusionTrainingStatusResponse(BaseModel):
     lora_path: Optional[str] = None
     # The second, EMA-averaged adapter written in the run's ema subdir when ema_decay was enabled.
     ema_path: Optional[str] = None
-    # Catalog mirror path plus the family and base model, so the UI can deploy the adapter.
+    # Catalog mirror path plus the family, base model and trigger, so the UI can deploy the adapter.
     catalog_path: Optional[str] = None
     family: Optional[str] = None
     base_model: Optional[str] = None
+    instance_prompt: Optional[str] = None
     # Live throughput + peak VRAM (from the trainer's progress events).
     samples_per_second: Optional[float] = None
     peak_memory_gb: Optional[float] = None
+    # Peaks of the trainer process itself, same shape and units as the LLM status's memory_peaks.
+    memory_peaks: Optional[TrainingMemoryPeaks] = None
     # What block_swap resolved to once the base loaded: swapped_blocks, total_blocks, host_gib, pinned_gib.
     block_swap: Optional[Dict[str, float]] = None
     # Newest bundle and step, why it could not be written (Resume tooltip), and where a resume started.
@@ -1411,6 +1482,11 @@ class DiffusionTrainingRunSummary(BaseModel):
     # Lineage: the run this one continued, and the step it picked up from.
     resumed_from_job_id: Optional[str] = None
     resumed_from_step: Optional[int] = None
+    # Peaks of the process that trained the run, in bytes (see TrainingMemoryPeaks); None on older runs.
+    gpu_peak_allocated_bytes: Optional[int] = None
+    gpu_peak_reserved_bytes: Optional[int] = None
+    host_peak_rss_bytes: Optional[int] = None
+    host_peak_commit_bytes: Optional[int] = None
 
 
 class DiffusionTrainingRunDetail(DiffusionTrainingRunSummary):
@@ -1450,6 +1526,9 @@ class DiffusionTrainableFamily(BaseModel):
     default_base: str
     base_repos: List[str] = Field(default_factory = list)
     defaults: dict = Field(default_factory = dict)
+    # {steps, items, batch_size}: the step count a sweep measured for this family and the dataset size it ran on, so
+    # the panel scales it to the user's set; null where no step sweep exists (the generic hint applies).
+    step_guidance: Optional[dict] = None
     vram_note: str = ""
     # vram_note's facts as fields. Empty when this host cannot train the family.
     params: str = ""

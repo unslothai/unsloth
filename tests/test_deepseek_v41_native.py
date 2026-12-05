@@ -1058,6 +1058,13 @@ def test_packed_documents_at_every_boundary_match_unpacked_runs_and_never_leak()
     """Padding-free packing at the window / compressor / indexer boundaries matches per-document runs.
     16 indexer heads: with 2, relu often zeroes a whole score and top-k ties break by tensor width."""
     model = _tiny_model(index_n_heads = 16)
+    # The engram gate sigmoid(sign(dot) sqrt|dot|) amplifies fp32 rounding near dot = 0 (up to 500x at the
+    # default 1e-6 clamp), so the packed and per-document sums of the same terms differ past rtol 1e-4 for
+    # some weights (another seed, or the Parameter table drawing other init values). Clamp it as the
+    # parallel parity tests do, so the tolerance measures packing only.
+    for layer in model.model.layers:
+        if layer.engram is not None:
+            layer.engram.clamp_value = 1e-2
     text = model.config.text_config
     lengths = [1, text.sliding_window, text.sliding_window + 1, 2, 17, 5]
     assert 17 > text.index_topk * 2  # past the indexer budget at ratio 1 and 2
@@ -1888,7 +1895,7 @@ def test_router_sqrtsoftplus_backward_stays_finite_when_softplus_underflows():
     assert float(raw[0, 0].detach()) == 0.0
     (g,) = torch.autograd.grad(raw.sqrt().sum(), x)
     assert not torch.isfinite(g).all()  # the trap is real for a plain sqrt
-    weights, _ = router(x)
+    _, weights, _ = router(x)
     weights.sum().backward()
     assert torch.isfinite(x.grad).all() and torch.isfinite(router.weight.grad).all()
 
@@ -1930,7 +1937,7 @@ def test_eps_1e20_is_added_in_fp32_so_half_precision_zero_rows_stay_finite():
     pre, post, comb = hc(torch.zeros(1, 3, config.hc_mult, config.hidden_size, dtype = torch.float16))
     assert all(torch.isfinite(t).all() for t in (pre, post, comb))
     router = dsv41.DeepseekV41TopKRouter(config, 4, 2).half()
-    weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
+    _, weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
     assert torch.isfinite(weights).all()
 
 

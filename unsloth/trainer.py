@@ -28,12 +28,19 @@ from trl import SFTTrainer
 
 # Bypass the partially-initialised unsloth namespace during the _gpu_init load.
 from .models._utils import is_bfloat16_supported
+import unsloth.optimizers.muon  # noqa: F401  (side effect: HfArgumentParser accepts --optim muon)
 from unsloth.optimizers.flash_adamw import (
     _FLASH_ADAMW_PLACEHOLDER,
     is_flash_adamw,
     is_flash_adamw_marked,
     mark_flash_adamw,
     unmark_flash_adamw,
+)
+from unsloth.optimizers.adamw_4bit import (  # also registers the HfArgumentParser name
+    is_adamw_4bit,
+    is_adamw_4bit_marked,
+    mark_adamw_4bit,
+    unmark_adamw_4bit,
 )
 from unsloth.utils import (
     configure_padding_free,
@@ -233,6 +240,16 @@ def _default_packing_env_on() -> bool:
     return value not in ("0", "false", "no", "off")
 
 
+def _keep_end_rows(dataset, config) -> bool:
+    """Pre-tokenized rows under keep_end: TRL's packer keeps their start, only the padding-free cap keeps the end."""
+    columns = getattr(dataset, "column_names", None)
+    return (
+        isinstance(columns, (list, tuple))
+        and "input_ids" in columns
+        and getattr(config, "truncation_mode", None) == "keep_end"
+    )
+
+
 def _default_packing_dataset(dataset, config, formatting_func) -> bool:
     """A non-empty map-style text dataset in a layout TRL's packer tokenizes per document."""
     try:
@@ -244,6 +261,8 @@ def _default_packing_dataset(dataset, config, formatting_func) -> bool:
     columns = set(dataset.column_names or ())
     # Already packed: TRL's packer keeps input_ids only, so the stored documents would merge into one.
     if columns & {"seq_lengths", "position_ids"}:
+        return False
+    if _keep_end_rows(dataset, config):
         return False
     if formatting_func is not None:
         return True
@@ -514,19 +533,31 @@ def _pipeline_parallel_env_requested() -> bool:
         return False
 
 
-def _tp_env_requested() -> bool:
-    """UNSLOTH_TP_SIZE above 1 (UNSLOTH_PARALLEL writes it): packed / padding-free rows are refused there."""
+def _env_size_above_one(name) -> bool:
     try:
-        tp = int(os.environ.get("UNSLOTH_TP_SIZE", "1").strip() or 1)
+        return int(os.environ.get(name, "1").strip() or 1) > 1
     except ValueError:
         return False
-    return tp > 1
+
+
+def _tp_cp_env_requested(cp_size = 1) -> bool:
+    """cp x tp refuses packed rows; TP alone does not (test_tp_packed_rows_gloo.py)."""
+    cp = (isinstance(cp_size, int) and cp_size > 1) or _env_size_above_one("UNSLOTH_CP_SIZE")
+    return cp and _env_size_above_one("UNSLOTH_TP_SIZE")
 
 
 def _should_auto_padding_free(config) -> bool:
     if config is None or _AUTO_PADDING_FREE_ENV_DISABLED or getattr(config, "packing", False):
         return False
     return getattr(config, "padding_free", None) is None
+
+
+def _padding_choice_mode():
+    try:
+        from unsloth.utils.padding_choice import padding_choice_mode
+        return padding_choice_mode()
+    except Exception:
+        return "auto"
 
 
 def _auto_padding_choice(
@@ -961,8 +992,10 @@ def _install_text_prepended_position_ids(model):
 
 # mRoPE families whose text model expands 2D position_ids into the text row (transformers 5.2+),
 # so packed text rows get the per-document mask, exactly as with processing_class=processor.tokenizer.
-# qwen4_exp (Qwen3.8-Flash-Next): its QSA indexer reads that mask, so block selection stays per document.
-_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset({"qwen3_5", "qwen3_5_moe", "qwen4_exp"})
+# qwen4_exp / qwen4_moe: their QSA indexer reads that mask, so block selection stays per document.
+_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset(
+    {"qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"}
+)
 
 _PROCESSOR_TEXT_PACKING_MODELS = (
     frozenset(
@@ -1386,6 +1419,7 @@ _LORAPLUS_WITH_Q_GALORE = (
 
 class UnslothTrainingArguments(TrainingArguments):
     _unsloth_accepts_adamw_flash = True
+    _unsloth_accepts_muon = True
 
     def __init__(
         self,
@@ -1414,9 +1448,32 @@ class UnslothTrainingArguments(TrainingArguments):
             unmark_flash_adamw,
         )
 
+        from unsloth.optimizers.muon import (
+            _MUON_PLACEHOLDER,
+            is_muon,
+            is_muon_8bit,
+            is_muon_marked,
+            mark_muon,
+            unmark_muon,
+        )
+
         flash_adamw = is_flash_adamw(kwargs.get("optim", None))
         if flash_adamw:
             kwargs["optim"] = _FLASH_ADAMW_PLACEHOLDER
+        from unsloth.optimizers.adamw_4bit import (
+            is_adamw_4bit,
+            is_adamw_4bit_marked,
+            mark_adamw_4bit,
+            unmark_adamw_4bit,
+        )
+
+        adamw_4bit = is_adamw_4bit(kwargs.get("optim", None))
+        if adamw_4bit:
+            kwargs["optim"] = "adamw_torch"
+        muon = is_muon(kwargs.get("optim", None))
+        muon_8bit = is_muon_8bit(kwargs.get("optim", None))
+        if muon:
+            kwargs["optim"] = _MUON_PLACEHOLDER
         # Not fields of the pristine SFTConfig captured at import.
         context_parallel = {
             "context_parallel_size": kwargs.pop("context_parallel_size", 1),
@@ -1434,6 +1491,14 @@ class UnslothTrainingArguments(TrainingArguments):
             mark_flash_adamw(self)
         else:
             unmark_flash_adamw(self)
+        if adamw_4bit or is_adamw_4bit_marked(self):
+            mark_adamw_4bit(self)
+        else:
+            unmark_adamw_4bit(self)
+        if muon or is_muon_marked(self):
+            mark_muon(self, eight_bit = muon_8bit)
+        else:
+            unmark_muon(self)
         self.embedding_learning_rate = embedding_learning_rate
         self.loraplus_lr_ratio = loraplus_lr_ratio
         if self.eval_steps is not None and self.eval_strategy != "steps":
@@ -1739,8 +1804,7 @@ def _install_legacy_scheduler_resume(scheduler, optimizer):
     if getattr(base, "_unsloth_legacy_resume", False):
         return scheduler
 
-    # On a per-instance subclass, not the instance: an instance attribute lands in state_dict and
-    # torch.save cannot pickle it.
+    # On the subclass, not the instance: attrs enter state_dict, which torch.save can't pickle.
     def load_state_dict(self, state_dict):
         state_dict = dict(state_dict)
         if getattr(built, "_unsloth_loaded_previous", False):
@@ -1793,9 +1857,8 @@ def _install_legacy_resume(
             )
             optimizer._unsloth_loaded_legacy = False
             return original(previous)
-        # Every recognisably legacy checkpoint, not only reshaped ones: torch takes group
-        # hyperparameters from the saved dict, so a LoRA resume, where the layouts coincide,
-        # would otherwise reload the 0.0 this change exists to correct.
+        # Migrate every recognisably legacy checkpoint, not only reshaped ones: torch takes group
+        # hyperparameters from saved dict, so same-layout LoRA resumes reload the 0.0 this fixes.
         migrated = _migrate_legacy_optimizer_state(
             state_dict, optimizer, legacy_params, legacy_sizes, group_roles
         )
@@ -1862,7 +1925,17 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_cls, optimizer_kwargs = custom[0], dict(custom[1])
                 optimizer_kwargs.setdefault("lr", self.args.learning_rate)
             else:
-                optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(self.args)
+                from unsloth.optimizers.muon import is_muon_marked
+
+                # Both pick embedding weights off the model.
+                if is_muon_marked(self.args) or is_adamw_4bit_marked(self.args):
+                    optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
+                        self.args, target_model
+                    )
+                else:
+                    optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
+                        self.args
+                    )
             self.optimizer = _create_unsloth_optimizer(
                 target_model,
                 optimizer_cls,
@@ -1921,12 +1994,12 @@ class UnslothTrainer(SFTTrainer):
         )
 
         if not any("rank" in group for group in param_groups):
-            # FSDP1 gives 1-D views that Q-GaLore's 2-D selection never matches, so raise, not run
-            # plain AdamW.
+            # FSDP1 1-D views never match Q-GaLore's 2-D selection; raise, not plain AdamW.
             raise ValueError(
                 "Unsloth: Q-GaLore was requested but no parameter matched, so the run would "
                 "silently be ordinary AdamW 8bit. Projection needs 2-D parameters; under FSDP "
-                "they arrive 1-D (flattened or sharded). Use FSDP2, train without FSDP, or set "
+                "they arrive 1-D (flattened or sharded), and native FSDP2 (UNSLOTH_FSDP2=1) "
+                "refuses Q-GaLore too. Train without FSDP (one GPU or DDP), or set "
                 "q_galore_config = None."
             )
 
@@ -1941,7 +2014,6 @@ class UnslothTrainer(SFTTrainer):
                     # GaLore group: keep as-is, since no embeddings are here.
                     new_groups.append(group)
                     continue
-                # Non-GaLore group: split out embedding params.
                 embed_params = []
                 other_params = []
                 for p in group["params"]:
@@ -1975,6 +2047,7 @@ class UnslothTrainer(SFTTrainer):
             weight_decay = weight_decay,
             betas = (self.args.adam_beta1, self.args.adam_beta2),
             eps = self.args.adam_epsilon,
+            seed = getattr(self.args, "seed", 3407),
         )
 
         if config.weight_quant:
@@ -2188,7 +2261,6 @@ def _backwards_compatible_trainer(trainer_class, config_class):
             trainer_params.discard("self")
             trainer_params.discard("args")
 
-            # Fields that should be passed to Config init.
             config_fields = {
                 field.name: field for field in dataclasses.fields(config_class) if field.init
             }
@@ -2206,7 +2278,6 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 inspect.signature(TrainingArguments).parameters.keys()
             )
 
-            # Separate kwargs into trainer kwargs and config kwargs.
             trainer_kwargs = {}
             additional_config_kwargs = {}
             unknown_kwargs = {}
@@ -2247,7 +2318,6 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                     if key in config_fields or key in moved_params or key in migrated:
                         setattr(config, key, value)
 
-            # Reconstruct kwargs for Trainer.
             kwargs = trainer_kwargs
             kwargs["args"] = config
         _ensure_warnings_issued(args[0] if args else kwargs.get("model"))
@@ -2406,13 +2476,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
         is_ring_context_parallel = False
         ulysses_packing_blocker = None
         if isinstance(cp_size, int) and cp_size > 1:
-            from .context_parallel import resolve_cp_backend
+            from .context_parallel import packs_rows, resolve_cp_backend
 
-            # 'auto' (the default) is Ulysses unless the heads cannot be split, so packing stays on.
+            # 'auto' (the default) is Ulysses unless the heads neither split nor pad, so packing stays on.
             cp_backend = resolve_cp_backend(
                 getattr(config_arg, "context_parallel_backend", None),
                 cp_size,
                 model if not isinstance(model, str) else None,
+                packed = packs_rows(config_arg),
             )
             # Ring cannot keep packed rows apart: packing goes off below, as before 'auto' existed.
             is_ring_context_parallel = cp_backend == "ring"
@@ -2431,10 +2502,9 @@ def _patch_sft_trainer_auto_packing(trl_module):
         ) == "1" or _wants_eval_logits(original_init, args, kwargs)
         # UNSLOTH_PP_SIZE: packed rows are not carried between pipeline stages yet (models/pp_env.py).
         is_pipeline_parallel_env = _pipeline_parallel_env_requested()
-        # tp refuses packed rows: never turn them on here. An explicit packing / padding_free = True
-        # stays, so the capability check refuses it with the alternative.
-        auto_off_tp = (
-            _tp_env_requested()
+        # Auto-off only: an explicit packing / padding_free = True is left for the capability check to refuse.
+        auto_off_cp_tp = (
+            _tp_cp_env_requested(cp_size)
             and not getattr(config_arg, "packing", False)
             and getattr(config_arg, "padding_free", None) is not True
         )
@@ -2443,7 +2513,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
             or is_ring_context_parallel
             or ulysses_packing_blocker is not None
             or is_pipeline_parallel_env
-            or auto_off_tp
+            or auto_off_cp_tp
             or (is_processor and not processor_text_only)
             or is_auto_processor_vlm
             or is_vision_dataset
@@ -2592,6 +2662,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 use_padding_free, choice_reason = _auto_padding_choice(
                     original_init, model, config_arg, train_dataset, processing_class, args, kwargs
                 )
+                # Padded batches leave pre-tokenized rows whole, so keep_end rows unpacked above go padding-free.
+                if (
+                    not use_padding_free
+                    and packing_unset
+                    and not default_packing
+                    and _keep_end_rows(train_dataset, config_arg)
+                    and _padding_choice_mode() == "auto"
+                ):
+                    use_padding_free = True
                 if use_padding_free:
                     configure_padding_free(config_arg)
                     auto_padding_free_active = True
@@ -2681,8 +2760,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if default_packing:
             _detach_default_packing_batch(self, config_arg)
 
-        # Backstop for deferred cases: refuse rather than clear the flags, since TRL already built its
-        # collator and datasets from them; clearing would silently cross example boundaries.
+        # Refuse, don't clear: TRL built its collator; clearing would cross example boundaries.
         if _packing_gate_deferred and not _forward_accepts_packing_kwargs(
             getattr(self, "model", None)
         ):
@@ -2809,8 +2887,7 @@ def _patch_trl_trainer():
     trl_configs = set(x[: -len("Config")] for x in trl_classes if x.endswith("Config"))
     trl_classes = list(trl_trainers & trl_configs)
 
-    # Auto-packing wraps first, inside the backwards-compatible wrapper, so a moved `packing` kwarg
-    # reaches the config before packing is decided.
+    # Auto-packing wraps first, so a moved packing kwarg reaches config before it is decided.
     try:
         _patch_sft_trainer_auto_packing(trl)
     except Exception as exc:
