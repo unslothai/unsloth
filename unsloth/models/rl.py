@@ -7184,10 +7184,30 @@ def _async_distill_fast_head(hidden, weight):
     )
 
 
+def _async_distill_autocast_available(device_type):
+    available = getattr(getattr(torch.amp, "autocast_mode", None), "is_autocast_available", None)
+    if available is None:
+        return True
+    try:
+        return bool(available(device_type))
+    except Exception:
+        return False
+
+
+# Read outside compile: torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available (a graph break, and a
+# fullgraph error), so a compiled head reads this table instead.
+_ASYNC_DISTILL_AUTOCAST_AVAILABLE = {
+    device_type: _async_distill_autocast_available(device_type)
+    for device_type in ("cpu", "cuda", "xpu", "mps", "hpu", "meta")
+}
+
+
 def _async_distill_autocast_off(device_type):
     # meta (shape-only runs) and other devices without autocast refuse an autocast context, even a disabled one.
-    available = getattr(getattr(torch.amp, "autocast_mode", None), "is_autocast_available", None)
-    if available is not None and not available(device_type):
+    available = _ASYNC_DISTILL_AUTOCAST_AVAILABLE.get(device_type)
+    if available is None:
+        available = _async_distill_autocast_available(device_type)
+    if not available:
         return contextlib.nullcontext()
     return torch.autocast(device_type = device_type, enabled = False)
 

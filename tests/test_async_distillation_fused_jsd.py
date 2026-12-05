@@ -546,3 +546,55 @@ def test_fp32_head_switch_keeps_trls_loop(tmp_path, zoo_kernel, monkeypatch):
     monkeypatch.setenv("UNSLOTH_ASYNC_DISTILL_FP32_HEAD", "1")
     _run(head, _inputs(seed = 4), torch.float32, beta = 0.0, tail = True)
     assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 0, "stock": 1}
+
+
+def _rl_head_helpers():
+    import ast
+    import contextlib
+
+    tree = ast.parse(RL_PY.read_text(encoding = "utf-8"))
+    names = (
+        "_async_distill_autocast_available",
+        "_ASYNC_DISTILL_AUTOCAST_AVAILABLE",
+        "_async_distill_autocast_off",
+    )
+    body = [
+        node
+        for node in tree.body
+        if (isinstance(node, ast.FunctionDef) and node.name in names)
+        or (
+            isinstance(node, ast.Assign)
+            and any(getattr(target, "id", None) in names for target in node.targets)
+        )
+    ]
+    namespace = {"torch": torch, "contextlib": contextlib}
+    exec(compile(ast.Module(body = body, type_ignores = []), str(RL_PY), "exec"), namespace)
+    return namespace["_async_distill_autocast_off"]
+
+
+def test_fp32_head_autocast_guard_compiles_without_the_autocast_probe(monkeypatch):
+    # torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available: a compiled head must not call it. A disabled
+    # stand-in makes the probe untraceable on every torch.
+    autocast_off = _rl_head_helpers()
+    autocast_mode = torch.amp.autocast_mode
+    monkeypatch.setattr(
+        autocast_mode,
+        "is_autocast_available",
+        torch.compiler.disable(autocast_mode.is_autocast_available),
+    )
+
+    def head(hidden, weight):
+        with autocast_off(hidden.device.type):
+            return hidden.float() @ weight.float().t()
+
+    hidden = torch.randn(70, 24, requires_grad = True)
+    weight = torch.randn(61, 24)
+    torch._dynamo.reset()
+    try:
+        out = torch.compile(head, fullgraph = True, backend = "eager")(hidden, weight)
+        out.sum().backward()
+    finally:
+        torch._dynamo.reset()
+    torch.testing.assert_close(out, hidden.detach() @ weight.t())
+    with autocast_off("meta"):
+        pass
