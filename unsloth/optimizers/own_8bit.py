@@ -84,7 +84,7 @@ def _native_32bit():
 
 def _installed_decay_order(device):
     """Which side of the step an installed bitsandbytes' CUDA Adam decays the weight on: "after" (<= 0.50) or
-    "first" (bitsandbytes >= 0.51, as torch.optim.AdamW; a version string cannot tell: builds just before and after it share one).
+    "first" (>= 0.51, as torch.optim.AdamW; builds on either side of the change share a version string).
     One 1-element float32 step on bitsandbytes' own kernel gives 0.375 or 0.25. "retry" while that cannot run now
     (a CUDA graph capture on that device, out of memory), "unknown" when it cannot run at all."""
     update = _native_32bit()

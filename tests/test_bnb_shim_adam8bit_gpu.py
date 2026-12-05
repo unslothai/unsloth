@@ -123,7 +123,7 @@ def _bnb_usable():
 
 
 def _bnb_decays_after_step():
-    """bitsandbytes <= 0.50 decays the weight after the Adam / AdEMAMix step (before its decay order change); the stand-in then
+    """bitsandbytes <= 0.50 decays the weight after the Adam / AdEMAMix step; the stand-in then
     runs with UNSLOTH_BNB_DECAY_AFTER_STEP=1 so the two compare bit for bit (0.375 after, 0.25 first)."""
     probe = (
         "import torch, bitsandbytes.functional as F; d = 'cuda';"
