@@ -572,9 +572,7 @@ def int8_lora_disabled() -> bool:
     )
 
 
-# GeForce compute capabilities with a measured end-to-end win (their bf16 / fp16 tensor paths accumulate fp32 at
-# half rate, int8 accumulates int32 at full rate): RTX 5090 (sm_120), RTX 4090 (sm_89), RTX 3090 (sm_86).
-# Other capabilities in these gate classes (sm_121 GB10, sm_87 Orin, A100 / L4 / RTX PRO) stay untimed or opt-in.
+# Measured GeForce wins (bf16 accumulates fp32 at half rate there, int8 int32 at full rate); the rest of each class stays opt-in.
 INT8_LORA_AUTO_CAPABILITIES = {(12, 0): "RTX 5090", (8, 9): "RTX 4090", (8, 6): "RTX 3090"}
 INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80")
 _INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1.57x"
