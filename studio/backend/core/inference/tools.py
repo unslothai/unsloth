@@ -136,7 +136,7 @@ from core.inference.tool_confinement import ToolConfinementUnavailable, account_
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
 from pathlib import Path
-from utils.paths.storage_roots import RetiredAccountError, ensure_dir
+from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
 from . import os_sandbox
 
@@ -9886,6 +9886,31 @@ def _sandbox_temp_dir(workdir: str) -> str:
     return temp_dir
 
 
+# Leaves room under macOS's 104-byte AF_UNIX limit for multiprocessing's pymp-*/listener-* sockets.
+_PROJECT_TEMP_ROOT_MAX = 40
+_project_temp_dirs: dict[tuple[str, str], str] = {}
+_project_temp_lock = threading.Lock()
+
+
+def _project_tool_temp_dir(workdir: str) -> str:
+    """Scratch outside the project, kept across calls so a `nohup cmd &` job keeps its TMPDIR."""
+    real_workdir = os.path.realpath(workdir)
+    if os_sandbox._is_within(str(shared_tmp_root().resolve()), real_workdir):
+        raise OSError("Studio's temporary storage is inside the project working folder")
+    root = str(tmp_root().resolve())
+    if sys.platform != "win32" and len(root) > _PROJECT_TEMP_ROOT_MAX and os.path.isdir("/tmp"):
+        short = os.path.realpath("/tmp")
+        if not os_sandbox._is_within(short, real_workdir):
+            root = short
+    key = (root, real_workdir)
+    with _project_temp_lock:
+        path = _project_temp_dirs.get(key)
+        if path is None or not os.path.isdir(path) or os.path.islink(path):
+            path = tempfile.mkdtemp(prefix = "project-tool-", dir = root)
+            _project_temp_dirs[key] = path
+        return path
+
+
 def _is_sandbox_temp_dir(temp_dir: str, workdir: str) -> bool:
     """Exact stored spelling and a real directory, not a link, since os.walk does not follow links."""
     try:
@@ -9963,11 +9988,16 @@ def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
     return os.pathsep.join(deduped), git_ext
 
 
-def _build_safe_env(workdir: str, shell: "str | None" = None) -> dict[str, str]:
+def _build_safe_env(
+    workdir: str,
+    shell: "str | None" = None,
+    *,
+    private_temp_dir: "str | None" = None,
+) -> dict[str, str]:
     """Env is built from a whitelist, not inherited; user-writable PATH entries could shadow commands."""
     path, git_ext = _safe_path(shell)
     venv = os.environ.get("VIRTUAL_ENV")
-    temp_dir = _sandbox_temp_dir(workdir)
+    temp_dir = private_temp_dir or _sandbox_temp_dir(workdir)
     _ensure_sandbox_site_bytecode()
     env = {
         "PATH": path,
@@ -9986,12 +10016,11 @@ def _build_safe_env(workdir: str, shell: "str | None" = None) -> dict[str, str]:
     }
     if venv:
         env["VIRTUAL_ENV"] = venv
+    if private_temp_dir is not None or sys.platform == "win32":
+        env.update(TEMP = temp_dir, TMP = temp_dir)
     # Windows needs SystemRoot for Python/subprocess to work.
     if sys.platform == "win32":
         env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")
-        # Windows honours TEMP/TMP, not TMPDIR; unset, a child falls back to GetTempPath and writes outside the workdir.
-        env["TEMP"] = temp_dir
-        env["TMP"] = temp_dir
         # Path.home() ignores HOME on Windows; a workdir USERPROFILE would instead send pip's cache to .\pip in the cwd.
         env["HOMEDRIVE"], env["HOMEPATH"] = os.path.splitdrive(workdir)
         # Restrict PATHEXT so cwd .BAT/.CMD cannot hijack bare names (#7317).
@@ -10135,7 +10164,7 @@ def _is_secret_env_value(value: str) -> bool:
     return _URL_USERINFO_RE.search(value) is not None or _SECRET_VALUE_RE.search(value) is not None
 
 
-def _build_bypass_env(workdir: str) -> dict[str, str]:
+def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) -> dict[str, str]:
     """Bypass env: host minus credential vars, HOME at workdir; not enough alone, since a same-UID child reads parent env via procfs, so callers must also harden."""
     env = {
         k: v
@@ -10144,10 +10173,10 @@ def _build_bypass_env(workdir: str) -> dict[str, str]:
         and not _is_secret_env_value(v)
         and not _is_cred_location_env_name(k)
     }
-    temp_dir = _sandbox_temp_dir(workdir)
+    temp_dir = private_temp_dir or _sandbox_temp_dir(workdir)
     env["HOME"] = workdir
     env["TMPDIR"] = temp_dir
-    # Repoint TEMP/TMP/TMPDIR so writes land in the session sandbox on every OS.
+    # Windows also needs TEMP and TMP for callers of GetTempPath.
     env["TEMP"] = temp_dir
     env["TMP"] = temp_dir
     # Bypass inherits the operator's PYTHONPATH, so prepend.
@@ -24874,7 +24903,15 @@ def _python_exec(
         with os.fdopen(fd, "w", encoding = source_encoding) as f:
             f.write(code)
 
-        safe_env = _build_bypass_env(workdir) if disable_sandbox else _build_safe_env(workdir)
+        # Managed accounts keep their outer boundary (some confinement objects are placeholders).
+        use_launch_planner = confinement is None or not confinement.confines
+        chosen = _chosen_project(session_id, workdir) if use_launch_planner else None
+        private_temp_dir = _project_tool_temp_dir(workdir) if chosen is not None else None
+        safe_env = (
+            _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
+            if disable_sandbox
+            else _build_safe_env(workdir, private_temp_dir = private_temp_dir)
+        )
         if disable_sandbox:
             # Match the sandboxed Python path without changing bypass shell I/O.
             safe_env = dict(safe_env)
@@ -24901,9 +24938,7 @@ def _python_exec(
         )
         if base_preexec is _sandbox_preexec:
             _refresh_sandbox_memory_limit()
-        # Managed accounts keep their own boundary as the outer contract; `confines`, not `is not None` (placeholder).
-        if confinement is None or not confinement.confines:
-            chosen = _chosen_project(session_id, workdir)
+        if use_launch_planner:
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
                     argv = (sys.executable, "-u", tmp_path),
@@ -24914,6 +24949,7 @@ def _python_exec(
                     timeout_seconds = timeout,
                     execution_kind = "python",
                     cancel_event = cancel_event,
+                    private_temp_dir = private_temp_dir,
                 ),
                 host_access_approved = host_access_approved and _reaches_host_paths("python", code),
                 user_folder = chosen is not None,
@@ -25146,10 +25182,17 @@ def _bash_exec(
         call_token = _call_started(workdir)
         # Same pre-run snapshot as _python_exec, so files a command writes are reported, not "(no output)".
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)
+        chosen = _chosen_project(session_id, workdir)
+        chosen_folder = chosen is not None
+        private_temp_dir = _project_tool_temp_dir(workdir) if chosen_folder else None
         safe_env = (
-            _build_bypass_env(workdir)
+            _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
             if disable_sandbox
-            else _build_safe_env(workdir, shell = profile if profile == "cmd_isolated" else None)
+            else _build_safe_env(
+                workdir,
+                shell = profile if profile == "cmd_isolated" else None,
+                private_temp_dir = private_temp_dir,
+            )
         )
         popen_kwargs = dict(
             stdout = subprocess.PIPE,
@@ -25173,8 +25216,6 @@ def _bash_exec(
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.
-        chosen = _chosen_project(session_id, workdir)
-        chosen_folder = chosen is not None
         folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
         host_folder = chosen_folder and not folder_sandboxed
         forced_required = profile == "cmd_isolated" and requested_mode == "auto" and not host_folder
@@ -25200,6 +25241,7 @@ def _bash_exec(
                     execution_kind = "terminal",
                     cancel_event = cancel_event,
                     egress_proxy = bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
+                    private_temp_dir = private_temp_dir,
                 ),
                 host_access_approved = host_reach_approved,
                 user_folder = chosen_folder,
