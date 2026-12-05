@@ -4493,6 +4493,17 @@ def _download_decision_checkpoint(event_queue: Any, config: dict) -> None:
         event_queue.put({"type": "model_load_completed", "ts": time.time()})
 
 
+# unsloth reads UNSLOTH_GGUF_LORA_INT8 at import; "auto" leaves the user's environment / unsloth's default.
+_GGUF_INT8_BASE_ENV = {"on": "1", "off": "0"}
+
+
+def _apply_gguf_int8_base(config: dict) -> None:
+    choice = str(config.get("gguf_int8_base") or "auto").strip().lower()
+    value = _GGUF_INT8_BASE_ENV.get(choice)
+    if value is not None:
+        os.environ["UNSLOTH_GGUF_LORA_INT8"] = value
+
+
 @keeps_system_awake
 def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> None:
     """Fresh subprocess entrypoint: events out on event_queue, stop commands in on stop_queue."""
@@ -4506,6 +4517,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     # The NF4 dequant cache (unsloth/kernels/dequant_cache.py) fills the GPU's free memory, which Studio reads
     # to keep or load a chat model during training: off in the worker unless the user's environment sets it.
     os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
+    _apply_gguf_int8_base(config)
     # Until unsloth is imported below; transformers is first imported well before that.
     metadata_scan_cache = _install_metadata_scan_cache()
 

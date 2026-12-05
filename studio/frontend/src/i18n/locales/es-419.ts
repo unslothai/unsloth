@@ -5080,6 +5080,9 @@ export const es419 = {
         "Mantiene capas del decodificador en la RAM del sistema y transfiere cada una a la GPU justo antes de ejecutarla, para entrenar con LoRA un modelo más grande que tu VRAM. Auto traslada las mínimas que hagan falta; un número traslada exactamente esa cantidad. Requiere gradient checkpointing.",
       offloadOff: "Desactivado",
       offloadAuto: "Auto",
+      ggufInt8Base: "Base int8 de GGUF",
+      ggufInt8BaseTooltip: "LoRA sobre un archivo GGUF: los pesos base congelados se ejecutan en int8 para entrenar más rápido. Usa alrededor de 1 byte de VRAM adicional por peso. Auto lo activa donde se midió más rápido y la copia cabe en la VRAM libre.",
+      ggufInt8On: "Activado",
       offloadCount: "Número",
       offloadVramBudget: "Presupuesto de VRAM (GiB)",
       offloadVramBudgetTooltip:
