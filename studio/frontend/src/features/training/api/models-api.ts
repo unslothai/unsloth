@@ -39,6 +39,8 @@ interface BackendTrainingDefaults {
   offload_vram_gb_per_device?: Record<string, number | null> | (number | null)[] | null;
   prefetch_depth?: number | "auto";
   gguf_int8_base?: string;
+  lora_base_precision?: string;
+  qat_scheme?: string | null;
   vision_image_size?: number | string | null;
   packing?: boolean;
   train_on_completions?: boolean;

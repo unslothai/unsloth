@@ -91,6 +91,70 @@ export function offloadHardwareSupported(
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
 }
 
+/** Whether Unsloth's low-bit LoRA bases and QAT can apply: a text or vision model trained on a GPU
+ * (the backend refuses MLX, CPU, GGUF files, embedding, decision and audio runs). True until
+ * `/api/system` answers. */
+export function lowPrecisionSupported(
+  config: Pick<
+    TrainingConfigState,
+    | "isEmbeddingModel"
+    | "isAudioModel"
+    | "modelType"
+    | "trainingGguf"
+    | "selectedModel"
+  >,
+  system: Pick<SystemInfoResponse, "status" | "device_backend"> | null | undefined,
+  cpuTrainingHost = false,
+): boolean {
+  if (cpuTrainingHost) return false;
+  if (
+    system?.status === "ready" &&
+    system.device_backend !== "cuda" &&
+    system.device_backend !== "rocm" &&
+    system.device_backend !== "xpu"
+  ) {
+    return false;
+  }
+  return !(
+    config.isEmbeddingModel ||
+    config.isAudioModel ||
+    config.modelType === "embeddings" ||
+    config.modelType === "decision" ||
+    (config.trainingGguf != null && config.trainingGguf.model === config.selectedModel)
+  );
+}
+
+/** The low-bit base and QAT fields, sent as off wherever the controls are hidden. A low-bit base is for
+ * adapters only and takes precedence over QAT, as the backend accepts one of them. */
+export function lowPrecisionPayload(
+  config: Pick<
+    TrainingConfigState,
+    | "trainingMethod"
+    | "loraBasePrecision"
+    | "qatScheme"
+    | "isEmbeddingModel"
+    | "isAudioModel"
+    | "modelType"
+    | "trainingGguf"
+    | "selectedModel"
+  >,
+  system: Parameters<typeof lowPrecisionSupported>[1] = null,
+  cpuTrainingHost = false,
+): Pick<TrainingStartRequest, "lora_base_precision" | "qat_scheme"> {
+  if (!lowPrecisionSupported(config, system, cpuTrainingHost)) {
+    return { lora_base_precision: "default", qat_scheme: null };
+  }
+  const precision =
+    config.trainingMethod !== "full" ? config.loraBasePrecision : "default";
+  return {
+    lora_base_precision: precision,
+    qat_scheme:
+      precision === "default" && config.qatScheme !== "none"
+        ? config.qatScheme
+        : null,
+  };
+}
+
 /** The offload fields, sent off wherever the controls are hidden. `gpuIndices` are the GPUs
  * training can see; with more than one, the budget goes out per card. */
 export function offloadPayload(
@@ -204,6 +268,11 @@ export function buildTrainingStartPayload(
       ? [config.uploadedFile]
       : [];
   const s3Config = buildS3PayloadConfig(config);
+  const lowPrecision = lowPrecisionPayload(
+    { ...config, trainingMethod },
+    system,
+    cpuTrainingHost,
+  );
   const customFormatMapping: Record<string, unknown> | undefined =
     !isDecision && Object.keys(config.datasetManualMapping).length > 0
       ? { ...config.datasetManualMapping }
@@ -229,7 +298,11 @@ export function buildTrainingStartPayload(
     model_known_cached: config.modelKnownCached,
     model_local_path: config.modelKnownCached ? config.modelLocalPath : null,
     model_format: config.modelFormat,
-    load_in_4bit: trainingLoadsIn4Bit({ ...config, trainingMethod }),
+    // A low-bit base or QAT loads the 16-bit checkpoint itself.
+    load_in_4bit:
+      trainingLoadsIn4Bit({ ...config, trainingMethod }) &&
+      lowPrecision.lora_base_precision === "default" &&
+      lowPrecision.qat_scheme === null,
     // Hidden for decision runs: Laya always trains at 1024 tokens, Clef and LLMs at the recipe's length.
     max_seq_length: isDecision && !hasLlmBackbone ? 1024 : config.contextLength,
     vision_image_size:
@@ -296,6 +369,7 @@ export function buildTrainingStartPayload(
     target_modules: adapterMethod ? config.targetModules : [],
     gradient_checkpointing: config.gradientCheckpointing,
     gguf_int8_base: config.ggufInt8Base,
+    ...lowPrecision,
     ...offloadPayload(config, trainingGpuIndices(system?.gpu), system),
     use_rslora: loraVariants && config.loraVariant === "rslora",
     use_loftq: loraVariants && config.loraVariant === "loftq",

@@ -5059,6 +5059,11 @@ export const nl = {
       ggufInt8Base: "GGUF-int8-basis",
       ggufInt8BaseTooltip: "LoRA op een GGUF-bestand: de bevroren basisgewichten draaien als int8 voor snellere training. Gebruikt ongeveer 1 byte extra VRAM per gewicht. Auto zet het aan waar het sneller is gemeten en de kopie in het vrije VRAM past.",
       ggufInt8On: "Aan",
+      loraBasePrecision: "LoRA-basisprecisie",
+      loraBasePrecisionTooltip: "Kwantiseert de bevroren basisgewichten tijdens het laden van het 16-bits model, in plaats van 4-bits QLoRA. FP8 LoRA houdt een 16-bits basis en voert de matrixvermenigvuldigingen uit in FP8 (NVIDIA L4 / RTX 40 of nieuwer). FP8 en FP8 block slaan de gewichten op in FP8 (H100 of nieuwer). NVFP4 en MXFP4 slaan ze op in 4 bits. Alleen LoRA; zet QAT uit.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Kwantisatiebewust trainen: simuleert dit gekwantiseerde formaat tijdens het trainen, zodat het model nauwkeurig blijft na export in dat formaat. Traint op een 16-bits basis en gebruikt dus meer VRAM dan QLoRA.",
+      precisionDefault: "Standaard",
       offloadCount: "Aantal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip:

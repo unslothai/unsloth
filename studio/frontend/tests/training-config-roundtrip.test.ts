@@ -271,3 +271,41 @@ test("saving and reloading a config keeps the GGUF int8 base choice", () => {
   importConfig("training:\n  gguf_int8_base: OFF\n");
   assert.equal(useTrainingConfigStore.getState().ggufInt8Base, "off");
 });
+
+test("saving and reloading a config keeps the LoRA base precision and QAT scheme", () => {
+  seedTunedModelDefaults();
+  useTrainingConfigStore.setState({ loraBasePrecision: "fp8_lora", qatScheme: "none" });
+  let saved = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+  useTrainingConfigStore.setState({ loraBasePrecision: "default" });
+  importConfig(saved);
+  assert.equal(useTrainingConfigStore.getState().loraBasePrecision, "fp8_lora");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "none");
+
+  useTrainingConfigStore.setState({ loraBasePrecision: "default", qatScheme: "int8-int4" });
+  saved = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+  useTrainingConfigStore.setState({ qatScheme: "none" });
+  importConfig(saved);
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "int8-int4");
+  assert.equal(useTrainingConfigStore.getState().loraBasePrecision, "default");
+
+  importConfig("training:\n  lora_base_precision: fp16\n  qat_scheme: int2\n");
+  assert.equal(useTrainingConfigStore.getState().loraBasePrecision, "default");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "int8-int4");
+  importConfig("training:\n  qat_scheme: null\n");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "none");
+  importConfig("training:\n  lora_base_precision: NVFP4\n  qat_scheme: int4\n");
+  assert.equal(useTrainingConfigStore.getState().loraBasePrecision, "nvfp4");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "none");
+});
+
+test("a low-bit base and QAT turn each other off", () => {
+  const store = useTrainingConfigStore.getState();
+  store.setQatScheme("fp8-int4");
+  store.setLoraBasePrecision("mxfp4");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "none");
+  store.setQatScheme("int4");
+  assert.equal(useTrainingConfigStore.getState().loraBasePrecision, "default");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "int4");
+  store.setLoraBasePrecision("default");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "int4");
+});

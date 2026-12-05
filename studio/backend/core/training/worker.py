@@ -5329,6 +5329,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     trainer = UnslothTrainer()
     trainer.gguf_file = config.get("gguf_file") or None
+    trainer.lora_base_precision = config.get("lora_base_precision") or "default"
+    trainer.qat_scheme = config.get("qat_scheme") or None
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))
 

@@ -1719,6 +1719,18 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setGradientCheckpointing: (gradientCheckpointing) =>
           setUserEdit({ gradientCheckpointing }),
         setGgufInt8Base: (ggufInt8Base) => setUserEdit({ ggufInt8Base }),
+        setLoraBasePrecision: (loraBasePrecision) =>
+          setUserEdit(
+            loraBasePrecision === "default"
+              ? { loraBasePrecision }
+              : { loraBasePrecision, qatScheme: "none" },
+          ),
+        setQatScheme: (qatScheme) =>
+          setUserEdit(
+            qatScheme === "none"
+              ? { qatScheme }
+              : { qatScheme, loraBasePrecision: "default" },
+          ),
         setOffloadLayers: (offloadLayers) => setUserEdit({ offloadLayers }),
         setOffloadVramGb: (offloadVramGb) => setUserEdit({ offloadVramGb }),
         setOffloadVramGbForDevice: (gpuIndex, value) =>

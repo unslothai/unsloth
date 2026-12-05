@@ -377,6 +377,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "offload_vram_gb_per_device": values.get("offload_vram_gb_per_device"),
         "prefetch_depth": values.get("prefetch_depth") or 2,
         "gguf_int8_base": values.get("gguf_int8_base") or "auto",
+        "lora_base_precision": values.get("lora_base_precision") or "default",
+        "qat_scheme": values.get("qat_scheme") or None,
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),

@@ -1477,6 +1477,33 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
         )
 
 
+def _validate_low_precision_platform(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """lora_base_precision / qat_scheme where Studio cannot pass them to Unsloth: say so before loading."""
+    precision = request.lora_base_precision or "default"
+    if precision == "default" and request.qat_scheme is None:
+        return
+    from utils.hardware import hardware
+
+    chosen = (
+        f"lora_base_precision '{precision}'"
+        if precision != "default"
+        else f"qat_scheme '{request.qat_scheme}'"
+    )
+    reason = None
+    if hardware.DEVICE in (hardware.DeviceType.MLX, hardware.DeviceType.CPU):
+        reason = "needs an NVIDIA (or Intel XPU) GPU; MLX and CPU training have no such option"
+    elif training_kwargs.get("gguf_file"):
+        # unsloth/models/gguf_packed.py check_gguf_packed_request refuses load_in_fp8, qat_scheme and float8_training.
+        reason = "cannot train a GGUF file, whose packed blocks are already the frozen base"
+    elif (training_kwargs.get("parallel") or {}).get("launcher") == "multi_process":
+        reason = (
+            "runs in one process only in Studio; pick parallel_mode 'single' or 'layer_split', "
+            "or lora_base_precision 'default' and no qat_scheme"
+        )
+    if reason:
+        raise HTTPException(status_code = 400, detail = f"{chosen} {reason}.")
+
+
 # A plain folder name: no separators, globs, drive letters or dot segments.
 _CHECKPOINT_SUBFOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 # The frontend's LR_DEFAULT_DECISION_FULL; the model defaults hold the LoRA rate.
@@ -2431,6 +2458,8 @@ async def _admit_training_request(
         "offload_vram_gb_per_device": request.offload_vram_gb_per_device,
         "prefetch_depth": request.prefetch_depth,
         "gguf_int8_base": request.gguf_int8_base,
+        "lora_base_precision": request.lora_base_precision,
+        "qat_scheme": request.qat_scheme,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
@@ -2525,6 +2554,7 @@ async def _admit_training_request(
 
     if request.parallel_mode is not None or request.parallel_spec:
         await _plan_parallel_training(request, training_kwargs, hf_token)
+    _validate_low_precision_platform(request, training_kwargs)
 
     return _AdmittedTrainingRequest(
         training_kwargs = training_kwargs,

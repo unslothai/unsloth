@@ -5052,6 +5052,11 @@ export const uk = {
       ggufInt8Base: "База GGUF в int8",
       ggufInt8BaseTooltip: "LoRA на файлі GGUF: заморожені базові ваги працюють в int8 для швидшого навчання. Займає приблизно 1 байт додаткової VRAM на вагу. Auto вмикає це там, де виміряно прискорення і копія вміщується у вільну VRAM.",
       ggufInt8On: "Увімк.",
+      loraBasePrecision: "Точність бази LoRA",
+      loraBasePrecisionTooltip: "Квантує заморожені базові ваги під час завантаження 16-бітної моделі замість 4-бітного QLoRA. FP8 LoRA зберігає 16-бітну базу й виконує множення матриць у FP8 (NVIDIA L4 / RTX 40 або новіші). FP8 і FP8 block зберігають ваги у FP8 (H100 або новіші). NVFP4 і MXFP4 зберігають їх у 4 бітах. Лише LoRA; вимикає QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Навчання з урахуванням квантування: імітує цей формат квантування під час навчання, щоб модель лишалася точною після експорту в ньому. Навчається на 16-бітній базі, тому використовує більше VRAM, ніж QLoRA.",
+      precisionDefault: "За замовчуванням",
       offloadCount: "Кількість",
       offloadVramBudget: "Ліміт VRAM (GiB)",
       offloadVramBudgetTooltip:
