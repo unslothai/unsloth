@@ -165,7 +165,6 @@ def test_expert_stack_split_across_stacks(monkeypatch):
 
 
 def test_cpu_defaults_to_float32_newton_schulz(monkeypatch):
-    # bfloat16 Newton-Schulz on CPU is opt-in (UNSLOTH_CPU_MUON_BF16_NS=1), on every CPU.
     monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS", raising = False)
     params = _params(torch.float32, [(32, 16)] * 3)
     opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02)

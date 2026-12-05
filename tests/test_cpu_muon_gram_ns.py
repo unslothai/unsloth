@@ -13,7 +13,7 @@ EPS = muon.DEFAULT_EPS
 
 @pytest.fixture(autouse = True)
 def _small_gram(monkeypatch, request):
-    # The equivalence tests use small matrices; production keeps them on the direct form (_GRAM_MIN_ROWS).
+    # Equivalence tests use matrices below _GRAM_MIN_ROWS.
     if not request.node.name.startswith("test_small_matrices_stay_direct"):
         monkeypatch.setattr(muon, "_GRAM_MIN_ROWS", 1, raising = False)
 
@@ -111,7 +111,7 @@ def test_cpu_ns_dtype_is_float32_unless_opted_in(monkeypatch):
     cpu = torch.device("cpu")
     monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS", raising = False)
     monkeypatch.setattr(torch.cpu, "_is_amx_tile_supported", lambda: True, raising = False)
-    assert muon._ns_dtype(cpu, None) == torch.float32  # AMX alone no longer switches to bfloat16
+    assert muon._ns_dtype(cpu, None) == torch.float32
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "0")
     assert muon._ns_dtype(cpu, None) == torch.float32
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
@@ -139,7 +139,6 @@ def _rank_one_step(shape, amp_dtype, batched):
 @pytest.mark.parametrize("amp_dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("batched", [False, True])
 def test_cpu_autocast_keeps_float32_newton_schulz(amp_dtype, batched, monkeypatch):
-    # Rank-one 64 x 96 under CPU autocast: the Gram recurrence ran in bfloat16 and the update norm hit 1154.
     calls = _count_gram(monkeypatch)
     monkeypatch.setenv("UNSLOTH_CPU_MUON_GRAM_NS", "0")
     direct = _rank_one_step((64, 96), None, batched)

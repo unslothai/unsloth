@@ -35,8 +35,7 @@ def _adjust_lr(lr, adjust_lr_fn, shape):
 
 
 # CPU float32 Gram-space Newton-Schulz: X_k = Q_k X_0 with Q_k a polynomial in X_0 X_0^T, so steps run on m x m
-# matrices; fewer FLOPs than the direct form at n / m >= 1.5. Small matrices (48 x 72: 103 vs 87 us) run slower,
-# so the short side must reach _GRAM_MIN_ROWS. UNSLOTH_CPU_MUON_GRAM_NS=0 restores the direct form.
+# matrices; fewer FLOPs at n / m >= 1.5, but slower below _GRAM_MIN_ROWS. UNSLOTH_CPU_MUON_GRAM_NS=0 disables it.
 _GRAM_MIN_ASPECT = 1.5
 _GRAM_MIN_ROWS = 256
 
@@ -51,7 +50,7 @@ def _use_gram_ns(Y, dtype):
     ):
         return False
     if _compiling():
-        return False  # no shape guards in compiled callers: the direct form is the same iteration
+        return False  # avoid shape guards; the direct form is the same iteration
     m, n = Y.shape[-2:]
     if min(m, n) < _GRAM_MIN_ROWS or min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
         return False
@@ -87,8 +86,7 @@ def _gram_ns_block(Y, ns_coefficients, ns_steps):
 
 
 def _no_cpu_autocast(X = None):
-    """Newton-Schulz runs at the dtype _ns_dtype chose: CPU autocast would round its matmuls to bfloat16 / float16,
-    and the Gram recurrence amplifies that roundoff (rank-one 64 x 96: update norm 0.02 -> 1154)."""
+    # CPU autocast would round Newton-Schulz matmuls below _ns_dtype; the Gram recurrence amplifies that roundoff.
     if X is not None and X.device.type != "cpu":
         return contextlib.nullcontext()
     return torch.autocast("cpu", enabled = False)
@@ -400,8 +398,7 @@ def _per_matrix_device(device):
 
 
 def _cpu_bf16_matmul():
-    # Opt-in: bfloat16 Newton-Schulz is 2x to 5x faster on AMX / Linux Arm BF16, but on low-rank gradients its
-    # update is far from the float32 one (rank one: 1.6 relative error vs 1e-4). UNSLOTH_CPU_MUON_BF16_NS=1 enables it.
+    # Opt-in (UNSLOTH_CPU_MUON_BF16_NS=1): faster on AMX / Arm BF16, but inaccurate on low-rank gradients.
     return os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "") == "1"
 
 
