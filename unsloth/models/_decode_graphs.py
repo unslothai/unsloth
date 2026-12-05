@@ -137,14 +137,48 @@ _DEFAULT_OK = _default_ok()
 _MEASURED_WEIGHTS = "_unsloth_decode_graph_measured_weights"
 
 
+def _triton_fma_below_sm80():
+    """Triton 3.3+ lowers tl.dot below sm80 to CUDA-core FMA; 3.2 (torch 2.6) still emits mma.sync on sm75."""
+    try:
+        import triton
+        major, minor = (int(x) for x in triton.__version__.split(".")[:2])
+    except Exception:
+        return True
+    return (major, minor) >= (3, 3)
+
+
+def _fma_gguf_experts(model):
+    """Packed GGUF experts on a GPU below sm80 with Triton 3.3+: captured, every grouped call takes the FMA tile
+    kernel (no host read of routed counts), far slower than eager dequant + GEMM. Rescanned per call (placement moves)."""
+    devices = set()
+    try:
+        if not _triton_fma_below_sm80() or not any(
+            torch.cuda.get_device_capability(i)[0] < 8 for i in range(torch.cuda.device_count())
+        ):
+            return False
+        for param in model.parameters():
+            if (
+                getattr(param, "packed_format", None) == "gguf"
+                and param.dim() == 3
+                and param.is_cuda
+            ):
+                devices.add(param.device)
+        return any(torch.cuda.get_device_capability(device)[0] < 8 for device in devices)
+    except Exception:
+        return False
+
+
 def default_covers(model):
     """Whether graph decode chosen by the unset default was measured for this model. On ROCm (gfx1151) it was
     measured with 16-bit projection weights only, the ones the skinny decode linear takes: a 4-bit / 8-bit /
-    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. NVIDIA CUDA is unchanged."""
-    if ENABLED is not None or torch.version.hip is None:
+    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. On NVIDIA CUDA a packed GGUF MoE below
+    sm80 decodes eagerly too (_fma_gguf_experts)."""
+    if ENABLED is not None:
         return True
     if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") == "1":
         return True
+    if torch.version.hip is None:
+        return not _fma_gguf_experts(model)
     d = getattr(model, "__dict__", None)
     if d is None:
         return True

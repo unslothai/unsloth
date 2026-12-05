@@ -5,6 +5,7 @@ import type { ModelInventoryFormat } from "@/features/hub";
 import type {
   DatasetFormat,
   DatasetSource,
+  GgufInt8Base,
   GradientCheckpointing,
   ModelType,
   S3Config,
@@ -147,6 +148,7 @@ export interface TrainingConfigState {
   /** Explicit user/YAML choices, separate from automatic model and dataset defaults. */
   trainingToggleChoices: { packing?: boolean; trainOnCompletions?: boolean };
   gradientCheckpointing: GradientCheckpointing;
+  ggufInt8Base: GgufInt8Base;
   offloadLayers: OffloadLayers;
   offloadVramGb: number | null;
   /** Per-GPU budget in GiB keyed by the GPU index /api/system reports; used when several GPUs are visible. */
@@ -183,6 +185,7 @@ export interface TrainingConfigState {
   finetuneMLPModules: boolean;
   targetModules: string[];
   maxPositionEmbeddings: number | null;
+  trainingGguf: { model: string; file: string; quant: string | null } | null;
   visionImageSize: number | null;
   s3Config: S3Config | null;
 }
@@ -301,6 +304,7 @@ export interface TrainingConfigActions {
   setPacking: (value: boolean) => void;
   setTrainOnCompletions: (value: boolean) => void;
   setGradientCheckpointing: (value: GradientCheckpointing) => void;
+  setGgufInt8Base: (value: GgufInt8Base) => void;
   setOffloadLayers: (value: OffloadLayers) => void;
   setOffloadVramGb: (value: number | null) => void;
   setOffloadVramGbForDevice: (gpuIndex: number, value: number | null) => void;

@@ -163,6 +163,39 @@ def _cast_bytes(shards: list) -> Optional[int]:
     return total if seen else None
 
 
+def _narrow_cast_bytes(
+    shards: list,
+    want: str,
+    keep_in_fp32: Iterable = (),
+) -> Optional[int]:
+    from .video_small_host import _keep_regex
+
+    other = {"F16": "BF16", "BF16": "F16"}.get(want)
+    if other is None:
+        return None
+    keep = _keep_regex(keep_in_fp32)
+    seen = False
+    total = 0
+    for shard in shards:
+        header = _shard_header(shard)
+        if header is None:
+            return None
+        for name, entry in header.items():
+            if not isinstance(entry, dict):
+                continue
+            tag = entry.get("dtype")
+            try:
+                begin, end = (int(v) for v in entry.get("data_offsets") or (0, 0))
+            except (TypeError, ValueError):
+                return None
+            if tag in _FLOAT_TAGS and tag not in (want, other, "F32"):
+                return None
+            seen = seen or tag == other
+            wide = tag in (want, other) and keep is not None and keep.search(name)
+            total += (end - begin) * (2 if wide else 1)
+    return total if seen else None
+
+
 def _fit_budget(cands: list, logger: Any = None) -> list:
     """A set over the LRU budget would evict its own entries every load. Greedy largest-first, so it is deterministic."""
     budget = _cache.max_cache_bytes()
@@ -181,6 +214,31 @@ def _fit_budget(cands: list, logger: Any = None) -> list:
         used += cand.nbytes
         keep.add(cand.component)
     return [c for c in cands if c.component in keep]
+
+
+def fit_beside(
+    narrow: list,
+    cands: list,
+    logger: Any = None,
+) -> list:
+    """``narrow`` candidates that fit the budget left by ``cands``: one over it would evict this load's staged entry."""
+    budget = _cache.max_cache_bytes()
+    if budget is None:
+        return narrow
+    used = sum(c.nbytes for c in cands)
+    keep = set()
+    for cand in sorted(narrow, key = lambda c: (-c.nbytes, c.component)):
+        if used + cand.nbytes > budget:
+            _log(
+                logger,
+                "info",
+                f"{cand.component}: not mapped ({cand.nbytes / 2**30:.1f} GiB would not fit the "
+                f"{budget / 2**30:.0f} GiB cache budget beside this load's other components)",
+            )
+            continue
+        used += cand.nbytes
+        keep.add(cand.component)
+    return [c for c in narrow if c.component in keep]
 
 
 def _load_class(library: str, class_name: str) -> Any:
@@ -203,8 +261,11 @@ def candidates(
     skip: Iterable[str] = (),
     base_repo: Optional[str] = None,
     logger: Any = None,
+    narrow: bool = False,
+    budget: bool = True,
 ) -> list:
-    """Fp32-shard components at source that load at float16 or bfloat16; local reads only, never raises."""
+    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises.
+    ``budget=False``: every such component, including those ``_fit_budget`` leaves out (they convert in host RAM)."""
     if not enabled() or not source:
         return []
     out: list = []
@@ -232,6 +293,12 @@ def candidates(
                 continue
             shards = _shards_of(source, component, _STEMS[library], cache_dir, revision)
             nbytes = _cast_bytes(shards) if shards else None
+            if narrow:
+                if nbytes is not None or not shards or dtype != torch.float16:
+                    continue
+                nbytes = _narrow_cast_bytes(
+                    shards, "F16", getattr(cls, "_keep_in_fp32_modules", None) or ()
+                )
             if nbytes is None:
                 continue
             config_path = _cache._local_file(
@@ -259,6 +326,8 @@ def candidates(
                 "torch": _cache._minor(torch.__version__),
                 library: _minor(library),
             }
+            if narrow:
+                parts["from"] = "bfloat16"
             if class_name == "AutoencoderKL":
                 # Retires entries written from an fp16-decode-rescaled VAE.
                 parts["vae_fp16_decode"] = 1
@@ -280,7 +349,7 @@ def candidates(
     except Exception as exc:  # noqa: BLE001
         _log(logger, "warning", f"candidates skipped ({type(exc).__name__}: {str(exc)[:200]})")
         return []
-    return _fit_budget(out, logger)
+    return _fit_budget(out, logger) if budget else out
 
 
 def cached_components(cands: list) -> list:
@@ -624,7 +693,10 @@ class _Reader:
 
         if tensor.device.type != "cuda":
             return tensor.to("cpu")
-        torch.cuda.synchronize(tensor.device)
+        from .diffusion_cuda_graph import synchronize_outside_capture
+
+        # The write runs beside the first render: a device sync inside its CUDA graph capture would invalidate it.
+        synchronize_outside_capture(tensor.device)
         stream = self.streams.get(tensor.device.index)
         if stream is None:
             stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
@@ -923,17 +995,27 @@ class _ShardReader:
 
 
 def _source_names(cand: CastCandidate) -> tuple[Optional[list], dict]:
-    """``([(name, dtype, shape)], {name: shard})`` a ``from_pretrained(torch_dtype = cand.dtype)`` load would hold, from
-    an empty-weights instance of the class (diffusers only) and the shard headers; (None, {}) when they disagree."""
+    """(name, dtype, shape) list and name -> shard map of a ``cand.dtype`` load; (None, {}) when class and headers disagree."""
     import torch
 
-    if cand.library != "diffusers":
-        return None, {}
     from accelerate import init_empty_weights
 
-    config = cand.cls.load_config(os.path.dirname(cand.config_path))
-    with init_empty_weights():
-        model = cand.cls.from_config(config)
+    folder = os.path.dirname(cand.config_path)
+    if cand.library == "diffusers":
+        config = cand.cls.load_config(folder)
+        with init_empty_weights():
+            model = cand.cls.from_config(config)
+    elif (
+        cand.library == "transformers"
+        and cand.dtype == torch.float16
+        and cand.parts.get("from") == "bfloat16"
+    ):
+        # transformers keeps _keep_in_fp32_modules wide at float16, as listed below.
+        config = cand.cls.config_class.from_pretrained(folder)
+        with init_empty_weights():
+            model = cand.cls(config)
+    else:
+        return None, {}
     keep = tuple(str(m) for m in (getattr(cand.cls, "_keep_in_fp32_modules", None) or ()))
     tied = _tied_keys(model)
     where: dict = {}

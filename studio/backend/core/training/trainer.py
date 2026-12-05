@@ -561,23 +561,62 @@ def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
     return tokenizer
 
 
+def _tokenizer_import_error(name, hf_token, exc, kwargs):
+    import sys
+
+    # Already loaded by `from unsloth import ...` above; looked up, not imported, so no import side effects.
+    vision = sys.modules.get("unsloth.models.vision")
+    try:
+        error = vision._remote_tokenizer_import_error(
+            name,
+            token = hf_token,
+            cache_dir = kwargs.get("cache_dir"),
+            local_files_only = bool(kwargs.get("local_files_only")),
+            revision = kwargs.get("revision"),
+        )
+        if error is not None:
+            return error
+    except Exception:
+        pass
+    # Fallback when Unsloth's check is unavailable: transformers' check_imports wording.
+    if isinstance(exc, ImportError) and "packages that were not found" in str(exc):
+        return exc
+    return None
+
+
 def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
     from transformers import AutoTokenizer
     try:
         return _with_compat_chat_template(
             AutoTokenizer.from_pretrained(name, token = hf_token, **kwargs), name, hf_token, **kwargs
         )
-    except Exception:
+    except Exception as exc:
         # Qwen4: a Hub id's root tokenizer is tiktoken remote code that only converts from a local folder.
-        if kwargs.get("trust_remote_code") or kwargs.get("subfolder"):
+        if kwargs.get("subfolder"):
             raise
+        import_error = None
+        if kwargs.get("trust_remote_code"):
+            import_error = _tokenizer_import_error(name, hf_token, exc, kwargs)
+            if import_error is None:
+                raise
         try:
-            return AutoTokenizer.from_pretrained(
-                name, token = hf_token, subfolder = "tokenizer-compat", **kwargs
+            compat = AutoTokenizer.from_pretrained(
+                name,
+                token = hf_token,
+                subfolder = "tokenizer-compat",
+                **{**kwargs, "trust_remote_code": False},
             )
         except Exception:
-            pass
-        raise
+            raise exc from None
+        if import_error is not None:
+            logger.warning(
+                "%s's own tokenizer code cannot be imported (%s). Using its tokenizer-compat/ tokenizer "
+                "instead: the repo's remote tokenizer and chat encoding code are not in use, so "
+                "tokenization may differ from it.",
+                name,
+                import_error,
+            )
+        return compat
 
 
 def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
@@ -1000,7 +1039,12 @@ class UnslothTrainer:
         if not self._offload_layers:
             return {}
         # A fixed count loads to host only onto one card (core raises on a multi-GPU map); get_peft_model swaps it there.
-        if self._offload_layers != "auto" and device_map in ("unsloth_balanced", "balanced"):
+        # Under DDP Core pins each rank's map to its own card (prepare_device_map).
+        if (
+            self._offload_layers != "auto"
+            and device_map in ("unsloth_balanced", "balanced")
+            and not _parallel_launch.is_multi_process()
+        ):
             return {}
         return {
             "offload_layers": self._offload_layers,
@@ -5277,6 +5321,8 @@ class UnslothTrainer:
             logger.info(f"The configuration is: {config_args}")
 
             logger.info("Training configuration prepared\n")
+            from unsloth.optimizers.muon import build_training_args
+
             if self.is_audio_vlm and not raw_text_mode:
                 # Audio VLM: raw Dataset, processing_class=processor.tokenizer; image VLM: dict wrapper.
                 train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
@@ -5290,7 +5336,7 @@ class UnslothTrainer:
                     "train_dataset": train_dataset,
                     "processing_class": processing_class,
                     "data_collator": data_collator,
-                    "args": SFTConfig(**config_args),
+                    "args": build_training_args(SFTConfig, **config_args),
                 }
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
@@ -5302,7 +5348,7 @@ class UnslothTrainer:
                     "train_dataset": train_dataset,
                     "processing_class": self.tokenizer,
                     "data_collator": data_collator,
-                    "args": SFTConfig(**config_args),
+                    "args": build_training_args(SFTConfig, **config_args),
                 }
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
@@ -5349,7 +5395,7 @@ class UnslothTrainer:
                         "tokenizer": sft_tokenizer,
                         "train_dataset": dataset["dataset"],
                         "data_collator": data_collator,
-                        "args": DiffusionConfig(**diffusion_args),
+                        "args": build_training_args(DiffusionConfig, **diffusion_args),
                     }
                     if eval_dataset is not None:
                         trainer_kwargs["eval_dataset"] = eval_dataset
@@ -5394,7 +5440,7 @@ class UnslothTrainer:
                         trainer_kwargs["eval_dataset"] = eval_dataset
                     self.trainer = _UnslothCPTTrainer(**trainer_kwargs)
                 else:
-                    sft_args = SFTConfig(**config_args)
+                    sft_args = build_training_args(SFTConfig, **config_args)
                     if raw_text_mode and config_args.get("packing", False):
                         sft_args.packing_strategy = "wrapped"
                         logger.info("Raw-text packing strategy: wrapped\n")

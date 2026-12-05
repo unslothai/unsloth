@@ -4659,7 +4659,7 @@ export const ptBR = {
       memory: "Memória",
       optimizer: "Otimizador",
       optimizerTooltip:
-        "Algoritmo de otimização. Variantes de 8 bits reduzem o uso de memória. Fused é recomendado para modelos de visão.",
+        "Algoritmo de otimização. Variantes de 8 bits reduzem o uso de memória. Fused é recomendado para modelos de visão. Lion e AdEMAMix geralmente precisam de uma taxa de aprendizado menor que a do AdamW.",
       optimizerTooltipMlx:
         "Algoritmo de otimização. AdamW é o padrão. Lion usa menos memória, mas normalmente requer uma taxa de aprendizado menor.",
       lrScheduler: "Agendador de LR",
@@ -4668,10 +4668,18 @@ export const ptBR = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4706,6 +4714,9 @@ export const ptBR = {
       offloadLayersTooltip: "Mantém camadas do decodificador na RAM do sistema e envia cada uma para a GPU logo antes de executá-la, para treinar com LoRA um modelo maior que sua VRAM. Auto descarrega o mínimo necessário; um número descarrega exatamente esse total. Requer gradient checkpointing.",
       offloadOff: "Desligado",
       offloadAuto: "Auto",
+      ggufInt8Base: "Base int8 do GGUF",
+      ggufInt8BaseTooltip: "LoRA em um arquivo GGUF: os pesos base congelados rodam em int8 para treinar mais rápido. Usa cerca de 1 byte de VRAM extra por peso. Auto liga onde foi medido mais rápido e a cópia cabe na VRAM livre.",
+      ggufInt8On: "Ativado",
       offloadCount: "Número",
       offloadVramBudget: "Orçamento de VRAM (GiB)",
       offloadVramBudgetTooltip: "A VRAM máxima que este treino pode usar. Auto descarrega camadas suficientes para caber, e dois treinos podem dividir uma placa. Vazio usa a placa inteira.",

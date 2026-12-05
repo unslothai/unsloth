@@ -142,6 +142,9 @@ _TORCH_PER_PARAM = (
 )
 
 
+_TORCHAO_PER_PARAM = ("Adam8bit", "AdamW8bit", "Adam4bit", "AdamW4bit", "AdamFp8", "AdamWFp8")
+
+
 def _step_kind(optimizer):
     if _bnb_kind(optimizer):
         return "bitsandbytes"
@@ -150,6 +153,11 @@ def _step_kind(optimizer):
         return "torch"
     # transformers' Adafactor (optim="adafactor") factors each weight on its own as well.
     if cls.__module__.startswith("transformers.") and cls.__name__ == "Adafactor":
+        return "torch"
+    # torchao low-bit Adam / AdamW and Unsloth's AdamW4bit keep per-weight state.
+    if cls.__module__.startswith("torchao.optim") and cls.__name__ in _TORCHAO_PER_PARAM:
+        return "torch"
+    if getattr(cls, "_unsloth_per_weight_step", False) is True:
         return "torch"
     return None
 
@@ -1049,6 +1057,22 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         return loss
 
 
+def _state_size():
+    """optimizers/state_size.py (by path when this module was loaded without its package, as tests do)."""
+    if __package__:
+        from . import state_size
+        return state_size
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_unsloth_auto_fit_state_size",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "state_size.py"),
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _bitsandbytes_embedding_ids(model):
     ids = set()
     for module in model.modules():
@@ -1057,7 +1081,15 @@ def _bitsandbytes_embedding_ids(model):
     return ids
 
 
-def _state_bytes(optim_name, optimizer_cls, params, model):
+def _state_bytes(
+    optim_name,
+    optimizer_cls,
+    params,
+    model,
+    args = None,
+    world = 1,
+    options = None,
+):
     """GPU bytes the optimizer state takes for `params` (paged state can live in host RAM: counted as 0)."""
     name = (optim_name or "").lower()
     cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
@@ -1067,6 +1099,13 @@ def _state_bytes(optim_name, optimizer_cls, params, model):
         return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
     if "lomo" in label or "sgd" in label or "adafactor" in label:
         return 0
+    # Unsloth Muon / 4-bit AdamW and torchao low-bit AdamW: their own state layouts (optimizers/state_size.py).
+    total_state_bytes = _state_size().total_state_bytes
+    for known in ("muon", "adamw_4bit_unsloth", "adamw_torch_8bit", "adamw_torch_4bit"):
+        if known in label or (known == "muon" and "unslothmuon" in label):
+            return total_state_bytes(known, params, model, args, world, options)
+    if "adamw4bit" in label:  # AdamW4bit / AdamW4bitFromTrainer passed as optimizer_cls
+        return total_state_bytes("adamw_4bit_unsloth", params, model, args, world, options)
     if "8bit" in label or "8_bit" in label:
         embedding = _bitsandbytes_embedding_ids(model) if model is not None else set()
         total = 0
@@ -1126,15 +1165,18 @@ def _activation_bytes(model, seq, batch):
 
 
 def _loop_layer_ids(model):
-    """Decoder layers a looped model (a text config with loop_config.num_passes > 1, as Inkling-2) runs again."""
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     loop = getattr(text, "loop_config", None)
     if isinstance(loop, dict):
         passes, start, end = loop.get("num_passes", 1), loop.get("core_start"), loop.get("core_end")
-    else:
+    elif loop is not None:
         passes = getattr(loop, "num_passes", 1)
         start, end = getattr(loop, "core_start", None), getattr(loop, "core_end", None)
+    else:
+        passes = getattr(text, "loop_num_passes", 1)
+        start = getattr(text, "loop_layer_index_start", None)
+        end = getattr(text, "loop_layer_index_end", None)
     try:
         if int(passes or 1) <= 1 or start is None or end is None:
             return set()
@@ -1195,26 +1237,41 @@ def plan_auto_fit(
     grads = sum(p.numel() * p.element_size() for p in params) // world
     largest = max((p.numel() for p in params), default = 0) // world
     largest_bytes = max((p.numel() * p.element_size() for p in params), default = 0) // world
-    optim_name = _optim_name(args)
+    optim_name = _state_size().resolve_optim_name(args) if args is not None else ""
     custom = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    options, priced_args = None, args
     if optimizer_cls is None and custom is not None:
         optimizer_cls = custom[0]
         optim_name = ""
-    states = _state_bytes(optim_name, optimizer_cls, params, model) // world
+        # The Trainer builds it from these kwargs, not from args.optim_args.
+        options, priced_args = dict(custom[1] or {}), None
+    states = (
+        _state_bytes(optim_name, optimizer_cls, params, model, priced_args, world, options) // world
+    )
     label = (optim_name + " " + getattr(optimizer_cls, "__name__", "")).lower()
     # Measured on Llama-3.2-3B and Qwen3-0.6B / Qwen3-4B full finetuning (adamw_8bit, Unsloth checkpointing):
     # the standard step peaks at gradients + state + about the activations. torch's foreach AdamW (without the
     # bfloat16 one-pass kernel) also holds a moment-sized temporary over the whole tensor list.
     per_weight = (
-        "8bit" in label or "bnb" in label or "paged" in label or "fused" in label or _sr_on(params)
+        "8bit" in label
+        or "bnb" in label
+        or "paged" in label
+        or "fused" in label
+        or "4bit" in label
+        or "muon" in label
+        or _sr_on(params)
     )
     step_temp = 0 if per_weight else states // 2
+    if "muon" in label:
+        step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options)
     # In backward: the batch of ready gradients being stepped (at most the largest weight's size) and the
     # gradient that arrived while it waited. A multi-tensor update without a one-pass kernel (torch foreach
     # AdamW on float32 weights, or with stochastic rounding off) also holds a moment-sized temporary over that
     # batch. The largest weight (the embedding) is stepped last, once activations are freed, so it overlaps them.
     # The SGD tier (LOMO's update) keeps no state but steps a float32 copy of a weight and its gradient.
-    live = largest_bytes * 2 + (0 if per_weight else largest_bytes)
+    live = (
+        largest_bytes * 2 + (0 if per_weight else largest_bytes) + (step_temp if per_weight else 0)
+    )
     live_lomo = largest_bytes * 2 + largest * 8
     seq, batch = _seq_and_batch(trainer, model)
     activations = _activation_bytes(model, seq, batch)
@@ -1258,7 +1315,11 @@ def plan_auto_fit(
     owned_ids = {id(p) for p in owned}
     unowned = [p for p in params if id(p) not in owned_ids]
     unowned_bytes = sum(p.numel() * p.element_size() for p in unowned)
-    unowned_states = _state_bytes(optim_name, optimizer_cls, unowned, model) if unowned else 0
+    unowned_states = (
+        _state_bytes(optim_name, optimizer_cls, unowned, model, priced_args, 1, options)
+        if unowned
+        else 0
+    )
     largest_owned = max((p.numel() * p.element_size() for p in owned), default = 0)
     cpu_run = max(activations, largest_owned * 2)
     cpu_kept = cpu_run + owned_bytes if accumulation > 1 else cpu_run
@@ -1748,9 +1809,6 @@ def _blocker(
             "layerwise",
             "lomo",
             "schedule_free",
-            "torchao",
-            "torch_4bit",
-            "torch_8bit",
             "flash",
         )
     ):

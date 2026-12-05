@@ -4709,7 +4709,7 @@ export const zhTW = {
       memory: "記憶體",
       optimizer: "最佳化器",
       optimizerTooltip:
-        "最佳化演算法。8-bit 版本可減少記憶體用量。視覺模型建議使用 Fused。",
+        "最佳化演算法。8-bit 版本可減少記憶體用量。視覺模型建議使用 Fused。Lion 與 AdEMAMix 通常需要比 AdamW 更低的學習率。",
       optimizerTooltipMlx:
         "最佳化演算法。AdamW 為預設值。Lion 使用的記憶體較少，但通常需要較低的學習率。",
       lrScheduler: "學習率排程器",
@@ -4718,10 +4718,18 @@ export const zhTW = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit（adamw_bnb_8bit）",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW（PyTorch）",
         adamwTorchFused: "AdamW（PyTorch Fused）",
+        adamwTorch8bit: "AdamW 8-bit（torchao）",
+        adamw4bitUnsloth: "AdamW 4-bit（Unsloth）",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "線性",
@@ -4755,6 +4763,9 @@ export const zhTW = {
         "將解碼器層保留在系統 RAM 中，並在每一層執行前才串流至 GPU，讓大於 VRAM 的模型也能以 LoRA 訓練。「自動」會盡量少卸載，只要放得下即可；指定數量則精確卸載該數量的層。需要啟用梯度檢查點。",
       offloadOff: "關閉",
       offloadAuto: "自動",
+      ggufInt8Base: "GGUF int8 基底",
+      ggufInt8BaseTooltip: "在 GGUF 檔案上做 LoRA：凍結的基底權重以 int8 執行，訓練更快。每個權重額外佔用約 1 位元組 VRAM。自動模式會在實測更快且副本放得進可用 VRAM 時開啟。",
+      ggufInt8On: "開啟",
       offloadCount: "數量",
       offloadVramBudget: "VRAM 預算（GiB）",
       offloadVramBudgetTooltip:

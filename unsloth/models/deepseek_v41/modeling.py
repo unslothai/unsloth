@@ -14,6 +14,7 @@
 """DeepSeek-V4.1 text model for training, ported from deepseek-ai's reference (inference/model.py, engram.py);
 citations are model.py:<line> / engram.py:<line>."""
 
+import contextlib
 import json
 import math
 import os
@@ -238,13 +239,51 @@ _AUTOCAST_DEVICES = frozenset(
 )
 
 
-def fp32_linear(x, weight):
-    """F.linear in fp32 also inside an autocast region (which would run it in fp16 / bf16): the reference's fp32
-    router logits and mHC projection (model.py:819, 955); the unnormalised mHC projection overflows fp16."""
+def _fp32_linear_forward(x, weight):
     if x.device.type not in _AUTOCAST_DEVICES:
         return F.linear(x.float(), weight.float())
     with torch.autocast(device_type = x.device.type, enabled = False):
         return F.linear(x.float(), weight.float())
+
+
+class _FP32Linear(torch.autograd.Function):
+    """Saves the caller's x (only for dW) and weight (only for dX), not autograd's fp32 copies; backward uses
+    aten's mm backward calls, so bitwise equal."""
+
+    @staticmethod
+    def forward(ctx, x, weight):
+        ctx.x_shape, ctx.x_dtype, ctx.weight_dtype = x.shape, x.dtype, weight.dtype
+        ctx.device_type = x.device.type
+        ctx.save_for_backward(
+            x if ctx.needs_input_grad[1] else None,
+            weight if ctx.needs_input_grad[0] else None,
+        )
+        return _fp32_linear_forward(x, weight)
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, weight = ctx.saved_tensors
+        grad_x = grad_weight = None
+        if ctx.device_type in _AUTOCAST_DEVICES:
+            autocast = torch.autocast(device_type = ctx.device_type, enabled = False)
+        else:
+            autocast = contextlib.nullcontext()
+        with autocast:
+            grad_2d = grad.reshape(-1, grad.shape[-1])
+            if ctx.needs_input_grad[0]:
+                grad_x = grad_2d.mm(weight.float()).view(ctx.x_shape).to(ctx.x_dtype)
+            if ctx.needs_input_grad[1]:
+                x_2d = x.reshape(-1, x.shape[-1]).float()
+                grad_weight = grad_2d.t().mm(x_2d).to(ctx.weight_dtype)
+        return grad_x, grad_weight
+
+
+def fp32_linear(x, weight):
+    """F.linear in fp32 also inside an autocast region (which would run it in fp16 / bf16): the reference's fp32
+    router logits and mHC projection (model.py:819, 955); the unnormalised mHC projection overflows fp16."""
+    if torch.is_grad_enabled() and (x.requires_grad or weight.requires_grad):
+        return _FP32Linear.apply(x, weight)
+    return _fp32_linear_forward(x, weight)
 
 
 class DeepseekV41RMSNorm(nn.Module):

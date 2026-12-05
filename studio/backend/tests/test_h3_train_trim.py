@@ -30,6 +30,24 @@ def _needs_tiny_stack():
     if not hasattr(transformers, "Qwen3VLForConditionalGeneration"):
         pytest.skip("transformers has no Qwen3-VL")
     pytest.importorskip("av")
+    # transformers' Qwen2-VL image processor, which the tiny release's processor builds, imports torchvision
+    pytest.importorskip("torchvision")
+
+
+def test_the_tiny_stack_check_skips_without_torchvision(monkeypatch):
+    """A runner without torchvision skips the tiny-release tests instead of erroring in the module fixture."""
+    fake_diffusers = types.SimpleNamespace(
+        AutoencoderKLMiniMaxH3 = object,
+        AutoencoderKLMiniMaxH3Audio = object,
+        MiniMaxH3Transformer3DModel = object,
+    )
+    fake_transformers = types.SimpleNamespace(Qwen3VLForConditionalGeneration = object)
+    monkeypatch.setitem(sys.modules, "diffusers", fake_diffusers)
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+    monkeypatch.setitem(sys.modules, "av", types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "torchvision", None)
+    with pytest.raises(pytest.skip.Exception, match = "torchvision"):
+        _needs_tiny_stack()
 
 
 @pytest.fixture(scope = "module")

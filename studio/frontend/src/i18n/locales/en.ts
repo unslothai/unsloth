@@ -4278,6 +4278,7 @@ export const en = {
       advancedSettings: "Advanced settings",
       defaultAdvancedSettings: "Defaults",
       nonDefaultAdvancedSettings: "{count} non-default",
+      ggufQuant: "GGUF quant",
     },
     datasetPicker: {
       noun: "datasets",
@@ -4652,7 +4653,7 @@ export const en = {
       memory: "Memory",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "Optimization algorithm. 8-bit variants reduce memory usage. Fused is recommended for vision models.",
+        "Optimization algorithm. 8-bit variants reduce memory usage. Fused is recommended for vision models. Lion and AdEMAMix usually need a lower learning rate than AdamW.",
       optimizerTooltipMlx:
         "Optimization algorithm. AdamW is the default. Lion uses less memory but usually needs a lower learning rate.",
       lrScheduler: "LR Scheduler",
@@ -4661,10 +4662,18 @@ export const en = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4699,6 +4708,9 @@ export const en = {
       offloadLayersTooltip: "Keep decoder layers in system RAM and stream each one to the GPU just before it runs, so a model larger than your VRAM trains with LoRA. Auto offloads as few as fit; a count offloads exactly that many. Needs gradient checkpointing.",
       offloadOff: "Off",
       offloadAuto: "Auto",
+      ggufInt8Base: "GGUF int8 base",
+      ggufInt8BaseTooltip: "LoRA on a GGUF file: run the frozen base weights as int8 for faster training. Uses about 1 extra byte of VRAM per weight. Auto turns it on where it was measured faster and the copy fits in free VRAM.",
+      ggufInt8On: "On",
       offloadCount: "Count",
       offloadVramBudget: "VRAM budget (GiB)",
       offloadVramBudgetTooltip: "The most VRAM this run may use. Auto offloads enough layers to fit under it, and two runs can share one card by each taking part of it. Empty uses the whole card.",
