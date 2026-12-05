@@ -1216,7 +1216,7 @@ class _ZooOptimizer:
 
 
 def _bump_written_dtensors(optimizer, cpu):
-    """Every CPU step writes a DTensor's local shard in place: bump the DTensor's own version counter."""
+    """CPU steps write a DTensor's local shard in place, which leaves the DTensor's own version counter unchanged."""
     increment = getattr(torch.autograd.graph, "increment_version", None)
     for p in cpu:
         if _is_dtensor(p):
@@ -1264,12 +1264,11 @@ def _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed):
             step.fill_(counter)
     increment = getattr(torch.autograd.graph, "increment_version", None)
     if increment is not None:
-        for p in cpu:
-            for t in (p, _local(p)) if _is_dtensor(p) else (p,):
-                try:
-                    increment(t)
-                except Exception:
-                    pass
+        for p in cpu:  # DTensor wrappers: _bump_written_dtensors
+            try:
+                increment(_local(p))
+            except Exception:
+                pass
     _count(optimizer, "_unsloth_sr_cpu_lowmem_weights", len(cpu))
 
 
