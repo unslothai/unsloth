@@ -131,3 +131,41 @@ def test_deepseek_v41_native_config_and_layer_width():
     text = DeepseekV41TextConfig()
     assert text.hc_mult > 1
     assert residual_stream_width(text) == text.hidden_size * text.hc_mult
+
+
+@pytest.mark.parametrize("model_type", ["glm5_next", "glm5_next_text"])
+def test_glm5_next_carries_hc_mult_streams(model_type):
+    text = types.SimpleNamespace(model_type = model_type, hidden_size = 4096, hc_mult = 4, hc_eps = 1e-6)
+    assert residual_stream_width(text) == 4096 * 4
+
+
+def test_unknown_hyper_connection_family_counts_its_streams():
+    for extra in ({"hc_sinkhorn_iters": 20}, {"hc_eps": 1e-6}, {"hc_lowrank": 64}):
+        cfg = types.SimpleNamespace(
+            model_type = "new_hc_family", hidden_size = 1024, hc_mult = 4, **extra
+        )
+        assert residual_stream_width(cfg) == 4096
+    assert (
+        residual_stream_width(types.SimpleNamespace(model_type = "other", hidden_size = 64, hc_count = 4))
+        == 64
+    )
+
+
+@pytest.mark.parametrize(
+    "module, cls",
+    [
+        ("glm5_next", "Glm5NextTextConfig"),
+        ("deepseek_v4", "DeepseekV4Config"),
+        ("hy_v4", "HYV4Config"),
+        ("hy_v4_vl", "HYV4VLTextConfig"),
+    ],
+)
+def test_native_hyper_connection_configs(module, cls):
+    # Each of these models feeds its layers inputs_embeds expanded to [batch, seq, hc_mult, hidden].
+    config_module = pytest.importorskip(
+        f"transformers.models.{module}.configuration_{module}",
+        reason = f"this transformers has no {module}",
+    )
+    text = getattr(config_module, cls)()
+    assert text.hc_mult > 1
+    assert residual_stream_width(text) == text.hidden_size * text.hc_mult
