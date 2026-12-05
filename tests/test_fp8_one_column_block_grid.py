@@ -256,6 +256,43 @@ def test_one_column_route_keeps_the_input_dtype_under_autocast(x_dtype, autocast
     assert all(t.grad is not None and t.grad.count_nonzero() > 0 for t in (x, a, b))
 
 
+@pytest.mark.parametrize(
+    "x_dtype, autocast_dtype",
+    [
+        (torch.float16, torch.bfloat16),
+        (torch.float32, torch.bfloat16),
+        (torch.bfloat16, torch.float16),
+    ],
+)
+def test_one_column_route_lora_computes_xa_under_autocast(x_dtype, autocast_dtype):
+    # Without a caller's XA, matmul_lora computes X @ A.t() under autocast (the autocast dtype) and accumulates it in
+    # place into the X.dtype base output.
+    from unsloth.kernels import utils as U
+
+    w, s = _weights(1024, 8)
+    w.block_size = [128, 128]
+    x = torch.randn(3, 8, dtype = x_dtype, requires_grad = True)
+    a = torch.randn(4, 8, dtype = x_dtype, requires_grad = True)
+    b = torch.randn(1024, 4, dtype = x_dtype, requires_grad = True)
+    with torch.autocast("cpu", dtype = autocast_dtype):
+        y = U.matmul_lora(x, w, s, a, b, 0.5, fused = False)
+    assert y.dtype == x_dtype
+    y.float().sum().backward()
+    assert all(t.grad is not None and t.grad.count_nonzero() > 0 for t in (x, a, b))
+
+
+def test_one_column_route_adds_the_bias_before_narrowing_to_fp16():
+    # 73728 - 60000 fits fp16; 73728 alone does not.
+    w = torch.full((1024, 8), 448.0).to(torch.float8_e4m3fn)
+    s = torch.full((8, 1), 640.0 / 448.0)  # (1024 / 128, 1) block grid, dequantized weight 640
+    w.block_size = [128, 128]
+    x = torch.full((1, 8), 14.4, dtype = torch.float16)  # 8 x 14.4 x 640 = 73728
+    bias = torch.full((1024,), -60000.0)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        out = F8.fp8_linear(x, w, s, bias)
+    assert out.dtype == torch.float16 and bool(torch.isfinite(out).all())
+
+
 def test_evenly_tiled_one_column_grid_on_the_host_skips_triton():
     from unsloth.kernels import utils as U
 
