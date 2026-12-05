@@ -4,6 +4,7 @@
 """bitsandbytes' small batch 4-bit matmul for 2 to 16 decode rows: on ROCm only for the measured gfx1151, matched
 by arch name (ROCm reports gfx versions as capabilities), bf16 included, UNSLOTH_BNB_GEMM_4BIT=0 off."""
 
+import functools
 import types
 
 import pytest
@@ -478,6 +479,12 @@ def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
     if not hasattr(ops, "_gpu_dispatch_props"):
         pytest.skip("bitsandbytes without the sm86 heuristic")
     monkeypatch.setattr(ops, "_gpu_dispatch_props", lambda index: (82, 8, 6))
+    # The CUDA heuristic with a cache of its own: the shared one may already hold the host GPU's answers for these
+    # shapes and must not keep the fake RTX 3090's, and a ROCm build binds _gemm_4bit_use_custom_fn to its own.
+    custom_cuda = getattr(
+        ops._gemm_4bit_use_custom_cuda, "__wrapped__", ops._gemm_4bit_use_custom_cuda
+    )
+    monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", functools.cache(custom_cuda))
     _device(monkeypatch, False, None, (8, 6))
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
@@ -486,3 +493,16 @@ def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
     W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
     with torch.no_grad():
         assert bool(U._bnb_gemm_4bit_ok(_X(rows, K, torch.bfloat16), W, _state(N, K))) is ok
+
+
+def test_sm86_small_shapes_use_their_own_heuristic_cache(monkeypatch):
+    """The sm86 case neither reads the shared heuristic (a host GPU's cached answer, or the ROCm heuristic a HIP
+    build binds there) nor leaves the fake RTX 3090's answers in the real CUDA cache."""
+    ops = pytest.importorskip("bitsandbytes.backends.cuda.ops")
+    if not hasattr(ops, "_gpu_dispatch_props"):
+        pytest.skip("bitsandbytes without the sm86 heuristic")
+    monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", lambda *a: False)
+    before = ops._gemm_4bit_use_custom_cuda.cache_info().currsize
+    with pytest.MonkeyPatch.context() as mp:
+        test_sm86_follows_bitsandbytes_on_small_shapes(mp, 9728, 2560, 16, True)
+    assert ops._gemm_4bit_use_custom_cuda.cache_info().currsize == before
