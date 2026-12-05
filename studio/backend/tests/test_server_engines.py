@@ -237,7 +237,7 @@ def test_a_model_in_another_format_is_refused_before_anything_unloads(fake, tmp_
     assert options["model_format"] == "exl3" and options["tool_parser"] == "hermes"
 
 
-@pytest.mark.parametrize("method", ["gptq", "awq"])
+@pytest.mark.parametrize("method", ["gptq", "awq", "bitsandbytes", "fp8", "compressed-tensors"])
 def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
     from core.inference.managed_engine import validate_model
 
