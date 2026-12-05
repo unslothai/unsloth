@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -26,9 +28,6 @@ def _host(
     physical,
     affinity = None,
 ):
-    import sys
-    import types
-
     # A bare stand-in: importing the real psutil here races other tests that re-import it.
     fake = types.ModuleType("psutil")
     fake.cpu_count = lambda logical = True: n_logical if logical else physical
@@ -44,11 +43,11 @@ def _host(
     [
         (4, 2, None, None, 4),  # GitHub ubuntu-latest / windows-latest
         (2, 1, None, None, 2),
-        (4, 4, None, None, None),  # no SMT: llama.cpp's default is already every core
-        (8, 4, None, None, None),  # bigger hosts keep the physical-core default
+        (4, 4, None, None, None),
+        (8, 4, None, None, None),
         (32, 16, None, None, None),
-        (4, 2, 2, None, None),  # affinity-restricted: not this rule's business
-        (4, 2, None, ["-C", "0x3"], None),  # explicit CPU mask wins
+        (4, 2, 2, None, None),
+        (4, 2, None, ["-C", "0x3"], None),
     ],
 )
 def test_small_smt_host_threads(monkeypatch, logical, physical, affinity, extra, want):
@@ -58,13 +57,10 @@ def test_small_smt_host_threads(monkeypatch, logical, physical, affinity, extra,
 
 def _smt_host(monkeypatch):
     monkeypatch.setattr(llama_cpp, "_small_smt_host_threads", lambda *_a, **_k: 4)
-    # An unrestricted host, so only the new rule can add --threads.
     monkeypatch.setattr(llama_cpp, "_restricted_cpu_default_threads", lambda *_a, **_k: None)
 
 
-def test_a_small_smt_cpu_host_launches_on_every_logical_cpu(tmp_path, monkeypatch):
-    _smt_host(monkeypatch)
-    monkeypatch.setattr(llama_cpp, "_restricted_cpu_default_threads", lambda *_a, **_k: None)
+def _cpu_only(monkeypatch):
     monkeypatch.setattr(
         llama_cpp.LlamaCppBackend,
         "_binary_ships_no_gpu_backend",
@@ -76,44 +72,23 @@ def test_a_small_smt_cpu_host_launches_on_every_logical_cpu(tmp_path, monkeypatc
     monkeypatch.setattr(
         llama_cpp.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 16 * 1024)
     )
-    backend, gguf = _ctx._placement._backend(tmp_path, vulkan = False, memory = [])
-    result = _ctx._placement._launch(backend, gguf, n_ctx = 8192)
-    assert _ctx._placement._launched(result, "--threads") == "4"
 
 
-def test_a_typed_thread_count_still_wins(tmp_path, monkeypatch):
+@pytest.mark.parametrize("n_threads, want", [(None, "4"), (3, "3")])
+def test_a_small_smt_cpu_host_launches_on_every_logical_cpu(tmp_path, monkeypatch, n_threads, want):
     _smt_host(monkeypatch)
-    monkeypatch.setattr(llama_cpp, "_restricted_cpu_default_threads", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        llama_cpp.LlamaCppBackend,
-        "_binary_ships_no_gpu_backend",
-        staticmethod(lambda *_a, **_kw: True),
-    )
-    monkeypatch.setattr(
-        llama_cpp.LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
-    )
-    monkeypatch.setattr(
-        llama_cpp.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 16 * 1024)
-    )
+    _cpu_only(monkeypatch)
     backend, gguf = _ctx._placement._backend(tmp_path, vulkan = False, memory = [])
-    result = _ctx._placement._launch(backend, gguf, n_ctx = 8192, n_threads = 3)
-    assert _ctx._placement._launched(result, "--threads") == "3"
+    kwargs = {} if n_threads is None else {"n_threads": n_threads}
+    result = _ctx._placement._launch(backend, gguf, n_ctx = 8192, **kwargs)
+    assert _ctx._placement._launched(result, "--threads") == want
 
 
-def test_a_launch_with_a_gpu_keeps_the_llama_cpp_default(tmp_path, monkeypatch):
-    # Colab-like host (1 core x SMT) with a GPU: argv and the GPU spill planner are left alone.
-    _smt_host(monkeypatch)
-    monkeypatch.setattr(llama_cpp, "_restricted_cpu_default_threads", lambda *_a, **_k: None)
-    backend, gguf = _ctx._placement._backend(tmp_path, vulkan = False, memory = [(0, 14000, 15360)])
-    result = _ctx._placement._launch(backend, gguf, n_ctx = 8192)
-    assert _ctx._placement._launched(result, "--threads") is None
-
-
-def test_a_manual_gpu_placement_keeps_the_llama_cpp_default(tmp_path, monkeypatch):
-    # Manual GPU layers empty the planner's gpus list; the detected GPU still keeps the rule off.
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"gpu_memory_mode": "manual", "gpu_layers": 99}], ids = ["auto", "manual"]
+)
+def test_a_launch_with_a_gpu_keeps_the_llama_cpp_default(tmp_path, monkeypatch, kwargs):
     _smt_host(monkeypatch)
     backend, gguf = _ctx._placement._backend(tmp_path, vulkan = False, memory = [(0, 14000, 15360)])
-    result = _ctx._placement._launch(
-        backend, gguf, n_ctx = 8192, gpu_memory_mode = "manual", gpu_layers = 99
-    )
+    result = _ctx._placement._launch(backend, gguf, n_ctx = 8192, **kwargs)
     assert _ctx._placement._launched(result, "--threads") is None

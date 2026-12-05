@@ -5175,9 +5175,8 @@ def _restricted_cpu_count(affinity_count: Optional[int], logical: Optional[int])
 
 
 def _small_smt_host_threads(extra_args: Optional[Iterable[str]] = None) -> Optional[int]:
-    """All logical CPUs on a host with at most 2 physical cores and SMT, where llama.cpp's physical-core default leaves
-    the siblings idle (GitHub x64 runners, 2 cores x 2: +18-33% decode, +10-22% prompt measured); None elsewhere, on a
-    restricted host (handled by _restricted_cpu_default_threads) and with an explicit -C / --cpu-mask."""
+    """Every logical CPU on an unrestricted host with at most 2 physical cores and SMT, where llama.cpp's physical-core
+    default leaves the siblings idle; None elsewhere or with an explicit -C / --cpu-mask."""
     args = [str(arg) for arg in extra_args] if extra_args else []
     if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
         return None
@@ -33785,9 +33784,8 @@ class LlamaCppBackend:
                     min(2, thread_cap or 2) if _drop_full_offload_threads else n_threads
                 )
                 if launch_threads is None and not gpus and not _detected_gpus:
-                    # No GPU detected (manual placement empties gpus, so both are read): on a 2-core SMT host use
-                    # every logical CPU. Launch argv only, so the GPU tensor-spill planner (which reads n_threads)
-                    # never sees it.
+                    # Manual placement empties gpus, so _detected_gpus is read too. Argv only: the spill
+                    # planner reads n_threads.
                     launch_threads = _small_smt_host_threads(extra_args)
                 if not threads_overridden and launch_threads is not None and launch_threads > 0:
                     cmd.extend(["--threads", str(launch_threads)])
