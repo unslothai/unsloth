@@ -771,7 +771,9 @@ def test_a_server_download_stays_anonymous_when_the_load_is_anonymous(
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
-def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(tmp_path, monkeypatch, system):
+def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
+    tmp_path, monkeypatch, system
+):
     from core.inference import engine_strata
 
     monkeypatch.setattr(engine_strata.platform, "system", lambda: system)

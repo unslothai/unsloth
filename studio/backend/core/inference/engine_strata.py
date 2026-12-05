@@ -58,10 +58,20 @@ class Strata(ServerEngine):
         run([sys.executable, "-I", "-c", _FETCH, f"{feed}/{installer.name}", installer])
         progress("installing", "Installing Strata")
         argv = (
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
-            if windows else ["sh"]
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ]
+            if windows
+            else ["sh"]
         )
-        run([*argv, installer], env = {**_homes(env_path), "STRATA_FEED": feed, "STRATA_NO_PATH": "1"})
+        run(
+            [*argv, installer], env = {**_homes(env_path), "STRATA_FEED": feed, "STRATA_NO_PATH": "1"}
+        )
 
     def command(self, launch: Launch) -> Command:
         windows = platform.system() == "Windows"
@@ -79,13 +89,16 @@ class Strata(ServerEngine):
         build = qwen4_catalog_build(launch.served_name, launch.options.get("gguf_file"))
         model_args = (
             ["--family", "qwen4-35b-a3b", "--model", build]
-            if build and not launch.model_path else ["--model-path", launch.model_path]
+            if build and not launch.model_path
+            else ["--model-path", launch.model_path]
         )
         return Command(
             [
                 sys.executable,
                 "-I",
-                Path(__file__).with_name("strata_native_server.py" if windows else "strata_server.py"),
+                Path(__file__).with_name(
+                    "strata_native_server.py" if windows else "strata_server.py"
+                ),
                 *cli,
                 *(["--", "--data-dir", launch.env_path / "models"] if windows else []),
                 "--feed",

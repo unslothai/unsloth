@@ -40,7 +40,16 @@ class StrataNativeLifecycle(unittest.TestCase):
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
             proc = subprocess.Popen(
-                [sys.executable, "-I", str(WRAPPER), sys.executable, str(fixture), "--", "--port", str(port)],
+                [
+                    sys.executable,
+                    "-I",
+                    str(WRAPPER),
+                    sys.executable,
+                    str(fixture),
+                    "--",
+                    "--port",
+                    str(port),
+                ],
                 stdin = subprocess.PIPE,
             )
             try:
@@ -48,14 +57,16 @@ class StrataNativeLifecycle(unittest.TestCase):
                     if (root / "observed").exists():
                         break
                     time.sleep(0.05)
-                self.assertTrue((root / "observed").exists(), "wrapper never observed the detached listener")
+                self.assertTrue(
+                    (root / "observed").exists(), "wrapper never observed the detached listener"
+                )
                 child = psutil.Process(int((root / "pid").read_text()))
                 proc.stdin.close()
                 self.assertEqual(proc.wait(timeout = 10), 0)
                 for _ in range(50):
                     if not child.is_running() or child.status() == psutil.STATUS_ZOMBIE:
                         break
-                    time.sleep(.05)
+                    time.sleep(0.05)
                 else:
                     self.fail("detached child survived closing the parent pipe")
             finally:

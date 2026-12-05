@@ -24,7 +24,7 @@ def supervise(argv):
 
     threading.Thread(target = watch_parent, daemon = True).start()
     separator = argv.index("--")
-    prefix, arguments = argv[:separator], argv[separator + 1:]
+    prefix, arguments = argv[:separator], argv[separator + 1 :]
     port = int(arguments[arguments.index("--port") + 1])
     launcher = psutil.Popen([*prefix, "launch", *arguments], stdin = subprocess.DEVNULL)
     try:
@@ -52,7 +52,9 @@ def supervise(argv):
             except psutil.NoSuchProcess:
                 pass
         try:
-            subprocess.run([*prefix, "launch", "--stop"], stdin = subprocess.DEVNULL, timeout = 40, check = True)
+            subprocess.run(
+                [*prefix, "launch", "--stop"], stdin = subprocess.DEVNULL, timeout = 40, check = True
+            )
         finally:
             for process in reversed(pending):
                 try:

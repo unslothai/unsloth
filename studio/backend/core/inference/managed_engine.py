@@ -1182,7 +1182,9 @@ class ManagedEngine:
 
             # Strata setup prepares its GGUF trunk and PLE table and verifies the signed
             # catalog weights. Fetching a second HF snapshot here wastes tens of GB.
-            if self.engine != "strata" or not qwen4_catalog_build(model, (options or {}).get("gguf_file")):
+            if self.engine != "strata" or not qwen4_catalog_build(
+                model, (options or {}).get("gguf_file")
+            ):
                 local = self._local_snapshot(model, env, options)
         if self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
             raise RuntimeError("Model load cancelled")
