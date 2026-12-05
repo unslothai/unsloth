@@ -662,3 +662,51 @@ def test_an_opted_in_auto_without_the_route_keeps_the_fit_pick(monkeypatch, rele
     assert report["transformer_quant"] == "bf16"
     assert report["transformer_quant_reason"] == "auto: bf16 fits"
     assert torchao_loads == []
+
+
+def test_an_empty_rotation_manifest_is_refused(monkeypatch, release, tmp_path):
+    path = tmp_path / "MiniMax-H3-Image-INT8-ConvRot.safetensors"
+    _write_hosted(path, str(release))
+    monkeypatch.setattr("core.inference.diffusion_convrot.DEFAULT_CONVROT_GROUPSIZE", GROUP)
+    assert _read(monkeypatch, release, path) is not None
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+    from core.inference.diffusion_convrot import ROTATION_FQNS_KEY
+
+    with safe_open(str(path), "pt") as f:
+        header = dict(f.metadata())
+        tensors = {k: f.get_tensor(k) for k in f.keys()}
+    for key, value in list(header.items()):
+        if value.startswith("{") and ROTATION_FQNS_KEY in value:
+            meta = json.loads(value)
+            meta[ROTATION_FQNS_KEY] = []
+            header[key] = json.dumps(meta)
+    save_file(tensors, str(path), metadata = header)
+    assert _read(monkeypatch, release, path) is None
+
+
+@pytest.mark.parametrize("local, lora", [(True, False), (False, True)])
+def test_preflight_refuses_what_the_rdna_route_cannot_read_under_the_stub(
+    monkeypatch, tmp_path, local, lora
+):
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, True)
+    repo = str(tmp_path) if local else REPO
+    assert "torchao" in h3i.explicit_scheme_refusal("int8", "cuda", repo_id = repo, has_lora = lora)
+    assert h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO) is None
+
+
+def test_a_forced_streamed_placement_plans_without_the_native_route(monkeypatch):
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, False)
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+    seen = []
+    monkeypatch.setattr(
+        h3i, "resolve_dit_scheme", lambda req, **k: seen.append(k["hosted_int8"]) or ("int8", "x")
+    )
+    monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, r = 0.0: (120.0, 200.0))
+    monkeypatch.setenv(h3i.PLACEMENT_ENV, "stream")
+    h3i.planned_dit_scheme(None, "cuda")
+    monkeypatch.setenv(h3i.PLACEMENT_ENV, "resident")
+    h3i.planned_dit_scheme(None, "cuda")
+    assert seen == [False, True]

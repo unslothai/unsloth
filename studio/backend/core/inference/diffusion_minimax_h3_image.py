@@ -4436,8 +4436,14 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     return vram, host
 
 
-def explicit_scheme_refusal(scheme: str, device: Any) -> Optional[str]:
-    """Why an explicit ``scheme`` cannot run as asked (resolve_dit_scheme would silently downgrade), or None."""
+def explicit_scheme_refusal(
+    scheme: str,
+    device: Any,
+    repo_id: Optional[str] = None,
+    has_lora: bool = False,
+) -> Optional[str]:
+    """Why an explicit ``scheme`` cannot run as asked (resolve_dit_scheme would silently downgrade), or None.
+    ``repo_id`` / ``has_lora``: the RDNA route reads only the hosted file, never a local folder or a LoRA load."""
     import torch
 
     from .diffusion_precision import torchao_quantize_importable
@@ -4448,7 +4454,10 @@ def explicit_scheme_refusal(scheme: str, device: Any) -> Optional[str]:
         )
     dev = torch.device(device)
     if not torchao_quantize_importable() and not (
-        scheme == "int8" and _rdna_reason(dev, probe = False) is not None
+        scheme == "int8"
+        and not has_lora
+        and not (repo_id and os.path.isdir(str(repo_id)))
+        and _rdna_reason(dev, probe = False) is not None
     ):
         return (
             "torchao is not importable on this install, and MiniMax-H3-Image's int8 and fp8 weights "
@@ -4513,8 +4522,10 @@ def planned_dit_scheme(
         host_gb = host,
         te_gb = te_gb_for(h3_image_te_scheme(text_encoder_quant)),
         inflight = stream_inflight() if dev.type == "cuda" else 1,
-        # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves
-        hosted_int8 = True,
+        # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves. A forced
+        # streamed placement drops the native route at load, as here.
+        hosted_int8 = (os.environ.get(PLACEMENT_ENV) or "").strip().lower()
+        not in (PLACE_STREAM, PLACE_SEQUENTIAL),
     )[0]
 
 

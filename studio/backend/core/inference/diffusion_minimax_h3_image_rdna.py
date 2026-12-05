@@ -118,7 +118,12 @@ def rdna_h3_image_auto_reason(device: Any, dtype: Any = None) -> Optional[str]:
 
 
 def _metadata_refusal(meta: Any, base: str, group: int) -> Optional[str]:
-    from .diffusion_convrot import CONVROT_KIND, ROTATION_FQNS_KEY, ROTATION_GROUP_KEY, ROTATION_KEY
+    from .diffusion_convrot import (
+        CONVROT_KIND,
+        ROTATION_GROUP_KEY,
+        ROTATION_KEY,
+        rotation_metadata_error,
+    )
     from .diffusion_minimax_h3_image import H3_IMAGE_FAMILY_NAME
 
     if not isinstance(meta, dict):
@@ -133,8 +138,9 @@ def _metadata_refusal(meta: Any, base: str, group: int) -> Optional[str]:
         return f"activation rotation {meta.get(ROTATION_KEY)!r}"
     if int(meta.get(ROTATION_GROUP_KEY) or 0) != group:
         return f"rotation group {meta.get(ROTATION_GROUP_KEY)!r}, the RDNA kernels take {group}"
-    if not isinstance(meta.get(ROTATION_FQNS_KEY), (list, tuple)):
-        return "no rotation fqns"
+    rotation_problem = rotation_metadata_error(meta)
+    if rotation_problem:
+        return rotation_problem
     from .diffusion_prequant import _same_base_model
 
     ckpt_base = meta.get("base_model_id")
