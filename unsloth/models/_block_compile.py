@@ -1972,7 +1972,7 @@ def _rebind_closure(fn, depth):
     # A wrapper that rebinds its free variables (nonlocal) shares its cells: leave it alone.
     if any(i.opname in ("STORE_DEREF", "DELETE_DEREF") for i in dis.get_instructions(fn.__code__)):
         return fn
-    new_cells, changed = [], False
+    new_cells, rebound = [], {}
     for cell in cells:
         try:
             value = cell.cell_contents
@@ -1982,16 +1982,20 @@ def _rebind_closure(fn, depth):
         new = _rebind_globals(value, depth - 1) if isinstance(value, types.FunctionType) else value
         if new is not value:
             new_cells.append(types.CellType(new))
-            changed = True
+            rebound[id(value)] = new
         else:
             new_cells.append(cell)
-    if not changed:
+    if not rebound:
         return fn
     out = types.FunctionType(
         fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, tuple(new_cells)
     )
     out.__kwdefaults__ = fn.__kwdefaults__
     out.__dict__.update(fn.__dict__)
+    # _wrap compiles a checkpoint wrapper's __wrapped__: point it at the rebound function too.
+    wrapped = fn.__dict__.get("__wrapped__")
+    if id(wrapped) in rebound:
+        out.__wrapped__ = rebound[id(wrapped)]
     out.__qualname__ = fn.__qualname__
     out.__module__ = fn.__module__
     return out
@@ -4491,6 +4495,8 @@ def patch_block_compile(model):
         return []
     _install_router_capture_hooks(model)
     inner = {type(m) for layer in compiled_layers for m in layer.modules()}
+    # Taken before the rebind replaces cls.forward: accelerate hooks hold the load-time forward.
+    loaded = {cls: cls.forward for cls in classes}
     for cls in inner:
         _rebind_class(cls)
     _flex_split_hook()
@@ -4527,7 +4533,7 @@ def patch_block_compile(model):
             if before is not None:
                 _rebind_hooked_instances(model, cls, before)
             continue
-        before = cls.forward
+        before = loaded[cls]
         installed = _wrap(
             cls, _COMPILE_OPTIONS, len(kinds.get(cls, ())) or 1, may_split = cls in may_split
         )
