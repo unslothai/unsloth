@@ -649,7 +649,8 @@ def test_a_cache_the_mmap_load_drops_is_never_priced(
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
     if not pinned:
         monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
-        _mapped_load_ram_short(monkeypatch)
+        # RAM still holds the experts pinned; only the mapped cache is off, so the drop decides.
+        monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
     shares.clear()
     _backend, cmd = _spilled_qwen4(tmp_path / "run")
     if pinned:
