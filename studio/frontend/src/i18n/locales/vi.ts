@@ -5002,6 +5002,9 @@ export const vi = {
         "Giữ các lớp decoder trong RAM hệ thống và truyền từng lớp sang GPU ngay trước khi chạy, để mô hình lớn hơn VRAM của bạn vẫn huấn luyện được với LoRA. Tự động sẽ chuyển ít lớp nhất có thể để vừa; nhập số lượng sẽ chuyển đúng bấy nhiêu lớp. Cần bật gradient checkpointing.",
       offloadOff: "Tắt",
       offloadAuto: "Tự động",
+      ggufInt8Base: "Nền int8 cho GGUF",
+      ggufInt8BaseTooltip: "LoRA trên tệp GGUF: các trọng số nền bị đóng băng chạy ở int8 để huấn luyện nhanh hơn. Dùng thêm khoảng 1 byte VRAM cho mỗi trọng số. Tự động sẽ bật ở nơi đã đo được nhanh hơn và bản sao vừa trong VRAM trống.",
+      ggufInt8On: "Bật",
       offloadCount: "Số lượng",
       offloadVramBudget: "Ngân sách VRAM (GiB)",
       offloadVramBudgetTooltip:

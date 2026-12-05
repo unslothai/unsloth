@@ -5005,6 +5005,9 @@ export const id = {
         "Simpan lapisan decoder di RAM sistem dan alirkan masing-masing ke GPU tepat sebelum dijalankan, sehingga model yang lebih besar dari VRAM Anda dapat dilatih dengan LoRA. Otomatis meng-offload sesedikit mungkin agar muat; jumlah tertentu meng-offload tepat sebanyak itu. Memerlukan gradient checkpointing.",
       offloadOff: "Nonaktif",
       offloadAuto: "Otomatis",
+      ggufInt8Base: "Basis int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA pada file GGUF: bobot dasar yang dibekukan berjalan sebagai int8 agar pelatihan lebih cepat. Memakai sekitar 1 byte VRAM tambahan per bobot. Otomatis menyalakannya di tempat yang terukur lebih cepat dan salinannya muat di VRAM kosong.",
+      ggufInt8On: "Aktif",
       offloadCount: "Jumlah",
       offloadVramBudget: "Anggaran VRAM (GiB)",
       offloadVramBudgetTooltip:

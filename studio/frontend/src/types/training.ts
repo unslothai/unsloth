@@ -25,3 +25,5 @@ export interface S3Config {
 }
 export type DatasetFormat = "auto" | "alpaca" | "chatml" | "sharegpt" | "raw";
 export type GradientCheckpointing = "none" | "true" | "unsloth" | "mlx";
+/** LoRA on a GGUF file: the frozen base GEMMs on int8 (auto = Unsloth decides by GPU and free VRAM). */
+export type GgufInt8Base = "auto" | "on" | "off";
