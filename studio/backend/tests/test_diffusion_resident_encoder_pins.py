@@ -283,9 +283,9 @@ def test_a_fully_copied_encoder_frees_whole_for_an_oversized_request(monkeypatch
         setattr(g, dm._HOST_DROPPED_ATTR, None)
         setattr(g, dm._PINNED_COPY_ATTR, True)
     assert dm.cheap_encoder_release_mib(pipe) == 500
-    setattr(
-        groups[1], dm._PINNED_COPY_ATTR, False
-    )  # a pageable copy: a later re-pin would cost the request
+    # a pageable copy: a later re-pin would cost the request
+    setattr(groups[1], dm._PINNED_COPY_ATTR, False)
+    groups[1].cpu_param_dict = {groups[1].param: types.SimpleNamespace(is_pinned = lambda: False)}
     assert dm.cheap_encoder_release_mib(pipe) == 0
     setattr(groups[1], dm._PINNED_COPY_ATTR, True)
     monkeypatch.setenv(dm.KEEP_RESIDENT_ENCODER_PINS_ENV, "0")
@@ -346,3 +346,10 @@ def test_the_release_records_whether_every_copy_existed_before_it():
     src = inspect.getsource(dm.release_resident_groups)
     assert "copied_before = not any(getattr(m, _HOST_DROPPED_ATTR, None) for m in pending)" in src
     assert "restore.copied_before = copied_before" in src
+
+
+def test_a_weightless_group_counts_as_copied():
+    """Leaf-level offload leaves a remainder group with no weights: it must not keep the encoder from freeing whole."""
+    empty = types.SimpleNamespace(cpu_param_dict = {})
+    assert dm._group_holds_pinned_copy(empty)
+    assert not dm._group_holds_pinned_copy(types.SimpleNamespace(cpu_param_dict = None))

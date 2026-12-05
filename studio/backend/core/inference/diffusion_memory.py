@@ -8563,8 +8563,9 @@ def _group_holds_pinned_copy(group: Any) -> bool:
         import torch
 
         cpu = getattr(group, "cpu_param_dict", None)
-        if not isinstance(cpu, dict) or not cpu:
+        if not isinstance(cpu, dict):
             return False
+        # a group with no weights of its own (a leaf-level remainder) has nothing to copy
         pinned = all(type(src) is torch.Tensor and src.is_pinned() for src in cpu.values())
     except Exception:  # noqa: BLE001 - unknown: not cheap
         return False
@@ -8617,6 +8618,14 @@ class _BackgroundHostCopy:
         group = self._next_group()
         return [] if group is None else [group]
 
+    def _stopped(self, why: str) -> None:
+        if self.logger is not None:
+            self.logger.info(
+                "diffusion.memory: idle-time pinned copy of the resident text encoder stopped at %.1f GiB: %s",
+                self.copied / 2**30,
+                why,
+            )
+
     def _quiet(self) -> bool:
         return not (self.stop.is_set() or self.busy() or self.lock.locked())
 
@@ -8648,6 +8657,7 @@ class _BackgroundHostCopy:
                 keys.setdefault(id(t), t)
         lives = {key: (t.data if hasattr(t, "data") else t) for key, t in keys.items()}
         if not lives or any(live.device.type != "cuda" for live in lives.values()):
+            self._stopped("a group has no device weights to copy")
             return False
         offsets: dict = {}
         total = 0
@@ -8670,7 +8680,10 @@ class _BackgroundHostCopy:
             return False
         slab = registered_pinned_empty(total)
         if slab is None:
-            return False  # no registered pin here: releases keep copying back from the card
+            self._stopped(
+                f"no registered pin for {total >> 20} MiB"
+            )  # releases keep copying back from the card
+            return False
         hosts = self._copy_into(lives, offsets, slab)
         if hosts is None:
             return False
@@ -8817,6 +8830,19 @@ def start_host_copy_build(
             return False
         setattr(pipe, _BG_HOST_COPY_ATTR, job)
         job.thread.start()
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: building a pinned host copy of the resident text encoder on idle time "
+                "(%.1f GiB to copy)",
+                sum(
+                    int(getattr(g, "_unsloth_resident_bytes", 0) or 0)
+                    for m in modules
+                    for g in (_offload_groups(m) or [])
+                    if getattr(g, "_unsloth_resident", False)
+                    and getattr(g, _HOST_DROPPED_ATTR, None)
+                )
+                / 2**30,
+            )
     except Exception:  # noqa: BLE001
         return False
     return True
@@ -8843,8 +8869,6 @@ def keep_resident_encoder_pins_enabled() -> bool:
 def restore_reads_pinned_copies(restore: Any) -> bool:
     """Whether every group ``restore`` re-pins is a text encoder group with a pinned host copy (cheap to re-pin later)."""
     try:
-        import torch
-
         parts = getattr(restore, "parts", None)
         if not parts or not getattr(restore, "encoders_only", False):
             return False
@@ -8852,14 +8876,7 @@ def restore_reads_pinned_copies(restore: Any) -> bool:
             if not ids:
                 continue
             for group in _offload_groups(module) or []:
-                if id(group) not in ids:
-                    continue
-                cpu = getattr(group, "cpu_param_dict", None)
-                if getattr(group, _HOST_DROPPED_ATTR, None) or not isinstance(cpu, dict) or not cpu:
-                    return False
-                if getattr(group, _PINNED_COPY_ATTR, False):
-                    continue
-                if not all(type(src) is torch.Tensor and src.is_pinned() for src in cpu.values()):
+                if id(group) in ids and not _group_holds_pinned_copy(group):
                     return False
         return True
     except Exception:  # noqa: BLE001 - unknown: restore now
