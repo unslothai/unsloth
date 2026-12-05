@@ -245,3 +245,27 @@ def test_the_route_cleans_the_history_admission_reserves_for():
     assert not _assistant(cleaned)["content"]
     kept = _without_promoted_thought_echo(_backend(preserve_default = False), payload, messages)
     assert _assistant(kept)["content"] == _THOUGHT
+
+
+def test_the_route_resolves_preserve_thinking_only_when_there_is_a_copy_to_drop():
+    # Resolving can run the template probe over HTTP, and the route calls this on the event loop.
+    from routes.inference import _without_promoted_thought_echo
+
+    backend = _backend()
+    calls = []
+    backend._replay_preserve_thinking = lambda *a, **k: calls.append(a) or True
+    payload = _request()
+    clean = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "4"},
+        {"role": "user", "content": "r"},
+    ]
+    assert _without_promoted_thought_echo(backend, payload, clean) is clean
+    assert not calls
+    copied = [
+        {"role": "user", "content": "q"},
+        _replayed_stopped_turn(),
+        {"role": "user", "content": "r"},
+    ]
+    assert not _assistant(_without_promoted_thought_echo(backend, payload, copied))["content"]
+    assert calls
