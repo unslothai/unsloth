@@ -27,6 +27,7 @@ import core.inference.llama_cpp as llama_cpp_module  # noqa: E402
 _MIB = 1024 * 1024
 # Compute buffer at the default micro-batch and the extra cost per micro-batch step.
 _CB_DEFAULT = 512 * _MIB
+_QWEN4_ID = "unsloth/Qwen4-35B-A3B-GGUF"
 
 
 def _inkling_launch(
@@ -75,6 +76,7 @@ def _inkling_launch(
 @pytest.fixture
 def _inkling_host(monkeypatch, _moe_cache_host):
     monkeypatch.delenv("UNSLOTH_INKLING_UBATCH", raising = False)
+    monkeypatch.delenv("UNSLOTH_QWEN4_UBATCH", raising = False)
 
 
 @pytest.fixture
@@ -85,7 +87,7 @@ def _inkling_log(monkeypatch):
 
     def info(msg, *args, **kwargs):
         text = str(msg) % args if args else str(msg)
-        if text.startswith("Inkling 2 on GPU"):
+        if text.startswith(("Inkling 2 on GPU", "Qwen4 on GPU")):
             lines.append(text)
         return real(msg, *args, **kwargs)
 
@@ -201,22 +203,22 @@ def test_the_raise_is_priced_at_the_served_slots(tmp_path, _inkling_host):
 
 
 def test_the_helper_only_raises():
-    from core.inference.llama_cpp import _inkling_resident_batch_ubatch as raise_
+    from core.inference.llama_cpp import _resident_moe_batch_ubatch as resident_raise
 
     on = dict(architecture = "inkling2", experts_resident = True, user_named_batch = False)
-    assert raise_(None, None, **on) == (None, 1024)
-    assert raise_(None, 1120, **on) == (None, 1120)
-    assert raise_(None, 2048, **on) == (None, 2048)
+    assert resident_raise(None, None, **on) == (None, 1024)
+    assert resident_raise(None, 1120, **on) == (None, 1120)
+    assert resident_raise(None, 2048, **on) == (None, 2048)
     # An unnamed batch below the target grows with it (llama.cpp caps ubatch at batch).
-    assert raise_(512, None, **on) == (1024, 1024)
-    assert raise_(None, None, **{**on, "architecture": "inkling2_loop"}) == (None, 1024)
+    assert resident_raise(512, None, **on) == (1024, 1024)
+    assert resident_raise(None, None, **{**on, "architecture": "inkling2_loop"}) == (None, 1024)
     for off in (
         {"architecture": "qwen3moe"},
         {"architecture": None},
         {"experts_resident": False},
         {"user_named_batch": True},
     ):
-        assert raise_(None, None, **{**on, **off}) == (None, None)
+        assert resident_raise(None, None, **{**on, **off}) == (None, None)
 
 
 def test_the_switch_reads_like_the_moe_switches():
@@ -236,3 +238,150 @@ def test_a_context_below_the_target_keeps_the_default(tmp_path, _inkling_host, _
     assert _ubatch_values(cmd) == [], cmd
     assert backend._moe_spill_batch_restore is None
     assert _inkling_log == []
+
+
+def test_an_all_gpu_qwen4_launches_with_micro_batch_2048(tmp_path, _inkling_host, _inkling_log):
+    """--fit off means llama.cpp's own MoE micro-batch growth never runs, so the launch sets it."""
+    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID)
+
+    assert cmd[cmd.index("--fit") + 1] == "off", cmd
+    assert _ubatch_values(cmd) == ["2048"], cmd
+    assert all(int(b) >= 2048 for b in _batch_values(cmd)), cmd
+    assert backend._n_ubatch == 2048
+    assert backend._moe_spill_batch_restore == (None, None)
+    assert _inkling_log == [
+        "Qwen4 on GPU: raising --ubatch-size 512 -> 2048 for faster prompt processing "
+        "(+512 MiB compute buffer)."
+    ], _inkling_log
+
+
+def test_a_qwen4_raise_that_does_not_fit_keeps_512(tmp_path, _inkling_host, _inkling_log):
+    backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID, **_TIGHT)
+
+    assert _ubatch_values(cmd) == [] and _batch_values(cmd) == [], cmd
+    assert backend._n_ubatch == backend._DEFAULT_N_UBATCH
+    assert len(_inkling_log) == 1 and _inkling_log[0].startswith(
+        "Qwen4 on GPU: keeping --ubatch-size 512; 2048"
+    ), _inkling_log
+
+
+@pytest.mark.parametrize("extra_args", [["-ub", "512"], ["--ubatch-size", "1024"], ["-b", "512"]])
+def test_a_user_batch_pair_beats_the_qwen4_raise(tmp_path, _inkling_host, extra_args):
+    backend, cmd = _inkling_launch(
+        tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID, extra_args = extra_args
+    )
+
+    assert "2048" not in _ubatch_values(cmd), cmd
+    assert backend._moe_spill_batch_restore is None
+
+
+def test_the_qwen4_switch_is_its_own(tmp_path, _inkling_host, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_QWEN4_UBATCH", "off")
+    _backend, cmd = _inkling_launch(tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID)
+    assert _ubatch_values(cmd) == [], cmd
+
+    monkeypatch.setenv("UNSLOTH_INKLING_UBATCH", "off")
+    monkeypatch.delenv("UNSLOTH_QWEN4_UBATCH")
+    (tmp_path / "b").mkdir()
+    _backend, cmd = _inkling_launch(tmp_path / "b", arch = "qwen4exp", model_identifier = _QWEN4_ID)
+    assert _ubatch_values(cmd) == ["2048"], cmd
+
+
+def test_the_helper_raises_qwen4_to_2048():
+    from core.inference.llama_cpp import _resident_moe_batch_ubatch as resident_raise
+
+    on = dict(architecture = "qwen4exp", experts_resident = True, user_named_batch = False)
+    assert resident_raise(None, None, **on) == (None, 2048)
+    assert resident_raise(1024, None, **on) == (2048, 2048)
+    assert resident_raise(None, 4096, **on) == (None, 4096)
+
+
+def test_flash_next_shares_the_arch_but_not_the_qwen4_raise(tmp_path, _inkling_host, _inkling_log):
+    _backend, cmd = _inkling_launch(
+        tmp_path, arch = "qwen4exp", model_identifier = "unsloth/Qwen3.8-Flash-Next-GGUF"
+    )
+    assert _ubatch_values(cmd) == [], cmd
+    assert _inkling_log == []
+
+
+@pytest.mark.parametrize("extra_args", [["-ngl", "20"], ["--gpu-layers", "20"]])
+def test_a_pass_through_layer_count_is_not_resident(tmp_path, _inkling_host, extra_args):
+    backend, cmd = _inkling_launch(
+        tmp_path, arch = "qwen4exp", model_identifier = _QWEN4_ID, extra_args = extra_args
+    )
+    assert "2048" not in _ubatch_values(cmd), cmd
+    assert backend._moe_spill_batch_restore is None
+
+
+def test_an_inherited_layer_count_is_not_resident(tmp_path, _inkling_host, monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", "20")
+    _backend, cmd = _inkling_launch(tmp_path, arch = "inkling2")
+    assert _ubatch_values(cmd) == [], cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [["-ngl", "99"], ["-ngl", "all"], ["-ngl", "-1"], ["--gpu-layers", "auto"], ["-ngl", "40"]],
+    ids = ["99", "all", "minus1", "auto", "exact"],
+)
+def test_a_full_layer_count_keeps_the_inkling_raise(tmp_path, _inkling_host, extra_args):
+    _backend, cmd = _inkling_launch(tmp_path, arch = "inkling2", extra_args = extra_args)
+    assert _ubatch_values(cmd) == ["1024"], cmd
+
+
+@pytest.mark.parametrize("value, ubatch", [("all", ["1024"]), ("99", ["1024"]), ("39", [])])
+def test_an_inherited_full_layer_count_keeps_the_raise(
+    tmp_path, _inkling_host, monkeypatch, value, ubatch
+):
+    monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", value)
+    _backend, cmd = _inkling_launch(tmp_path, arch = "inkling2")
+    assert _ubatch_values(cmd) == ubatch, cmd
+
+
+def test_the_layer_count_gate():
+    gate = llama_cpp_module._layer_count_keeps_every_layer_on_gpu
+
+    assert gate([], {}, 40)
+    assert gate(["-ngl", "40"], {}, 40) and gate(["-ngl", "all"], {}, None)
+    assert not gate(["-ngl", "39"], {}, 40) and not gate(["-ngl", "99"], {}, None)
+    assert not gate(["-ngl", "0"], {}, 40) and not gate(["-ngl", "x"], {}, 40)
+    assert gate([], {"LLAMA_ARG_N_GPU_LAYERS": "auto"}, 40)
+    assert not gate([], {"LLAMA_ARG_N_GPU_LAYERS": "12"}, 40)
+    # llama.cpp reads env first, so argv wins.
+    assert gate(["-ngl", "99"], {"LLAMA_ARG_N_GPU_LAYERS": "12"}, 40)
+    assert not gate(["-ngl", "12"], {"LLAMA_ARG_N_GPU_LAYERS": "all"}, 40)
+
+
+# 22 GiB of Qwen4 on two cards; -ub 2048 adds 2 GiB to each card's compute buffer.
+_TWO_CARDS = dict(
+    arch = "qwen4exp",
+    model_identifier = _QWEN4_ID,
+    size_gib = 22,
+    raise_cost_mib = 1024,
+)
+
+
+def test_a_split_raise_prices_the_compute_buffer_on_every_card(tmp_path, _inkling_host):
+    """Priced once, the pooled sum fits on 20,000 + 8,000 MiB free; priced per card, it does not."""
+    _backend, cmd = _inkling_launch(
+        tmp_path, memory = [(0, 20_000, 24_000), (1, 8_000, 16_000)], **_TWO_CARDS
+    )
+    assert cmd[cmd.index("--fit") + 1] == "off", cmd
+    assert _ubatch_values(cmd) == [], cmd
+
+
+def test_a_split_raise_that_overflows_the_smaller_cards_share_keeps_512(tmp_path, _inkling_host):
+    """llama.cpp splits by free memory: card 1 takes a third of 22 GiB plus its 2.5 GiB buffer."""
+    _backend, cmd = _inkling_launch(
+        tmp_path, memory = [(0, 20_000, 24_000), (1, 10_000, 16_000)], **_TWO_CARDS
+    )
+    assert cmd[cmd.index("--fit") + 1] == "off", cmd
+    assert _ubatch_values(cmd) == [], cmd
+
+
+def test_a_split_raise_with_room_on_both_cards_is_kept(tmp_path, _inkling_host):
+    _backend, cmd = _inkling_launch(
+        tmp_path, memory = [(0, 16_000, 16_000), (1, 16_000, 16_000)], **_TWO_CARDS
+    )
+    assert cmd[cmd.index("--fit") + 1] == "off", cmd
+    assert _ubatch_values(cmd) == ["2048"], cmd
