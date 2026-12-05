@@ -41,8 +41,7 @@ export interface HardwareInfo {
     exportSupported: boolean | null;
     exportUnsupportedReason: string | null;
     exportUnsupportedMessage: string | null;
-    // True where LoRA adapters export even though exportSupported is false: a CPU-only host that
-    // trains on the CPU backend. Absent from older backends = false.
+    // LoRA adapters export although exportSupported is false (CPU-backend training); absent = false.
     adapterExportSupported: boolean;
     // False only on Windows ROCm without a loadable torchao; absent from older backends = true.
     torchaoExportSupported: boolean;

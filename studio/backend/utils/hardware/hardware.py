@@ -2184,7 +2184,7 @@ def _gpu_present_but_unusable_message(
 
 
 def export_capability() -> dict:
-    """Whether model export can run here, with a torch-aware reason when it cannot. Export runs through Unsloth, which hard-requires an accelerator (it calls ``torch.cuda`` at import and has no CPU path), so it is supported iff ``get_device() in {CUDA, XPU, MLX}``. The reason distinguishes a --no-torch install from a bare-CPU host. Safe to call without torch. Returns {export_supported, export_unsupported_reason, export_unsupported_message, torchao_export_supported, adapter_export_supported}; adapter_export_supported is also True on a CPU-only host whose PyTorch trains on the CPU backend (LoRA adapters export there, merges do not); torchao_export_supported is False where the installed torchao is below 0.15 (transformers refuses it) or, on Windows ROCm, not loadable; the portable FP8/INT8 formats are then hidden."""
+    """Whether model export can run here, with a torch-aware reason when it cannot. Export runs through Unsloth, which hard-requires an accelerator (it calls ``torch.cuda`` at import and has no CPU path), so it is supported iff ``get_device() in {CUDA, XPU, MLX}``. The reason distinguishes a --no-torch install from a bare-CPU host. Safe to call without torch. Returns {export_supported, export_unsupported_reason, export_unsupported_message, torchao_export_supported, adapter_export_supported}; adapter_export_supported is also True where training runs on the CPU backend; torchao_export_supported is False where the installed torchao is below 0.15 (transformers refuses it) or, on Windows ROCm, not loadable; the portable FP8/INT8 formats are then hidden."""
     device = get_device()
     # get_device() ran detect_hardware(), so IS_ROCM (hip field OR "rocm" tag) is settled.
     _windows_rocm = sys.platform == "win32" and IS_ROCM
@@ -2250,8 +2250,7 @@ def export_capability() -> dict:
             "(NVIDIA, AMD, or Intel GPU) or Apple Silicon (MLX). Install PyTorch to enable export."
         )
     elif trains_on_cpu(verdict[0]):
-        # Unsloth's CPU backend trains LoRA here and writes adapters (safetensors and llama.cpp GGUF LoRA, which
-        # dequantizes nothing); merging and quantizing a full model still need an accelerator.
+        # The CPU backend writes LoRA adapters (safetensors, GGUF LoRA); merging and quantizing need an accelerator.
         reason = "no_accelerator"
         adapter_export_supported = True
         message = (

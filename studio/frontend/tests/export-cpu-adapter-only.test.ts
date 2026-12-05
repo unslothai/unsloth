@@ -25,11 +25,11 @@ test("the hardware hook reads adapter_export_supported, false when absent", () =
 test("an adapter-only host keeps LoRA Only and GGUF, and disables only Merged", () => {
   assert.match(
     page,
-    /const adapterExportOnly = exportUnsupported && hardware\.adapterExportSupported;/,
+    /const adapterExportOnly =\s*exportUnsupported && hardware\.adapterExportSupported;/,
   );
   assert.match(
     page,
-    /disabledMethods=\{\s*adapterExportOnly && effectiveIsAdapter && !isDecision\s*\? \["merged"\]/,
+    /disabledMethods=\{\s*adapterExportOnly &&\s*effectiveIsAdapter &&\s*!isDecision\s*\? \["merged"\]/,
   );
 });
 

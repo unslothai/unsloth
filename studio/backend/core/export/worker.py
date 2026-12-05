@@ -829,11 +829,11 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
 
         ensure_real_packages("unsloth_zoo", "unsloth")
 
-        # A host that trains on the CPU backend exports its LoRA adapters there too: like the training worker,
-        # let Unsloth take the CPU path over the server's inherited UNSLOTH_DISABLE_CPU_FALLBACK=1.
+        # As in the training worker: CPU-training hosts override the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1.
+        # ensure_hardware_detected never raises, so a failed probe cannot break a GPU export.
         from utils.hardware import hardware as _hw
 
-        _hw.detect_hardware()
+        _hw.ensure_hardware_detected()
         if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):
             os.environ["UNSLOTH_FORCE_CPU"] = "1"
 

@@ -271,10 +271,9 @@ export function ExportPage() {
   // Only gray out on an authoritative unsupported response.
   const exportUnsupported =
     hardware.loaded && hardware.exportSupported === false;
-  // CPU-only host that trains on the CPU backend: LoRA adapters export (LoRA Only, or GGUF's LoRA
-  // adapter target for llama.cpp); merged and full-model GGUF exports still need an accelerator.
-  const adapterExportOnly = exportUnsupported && hardware.adapterExportSupported;
-  // Only the adapter target runs where only adapters export.
+  // CPU-backend training host: only LoRA adapters export (LoRA Only, GGUF LoRA target).
+  const adapterExportOnly =
+    exportUnsupported && hardware.adapterExportSupported;
   const ggufTarget = adapterExportOnly ? "lora" : chosenGgufTarget;
   const fullInstall = useFullInstallUpgrade();
   const canUpgrade = fullInstall !== null;
@@ -1695,20 +1694,22 @@ export function ExportPage() {
                           value={exportMethod}
                           onChange={handleMethodChange}
                           disabledMethods={
-                            adapterExportOnly && effectiveIsAdapter && !isDecision
+                            adapterExportOnly &&
+                            effectiveIsAdapter &&
+                            !isDecision
                               ? ["merged"]
                               : exportUnsupported
-                              ? ["merged", "lora", "gguf"]
-                              : isDecision
-                                ? ["merged", "lora"]
-                                : !effectiveIsAdapter && effectiveIsQuantized
-                                  ? ["merged", "lora", "gguf"]
-                                  : [
-                                      ...(effectiveIsAdapter
-                                        ? []
-                                        : (["lora"] as const)),
-                                      ...diffusionDisabledMethods,
-                                    ]
+                                ? ["merged", "lora", "gguf"]
+                                : isDecision
+                                  ? ["merged", "lora"]
+                                  : !effectiveIsAdapter && effectiveIsQuantized
+                                    ? ["merged", "lora", "gguf"]
+                                    : [
+                                        ...(effectiveIsAdapter
+                                          ? []
+                                          : (["lora"] as const)),
+                                        ...diffusionDisabledMethods,
+                                      ]
                           }
                           disabledReason={
                             exportUnsupported

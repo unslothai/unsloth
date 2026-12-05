@@ -64,7 +64,7 @@ logger = get_logger(__name__)
 
 
 async def _ensure_export_supported(adapter: bool = False) -> None:
-    """Reject mutating exports server-side (400 if unsupported; 409 during a .venv_t5_latest install, else half-swapped sidecar). Read-only endpoints stay ungated. adapter: a checkpoint load or a LoRA adapter export, which a CPU-only host that trains on the CPU backend also runs."""
+    """Reject mutating exports server-side (400 if unsupported; 409 during a .venv_t5_latest install, else half-swapped sidecar). Read-only endpoints stay ungated. adapter: also allowed where only adapters export (CPU-backend training)."""
     from utils.transformers_latest import is_install_in_progress
 
     if is_install_in_progress():
