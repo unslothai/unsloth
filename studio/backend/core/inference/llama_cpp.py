@@ -4438,6 +4438,23 @@ _SPILLED_MOE_CTX_SHARE = 0.25
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
 _APPLE_AUTO_CTX = 65536
 
+_MOE_CACHE_AUTO_CTX = 32768
+_MOE_CACHE_AUTO_CTX_FLOOR_MIB = 2048.0
+
+
+def _moe_cache_auto_ctx_ceiling() -> int:
+    raw = (os.environ.get("UNSLOTH_MOE_CACHE_AUTO_CTX") or "").strip()
+    if not raw:
+        return _MOE_CACHE_AUTO_CTX
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        logger.warning(
+            "UNSLOTH_MOE_CACHE_AUTO_CTX=%r is not an integer; using %d.", raw, _MOE_CACHE_AUTO_CTX
+        )
+        return _MOE_CACHE_AUTO_CTX
+
+
 # Must stay >= fit search floor or the Auto re-check flips --fit off (test pins it). amd-smi vs HIP VRAM totals differing over 10% are different scopes.
 _AMD_SMI_TOTAL_TOLERANCE = 0.10
 
@@ -28459,8 +28476,10 @@ class LlamaCppBackend:
                 self._host_peak_estimate_bytes = None
                 # Set by the expert-spill raise after the fit.
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
+                _moe_experts_on_host = _moe_spill_discrete_gpu = False
                 _moe_cache_candidate = False
                 _moe_cache_ram_ok = False
+                _auto_offload_ctx_from: Optional[int] = None
                 _moe_table_bytes = 0
                 _moe_cache_lazy_table = False
                 _shared_gpus = frozenset()
@@ -30713,6 +30732,8 @@ class LlamaCppBackend:
                             else:
                                 # No GPU subset (discrete or full pool) holds the model at a fitted
                                 # ctx; prefer useful ctx before --fit on offloads to host.
+                                if not explicit_ctx and effective_ctx > _AUTO_OFFLOAD_CTX:
+                                    _auto_offload_ctx_from = effective_ctx
                                 effective_ctx = min(_AUTO_OFFLOAD_CTX, effective_ctx)
                                 if effective_ctx > 0:
                                     for n_gpus, subset in _subsets:
@@ -32150,6 +32171,65 @@ class LlamaCppBackend:
                         extra_args = extra_args,
                         env = os.environ,
                     )
+
+                    if (
+                        _auto_offload_ctx_from
+                        and gpu_indices is None
+                        and _moe_spill_discrete_gpu
+                        and not _shared_gpu_ids
+                        and self.n_moe_layers > 0
+                        and (_spill_ctx_ceiling := _moe_cache_auto_ctx_ceiling()) > effective_ctx
+                    ):
+                        # Before the MTP/drafter reserves and spill planner, so they price the raised ctx.
+                        _cache_dev = [g for g in (_detected_gpus or ()) if g is not None]
+                        _expert_scan = self._gguf_tensor_scan(model_path) or (None, {}, 0)
+                        _expert_bytes = _expert_scan[2] or 0
+                        if len(_cache_dev) == 1 and _expert_bytes > 0:
+                            _dense = max(
+                                1,
+                                int(model_size_fit - _model_size_fit_cb + _compute_buffer_pipeline)
+                                - _expert_bytes,
+                            )
+                            _budget = (
+                                (
+                                    _pool_budget_mib(_cache_dev, _pin_fraction)
+                                    - _MOE_CACHE_AUTO_CTX_FLOOR_MIB
+                                )
+                                * 1024
+                                * 1024
+                            )
+
+                            def _spill_ctx_fits(c: int) -> bool:
+                                need = (
+                                    _dense
+                                    + _kv_bytes(c)
+                                    + _mtp_bytes(c, n_parallel, _effective_ubatch)
+                                    + _cc_bytes(c, 1)
+                                )
+                                return need <= _budget
+
+                            _lo = effective_ctx
+                            _hi = min(_auto_offload_ctx_from, _spill_ctx_ceiling)
+                            _best = _lo
+                            while _hi - _lo >= 256:
+                                _mid = (_lo + _hi) // 2 // 256 * 256
+                                if _mid <= _lo:
+                                    break
+                                if _spill_ctx_fits(_mid):
+                                    _best = _lo = _mid
+                                else:
+                                    _hi = _mid
+                            if _spill_ctx_fits(_hi) and _hi > _best:
+                                _best = _hi
+                            if _best > effective_ctx:
+                                logger.info(
+                                    "MoE experts offloaded to system RAM by the --fit split: Auto "
+                                    "context %d -> %d (the dense part and the KV fit the GPU).",
+                                    effective_ctx,
+                                    _best,
+                                )
+                                effective_ctx = _best
+                                max_available_ctx = max(max_available_ctx or 0, _best)
 
                     # Use final slots and micro-batch, not defaults captured before reduction
                     _mtp_reserve_bytes = (
