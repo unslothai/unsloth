@@ -233,6 +233,30 @@ def test_drafter_sizing_on_the_fused_target(monkeypatch, packs):
     assert weight_bytes > 0 and plan
 
 
+@pytest.mark.parametrize("fused", [True, False])
+def test_drafter_sizing_materializes_no_target_weights(monkeypatch, packs, fused):
+    """The sizing target is weightless: its forward must stay lazy. The fused runtime commits its first layers
+    eagerly (async_eval per layer), which outside weightless_forward evaluated the random target weights in full,
+    tens of GB for a released pack, before the drafter attached."""
+    from core.inference import mlx_memory
+
+    _serve(monkeypatch, fused)
+    config = json.loads((packs / "vlm" / "config.json").read_text())
+    target = sum(
+        v.nbytes for _, v in tree_flatten(mlx_memory._whole_model(config, mx.float32).parameters())
+    )
+    mx.clear_cache()
+    mx.reset_peak_memory()
+    base = mx.get_active_memory()
+    weight_bytes, plan, _ = mlx_memory._drafter_sizing(
+        config, mx.float32, (str(packs / "vlm"), True)
+    )
+    grown = mx.get_peak_memory() - base
+    assert weight_bytes > 0 and plan
+    # Only the head's own checkpoint tensors are read.
+    assert grown <= 2 * weight_bytes < target, (grown, weight_bytes, target)
+
+
 def test_mtp_quantization_entries_are_drafter_relative():
     quantization = {
         "group_size": 64,

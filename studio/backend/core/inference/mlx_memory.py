@@ -987,10 +987,13 @@ def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
     if not builtin and (_snapshot_config(path) or {}).get("model_file"):
         raise ValueError("this drafter carries its own model module")
     target = _whole_model(config, dtype)
-    built = (native_mtp_drafter if builtin else companion_drafter)(path, target, lazy = True)
-    if built is None:
-        raise ValueError("no MTP splitter knows this checkpoint")
-    near, far = (_entries(probe_drafter(target, built, length)) for length in _DRAFTER_PROBE)
+    # Weightless like the target's own probe: a forward that evaluates as it goes (the fused Qwen4 runtime
+    # commits its first layers eagerly) would otherwise materialize the random target weights in full.
+    with weightless_forward():
+        built = (native_mtp_drafter if builtin else companion_drafter)(path, target, lazy = True)
+        if built is None:
+            raise ValueError("no MTP splitter knows this checkpoint")
+        near, far = [_entries(probe_drafter(target, built, length)) for length in _DRAFTER_PROBE]
     if len(near) != len(far):
         raise ValueError("drafter cache probe returned no comparable entries")
     # A dflash or eagle3 prefill keeps every chunk's captured layers, then a concatenated copy.
