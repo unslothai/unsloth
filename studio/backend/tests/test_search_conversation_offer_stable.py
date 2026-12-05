@@ -120,3 +120,18 @@ def test_tools_off_still_waits_for_an_archive(saved_thread, monkeypatch):
 def test_an_existing_archive_is_still_searchable_with_truncation_off(saved_thread):
     saved_thread["yes"] = True
     assert "search_conversation" in _names(_select(_payload(context_overflow = None)))
+
+
+def test_a_search_before_the_first_trim_says_nothing_was_removed(monkeypatch):
+    from core.inference import tools as tools_mod
+
+    def no_recall(*_args, **_kwargs):
+        raise AssertionError("retrieval must not run on an empty archive")
+
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "has_archive", lambda thread_id: False)
+    monkeypatch.setattr(conversation_archive, "recall", no_recall)
+    answer = tools_mod._search_conversation({"query": "what I told you"}, {"thread_id": "t"})
+
+    assert answer.startswith("Nothing has been removed from this conversation yet")
+    assert "matched" not in answer
