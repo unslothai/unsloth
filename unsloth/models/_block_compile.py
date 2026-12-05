@@ -1899,8 +1899,9 @@ def _region_recompile_limit(kinds):
 
 # gpt-oss flex masks in attn recompile per length; DeepSeek-V4.1 Inductor fails on torch 2.14.
 _SKIP = {"GptOssDecoderLayer", "DeepseekV41DecoderLayer"}
-# Compiled block recompute under Unsloth GC saves tensors out of forward order (CheckpointError).
-_SKIP_UNLESS_FORCED = {"Qwen4MoeTextDecoderLayer"}
+# Classes left eager unless UNSLOTH_BLOCK_COMPILE=1 (Qwen4MoeTextDecoderLayer was here until the experts
+# placement became part of every cache entry's guards, see _mark_outside_block).
+_SKIP_UNLESS_FORCED = set()
 
 
 def _enabled():
@@ -4209,6 +4210,42 @@ def _experts_outside(
         module.forward = torch.compiler.disable(module.forward)
         for inner in module.modules():
             inner._unsloth_block_outside = True
+        _mark_outside_block(layer, module)
+
+
+# Dynamo's cache is per code object, shared by every layer of a class. A layer whose experts run outside
+# breaks its graph at the MoE block call, so that entry guards only the block's type, never the experts:
+# a layer with its experts inside passes it too. A checkpoint recompute that finds such an entry compiled
+# after its forward runs it and saves other tensors than the forward did (CheckpointError, #21369). The
+# block of a layer with outside experts gets its own subclass, so every entry's type guard tells them apart.
+_OUTSIDE_BLOCK_CLASSES = {}
+
+
+def _outside_block_class(cls):
+    sub = _OUTSIDE_BLOCK_CLASSES.get(cls)
+    if sub is None:
+        qualname = "_ExpertsOutside_" + re.sub(r"\W", "_", f"{cls.__module__}.{cls.__qualname__}")
+        # Same __name__ (name checks still match); module + qualname resolve here, so pickling works.
+        sub = type(
+            cls.__name__,
+            (cls,),
+            {"__module__": __name__, "__qualname__": qualname, "_unsloth_outside_of": cls},
+        )
+        globals()[qualname] = sub
+        _OUTSIDE_BLOCK_CLASSES[cls] = sub
+    return sub
+
+
+def _mark_outside_block(layer, experts):
+    for block in layer.modules():
+        if block is layer or block is experts:
+            continue
+        if not any(child is experts for child in block._modules.values()):
+            continue
+        cls = type(block)
+        if "_unsloth_outside_of" not in cls.__dict__:
+            block.__class__ = _outside_block_class(cls)
+        return
 
 
 def _experts_may_move(layer):
