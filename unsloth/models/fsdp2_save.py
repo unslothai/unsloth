@@ -998,12 +998,60 @@ def _host_available_bytes():
     return available
 
 
-def _accelerator_convert_bytes(gathered, baked = 0):
+def _accelerator_convert_bytes(
+    gathered,
+    baked = 0,
+    extra = 0,
+):
     # The gathered weights stay alive while the convert allocates their quantized copies (int8 of
     # 16-bit weights is half their size, int4 a quarter), so both must fit at once. Baked MoE QAT
-    # stacks are full-size 16-bit copies beside the kept originals (`_module_tree_kept`).
+    # stacks are full-size 16-bit copies beside the kept originals (`_module_tree_kept`); `extra` is
+    # what the bake adds beyond the gathered weights (_qat_bake_extra_bytes).
     baked = min(max(baked, 0), gathered)
-    return gathered + (gathered - baked) // 2 + baked
+    return gathered + (gathered - baked) // 2 + baked + max(extra, 0)
+
+
+# Peak temporaries of one stack's bake per byte of the stack; stacks bake one at a time. Measured on
+# CUDA for bf16 stacks: int4 7.1x, fp8 5.5x, NVFP4 14.3x (MX fp4 7.1x on CPU).
+_QAT_BAKE_WORKSPACE = 8
+_QAT_BAKE_WORKSPACE_FP4 = 16
+
+
+def _qat_bake_workspace(quantizer):
+    name = type(quantizer).__name__
+    return _QAT_BAKE_WORKSPACE_FP4 if name.startswith(("NVFP4", "MX")) else _QAT_BAKE_WORKSPACE
+
+
+def _qat_bake_extra_bytes(model, host_offload = None):
+    """Bytes a torchao export's MoE QAT bake allocates beyond the gathered weights: baked copies of
+    replicated (not sharded, so not gathered) expert stacks, plus the largest stack's bake workspace.
+    With `host_offload` (the gather's `offload_to_cpu`), only what is allocated in host RAM: the bake
+    runs where each stack sits."""
+    try:
+        from .qat_expert_stacks import _HOOKS
+    except Exception:
+        return 0
+    replicated, workspace = 0, 0
+    seen = set()
+    for module in model.modules():
+        plan = module.__dict__.get(_HOOKS)
+        if not plan:
+            continue
+        for name, (quantizer, _) in plan.items():
+            param = module._parameters.get(name)
+            if param is None or id(param) in seen:
+                continue
+            seen.add(id(param))
+            sharded = _is_dtensor_param(param)
+            if host_offload is not None and not (
+                bool(host_offload) if sharded else param.device.type == "cpu"
+            ):
+                continue
+            size = param.numel() * param.element_size()
+            workspace = max(workspace, _qat_bake_workspace(quantizer) * size)
+            if not sharded:
+                replicated += size
+    return replicated + workspace
 
 
 def _is_dtensor_param(param):
@@ -1066,6 +1114,7 @@ def gather_on_accelerator_if_it_fits(model):
     need = _accelerator_convert_bytes(
         _gathered_host_bytes(model, offload_to_cpu = True, offload_4bit = True),
         _qat_baked_stack_bytes(model),
+        _qat_bake_extra_bytes(model),
     )
     if need + max(_GIB, total // 10) > free:
         if mesh_writer_rank(model) == (_dist().get_rank() if _dist() is not None else 0):
@@ -1234,6 +1283,9 @@ def fsdp2_export_on_writer(
                 _accelerator_convert_bytes(
                     need,
                     _qat_baked_stack_bytes(model) if isinstance(model, torch.nn.Module) else 0,
+                    _qat_bake_extra_bytes(model, offload_to_cpu)
+                    if isinstance(model, torch.nn.Module)
+                    else 0,
                 ),
                 "gathered weights and their converted copy",
             )

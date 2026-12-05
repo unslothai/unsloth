@@ -2,6 +2,8 @@
 
 import math
 import os
+import sys
+import threading
 import zlib
 
 import torch
@@ -32,6 +34,54 @@ def _adjust_lr(lr, adjust_lr_fn, shape):
     return lr * ratio
 
 
+# CPU float32 Gram-space Newton-Schulz: X_k = Q_k X_0 with Q_k a polynomial in X_0 X_0^T, so steps run on m x m
+# matrices; fewer FLOPs than the direct form at n / m >= 1.5. UNSLOTH_CPU_MUON_GRAM_NS=0 restores the direct form.
+_GRAM_MIN_ASPECT = 1.5
+
+
+def _use_gram_ns(Y, dtype):
+    # Plain tensors only: on a Partial DTensor Gram, the in-place diagonal add would be summed across ranks.
+    if (
+        type(Y) is not torch.Tensor
+        or Y.device.type != "cpu"
+        or dtype != torch.float32
+        or Y.dtype != torch.float32
+    ):
+        return False
+    m, n = Y.shape[-2:]
+    if min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
+        return False
+    return os.environ.get("UNSLOTH_CPU_MUON_GRAM_NS", "1") != "0"
+
+
+_GRAM_RESTART_STEPS = 5
+
+
+def _gram_newton_schulz(Y, ns_coefficients, ns_steps):
+    """Y: (..., m, n) with m <= n, already normalized. Returns the ns_steps Newton-Schulz iterate."""
+    # Restart: roundoff negative eigenvalues of A grow ~a^2 per step (low-rank gradients hit inf by step 10).
+    for start in range(0, ns_steps, _GRAM_RESTART_STEPS):
+        Y = _gram_ns_block(Y, ns_coefficients, min(_GRAM_RESTART_STEPS, ns_steps - start))
+    return Y
+
+
+def _gram_ns_block(Y, ns_coefficients, ns_steps):
+    a, b, c = ns_coefficients
+    A = Y @ Y.mT
+    Q = None
+    for k in range(ns_steps):
+        P = (
+            torch.baddbmm(A, A, A, beta = b, alpha = c)
+            if A.ndim == 3
+            else torch.addmm(A, A, A, beta = b, alpha = c)
+        )
+        P.diagonal(dim1 = -2, dim2 = -1).add_(a)
+        Q = P if Q is None else P @ Q
+        if k + 1 < ns_steps:
+            A = P @ (P @ A)
+    return Q @ Y
+
+
 class _fp16_accumulation:
     def __init__(self, enabled):
         matmul = torch.backends.cuda.matmul
@@ -54,6 +104,7 @@ _HALF_GRAM_ENV = "UNSLOTH_MUON_HALF_GRAM"
 _HALF_GRAM_CALLS = {"triton": 0}
 _HALF_GRAM_BROKEN = []
 _HALF_GRAM_ROWS_BY_DEVICE = {}
+_HALF_GRAM_PAUSED = threading.local()
 
 
 def _half_gram_kernel():
@@ -107,6 +158,31 @@ def _capturing(device):
         return torch.cuda.is_current_stream_capturing()
 
 
+def _half_gram_transformed():
+    """Forward AD, TorchScript tracing, functorch: blind to the raw launch. CUDA autocast: cuBLAS casts every
+    matmul there, the kernel would keep bf16."""
+    if getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0:
+        return True
+    tracing = getattr(torch._C, "_get_tracing_state", None)
+    if tracing is not None and tracing() is not None:
+        return True
+    functorch = getattr(torch._C, "_functorch", None)
+    peek = getattr(functorch, "peek_interpreter_stack", None)
+    if peek is not None and peek() is not None:
+        return True
+    return _cuda_autocast()
+
+
+class _cublas_newton_schulz:
+    """Newton-Schulz through cuBLAS only, e.g. the eager warmup before a CUDA graph capture (which uses cuBLAS)."""
+
+    def __enter__(self):
+        _HALF_GRAM_PAUSED.depth = getattr(_HALF_GRAM_PAUSED, "depth", 0) + 1
+
+    def __exit__(self, *exc):
+        _HALF_GRAM_PAUSED.depth -= 1
+
+
 def _use_half_gram(Y, dtype):
     """Y: wide (stack of) matrices. Untraceable checks come after _compiling(): no graph break."""
     if dtype != torch.bfloat16 or _compiling():
@@ -114,13 +190,15 @@ def _use_half_gram(Y, dtype):
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
     if mode in ("0", "false", "no", "off"):
         return False
-    # Raw Triton: plain CUDA tensors only, no torch function / dispatch modes, no autograd.
+    # Raw Triton: plain CUDA tensors only, no torch function / dispatch modes, no autograd or other transforms.
     if type(Y) is not torch.Tensor or Y.dtype != torch.bfloat16 or not _on_cuda(Y):
         return False
     if (
         torch.version.hip is not None
         or _modes_active()
         or (torch.is_grad_enabled() and Y.requires_grad)
+        or getattr(_HALF_GRAM_PAUSED, "depth", 0)
+        or _half_gram_transformed()
     ):
         return False
     if _capturing(Y.device):
@@ -133,11 +211,18 @@ def _use_half_gram(Y, dtype):
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
-    """None (box[0] handed back, kernel off for this process) if it cannot compile or launch; OOM propagates."""
+    """None (box[0] handed back, kernel off for this process) if its first iteration fails, out of memory
+    included (a cold autotune allocates a 256 MiB flush cuBLAS never needs); later out of memory propagates."""
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
-    except torch.cuda.OutOfMemoryError:
-        raise
+    except torch.cuda.OutOfMemoryError as exc:
+        if not box:
+            raise
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        print(
+            f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); using cuBLAS from now on."
+        )
+        return None
     except Exception as exc:
         if not box:
             raise  # failed after the first Gram: the input is gone, so no cuBLAS retry
@@ -180,6 +265,9 @@ def _zeropower_2d(
             if out is not None:
                 return out[0].T if tall else out[0]
             ortho_grad = box.pop()[0]
+    if ns_steps > 0 and _use_gram_ns(ortho_grad, dtype):
+        ortho_grad = _gram_newton_schulz(ortho_grad, ns_coefficients, ns_steps)
+        return ortho_grad.T if tall else ortho_grad
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             gram_matrix = ortho_grad @ ortho_grad.T
@@ -235,6 +323,9 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
         if out is not None:
             return out.mT if transpose else out
         Y = box.pop()
+    if ns_steps > 0 and _use_gram_ns(Y, dtype):
+        Y = _gram_newton_schulz(Y, ns_coefficients, ns_steps)
+        return Y.mT if transpose else Y
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
@@ -284,7 +375,11 @@ def _stack_bytes(device):
 def _chunk_layout(grads, ns_dtype):
     out, buckets = [], {}
     for i, g in enumerate(grads):
-        buckets.setdefault((g.device, tuple(g.shape[-2:])), []).append(i)
+        # Not dict.setdefault: torch 2.4 Dynamo graph-breaks on it.
+        bucket = (g.device, tuple(g.shape[-2:]))
+        if bucket not in buckets:
+            buckets[bucket] = []
+        buckets[bucket].append(i)
     for (device, (m, n)), members in buckets.items():
         dtype = _ns_dtype(device, ns_dtype)
         stack_dtype = torch.float32 if dtype == torch.float16 else dtype
@@ -322,11 +417,47 @@ def _per_matrix_device(device):
     )
 
 
+_CPU_BF16_MATMUL = None
+
+
+def _detect_cpu_bf16_matmul():
+    import platform
+    import sys
+
+    machine = platform.machine().lower()
+    if machine in ("aarch64", "arm64"):
+        # Windows / macOS on Arm stay float32: their bfloat16 CPU matmuls ran 15x to 60x slower.
+        if not sys.platform.startswith("linux"):
+            return False
+        try:
+            with open("/proc/cpuinfo") as f:
+                return any(line.startswith("Features") and "bf16" in line.split() for line in f)
+        except OSError:
+            return False
+    try:
+        return bool(torch.cpu._is_amx_tile_supported())
+    except Exception:
+        return False
+
+
+def _cpu_bf16_matmul():
+    # bfloat16 only where CPU bfloat16 GEMMs beat float32 (AMX, Linux Arm BF16). UNSLOTH_CPU_MUON_BF16_NS=1 / 0 forces it.
+    global _CPU_BF16_MATMUL
+    flag = os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "")
+    if flag in ("0", "1"):
+        return flag == "1"
+    if _CPU_BF16_MATMUL is None:
+        if _compiling():
+            return False  # detection is untraceable; UnslothMuon.__init__ caches it eagerly
+        _CPU_BF16_MATMUL = _detect_cpu_bf16_matmul()
+    return _CPU_BF16_MATMUL
+
+
 def _ns_dtype(device, ns_dtype):
     if ns_dtype is not None:
         return ns_dtype
     if device.type == "cpu":
-        return torch.float32
+        return torch.bfloat16 if _cpu_bf16_matmul() else torch.float32
     if (
         device.type == "cuda"
         and torch.version.hip is None
@@ -462,6 +593,8 @@ class UnslothMuon(torch.optim.Optimizer):
             raise ValueError("Number of steps must be less than 100 for computational efficiency")
         self.batched = batched
         self.ns_dtype = ns_dtype
+        if ns_dtype is None:
+            _cpu_bf16_matmul()
         self.ns_fp16_accumulate = ns_fp16_accumulate
         self.distributed_ns = bool(distributed_ns)
         self.process_group = process_group
@@ -867,7 +1000,7 @@ class UnslothMuon(torch.optim.Optimizer):
             return False
         if self.__dict__.get("_unsloth_state_offloader") is not None or not _graph_enabled():
             return False
-        if torch.cuda.is_current_stream_capturing() or not _foreach_ok(params + grads + bufs):
+        if _capturing_on(device) or _cuda_autocast() or not _foreach_ok(params + grads + bufs):
             return False
         # float32 weights only: addcmul_ would round the 0-dim lr factor to a half-precision weight dtype.
         if any(t.device != device for t in grads) or any(p.dtype != torch.float32 for p in params):
@@ -884,6 +1017,7 @@ class UnslothMuon(torch.optim.Optimizer):
             self.ns_dtype,
             self.ns_fp16_accumulate,
             _MAX_STACK_BYTES,
+            _WORKSPACE_EPOCH,
         )
         plans = self.__dict__.setdefault("_muon_graphs", {})
         ids = tuple(map(id, params))
@@ -1079,6 +1213,7 @@ _GRAPH_MAX_TOTAL_BYTES = 256 << 20
 _GRAPH_MAX_RETAINED_BYTES = 128 << 20
 _GRAPH_MAX_PLANS = 16
 _graph_warned = False
+_WORKSPACE_EPOCH = 0
 
 
 def _retained_bytes(plans):
@@ -1086,10 +1221,71 @@ def _retained_bytes(plans):
 
 
 def _drop_plan(plans, key):
+    global _WORKSPACE_EPOCH
     plan = plans.pop(key, None)
     if plan is not None and plan.graph is not None:
         # Its buffers may still be read by a replay queued on any stream: finish the device's work first.
         torch.cuda.synchronize(plan.buffer.device)
+        # torch >= 2.12 frees the capture stream's cuBLAS workspaces with the graph, maybe shared by another plan.
+        plan.segments = plan.buffer = None
+        _WORKSPACE_EPOCH += 1
+
+
+def _capturing_on(device):
+    # The query reads the current device's stream: ask the operands' device, not the caller's.
+    with torch.cuda.device(device):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def _cuda_autocast():
+    # A replay keeps the precision of its capture: step eagerly while autocast can change the matmuls.
+    try:
+        return torch.is_autocast_enabled("cuda")
+    except TypeError:
+        return torch.is_autocast_enabled()
+
+
+def _workspaces_cleared(*args, **kwargs):
+    global _WORKSPACE_EPOCH
+    _WORKSPACE_EPOCH += 1
+
+
+def _watch_cublas_workspaces():
+    # Inductor's CUDA graph trees free the cuBLAS workspaces a captured step reads by address: re-capture.
+    clear = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
+    if clear is None:
+        return
+    # One wrapper, a hook per loaded copy of this module (tests load it by path beside the package).
+    hooks = getattr(clear, "_unsloth_muon_hooks", None)
+    if hooks is None:
+        hooks = []
+
+        def cleared(*args, **kwargs):
+            for hook in hooks:
+                hook()
+            return clear(*args, **kwargs)
+
+        cleared._unsloth_muon_hooks = hooks
+        try:
+            torch._C._cuda_clearCublasWorkspaces = cleared
+        except Exception:
+            return
+    hooks.append(_workspaces_cleared)
+
+
+_watch_cublas_workspaces()
+
+
+def _capture_stream(plan, device):
+    # Claim through the decode graphs so destroying one of them never frees a live plan's stream workspaces.
+    decode = sys.modules.get("unsloth.models._decode_graphs")
+    if decode is not None and hasattr(decode, "capture_stream"):
+        try:
+            plan.claim = decode.StreamClaim()
+            return decode.capture_stream(plan.claim, device)
+        except Exception:
+            pass
+    return torch.cuda.Stream(device)
 
 
 def _graph_enabled():
@@ -1248,13 +1444,13 @@ class _GraphPlan:
         device = self.buffer.device
         current = torch.cuda.current_stream(device)
         pool = torch.cuda.graph_pool_handle()
-        side = torch.cuda.Stream(device)
+        side = _capture_stream(self, device)
         done = 0
         try:
             for seg in self.segments:
                 self.fill(seg, grads, momentum, nesterov)
                 side.wait_stream(current)
-                with torch.cuda.stream(side):
+                with torch.cuda.stream(side), _cublas_newton_schulz():
                     # Warm cuBLAS on the capture stream with copies, not the live stacks.
                     for X, chunk in zip(seg["stacks"], seg["chunks"]):
                         _orthogonalize_owned([X.clone()], ns[0], ns[1], ns[2], chunk[4], ns[3])
@@ -1268,8 +1464,13 @@ class _GraphPlan:
                 graph.replay()
                 done += 1
         except torch.cuda.OutOfMemoryError:
+            torch.cuda.set_stream(current)
+            self.failed = True
+            self.segments = self.buffer = None
             raise
         except Exception as exc:
+            # torch < 2.15 skips restoring the stream when capture_end raises inside torch.cuda.graph.
+            torch.cuda.set_stream(current)
             self.failed = True
             if not _graph_warned:
                 _graph_warned = True

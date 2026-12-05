@@ -31,7 +31,6 @@ import re
 import threading
 import types
 import warnings
-import weakref
 
 import torch
 from torch import nn
@@ -1053,8 +1052,19 @@ def _packed_version(packed):
     return packed._version
 
 
-# Layers holding int8 codes or an eligibility decision: with none alive, for_inference skips the model scan.
-_GGUF_INT8_MARKED = weakref.WeakSet()
+_GGUF_INT8_MARKED = "_unsloth_gguf_int8_marked"
+
+
+def _gguf_int8_roots(model):
+    """The model and, for a PEFT wrapper, its base: prepare and drop may be handed either."""
+    roots = [model]
+    getter = getattr(model, "get_base_model", None)
+    if getattr(model, "peft_config", None) and callable(getter):
+        try:
+            roots.append(getter())
+        except Exception:
+            pass
+    return roots
 
 
 # Set while generate() / an RL rollout runs inside training: for_training follows right after, so the codes stay
@@ -1072,8 +1082,15 @@ def keep_gguf_int8_codes(keep = True):
 
 
 def drop_gguf_int8_codes(model):
-    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again)."""
-    if not _GGUF_INT8_MARKED or _KEEP_GGUF_INT8_CODES.get():
+    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again). Walks the model only
+    after prepare_gguf_int8 marked it: every inference switch calls this."""
+    if (
+        model is None
+        or _KEEP_GGUF_INT8_CODES.get()
+        or not any(
+            [root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)]
+        )
+    ):
         return
     for module in model.modules():
         if (
@@ -1083,7 +1100,7 @@ def drop_gguf_int8_codes(model):
             module.__dict__.pop("_unsloth_gguf_int8_codes", None)
             module.__dict__.pop("_unsloth_gguf_int8_ok", None)
             module.__dict__.pop("_unsloth_packed_state", None)
-            _GGUF_INT8_MARKED.discard(module)
+            module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
 
 
 def _gguf_int8_wanted(module):
@@ -1144,6 +1161,7 @@ def prepare_gguf_int8(model):
         swapped = set()
     fused = _gguf_int8_fused_bases(model)
     bases = []
+    marked = False
     for module in model.modules():
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
@@ -1162,9 +1180,12 @@ def prepare_gguf_int8(model):
             and _gguf_int8_refusal(base) is None
         )
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
-        _GGUF_INT8_MARKED.add(base)
+        marked = True
         if ok:
             bases.append(base)
+    if marked:
+        for root in _gguf_int8_roots(model):
+            root.__dict__[_GGUF_INT8_MARKED] = True
     if not bases:
         return 0
     if auto:
@@ -1282,7 +1303,6 @@ class GgufInt8PackedState(GgufPackedState):
                 del w
             codes = (packed, version, wq, ws)
             self.module.__dict__["_unsloth_gguf_int8_codes"] = codes
-            _GGUF_INT8_MARKED.add(self.module)
         return codes[2], codes[3]
 
     def _int8(self, X):

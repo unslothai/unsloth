@@ -6229,6 +6229,8 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
+# CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
+_QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 
 
 _HF_CACHE_REPO_RE = re.compile(r"models--[^/\\]+--([^/\\]+)")
@@ -7290,6 +7292,43 @@ def _extra_args_draft_cache_types(
     if v_type is None:
         v_type = e.get("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V") or None
     return k_type, v_type
+
+
+def _draft_cache_type_to_emit(
+    spec_draft_cache_type: Optional[str],
+    cache_type_kv: Optional[str],
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    mirror: bool = True,
+) -> Optional[str]:
+    """The requested draft KV type, else (``mirror``) the main one: llama.cpp keeps a draft or MTP cache at f16 without -ctkd/-ctvd.
+
+    Callers mirror only on Vulkan: on CUDA (A100) a q4_0 draft KV saved 798 MiB but grew the draft
+    compute buffer by 896 MiB. The mirror needs the main K and V to match (an MLA draft context
+    refuses K != V) and stands down when extras or env set either draft side."""
+    explicit = spec_draft_cache_type.strip().lower() if spec_draft_cache_type else None
+    if explicit:
+        return explicit if explicit in _VALID_KV_CACHE_TYPES else None
+    if not mirror or any(_extra_args_draft_cache_types(extra_args, env)):
+        return None
+    main_k, main_v = _planned_main_cache_types(cache_type_kv, extra_args, env)
+    if main_k == main_v and main_k in _VALID_KV_CACHE_TYPES and main_k != "f16":
+        return main_k
+    return None
+
+
+def _args_run_a_draft_context(
+    args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """A draft model (argv, Hub or inherited env) or a draft spec type, MTP included, gives llama-server a second KV cache."""
+    tokens = [str(a) for a in args or ()]
+    env = env or {}
+    if _extra_args_mtp_draft_source(tokens, env)[0]:
+        return True
+    return bool(
+        _accumulated_spec_types(tokens, env) & (_TARGET_ROLLBACK_SPEC_TYPES | {"draft-simple"})
+    )
 
 
 _DRAFT_GPU_LAYER_FLAGS = frozenset(
@@ -21046,9 +21085,9 @@ class LlamaCppBackend:
                 flash_attn = flash_attn,
             )
             return kv if kv > 0 else None
-        # A one-layer MTP head fits less context with a quantized KV than f16, so floor it at f16.
+        # Floored at f16, so a mirrored draft type only moves the price of a separate drafter.
         f16_bpe = _kv_bytes_per_elem("f16")
-        return self._nextn_kv_bytes(
+        kv = self._nextn_kv_bytes(
             n_ctx,
             max(bpe_k, f16_bpe),
             max(bpe_v, f16_bpe),
@@ -21056,6 +21095,18 @@ class LlamaCppBackend:
             kv_unified = kv_unified,
             flash_attn = flash_attn,
         )
+        # Off Vulkan a quantized head cache also grows the draft compute buffer by about an f16 KV
+        # (A100 q4_0: KV -798 MiB, compute +896 MiB), so charge the quantized KV on top.
+        if kv is not None and min(bpe_k, bpe_v) < f16_bpe and not self._is_vulkan_backend():
+            kv += self._nextn_kv_bytes(
+                n_ctx,
+                bpe_k,
+                bpe_v,
+                n_parallel = n_parallel,
+                kv_unified = kv_unified,
+                flash_attn = flash_attn,
+            )
+        return kv
 
     def _cpu_resident_draft_bytes(
         self,
@@ -29594,15 +29645,26 @@ class LlamaCppBackend:
                             _mtp_draft_weights = self._get_gguf_size_bytes(_mtp_draft_for_budget)
                         except Exception:
                             _mtp_draft_weights = 0
-                    # Draft K/V types (f16 by default; independent extras overrides).
-                    _mtp_draft_ck, _mtp_draft_cv = _extra_args_draft_cache_types(extra_args)
-                    # Emitted before the extras, so an extra still last-wins.
+                    # Draft K/V types per axis as the child resolves them: extras, then the
+                    # emitted field or mirror (argv), then inherited env; f16 when none.
+                    _mtp_draft_ck, _mtp_draft_cv = _extra_args_draft_cache_types(extra_args, {})
+                    _env_draft_ck, _env_draft_cv = _extra_args_draft_cache_types([], os.environ)
+                    # Priced as the launch emits it, which needs the build's draft cache flags.
                     _budget_draft_cache = (
-                        spec_draft_cache_type.strip().lower() if spec_draft_cache_type else None
+                        _draft_cache_type_to_emit(
+                            spec_draft_cache_type,
+                            # An env type is a heavier-axis scalar; the helper reads the real pair.
+                            None if _cache_type_from_env else cache_type_kv,
+                            extra_args,
+                            os.environ,
+                            mirror = is_vulkan_backend,
+                        )
+                        if server_caps.get("spec_draft_cache_k_flag")
+                        and server_caps.get("spec_draft_cache_v_flag")
+                        else None
                     )
-                    if _budget_draft_cache in _VALID_KV_CACHE_TYPES:
-                        _mtp_draft_ck = _mtp_draft_ck or _budget_draft_cache
-                        _mtp_draft_cv = _mtp_draft_cv or _budget_draft_cache
+                    _mtp_draft_ck = _mtp_draft_ck or _budget_draft_cache or _env_draft_ck
+                    _mtp_draft_cv = _mtp_draft_cv or _budget_draft_cache or _env_draft_cv
 
                     # Byte-accurate reserve when dims allow, else None -> flat fallback.
                     mtp_overhead_fn: Optional[Callable[[int], int]] = None
@@ -34495,7 +34557,22 @@ class LlamaCppBackend:
                         and not _sidecar_borrows_target_tensors(launch_mtp_draft_path)
                     )
                 )
+                # GPUs the model is split across: the selection, else a named --device, else every detected GPU.
+                _spec_split_gpus = len(
+                    gpu_indices if gpu_indices is not None else (_detected_gpus or ())
+                )
+                if not _gpu_ids_own_device_flags:
+                    _spec_named_devices = _extra_args_main_device(extra_args) or os.environ.get(
+                        "LLAMA_ARG_DEVICE"
+                    )
+                    if _spec_named_devices:
+                        _spec_split_gpus = _distinct_device_count(_spec_named_devices)
+                if _spec_split_gpus > 1 and _split_mode_confines_to_one_device(
+                    _spec_placement_extras, _spec_placement_env
+                ):
+                    _spec_split_gpus = 1
                 spec_flags = self._build_speculative_flags(
+                    split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
                     speculative_type = speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
@@ -34538,17 +34615,24 @@ class LlamaCppBackend:
                 # Restore the requested spec view, or the spec-mode compare never matches.
                 if _extra_args_set_spec_type(_pv_suppressed_spec_extra_args):
                     self._requested_spec_mode = None
-                # Draft KV dtype applies only with --model-draft, judged on flags actually built, not the requested mode; unknown values are dropped since llama-server exits
-                _draft_cache_type = (
-                    spec_draft_cache_type.strip().lower() if spec_draft_cache_type else None
-                )
-                if _draft_cache_type and _draft_cache_type not in _VALID_KV_CACHE_TYPES:
+                # Draft KV dtype (the requested one, else the main KV type) applies only when a draft context runs, judged on flags actually built; unknown values are dropped since llama-server exits
+                if (
+                    spec_draft_cache_type
+                    and spec_draft_cache_type.strip().lower() not in _VALID_KV_CACHE_TYPES
+                ):
                     logger.warning(
                         "Ignoring unsupported draft KV cache type %r", spec_draft_cache_type
                     )
-                    _draft_cache_type = None
-                if _draft_cache_type and any(
-                    _flag_name(tok) in _LOCAL_DRAFT_FLAGS for tok in spec_flags
+                _draft_cache_type = _draft_cache_type_to_emit(
+                    spec_draft_cache_type,
+                    self._cache_type_kv,
+                    extra_args,
+                    os.environ,
+                    mirror = is_vulkan_backend,
+                )
+                if _draft_cache_type and (
+                    _args_run_a_draft_context(spec_flags)
+                    or _args_run_a_draft_context(extra_args, os.environ)
                 ):
                     _draft_k_flag = server_caps.get("spec_draft_cache_k_flag")
                     _draft_v_flag = server_caps.get("spec_draft_cache_v_flag")
@@ -38909,6 +38993,7 @@ class LlamaCppBackend:
         mtp_drafter_unloadable: bool = False,
         eagle3_draft_path: Optional[str] = None,
         mtp_trained: Optional[bool] = None,
+        split_across_gpus: bool = False,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
         flags: List[str] = []
@@ -39053,6 +39138,14 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
+            if (
+                split_across_gpus
+                and self._spec_drafter_kind == "mtp"
+                and _is_qwen4_family(
+                    (model_identifier, model_path), getattr(self, "_gguf_general_names", ())
+                )
+            ):
+                return _QWEN4_SPLIT_MTP_DRAFT_N_MAX
             return _mtp_default_draft_n_max(
                 bool(gpus),
                 (model_identifier, model_path),

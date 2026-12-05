@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Optional
@@ -594,8 +595,32 @@ def forces_cpu_backend(device: Optional[str]) -> bool:
     return device == "mps" and metal_is_paravirtual()
 
 
-# Kill switch for the Metal text-encoder placement below (1/true keeps the encoder on Metal).
 _METAL_TE_ON_GPU_ENV = "UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU"
+_FALSE_TOKENS = ("0", "false", "no", "off")
+_metal_te_cpu_latched = False
+
+
+def metal_te_on_gpu() -> bool:
+    """True when a physical Apple Silicon Mac runs the text encoder on Metal (mmapped weights stay file-backed).
+    M5 Max, FLUX.2 klein 4B: peak footprint 1.72 GiB on Metal vs 4.96 GiB with --clip-on-cpu. ``=0`` on the env var or
+    an encoder abort (``latch_metal_te_on_cpu``) puts it on the CPU."""
+    if sys.platform != "darwin" or metal_is_paravirtual():
+        return False
+    raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
+    if raw in _FALSE_TOKENS:
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    return not _metal_te_cpu_latched
+
+
+def latch_metal_te_on_cpu() -> bool:
+    """Keep the text encoder on the CPU for the rest of the process; True when that changes the placement."""
+    global _metal_te_cpu_latched
+    if not metal_te_on_gpu() or os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip():
+        return False
+    _metal_te_cpu_latched = True
+    return True
 
 
 @functools.lru_cache(maxsize = 1)
@@ -619,18 +644,12 @@ def metal_text_encoder_flags() -> list[str]:
     """Placement flags for sd.cpp on Apple Metal, else nothing.
 
     A paravirtual GPU gets ``--backend cpu``: the bundled ggml segfaults there on CPU-fallback buffers. Otherwise the
-    text encoder stays on the CPU (``--clip-on-cpu``) since ggml-metal can abort an LLM encoder;
-    ``UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU=1`` keeps it on Metal."""
-    import os
-    import sys
-
+    text encoder runs on Metal or the CPU, as ``metal_te_on_gpu`` decides."""
     if sys.platform != "darwin":
         return []
     if metal_is_paravirtual():
         return list(CPU_BACKEND_FLAGS)
-    if os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
-        return []
-    return ["--clip-on-cpu"]
+    return [] if metal_te_on_gpu() else ["--clip-on-cpu"]
 
 
 def metal_placement_flags(offload: Sequence[str]) -> list[str]:
