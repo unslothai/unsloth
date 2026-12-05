@@ -3077,6 +3077,7 @@ def _route_compressed_tensors_fp8_to_unsloth(
             scale.block_size = block
             module.block_size = block
         module.forward = _unsloth_compressed_tensors_fp8_forward.__get__(module)
+        module._apply = _unsloth_compressed_tensors_fp8_apply.__get__(module)
         module._unsloth_compressed_tensors_fp8 = True
         module._unsloth_ct_compute_dtype = compute_dtype
         converted += 1
@@ -3085,6 +3086,50 @@ def _route_compressed_tensors_fp8_to_unsloth(
         _patch_peft_for_routed_compressed_tensors()
         model._unsloth_compressed_tensors_fp8 = converted
     return converted
+
+
+def _apply_keeping_storage_dtype(param, fn):
+    """Module._apply's callback for a quantization tensor whose dtype must never change: a callback that keeps the
+    dtype (device moves with non_blocking, to_empty, share_memory) runs as is; a dtype cast only moves the device."""
+    data = param.data  # each .data access is a new alias: compare against this one
+    probe = fn(data.new_empty(0))
+    if probe.dtype == param.dtype:
+        new = fn(data)
+    elif probe.device != param.device:
+        new = data.to(probe.device)
+    else:
+        return param
+    if new is data:
+        return param
+    moved = torch.nn.Parameter(new, requires_grad = False)
+    moved.__dict__.update(param.__dict__)  # block_size and similar tags
+    return moved
+
+
+def _unsloth_compressed_tensors_fp8_apply(
+    self,
+    fn,
+    recurse = True,
+):
+    """A routed compressed-tensors FP8 Linear: model.half() / .to(dtype) keep the FP8 codes and their scale in the
+    checkpoint dtypes (a 16-bit cast doubles the codes and can overflow the scale); device moves still apply."""
+    # Every tensor but the bias is quantization data (codes, weight scale, a W8A8 input scale).
+    quant = {
+        name: self._parameters.pop(name)
+        for name in list(self._parameters)
+        if name != "bias" and self._parameters.get(name) is not None
+    }
+    try:
+        type(self)._apply(self, fn, recurse)
+        quant.update(
+            {name: _apply_keeping_storage_dtype(param, fn) for name, param in quant.items()}
+        )
+    finally:
+        self._parameters.update(quant)
+    dtype = getattr(self, "_unsloth_ct_compute_dtype", None)
+    if dtype is not None:
+        self._unsloth_ct_compute_dtype = fn(torch.empty(0, dtype = dtype)).dtype
+    return self
 
 
 def _remove_compressed_tensors_decompress_hook(model):
@@ -3180,12 +3225,13 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
                 quant[name] = self._parameters.pop(name)
         try:
             super()._apply(fn, recurse)
+            # Probed with an empty tensor: a scalar (0-d) global scale has no [:0] slice.
+            quant.update(
+                {name: _apply_keeping_storage_dtype(param, fn) for name, param in quant.items()}
+            )
         finally:
-            for name, param in quant.items():
-                device = fn(param.data[:0]).device
-                if param.device != device:
-                    param = torch.nn.Parameter(param.data.to(device), requires_grad = False)
-                self._parameters[name] = param
+            # Registered back whatever failed above: a failed move never drops a quantization tensor.
+            self._parameters.update(quant)
         # The compute dtype follows the cast (model.half() dequantizes to fp16 from then on).
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
         self._unsloth_nvfp4_dtype = fn(torch.empty(0, dtype = dtype)).dtype
@@ -3349,8 +3395,22 @@ def _dequantize_routed_linear_(module):
         return module.dequantize_()
     if getattr(module, "_unsloth_compressed_tensors_fp8", False):
         module.__dict__.pop("forward", None)
+        module.__dict__.pop("_apply", None)
         module._unsloth_compressed_tensors_fp8 = False
         _decompress_like_a_full_load(module)
+        # The decompressed weight takes the scale's dtype, which a cast left alone: give it the compute dtype the
+        # bias and activations were cast to (model.half() then merge_and_unload).
+        dtype = getattr(module, "_unsloth_ct_compute_dtype", None)
+        weight = module._parameters.get("weight")
+        if (
+            dtype is not None
+            and weight is not None
+            and weight.is_floating_point()
+            and weight.dtype != dtype
+        ):
+            module._parameters["weight"] = torch.nn.Parameter(
+                weight.data.to(dtype), requires_grad = False
+            )
     return module
 
 

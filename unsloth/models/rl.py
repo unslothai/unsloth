@@ -31,6 +31,7 @@ import sys
 import textwrap
 import warnings
 import weakref
+import contextlib
 from contextlib import contextmanager
 from unsloth_zoo.compiler import create_new_function
 from unsloth_zoo.log import logger
@@ -4054,7 +4055,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "if _unsloth_flash_adamw: optim = 'adamw_torch'\n"
             "_unsloth_adamw_4bit = str(getattr(optim, 'value', optim)).strip().lower() == 'adamw_4bit_unsloth'\n"
             "if _unsloth_adamw_4bit: optim = 'adamw_torch'\n"
-            "_unsloth_muon = str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
+            "_unsloth_muon_8bit = str(getattr(optim, 'value', optim)).strip().lower() == 'muon_8bit'\n"
+            "_unsloth_muon = _unsloth_muon_8bit or str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
             "if _unsloth_muon: optim = 'adamw_torch'\n"
         )
 
@@ -4373,7 +4375,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "            unmark_adamw_4bit(self)\n"
             "        from unsloth.optimizers.muon import is_muon_marked, mark_muon, unmark_muon\n"
             "        if _unsloth_muon or is_muon_marked(self):\n"
-            "            mark_muon(self)\n"
+            "            mark_muon(self, eight_bit = _unsloth_muon_8bit)\n"
             "        else:\n"
             "            unmark_muon(self)\n"
         )
@@ -6807,12 +6809,38 @@ def _async_grpo_replays_sampling_masks(async_module):
     return any(callable(getattr(loop, "_check_sampling_replay", None)) for loop in loops)
 
 
+def _async_grpo_engine_spans_ranks(model):
+    """How the model's vLLM engine spans torchrun ranks, or None for a per-rank engine."""
+    llm = _fast_inference_engine(model)
+    ep = getattr(llm, "_unsloth_expert_parallel", None)
+    if isinstance(ep, int) and ep > 1:
+        return f"expert parallel over {ep} ranks"
+    parallel = getattr(
+        getattr(getattr(llm, "llm_engine", None), "vllm_config", None), "parallel_config", None
+    )
+    for key, what in (
+        ("tensor_parallel_size", "tensor parallel"),
+        ("pipeline_parallel_size", "pipeline parallel"),
+    ):
+        size = getattr(parallel, key, 1)
+        if isinstance(size, int) and size > 1:
+            return f"{what} over {size} ranks"
+    return None
+
+
 def _check_async_grpo_fast_inference(
     async_module,
     model,
     train_dataset,
     config = None,
 ):
+    spans = _async_grpo_engine_spans_ranks(model)
+    if spans is not None:
+        raise ValueError(
+            f"Unsloth: AsyncGRPOTrainer generates on the main process only, but this fast_inference vLLM engine is "
+            f"{spans}: every generate step needs all of those ranks, so training would hang. Use GRPOTrainer, "
+            "which generates on every rank, or load with fast_inference=False and run a separate vLLM server."
+        )
     if not hasattr(async_module, "select_adapter_sync"):
         raise ValueError(
             "Unsloth: AsyncGRPOTrainer with fast_inference=True syncs a LoRA adapter, which needs TRL >= 1.14. "
@@ -7109,7 +7137,8 @@ def _async_distill_mm_fp32(a, b):
         except torch.cuda.OutOfMemoryError:
             raise
         except RuntimeError as e:
-            _ASYNC_DISTILL_MM_FAILED.append(e)
+            # The reason only: the exception's traceback would keep the failed call's tensors alive.
+            _ASYNC_DISTILL_MM_FAILED.append(f"{type(e).__name__}: {e}")
             logger.info(
                 f"Unsloth: bf16 -> fp32 lm_head matmul failed, using TRL's fp32 matmul: {e}"
             )
@@ -7156,10 +7185,20 @@ def _async_distill_fast_head(hidden, weight):
     )
 
 
+def _async_distill_autocast_off(device_type):
+    # meta (shape-only runs) and other devices without autocast refuse an autocast context, even a disabled one.
+    available = getattr(getattr(torch.amp, "autocast_mode", None), "is_autocast_available", None)
+    if available is not None and not available(device_type):
+        return contextlib.nullcontext()
+    return torch.autocast(device_type = device_type, enabled = False)
+
+
 def _async_distill_head_logits(hidden_chunk, lm_head_weight):
     if not _async_distill_fast_head(hidden_chunk, lm_head_weight):
-        return hidden_chunk.float() @ lm_head_weight.float().t()
-    with torch.autocast(device_type = hidden_chunk.device.type, enabled = False):
+        # fp32 as the line reads, also under an enclosing autocast (the UNSLOTH_ASYNC_DISTILL_FP32_HEAD reference).
+        with _async_distill_autocast_off(hidden_chunk.device.type):
+            return hidden_chunk.float() @ lm_head_weight.float().t()
+    with _async_distill_autocast_off(hidden_chunk.device.type):
         return _AsyncDistillHeadLogits.apply(hidden_chunk, lm_head_weight)
 
 

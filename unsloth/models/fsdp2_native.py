@@ -774,7 +774,7 @@ PACKED_SHARD_STATS = {"params": 0, "bytes": 0}
 
 def _shard_packed_requested():
     """1 shards every frozen packed weight it can, 0 none; unset: those sharded loading cut, plus GGUF blocks
-    that would not fit replicated."""
+    and frozen FP8 weights that would not fit replicated."""
     from .fsdp2_perf import _env_tristate
     return _env_tristate("UNSLOTH_FSDP2_SHARD_PACKED")
 
@@ -791,6 +791,22 @@ def _gguf_packed_codes(model):
             if (gguf_linear and name == "weight_packed") or getattr(
                 p, "packed_format", None
             ) == "gguf":
+                found.add(p)
+    return found
+
+
+def _float8_packed_codes(model):
+    """Frozen float8 codes of transformers' fine-grained FP8 (FP8Linear / FP8Experts). Not e8m0 scales, nor
+    float8 scales beside integer codes (NVFP4 / MXFP4: not auto-sharded). torchao's Float8Tensor reports its high
+    precision dtype."""
+    codes = [t for t in _FLOAT8 if t != getattr(torch, "float8_e8m0fnu", None)]
+    found = set()
+    for module in model.modules():
+        params = [p for p in module._parameters.values() if p is not None]
+        if any(not (p.is_floating_point() or p.is_complex()) for p in params):
+            continue
+        for p in params:
+            if p.dtype in codes and not p.requires_grad and type(p).__name__ != "DTensor":
                 found.add(p)
     return found
 
@@ -865,6 +881,9 @@ def _gguf_replicated_need_bytes(
     for module in model.modules():
         if getattr(module, "_unsloth_gguf_packed_linear", False) is True:
             dequant = max(dequant, module.in_features * module.out_features)
+    for p in gguf:
+        if p.dtype in _FLOAT8 and p.dim() >= 2:  # per expert for a stack
+            dequant = max(dequant, p.shape[-1] * p.shape[-2])
     return static + 2 * 2 * dequant + _activation_bytes_estimate(model)
 
 
@@ -879,13 +898,25 @@ def _gguf_packed_shard_by_capacity(
     config_mesh,
     param_dtype,
     off_device = (),
+    extra = (),
 ):
-    """All or none, sharded everywhere if any rank would not fit. Returns (to shard, decided on)."""
+    """All or none (sharded everywhere if any rank would not fit); load_in_fp8 `extra` is decided with GGUF."""
     from .fsdp2_perf import _device_free_bytes, _resident_bytes
 
-    gguf = _shardable_packed_params(model, _gguf_packed_codes(model) & set(candidates), units)
+    codes = _gguf_packed_codes(model)
+    fp8 = _float8_packed_codes(model)
+    extra = set(extra)
+    gguf = _shardable_packed_params(model, (codes | fp8) & set(candidates), units) | extra
     if not gguf:
         return set(), set()
+    has_gguf, has_fp8 = bool(gguf & codes), bool(gguf & (fp8 | extra))
+    what = (
+        "packed GGUF blocks and FP8 weights"
+        if has_gguf and has_fp8
+        else "packed GGUF blocks"
+        if has_gguf
+        else "frozen FP8 weights"
+    )
     world = mesh.size(mesh.ndim - 1) if getattr(mesh, "ndim", 1) > 1 else mesh.size()
     gather_itemsize = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
     need = _gguf_replicated_need_bytes(
@@ -895,18 +926,18 @@ def _gguf_packed_shard_by_capacity(
     usable = None if free is None else free + _resident_bytes(list(model.parameters()), device)
     fits = not gguf_shard_packed_decision(None, need, usable, world)
     (fits,) = _agree_over_ranks(dist, device, [fits], config_mesh)
-    nbytes = sum(p.numel() * p.element_size() for p in gguf) / 2**30
+    nbytes = sum(_float8_stored_bytes(p) or p.numel() * p.element_size() for p in gguf) / 2**30
     estimate = f"estimated peak {need / 2**30:.2f} GiB per rank with them whole" + (
         "" if usable is None else f", {usable / 2**30:.2f} GiB usable on this GPU"
     )
     if fits:
         _print_rank0(
-            f"Unsloth: native FSDP2 keeps the packed GGUF blocks ({nbytes:.2f} GiB) whole on every rank: "
+            f"Unsloth: native FSDP2 keeps the {what} ({nbytes:.2f} GiB) whole on every rank: "
             f"{estimate}. UNSLOTH_FSDP2_SHARD_PACKED=1 shards them (less memory, an all-gather per block)."
         )
         return set(), gguf
     _print_rank0(
-        f"Unsloth: native FSDP2 shards the packed GGUF blocks ({nbytes:.2f} GiB) over the ranks since they "
+        f"Unsloth: native FSDP2 shards the {what} ({nbytes:.2f} GiB) over the ranks since they "
         f"would not fit whole: {estimate}. UNSLOTH_FSDP2_SHARD_PACKED=0 keeps them whole."
     )
     return gguf, gguf
@@ -2042,7 +2073,12 @@ def _maybe_row_shard_input_embedding(table, mesh, mp_policy, config):
 
     if not row_sharded_embedding_requested():
         return False
-    problem = row_sharded_embedding_problem(table, mesh, cpu_offload = bool(config.cpu_offload))
+    # Partial offload keeps this unit on the GPU; unreadable FSDP2 state counts as offloaded.
+    params = [p for g in _param_groups_or_empty(table) for p in getattr(g, "fsdp_params", ())]
+    offloaded = bool(config.cpu_offload) and (
+        not params or any(getattr(p, "offload_to_cpu", True) for p in params)
+    )
+    problem = row_sharded_embedding_problem(table, mesh, cpu_offload = offloaded)
     if problem is not None:
         _print_rank0(
             f"Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored for the input embedding: {problem}."
@@ -2193,7 +2229,36 @@ def _is_torchao_float8_weight(t):
     return not hasattr(type(t), "fsdp_pre_all_gather")
 
 
-def _float8_params(model):
+def _float8_stored_bytes(p):
+    from .fsdp2_perf import _float8_stored_bytes as stored
+    return stored(p)
+
+
+def _shard_world(mesh):
+    try:
+        return mesh.size(mesh.ndim - 1) if getattr(mesh, "ndim", 1) > 1 else mesh.size()
+    except Exception:
+        return 1
+
+
+def _shardable_float8_tensors(model, fp8, units, world):
+    """Shardable float8 params in resharding units; a unit kept gathered would only add the all-gather."""
+    fp8 = [p for p in fp8 if _is_torchao_float8_weight(p)]
+    if not fp8 or world <= 1:
+        return set()
+    try:
+        from .fsdp2_float8 import float8_shard_problem
+    except Exception:
+        return set()
+    inside = set()
+    for u in units:
+        if getattr(u, "_unsloth_reshard_after_forward", True) is False:
+            continue
+        inside.update(id(p) for p in u.parameters())
+    return {p for p in fp8 if id(p) in inside and float8_shard_problem(p, world) is None}
+
+
+def _float8_params(model, quiet = False):
     """FP8 weights: FSDP2's mixed precision would cast them to the gather dtype (a floating dtype), dropping
     the scale semantics, and a torchao Float8Tensor (load_in_fp8) cannot be sharded at all. Frozen ones stay
     replicated (every rank loads the same weights); trainable ones are refused."""
@@ -2211,10 +2276,10 @@ def _float8_params(model):
             f"Unsloth: native FSDP2 cannot shard trainable float8 parameters (e.g. {trainable[0]}); FSDP2's "
             "gather would cast them. Train LoRA on a frozen FP8 base, or load in 16-bit."
         )
-    if found:
+    if found and not quiet:
         _print_rank0(
             f"Unsloth: native FSDP2 keeps {len(found)} frozen float8 weights replicated (FSDP2 would cast them "
-            "to the gather dtype, or cannot shard torchao's Float8Tensor)."
+            "to the gather dtype, or cannot shard them)."
         )
     return {p for _, p in found}
 
@@ -2803,7 +2868,8 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             can_ignore = config.replicate_minority_dtype and _supports_ignored_params(fully_shard),
         )
         ignored = set(ignored)
-        ignored.update(_float8_params(model))
+        float8 = _float8_params(model, quiet = True)
+        ignored.update(float8)
         int8 = _int8_params(model)
         if int8 and not _supports_ignored_params(fully_shard):
             raise RuntimeError(
@@ -2825,7 +2891,16 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         released_packed = set()
         if shard_packed is not False and not layout.replicate_frozen and not layout.root_only:
             # Frozen FP8 weights are packed codes too (their float8 scales ride along).
-            fp8 = {p for p in _float8_params(model) if not p.requires_grad}
+            fp8 = {p for p in float8 if not p.requires_grad}
+            torchao_fp8 = _shardable_float8_tensors(
+                model, fp8, units + list(extra_units), _shard_world(mesh)
+            ) - set(config.ignored_params or ())
+            if config.shard_placement_fn is not None:
+                # ShardableFloat8Tensor only splits dim 0.
+                torchao_fp8 = {
+                    p for p in torchao_fp8 if getattr(config.shard_placement_fn(p), "dim", 0) == 0
+                }
+            fp8 = {p for p in fp8 if not _is_torchao_float8_weight(p)}
             candidates = packed | fp8
             if shard_packed is None:
                 gguf, gguf_decided = _gguf_packed_shard_by_capacity(
@@ -2839,10 +2914,30 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     config.mesh,
                     param_dtype,
                     off_device = {id(p) for m in cpu_tables for p in m.parameters()},
+                    extra = torchao_fp8,
                 )
                 candidates = {
                     p for p in candidates if p in gguf or p.__dict__.get("_unsloth_fsdp2_pending")
                 }
+                torchao_fp8 = {p for p in torchao_fp8 if p in gguf}
+            if torchao_fp8:
+                from .fsdp2_float8 import make_float8_shardable
+
+                nbytes = sum(_float8_stored_bytes(p) or 0 for p in torchao_fp8)
+                make_float8_shardable(model, torchao_fp8)
+                ignored.difference_update(torchao_fp8)
+                announce = not torchao_fp8 <= gguf_decided
+                # Drop every reference to the old parameters: each holds its whole codes until wrapped.
+                gguf_decided = gguf_decided - torchao_fp8
+                float8 = float8 - torchao_fp8
+                gguf = None
+                if announce:
+                    _print_rank0(
+                        f"Unsloth: native FSDP2 shards {len(torchao_fp8)} frozen load_in_fp8 weights "
+                        f"({nbytes / 2**30:.2f} GiB) over the ranks, gathered code for code per unit "
+                        "(UNSLOTH_FSDP2_SHARD_PACKED=0 keeps them replicated)."
+                    )
+                torchao_fp8 = set()  # drop the old parameter objects: they hold the whole codes
             sharded_packed = _shardable_packed_params(model, candidates, units + list(extra_units))
             if sharded_packed:
                 from .fsdp2_qlora import nonfloat_param_guard
@@ -2859,6 +2954,13 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                         f"({PACKED_SHARD_STATS['bytes'] / 2**30:.2f} GiB) over the ranks "
                         "gathered byte for byte per unit (UNSLOTH_FSDP2_SHARD_PACKED=0 keeps them replicated)."
                     )
+        float8 = {p for p in float8 if p in ignored}
+        if float8:
+            _print_rank0(
+                f"Unsloth: native FSDP2 keeps {len(float8)} frozen float8 weights replicated (FSDP2 would cast "
+                "them to the gather dtype, or cannot shard them)."
+            )
+        float8 = set()
         if packed - gguf_decided:
             _print_rank0(
                 f"Unsloth: native FSDP2 keeps {len(packed - gguf_decided)} frozen packed (integer-coded) weights "
@@ -3245,6 +3347,9 @@ def native_full_state_dict(
         state = get_model_state_dict(model, options = options)
     if writer_rank != 0:
         state = _gather_to_writer(state, writer_rank)
+    from .fsdp2_float8 import plain_float8_state
+
+    state = plain_float8_state(state)
     if not trainable_only:
         # The tables, read from their own files where the full state dict is (never gathered): the writer, or
         # every rank without cpu_offload (full_state_dict then returns the whole state everywhere).
@@ -5689,6 +5794,23 @@ def _check_checkpoint_tables(root, checkpoint):
         raise ValueError(error)
 
 
+def _converted_checkpoint_by_name(root, saved, unmatched):
+    names = {name for name, _ in root.named_parameters()} | set(root.state_dict().keys())
+    extra = [key for key in saved if key not in names]
+    if not extra:
+        return {}
+    try:
+        from ..import_fixes import converted_checkpoint_values
+    except Exception:
+        return {}
+    # Conversion needs 1-GPU shapes; EP local shards (tagged "_unsloth_ep") lack them, so they stay unmatched.
+    unmatched = {
+        name: t for name, t in unmatched.items() if getattr(t, "_unsloth_ep", None) is None
+    }
+    shapes = {name: tuple(tensor.shape) for name, tensor in unmatched.items()}
+    return converted_checkpoint_values(root, list(unmatched), extra, saved.__getitem__, shapes)
+
+
 def checkpoint_state_by_name(root, checkpoint):
     """(mapped, legacy_lora_b, is_adapter): a Trainer checkpoint's weights (PEFT adapter or full model, as
     save_model wrote them) keyed by `root`'s parameter / persistent buffer names, full (1-GPU) tensors on the
@@ -5733,6 +5855,7 @@ def checkpoint_state_by_name(root, checkpoint):
 
     mapped = {}
     missing = []
+    unmatched = {}
     # Persistent buffers too (e.g. DeepSeek's routing correction bias): the state dict holds them.
     tensors = list(root.named_parameters()) + _persistent_buffers(root)
     for name, param in tensors:
@@ -5755,9 +5878,16 @@ def checkpoint_state_by_name(root, checkpoint):
             if key is not None:
                 mapped[name] = saved[key]
                 break
+        if key is None:
+            unmatched[name] = param
         # A saved adapter must restore all its tensors, frozen (inactive) ones included.
         if key is None and (param.requires_grad or (owner is not None and owner in loaded)):
             missing.append(name)
+    if unmatched and not is_adapter and len(sources) == 1:
+        # transformers 5 full checkpoints hold the original per-expert layout; map back as the Trainer's resume does.
+        recovered = _converted_checkpoint_by_name(root, sources[0][1], unmatched)
+        mapped.update(recovered)
+        missing = [name for name in missing if name not in recovered]
     if absent:
         _print_rank0(
             f"Unsloth: native FSDP2 resume: {checkpoint} holds no weights for the inactive adapters "
@@ -6155,6 +6285,9 @@ def install_native_fsdp2_hooks():
     Trainer.save_model gathers collectively."""
     a = _install_accelerate_hooks()
     t = _install_trainer_hooks()
+    from .fsdp2_save import install_custom_object_save_unwrap
+
+    install_custom_object_save_unwrap()
     return a and t
 
 
