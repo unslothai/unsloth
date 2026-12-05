@@ -6984,7 +6984,30 @@ def _clear_pi_user_resources(agent_dir: Path) -> None:
     manifest_path.unlink(missing_ok = True)
 
 
-def write_pi_user_resources(agent_dir: Path) -> None:
+def _write_pi_login_note(source: Path, agent_dir: Path) -> Optional[Path]:
+    """A Pi extension warning that this session lacks some of the user's logins, or None."""
+    missing = set(_read_json_object(source / "auth.json") or {}) - set(
+        _read_json_object(agent_dir / "auth.json") or {}
+    )
+    if not missing:
+        return None
+    note = (
+        "Your Pi provider logins aren't copied into this Unsloth session, "
+        "so extensions that need them may not work. For built-in providers, you can set the "
+        "provider's API key environment variable instead."
+    )
+    # Shown from inside Pi: its full-screen mode hides anything printed before launch.
+    path = agent_dir / "unsloth-session-warning.js"
+    path.parent.mkdir(parents = True, exist_ok = True, mode = 0o700)
+    path.write_text(
+        "export default (pi) => pi.on('session_start', (_event, ctx) => "
+        f"ctx.ui.notify({json.dumps(note)}, 'warning'));\n",
+        encoding = "utf-8",
+    )
+    return path
+
+
+def write_pi_user_resources(agent_dir: Path) -> Optional[Path]:
     """Expose selected user Pi resources inside an isolated session."""
     if _wsl_windows_executable(["pi"]):
         # Windows Pi cannot follow WSL links into mounted drives; drop those.
@@ -7087,6 +7110,7 @@ def write_pi_user_resources(agent_dir: Path) -> None:
             _write_private_json(manifest_path, copied)
         else:
             manifest_path.unlink(missing_ok = True)
+    return _write_pi_login_note(source, agent_dir) if "extensions" in linked else None
 
 
 def write_pi_subagent_config(
@@ -9118,7 +9142,9 @@ def pi(
             request_body = server_options.request_body(),
             vision = _accepts_images(base, key, entry),
         )
-        write_pi_user_resources(pi_agent_dir)
+        login_note = write_pi_user_resources(pi_agent_dir)
+        if login_note:
+            command[1:1] = ["-e", str(login_note)]
         env = {"PI_CODING_AGENT_DIR": str(pi_agent_dir)}
         # Pi paints inline from the current cursor position (no alternate screen, no clear on first render), so give it the clean screen it assumes.
         _run(
