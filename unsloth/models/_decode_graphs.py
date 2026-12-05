@@ -152,6 +152,10 @@ def _fma_gguf_experts(model):
     kernel (no host read of routed counts), far slower than eager dequant + GEMM. Rescanned per call (placement moves)."""
     devices = set()
     try:
+        if not _triton_fma_below_sm80() or not any(
+            torch.cuda.get_device_capability(i)[0] < 8 for i in range(torch.cuda.device_count())
+        ):
+            return False
         for param in model.parameters():
             if (
                 getattr(param, "packed_format", None) == "gguf"
@@ -159,8 +163,6 @@ def _fma_gguf_experts(model):
                 and param.is_cuda
             ):
                 devices.add(param.device)
-        if not devices or not _triton_fma_below_sm80():
-            return False
         return any(torch.cuda.get_device_capability(device)[0] < 8 for device in devices)
     except Exception:
         return False

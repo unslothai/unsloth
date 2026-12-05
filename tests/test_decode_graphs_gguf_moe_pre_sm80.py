@@ -30,6 +30,7 @@ def cuda_cap(monkeypatch):
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
     monkeypatch.setattr(G, "_triton_fma_below_sm80", lambda: True, raising = False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
 
     def set_cap(cap):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: cap)
@@ -113,6 +114,12 @@ def test_triton_32_keeps_graphs(cuda_cap, monkeypatch):
     cuda_cap((7, 5))
     monkeypatch.setattr(G, "_triton_fma_below_sm80", lambda: False)
     assert G.default_covers(_model()) is True
+
+
+def test_sm80_only_hosts_skip_the_scan(cuda_cap, monkeypatch):
+    cuda_cap((8, 0))
+    monkeypatch.setattr(torch.nn.Module, "parameters", lambda self, recurse = True: 1 / 0)
+    assert G._fma_gguf_experts(_model()) is False
 
 
 def test_triton_version_parse(monkeypatch):
