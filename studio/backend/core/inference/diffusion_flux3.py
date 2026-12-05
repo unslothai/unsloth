@@ -415,15 +415,14 @@ def resize_reference(image: Any) -> Any:
     return image.resize(size, Image.LANCZOS)
 
 
-# The reference VAE encode crops its pixels to the token grid (8 px VAE x 2x2 packing), centered.
+# Token grid: 8 px VAE x 2x2 packing.
 REFERENCE_GRID = 16
 
 
 def crop_reference_to_grid(image: Any) -> Any:
-    """``image`` center-cropped to multiples of ``REFERENCE_GRID`` (ComfyUI VAE encode: keep ``side // 16 * 16``
-    from ``(side % 16) // 2``). The blocks' own single-reference step reflect-pads an off-grid image instead (1365 ->
-    1376), which shifts the reference token grid and adds a mirrored border; on-grid it is a no-op. A side under one
-    token stays as is (the blocks pad it)."""
+    """``image`` center-cropped to multiples of ``REFERENCE_GRID``, as the reference VAE encode does. The blocks'
+    single-reference step would reflect-pad instead (1365 -> 1376), shifting the token grid. Sides under one token
+    are kept (the blocks pad them)."""
     width, height = image.size
     keep_w = width // REFERENCE_GRID * REFERENCE_GRID or width
     keep_h = height // REFERENCE_GRID * REFERENCE_GRID or height
@@ -434,7 +433,6 @@ def crop_reference_to_grid(image: Any) -> Any:
 
 
 def prepare_reference(image: Any) -> Any:
-    """A FLUX.3 edit reference as the reference stack encodes it: ~1 MiP Lanczos, then cropped to the token grid."""
     return crop_reference_to_grid(resize_reference(image))
 
 
