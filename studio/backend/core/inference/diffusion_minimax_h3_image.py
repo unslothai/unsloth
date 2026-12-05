@@ -4293,6 +4293,19 @@ def _rdna_auto_reason_text() -> str:
     return RDNA_H3_IMAGE_AUTO_REASON
 
 
+def _rdna_auto_may_apply(requested: Optional[str]) -> bool:
+    """Auto on ROCm with the RDNA opt-in: only then is the hosted int8 Hub lookup worth making."""
+    if (requested or "auto").strip().lower() in (*QUANT_SCHEMES, "bf16", "none", "off", "dense"):
+        return False
+    try:
+        from core._torchao_stub import torch_is_rocm
+
+        from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_enabled
+        return bool(torch_is_rocm()) and rdna_h3_image_auto_enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _hosted_int8_reachable(
     repo_id: str, hf_token: Optional[str], cache_dir: Optional[str], local_files_only: bool
 ) -> bool:
@@ -6629,6 +6642,7 @@ def load_minimax_h3_image_pipeline(
         measured_bf16 = not (hosted_reachable and (local_files_only or HF_HUB_OFFLINE))
         or dense_dit_cached(root),
         hosted_int8 = hosted_reachable
+        and _rdna_auto_may_apply(transformer_quant)
         and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
     )
     # The hosted INT8-ConvRot DiT as native W8A8 Linears on the RDNA Triton kernels (ROCm), else None.

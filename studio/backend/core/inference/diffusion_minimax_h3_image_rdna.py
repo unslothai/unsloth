@@ -74,13 +74,11 @@ def rdna_h3_image_w8a8_reason(device: Any, dtype: Any = None) -> Optional[str]:
     RDNA Triton kernels, else None: a ROCm card of a measured arch, bf16 compute, every kill switch on, and the
     kernels' own parity probe passed on that card (last: the only gate that touches the card). Never raises."""
     try:
-        if _switched_off():
-            return None
         import torch
 
         from .rocm_bf16 import _device_gfx_arch, is_rocm_torch
 
-        if not is_rocm_torch(torch) or not torch.cuda.is_available():
+        if not is_rocm_torch(torch) or _switched_off() or not torch.cuda.is_available():
             return None
         dev = torch.device(device)
         if dev.type != "cuda":

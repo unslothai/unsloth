@@ -462,6 +462,7 @@ def _pipeline(
     torchao = True,
     quant = "int8",
     torchao_loads = None,
+    hub_lookups = None,
 ):
     import _minimax_h3_image_tiny as tiny
 
@@ -476,7 +477,10 @@ def _pipeline(
         lambda cls, *a, **k: cls.load_config(str(release), subfolder = "transformer"),
     )
     monkeypatch.setattr(h3i, "_hub_files", lambda *a, **k: release)
-    monkeypatch.setattr(h3i, "_hosted_int8_reachable", lambda *a, **k: True)
+    hub_lookups = [] if hub_lookups is None else hub_lookups
+    monkeypatch.setattr(
+        h3i, "_hosted_int8_reachable", lambda *a, **k: hub_lookups.append(1) or True
+    )
     monkeypatch.setattr(h3i, "_rdna_reason", lambda device, dtype = None: reason)
     monkeypatch.setattr(
         h3i,
@@ -546,3 +550,39 @@ def test_a_stub_torchao_load_whose_hosted_read_fails_says_so(monkeypatch, releas
             reason = R.RDNA_H3_IMAGE_W8A8_REASON,
             torchao = False,
         )
+
+
+@pytest.mark.parametrize(
+    "platform, opt_in, quant, lookup",
+    [
+        ("nvidia", "1", None, False),
+        ("nvidia", "1", "int8", False),
+        ("rocm", None, None, False),
+        ("rocm", "1", "int8", False),
+        ("rocm", "1", "bf16", False),
+        ("rocm", "1", None, True),
+        ("rocm", "1", "auto", True),
+    ],
+)
+def test_the_hosted_int8_hub_lookup_runs_only_for_an_opted_in_rocm_auto(
+    monkeypatch, platform, opt_in, quant, lookup
+):
+    (_fake_rocm if platform == "rocm" else _fake_nvidia)(monkeypatch)
+    if opt_in is not None:
+        monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, opt_in)
+    assert h3i._rdna_auto_may_apply(quant) is lookup
+
+
+def test_an_nvidia_pipeline_load_makes_no_hosted_int8_hub_lookup(monkeypatch, release, tmp_path):
+    _fake_nvidia(monkeypatch)
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+    hub_lookups: list = []
+    _pipeline(
+        monkeypatch,
+        release,
+        tmp_path,
+        reason = R.RDNA_H3_IMAGE_W8A8_REASON,
+        quant = None,
+        hub_lookups = hub_lookups,
+    )
+    assert hub_lookups == []
