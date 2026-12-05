@@ -8909,6 +8909,22 @@ def drop_host_copy_build(pipe: Any, timeout: Optional[float] = None) -> None:
         job.thread.join(timeout)
 
 
+def encoder_placed_mib(pipe: Any) -> int:
+    """MiB of text-encoder groups the placement made resident, streamed by a release now or not (each module's
+    ``_unsloth_resident_room`` is the budget left when it was placed, so summing those over-counts)."""
+    total = 0
+    try:
+        for name, module in (getattr(pipe, "components", {}) or {}).items():
+            if str(name).startswith("text_encoder") and getattr(
+                module, "_unsloth_resident_room", None
+            ):
+                for group in _offload_groups(module) or []:
+                    total += int(getattr(group, "_unsloth_resident_bytes", 0) or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+    return total >> 20
+
+
 def keep_resident_encoder_pins_enabled() -> bool:
     return not _env_off(KEEP_RESIDENT_ENCODER_PINS_ENV)
 

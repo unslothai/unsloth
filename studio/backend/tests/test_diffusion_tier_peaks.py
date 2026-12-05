@@ -332,6 +332,8 @@ def test_a_release_of_resident_encoder_groups_only_is_not_held(live, monkeypatch
     monkeypatch.setattr(dif.cuda_graph, "live_graph_count", lambda index: graphs["live"])
     monkeypatch.setattr(dif.cuda_graph, "capture_generation", lambda index: graphs["gen"])
     encoder = _t.SimpleNamespace(_unsloth_resident_room = 15535)
+    groups = [_t.SimpleNamespace(_unsloth_resident_bytes = 15535 << 20)]
+    monkeypatch.setattr(dm, "_offload_groups", lambda m: groups if m is encoder else [])
     pipe = _pipe(components = {"text_encoder": encoder, "transformer": _t.SimpleNamespace()})
     state = _state(pipe)
     graphs.update(live = 1, gen = 1)  # a 2048x2048 render captured new graphs over a 15360 MiB release
@@ -340,3 +342,30 @@ def test_a_release_of_resident_encoder_groups_only_is_not_held(live, monkeypatch
     graphs["gen"] = 2  # a release past the encoders also streamed 2000 MiB of denoiser blocks
     dif._note_captured_release(state, 17535, 1)
     assert dif._hold_captured_release(state, 0) == 17535
+
+
+def test_two_encoders_count_the_bytes_they_placed_not_their_rooms(live, monkeypatch):
+    """Rooms are the budget left at each placement (1000 then 800 MiB for 200 + 800 MiB placed): an 1100 MiB release
+    reached the denoiser and is held."""
+    import types as _t
+
+    graphs = {"live": 1, "gen": 1}
+    monkeypatch.setattr(dif.cuda_graph, "live_graph_count", lambda index: graphs["live"])
+    monkeypatch.setattr(dif.cuda_graph, "capture_generation", lambda index: graphs["gen"])
+    first = _t.SimpleNamespace(_unsloth_resident_room = 1000)
+    second = _t.SimpleNamespace(_unsloth_resident_room = 800)
+    placed = {
+        id(first): [_t.SimpleNamespace(_unsloth_resident_bytes = 200 << 20)],
+        id(second): [_t.SimpleNamespace(_unsloth_resident_bytes = 800 << 20)],
+    }
+    monkeypatch.setattr(dm, "_offload_groups", lambda m: placed.get(id(m), []))
+    pipe = _pipe(
+        components = {
+            "text_encoder": first,
+            "text_encoder_2": second,
+            "transformer": _t.SimpleNamespace(),
+        }
+    )
+    state = _state(pipe)
+    dif._note_captured_release(state, 1100, 0)
+    assert dif._hold_captured_release(state, 0) == 1100
