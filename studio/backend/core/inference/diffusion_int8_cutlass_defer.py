@@ -304,10 +304,10 @@ def schedule(
 def eager(index: Any, owner: Any = None) -> bool:
     """Run the job of ``index`` / ``owner`` (default: this context's) eagerly: idle-spell units with no idle threshold
     and no render quota, so no render waits on it (a unit in flight stops at its next timing check). False (and the
-    job keeps its schedule) with ``cut.QUICK_RACE_ENV=0`` or ``RACE_IDLE_ENV=0``."""
+    job keeps its schedule) with ``cut.QUICK_RACE_ENV=0``, ``RACE_IDLE_ENV=0`` or ``PER_RENDER_ENV=0`` (idle spells only)."""
     try:
         from . import diffusion_int8_cutlass as cut
-        if not (cut.quick_race_enabled() and race_idle()):
+        if not (cut.quick_race_enabled() and race_idle() and per_render()):
             return False
     except Exception:  # noqa: BLE001
         return False
@@ -325,8 +325,9 @@ def eager(index: Any, owner: Any = None) -> bool:
 
 
 def _eager_left() -> bool:
-    """Caller holds ``_COND``: an eager job still has units (its winners stay staged until it is done)."""
-    return any(job.eager and job.units for job in _JOBS.values())
+    """Caller holds ``_COND``: an eager job is still queued, finalizer included: its winners stay staged until the
+    finalizer applied the stored step vetoes, so no render records graphs on a vetoed tile."""
+    return any(job.eager for job in _JOBS.values())
 
 
 def _first_wait_job() -> Optional[_Job]:
@@ -346,6 +347,12 @@ def _paced_job() -> Optional[_Job]:
     if not first_wait_seconds():
         return None
     return next((j for j in _JOBS.values() if j.eager and j.paced and _has_work(j)), None)
+
+
+def _held_off(job: _Job) -> bool:
+    """Caller holds ``_COND``: the worker will not start ``job``'s next unit (a background compile, ``_busy``), so a
+    render waiting for it would wait out its whole budget for nothing."""
+    return not (_STATE["running"] and _STATE["job"] is job) and _busy()
 
 
 def _job_left(job: _Job) -> bool:
@@ -431,6 +438,7 @@ def render_begin(cancel: Any = None) -> bool:
             budget = entered + _FIRST_WAIT_MAX_S
             while (
                 _job_left(paced)
+                and not _held_off(paced)
                 and paced.finished < target
                 and time.perf_counter() < budget
                 and not (cancel is not None and cancel.is_set())
@@ -443,6 +451,7 @@ def render_begin(cancel: Any = None) -> bool:
             budget = (_STATE["last_end"] or entered) + first_wait_seconds()
             while (
                 _job_left(job)
+                and not _held_off(job)
                 and time.perf_counter() < budget
                 and not (cancel is not None and cancel.is_set())
             ):

@@ -754,8 +754,11 @@ _QUICK = threading.local()
 
 
 def quick_race_enabled() -> bool:
+    """``QUICK_RACE_ENV`` on and the idle race not switched off (``defer.RACE_IDLE_ENV=0`` restores the old race)."""
+    off = ("0", "off", "false", "no")
     raw = (os.environ.get(QUICK_RACE_ENV) or "").strip().lower()
-    return raw not in ("0", "off", "false", "no")
+    idle = (os.environ.get("UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE") or "").strip().lower()
+    return raw not in off and idle not in off
 
 
 def quick_on() -> bool:

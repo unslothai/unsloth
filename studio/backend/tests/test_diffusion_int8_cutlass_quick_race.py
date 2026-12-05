@@ -520,3 +520,60 @@ def test_a_shape_longer_than_the_budget_still_finishes(monkeypatch):
     assert max(waits[done + 1 :]) < 0.05
     # all the waits together: the three shapes once plus the first wait's 0.2 s budget (and check slices)
     assert sum(waits) < 3 * 0.35 + 0.2 + 0.25, waits
+
+
+def test_no_render_waits_out_a_budget_while_a_background_compile_holds_the_race_off(monkeypatch):
+    """The worker starts no unit while ``_busy`` (a background compile): the render after the first image must not
+    wait out its 4 s budget for a race that cannot run."""
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "4")
+    log: list = []
+    defer.schedule(
+        0, _units(2, 0.05, log), None, before = lambda: True, after = lambda: None, owner = "a"
+    )
+    assert defer.eager(0, "a")
+    defer.render_begin()
+    defer.render_end(busy = lambda: True)
+    t = time.perf_counter()
+    defer.render_begin()
+    assert time.perf_counter() - t < 0.5 and log == []
+    defer.render_end(busy = lambda: False)
+
+
+def test_graphs_re_record_only_after_the_eager_finalizer_applied_its_vetoes(monkeypatch):
+    """The finalizer applies stored whole-step vetoes: a render between the last shape and the finalizer must not
+    re-record CUDA graphs on a tile the finalizer is about to remove."""
+    monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0")
+    gate, entered = threading.Event(), threading.Event()
+
+    def after():
+        entered.set()
+        gate.wait(5)
+
+    defer.schedule(0, [lambda: 1], None, before = lambda: True, after = after, owner = "a")
+    assert defer.eager(0, "a")
+    defer.render_begin()
+    defer.render_end()
+    assert entered.wait(5)
+    with defer._COND:  # a render arriving before the finalizer ran gets no refresh
+        assert defer._STATE["refresh"] is False and defer._STATE["staged"] is True
+    gate.set()
+    _wait_idle()
+    deadline = time.perf_counter() + 5
+    while defer.status()["state"] != "done" and time.perf_counter() < deadline:
+        time.sleep(0.02)
+    assert defer.render_begin() is True
+    defer.render_end()
+
+
+def test_the_idle_race_switch_also_turns_quick_timings_off(monkeypatch):
+    assert cut.quick_race_enabled()
+    monkeypatch.setenv(defer.RACE_IDLE_ENV, "0")
+    assert not cut.quick_race_enabled()
+    with cut.quick_scope():
+        assert not cut.quick_on()
+
+
+def test_idle_only_per_render_zero_keeps_the_job_off_the_eager_schedule(monkeypatch):
+    monkeypatch.setenv(defer.PER_RENDER_ENV, "0")
+    defer.schedule(0, _units(1, 0.01, []), None, before = lambda: True, after = lambda: None, owner = "a")
+    assert not defer.eager(0, "a")
