@@ -18,9 +18,11 @@ as soon as a render has ended (no idle threshold, no quota), give way to the nex
 the race points they finished (``_cutlass_plan``). The render after the first image waits for them once, at most
 ``FIRST_WAIT_ENV`` seconds from the first image's end (default 4: FLUX.3 klein's quick race and tile probe take ~3 s on
 an L4); a back-to-back HTTP client's ~0.14 s gaps alone finished the race only after 13 renders. Past the budget the
-rest runs between renders. A unit that gave way ``_PACE_YIELDS`` times in a row paces the job: each later render waits,
-within the same budget, for one more of its units to finish (a wait that runs out first doubles the next budget: a
-16384-row point, timed sustained, can outlast it), so the race ends within about one render per shape under any load (on an RTX 4090 the eager units of #21598 gave way at every one of 12 back-to-back renders and never finished). Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
+rest runs between renders. A unit that gave way ``_PACE_YIELDS`` times in a row paces the job: each later render waits
+for one more of its units to finish and never cuts it (a cut unit starts its point over, and a 16384-row point, timed
+sustained, can outlast any budget), so the race ends within about one render per shape under any load and no render
+waits longer than one shape (on an RTX 4090 the eager units of #21598 gave way at every one of 12 back-to-back renders
+and never finished). Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
 made renders 2-7 wait 2.0-3.9 s each on A100-40 (FLUX.2 klein 4B INT8: 0.66x the reference UI over 13 renders).
 
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
@@ -175,7 +177,6 @@ class _Job:
         "gave_way",
         "paced",
         "finished",
-        "missed",
     )
 
     def __init__(
@@ -198,8 +199,6 @@ class _Job:
         self.paced = False
         # units that ran to the end
         self.finished = 0
-        # paced waits in a row that ran out of budget before a unit finished: each doubles the next budget
-        self.missed = 0
         self.owner = owner
         self.drain = drain
         # idle-only job: becomes a drain job once this many renders ran back to back with it pending (0 = never)
@@ -425,12 +424,11 @@ def render_begin(cancel: Any = None) -> bool:
         job = _first_wait_job() if not _STATE["active"] else None
         paced = _paced_job() if job is None and not _STATE["active"] else None
         if paced is not None:
-            # a starved race: this render waits for one more of its units, within the budget. A unit longer than the
-            # budget (a 16384-row point is timed sustained) starts over each time: a miss doubles the next budget.
+            # a starved race: this render waits for one more of its units to finish, never cutting it (a unit cut at a
+            # budget starts its point over: a 16384-row point, timed sustained, can outlast any budget and never end).
+            # The wait is at most one unit, as a quota unit's on main; ``_FIRST_WAIT_MAX_S`` only guards a hung unit.
             target = paced.finished + 1
-            budget = entered + min(
-                _FIRST_WAIT_MAX_S, first_wait_seconds() * 2 ** min(paced.missed, 6)
-            )
+            budget = entered + _FIRST_WAIT_MAX_S
             while (
                 _job_left(paced)
                 and paced.finished < target
@@ -439,8 +437,6 @@ def render_begin(cancel: Any = None) -> bool:
             ):
                 first_waited = True
                 _COND.wait(min(_WAIT_POLL_S, max(0.0, budget - time.perf_counter())))
-            missed = paced.finished < target and _job_left(paced) and time.perf_counter() >= budget
-            paced.missed = paced.missed + 1 if missed else 0
         if job is not None:
             # still idle to the race: its units run on and do not give way until it ends or the budget does
             job.waited = True

@@ -467,7 +467,8 @@ def test_an_idle_gap_session_finishes_without_pacing(monkeypatch):
 def test_a_shape_longer_than_the_budget_still_finishes(monkeypatch):
     """A 16384-row point is timed sustained even in a quick unit (a batch of 4 images at 1024^2 is 16-18k rows) and
     starts over when it gives way: with a fixed budget shorter than one such shape, every render waited the whole budget
-    and the race never ended. A paced wait that runs out without a finished shape doubles the next one's budget."""
+    and the race never ended. A paced render now waits for one whole shape and never cuts it: no wait is longer than
+    one shape, and once paced no shape gives way again."""
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0.2")
     log: list = []
     defer.schedule(
@@ -479,5 +480,7 @@ def test_a_shape_longer_than_the_budget_still_finishes(monkeypatch):
     assert sorted(log) == [0, 1, 2], (log, waits)
     done = next(i for i, (_, r) in enumerate(got) if r)
     assert done <= 12, (done, waits)
-    assert max(waits) < 0.8 + 0.1, waits  # at most one doubling past the shape's length
+    assert max(waits) < 0.35 + 0.1, waits  # one shape at most (plus one check slice)
     assert max(waits[done + 1 :]) < 0.05
+    # all the waits together: the three shapes once plus the first wait's 0.2 s budget (and check slices)
+    assert sum(waits) < 3 * 0.35 + 0.2 + 0.25, waits
