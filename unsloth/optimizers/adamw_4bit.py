@@ -454,8 +454,7 @@ class AdamW4bit(torch.optim.Optimizer):
         batches = {}
         base = -1
         order = self.__dict__.get("_param_order", {})
-        # Seeds are step + 2 * index; a shard's index moves by a multiple of the weight count, so it never meets
-        # another weight's (or shard's) seed.
+        # A shard's seed index moves by a multiple of the weight count: no two weights or shards share one.
         count = max(len(order), sum(len(g["params"]) for g in self.param_groups))
         outer = []  # DTensor weights: their versions advance too (autograd may have saved the DTensor itself)
         for gi, group in enumerate(self.param_groups):
@@ -654,9 +653,10 @@ class AdamW4bit(torch.optim.Optimizer):
                 setattr(self, n, hooks)
         policy = torch.optim.Optimizer._process_value_according_to_param_policy
         slots = self._slots()
+        count = max(len(self.__dict__.get("_param_order", {})), len(slots))
         for index, (i, (p, group)) in enumerate(zip(ids, slots)):
             if i in dense:
-                values = self._load_dense(p, group, index, *dense[i])
+                values = self._load_dense(p, group, _seed_index(index, count, p), *dense[i])
             else:
                 values = {k: v.clone() for k, v in saved.get(i, {}).items()}
             for k, v in values.items():

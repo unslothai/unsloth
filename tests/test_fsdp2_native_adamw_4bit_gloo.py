@@ -196,6 +196,18 @@ def _tp_case(rank):
         peers = [torch.empty_like(local) for _ in range(2)]
         torch.distributed.all_gather(peers, local)
         out[f"{name}_ranks_equal"] = bool(torch.equal(peers[0], peers[1]))
+        # Loading float32 moments requantizes v stochastically under the same per shard seeds.
+        state = opt.state_dict()
+        moments = torch.rand(256, 128) * 1e-3
+        for key in ("exp_avg", "exp_avg_sq"):
+            state["state"][0][key] = distribute_tensor(
+                torch.cat([moments[:128]] * 2), mesh, placement
+            )
+        opt.load_state_dict(state)
+        codes = opt.state[w]["v_codes"].contiguous()
+        peers = [torch.empty_like(codes) for _ in range(2)]
+        torch.distributed.all_gather(peers, codes)
+        out[f"{name}_loaded_codes_equal"] = bool(torch.equal(peers[0], peers[1]))
     return out
 
 
@@ -347,6 +359,7 @@ def test_tensor_parallel_steps_4bit_adamw_on_local_shards():
         assert r["replica_partial"] == r["replica_reduced"], r
         assert r["dtensor_version_bumped"] and r["stale_backward_raised"], r
         assert not r["sharded_ranks_equal"] and r["replicated_ranks_equal"], r
+        assert not r["sharded_loaded_codes_equal"] and r["replicated_loaded_codes_equal"], r
     assert results[0]["replica_partial"] == results[1]["replica_partial"], results
 
 
