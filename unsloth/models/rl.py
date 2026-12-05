@@ -31,6 +31,7 @@ import sys
 import textwrap
 import warnings
 import weakref
+import contextlib
 from contextlib import contextmanager
 from unsloth_zoo.compiler import create_new_function
 from unsloth_zoo.log import logger
@@ -6576,6 +6577,7 @@ def _async_grpo_gguf_merged_sync(
         _unsloth_vllm_checkpoint_reverter,
         _unsloth_vllm_gguf_experts,
         _unsloth_vllm_gguf_modules,
+        _unsloth_vllm_has_dtensors,
         _unsloth_vllm_iter_peft_merged,
         _unsloth_vllm_offloaded,
     )
@@ -6594,8 +6596,11 @@ def _async_grpo_gguf_merged_sync(
         )
     state = getattr(getattr(trainer, "accelerator", None), "state", None)
     deepspeed_plugin = getattr(state, "deepspeed_plugin", None)
-    sharded = getattr(trainer, "is_fsdp_enabled", False) or (
-        deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3
+    # Native FSDP2 leaves is_fsdp_enabled False; the manifest below would gather on rank 0 alone.
+    sharded = (
+        getattr(trainer, "is_fsdp_enabled", False)
+        or (deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3)
+        or _unsloth_vllm_has_dtensors(model)
     )
     if not packed:
         # vLLM rejects transformers 5 runtime names (Mixtral's fused mlp.experts.*): send the checkpoint's.
@@ -6803,12 +6808,38 @@ def _async_grpo_replays_sampling_masks(async_module):
     return any(callable(getattr(loop, "_check_sampling_replay", None)) for loop in loops)
 
 
+def _async_grpo_engine_spans_ranks(model):
+    """How the model's vLLM engine spans torchrun ranks, or None for a per-rank engine."""
+    llm = _fast_inference_engine(model)
+    ep = getattr(llm, "_unsloth_expert_parallel", None)
+    if isinstance(ep, int) and ep > 1:
+        return f"expert parallel over {ep} ranks"
+    parallel = getattr(
+        getattr(getattr(llm, "llm_engine", None), "vllm_config", None), "parallel_config", None
+    )
+    for key, what in (
+        ("tensor_parallel_size", "tensor parallel"),
+        ("pipeline_parallel_size", "pipeline parallel"),
+    ):
+        size = getattr(parallel, key, 1)
+        if isinstance(size, int) and size > 1:
+            return f"{what} over {size} ranks"
+    return None
+
+
 def _check_async_grpo_fast_inference(
     async_module,
     model,
     train_dataset,
     config = None,
 ):
+    spans = _async_grpo_engine_spans_ranks(model)
+    if spans is not None:
+        raise ValueError(
+            f"Unsloth: AsyncGRPOTrainer generates on the main process only, but this fast_inference vLLM engine is "
+            f"{spans}: every generate step needs all of those ranks, so training would hang. Use GRPOTrainer, "
+            "which generates on every rank, or load with fast_inference=False and run a separate vLLM server."
+        )
     if not hasattr(async_module, "select_adapter_sync"):
         raise ValueError(
             "Unsloth: AsyncGRPOTrainer with fast_inference=True syncs a LoRA adapter, which needs TRL >= 1.14. "
@@ -7105,7 +7136,8 @@ def _async_distill_mm_fp32(a, b):
         except torch.cuda.OutOfMemoryError:
             raise
         except RuntimeError as e:
-            _ASYNC_DISTILL_MM_FAILED.append(e)
+            # The reason only: the exception's traceback would keep the failed call's tensors alive.
+            _ASYNC_DISTILL_MM_FAILED.append(f"{type(e).__name__}: {e}")
             logger.info(
                 f"Unsloth: bf16 -> fp32 lm_head matmul failed, using TRL's fp32 matmul: {e}"
             )
@@ -7152,10 +7184,20 @@ def _async_distill_fast_head(hidden, weight):
     )
 
 
+def _async_distill_autocast_off(device_type):
+    # meta (shape-only runs) and other devices without autocast refuse an autocast context, even a disabled one.
+    available = getattr(getattr(torch.amp, "autocast_mode", None), "is_autocast_available", None)
+    if available is not None and not available(device_type):
+        return contextlib.nullcontext()
+    return torch.autocast(device_type = device_type, enabled = False)
+
+
 def _async_distill_head_logits(hidden_chunk, lm_head_weight):
     if not _async_distill_fast_head(hidden_chunk, lm_head_weight):
-        return hidden_chunk.float() @ lm_head_weight.float().t()
-    with torch.autocast(device_type = hidden_chunk.device.type, enabled = False):
+        # fp32 as the line reads, also under an enclosing autocast (the UNSLOTH_ASYNC_DISTILL_FP32_HEAD reference).
+        with _async_distill_autocast_off(hidden_chunk.device.type):
+            return hidden_chunk.float() @ lm_head_weight.float().t()
+    with _async_distill_autocast_off(hidden_chunk.device.type):
         return _AsyncDistillHeadLogits.apply(hidden_chunk, lm_head_weight)
 
 
@@ -7190,6 +7232,14 @@ def _patch_async_distill_head_matmul(module):
 _ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
     "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
 )
+# Same branch: `(sum) * 0.0` is NaN once an fp16 sum overflows; an empty slice's sum is 0 and stays connected.
+_ASYNC_DISTILL_EMPTY_TEACHER_LOSS = (
+    (
+        "loss = (hidden_states.sum() + lm_head_weight.sum()) * 0.0",
+        "loss = hidden_states[:0].sum() + lm_head_weight[:0].sum()",
+    ),
+    ("loss = loss + lm_head_bias.sum() * 0.0", "loss = loss + lm_head_bias[:0].sum()"),
+)
 
 
 def _patch_async_distill_teacher_stats(trainer_class):
@@ -7206,6 +7256,9 @@ def _patch_async_distill_teacher_stats(trainer_class):
         _ASYNC_DISTILL_EMPTY_TEACHER_STATS,
         "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers, dtype = torch.float32)",
     )
+    for old, new in _ASYNC_DISTILL_EMPTY_TEACHER_LOSS:
+        if source.count(old) == 1:
+            source = source.replace(old, new)
     namespace = {}
     exec(
         compile(source, f"<unsloth {compute_loss.__qualname__}>", "exec"),

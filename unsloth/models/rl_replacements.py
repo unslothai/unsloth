@@ -4812,20 +4812,41 @@ def _unsloth_vllm_sync_kind_cached(trainer):
     return trainer._unsloth_vllm_sync_kind
 
 
+def _unsloth_vllm_full_tensor(tensor):
+    """Gathers a native FSDP2 DTensor (TRL never does); a collective, so every rank calls it in the same order."""
+    dtensor = _unsloth_dtensor_type()
+    if dtensor is None or not isinstance(tensor, dtensor):
+        return tensor
+    device_type = tensor.device_mesh.device_type
+    if tensor.device.type != device_type:
+        # FSDP2 CPU offload: the shard is on the host.
+        tensor = tensor.to(device_type)
+    return tensor.full_tensor()
+
+
+def _unsloth_vllm_has_dtensors(model):
+    dtensor = _unsloth_dtensor_type()
+    return dtensor is not None and any(
+        isinstance(p, dtensor) for p in getattr(model, "parameters", tuple)()
+    )
+
+
 def _unsloth_vllm_merged_weight(module, weight):
     # W + sum of active deltas, computed out of place in fp32 and rounded once. merge_adapter +
     # unmerge_adapter would round twice in place and drift the frozen base every sync.
+    weight = _unsloth_vllm_full_tensor(weight)
     merged = None
     if not getattr(module, "disable_adapters", False) and not getattr(module, "merged", False):
         for adapter in module.active_adapters:
             lora_A = module.lora_A[adapter] if adapter in module.lora_A else None
             if isinstance(lora_A, torch.nn.Linear) and adapter in module.lora_B:
-                delta = module.lora_B[adapter].weight.float() @ lora_A.weight.float()
+                lora_B = _unsloth_vllm_full_tensor(module.lora_B[adapter].weight)
+                delta = lora_B.float() @ _unsloth_vllm_full_tensor(lora_A.weight).float()
                 delta = delta * module.scaling[adapter]
                 if getattr(module, "fan_in_fan_out", False):
                     delta = delta.T
             elif adapter in module.lora_A or adapter in getattr(module, "lora_embedding_A", {}):
-                delta = module.get_delta_weight(adapter).float()
+                delta = _unsloth_vllm_full_tensor(module.get_delta_weight(adapter)).float()
             else:
                 continue
             device = weight.device if weight.device.type != "cpu" else delta.device
@@ -5302,7 +5323,7 @@ def _unsloth_vllm_iter_runtime(
             tensor = merged_cache.pop(id(param))
         else:
             tensor = param.data
-        yield name, tensor, param
+        yield name, _unsloth_vllm_full_tensor(tensor), param
 
 
 @torch.no_grad()
@@ -5314,8 +5335,13 @@ def _unsloth_vllm_sync_peft_merged(trainer):
         "server" if getattr(trainer, "vllm_client", None) is not None else "colocate"
     )
     is_main = getattr(trainer.accelerator, "is_main_process", True)
-    # TRL creates vllm_client on the main process only; the other ranks have nothing to send.
+    # TRL creates vllm_client on the main process only; under native FSDP2 the others still join each gather.
     if mode == "server" and not is_main:
+        if _unsloth_vllm_has_dtensors(model):
+            for _ in _unsloth_vllm_iter_peft_merged(
+                model, getattr(trainer, "_fix_param_name_to_vllm", None)
+            ):
+                pass
         return None
     llm_model = None
     if mode == "colocate":
@@ -5513,8 +5539,33 @@ def _unsloth_vllm_generation_refuses_quantized(generation, original):
     )
 
 
+def _unsloth_vllm_patch_trl_merge_lora(trl_module):
+    """TRL's `_merge_lora` adds sharded native FSDP2 LoRA deltas to a replicated base: mixed Tensor / DTensor."""
+    original = getattr(trl_module, "_merge_lora", None)
+    if original is None or getattr(original, "_unsloth_dtensor_safe", False):
+        return False
+    import functools
+
+    @functools.wraps(original)
+    def _merge_lora(module, weight):
+        dtensor = _unsloth_dtensor_type()
+        variants = getattr(module, "lora_variant", None) or {}
+        if (
+            dtensor is None
+            or any(adapter in variants for adapter in module.active_adapters)
+            or not any(isinstance(t, dtensor) for t in (weight, *module.parameters()))
+        ):
+            return original(module, weight)
+        return _unsloth_vllm_merged_weight(module, weight)
+
+    _merge_lora._unsloth_dtensor_safe = True
+    trl_module._merge_lora = _merge_lora
+    return True
+
+
 def _unsloth_vllm_patch_iter_named_params(generation_cls):
     """Route VLLMGeneration._iter_named_params through the out-of-place PEFT merge."""
+    _unsloth_vllm_patch_trl_merge_lora(sys.modules.get(generation_cls.__module__))
     original = getattr(generation_cls, "_iter_named_params", None)
     if original is None or getattr(original, "_unsloth_out_of_place", False):
         return False
@@ -5529,7 +5580,10 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
                 )
             if _unsloth_vllm_generation_refuses_quantized(self, original):
                 return
-            pairs = ((name, tensor, None) for name, tensor in original(self))
+            # Native FSDP2 is not TRL's FSDP (`_dist.is_fsdp` is False): TRL yields DTensors.
+            pairs = (
+                (name, _unsloth_vllm_full_tensor(tensor), None) for name, tensor in original(self)
+            )
             model = getattr(self, "model", None)
             for name, tensor, _ in _unsloth_vllm_checkpoint_names(model, pairs, hold_copies = True):
                 yield name, tensor

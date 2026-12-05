@@ -55,6 +55,7 @@ __all__ = [
     "check_gguf_packed_request",
     "gguf_packed_load",
     "gguf_packed_no_disk_spill",
+    "gguf_dense_load_goes_packed",
     "gguf_input_embedding_on_host",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
@@ -469,16 +470,25 @@ def _compiling():
         return False
 
 
+def _shared_eligible(module):
+    # The raw ops address rows by row_bytes, not the stride: a strided view keeps the per-type path.
+    packed = module._parameters.get("weight_packed")
+    if packed is None or packed.dim() != 2 or not packed.is_contiguous():
+        return False
+    # What _shared_graph_args needs at run time: CUDA residency, the logical row count, the SymInt ops if routed.
+    if not packed.is_cuda or packed.shape[0] != module.out_features:
+        return False
+    routed = _gguf_route(packed) or module._buffers.get("input_permutation") is not None
+    if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
+        return False
+    ops = _shared_graph_ops()
+    return ops is not None and (ops.types is None or int(module.ggml_type) in ops.types)
+
+
 def _set_type_tag(module):
     packed = module._parameters.get("weight_packed")
     ggml_type = module.ggml_type
-    # The raw ops address rows by row_bytes, not the stride: a strided view keeps the per-type path.
-    ops = (
-        _shared_graph_ops()
-        if packed is not None and packed.dim() == 2 and packed.is_contiguous()
-        else None
-    )
-    eligible = ops is not None and (ops.types is None or int(ggml_type) in ops.types)
+    eligible = _shared_eligible(module)
     module.__dict__["_unsloth_gguf_shared_ok"] = eligible
     shared = eligible and module.__dict__.get(
         "_unsloth_gguf_shared_choice", _SHARED_GRAPH_MODE == "on"
@@ -518,10 +528,17 @@ def choose_shared_graph(
         shared = len(mixes) > _SHARED_GRAPH_MIXES or _GRAPHS_PER_MIX * len(mixes) > budget
     else:
         shared = _SHARED_GRAPH_MODE == "on"
+    # A layer shares if some Linear in it can run the shared ops (CUDA, supported type, reference kernels off);
+    # the others keep their per-type path (_set_type_tag), so a fixed fallback projection does not veto its siblings.
+    layer_shared = {
+        id(layer): shared and any(_shared_eligible(m) for m in linears[id(layer)])
+        for layer in layers
+    }
+    shared = any(layer_shared.values())
     for layer in layers:
-        layer.__dict__["_unsloth_gguf_shared_graph"] = shared
+        layer.__dict__["_unsloth_gguf_shared_graph"] = layer_shared[id(layer)]
         for module in linears[id(layer)]:
-            module.__dict__["_unsloth_gguf_shared_choice"] = shared
+            module.__dict__["_unsloth_gguf_shared_choice"] = layer_shared[id(layer)]
             if "weight_packed" in module._parameters:
                 _set_type_tag(module)
     return len(mixes), shared
@@ -795,8 +812,10 @@ class UnslothGGUFLinear(nn.Linear):
         result = super()._apply(fn, *args, **kwargs)
         if dtype.is_floating_point:
             self.compute_dtype = dtype
-        # Moved tensors lose their dynamic-dim marks.
-        _mark_type_dims(self)
+        # Eligibility follows the device (a Linear built on CPU and moved to CUDA can share now); moved tensors also
+        # lose their dynamic-dim marks, which _set_type_tag re-applies.
+        if "weight_packed" in self._parameters:
+            _set_type_tag(self)
         return result
 
     def extra_repr(self):
@@ -1273,6 +1292,94 @@ def check_gguf_packed_request(
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
+    return True
+
+
+# A dense GGUF load dequantizes every tensor into host RAM before anything reaches the GPU.
+_DENSE_HOST_SHARE = 0.9
+
+
+def _host_available_bytes():
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+        return int(host_memory_bytes()[1])
+    except Exception:
+        pass
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        return 0
+
+
+def _dense_gguf_host_bytes(paths, dtype_size = 2):
+    """Bytes a dense (dequantize-all) load of these GGUF shards holds in host RAM: every tensor at 16 bits."""
+    import math
+
+    with _gguf_reader_types():
+        header, _ = _merged_header(paths[0])
+    return sum(math.prod(info.shape) for info in header.tensors) * dtype_size
+
+
+def gguf_dense_load_goes_packed(
+    model_name,
+    kwargs,
+    full_finetuning = False,
+    fast_inference = False,
+    load_in_fp8 = False,
+    qat_scheme = None,
+    token = None,
+    revision = None,
+):
+    """Sets `gguf_packed = True` (one log line) when a GGUF load that did not choose would dequantize more than host
+    RAM holds; returns whether it did. UNSLOTH_GGUF_AUTO_PACKED=0 or any UNSLOTH_GGUF_PACKED value opts out."""
+    gguf_file = kwargs.get("gguf_file")
+    if not gguf_file or GGUF_PACKED_KWARG in kwargs or "UNSLOTH_GGUF_PACKED" in os.environ:
+        return False
+    if os.environ.get("UNSLOTH_GGUF_AUTO_PACKED", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    if full_finetuning or fast_inference or load_in_fp8 or qat_scheme is not None:
+        return False
+    if kwargs.get("quantization_config") is not None or kwargs.get("float8_training") not in (
+        None,
+        False,
+    ):
+        return False
+    if gguf_packed_supported() is not None:
+        return False
+    available = _host_available_bytes()
+    if available <= 0:
+        return False
+    try:
+        # Split shards missing from a Hub snapshot are fetched under these, before check_gguf_packed_request sets them.
+        _HUB_OPTIONS.set((bool(kwargs.get("local_files_only")), token))
+        hub_kwargs = {"token": token, "revision": revision}
+        hub_kwargs.update(
+            {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
+        )
+        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+        need = _dense_gguf_host_bytes(paths)
+        if need <= _DENSE_HOST_SHARE * available:
+            return False
+        arch = _gguf_architecture(paths[0])
+        with _gguf_packed_patches():
+            import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+            known = set(mapping_module.GGUF_ARCHS)
+        if arch not in known:
+            return False
+    except Exception:
+        return False
+    kwargs[GGUF_PACKED_KWARG] = True
+    print(
+        f"Unsloth: dequantizing `{gguf_file}` would hold {need / 2**30:.1f} GiB in host RAM, but only "
+        f"{available / 2**30:.1f} GiB is available, so it loads with gguf_packed = True (LoRA on the frozen GGUF "
+        "blocks). Pass gguf_packed = False to force the dense load."
+    )
     return True
 
 
@@ -3098,7 +3205,17 @@ def gguf_packed_block_swap_plan_kwargs(
     sizes = GgufPackedPlannerSizes(model, layer_bytes, dtype or torch.bfloat16)
     if sizes.sized_layers == 0:
         raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
-    return {"model": model, "hf_quantizer": sizes}
+    out = {"model": model, "hf_quantizer": sizes}
+    # No disk tier for packed loads (gguf_packed_no_disk_spill): size the count against host RAM at plan time,
+    # not halfway through the load.
+    try:
+        from unsloth_zoo.block_swap import host_offload_budget_bytes
+    except ImportError:
+        return out
+    budget = host_offload_budget_bytes()
+    if budget is not None:
+        out["max_host_bytes"] = int(budget)
+    return out
 
 
 def _check_architecture(arch, known):

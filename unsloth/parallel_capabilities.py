@@ -53,6 +53,7 @@ __all__ = [
     "check_layout",
     "query_from",
     "refuse_shard_unaware_optimizer",
+    "refuse_ep_shard_unaware_optimizer",
     "markdown_table",
 ]
 
@@ -94,6 +95,9 @@ class Query:
         False  # the load balancing loss is on (output_router_logits, or TRL's default coef)
     )
     expert_lora: bool = False  # LoRA on the routed experts (PEFT target_parameters / ParamWrapper)
+    ep_stacks: bool = (
+        True  # ep slices fused expert stacks (False: per-expert lists, whole tensors per rank)
+    )
     moe_backend: str = (
         ""  # UNSLOTH_MOE_BACKEND: grouped_mm, unsloth_triton, native_torch ("" = default)
     )
@@ -264,12 +268,13 @@ RULES = (
     ),
     Rule(
         "pp x schedule",
-        "interleaved1f1b with data / tensor / context parallel",
+        "interleaved1f1b with sharded (FSDP2) data / tensor / context parallel",
         lambda q: q.pp > 1
         and q.pp_schedule == "interleaved1f1b"
-        and (q.dp > 1 or q.tp > 1 or q.cp > 1),
-        "interleaved1f1b is proven on a pp-only mesh",
-        "pp_schedule=1f1b, or run pp alone",
+        and ((q.dp > 1 and q.fsdp2) or q.tp > 1 or q.cp > 1),
+        "interleaved1f1b is proven on a pp-only mesh and with replicated (DDP-style) data parallel; an FSDP2 root "
+        "must be one stage's module",
+        "pp_schedule=1f1b, UNSLOTH_FSDP2=0 for the dp replicas, or run pp alone",
     ),
     # Kept: flex backward cannot run on CPU (no parity evidence) and generic would lose block sparsity. Inkling 2's
     # own flex (models/inkling2_flex.py) is the exception: its Ulysses path builds the mask over the whole sequence
@@ -324,6 +329,20 @@ RULES = (
         "at the first step on DTensor shards",
         "adamw_torch / adamw_torch_fused / adamw_8bit / paged_adamw_8bit, or DDP (dp without fsdp) "
         "for Adafactor",
+    ),
+    Rule(
+        "ep x optimizer",
+        "Muon or Adafactor under expert parallel with trainable experts",
+        lambda q: q.ep > 1
+        and q.ep_stacks
+        and (q.expert_lora or q.mode == "full")
+        and ("muon" in q.optim or "adafactor" in q.optim),
+        "expert parallel leaves each rank only its experts' slice of every expert LoRA factor (and expert stack), "
+        "as plain local tensors. Muon orthogonalizes and Adafactor factors and normalizes each parameter as a "
+        "whole, so on the slice they compute another update than one process does (a CPU gloo ep 2 gpt_oss "
+        "expert LoRA step at lr 1e-2 moved expert weights up to 4e-3 away from one process, AdamW 1e-6)",
+        "adamw_torch / adamw_torch_fused / adamw_8bit / adamw_4bit_unsloth under ep, LoRA without the routed "
+        "experts, or DDP (dp without ep) for Muon / Adafactor",
     ),
     Rule(
         "fsdp2 x memory",
@@ -990,6 +1009,7 @@ MOE_FAMILIES = (
     "gemma4",
     "lfm2_moe",
     "qwen4_exp",
+    "qwen4_moe",
 )
 _MOE_PRECISION = {
     "lora": {"mode": ("lora",), "expert_lora": (False,)},
@@ -1250,7 +1270,7 @@ _MOE_EVIDENCE = {
     **{
         (family, precision, aux, "pp"): (f"{_MOE_PP_MM}[{family}_{case}]",) * 2
         + ("eager: no compiled region",)
-        for family in ("qwen3_5_moe", "qwen4_exp")
+        for family in ("qwen3_5_moe", "qwen4_exp", "qwen4_moe")
         for (precision, aux), case in _MOE_PP_MM_CASES.items()
     },
     # Gemma 4 26B-style MoE has no router auxiliary loss: pp2 text-only vs one process (losses, every gradient).
@@ -1407,6 +1427,7 @@ def _moe_note(family, precision, aux, mode):
             "gemma4",
             "qwen3_5_moe",
             "qwen4_exp",
+            "qwen4_moe",
             "deepseek_v41",
             "gpt_oss",
             *_MOE_PP_FAMILIES,
@@ -1417,7 +1438,7 @@ def _moe_note(family, precision, aux, mode):
                     "covers this family under pipeline parallel yet"
                 )
             return (
-                "pipeline parallel carries the router auxiliary loss for Qwen3-MoE, Qwen3.5-MoE, Qwen4Exp, "
+                "pipeline parallel carries the router auxiliary loss for Qwen3-MoE, Qwen3.5-MoE, Qwen4Exp, Qwen4-MoE, "
                 "Mixtral, OLMoE, Qwen2-MoE and Ernie 4.5 MoE only (refused at the split)"
             )
         if precision == "full":
@@ -2000,6 +2021,24 @@ def _ep_blocker(
     return f"no shardable MoE block ({reasons})"
 
 
+def _ep_stacks(model, ep) -> bool:
+    """Whether ep slices a fused expert stack (True when unknown); per-expert lists keep whole tensors."""
+    if not isinstance(ep, int) or ep <= 1 or not callable(getattr(model, "named_modules", None)):
+        return True
+    try:
+        from .models import ep_native, tp_native
+        from .models.ep_expert_lists import LIST
+
+        if ep_native.is_expert_parallel(model):
+            return any(getattr(p, ep_native._EP)[0] != LIST for _, p in ep_native._ep_params(model))
+        return any(
+            tp_native.expert_shard_problem(block, ep) is None
+            for block in tp_native.moe_blocks_with_experts(model)
+        )
+    except Exception:
+        return True
+
+
 def _low_precision(model) -> Optional[str]:
     """Return "fp8" if fp8 LoRA is requested / attached or torchao Float8Linear layers exist, else None."""
     stack, seen = [model], set()
@@ -2297,6 +2336,7 @@ def query_from(
         direct_params = _direct_params(model),
         tp_blocker = _tp_blocker(model, getattr(layout, "tp", 1)),
         ep_blocker = _ep_blocker(model, getattr(layout, "ep", 1)),
+        ep_stacks = _ep_stacks(model, getattr(layout, "ep", 1)),
         mode = mode,
         packing = packing,
         cp_backend = backend,
@@ -2351,6 +2391,26 @@ def refuse_shard_unaware_optimizer(optimizer, what: str) -> None:
         ),
         cells = False,
     )
+
+
+def refuse_ep_shard_unaware_optimizer(
+    layout,
+    trainer_cls = None,
+    model = None,
+    args = None,
+    optimizer = None,
+):
+    """Trainer.__init__ under expert parallel with a prebuilt optimizer (Trainer(optimizers = (opt, ...))): the
+    "ep x optimizer" rule on the optimizer actually passed (check_layout reads only args.optim)."""
+    if optimizer is None or getattr(layout, "ep", 1) <= 1:
+        return
+    query = query_from(layout, trainer_cls, model, args, optimizer = optimizer)
+    for rule in RULES:
+        if rule.axis == "ep x optimizer" and rule.applies(query):
+            raise NotImplementedError(
+                f"Unsloth: {rule.axis}: {rule.when} is not supported: {rule.reason}. Instead: "
+                f"{rule.alternative}. ({_describe(query)})"
+            )
 
 
 def check_layout(

@@ -27,7 +27,7 @@ def live_env(N, monkeypatch):
     # nvfp4 reads its flags once per process; these tests flip them between calls.
     monkeypatch.setattr(N, "_fused_env", N._read_fused_env)
     monkeypatch.setattr(N, "_GEMV_ENV", None)
-    monkeypatch.setattr(N, "_GEMV_BROKEN", False)
+    monkeypatch.setattr(N, "_GEMV_BROKEN", set())
     monkeypatch.delenv("UNSLOTH_NVFP4_FUSED", raising = False)
     monkeypatch.delenv("UNSLOTH_NVFP4_FUSED_MAX_ROWS", raising = False)
     monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", "8")
@@ -256,3 +256,129 @@ def test_config_table_is_consistent(N):
         assert rows == sorted(rows) and rows[-1] >= N._GEMV_ROW_CAP.get(capability, 0)
         for _, (R, BN, BK, warps) in buckets:
             assert R in (1, 2, 4, 8) and BK % 16 == 0 and warps in (2, 4, 8)
+
+
+@pytest.mark.parametrize("dtype", _dtypes())
+@pytest.mark.parametrize("M", [1, 2, 4])
+def test_negative_view_reads_its_logical_values(N, dtype, M):
+    # A negative view (neg bit, unit stride: torch._neg_view, conj().imag) must not be read by its storage.
+    packed, scale, gs = _random_nvfp4(64, 256, seed = M)
+    base = torch.randn(M, 256, device = "cuda", dtype = dtype, requires_grad = True)
+    X = torch._neg_view(base.detach()).requires_grad_()
+    assert X.is_neg() and X.stride(-1) == 1
+    want = N.nvfp4_linear(-base.detach(), packed, scale, gs)
+    Y = N.nvfp4_linear(X, packed, scale, gs)
+    assert torch.equal(Y, want)
+    G = torch.randn_like(Y)
+    (dX,) = torch.autograd.grad(Y, X, torch._neg_view(G))
+    (dW,) = torch.autograd.grad(N.nvfp4_linear(X, packed, scale, gs), X, -G)
+    assert torch.equal(dX, dW)
+
+
+@pytest.mark.parametrize("gemv", ["8", "0"])
+def test_bf16_linear_matches_the_fp64_oracle_on_every_gpu(N, live_env, monkeypatch, gemv):
+    # bf16 on any card, GEMV or dense route: on T4 with Triton < 3.3 neither may emit a bf16 conversion.
+    monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", gemv)
+    live_env()
+    packed, scale, gs = _random_nvfp4(96, 512, seed = 3)
+    X = torch.randn(2, 512, device = "cuda", dtype = torch.bfloat16)
+    W = N.nvfp4_dequantize(packed, scale, gs, torch.float32)
+    ref = X.double() @ W.double().t()
+    before = N._GEMV_CALLS["fwd"]
+    Y = N.nvfp4_linear(X, packed, scale, gs)
+    assert Y.dtype == torch.bfloat16
+    err = ((Y.double() - ref).abs().max() / ref.abs().max()).item()
+    assert err <= 2**-6, err
+    expect_gemv = gemv == "8" and not (
+        N._GEMV_OLD_TRITON and torch.cuda.get_device_capability() < (8, 0)
+    )
+    assert (N._GEMV_CALLS["fwd"] > before) == expect_gemv
+    assert torch.equal(
+        N.nvfp4_dequantize(packed, scale, gs, torch.bfloat16), W.to(torch.bfloat16)
+    )  # the dense decode rounds once, whichever path stores it
+
+
+def test_failed_launch_keeps_the_gemv_for_other_dtypes_and_tiles(N, live_env, monkeypatch):
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X1 = torch.randn(1, 256, device = "cuda", dtype = torch.float16)
+    X8 = torch.randn(8, 256, device = "cuda", dtype = torch.float16)
+    real = N._nvfp4_gemv_rows_kernel
+
+    class Broken:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                raise RuntimeError("out of resources")
+
+            return launch
+
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", Broken())
+    N._nvfp4_matmul_fwd(X8, packed, scale, gs)
+    assert not N._gemv_ok(X8, packed, scale, gs)
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", real)
+    _gemv(N, X1, packed, scale, gs)  # another tile of the same dtype still runs
+    if torch.cuda.get_device_capability() >= (8, 0):  # and so does the other dtype
+        _gemv(N, X8.bfloat16(), packed, scale, gs)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Triton Error [CUDA]: out of memory",
+        "Triton Error [CUDA]: an illegal memory access was encountered",
+    ],
+)
+def test_driver_error_is_raised_not_remembered(N, live_env, monkeypatch, message):
+    # A driver error must not send the call to the dense route, which materializes the whole weight.
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X = torch.randn(2, 256, device = "cuda", dtype = torch.float16)
+    real = N._nvfp4_gemv_rows_kernel
+
+    class DriverError:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                raise RuntimeError(message)
+
+            return launch
+
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", DriverError())
+    with pytest.raises(RuntimeError, match = "Triton Error"):
+        N._nvfp4_matmul_fwd(X, packed, scale, gs)
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", real)
+    assert not N._GEMV_BROKEN and N._gemv_ok(X, packed, scale, gs)
+    _gemv(N, X, packed, scale, gs)
+
+
+def test_failed_launch_keeps_the_gemv_for_another_global_scale_dtype(N, live_env, monkeypatch):
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X = torch.randn(2, 256, device = "cuda", dtype = torch.float16)
+    real = N._nvfp4_gemv_rows_kernel
+
+    class Broken:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                raise RuntimeError("PTXAS error")
+
+            return launch
+
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", Broken())
+    N._nvfp4_matmul_fwd(X, packed, scale, gs.half())
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", real)
+    assert not N._gemv_ok(X, packed, scale, gs.half())
+    _gemv(N, X, packed, scale, gs)
+
+
+@pytest.mark.parametrize("which", ["scale", "global_scale"])
+def test_bf16_scales_decode_and_route_on_every_gpu(N, live_env, monkeypatch, which):
+    # On T4 with Triton < 3.3 a bf16 scale cannot be read by either kernel: the dense decode widens it, the GEMV declines.
+    packed, scale, gs = _random_nvfp4(96, 512, seed = 5, scale_dtype = torch.float32)
+    bf_scale, bf_gs = (scale.bfloat16(), gs) if which == "scale" else (scale, gs.bfloat16())
+    W = N.nvfp4_dequantize(packed, bf_scale.float(), bf_gs.float(), torch.float32)
+    assert torch.equal(N.nvfp4_dequantize(packed, bf_scale, bf_gs, torch.float16), W.half())
+    X = torch.randn(2, 512, device = "cuda", dtype = torch.float16)
+    ref = X.double() @ W.double().t()
+    before = N._GEMV_CALLS["fwd"]
+    Y = N.nvfp4_linear(X, packed, bf_scale, bf_gs)
+    err = ((Y.double() - ref).abs().max() / ref.abs().max()).item()
+    assert err <= 2**-9, err
+    old_t4 = N._GEMV_OLD_TRITON and torch.cuda.get_device_capability() < (8, 0)
+    assert (N._GEMV_CALLS["fwd"] > before) == (not old_t4)
