@@ -116,6 +116,7 @@ _HALF_GRAM_CALLS = {"triton": 0}
 _HALF_GRAM_BROKEN = []
 _HALF_GRAM_ROWS_BY_DEVICE = {}
 _HALF_GRAM_PAUSED = threading.local()
+_HALF_GRAM_OOM_SEEN = []
 
 
 def _half_gram_kernel():
@@ -194,6 +195,32 @@ class _cublas_newton_schulz:
         _HALF_GRAM_PAUSED.depth -= 1
 
 
+class _single_owner_newton_schulz:
+    """Newton-Schulz whose result one rank computes and shares (distributed_ns): the half-Gram is safe there."""
+
+    def __enter__(self):
+        _HALF_GRAM_PAUSED.owner = getattr(_HALF_GRAM_PAUSED, "owner", 0) + 1
+
+    def __exit__(self, *exc):
+        _HALF_GRAM_PAUSED.owner -= 1
+
+
+def _replica_ranks():
+    """More than one rank, each running its own Newton-Schulz (DDP replicas unless distributed_ns owns it). A
+    rank-local cuBLAS fallback (out of memory, compile failure) or a card outside the table on one rank would give
+    replicas bitwise different updates of the same reduced gradient, and they would drift apart: replicas take
+    cuBLAS on every rank."""
+    if getattr(_HALF_GRAM_PAUSED, "owner", 0):
+        return False
+    dist = getattr(torch, "distributed", None)
+    return bool(
+        dist is not None
+        and dist.is_available()
+        and dist.is_initialized()
+        and dist.get_world_size() > 1
+    )
+
+
 def _use_half_gram(Y, dtype):
     """Y: wide (stack of) matrices. Untraceable checks come after _compiling(): no graph break."""
     if dtype != torch.bfloat16 or _compiling():
@@ -215,6 +242,8 @@ def _use_half_gram(Y, dtype):
     if _capturing(Y.device):
         return False  # autotuning cannot run inside a CUDA graph capture: cuBLAS there
     if mode != "force":
+        if _replica_ranks():
+            return False
         rows = _half_gram_rows(Y.device)
         if rows is None or Y.size(-2) < rows:
             return False
@@ -222,17 +251,19 @@ def _use_half_gram(Y, dtype):
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
-    """None (box[0] handed back, kernel off for this process) if its first iteration fails, out of memory
-    included (a cold autotune allocates a 256 MiB flush cuBLAS never needs); later out of memory propagates."""
+    """None (box[0] handed back) if its first iteration fails: a compile / launch failure turns the kernel off for
+    this process; out of memory (a cold autotune allocates a 256 MiB flush cuBLAS never needs) falls back for
+    this call only. Out of memory after the input is consumed propagates."""
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
     except torch.cuda.OutOfMemoryError as exc:
         if not box:
             raise
-        _HALF_GRAM_BROKEN.append(repr(exc))
-        print(
-            f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); using cuBLAS from now on."
-        )
+        if not _HALF_GRAM_OOM_SEEN:
+            _HALF_GRAM_OOM_SEEN.append(repr(exc))
+            print(
+                f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); cuBLAS for this step."
+            )
         return None
     except Exception as exc:
         if not box:
@@ -1102,7 +1133,10 @@ class UnslothMuon(torch.optim.Optimizer):
         device, dtype = chunks[0][4], chunks[0][5]
         pending = None
         for k in range(max(len(o) for o in owned)):
-            O = self._ns_chunk(chunks[owned[rank][k]], ns) if k < len(owned[rank]) else None
+            O = None
+            if k < len(owned[rank]):
+                with _single_owner_newton_schulz():
+                    O = self._ns_chunk(chunks[owned[rank][k]], ns)
             if pending is not None:
                 self._ns_receive(pending, chunks, owned, apply)
                 pending = None
