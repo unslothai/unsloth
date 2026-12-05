@@ -4226,6 +4226,7 @@ export const ja = {
       advancedSettings: "詳細設定",
       defaultAdvancedSettings: "デフォルト",
       nonDefaultAdvancedSettings: "デフォルト以外の設定: {count} 件",
+      ggufQuant: "GGUF の量子化",
     },
     datasetPicker: {
       noun: "データセット",

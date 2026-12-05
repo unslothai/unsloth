@@ -4589,6 +4589,7 @@ export const uk = {
       advancedSettings: "Розширені налаштування",
       defaultAdvancedSettings: "Стандартні",
       nonDefaultAdvancedSettings: "Змінено: {count}",
+      ggufQuant: "Квантування GGUF",
     },
     datasetPicker: {
       noun: "набори даних",

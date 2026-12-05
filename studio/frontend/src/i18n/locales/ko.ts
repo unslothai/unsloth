@@ -4247,6 +4247,7 @@ export const ko = {
       advancedSettings: "고급 설정",
       defaultAdvancedSettings: "기본값",
       nonDefaultAdvancedSettings: "기본값이 아닌 설정 {count}개",
+      ggufQuant: "GGUF 양자화",
     },
     datasetPicker: {
       noun: "데이터셋",

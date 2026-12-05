@@ -4338,6 +4338,7 @@ export const he = {
       advancedSettings: "הגדרות מתקדמות",
       defaultAdvancedSettings: "ברירות מחדל",
       nonDefaultAdvancedSettings: "{count} שאינם ברירת מחדל",
+      ggufQuant: "קוונטיזציה של GGUF",
     },
     datasetPicker: {
       noun: "מערכי נתונים",

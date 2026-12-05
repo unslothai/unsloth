@@ -4305,6 +4305,7 @@ export const it = {
       advancedSettings: "Impostazioni avanzate",
       defaultAdvancedSettings: "Predefinite",
       nonDefaultAdvancedSettings: "{count} non predefinite",
+      ggufQuant: "Quantizzazione GGUF",
     },
     datasetPicker: {
       noun: "dataset",
