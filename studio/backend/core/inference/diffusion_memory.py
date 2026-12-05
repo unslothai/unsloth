@@ -6434,8 +6434,12 @@ def _drop_background_restore(pipe: Any, timeout: Optional[float]) -> None:
 
 def defer_resident_restore(pipe: Any, restore: Optional[Callable[[], None]]) -> bool:
     """Hold ``restore`` (an oversized request's ``release_resident_groups``) on ``pipe`` instead of running it, for a
-    placement sized from the denoise phase. True when held; False: the caller restores now."""
-    if restore is None or not _phase_placement(pipe):
+    placement sized from the denoise phase, or encoder groups whose pinned host copies re-pin at the next request's
+    guard (off the oversized request's own time). True when held; False: the caller restores now."""
+    if restore is None or not (
+        _phase_placement(pipe)
+        or (keep_resident_encoder_pins_enabled() and restore_reads_pinned_copies(restore))
+    ):
         return False
     try:
         held = getattr(pipe, DEFERRED_RESTORE_ATTR, None)
@@ -8499,6 +8503,193 @@ def finish_encoder_pins_at_load(pipe: Any, logger: Any = None) -> float:
 # "0": an image load pins (and keeps) the host copy of every text-encoder offload group, resident ones too.
 RESIDENT_HOST_DROP_ENV = "UNSLOTH_DIFFUSION_DROP_RESIDENT_HOST_COPY"
 _HOST_DROPPED_ATTR = "_unsloth_host_dropped"
+# "0": no idle-time pinned copy of a resident text encoder (a release copies it back from the card first, and the
+# restore runs at the end of the oversized request, as before).
+KEEP_RESIDENT_ENCODER_PINS_ENV = "UNSLOTH_DIFFUSION_KEEP_RESIDENT_ENCODER_PINS"
+_PINNED_COPY_ATTR = "_unsloth_pinned_host_copy"
+_BG_HOST_COPY_ATTR = "_unsloth_bg_host_copy"
+_BG_HOST_COPY_CHUNK_MIB = 256
+
+
+class _BackgroundHostCopy:
+    """Pinned host copies of a resident text encoder's dropped groups, built chunk by chunk while no request runs (the
+    generation lock free and quiet for ``_BG_RESTORE_QUIET_S``, held per chunk), each chunk only while the pin budget
+    still holds it. Until it finishes, a release copies the rest back from the card as before."""
+
+    def __init__(
+        self, pipe: Any, modules: list, lock: Any, busy: Callable[[], bool], logger: Any
+    ) -> None:
+        import threading
+        import weakref
+
+        self.pipe = weakref.ref(pipe)
+        self.modules = modules
+        self.lock = lock
+        self.busy = busy
+        self.logger = logger
+        self.stop = threading.Event()
+        self.copied = 0
+        self.cuda_index: Optional[int] = None
+        try:
+            import torch
+            if torch.cuda.is_available():
+                self.cuda_index = torch.cuda.current_device()
+        except Exception:  # noqa: BLE001
+            self.cuda_index = None
+        self.thread = threading.Thread(target = self._run, name = "unsloth-te-host-copy", daemon = True)
+
+    def _next_chunk(self) -> list:
+        left = _BG_HOST_COPY_CHUNK_MIB << 20
+        chunk: list = []
+        for module in self.modules:
+            for group in _offload_groups(module) or []:
+                if not getattr(group, "_unsloth_resident", False) or not getattr(
+                    group, _HOST_DROPPED_ATTR, None
+                ):
+                    continue
+                chunk.append(group)
+                left -= int(getattr(group, "_unsloth_resident_bytes", 0) or 0)
+                if left <= 0:
+                    return chunk
+        return chunk
+
+    def _chunk(self) -> bool:
+        chunk = self._next_chunk()
+        if not chunk:
+            return False
+        need = sum(int(getattr(g, "_unsloth_resident_bytes", 0) or 0) for g in chunk) >> 20
+        budget = None if _pinned_memory_capped() else _pin_budget_mib()
+        if budget is None or need > budget:
+            self.stop.set()
+            if self.logger is not None:
+                self.logger.info(
+                    "diffusion.memory: idle-time pinned copy of the resident text encoder stopped at %.1f GiB "
+                    "(pin budget %s MiB)",
+                    self.copied / 2**30,
+                    budget,
+                )
+            return False
+        from .diffusion_cuda_graph import hold_off_capture
+
+        with hold_off_capture() as clear:
+            if not clear:
+                return True  # a capture is recording: retry on the next quiet spell
+            self.copied += rebuild_dropped_host_copies(chunk)
+        if not all(getattr(g, _PINNED_COPY_ATTR, False) for g in chunk):
+            self.stop.set()  # the pin was refused: a pageable copy still frees the release, stop pinning more
+            return False
+        return True
+
+    def _run(self) -> None:
+        import time
+        quiet_since: Optional[float] = None
+        try:
+            if self.cuda_index is not None:
+                import torch
+                torch.cuda.set_device(self.cuda_index)
+            while not self.stop.is_set() and self.pipe() is not None and self._next_chunk():
+                if self.busy() or self.lock.locked():
+                    quiet_since = None
+                    time.sleep(_BG_RESTORE_POLL_S)
+                    continue
+                now = time.monotonic()
+                if quiet_since is None:
+                    quiet_since = now
+                if now - quiet_since < _BG_RESTORE_QUIET_S:
+                    time.sleep(_BG_RESTORE_POLL_S)
+                    continue
+                if not self.lock.acquire(blocking = False):
+                    quiet_since = None
+                    continue
+                try:
+                    if self.stop.is_set() or self.busy():
+                        continue
+                    self._chunk()
+                finally:
+                    self.lock.release()
+            if not self.stop.is_set() and self.logger is not None and self.copied:
+                self.logger.info(
+                    "diffusion.memory: pinned a %.1f GiB host copy of the resident text encoder between requests",
+                    self.copied / 2**30,
+                )
+        except Exception as exc:  # noqa: BLE001 - releases keep copying back from the card
+            if self.logger is not None:
+                self.logger.warning("diffusion.memory: idle-time host copy stopped: %s", exc)
+
+
+def start_host_copy_build(
+    pipe: Any,
+    *,
+    lock: Any,
+    busy: Callable[[], bool],
+    logger: Any = None,
+) -> bool:
+    """Start (once per load) the idle-time pinned copy of resident text-encoder groups the load dropped; True if started."""
+    if (
+        not keep_resident_encoder_pins_enabled()
+        or getattr(pipe, _BG_HOST_COPY_ATTR, None) is not None
+    ):
+        return False
+    try:
+        modules = [
+            m
+            for name, m in (getattr(pipe, "components", {}) or {}).items()
+            if str(name).startswith("text_encoder") and getattr(m, "_unsloth_idle_host_copy", False)
+        ]
+        if not modules:
+            return False
+        job = _BackgroundHostCopy(pipe, modules, lock, busy, logger)
+        if not job._next_chunk():
+            return False
+        setattr(pipe, _BG_HOST_COPY_ATTR, job)
+        job.thread.start()
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def drop_host_copy_build(pipe: Any, timeout: Optional[float] = None) -> None:
+    job = getattr(pipe, _BG_HOST_COPY_ATTR, None)
+    if job is None:
+        return
+    job.stop.set()
+    job.modules = []
+    try:
+        setattr(pipe, _BG_HOST_COPY_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    if job.thread.is_alive():
+        job.thread.join(timeout)
+
+
+def keep_resident_encoder_pins_enabled() -> bool:
+    return not _env_off(KEEP_RESIDENT_ENCODER_PINS_ENV)
+
+
+def restore_reads_pinned_copies(restore: Any) -> bool:
+    """Whether every group ``restore`` re-pins is a text encoder group with a pinned host copy (cheap to re-pin later)."""
+    try:
+        import torch
+
+        parts = getattr(restore, "parts", None)
+        if not parts or not getattr(restore, "encoders_only", False):
+            return False
+        for module, ids in parts:
+            if not ids:
+                continue
+            for group in _offload_groups(module) or []:
+                if id(group) not in ids:
+                    continue
+                cpu = getattr(group, "cpu_param_dict", None)
+                if getattr(group, _HOST_DROPPED_ATTR, None) or not isinstance(cpu, dict) or not cpu:
+                    return False
+                if getattr(group, _PINNED_COPY_ATTR, False):
+                    continue
+                if not all(type(src) is torch.Tensor and src.is_pinned() for src in cpu.values()):
+                    return False
+        return True
+    except Exception:  # noqa: BLE001 - unknown: restore now
+        return False
 
 
 def _resident_host_drop_enabled() -> bool:
@@ -8636,6 +8827,7 @@ def rebuild_dropped_host_copies(groups: Iterable[Any]) -> int:
         for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
             cpu[t] = hosts[id(t)]
         setattr(member, _HOST_DROPPED_ATTR, None)
+        setattr(member, _PINNED_COPY_ATTR, slab is not None)
     return sum(int(live.nbytes) for live in lives.values())
 
 
@@ -9457,6 +9649,7 @@ def defer_late_expert_pins(
 
 def stop_background_pins(pipe: Any, timeout: Optional[float] = 30.0) -> None:
     _drop_background_restore(pipe, timeout)
+    drop_host_copy_build(pipe, timeout)
     for pinner in list(getattr(pipe, _PENDING_PINS_ATTR, None) or ()):
         try:
             pinner.stop(timeout)
@@ -10101,6 +10294,11 @@ def _apply_group_offload(
                         cap = int(encoder_left_mib) << 20
                     _defer_pinning(
                         pipe, module, onload, logger, fast = True, byte_cap = cap, lazy_resident = True
+                    )
+                    # the pin rule covers the whole encoder (what streaming it would pin): its resident groups get
+                    # a pinned host copy on idle time after the load (start_host_copy_build), never during it
+                    module._unsloth_idle_host_copy = bool(
+                        whole and keep_resident_encoder_pins_enabled()
                     )
                     if not whole:
                         encoder_left_mib = max(0, encoder_left_mib - _module_registered_mib(module))

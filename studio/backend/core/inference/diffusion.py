@@ -310,6 +310,7 @@ from .diffusion_memory import (
     chained_restore,
     defer_resident_restore,
     restore_in_background,
+    start_host_copy_build,
     pause_background_restore,
     take_background_restore,
     te_yields_to_edit,
@@ -19542,6 +19543,14 @@ class DiffusionBackend:
                             restore_resident()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
+                if state is not None and not kick_bg:
+                    # after a render, never during the load: the resident encoder's pinned host copy on idle time
+                    start_host_copy_build(
+                        state.pipe,
+                        lock = self._generate_lock,
+                        busy = self._te_restore_busy,
+                        logger = logger,
+                    )
                 if kick_bg and bg is not None:
                     try:
                         bg.kick()
