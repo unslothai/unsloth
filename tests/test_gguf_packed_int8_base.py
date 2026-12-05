@@ -476,3 +476,76 @@ def test_kill_switch_set_after_import(monkeypatch, fake):
     base = _packed_linear(prepared = False)
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
     assert fake.calls == [] and "_unsloth_gguf_int8_ok" not in base.__dict__
+
+
+def test_adapter_only_load_keeps_the_codes(fake):
+    # PEFT loads adapters with strict = False: the packed base is not written, so its codes still hold.
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    codes = m.__dict__["_unsloth_gguf_int8_codes"]
+    m.load_state_dict({}, strict = False)
+    assert m.__dict__["_unsloth_gguf_int8_codes"] is codes and fake.calls == ["quantize"]
+
+
+def test_reload_onto_a_refused_weight_runs_packed(monkeypatch, fake):
+    src, dst = _packed_linear(), _packed_linear()
+    dst.mxfp4_quant_state()._codes()
+    monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: "weight not on a CUDA device")
+    dst.load_state_dict(src.state_dict())
+    assert fake.calls == ["quantize"]
+    assert dst.__dict__["_unsloth_gguf_int8_ok"] is False
+    assert "_unsloth_gguf_int8_codes" not in dst.__dict__
+    assert type(dst.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_reload_oom_runs_packed(monkeypatch, fake, capsys):
+    src, dst = _packed_linear(), _packed_linear()
+    dst.mxfp4_quant_state()._codes()
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+
+    def quantize(w):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(fake, "quantize_weight", quantize)
+    dst.load_state_dict(src.state_dict())
+    assert "runs packed" in capsys.readouterr().out
+    assert dst.__dict__["_unsloth_gguf_int8_ok"] is False
+    assert type(dst.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_restore_for_inference_drops_the_codes(fake):
+    from unsloth.models import float8_training
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    float8_training.restore_fp8_lora_for_inference(model)
+    assert not {"_unsloth_gguf_int8_codes", "_unsloth_gguf_int8_ok", "_unsloth_packed_state"} & set(
+        m.__dict__
+    )
+    assert type(m.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_traced_calls_have_no_row_floor(monkeypatch):
+    # A row-count branch in traced code specializes the graph on the batch size.
+    k = _Fake()
+    monkeypatch.setattr(gp, "_int8_kernels", lambda: k)
+    m = _packed_linear()
+    st = gp.GgufInt8PackedState(m)
+    monkeypatch.setattr(gp.GgufInt8PackedState, "_codes", lambda self: (None, None))
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(gp, "_compiling", lambda: True)
+    assert st._int8(torch.randn(1, 256, dtype = torch.float16))
+
+
+def test_dgrad_accum_fallback_accumulates_in_one_addmm(fake):
+    m = _packed_linear()
+    st = m.mxfp4_quant_state()
+    g = torch.Generator().manual_seed(0)
+    dY = torch.randn(64, 256, generator = g).bfloat16()
+    delta = torch.randn(64, 256, generator = g).bfloat16()
+    w = m.dequantize_weight(torch.bfloat16)
+    # bf16 is not the stub's int8 dtype: the packed fallback, rounded once like the packed LoRA path
+    out = st.dgrad_accum(dY, m.weight_packed, delta.clone())
+    torch.testing.assert_close(out, delta.clone().addmm_(dY, w), rtol = 0, atol = 0)
+    assert fake.calls == []

@@ -829,11 +829,32 @@ class UnslothGGUFLinear(nn.Linear):
         return result
 
     def _load_from_state_dict(self, *args, **kwargs):
-        had_codes = self.__dict__.pop("_unsloth_gguf_int8_codes", None) is not None
+        codes = self.__dict__.get("_unsloth_gguf_int8_codes")
+        before = self._parameters.get("weight_packed")
+        version = _packed_version(before)
         result = super()._load_from_state_dict(*args, **kwargs)
-        if had_codes and _gguf_int8_wanted(self):
+        if codes is None:
+            return result
+        after = self._parameters.get("weight_packed")
+        if after is before and _packed_version(after) == version:
+            # An adapter-only load (PEFT) leaves the packed base as it was: the codes still hold.
+            return result
+        self.__dict__.pop("_unsloth_gguf_int8_codes", None)
+        self.__dict__.pop("_unsloth_packed_state", None)
+        if after is None or _gguf_int8_refusal(self) is not None:
+            # assign = True with a CPU / meta tensor, or a shape the kernels refuse: the packed path from here.
+            self.__dict__["_unsloth_gguf_int8_ok"] = False
+            return result
+        if _gguf_int8_wanted(self):
             # Compiled layers only read prepared codes: requantize the reloaded weight now, in eager code.
-            self.mxfp4_quant_state()._codes()
+            try:
+                self.mxfp4_quant_state()._codes()
+            except torch.cuda.OutOfMemoryError:
+                _drop_gguf_int8([self])
+                torch.cuda.empty_cache()
+                print(
+                    "Unsloth: no GPU memory to requantize a reloaded GGUF LoRA base to int8: it runs packed."
+                )
         return result
 
     def extra_repr(self):
@@ -1026,6 +1047,26 @@ def _gguf_int8_fused_bases(model):
     return ids
 
 
+def _packed_version(packed):
+    """The packed weight's version counter (None for none or an inference tensor, which has no counter)."""
+    if packed is None or packed.is_inference():
+        return None
+    return packed._version
+
+
+def drop_gguf_int8_codes(model):
+    """Free the int8 codes and forget the eligibility decision (inference: decode runs packed, and for_training
+    prepares again)."""
+    for module in model.modules():
+        if (
+            "_unsloth_gguf_int8_ok" in module.__dict__
+            or "_unsloth_gguf_int8_codes" in module.__dict__
+        ):
+            module.__dict__.pop("_unsloth_gguf_int8_codes", None)
+            module.__dict__.pop("_unsloth_gguf_int8_ok", None)
+            module.__dict__.pop("_unsloth_packed_state", None)
+
+
 def _gguf_int8_wanted(module):
     """Only layers prepare_gguf_int8 accepted (it checked the shape, device, block swap and free memory) run int8;
     a device move or densify turns a layer off until it runs again. Read only, so safe under tracing."""
@@ -1189,7 +1230,9 @@ class GgufInt8PackedState(GgufPackedState):
         codes = self.module.__dict__.get("_unsloth_gguf_int8_codes")
         packed = self.packed
         if _compiling():
-            # Traced code only reads codes made in eager code (a reload or device move replaces / drops them).
+            # Traced code only reads codes made in eager code (a reload or device move replaces / drops them). It
+            # checks identity, not the version counter: an in-place write to a frozen base outside load_state_dict
+            # is not seen there, only in eager calls.
             return None if codes is None or codes[0] is not packed else (codes[2], codes[3])
         # Inference tensors have no version counter: identity and device only.
         version = None if packed.is_inference() else packed._version
@@ -1217,7 +1260,9 @@ class GgufInt8PackedState(GgufPackedState):
         if not (
             (X.dtype is torch.float16 or (X.dtype is torch.bfloat16 and not self.fp16_only))
             and X.is_cuda
-            and X.numel() // max(X.shape[-1], 1) >= _int8_kernels()._MIN_ROWS
+            # The row floor only in eager code: traced, a row branch specializes the graph on the batch size
+            # (prepared codes are read there, and a dynamic row count stays dynamic).
+            and (_compiling() or X.numel() // max(X.shape[-1], 1) >= _int8_kernels()._MIN_ROWS)
         ):
             return False
         # make_fx / FakeTensor / vmap / forward AD keep the dispatched packed path (the int8 kernels read raw
@@ -1272,7 +1317,11 @@ class GgufInt8PackedState(GgufPackedState):
         if self._int8(dY):
             wq, ws = self._codes()
             return _int8_kernels().int8_lora_dgrad(dY, wq, ws, None, delta)
-        return delta.add_(super().matmul(dY, W.t()))
+        if _compiling():
+            return delta.add_(super().matmul(dY, W.t()))
+        # The packed LoRA path's rounding: the base product accumulates onto the LoRA term in one addmm_.
+        # dequantize(W.t()) takes a replay's kept weight like the packed matmul does.
+        return delta.addmm_(dY, self.dequantize(W.t(), dY.dtype).t())
 
     def dgrad(
         self,
