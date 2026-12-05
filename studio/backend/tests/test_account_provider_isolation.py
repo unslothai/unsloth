@@ -100,6 +100,21 @@ def test_provider_object_routes_and_saved_keys_are_private(account, other):
         assert client.get("/providers/").json()[0]["id"] == provider_id
 
 
+def test_codex_compaction_opt_in_round_trips_through_connection_settings():
+    with client_for(ALICE) as client:
+        created = client.post(
+            "/providers/", json = {"provider_type": "openai_codex", "display_name": "ChatGPT"}
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["codex_auto_compact"] is False
+        provider_id = created.json()["id"]
+        for enabled in (True, False):
+            updated = client.put(f"/providers/{provider_id}", json = {"codex_auto_compact": enabled})
+            assert updated.status_code == 200, updated.text
+            assert updated.json()["codex_auto_compact"] is enabled
+            assert client.get("/providers/").json()[0]["codex_auto_compact"] is enabled
+
+
 @pytest.mark.parametrize("account,other", [(ALICE, BOB), (BOB, ALICE)])
 def test_mcp_server_ids_are_scoped_before_session_or_tool_access(account, other, monkeypatch):
     with client_for(account) as client:

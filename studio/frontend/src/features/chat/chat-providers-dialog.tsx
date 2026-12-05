@@ -467,6 +467,7 @@ export function ChatProvidersSettings({
   >({});
   // Which model the slider edits; "" is the setting for all models.
   const [autoCompactScope, setAutoCompactScope] = useState("");
+  const [codexAutoCompactDraft, setCodexAutoCompactDraft] = useState(false);
   const [compactionModeDraft, setCompactionModeDraft] =
     useState<ProviderCompactionMode>("summary");
   const [extraHeadersDraft, setExtraHeadersDraft] = useState("");
@@ -863,6 +864,7 @@ export function ChatProvidersSettings({
     setAutoCompactPercentDraft("");
     setAutoCompactByModelDraft({});
     setAutoCompactScope("");
+    setCodexAutoCompactDraft(false);
     setCompactionModeDraft("summary");
     setExtraHeadersDraft("");
     setApiType("chat_completions");
@@ -975,6 +977,7 @@ export function ChatProvidersSettings({
     setAutoCompactPercentDraft("");
     setAutoCompactByModelDraft({});
     setAutoCompactScope("");
+    setCodexAutoCompactDraft(false);
     setCompactionModeDraft("summary");
     setExtraHeadersDraft("");
     setApiType("chat_completions");
@@ -1722,6 +1725,9 @@ export function ChatProvidersSettings({
         autoCompactPercent,
         autoCompactPercentByModel,
         ...(autoCompactPercent != null ? { autoCompactTokens: null } : {}),
+        codexAutoCompact: existing.providerType === "openai_codex"
+          ? codexAutoCompactDraft
+          : undefined,
         // null clears the column back to the default summary.
         compactionMode: supportsAutoCompactTokens
           ? (compactionModeDraft === "summary" ? null : compactionModeDraft)
@@ -1768,6 +1774,7 @@ export function ChatProvidersSettings({
         autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
           updated.auto_compact_percent_by_model,
         ),
+        codexAutoCompact: updated.codex_auto_compact === true,
         compactionMode: normalizeCompactionMode(updated.compaction_mode),
         extraHeaders: updated.extra_headers ?? extraHeaders,
         reasoningConfig: updated.provider_type === "custom"
@@ -1967,6 +1974,7 @@ export function ChatProvidersSettings({
       ),
     );
     setAutoCompactScope("");
+    setCodexAutoCompactDraft(provider.codexAutoCompact === true);
     setCompactionModeDraft(provider.compactionMode ?? "summary");
     setExtraHeadersDraft(extraHeadersToDraft(provider.extraHeaders));
     setEditingBackendProviderType(provider.backendProviderType ?? null);
@@ -2558,6 +2566,33 @@ export function ChatProvidersSettings({
               ) : null}
             </div>
           </section>
+
+          {providerType === "openai_codex" && editingProviderId ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="space-y-1">
+                <Label
+                  htmlFor="provider-codex-auto-compact"
+                  className="text-sm font-medium"
+                >
+                  Auto-compact
+                </Label>
+                <p
+                  id="provider-codex-auto-compact-help"
+                  className="text-xs text-muted-foreground"
+                >
+                  Summarize older messages as the context fills up. If a request exceeds
+                  the limit, Studio compacts the conversation and retries.
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)]"
+                id="provider-codex-auto-compact"
+                checked={codexAutoCompactDraft}
+                onCheckedChange={setCodexAutoCompactDraft}
+                aria-describedby="provider-codex-auto-compact-help"
+              />
+            </div>
+          ) : null}
 
           {supportsAutoCompactTokens ? (
             <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">

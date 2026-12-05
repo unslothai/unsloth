@@ -840,9 +840,8 @@ async def _validated_stream_response(
                         status = 401,
                         metadata = {"access_token": token},
                     )
-                terminal_quota = _is_terminal_quota(detail) or _is_terminal_quota(
-                    await _upstream_error_code(response)
-                )
+                code = await _upstream_error_code(response)
+                terminal_quota = _is_terminal_quota(detail) or _is_terminal_quota(code)
                 retryable = response.status_code in _RETRYABLE_STATUSES and not terminal_quota
                 if retryable and attempt < _MAX_TRANSIENT_RETRIES:
                     await _retry_pause(_retry_delay_seconds(response, attempt), cancel_event)
@@ -856,6 +855,8 @@ async def _validated_stream_response(
                         status = 429,
                         metadata = _quota_metadata(response, terminal = terminal_quota),
                     )
+                if code == "context_length_exceeded":
+                    detail = f"{code}: {detail}" if detail else code
                 suffix = f" {detail}" if detail else ""
                 raise CodexTransportError(
                     f"ChatGPT Codex request failed ({response.status_code}).{suffix}",

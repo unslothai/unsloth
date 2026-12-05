@@ -3340,7 +3340,11 @@ export function ChatPage({
     );
   }, [activeExternalProviderType, inferenceCheckpoint]);
   const cloudCompactAt =
-    isExternalModel && autoCompactEnabled && activeExternalProviderType !== "openai_codex"
+    isExternalModel && (
+      activeExternalProviderType === "openai_codex"
+        ? activeExternalProvider?.codexAutoCompact === true
+        : autoCompactEnabled
+    )
       ? cloudCompactionTrigger({
           contextLength: cloudContextWindow,
           autoCompactTokens: activeExternalProvider?.autoCompactTokens,

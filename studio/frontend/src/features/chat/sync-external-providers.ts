@@ -368,6 +368,7 @@ export async function syncExternalProvidersFromBackend(
         autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
           config.auto_compact_percent_by_model,
         ),
+        codexAutoCompact: config.codex_auto_compact === true,
         compactionMode: normalizeCompactionMode(config.compaction_mode),
         extraHeaders: extraHeadersFromSaved(config.extra_headers),
         reasoningConfig:

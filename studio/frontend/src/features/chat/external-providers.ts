@@ -43,6 +43,7 @@ export interface ExternalProviderConfig {
   /** Percent of the model's window; replaces autoCompactTokens. */
   autoCompactPercent?: number;
   autoCompactPercentByModel?: Record<string, number>;
+  codexAutoCompact?: boolean;
   compactionMode?: ProviderCompactionMode;
   extraHeaders?: Record<string, string>;
 
@@ -803,6 +804,7 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
     autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
       raw.autoCompactPercentByModel,
     ),
+    codexAutoCompact: raw.codexAutoCompact === true,
     compactionMode: normalizeCompactionMode(raw.compactionMode),
     extraHeaders: extraHeadersFromSaved(raw.extraHeaders),
     enablePromptCaching: supportsProviderPromptCaching(providerType)
