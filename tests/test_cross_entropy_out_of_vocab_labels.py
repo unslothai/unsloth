@@ -17,6 +17,13 @@ from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tes
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.int16, torch.int32, torch.int64])
+def test_narrow_label_dtypes_compare_without_wrapping(dtype):
+    from unsloth.kernels import cross_entropy_loss as ce
+    vocab = 256 if dtype == torch.uint8 else 65536
+    ce._check_ce_labels(torch.tensor([0, 10], dtype = dtype), vocab)  # valid: no error
+
+
 @pytest.mark.parametrize("bad", [64, 64 + 7, -1, -101])
 def test_check_rejects_out_of_vocab_labels_on_cpu_tensors(bad):
     from unsloth.kernels import cross_entropy_loss as ce
@@ -35,6 +42,7 @@ _CHILD = textwrap.dedent(
     sys.path.insert(0, {root!r})
     from unsloth.kernels import cross_entropy_loss as ce
     assert ce.__file__.startswith({root!r}), ce.__file__
+    print("SETUP_OK", flush = True)
     vocab = {vocab}
     for label in {labels!r}:
         torch.manual_seed(0)
@@ -73,7 +81,11 @@ def _bad_labels(vocab):
 def test_out_of_vocab_label_fires_the_device_assert(vocab, which):
     # A device-side assert poisons the CUDA context: one process per bad label.
     bad = _child(vocab, [_bad_labels(vocab)[which]])
-    assert bad.returncode != 0 and "LOSS" not in bad.stdout, (bad.stdout, bad.stderr[-2000:])
+    assert bad.returncode != 0 and "SETUP_OK" in bad.stdout and "LOSS" not in bad.stdout, (
+        bad.stdout,
+        bad.stderr[-2000:],
+    )
+    assert "out of bounds" in bad.stderr or "device-side assert" in bad.stderr, bad.stderr[-2000:]
 
 
 @pytest.mark.gpu

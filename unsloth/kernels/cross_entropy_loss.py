@@ -400,6 +400,8 @@ _ASSERT_ASYNC_MSG = "msg" in torch.ops.aten._assert_async.overloads()
 
 
 def _check_ce_labels(labels, vocab_size):
+    if labels.dtype not in (torch.int32, torch.int64):
+        labels = labels.long()  # uint8 / int16 labels: compare without wrapping vocab_size
     bad = (labels != -100) & ((labels < 0) | (labels >= vocab_size))
     ok = torch.logical_not(bad.any())
     if _ASSERT_ASYNC_MSG:
