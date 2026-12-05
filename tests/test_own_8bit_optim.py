@@ -29,6 +29,18 @@ class _Kernels:
             raise self.fail
         self.calls.append(("32bit", args))
 
+    def __getattr__(self, name):
+        # lion_8bit_blockwise_step, lion_32bit_step, ademamix_8bit_blockwise_step, ademamix_32bit_step
+        if not name.endswith("_step") or name.startswith("_"):
+            raise AttributeError(name)
+
+        def step(*args):
+            if self.fail is not None:
+                raise self.fail
+            self.calls.append((name[: -len("_step")], args))
+
+        return step
+
 
 class Adam8bitUnsupported(ValueError):
     pass
@@ -100,13 +112,36 @@ def env(monkeypatch):
         _is_rocm_torch = lambda torch: False,
     )
     monkeypatch.setattr(own, "_stand_in", lambda: stand_in)
+    families = []
+
+    def kernels_for(
+        p,
+        g,
+        tensors,
+        family = "adam",
+    ):
+        families.append(family)
+        on = own.own_8bit_enabled() if family == "adam" else own.own_8bit_enabled(family)
+        return kernels if on else None
+
+    monkeypatch.setattr(own, "_kernels_for", kernels_for)
+    lion_decay = {"decoupled": True}
     monkeypatch.setattr(
-        own, "_kernels_for", lambda p, g, tensors: kernels if own.own_8bit_enabled() else None
+        own, "_lion_decoupled", lambda device: lion_decay["decoupled"], raising = False
     )
     monkeypatch.delenv("UNSLOTH_OWN_8BIT_OPTIM", raising = False)
     assert own.patch_bitsandbytes_optimizers() is True
     assert own.patch_bitsandbytes_optimizers() is False
-    return types.SimpleNamespace(own = own, F = F, opt = opt, calls = calls, kernels = kernels, multi = multi)
+    return types.SimpleNamespace(
+        own = own,
+        F = F,
+        opt = opt,
+        calls = calls,
+        kernels = kernels,
+        multi = multi,
+        families = families,
+        lion_decay = lion_decay,
+    )
 
 
 def _operands(n = 300, eight = True):
@@ -166,14 +201,142 @@ def test_adam_32bit_routed_and_unorm_kept_on_bnb(env):
 
 @pytest.mark.parametrize(
     "name, kwargs",
-    [("lion", {}), ("ademamix", {}), ("adam", {"skip_zeros": True})],
-)
+    [("momentum", {}), ("rmsprop", {}), ("adagrad", {}), ("lamb", {}), ("lars", {}), ("adam", {"skip_zeros": True}),
+     ("lion", {"skip_zeros": True}), ("ademamix", {"skip_zeros": True})],
+)  # fmt: skip
 def test_other_optimizers_and_options_stay_on_bnb(env, name, kwargs):
     p, g, (s1, s2, q1, q2, a1, a2) = _operands()
     env.F.optimizer_update_8bit_blockwise(
         name, g, p, s1, s2, 0.9, 0.99, 0.0, 0.0, 1e-8, 1, 1e-3, q1, q2, a1, a2, **kwargs
     )
     assert env.calls == [("bnb8", name)] and env.kernels.calls == []
+    p, g, (s1, s2) = _operands(eight = False)
+    env.F.optimizer_update_32bit(name, g, p, s1, 0.9, 1e-8, 1, 1e-3, s2, 0.99, **kwargs)
+    assert env.calls[-1] == ("bnb32", name) and env.kernels.calls == []
+
+
+def test_lion_routed_with_bnb_argument_order(env):
+    # bitsandbytes' Optimizer1State.update_step: state2 / qmap2 / absmax2 None, beta3 / alpha 0
+    p, g, (s1, _, q1, _, a1, _) = _operands()
+    env.F.optimizer_update_8bit_blockwise(
+        "lion", g, p, s1, None, 0.9, 0.99, 0.0, 0.0, 1e-8, 4, torch.tensor(1e-4), q1, None, a1, None, 0.1,
+        gnorm_scale = 1.0,
+    )  # fmt: skip
+    p32, g32, (s32, _) = _operands(eight = False)
+    env.F.optimizer_update_32bit(
+        "lion",
+        g32,
+        p32,
+        s32,
+        0.9,
+        1e-8,
+        4,
+        1e-4,
+        None,
+        0.99,
+        0.0,
+        0.0,
+        0.1,
+        1.0,
+        None,
+        max_unorm = 0.0,
+    )
+    assert env.calls == []
+    (k8, args8), (k32, args32) = env.kernels.calls
+    assert k8 == "lion_8bit_blockwise" and k32 == "lion_32bit"
+    assert args8[0] is p and args8[1] is g and args8[2] is s1 and args8[3] is q1 and args8[4] is a1
+    assert args8[5:] == (4, pytest.approx(1e-4), 0.9, 0.99, 0.1, 1.0)
+    assert args32[0] is p32 and args32[2] is s32 and args32[3:] == (4, 1e-4, 0.9, 0.99, 0.1, 1.0)
+    assert env.own.ROUTED["lion_8bit"] == 1 and env.own.ROUTED["lion_32bit"] == 1
+    assert env.own.ROUTED["8bit"] == 0 and set(env.families) == {"lion"}
+
+
+def test_lion_32bit_l2_decay_stays_on_bnb(env):
+    # bitsandbytes <= 0.49 adds wd * p to the gradient in its 32-bit Lion: with weight decay its own kernel runs
+    env.lion_decay["decoupled"] = False
+    p, g, (s1, _) = _operands(eight = False)
+    env.F.optimizer_update_32bit(
+        "lion", g, p, s1, 0.9, 1e-8, 4, 1e-4, None, 0.99, 0.0, 0.0, 0.1, 1.0
+    )
+    assert env.calls == [("bnb32", "lion")] and env.kernels.calls == []
+    env.F.optimizer_update_32bit(
+        "lion", g, p, s1, 0.9, 1e-8, 4, 1e-4, None, 0.99, 0.0, 0.0, 0.0, 1.0
+    )
+    assert env.kernels.calls[-1][0] == "lion_32bit"
+
+
+def test_ademamix_routed_with_bnb_argument_order(env):
+    n = 512
+    p, g = torch.zeros(n), torch.ones(n)
+    s1, s2 = torch.zeros(2, n, dtype = torch.uint8), torch.zeros(n, dtype = torch.uint8)
+    q1, q2, a1, a2 = torch.zeros(256), torch.zeros(256), torch.zeros(2, 2), torch.zeros(2)
+    env.F.optimizer_update_8bit_blockwise(
+        "ademamix", g, p, s1, s2, 0.9, 0.999, 0.9999, 5.0, 1e-8, 3, 1e-3, q1, q2, a1, a2, 0.01,
+        gnorm_scale = 1.0,
+    )  # fmt: skip
+    t1, t2 = torch.zeros(2, n), torch.zeros(n)
+    env.F.optimizer_update_32bit(
+        "ademamix", g, p, t1, 0.9, 1e-8, 3, 1e-3, t2, 0.999, 0.9999, 5.0, 0.01, gnorm_scale = 1.0
+    )
+    assert env.calls == []
+    (k8, args8), (k32, args32) = env.kernels.calls
+    assert k8 == "ademamix_8bit_blockwise" and k32 == "ademamix_32bit"
+    assert all(x is y for x, y in zip(args8[:8], (p, g, s1, s2, q1, q2, a1, a2)))
+    assert args8[8:] == (3, 1e-3, 0.9, 0.999, 0.9999, 5.0, 1e-8, 0.01, 1.0)
+    assert args32[2] is t1 and args32[3] is t2
+    assert args32[4:] == (3, 1e-3, 0.9, 0.999, 0.9999, 5.0, 1e-8, 0.01, 1.0)
+    assert env.own.ROUTED["ademamix_8bit"] == 1 and env.own.ROUTED["ademamix_32bit"] == 1
+
+
+def test_ademamix_8bit_block_tail_stays_on_bnb(env):
+    # n % 256 != 0: bitsandbytes' slow-EMA absmax slots differ from Unsloth's, so the weight keeps one layout
+    n = 300
+    p, g = torch.zeros(n), torch.ones(n)
+    s1, s2 = torch.zeros(2, n, dtype = torch.uint8), torch.zeros(n, dtype = torch.uint8)
+    q1, q2, a1, a2 = torch.zeros(256), torch.zeros(256), torch.zeros(2, 2), torch.zeros(2)
+    env.F.optimizer_update_8bit_blockwise(
+        "ademamix", g, p, s1, s2, 0.9, 0.999, 0.9999, 5.0, 1e-8, 3, 1e-3, q1, q2, a1, a2, 0.01
+    )
+    assert env.calls == [("bnb8", "ademamix")] and env.kernels.calls == []
+    # 32-bit state has no absmax: any size is routed
+    env.F.optimizer_update_32bit(
+        "ademamix", g, p, torch.zeros(2, n), 0.9, 1e-8, 3, 1e-3, torch.zeros(n), 0.999, 0.9999, 5.0
+    )
+    assert env.kernels.calls[-1][0] == "ademamix_32bit"
+
+
+@pytest.mark.parametrize(
+    "value, routed",
+    [("0", set()), ("1", {"adam", "lion", "ademamix"}), ("adam", {"adam"}),
+     ("lion, ademamix", {"lion", "ademamix"}), ("off", set()), ("Lion", {"lion"})],
+)  # fmt: skip
+def test_per_family_switch(env, monkeypatch, value, routed):
+    monkeypatch.setenv("UNSLOTH_OWN_8BIT_OPTIM", value)
+    p, g, (s1, s2, q1, q2, a1, a2) = _operands(n = 512)
+    env.F.optimizer_update_8bit_blockwise(
+        "adam", g, p, s1, s2, 0.9, 0.99, 0.0, 0.0, 1e-8, 1, 1e-3, q1, q2, a1, a2
+    )
+    env.F.optimizer_update_8bit_blockwise(
+        "lion", g, p, s1, None, 0.9, 0.99, 0.0, 0.0, 1e-8, 1, 1e-3, q1, None, a1, None
+    )
+    env.F.optimizer_update_32bit(
+        "ademamix",
+        g,
+        p,
+        torch.zeros(2, 512),
+        0.9,
+        1e-8,
+        1,
+        1e-3,
+        torch.zeros(512),
+        0.99,
+        0.999,
+        5.0,
+    )
+    names = {"adam" if k in ("8bit", "32bit") else k.split("_")[0] for k, _ in env.kernels.calls}
+    assert names == routed
+    assert {name for _, name in env.calls} == {"adam", "lion", "ademamix"} - routed
+    assert env.own.own_8bit_enabled("adam") == ("adam" in routed)
 
 
 def test_kill_switch_read_per_call(env, monkeypatch):
@@ -263,3 +426,15 @@ def test_step_routing_survives_a_later_optimizer8bit_step_replacement(env):
     two.is_paged = True
     two.step()
     assert replaced == ["Optimizer2State"]
+
+
+def test_lion_decay_probe_waits_while_tracing(monkeypatch):
+    spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_lion_probe", PATH)
+    own = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(own)
+    monkeypatch.setattr(
+        own, "_native_32bit", lambda: lambda *a, **k: pytest.fail("probe ran while tracing")
+    )
+    monkeypatch.setattr(own, "_tracing", lambda: True)
+    assert own._installed_lion_decay("cuda") == "retry"
+    assert own._lion_decoupled("cuda") is False and own._LION_DECAY == []
