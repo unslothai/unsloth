@@ -14121,6 +14121,8 @@ class DiffusionBackend:
                                 )
                                 if plan.estimates.get("measured_reference_reserve_mib")
                                 else None,
+                                # MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX
+                                plan.estimates.get("measured_small_host_dense", False),
                             )
                             setattr(pipe, DECODE_LEND_ATTR, decode_lend_from_plan(plan))
 
