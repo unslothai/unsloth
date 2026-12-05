@@ -41,8 +41,8 @@ logger = logging.getLogger(__name__)
 def stock_quantized_linear(module) -> bool:
     """Whether ``module`` is MLX's QuantizedLinear over its stock packed tensors.
 
-    Unsloth patch: unsloth-zoo's generation scopes (M5 NAX small-row and dense
-    prefill matmuls) swap a QuantizedLinear's class for a subclass of their own
+    Unsloth patch: unsloth-zoo's generation scopes (NAX small-row and dense
+    prefill matmuls, on GPUs with NAX) swap a QuantizedLinear's class for a subclass of their own
     for the length of a generation. Such a subclass only reroutes the call over
     the same weight, scales and biases, which the fused kernels read directly,
     so it qualifies; any other subclass does not.

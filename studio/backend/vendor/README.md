@@ -147,7 +147,7 @@ pinned diffusers carries them. To move to a newer PR commit, copy the two files 
 
 It is oMLX's Qwen4 (qwen4_moe / qwen4_exp) text model with Metal kernels for the hyper-connection inputs and the
 dense attention rows (`hc_fused.py`, `attn_fused.py`, `hc_projection.py`), gathered QSA attention (`qsa_fast.py`),
-M5 tensor-unit (NAX) prefill kernels (`qsa_nax.py`, `hc_prefill_nax.py`), compiled hyper-connection decode, the
+tensor-unit (NAX) prefill kernels for GPUs that have NAX (`qsa_nax.py`, `hc_prefill_nax.py`), compiled hyper-connection decode, the
 packed device-side n-gram (PLE) table, and the Lightning MTP head (`Qwen4ExpMTPModule`). Every kernel runs only where
 oMLX's own checks allow it (Metal device, GPU class, NAX detection) and falls back to plain MLX ops per call.
 
@@ -179,7 +179,7 @@ under speculation.
 
 `omlx_qwen4_exp/hc_projection.py` gains `stock_quantized_linear`, which `hc_fused._quantized_ok` and
 `compatible_projections` use in place of `type(projection) is nn.QuantizedLinear`. Studio holds unsloth-zoo's
-generation scopes around every request, and on an M5 its NAX small-row scope (like its dense prefill scope) swaps
+generation scopes around every request, and on GPUs with NAX its NAX small-row scope (like its dense prefill scope) swaps
 each eligible QuantizedLinear's class for a subclass of its own until the request ends. The exact type check then
 refused the hyper-connection projections, so Studio decoded on the canonical path while plain mlx-vlm took the fused
 kernels. The check accepts only those `unsloth_zoo.*` subclasses, which reroute the call over the same packed tensors

@@ -288,7 +288,7 @@ def _zoo_generation_classes():
 
 
 def test_fused_kernels_keep_zoo_generation_scope_projections(monkeypatch):
-    """Studio holds unsloth-zoo's generation scopes around every request, and on an M5 its NAX scope swaps each
+    """Studio holds unsloth-zoo's generation scopes around every request, and on GPUs with NAX its NAX scope swaps each
     eligible QuantizedLinear's class for its own subclass until the request ends. The fused hyper-connection layout
     check (and the exact hybrid projection) must still take those projections, or Studio decodes on the canonical
     path while plain mlx-vlm runs the kernels."""

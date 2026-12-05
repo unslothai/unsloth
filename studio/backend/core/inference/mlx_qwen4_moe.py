@@ -446,7 +446,7 @@ def _patch_vlm_sanitize(model_cls) -> None:
 
 
 # oMLX's fused Qwen4 runtime (Metal hyper-connection / attention kernels, compiled decode, packed n-gram table,
-# NAX prefill on M5), vendored under studio/backend/vendor/omlx_qwen4_exp and served as mlx_vlm.models.qwen4_exp.
+# NAX prefill where the GPU has NAX), vendored under studio/backend/vendor/omlx_qwen4_exp and served as mlx_vlm.models.qwen4_exp.
 FUSED_ENV = "UNSLOTH_MLX_QWEN4_FUSED"
 _VLM_PACKAGE = "mlx_vlm.models.qwen4_exp"
 _FUSED_DIR = Path(__file__).resolve().parents[2] / "vendor" / "omlx_qwen4_exp"

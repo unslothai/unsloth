@@ -16,7 +16,7 @@
     "omlx_qwen4_exp/config.py": "e388b50803d06ec368a328fd77113d7a6e5c4f2bb71f8554d161521c075df412",
     "omlx_qwen4_exp/hc_fused.py": "5a3b086ce57cfa1ef6b9f1f3619711fa2d365de4da892ac0dcd5b9a0f4d54bf9",
     "omlx_qwen4_exp/hc_prefill_nax.py": "5fc67bb0db887375991c8a6188523ff7e50eeae825c16393a59c6868af35a5a9",
-    "omlx_qwen4_exp/hc_projection.py": "85c3060375496967929cb26a346cdd83b5a39da554d7918c17aaf6b1bfa63aa0",
+    "omlx_qwen4_exp/hc_projection.py": "2e1e3349af89c1fbbe04a23746c5733418a9d9024106d911eba8f8390349920e",
     "omlx_qwen4_exp/language.py": "3c6139db7aa734567c544d258b79d48f4b91f2ac612dc7883fcff35cef777742",
     "omlx_qwen4_exp/qsa_fast.py": "99d533d932f1950d55e2de5bf647fc2bb768acf32a531793ac65b473d1c2afb5",
     "omlx_qwen4_exp/qsa_nax.py": "e0978c3795213ddba9d14d47488a5642bc2dd2e028be69fe0427c5265de5f902",
