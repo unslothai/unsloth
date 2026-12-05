@@ -47,6 +47,69 @@ class _fp16_accumulation:
             torch.backends.cuda.matmul.allow_fp16_accumulation = self.restore
 
 
+# Symmetric ("half") Gram Newton-Schulz (optimizers/muon_half_gram.py): only on card classes where it measured faster
+# than cuBLAS, for bfloat16 matrices whose short side is at least the value here. Measured (bf16 NS5 wall, Triton vs
+# cuBLAS; Qwen3-1.7B full FT step): A100 sm80 2048x2048 1.48x, 2048x6144 1.11x, 1024x2048 0.47x, step +6.6%; L4 sm89
+# 2048x2048 1.38x, 2048x6144 1.10x, 1024x2048 0.81x, step +10.6%. Every other card (T4 has no bf16, Hopper / Blackwell
+# / consumer Ampere / ROCm unmeasured) keeps cuBLAS. UNSLOTH_MUON_HALF_GRAM=0 turns it off; =force uses it for every
+# bfloat16 CUDA matrix (tests, measuring a new card).
+_HALF_GRAM_MIN_ROWS = {(8, 0): 2048, (8, 9): 2048}
+_HALF_GRAM_ENV = "UNSLOTH_MUON_HALF_GRAM"
+_HALF_GRAM_CALLS = {"triton": 0}
+_HALF_GRAM_BROKEN = []
+
+
+def _half_gram_kernel():
+    if _HALF_GRAM_BROKEN:
+        return None
+    try:
+        if __package__:
+            from . import muon_half_gram
+        else:  # loaded by path (tests): the sibling file by path too
+            import importlib.util
+            import sys
+
+            muon_half_gram = sys.modules.get("_unsloth_muon_half_gram")
+            if muon_half_gram is None:
+                path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "muon_half_gram.py")
+                spec = importlib.util.spec_from_file_location("_unsloth_muon_half_gram", path)
+                muon_half_gram = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(muon_half_gram)
+                sys.modules["_unsloth_muon_half_gram"] = muon_half_gram
+    except Exception as exc:  # no Triton: cuBLAS
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        return None
+    return muon_half_gram
+
+
+def _use_half_gram(Y, dtype):
+    """Y: the (stack of) wide matrices about to be iterated (short side = Y.size(-2))."""
+    mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
+    if mode in ("0", "false", "no", "off") or dtype != torch.bfloat16 or Y.dtype != torch.bfloat16:
+        return False
+    if Y.device.type != "cuda" or torch.version.hip is not None:
+        return False
+    if torch.cuda.is_current_stream_capturing():
+        return False  # autotuning and the tile table cannot run inside a CUDA graph capture: cuBLAS there
+    if mode != "force":
+        rows = _HALF_GRAM_MIN_ROWS.get(torch.cuda.get_device_capability(Y.device))
+        if rows is None or Y.size(-2) < rows:
+            return False
+    return _half_gram_kernel() is not None
+
+
+def _half_gram_ns(Y, ns_coefficients, ns_steps):
+    """Y (stack, wide, normalized) through the half-Gram iteration; None (cuBLAS) if the kernel failed."""
+    try:
+        out = _half_gram_kernel().newton_schulz_sym(Y, ns_coefficients, ns_steps)
+    except Exception as exc:
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        print(f"Unsloth: Muon half-Gram kernel failed ({exc!r}); using cuBLAS from now on.")
+        return None
+    _HALF_GRAM_CALLS["triton"] += 1
+    return out
+
+
 def _zeropower_2d(
     grad,
     ns_coefficients,
@@ -72,6 +135,10 @@ def _zeropower_2d(
         if tall:
             ortho_grad = ortho_grad.T
         ortho_grad.div_(ortho_grad.norm().clamp(min = eps))
+        if _use_half_gram(ortho_grad, dtype):
+            out = _half_gram_ns(ortho_grad[None], ns_coefficients, ns_steps)
+            if out is not None:
+                return out[0].T if tall else out[0]
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             gram_matrix = ortho_grad @ ortho_grad.T
@@ -120,6 +187,10 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
         Y = Y.half()
     if transpose:
         Y = Y.mT
+    if _use_half_gram(Y, dtype):
+        out = _half_gram_ns(Y, ns_coefficients, ns_steps)
+        if out is not None:
+            return out.mT if transpose else out
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
