@@ -3,7 +3,7 @@
 
 import type { ParallelModeChoice } from "./parallel";
 import type { ModelInventoryFormat } from "@/features/hub";
-import type { S3Config } from "@/types/training";
+import type { GgufInt8Base, S3Config } from "@/types/training";
 
 export interface TrainingStartRequest {
   model_name: string;
@@ -71,6 +71,9 @@ export interface TrainingStartRequest {
   parallel_spec?: string;
   gpu_ids?: number[];
   prefetch_depth: number | "auto";
+  gguf_int8_base: GgufInt8Base;
+  offload_optimizer_state: boolean;
+  async_checkpoint: boolean;
   use_rslora: boolean;
   use_loftq: boolean;
   use_dora: boolean;

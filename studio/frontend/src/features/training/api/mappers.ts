@@ -91,6 +91,22 @@ export function offloadHardwareSupported(
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
 }
 
+export function trainsOnGguf(
+  config: Pick<TrainingConfigState, "trainingGguf" | "selectedModel">,
+): boolean {
+  return config.trainingGguf != null && config.trainingGguf.model === config.selectedModel;
+}
+
+/** Mirrors the backend's MLX and CPU refusal; true until `/api/system` answers. */
+export function trainerHooksSupported(
+  system: Pick<SystemInfoResponse, "status" | "device_backend"> | null | undefined,
+  cpuTrainingHost = false,
+): boolean {
+  if (cpuTrainingHost) return false;
+  if (!system || system.status !== "ready") return true;
+  return system.device_backend !== "mlx" && system.device_backend !== "cpu";
+}
+
 /** The offload fields, sent off wherever the controls are hidden. `gpuIndices` are the GPUs
  * training can see; with more than one, the budget goes out per card. */
 export function offloadPayload(
@@ -295,6 +311,14 @@ export function buildTrainingStartPayload(
     lora_dropout: config.loraDropout,
     target_modules: adapterMethod ? config.targetModules : [],
     gradient_checkpointing: config.gradientCheckpointing,
+    gguf_int8_base: config.ggufInt8Base,
+    offload_optimizer_state:
+      config.offloadOptimizerState && offloadHardwareSupported(system),
+    async_checkpoint:
+      config.asyncCheckpoint &&
+      config.saveSteps > 0 &&
+      !trainsOnGguf(config) &&
+      trainerHooksSupported(system, cpuTrainingHost),
     ...offloadPayload(config, trainingGpuIndices(system?.gpu), system),
     use_rslora: loraVariants && config.loraVariant === "rslora",
     use_loftq: loraVariants && config.loraVariant === "loftq",

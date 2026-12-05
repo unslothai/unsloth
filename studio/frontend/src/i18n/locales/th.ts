@@ -4765,6 +4765,7 @@ export const th = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4799,6 +4800,13 @@ export const th = {
         "เก็บเลเยอร์ตัวถอดรหัสไว้ใน RAM ของระบบและสตรีมแต่ละเลเยอร์ไปยัง GPU ก่อนที่จะทำงาน เพื่อให้เทรนโมเดลที่ใหญ่กว่า VRAM ด้วย LoRA ได้ อัตโนมัติจะย้ายออกน้อยที่สุดเท่าที่พอดี ส่วนการระบุจำนวนจะย้ายออกตามจำนวนนั้นพอดี ต้องเปิด Gradient Checkpointing",
       offloadOff: "ปิด",
       offloadAuto: "อัตโนมัติ",
+      ggufInt8Base: "ฐาน GGUF แบบ int8",
+      ggufInt8BaseTooltip: "LoRA บนไฟล์ GGUF: น้ำหนักฐานที่ตรึงไว้จะทำงานเป็น int8 เพื่อให้เทรนเร็วขึ้น ใช้ VRAM เพิ่มประมาณ 1 ไบต์ต่อน้ำหนัก โหมดอัตโนมัติจะเปิดเมื่อวัดแล้วว่าเร็วกว่าและสำเนาพอดีกับ VRAM ที่ว่าง",
+      ggufInt8On: "เปิด",
+      offloadOptimizerState: "ย้ายสถานะ optimizer ไปที่ RAM",
+      offloadOptimizerStateTooltip: "เก็บสถานะของ optimizer ไว้ใน RAM ของระบบและส่งไปยัง GPU ในแต่ละสเต็ป ช่วยคืน VRAM ส่วนใหญ่ของ optimizer ซึ่งช่วยได้มากที่สุดกับการ fine-tune แบบเต็ม ใช้ RAM ของระบบมากขึ้นและทำให้แต่ละสเต็ปช้าลงเล็กน้อย",
+      asyncCheckpoint: "บันทึก checkpoint เบื้องหลัง",
+      asyncCheckpointTooltip: "เขียน checkpoint ในเบื้องหลังขณะที่การเทรนดำเนินต่อไป ทำให้การบันทึกแต่ละครั้งหยุดการเทรนเพียงชั่วครู่ ใช้ RAM ของระบบเพิ่มสำหรับสำเนา การรันแบบ FSDP2, tensor, pipeline และ expert parallel จะบันทึกตามปกติและปฏิเสธการตั้งค่านี้",
       offloadCount: "จำนวน",
       offloadVramBudget: "งบ VRAM (GiB)",
       offloadVramBudgetTooltip:

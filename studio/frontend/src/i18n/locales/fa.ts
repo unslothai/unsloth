@@ -4950,6 +4950,7 @@ export const fa = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "خطی",
@@ -4986,6 +4987,13 @@ export const fa = {
         "لایه‌های رمزگشا در RAM سیستم نگه داشته می‌شوند و هر کدام درست پیش از اجرا به GPU منتقل می‌شود، تا مدلی بزرگ‌تر از VRAM شما با LoRA آموزش ببیند. حالت خودکار تا حد امکان لایه‌های کمتری را برون‌سپاری می‌کند؛ تعیین تعداد، دقیقاً همان تعداد را برون‌سپاری می‌کند. به gradient checkpointing نیاز دارد.",
       offloadOff: "خاموش",
       offloadAuto: "خودکار",
+      ggufInt8Base: "پایهٔ GGUF با int8",
+      ggufInt8BaseTooltip: "LoRA روی فایل GGUF: وزن‌های پایهٔ منجمد برای آموزش سریع‌تر با int8 اجرا می‌شوند. برای هر وزن حدود 1 بایت VRAM بیشتر مصرف می‌کند. حالت خودکار آن را جایی روشن می‌کند که سریع‌تر اندازه‌گیری شده و نسخه در VRAM آزاد جا می‌شود.",
+      ggufInt8On: "روشن",
+      offloadOptimizerState: "انتقال وضعیت بهینه‌ساز به رم",
+      offloadOptimizerStateTooltip: "وضعیت بهینه‌ساز را در رم سیستم نگه می‌دارد و در هر گام به GPU منتقل می‌کند. بیشتر VRAM بهینه‌ساز را آزاد می‌کند که بیشتر در تنظیم دقیق کامل کمک می‌کند. رم سیستم بیشتری مصرف می‌کند و هر گام را کمی کندتر می‌کند.",
+      asyncCheckpoint: "ذخیرهٔ چک‌پوینت در پس‌زمینه",
+      asyncCheckpointTooltip: "چک‌پوینت‌ها را در پس‌زمینه می‌نویسد در حالی که آموزش ادامه دارد، بنابراین هر ذخیره آموزش را فقط کوتاه متوقف می‌کند. برای نسخه، رم سیستم اضافی مصرف می‌کند. اجراهای FSDP2، تنسوری، پایپ‌لاین و expert parallel به‌طور عادی ذخیره می‌کنند و این تنظیم را رد می‌کنند.",
       offloadCount: "تعداد",
       offloadVramBudget: "بودجهٔ VRAM (GiB)",
       offloadVramBudgetTooltip:

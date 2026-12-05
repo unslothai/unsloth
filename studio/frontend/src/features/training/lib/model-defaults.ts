@@ -174,6 +174,16 @@ export function mapBackendModelConfigToTrainingPatch(
     if (depth !== undefined && depth >= 1) patch.prefetchDepth = Math.min(8, Math.floor(depth));
   }
 
+  const ggufInt8Base = String(training?.gguf_int8_base ?? "").trim().toLowerCase();
+  if (ggufInt8Base === "auto" || ggufInt8Base === "on" || ggufInt8Base === "off") {
+    patch.ggufInt8Base = ggufInt8Base;
+  }
+
+  const offloadOptimizerState = toBoolean(training?.offload_optimizer_state);
+  if (offloadOptimizerState !== undefined) patch.offloadOptimizerState = offloadOptimizerState;
+  const asyncCheckpoint = toBoolean(training?.async_checkpoint);
+  if (asyncCheckpoint !== undefined) patch.asyncCheckpoint = asyncCheckpoint;
+
   // Only patch when the config carries the key; model-switch reset lives in setSelectedModel.
   if (Object.hasOwn(training ?? {}, "vision_image_size")) {
     const raw = training?.vision_image_size;

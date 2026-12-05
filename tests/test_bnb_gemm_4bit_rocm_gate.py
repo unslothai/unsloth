@@ -4,6 +4,7 @@
 """bitsandbytes' small batch 4-bit matmul for 2 to 16 decode rows: on ROCm only for the measured gfx1151, matched
 by arch name (ROCm reports gfx versions as capabilities), bf16 included, UNSLOTH_BNB_GEMM_4BIT=0 off."""
 
+import functools
 import types
 
 import pytest
@@ -199,7 +200,7 @@ def test_rows_dtype_and_bitsandbytes_choice(monkeypatch, rule, rows, dtype, pick
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16,))
     monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
     monkeypatch.setattr(U, "_bnb_gemm_4bit_device_rule", lambda device: rule)
-    monkeypatch.setattr(U, "_shim_rows_declined", lambda X: False)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X, W = None: False)
     asked = []
     monkeypatch.setattr(U, "_bnb_picks_fused", lambda X, q, r: asked.append(r) or picks)
     W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
@@ -245,7 +246,7 @@ def test_bitsandbytes_without_a_choice_function_dequantizes(monkeypatch):
 def test_declined_inputs_stop_before_any_pointer(monkeypatch):
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
     monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
-    monkeypatch.setattr(U, "_shim_rows_declined", lambda X: True)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X, W = None: True)
     x = _X(8, 4096, torch.float16)
 
     def no_pointer():
@@ -341,3 +342,177 @@ def test_forced_on_keeps_16_rows_on_fast_sm89(monkeypatch, clock_khz, rule):
     monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", "1")
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
     assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == rule
+
+
+def test_function_modes_are_declined():
+    from torch.overrides import TorchFunctionMode
+
+    class _Mode(TorchFunctionMode):
+        def __torch_function__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    x = torch.randn(2, 4)
+    with _Mode():
+        assert U._shim_rows_declined(x)
+    # `with torch.device(...)` is a function mode too, but dispatches nothing the kernels would bypass.
+    with torch.device("cpu"):
+        assert not U._shim_rows_declined(x)
+
+
+def test_fake_weight_is_declined():
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    x = torch.randn(2, 4)
+    w = FakeTensorMode().from_tensor(torch.empty(8, 1, dtype = torch.uint8))
+    assert not U._shim_rows_declined(x, torch.empty(8, 1, dtype = torch.uint8))
+    assert U._shim_rows_declined(x, w)
+
+    # bitsandbytes' Params4bit is a Parameter subclass with a real pointer
+    class _Params4bit(torch.nn.Parameter):
+        pass
+
+    real = _Params4bit(torch.empty(8, 1, dtype = torch.uint8), requires_grad = False)
+    # a Parameter around a wrapper subclass (DTensor, a fake tensor) keeps that subclass's type
+    assert U._shim_rows_declined(x, torch.nn.Parameter(w, requires_grad = False))
+    assert not U._shim_rows_declined(x, real)
+    assert not U._shim_rows_declined(x, torch.nn.Parameter(torch.empty(8, 1), requires_grad = False))
+
+
+def test_gate_reads_no_pointer_under_a_function_mode_or_of_a_fake_weight(monkeypatch):
+    from torch.overrides import TorchFunctionMode
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    class _Observe(TorchFunctionMode):
+        def __torch_function__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            if func is torch.Tensor.data_ptr:
+                raise AssertionError("data_ptr under a function mode")
+            return func(*args, **(kwargs or {}))
+
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_rule", lambda device: (16, True, False))
+    x = torch.zeros(8, 1, 256, dtype = torch.float16)
+    q = types.SimpleNamespace(
+        absmax = x, quant_type = "nf4", shape = (128, 256), blocksize = 64, nested = False
+    )
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    with torch.no_grad():
+        with _Observe():
+            assert not U._bnb_gemm_4bit_ok(x, x, q)
+        fake_w = FakeTensorMode().from_tensor(torch.empty(1024, 1, dtype = torch.uint8))
+        assert not U._bnb_gemm_4bit_ok(x, fake_w, q)
+
+
+def test_cold_scan_keeps_a_context_free_sm89_card(monkeypatch):
+    # GPU 0 is off the table, GPU 1 an L4 without a CUDA context yet: the process gate must stay open for it.
+    _device(monkeypatch, False, None, None)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda d: (8, 0) if d in (0, None) else (8, 9)
+    )
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(U, "_memory_gbs", lambda device: None)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
+    monkeypatch.setattr(U, "bnb", object())
+    monkeypatch.setattr(torch.ops.bitsandbytes, "gemm_4bit", object(), raising = False)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: False)
+    with torch.no_grad():
+        U._bnb_gemm_4bit_ok(torch.zeros(8, 1, 256), None, None)
+    assert U._BNB_GEMM_4BIT is True
+    assert not U._bnb_gemm_4bit_arch_ok(1)
+
+
+@pytest.mark.parametrize(
+    "name, ok",
+    [
+        ("NVIDIA GeForce RTX 3090", True),
+        ("NVIDIA GeForce RTX 3060", True),
+        ("NVIDIA A10", False),
+        ("NVIDIA RTX A6000", False),
+    ],
+)
+def test_sm86_geforce_only(monkeypatch, name, ok):
+    _device(monkeypatch, False, None, (8, 6))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+@pytest.mark.parametrize("name, on", [("NVIDIA GeForce RTX 3090", True), ("NVIDIA A10", False)])
+def test_sm86_setup_turns_on_only_for_geforce(monkeypatch, name, on):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert _setup(monkeypatch, False, None, (8, 6))[0] is on
+    if on:
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+        assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == (16, True, True)
+
+
+def test_sm86_kill_switch_and_stand_in_stay_off(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA GeForce RTX 3090")
+    assert _setup(monkeypatch, False, None, (8, 6), env = "0")[0] is False
+    # fast_linear_forward's stand-in rows branch runs only where the rule does not follow bitsandbytes.
+    monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0))[2]
+
+
+def _bnb_cuda_ops():
+    """bitsandbytes' CUDA backend ops, or skip. importorskip only catches ImportError: on a CPU-only torch the module
+    raises AttributeError (torch._C has no _cuda_getCurrentRawStream) at import."""
+    try:
+        import bitsandbytes.backends.cuda.ops as ops
+    except (ImportError, AttributeError) as exc:
+        pytest.skip(f"bitsandbytes CUDA backend not importable here: {exc!r}")
+    return ops
+
+
+@pytest.mark.parametrize(
+    "N, K, rows, ok",
+    [
+        (9728, 2560, 16, True),  # Qwen3-4B MLP on an RTX 3090: fused
+        (2688, 1344, 4, True),
+        (2688, 1344, 8, False),  # small weight: bitsandbytes would dequantize, Unsloth does
+    ],
+)
+def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
+    ops = _bnb_cuda_ops()
+    if not hasattr(ops, "_gpu_dispatch_props"):
+        pytest.skip("bitsandbytes without the sm86 heuristic")
+    monkeypatch.setattr(ops, "_gpu_dispatch_props", lambda index: (82, 8, 6))
+    # The CUDA heuristic with a cache of its own: the shared one may already hold the host GPU's answers for these
+    # shapes and must not keep the fake RTX 3090's, and a ROCm build binds _gemm_4bit_use_custom_fn to its own.
+    custom_cuda = getattr(
+        ops._gemm_4bit_use_custom_cuda, "__wrapped__", ops._gemm_4bit_use_custom_cuda
+    )
+    monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", functools.cache(custom_cuda))
+    _device(monkeypatch, False, None, (8, 6))
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X, W = None: False)
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
+    with torch.no_grad():
+        assert bool(U._bnb_gemm_4bit_ok(_X(rows, K, torch.bfloat16), W, _state(N, K))) is ok
+
+
+def test_sm86_small_shapes_use_their_own_heuristic_cache(monkeypatch):
+    """The sm86 case neither reads the shared heuristic (a host GPU's cached answer, or the ROCm heuristic a HIP
+    build binds there) nor leaves the fake RTX 3090's answers in the real CUDA cache."""
+    ops = _bnb_cuda_ops()
+    if not hasattr(ops, "_gpu_dispatch_props"):
+        pytest.skip(reason = "bitsandbytes < 0.50 has no sm86 heuristic (_gpu_dispatch_props)")
+    monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", lambda *a: False)
+    before = ops._gemm_4bit_use_custom_cuda.cache_info().currsize
+    with pytest.MonkeyPatch.context() as mp:
+        test_sm86_follows_bitsandbytes_on_small_shapes(mp, 9728, 2560, 16, True)
+    assert ops._gemm_4bit_use_custom_cuda.cache_info().currsize == before

@@ -2546,16 +2546,9 @@ def refine_plan_for_multigpu(
         hidden = None if layer_force else _hidden_stream_reason(pipe, plan, sizes, selection)
         if hidden is not None:
             rejected.append(PlacementCandidate("layer_split", hidden))
-            _record_decision(
-                pipe,
-                selection,
-                "offload",
-                f"one card with '{plan.offload_policy}' offload on cuda:{primary} ({hidden})",
-                rejected,
-            )
             if logger is not None:
                 logger.info("diffusion.multigpu: layer split not used (%s)", hidden)
-            return plan
+            return offload_or_park(plan, hidden)
 
         def split_with(primary_mib: int, card_mib: Callable[[int], Optional[int]], log: Any) -> Any:
             return refine_plan_for_layer_split(
@@ -2624,15 +2617,67 @@ def refine_plan_for_multigpu(
                 f"one card: everything resident on cuda:{primary} (no forced split fits)",
                 rejected,
             )
-        else:
-            _record_decision(
-                pipe,
-                selection,
-                "offload",
-                f"one card with '{plan.offload_policy}' offload on cuda:{primary} (no split fits)",
-                rejected,
-            )
-        return refined
+            return refined
+        return offload_or_park(refined, "no split fits")
+
+    def offload_or_park(out: Any, why: str) -> Any:
+        """Record the one-card offload fallback; with group offload, the second card keeps the text encoders (and the
+        VAE when it fits) resident instead of idling while they stream on the primary per prompt."""
+        summary = f"one card with '{plan.offload_policy}' offload on cuda:{primary} ({why})"
+        names, park_why = _encoder_park_names(out)
+        if names is None:
+            if park_why:
+                rejected.append(PlacementCandidate("encoder_park", park_why))
+            _record_decision(pipe, selection, "offload", summary, rejected)
+            return out
+        summary = (
+            f"{summary}; {', '.join(names)} resident on cuda:{secondary} beside it ({park_why})"
+        )
+        if logger is not None:
+            logger.info("diffusion.multigpu: %s", summary)
+        _record_decision(pipe, selection, "offload", summary, rejected)
+        return dataclasses.replace(
+            out,
+            parked_ordinal = int(secondary),
+            parked_components = tuple(names),
+            reasons = tuple(out.reasons)
+            + (f"multi-GPU: {', '.join(names)} resident on cuda:{secondary} ({park_why})",),
+        )
+
+    def _encoder_park_names(out: Any) -> tuple[Optional[tuple[str, ...]], Optional[str]]:
+        from .diffusion_memory import OFFLOAD_GROUP
+
+        if not park_encoders_enabled():
+            return None, f"{PARK_ENCODERS_ENV}=0"
+        if getattr(out, "offload_policy", None) != OFFLOAD_GROUP:
+            return None, None
+        if (
+            getattr(out, "layer_split", None) is not None
+            or getattr(out, "secondary_ordinal", None) is not None
+        ):
+            return None, None
+        if not hasattr(out, "parked_components"):
+            return None, None
+        busy = _park_card_busy(int(secondary))
+        if busy is not None:
+            return None, busy
+        enc_limit = encoder_card_limit_mib(secondary)
+        names, why = plan_encoder_park(
+            sizes,
+            encoders_limit_mib = (
+                None if enc_limit is None else int(enc_limit) - reserve.get(int(secondary), 0)
+            ),
+            resident_limit_mib = sec_limit,
+            headroom_mib = headroom,
+            overhead_mib = overhead,
+        )
+        if names is None:
+            return None, why
+        # a lower-capability card of a mixed pair may not run the parked weights' kernels
+        refused = placement_refusal(pipe, names, primary, int(secondary))
+        if refused is not None:
+            return None, refused
+        return names, why
 
     if layer_force:
         return layer_split_or_plan()
@@ -2707,6 +2752,205 @@ def refine_plan_for_multigpu(
 
 def _cards(ordinals: Sequence[int]) -> str:
     return ", ".join(f"cuda:{int(o)}" for o in ordinals)
+
+
+# =0: a group-offload fallback keeps every component on the primary (text encoders stream there per prompt).
+PARK_ENCODERS_ENV = "UNSLOTH_DIFFUSION_PARK_ENCODERS"
+_PARKED_KEY = "parked"
+
+
+def park_encoders_enabled() -> bool:
+    return (os.environ.get(PARK_ENCODERS_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def plan_encoder_park(
+    sizes: Mapping[str, tuple[int, str]],
+    *,
+    encoders_limit_mib: Optional[int],
+    resident_limit_mib: Optional[int],
+    headroom_mib: int,
+    overhead_mib: int,
+) -> tuple[Optional[tuple[str, ...]], str]:
+    """Pure decision for a load that streams its denoiser on the primary because no split fits: which companions a
+    second card holds resident instead (text encoders, plus the VAE when it fits too), or None and why not. Text
+    encoders alone are priced like an encoders-only split card (weights + an encoder forward's room against
+    ``encoders_limit_mib``: free memory minus the per-card floor); with the VAE the card also decodes, so it takes the
+    runtime headroom and base overhead against ``resident_limit_mib`` (85% of the safe budget)."""
+    encoders = tuple(n for n, (_m, r) in sizes.items() if r == "text_encoder")
+    if not encoders:
+        return None, "no text encoder among the loaded components"
+    te_mib = sum(int(sizes[n][0]) for n in encoders)
+    vaes = tuple(n for n, (_m, r) in sizes.items() if r == "other" and str(n).startswith("vae"))
+    if vaes and resident_limit_mib is not None:
+        vae_mib = sum(int(sizes[n][0]) for n in vaes)
+        need = (
+            te_mib + vae_mib + max(TEXT_ENCODER_HEADROOM_MIB, int(headroom_mib)) + int(overhead_mib)
+        )
+        if need <= int(resident_limit_mib):
+            return encoders + vaes, (
+                f"{'+'.join(encoders + vaes)} {_gib(te_mib + vae_mib)} ({_gib(need)} of "
+                f"{_gib(resident_limit_mib)} with the decode)"
+            )
+    if encoders_limit_mib is None:
+        return None, "free memory of the second card is unknown"
+    need = te_mib + TEXT_ENCODER_HEADROOM_MIB
+    if need > int(encoders_limit_mib):
+        return None, (
+            f"{'+'.join(encoders)} needs {_gib(need)} there, {_gib(encoders_limit_mib)} allowed"
+        )
+    return (
+        encoders,
+        f"{'+'.join(encoders)} {_gib(te_mib)} ({_gib(need)} of {_gib(encoders_limit_mib)})",
+    )
+
+
+def _park_card_busy(ordinal: int) -> Optional[str]:
+    """Why ``ordinal`` cannot take parked components: another process holds memory on it or computes there."""
+    free, total = _free_total_mib(int(ordinal))
+    if free is None or total is None:
+        return f"free memory of cuda:{ordinal} is unknown"
+    probe = DeviceProbe(int(ordinal), "", total, free, _smi_util_pct(int(ordinal)))
+    if not _idle_card(probe):
+        return (
+            f"cuda:{ordinal} is in use ({int(total) - int(free)} MiB held, idle = at most "
+            f"{idle_used_limit_mib()} MiB and {idle_util_limit_pct():g}% busy)"
+        )
+    return None
+
+
+def park_beside_stream(
+    pipe: Any,
+    *,
+    primary: Any,
+    secondary_ordinal: int,
+    names: Sequence[str],
+    logger: Any = None,
+) -> tuple[str, ...]:
+    """Place ``names`` resident on ``cuda:<secondary_ordinal>`` before the primary's group offload hooks the rest.
+    Each call's arguments go to that card and its results come back to ``primary`` (one transfer per encode). Never
+    raises: re-checks the card is idle and still has the room, else (or on any failure) leaves every component where
+    it was and returns ()."""
+    torch = _torch()
+    components = {
+        str(n): m
+        for n, m in (getattr(pipe, "components", {}) or {}).items()
+        if isinstance(m, torch.nn.Module)
+    }
+    moved = tuple(n for n in names if n in components)
+    if not moved:
+        return ()
+    primary_dev = torch.device(primary)
+    if primary_dev.type != "cuda":
+        return ()
+    if primary_dev.index is None:
+        primary_dev = torch.device("cuda", torch.cuda.current_device())
+    secondary_dev = torch.device("cuda", int(secondary_ordinal))
+    if secondary_dev == primary_dev:
+        return ()
+    if parked_components(pipe):
+        unpark_components(pipe)  # a retry of the same group offload: price the card without them
+    busy = _park_card_busy(int(secondary_ordinal))
+    if busy is not None:
+        if logger is not None:
+            logger.info("diffusion.multigpu: components not parked (%s)", busy)
+        return ()
+    from .diffusion_layer_split_plan import secondary_reserve_mib
+
+    free, _total = _free_total_mib(int(secondary_ordinal))
+    need = sum(_module_mib(components[n]) for n in moved) + TEXT_ENCODER_HEADROOM_MIB
+    if free is None or need + secondary_reserve_mib() > int(free):
+        if logger is not None:
+            logger.info(
+                "diffusion.multigpu: components not parked (%s needs %d MiB, %s MiB free on %s)",
+                "+".join(moved),
+                need,
+                free,
+                secondary_dev,
+            )
+        return ()
+    from .diffusion_fast_load import fast_upload
+
+    done: list[str] = []
+    try:
+        for name in moved:
+            module = components[name]
+            with fast_upload([module], secondary_dev, logger = logger):
+                module.to(secondary_dev)
+            done.append(name)
+            install_boundary(module, primary_dev)
+    except Exception as exc:  # noqa: BLE001 - the group offload streams them as before
+        for name in done:
+            remove_boundary(components[name])
+            with contextlib.suppress(Exception):
+                components[name].to("cpu")
+        with contextlib.suppress(Exception):
+            _empty_cache_synced()
+        if logger is not None:
+            logger.warning("diffusion.multigpu: parking failed (%s); streaming on one card", exc)
+        return ()
+    global _SPLIT_EVER_PLACED
+    _SPLIT_EVER_PLACED = True
+    for name, module in components.items():
+        if name not in moved:
+            module._unsloth_split_home = primary_dev
+    install_execution_device_patch()
+    placement = {n: str(secondary_dev if n in moved else primary_dev) for n in components}
+    with contextlib.suppress(TypeError):
+        _PLACEMENTS[pipe] = {
+            "placement": placement,
+            "primary": str(primary_dev),
+            "secondary": str(secondary_dev),
+            "moved": list(moved),
+            _PARKED_KEY: True,
+        }
+    if logger is not None:
+        logger.info(
+            "diffusion.multigpu: parked %s resident on %s beside the denoiser streamed on %s",
+            ", ".join(moved),
+            secondary_dev,
+            primary_dev,
+        )
+    return moved
+
+
+def unpark_components(pipe: Any) -> None:
+    """Undo :func:`park_beside_stream`: parked components back to host memory (the caller's offload places them),
+    boundaries and the placement record removed. Never raises."""
+    names = parked_components(pipe)
+    if not names:
+        return
+    components = getattr(pipe, "components", {}) or {}
+    for name in names:
+        module = components.get(name)
+        if module is None:
+            continue
+        remove_boundary(module)
+        with contextlib.suppress(Exception):
+            module.to("cpu")
+    for module in components.values():
+        with contextlib.suppress(Exception):
+            if "_unsloth_split_home" in getattr(module, "__dict__", {}):
+                del module.__dict__["_unsloth_split_home"]
+    with contextlib.suppress(TypeError):
+        _PLACEMENTS.pop(pipe, None)
+    with contextlib.suppress(Exception):
+        _empty_cache_synced()
+
+
+def parked_components(pipe: Any) -> tuple[str, ...]:
+    """Components :func:`park_beside_stream` placed on a second card for ``pipe`` (empty when none)."""
+    try:
+        info = _PLACEMENTS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return ()
+    if not info or not info.get(_PARKED_KEY):
+        return ()
+    return tuple(str(n) for n in info.get("moved") or ())
 
 
 def encoder_card_limit_mib(ordinal: int) -> Optional[int]:
