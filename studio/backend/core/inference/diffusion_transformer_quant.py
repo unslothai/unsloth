@@ -1742,6 +1742,48 @@ def rdna_explicit_int8_reason(target: Any, family: Optional[str]) -> Optional[st
     return "an explicit int8 request on RDNA is measured compiled"
 
 
+RDNA_EAGER_W8A8_REASON = "eager int8 W8A8 on the RDNA Triton kernels measured faster than eager weight-only int8 on gfx1151 Windows"
+
+
+def _rdna_triton_w8a8_ready(target: Any) -> bool:
+    """Whether the RDNA W8A8 Triton kernels (rotate + act quant, int8 GEMM) passed their eager probe on ``target``'s
+    card. Pure Triton: no Inductor, no compile probe. Kill switch UNSLOTH_NATIVE_INT8_RDNA_TRITON=0. Never raises."""
+    try:
+        import torch
+
+        from . import diffusion_native_w8a8_rdna as rdna
+
+        ordinal = getattr(target, "ordinal", None)
+        device = torch.device("cuda", int(ordinal)) if isinstance(ordinal, int) else None
+        return bool(rdna.prepare(device))
+    except Exception:  # noqa: BLE001 - an unanswerable probe keeps the weight-only build
+        return False
+
+
+def rdna_eager_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Why an explicit int8 request that takes no compiled RDNA tier (``rdna_explicit_int8_reason`` None: a failed or
+    switched-off compile probe, ``speed_mode`` eager, no Inductor) may read the family's hosted int8 ConvRot DiT
+    (``rocm_image_hosted_int8_reason``) and run it W8A8 on the eager RDNA Triton kernels, else None. Never a W8A8
+    quantise at load: without the hosted file the load keeps its weight-only build. Only families whose AUTO or
+    explicit table measured W8A8, on the measured archs, off Linux (measured on Windows; Linux keeps its tiers). Kill
+    switches UNSLOTH_NATIVE_INT8_ACT=0, UNSLOTH_NATIVE_INT8_RDNA_TRITON=0, UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0."""
+    if _sys.platform.startswith("linux"):
+        return None
+    name = str(family or "").strip().lower()
+    if name not in _FAMILY_RDNA_EXPLICIT_W8A8 and name not in _FAMILY_RDNA_AUTO_W8A8:
+        return None
+    if not _rocm_cuda(target) or not native_quant_host(target) or int8_act_disabled():
+        return None
+    if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
+        return None
+    if not _rdna_explicit_w8a8_arch_measured(target):
+        return None
+    # last: the only gate that touches the card (a one-off kernel probe, cached per card)
+    if not _rdna_triton_w8a8_ready(target):
+        return None
+    return RDNA_EAGER_W8A8_REASON
+
+
 # "0" keeps an explicit int8 video DiT on ROCm weight-only and quantised from the dense shards at load.
 ROCM_VIDEO_HOSTED_INT8_ENV = "UNSLOTH_ROCM_VIDEO_HOSTED_INT8"
 

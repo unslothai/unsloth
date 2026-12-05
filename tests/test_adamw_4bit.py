@@ -395,23 +395,44 @@ def test_embedding_learning_rate_keeps_embedding_32bit(tmp_path):
     assert full == {id(model.embed_tokens.weight), id(model.lm_head.weight)}
 
 
-def test_native_fsdp2_and_tp_refuse_4bit_adamw():
+def test_native_fsdp2_and_tp_accept_4bit_adamw():
     from types import SimpleNamespace
 
     from unsloth import parallel_capabilities as PC
 
     opt = A.AdamW4bit([torch.nn.Parameter(torch.zeros(4096))])
     for what in ("fsdp2", "tp"):
-        with pytest.raises(Exception, match = "adamw_4bit_unsloth"):
-            PC.refuse_shard_unaware_optimizer(opt, what)
-    PC.refuse_shard_unaware_optimizer(
-        torch.optim.AdamW([torch.nn.Parameter(torch.zeros(4))]), "fsdp2"
-    )
+        PC.refuse_shard_unaware_optimizer(opt, what)
     marked = SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=1")
     assert PC._optimizer_name(marked) == "adamw_4bit_unsloth"
     assert (
         PC._optimizer_name(SimpleNamespace(optim = "adamw_torch", optim_args = None)) == "adamw_torch"
     )
+
+
+@pytest.mark.parametrize("columns", ["1", "0"])
+def test_dense_moments_load_into_4bit_state(monkeypatch, columns):
+    monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_COLUMNS", columns)
+    torch.manual_seed(0)
+    w = torch.nn.Parameter(torch.randn(64, 256))
+    ref = torch.optim.AdamW([w], lr = 1e-3)
+    for _ in range(3):
+        w.grad = torch.randn_like(w)
+        ref.step()
+    dense = ref.state_dict()
+    m_ref, v_ref = (dense["state"][0][k].clone() for k in ("exp_avg", "exp_avg_sq"))
+    p = torch.nn.Parameter(w.detach().clone())
+    opt = A.AdamW4bit([p], lr = 1e-3)
+    opt.load_state_dict(dense)
+    st = opt.state[p]
+    assert st["m_codes"].dtype == torch.uint8 and int(st["step"]) == 3
+    assert ("v_col" in st) == (columns == "1")
+    m, v = A._dequantize_4bit(st, p.numel(), opt._table, 1e-8)
+    rel = lambda a, b: ((a - b.reshape(-1)).norm() / b.norm()).item()
+    assert rel(m, m_ref) < 0.15 and rel(v, v_ref) < 0.35, (rel(m, m_ref), rel(v, v_ref))
+    p.grad = torch.randn_like(p)
+    opt.step()
+    assert torch.isfinite(p).all() and int(opt.state[p]["step"]) == 4
 
 
 def test_build_training_args_marks_plain_hf_arguments(tmp_path):
@@ -541,3 +562,89 @@ def test_load_state_dict_hooks_see_full_state_and_unmapped_state_is_kept():
     assert torch.equal(opt2.state["global"]["extra_tensor"], torch.arange(3))
     opt2.load_state_dict(copy.deepcopy(sd))  # hooks stay registered and run once per load
     assert len(seen) == 2
+
+
+def test_dense_moments_load_through_the_policy(monkeypatch):
+    """float32 exp_avg / exp_avg_sq (32-bit kept or requantized) are placed by the state policy, as state offload's
+    host policy needs, and the state keeps the object it returned."""
+    torch.manual_seed(0)
+    big, small = torch.nn.Parameter(torch.randn(64, 256)), torch.nn.Parameter(torch.randn(8))
+    ref = torch.optim.AdamW([big, small], lr = 1e-3)
+    big.grad, small.grad = torch.randn_like(big), torch.randn_like(small)
+    ref.step()
+    dense = copy.deepcopy(ref.state_dict())
+    original = torch.optim.Optimizer._process_value_according_to_param_policy
+    returned = {}
+
+    def host_policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        if key == "step":
+            return original(param, value, param_id, param_groups, key)
+        returned[(param_id, key)] = value
+        return value
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(host_policy)
+    )
+    p, q = torch.nn.Parameter(big.detach().clone()), torch.nn.Parameter(small.detach().clone())
+    opt = A.AdamW4bit([p, q], lr = 1e-3)
+    opt.load_state_dict(dense)
+    assert {k for i, k in returned if i == 0} == {
+        "m_codes",
+        "m_scale",
+        "v_codes",
+        "v_scale",
+        "v_col",
+    }
+    assert {k for i, k in returned if i == 1} == {"exp_avg", "exp_avg_sq"}
+    for (i, k), v in returned.items():
+        assert opt.state[(p, q)[i]][k] is v
+    assert torch.equal(opt.state[q]["exp_avg"], dense["state"][1]["exp_avg"])
+    assert opt.state[q]["exp_avg"].data_ptr() != dense["state"][1]["exp_avg"].data_ptr()
+    assert int(opt.state[p]["step"]) == 1 and opt.state[p]["step"].dtype == torch.float32
+
+
+def _seed_parity_run(
+    device,
+    dtype,
+    plan,
+    offload_chunk_bytes = None,
+):
+    g = torch.Generator().manual_seed(0)
+    shapes = [(64, 256), (128, 256), (256, 128), (64, 512)]
+    weights = [(torch.randn(s, generator = g) * 0.02).to(dtype) for s in shapes]
+    grads = [[(torch.randn(s, generator = g) * 1e-3).to(dtype) for s in shapes] for _ in range(3)]
+    params = [torch.nn.Parameter(w.to(device)) for w in weights]
+    opt = A.AdamW4bit(params, lr = 1e-3, min_4bit_numel = 1)
+    if offload_chunk_bytes is not None:
+        from unsloth.optimizers.state_offload import offload_optimizer_state
+        assert offload_optimizer_state(opt, chunk_bytes = offload_chunk_bytes) is not None
+    for step in grads:
+        for present in plan:
+            for i, p in enumerate(params):
+                p.grad = step[i].to(device) if i in present else None
+            opt.step()
+    return [p.detach().cpu() for p in params]
+
+
+def test_seed_index_ignores_weights_without_a_gradient():
+    """Survey S26-14 regression: rounding seeds must count all weights, not just those with a gradient."""
+    full = _seed_parity_run("cpu", torch.bfloat16, [[0, 1, 2, 3]])
+    for plan in ([[0, 1], [2, 3]], [[0], [1, 2], [3]], [[3], [2], [1], [0]]):
+        split = _seed_parity_run("cpu", torch.bfloat16, plan)
+        assert all(torch.equal(a, b) for a, b in zip(full, split)), plan
+    skipped = _seed_parity_run("cpu", torch.bfloat16, [[0, 2, 3]])
+    assert torch.equal(skipped[1], _seed_parity_run("cpu", torch.bfloat16, [[]])[1])
+    assert all(torch.equal(full[i], skipped[i]) for i in (0, 2, 3))
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_state_offload_chunks_step_like_one_call():
+    full = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]])
+    chunked = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]], offload_chunk_bytes = 64 << 10)
+    assert all(torch.equal(a, b) for a, b in zip(full, chunked))

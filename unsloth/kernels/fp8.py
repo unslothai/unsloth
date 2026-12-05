@@ -3073,23 +3073,32 @@ if FP8GroupedLinear is not None:
             out_per = W.shape[0] // n_groups
             xg = x.reshape(-1, n_groups, hidden).transpose(0, 1)
             y = torch.bmm(xg, W.view(n_groups, out_per, hidden).transpose(1, 2))
+            # Under autocast bmm runs in the autocast dtype, not x's: backward multiplies in the same dtype.
+            mm_dtype = y.dtype
             y = y.transpose(0, 1).reshape(*x.shape[:-2], n_groups, out_per)
             if bias is not None:
                 y = y + bias.view(n_groups, out_per)
             ctx.save_for_backward(weight, scale_inv)
             ctx.n_groups, ctx.out_per, ctx.x_shape = n_groups, out_per, x.shape
             ctx.dtype, ctx.has_bias, ctx.block_size = x.dtype, bias is not None, block_size
+            ctx.mm_dtype = mm_dtype
             return y
 
         @staticmethod
         def backward(ctx, grad_y):
             weight, scale_inv = ctx.saved_tensors
             ng, out_per, hidden = ctx.n_groups, ctx.out_per, ctx.x_shape[-1]
-            W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype).view(
-                ng, out_per, hidden
+            # Forward dequantized to x's dtype and autocast then cast to mm_dtype: the same two roundings here, so
+            # backward multiplies by exactly the forward's weight values (fp16 x under bf16 autocast and the reverse).
+            W = (
+                _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype)
+                .to(ctx.mm_dtype)
+                .view(ng, out_per, hidden)
             )
             gy = grad_y.reshape(-1, ng, out_per).transpose(0, 1)
-            grad_x = torch.bmm(gy, W).transpose(0, 1).reshape(ctx.x_shape)
+            grad_x = (
+                torch.bmm(gy.to(ctx.mm_dtype), W).transpose(0, 1).reshape(ctx.x_shape).to(ctx.dtype)
+            )
             grad_bias = gy.sum(1).reshape(-1) if ctx.has_bias else None
             return grad_x, None, None, None, None, grad_bias
 

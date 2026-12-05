@@ -988,6 +988,12 @@ def _triton_routes_lora(moe_utils, device: torch.device) -> bool:
     return max_rows(index, "lora") != 0
 
 
+def _in_backward() -> bool:
+    """A checkpoint recomputation runs inside backward: it must take the mode its forward took."""
+    task = getattr(torch._C, "_current_graph_task_id", None)
+    return task is not None and task() != -1
+
+
 def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
     """Zoo's grouped GEMM runs as a kernel here: its Triton grouped GEMM (CUDA, half) or torch's grouped GEMM.
     Elsewhere it loops over groups, which at E * (U + 1) groups is slower than one adapter at a time."""
@@ -1002,6 +1008,8 @@ def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
             if moe_grouped_fp16.triton_grouped_available(device):
                 return True
         return bool(moe_utils._grouped_mm_supported_on(device))
+    except torch.OutOfMemoryError:
+        raise  # no verdict: the caller probes again later instead of recording "unsupported"
     except Exception:  # noqa: BLE001
         return False
 
@@ -1078,6 +1086,9 @@ class MultiLoraExperts(nn.Module):
         # ("grouped", or the same as peft_mode); both decided on the first call with an adapter.
         self.peft_mode: Optional[str] = None
         self.mode: Optional[str] = None
+        # After a probe OOM: probe again once no checkpoint recomputation of an earlier forward is pending.
+        self._reprobe = False
+        self._pending_backward = 0
 
     def __getattr__(self, name: str):
         try:
@@ -1152,6 +1163,7 @@ class MultiLoraExperts(nn.Module):
                 break
         if adapter is None:
             return
+        self._reprobe = False
         # Probes run without autograd, so a checkpointed forward and its recompute run the same ops.
         with torch.no_grad():
             probe = self._run_stash(
@@ -1162,12 +1174,23 @@ class MultiLoraExperts(nn.Module):
         # Cold traces cannot run the data-dependent grouped parity probe.
         if torch.compiler.is_compiling() or _grouped_disabled():
             return
+        out_of_memory = False
         try:
             reason = self._grouped_unsupported(hidden_states, args) or self._grouped_parity(
                 hidden_states, args, groups
             )
+        except torch.OutOfMemoryError:
+            # No verdict; handled after the except so the failed probe's tensors are freed first.
+            out_of_memory = True
         except Exception as error:  # noqa: BLE001 - anything unexpected keeps the per-adapter path
             reason = f"{type(error).__name__}: {error}"
+        if out_of_memory:
+            self._reprobe = True
+            _warn_once(
+                f"Unsloth: batched MoE LoRA on {type(self.base_layer).__name__} ran out of memory in its grouped "
+                "probe; this call runs one adapter at a time and the next one probes again."
+            )
+            return
         if reason is None:
             self.mode = "grouped"
             _warn_once(
@@ -1414,7 +1437,12 @@ class MultiLoraExperts(nn.Module):
             raise ValueError(
                 "Call set_multi_lora_batch(model, ...) with this batch's adapter ids first."
             )
-        if self.mode is None:
+        if self.mode is None or (
+            self._reprobe
+            and not torch.compiler.is_compiling()
+            and not _in_backward()
+            and not self._pending_backward
+        ):
             self._choose_mode(hidden_states, args, _adapter_groups(batch))
         grouped = self.mode == "grouped"
         if grouped and torch.compiler.is_compiling():
@@ -1443,7 +1471,19 @@ class MultiLoraExperts(nn.Module):
                 for u in absent
             )
             out = out + zero.to(out.dtype)
+        if (
+            self._reprobe
+            and out.requires_grad
+            and not torch.compiler.is_compiling()
+            and not _in_backward()
+        ):
+            # A checkpoint recomputes this forward in its backward and must take the same path.
+            self._pending_backward += 1
+            out.register_hook(self._backward_done)
         return out
+
+    def _backward_done(self, grad):
+        self._pending_backward = max(0, self._pending_backward - 1)
 
 
 def inject_multi_lora_experts(

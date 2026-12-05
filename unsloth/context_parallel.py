@@ -3390,36 +3390,14 @@ def _check_same_prompts(prompts, manager) -> None:
         )
 
 
-_BATCH_DIGEST_KEYS = ("input_ids", "labels", "attention_mask", "position_ids", "token_type_ids")
-_BATCH_DIGEST_MODALITY = ("pixel_", "image_", "video_", "audio_", "input_features", "aspect_ratio")
-
-
-def _batch_digest_keys(inputs):
-    if not hasattr(inputs, "get") or not hasattr(inputs, "keys"):
-        return []
-    return sorted(
-        key
-        for key in inputs.keys()
-        if isinstance(key, str)
-        and (key in _BATCH_DIGEST_KEYS or key.startswith(_BATCH_DIGEST_MODALITY))
-    )
+from .batch_digest import batch_digest
 
 
 def _check_same_batch(inputs, manager) -> None:
-    import hashlib
-
     if not (dist.is_available() and dist.is_initialized()):
         return
-    digest = hashlib.sha256()
-    for name in _batch_digest_keys(inputs):
-        tensor = inputs.get(name)
-        if isinstance(tensor, torch.Tensor):
-            digest.update(f"{name}:{tuple(tensor.shape)}:{tensor.dtype}".encode())
-            # A byte view hashes bf16 / fp16 pixels too (numpy has no bfloat16).
-            flat = tensor.detach().cpu().contiguous().reshape(-1)
-            digest.update(flat.view(torch.uint8).numpy().tobytes())
     digests = [None] * manager.size
-    dist.all_gather_object(digests, digest.hexdigest(), group = manager.group)
+    dist.all_gather_object(digests, batch_digest(inputs), group = manager.group)
     if len(set(digests)) != 1:
         raise RuntimeError(
             "Unsloth: context parallel peers received different batches. Random per-sample transforms "

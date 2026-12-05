@@ -645,6 +645,7 @@ from .diffusion_transformer_quant import (
     nvfp4_gated_base,
     native_int8_act,
     rdna_auto_w8a8_reason,
+    rdna_eager_w8a8_reason,
     rdna_explicit_int8_reason,
     rdna_explicit_w8a8_reason,
     turing_auto_int8_reason,
@@ -2020,6 +2021,9 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
     return wrapper
 
 
+FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
+
+
 def _generation_chunks(
     family: Any,
     jobs: list,
@@ -2027,6 +2031,7 @@ def _generation_chunks(
     *,
     layer_count: Any = None,
     pipe: Any = None,
+    rows_alone: bool = False,
 ) -> list:
     """Per-forward chunks of ``(prompt, seed)`` jobs. Layered: one input per forward. FLUX.3 and Anima run one image
     per modular call, so each image is its own chunk: every one then gets its own encode, denoise and decode phase, and
@@ -2034,6 +2039,9 @@ def _generation_chunks(
     and the next image's encode would bring it back for the rest of the chunk)."""
     from .diffusion_batch_adapters import BATCHED_FORWARD_ATTR, batched_forward
 
+    # _flux3_rows_alone: each image is the single request's render (same graphs, no batch-size compile).
+    if rows_alone:
+        return [[job] for job in jobs]
     # Anima fuses rows only on a card with a G2c verdict (diffusion_batch_adapters).
     if getattr(family, BATCHED_FORWARD_ATTR, None) is not True and (
         layer_count
@@ -3569,24 +3577,6 @@ def _defer_tiling_to_decode(
     return restore_all
 
 
-def _chain_restores(
-    first: Optional[Callable[[], None]], then: Optional[Callable[[], None]]
-) -> Optional[Callable[[], None]]:
-    """One restore running ``first`` (the later release) and then ``then``; None when both are None."""
-    if first is None:
-        return then
-    if then is None:
-        return first
-
-    def restore() -> None:
-        try:
-            first()
-        finally:
-            then()
-
-    return restore
-
-
 def _tile_for_verdict(
     pipe: Any,
     verdict: Any,
@@ -4794,8 +4784,10 @@ def _rocm_hosted_int8_route_reason(
     cpu_offload: bool,
 ) -> Optional[str]:
     """Why this load reads the hosted int8 ConvRot DiT as native W8A8 on ROCm, else None: the load's compiled RDNA
-    int8 gates (``rdna_explicit_int8``: explicit int8, pipeline, no forced offload, compiling speed tier) plus
-    ``rocm_image_hosted_int8_reason``. Never raises."""
+    int8 gates (``rdna_explicit_int8``: explicit int8, pipeline, no forced offload, compiling speed tier), or off Linux
+    with no compiled tier the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``; never speed off), plus
+    ``rocm_image_hosted_int8_reason``. Without the hosted file the eager tier keeps today's weight-only build (no
+    W8A8 quantise at load). Never raises."""
     try:
         from .diffusion_rocm_hosted_int8 import (
             rocm_image_hosted_int8_enabled,
@@ -4804,15 +4796,21 @@ def _rocm_hosted_int8_route_reason(
 
         if not rocm_image_hosted_int8_enabled() or kind != "pipeline" or fam is None:
             return None
+        # Before the eager readiness: its kernel probe must not run for AUTO / fp8 planning.
+        if normalize_transformer_quant(transformer_quant) != TQ_INT8:
+            return None
         if _memory_request_forces_offload(memory_mode, cpu_offload):
             return None
-        if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
-            SPEED_DEFAULT,
-            SPEED_MAX,
-        ):
-            return None
-        if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
-            return None
+        compiling = (
+            speed_mode is None or normalize_speed_mode(speed_mode) in (SPEED_DEFAULT, SPEED_MAX)
+        ) and compile_eligible(target, is_gguf = False, family = fam, probe = False)
+        if not compiling:
+            # No compiled tier (compile probe failed or switched off, speed_mode eager): only the eager RDNA Triton
+            # W8A8 tier reads the file (``rdna_eager_w8a8_reason``: off Linux, measured families); speed off never.
+            if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
+                return None
+            if rdna_eager_w8a8_reason(target, getattr(fam, "name", None)) is None:
+                return None
         return rocm_image_hosted_int8_reason(fam, transformer_quant, target)
     except Exception:  # noqa: BLE001 - unanswerable keeps the dense shards
         return None
@@ -7623,13 +7621,15 @@ class DiffusionBackend:
             )
             if local_files_only and pipeline_planned not in (None, PIPELINE_SEED_DECLINED):
                 # Offline: without cached released shards, suppressing the seed would leave nothing to assemble.
-                if not denoiser_prequant_cached(
-                    fam,
-                    pipeline_planned,
-                    base_repo = base,
-                    path_override = kwargs.get("transformer_prequant_path"),
-                    cache_dir = hub_cache_dir(),
-                ):
+                with self._rocm_native_read_scope(fam, kwargs, pipeline_planned):
+                    seed_cached = denoiser_prequant_cached(
+                        fam,
+                        pipeline_planned,
+                        base_repo = base,
+                        path_override = kwargs.get("transformer_prequant_path"),
+                        cache_dir = hub_cache_dir(),
+                    )
+                if not seed_cached:
                     pipeline_planned = None
             dit_prequant = (
                 None
@@ -8693,6 +8693,18 @@ class DiffusionBackend:
             logger.warning("diffusion.denoiser_prequant_plan_failed: %s", exc)
             return None
 
+    def _rocm_native_read_scope(self, fam: Any, kwargs: dict, scheme: Optional[str]) -> Any:
+        """``rocm_native_read_scope`` for the load's card (``gpu_ordinal``); inactive when unanswerable."""
+        from .diffusion_prequant import native_convrot_read
+        from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
+
+        try:
+            with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+                target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+        except Exception:  # noqa: BLE001
+            return native_convrot_read(False)
+        return rocm_native_read_scope(target, scheme)
+
     def _rocm_hosted_int8_seed(
         self,
         fam: Any,
@@ -8727,14 +8739,17 @@ class DiffusionBackend:
                 is None
             ):
                 return None
-            source = denoiser_prequant_source(
-                fam,
-                TQ_INT8,
-                base_repo = base,
-                path_override = transformer_prequant_path,
-                local_files_only = local_files_only,
-                cache_dir = hub_cache_dir(),
-            )
+            from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
+
+            with rocm_native_read_scope(target, TQ_INT8):
+                source = denoiser_prequant_source(
+                    fam,
+                    TQ_INT8,
+                    base_repo = base,
+                    path_override = transformer_prequant_path,
+                    local_files_only = local_files_only,
+                    cache_dir = hub_cache_dir(),
+                )
             # Hosted repos only (planning already checked their header against this base); never a local override.
             if (
                 source is None
@@ -8747,18 +8762,20 @@ class DiffusionBackend:
 
             # An int8-only mirror must not let planning drop dense shards for a refused file.
             convrot = rocm_convrot_source(source)
-            if (
-                convrot is None
-                or hosted_prequant_refusal(
-                    convrot,
-                    TQ_INT8,
-                    base = base,
-                    min_features = _planning_min_features(None),
-                    cache_dir = hub_cache_dir(),
-                    local_files_only = local_files_only,
+            with rocm_native_read_scope(target, TQ_INT8):
+                refusal = (
+                    None
+                    if convrot is None
+                    else hosted_prequant_refusal(
+                        convrot,
+                        TQ_INT8,
+                        base = base,
+                        min_features = _planning_min_features(None),
+                        cache_dir = hub_cache_dir(),
+                        local_files_only = local_files_only,
+                    )
                 )
-                is not None
-            ):
+            if convrot is None or refusal is not None:
                 return None
             memory = snapshot_device_memory(target)
             planned = self._seeded_pipeline_plan(
@@ -8859,27 +8876,28 @@ class DiffusionBackend:
             return None
         try:
             if planned:
+                from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
                 with diffusion_device_scope(kwargs.get("gpu_ordinal")):
-                    source = denoiser_prequant_source(
-                        fam,
-                        planned,
-                        base_repo = kwargs.get("base_repo"),
-                        path_override = kwargs.get("transformer_prequant_path"),
-                        local_files_only = bool(kwargs.get("local_files_only")),
-                        hf_token = hf_token,
-                        cache_dir = hub_cache_dir(),
-                    )
-                    # ROCm seeds only via the hosted ConvRot read: stage that file or none, never one it refuses.
-                    if (
-                        source is not None
-                        and planned == TQ_INT8
-                        and not dense_transformer_supported(
-                            self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                    target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                    with rocm_native_read_scope(target, planned):
+                        source = denoiser_prequant_source(
+                            fam,
+                            planned,
+                            base_repo = kwargs.get("base_repo"),
+                            path_override = kwargs.get("transformer_prequant_path"),
+                            local_files_only = bool(kwargs.get("local_files_only")),
+                            hf_token = hf_token,
+                            cache_dir = hub_cache_dir(),
                         )
-                    ):
-                        from .diffusion_rocm_hosted_int8 import rocm_convrot_source
-                        source = rocm_convrot_source(source)
-                return self._prequant_source_hub_entry(source, hf_token, scheme = planned)
+                        # ROCm seeds only via the hosted ConvRot read: stage that file or none, never one it refuses.
+                        if (
+                            source is not None
+                            and planned == TQ_INT8
+                            and not dense_transformer_supported(target)
+                        ):
+                            from .diffusion_rocm_hosted_int8 import rocm_convrot_source
+                            source = rocm_convrot_source(source)
+                        return self._prequant_source_hub_entry(source, hf_token, scheme = planned)
             raw = kwargs.get("transformer_quant")
             auto = raw is None or str(raw).strip().lower() in ("", "auto")
             # Speed=off forces an AUTO quant off (no prequant fetched); an explicit quant still takes it.
@@ -12222,8 +12240,12 @@ class DiffusionBackend:
                                     pipe_kwargs.update(seeded)
                                     if seeded:
                                         transformer_quant_engaged = pipeline_seed_scheme
-                                        transformer_quant_artifact = prequant_artifact_label(
-                                            denoiser_prequant_source(
+                                        from .diffusion_rocm_hosted_int8 import (
+                                            rocm_native_read_scope,
+                                        )
+
+                                        with rocm_native_read_scope(target, pipeline_seed_scheme):
+                                            seed_source = denoiser_prequant_source(
                                                 fam,
                                                 pipeline_seed_scheme,
                                                 base_repo = base,
@@ -12231,8 +12253,9 @@ class DiffusionBackend:
                                                 local_files_only = local_files_only,
                                                 hf_token = hf_token,
                                                 cache_dir = hub_cache_dir(),
-                                            ),
-                                            next(iter(seeded.values()), None),
+                                            )
+                                        transformer_quant_artifact = prequant_artifact_label(
+                                            seed_source, next(iter(seeded.values()), None)
                                         )
                                     else:
                                         # The plan was priced on the seed landing, so re-plan at bf16 without it.
@@ -18413,7 +18436,12 @@ class DiffusionBackend:
                 # Chunks: all jobs in one forward unless batch_size caps it; OOM backoff halves a
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
                 chunks = _generation_chunks(
-                    state.family, jobs, batch_size, layer_count = layer_count, pipe = pipe
+                    state.family,
+                    jobs,
+                    batch_size,
+                    layer_count = layer_count,
+                    pipe = pipe,
+                    rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state),
                 )
                 # Qwen-Image-2.1 lays out a batch from one row: prompts of different text lengths render apart.
                 from .diffusion_qwenimage21 import text_length_runs
@@ -18728,7 +18756,6 @@ class DiffusionBackend:
                             if te_short > 0:
                                 te_restore = release_resident_groups(
                                     state.pipe,
-                                    # yielding: all resident groups go, as in a streaming load (no graph released)
                                     int(residency.resident_mib())
                                     if te_yields_to_edit(state.pipe)
                                     else te_short,
@@ -19591,6 +19618,27 @@ class DiffusionBackend:
             except Exception:  # noqa: BLE001 - an unreadable folder may still hold one
                 private = True
         return prompt_key, private
+
+    def _flux3_rows_alone(self, state: Any) -> bool:
+        """Multi-image FLUX.3 renders one image per call where ``request_batching`` is serial: batched rows there are
+        no faster per image, compile a new batch size in the first such request, and differ from single renders.
+        A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them."""
+        if not is_flux3_family(getattr(state, "family", None)) or batch_idle_race.racing():
+            return False
+        if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
+            return False
+        if (os.environ.get(FLUX3_ROWS_SERIAL_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        ):
+            return False
+        try:
+            policy = self.request_batching() or {}
+        except Exception:  # noqa: BLE001 - unreadable: today's batched call
+            return False
+        return policy.get("mode") == "serial"
 
     def request_batching(self) -> Optional[dict[str, str]]:
         """``mode`` (``any`` / ``compiled_sizes`` / ``measured`` / ``serial``) and reason for status; None when nothing

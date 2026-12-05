@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 import math
+import zlib
 
 import torch
 
@@ -52,6 +53,7 @@ def _zeropower_2d(
     eps,
     dtype = torch.bfloat16,
     fp16_accumulate = False,
+    owned = False,
 ):
     a, b, c = ns_coefficients
     tall = grad.size(0) > grad.size(1)
@@ -63,7 +65,7 @@ def _zeropower_2d(
             ortho_grad = ortho_grad.T
     else:
         ortho_grad = grad.to(dtype)
-        if ortho_grad is grad:
+        if ortho_grad is grad and not owned:
             # Clone: in-place normalize would rescale the momentum buffer (nesterov off).
             ortho_grad = ortho_grad.clone()
         if tall:
@@ -97,27 +99,70 @@ def zeropower_via_newtonschulz(
         return _zeropower_2d(
             X[0], ns_coefficients, ns_steps, eps, dtype, fp16_accumulate
         ).unsqueeze(0)
+    return _zeropower_stack(
+        [X], ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned = False
+    )
+
+
+def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned):
+    # owned: holder holds the only reference to a scratch stack, so normalize it in place and free it early.
+    X = holder.pop()
     a, b, c = ns_coefficients
     transpose = X.size(-2) > X.size(-1)
+    Y = X.float() if dtype == torch.float16 else X.to(dtype)
+    own = owned and Y is X
+    del X
+    norm = torch.linalg.vector_norm(Y, dim = (-2, -1), keepdim = True).clamp(min = eps)
+    Y = Y.div_(norm) if own else Y / norm
+    del norm
     if dtype == torch.float16:
-        Y = X.float()
-        Y = (Y / torch.linalg.vector_norm(Y, dim = (-2, -1), keepdim = True).clamp(min = eps)).half()
-    else:
-        Y = X.to(dtype)
-        Y = Y / torch.linalg.vector_norm(Y, dim = (-2, -1), keepdim = True).clamp(min = eps)
+        Y = Y.half()
     if transpose:
         Y = Y.mT
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
             B = torch.baddbmm(A, A, A, beta = b, alpha = c)
+            del A
             Y = torch.baddbmm(Y, B, Y, beta = a)
+            del B
     if transpose:
         Y = Y.mT
     return Y
 
 
+def _orthogonalize_owned(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate):
+    if holder[0].size(0) == 1:
+        return _zeropower_2d(
+            holder.pop()[0], ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned = True
+        ).unsqueeze(0)
+    return _zeropower_stack(
+        holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned = True
+    )
+
+
 _BIG_MATRIX_NUMEL = 1 << 20
+
+
+# Under 80 SMs (L4: 58) batched Newton-Schulz of big matrices was slower than per matrix.
+_SMALL_GPU_SMS = 80
+_SMALL_GPU_STACK_BYTES = 8 << 20
+_STACK_BYTES = {}
+
+
+def _stack_bytes(device):
+    key = str(device)
+    if key not in _STACK_BYTES:
+        cap = _MAX_STACK_BYTES
+        if device.type == "cuda":
+            try:
+                sms = torch.cuda.get_device_properties(device).multi_processor_count
+                if sms < _SMALL_GPU_SMS:
+                    cap = min(cap, _SMALL_GPU_STACK_BYTES)
+            except Exception:
+                pass
+        _STACK_BYTES[key] = cap
+    return min(_STACK_BYTES[key], _MAX_STACK_BYTES)
 
 
 def _per_matrix_device(device):
@@ -248,6 +293,8 @@ class UnslothMuon(torch.optim.Optimizer):
         ns_dtype = None,
         ns_fp16_accumulate = False,
         require_muon = False,
+        distributed_ns = False,
+        process_group = None,
     ):
         if isinstance(lr, torch.Tensor) and lr.numel() != 1:
             raise ValueError("Tensor lr must be 1-element")
@@ -266,6 +313,9 @@ class UnslothMuon(torch.optim.Optimizer):
         self.batched = batched
         self.ns_dtype = ns_dtype
         self.ns_fp16_accumulate = ns_fp16_accumulate
+        self.distributed_ns = bool(distributed_ns)
+        self.process_group = process_group
+        self._ns_replicated = {}
         muon_defaults = {
             "momentum": momentum,
             "nesterov": nesterov,
@@ -347,6 +397,9 @@ class UnslothMuon(torch.optim.Optimizer):
         self.__dict__.setdefault("batched", True)
         self.__dict__.setdefault("ns_dtype", None)
         self.__dict__.setdefault("ns_fp16_accumulate", False)
+        self.__dict__.setdefault("distributed_ns", False)
+        self.__dict__.setdefault("process_group", None)
+        self.__dict__.setdefault("_ns_replicated", {})
         self.__dict__.setdefault("_adamw_ids", set())
         self.__dict__.setdefault("_route_defaults", _default_routes())
         self.__dict__.setdefault("_legacy_layout", None)
@@ -484,6 +537,8 @@ class UnslothMuon(torch.optim.Optimizer):
             grads.append(p.grad)
             bufs.append(state["momentum_buffer"])
         if not params:
+            # Still join the layout gather with no params, or peers hang.
+            self._ns_group([], [])
             return
         sr = self.__dict__.get("_unsloth_sr_muon")
         sr_steps = {}
@@ -504,6 +559,7 @@ class UnslothMuon(torch.optim.Optimizer):
 
         fp16_acc = self.ns_fp16_accumulate
         if not self.batched or not _foreach_ok(params + grads + bufs):
+            self._ns_group([], [])
             for p, g, buf in zip(params, grads, bufs):
                 buf.lerp_(g, 1 - momentum)
                 update = g.lerp(buf, momentum) if nesterov else buf
@@ -527,6 +583,7 @@ class UnslothMuon(torch.optim.Optimizer):
 
         torch._foreach_lerp_(bufs, grads, 1 - momentum)
 
+        chunks = []
         buckets = {}
         for p, g, buf in zip(params, grads, bufs):
             buckets.setdefault((g.device, tuple(g.shape[-2:])), []).append((p, g, buf))
@@ -535,7 +592,7 @@ class UnslothMuon(torch.optim.Optimizer):
             dtype = _ns_dtype(device, self.ns_dtype)
             stack_dtype = torch.float32 if dtype == torch.float16 else dtype
             itemsize = torch.empty((), dtype = stack_dtype).element_size()
-            per_stack = max(1, _MAX_STACK_BYTES // max(1, m * n * itemsize))
+            per_stack = max(1, _stack_bytes(device) // max(1, m * n * itemsize))
             if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
                 # Pre-Ampere (T4): batched fp16 matmuls of big matrices ran slower; go per matrix.
                 per_stack = 1
@@ -565,56 +622,157 @@ class UnslothMuon(torch.optim.Optimizer):
                     chunk.append(members[start])
                     count += k
                     start += 1
-                X = torch.empty((count, m, n), dtype = stack_dtype, device = device)
-                views, offset = [], 0
-                for _, g, *_ in chunk:
-                    k = g.numel() // (m * n)
-                    views.append(X[offset : offset + k].view(g.shape))
-                    offset += k
-                chunk_grads = [g for _, g, *_ in chunk]
-                chunk_bufs = [buf for _, _, buf, *_ in chunk]
-                if not nesterov:
-                    torch._foreach_copy_(views, chunk_bufs)
-                elif all(g.dtype == stack_dtype for g in chunk_grads):
-                    torch._foreach_copy_(views, chunk_grads)
-                    torch._foreach_lerp_(views, chunk_bufs, momentum)
-                else:
-                    torch._foreach_copy_(
-                        views, torch._foreach_lerp(chunk_grads, chunk_bufs, momentum)
-                    )
-                O = zeropower_via_newtonschulz(X, coefficients, ns_steps, eps, dtype, fp16_acc)
-                outs, offset = [], 0
-                for _, g, *_ in chunk:
-                    k = g.numel() // (m * n)
-                    out = O[offset : offset + k]
-                    outs.append(out[0] if g.ndim == 2 else out)
-                    offset += k
-                if sr_steps:
-                    plain = []
-                    for (p, _, _, owner, start_at), out in zip(chunk, outs):
-                        if id(owner) in sr_steps:
-                            sr.update_(
-                                self,
-                                owner,
-                                p.detach(),
-                                out,
-                                start_at,
-                                decay,
-                                alpha,
-                                sr_steps[id(owner)],
-                            )
-                        else:
-                            plain.append((p, out))
-                    if not plain:
-                        continue
-                    targets, outs = [p for p, _ in plain], [o for _, o in plain]
-                else:
-                    targets = [p for p, *_ in chunk]
-                if weight_decay != 0 and lr != 0:
-                    # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
-                    factor = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
-                    torch._foreach_mul_(targets, factor)
-                torch._foreach_add_(targets, outs, alpha = alpha)
+                chunks.append((chunk, count, m, n, device, dtype, stack_dtype, alpha))
+
+        ns = (coefficients, ns_steps, eps, momentum, nesterov, fp16_acc)
+        apply = (lr, weight_decay, decay, sr, sr_steps)
+        pg = self._ns_group(params, chunks)
+        if pg is not None:
+            return self._ns_owned(chunks, ns, apply, pg)
+        for c in chunks:
+            self._ns_apply(c, self._ns_chunk(c, ns), apply)
+
+    @staticmethod
+    def _ns_chunk(c, ns):
+        chunk, count, m, n, device, dtype, stack_dtype, _ = c
+        coefficients, ns_steps, eps, momentum, nesterov, fp16_acc = ns
+        X = torch.empty((count, m, n), dtype = stack_dtype, device = device)
+        views, offset = [], 0
+        for _, g, *_ in chunk:
+            k = g.numel() // (m * n)
+            views.append(X[offset : offset + k].view(g.shape))
+            offset += k
+        chunk_grads = [g for _, g, *_ in chunk]
+        chunk_bufs = [buf for _, _, buf, *_ in chunk]
+        if not nesterov:
+            torch._foreach_copy_(views, chunk_bufs)
+        elif all(g.dtype == stack_dtype for g in chunk_grads):
+            torch._foreach_copy_(views, chunk_grads)
+            torch._foreach_lerp_(views, chunk_bufs, momentum)
+        else:
+            torch._foreach_copy_(views, torch._foreach_lerp(chunk_grads, chunk_bufs, momentum))
+        holder = [X]
+        del X, views
+        return _orthogonalize_owned(holder, coefficients, ns_steps, eps, dtype, fp16_acc)
+
+    def _ns_apply(self, c, O, apply):
+        chunk, _, m, n, device, _, _, alpha = c
+        lr, weight_decay, decay, sr, sr_steps = apply
+        targets, outs, offset = [], [], 0
+        for p, g, _, owner, start_at in chunk:
+            k = g.numel() // (m * n)
+            out = O[offset : offset + k]
+            out = out[0] if g.ndim == 2 else out
+            offset += k
+            if id(owner) in sr_steps:
+                sr.update_(
+                    self, owner, p.detach(), out, start_at, decay, alpha, sr_steps[id(owner)]
+                )
+            else:
+                targets.append(p)
+                outs.append(out)
+        if not targets:
+            return
+        if weight_decay != 0 and lr != 0:
+            # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
+            factor = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
+            torch._foreach_mul_(targets, factor)
+        torch._foreach_add_(targets, outs, alpha = alpha)
+
+    def _ns_group(self, params, chunks):
+        """The process group to split Newton-Schulz over, or None to run every stack here (DDP-replicated only).
+        Stack, device and content checks follow the layout all_gather, so any disagreement steps every rank locally."""
+        if not self.distributed_ns or not self.batched:
+            return None
+        if _compiling():
+            return None
+        if getattr(self, "_unsloth_state_offloader", None) is not None:
+            return None
+        import torch.distributed as dist
+
+        if not (dist.is_available() and dist.is_initialized()):
+            return None
+        pg = self._ns_process_group()
+        if pg is None or dist.get_world_size(pg) < 2:
+            return None
+        device = _collective_device(pg)
+        if device is None:
+            return None
+        # Hooks may exist on some ranks only: mark ineligible in the exchange, don't return early.
+        hooked = bool(
+            self._optimizer_step_pre_hooks
+            or self._optimizer_step_post_hooks
+            or _global_step_hooks()
+        )
+        ok = bool(chunks) and not hooked and all(c[4] == device for c in chunks)
+        layout = repr(
+            [(c[1], c[2], c[3], str(c[5]), str(c[6])) for c in chunks]
+            + [(tuple(p.shape), str(p.dtype)) for p in params]
+        )
+        # Param ids keep same-layout groups apart; cached verdicts join the exchange so all ranks recheck together.
+        key = (zlib.crc32(layout.encode()) if ok else 0, len(chunks), tuple(id(p) for p in params))
+        cached = self._ns_replicated.get(key)
+        mine = [key[0], key[1], int(ok), 0 if cached is None else 1 + int(cached)]
+        every = _all_gather(torch.tensor(mine, dtype = torch.int64, device = device), pg)
+        every = every.view(-1, 4).tolist()
+        if not ok or any(row[:3] != every[0][:3] for row in every):
+            self._ns_replicated.clear()
+            return None
+        if every[0][3] == 0 or any(row[3] != every[0][3] for row in every):
+            # Norms can't prove equal tensors (sign flips, permutations): compare a positional checksum.
+            tensors = [t for c in chunks for p, g, buf, *_ in c[0] for t in (p, g, buf)]
+            gathered = _all_gather(_content_checksum(tensors), pg).view(dist.get_world_size(pg), -1)
+            self._ns_replicated[key] = bool((gathered == gathered[0]).all())
+        return pg if self._ns_replicated[key] else None
+
+    def _ns_process_group(self):
+        """An explicit process_group, else the one DDP model's group: WORLD could join independent replica groups."""
+        if self.process_group is not None:
+            return self.process_group
+        if "_ns_ddp_group" not in self.__dict__:
+            self._ns_ddp_group = _ddp_group_of(
+                [p for group in self.param_groups for p in group["params"]]
+            )
+        return self._ns_ddp_group
+
+    def _ns_owned(self, chunks, ns, apply, pg):
+        import torch.distributed as dist
+
+        world, rank = dist.get_world_size(pg), dist.get_rank(pg)
+        costs = [count * m * n * min(m, n) for _, count, m, n, *_ in chunks]
+        owned, load = [[] for _ in range(world)], [0] * world
+        for i in sorted(range(len(chunks)), key = lambda i: (-costs[i], i)):
+            r = min(range(world), key = lambda r: (load[r], r))
+            owned[r].append(i)
+            load[r] += costs[i]
+        device, dtype = chunks[0][4], chunks[0][5]
+        pending = None
+        for k in range(max(len(o) for o in owned)):
+            O = self._ns_chunk(chunks[owned[rank][k]], ns) if k < len(owned[rank]) else None
+            if pending is not None:
+                self._ns_receive(pending, chunks, owned, apply)
+                pending = None
+            sizes = [
+                chunks[o[k]][1] * chunks[o[k]][2] * chunks[o[k]][3] if k < len(o) else 0
+                for o in owned
+            ]
+            size = max(sizes)
+            send = torch.empty(size, dtype = dtype, device = device)
+            if O is not None:
+                send[: sizes[rank]].view(O.shape).copy_(O)
+                O = None
+            pending = (_all_gather(send, pg, async_op = True), send, k, size, sizes)
+        if pending is not None:
+            self._ns_receive(pending, chunks, owned, apply)
+
+    def _ns_receive(self, pending, chunks, owned, apply):
+        (work, recv), _, k, size, sizes = pending
+        work.wait()
+        for r, o in enumerate(owned):
+            if k < len(o):
+                c = chunks[o[k]]
+                O = recv[r * size : r * size + sizes[r]].view(c[1], c[2], c[3])
+                self._ns_apply(c, O, apply)
 
     def _adamw_group(self, group):
         params = [p for p in group["params"] if p.grad is not None]
@@ -675,6 +833,81 @@ class UnslothMuon(torch.optim.Optimizer):
             eps = group["eps"],
             maximize = False,
         )
+
+
+def _compiling():
+    try:
+        return torch.compiler.is_compiling()
+    except Exception:
+        return False
+
+
+def _global_step_hooks():
+    from torch.optim import optimizer as torch_optimizer
+    return bool(
+        getattr(torch_optimizer, "_global_optimizer_pre_hooks", None)
+        or getattr(torch_optimizer, "_global_optimizer_post_hooks", None)
+    )
+
+
+def _collective_device(pg):
+    import torch.distributed as dist
+
+    backend = str(dist.get_backend(pg)).lower()
+    if "nccl" in backend and torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    if "gloo" in backend:
+        return torch.device("cpu")
+    return None
+
+
+def _ddp_group_of(params):
+    import gc
+
+    from torch.nn.parallel import DistributedDataParallel
+
+    ids = {id(p) for p in params}
+    owners = [
+        obj
+        for obj in gc.get_objects()
+        if isinstance(obj, DistributedDataParallel)
+        and ids <= {id(p) for p in obj.module.parameters()}
+    ]
+    return owners[0].process_group if len(owners) == 1 else None
+
+
+_CHECKSUM_SLICE = 1 << 22
+
+
+def _content_checksum(tensors):
+    sums = []
+    for t in tensors:
+        flat = t.detach().reshape(-1)
+        total = torch.zeros((), dtype = torch.float64, device = flat.device)
+        for start in range(0, flat.numel(), _CHECKSUM_SLICE):
+            part = flat[start : start + _CHECKSUM_SLICE].double()
+            pattern = torch.arange(
+                start + 1, start + 1 + part.numel(), dtype = torch.float64, device = flat.device
+            )
+            total += (part * torch.frac(pattern * 0.6180339887498949)).sum()
+        sums.append(total)
+    return torch.stack(sums)
+
+
+def _all_gather(
+    tensor,
+    pg,
+    async_op = False,
+):
+    import torch.distributed as dist
+
+    world = dist.get_world_size(pg)
+    out = torch.empty(world * tensor.numel(), dtype = tensor.dtype, device = tensor.device)
+    if tensor.device.type == "cpu":
+        work = dist.all_gather(list(out.chunk(world)), tensor, group = pg, async_op = async_op)
+    else:
+        work = dist.all_gather_into_tensor(out, tensor, group = pg, async_op = async_op)
+    return (work, out) if async_op else out
 
 
 def _default_routes():
@@ -795,7 +1028,7 @@ def _parse_optim_args(optim_args):
                     f"Unsloth: optim = 'muon' optim_args ns_dtype={value!r} is not bf16, fp16, fp32 or auto."
                 )
             parsed[key] = dtypes[value.lower()]
-        elif key in ("nesterov", "batched", "ns_fp16_accumulate"):
+        elif key in ("nesterov", "batched", "ns_fp16_accumulate", "distributed_ns"):
             if value.lower() not in _TRUE_VALUES + _FALSE_VALUES:
                 raise ValueError(
                     f"Unsloth: optim = 'muon' optim_args {key}={value!r} is not a boolean. "
@@ -813,7 +1046,8 @@ def _parse_optim_args(optim_args):
         else:
             raise ValueError(
                 f"Unsloth: optim = 'muon' does not understand optim_args key {key!r}. "
-                "Supported: momentum, nesterov, ns_steps, adjust_lr_fn, batched, ns_dtype, ns_fp16_accumulate."
+                "Supported: momentum, nesterov, ns_steps, adjust_lr_fn, batched, ns_dtype, ns_fp16_accumulate, "
+                "distributed_ns."
             )
     return parsed
 

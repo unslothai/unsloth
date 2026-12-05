@@ -87,7 +87,7 @@ if triton is not None:
         OFFSET,  # P[0]'s index in its weight: an expert slice draws the noise the whole stack would.
         DECAY,
         ALPHA,
-        BLOCK: tl.constexpr,
+        BLOCK: tl.constexpr,  # elements per program, fixed at _BLOCK
     ):
         i = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         valid = i < N
@@ -229,6 +229,7 @@ if triton is not None:
         STEP_SIZE,  # -lr * correction2 / correction1
         DECAY,  # 1 - lr * weight_decay
         HAS_DECAY: tl.constexpr,  # weight_decay > 0: bitsandbytes skips the decay multiply at 0
+        DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
         BLOCK: tl.constexpr,  # 256: one absmax per program
     ):
         # bitsandbytes' kOptimizerStatic8bit2StateBlockwise on the bfloat16 weight, rounded stochastically.
@@ -251,9 +252,15 @@ if triton is not None:
         tl.store(A1 + b, new1)
         tl.store(A2 + b, new2)
         p = tl.load(P + i, valid, 0).to(tl.float32)
-        stepped = p + STEP_SIZE * (s1 / (tl.sqrt(s2) + EPS_C2))
+        base = p
         if HAS_DECAY:
-            stepped = stepped * DECAY
+            if DECAY_FIRST:
+                base = p * DECAY
+        # explicit fma: the decay product stays a separate rounding, as in bitsandbytes' 8-bit kernel
+        stepped = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), base)
+        if HAS_DECAY:
+            if not DECAY_FIRST:
+                stepped = stepped * DECAY
         p = tl.where(finite, stepped, p)
         # Same draws as the float32-copy route's round kernel.
         r0, _, _, _ = tl.randint4x(SEED, i)
@@ -280,6 +287,7 @@ if triton is not None:
         STEP_SIZE,  # -lr * correction2 / correction1
         DECAY,  # 1 - lr * weight_decay
         HAS_DECAY: tl.constexpr,  # weight_decay > 0: bitsandbytes skips the decay multiply at 0
+        DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
         BLOCK: tl.constexpr,  # elements per program, fixed at _BLOCK
     ):
         # bitsandbytes' kOptimizer32bit2State on the bfloat16 weight, rounded stochastically.
@@ -291,9 +299,13 @@ if triton is not None:
         s1 = s1 * BETA1 + ((1.0 - BETA1) * g)
         s2 = s2 * BETA2 + ((1.0 - BETA2) * (g * g))
         p = tl.load(P + i, valid, 0).to(tl.float32)
-        p = p + STEP_SIZE * (s1 / (tl.sqrt(s2) + EPS_C2))
         if HAS_DECAY:
-            p = p * DECAY
+            if DECAY_FIRST:
+                p = p * DECAY
+        p = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), p)
+        if HAS_DECAY:
+            if not DECAY_FIRST:
+                p = p * DECAY
         r0, _, _, _ = tl.randint4x(SEED, i)
         tl.store(P + i, _round_bf16(p, r0), valid)
         tl.store(S1 + i, s1, valid)
@@ -359,6 +371,56 @@ def _f32(x):
     return torch.tensor(x, dtype = torch.float32)
 
 
+_DECAY_FIRST = []
+
+
+def _decay_first():
+    if not _DECAY_FIRST:
+        _DECAY_FIRST.append(os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP", "0").strip() != "1")
+    return _DECAY_FIRST[0]
+
+
+def reset_decay_order():
+    _DECAY_FIRST.clear()
+
+
+_OWN_8BIT = []
+_ORDER_SYNCED = []
+
+
+def _own_8bit():
+    # unsloth/optimizers/own_8bit.py; by path when this file was loaded outside the package (tests do that)
+    if not _OWN_8BIT:
+        try:
+            from . import own_8bit
+        except ImportError:
+            import importlib.util
+
+            spec = importlib.util.spec_from_file_location(
+                "_unsloth_own_8bit_for_sr",
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "own_8bit.py"),
+            )
+            own_8bit = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(own_8bit)
+        _OWN_8BIT.append(own_8bit)
+    return _OWN_8BIT[0]
+
+
+def _decay_order_known(device):
+    """The one-pass kernel reproduces the installed bitsandbytes' decay order; until it is known (own_8bit.py probes
+    it once) the float32-copy route steps with bitsandbytes' own kernel. Unsloth's stand-in: its own order."""
+    import sys
+
+    bnb = sys.modules.get("bitsandbytes")
+    if bnb is None or getattr(bnb, "__unsloth_shim__", False):
+        return True
+    known = _own_8bit().match_installed_decay_order(device)
+    if known and not _ORDER_SYNCED:
+        _ORDER_SYNCED.append(True)
+        reset_decay_order()  # a launch before the probe (the one-time self-test) may have cached the default
+    return known
+
+
 def _bnb_launch(p, g, state, step, config, seed):
     beta1, beta2 = (float(b) for b in config["betas"][:2])
     lr, eps, weight_decay = float(config["lr"]), float(config["eps"]), float(config["weight_decay"])
@@ -383,6 +445,7 @@ def _bnb_launch(p, g, state, step, config, seed):
                 float(step_size),
                 float(decay),
                 HAS_DECAY = weight_decay > 0.0,
+                DECAY_FIRST = _decay_first(),
                 BLOCK = _BLOCK,
                 # bitsandbytes builds with --use_fast_math (fmad on): contract as it does
                 enable_fp_fusion = True,
@@ -406,6 +469,7 @@ def _bnb_launch(p, g, state, step, config, seed):
             float(step_size),
             float(decay),
             HAS_DECAY = weight_decay > 0.0,
+            DECAY_FIRST = _decay_first(),
             BLOCK = _BNB_BLOCK,
             # bitsandbytes builds with --use_fast_math (fmad on): contract as it does, so states match bitwise
             enable_fp_fusion = True,
@@ -504,7 +568,7 @@ def _bnb_fused_step(
         or float(config.get("percentile_clipping", 100) or 100) < 100
     ):
         return False
-    if not (_triton_ok(p.device) and _bnb_triton_ok(p.device)):
+    if not (_triton_ok(p.device) and _decay_order_known(p.device) and _bnb_triton_ok(p.device)):
         return False
     if not g.is_contiguous():  # as bitsandbytes' update_step does
         p.grad = g = g.contiguous()
@@ -1637,10 +1701,14 @@ def _wrap_torchao(optimizer, tracked, seed):
     devices = sorted({p.device.index or 0 for p in params if p.device.type == "cuda"})
 
     def step(self, closure = None):
-        # The furthest step any weight reached (torchao keeps it on the CPU): a weight left without a gradient
-        # on later steps does not hold the draws back.
-        count = max((_step_of(self, p) for p in params if self.state.get(p)), default = 0)
-        draw = (int(seed) + 0x5EED + count * 2654435761) & 0x7FFFFFFFFFFFFFFF
+        # Furthest step among the stepped weights (an idle weight does not hold the draws back). A subset step
+        # (in-backward tier) mixes in its first weight's position; a full step starts at 0, so its seed is unchanged.
+        current = [p for group in self.param_groups for p in group["params"] if id(p) in tracked]
+        count = max((_step_of(self, p) for p in current if self.state.get(p)), default = 0)
+        first = tracked[id(current[0])] if current else 0
+        draw = (
+            int(seed) + 0x5EED + count * 2654435761 + first * 0x9E3779B97F4A7C15
+        ) & 0x7FFFFFFFFFFFFFFF
         with torch.random.fork_rng(devices = devices):
             torch.random.default_generator.manual_seed(draw)
             for index in devices:
@@ -1969,6 +2037,11 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
                 chunk_torchao_low_bit_step(inner)
             except Exception as exc:  # never block training on this
                 print(f"Unsloth: torchao chunked optimizer step was not enabled ({exc}).")
+            try:
+                from .torchao_fast_8bit import fast_torchao_8bit_step
+                fast_torchao_8bit_step(inner)
+            except Exception as exc:
+                print(f"Unsloth: torchao 8-bit Triton step was not enabled ({exc}).")
         if (
             getattr(self, "lr_scheduler", None) is None
             and _unsloth_model(getattr(self, "model", None))

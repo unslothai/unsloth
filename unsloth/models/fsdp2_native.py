@@ -774,7 +774,7 @@ PACKED_SHARD_STATS = {"params": 0, "bytes": 0}
 
 def _shard_packed_requested():
     """1 shards every frozen packed weight it can, 0 none; unset: those sharded loading cut, plus GGUF blocks
-    that would not fit replicated."""
+    and frozen FP8 weights that would not fit replicated."""
     from .fsdp2_perf import _env_tristate
     return _env_tristate("UNSLOTH_FSDP2_SHARD_PACKED")
 
@@ -791,6 +791,22 @@ def _gguf_packed_codes(model):
             if (gguf_linear and name == "weight_packed") or getattr(
                 p, "packed_format", None
             ) == "gguf":
+                found.add(p)
+    return found
+
+
+def _float8_packed_codes(model):
+    """Frozen float8 codes of transformers' fine-grained FP8 (FP8Linear / FP8Experts). Not e8m0 scales, nor
+    float8 scales beside integer codes (NVFP4 / MXFP4: not auto-sharded). torchao's Float8Tensor reports its high
+    precision dtype."""
+    codes = [t for t in _FLOAT8 if t != getattr(torch, "float8_e8m0fnu", None)]
+    found = set()
+    for module in model.modules():
+        params = [p for p in module._parameters.values() if p is not None]
+        if any(not (p.is_floating_point() or p.is_complex()) for p in params):
+            continue
+        for p in params:
+            if p.dtype in codes and not p.requires_grad and type(p).__name__ != "DTensor":
                 found.add(p)
     return found
 
@@ -865,6 +881,9 @@ def _gguf_replicated_need_bytes(
     for module in model.modules():
         if getattr(module, "_unsloth_gguf_packed_linear", False) is True:
             dequant = max(dequant, module.in_features * module.out_features)
+    for p in gguf:
+        if p.dtype in _FLOAT8 and p.dim() >= 2:  # per expert for a stack
+            dequant = max(dequant, p.shape[-1] * p.shape[-2])
     return static + 2 * 2 * dequant + _activation_bytes_estimate(model)
 
 
@@ -883,9 +902,19 @@ def _gguf_packed_shard_by_capacity(
     """All or none, sharded everywhere if any rank would not fit. Returns (to shard, decided on)."""
     from .fsdp2_perf import _device_free_bytes, _resident_bytes
 
-    gguf = _shardable_packed_params(model, _gguf_packed_codes(model) & set(candidates), units)
+    codes = _gguf_packed_codes(model)
+    fp8 = _float8_packed_codes(model)
+    gguf = _shardable_packed_params(model, (codes | fp8) & set(candidates), units)
     if not gguf:
         return set(), set()
+    has_gguf, has_fp8 = bool(gguf & codes), bool(gguf & fp8)
+    what = (
+        "packed GGUF blocks and FP8 weights"
+        if has_gguf and has_fp8
+        else "packed GGUF blocks"
+        if has_gguf
+        else "frozen FP8 weights"
+    )
     world = mesh.size(mesh.ndim - 1) if getattr(mesh, "ndim", 1) > 1 else mesh.size()
     gather_itemsize = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
     need = _gguf_replicated_need_bytes(
@@ -901,12 +930,12 @@ def _gguf_packed_shard_by_capacity(
     )
     if fits:
         _print_rank0(
-            f"Unsloth: native FSDP2 keeps the packed GGUF blocks ({nbytes:.2f} GiB) whole on every rank: "
+            f"Unsloth: native FSDP2 keeps the {what} ({nbytes:.2f} GiB) whole on every rank: "
             f"{estimate}. UNSLOTH_FSDP2_SHARD_PACKED=1 shards them (less memory, an all-gather per block)."
         )
         return set(), gguf
     _print_rank0(
-        f"Unsloth: native FSDP2 shards the packed GGUF blocks ({nbytes:.2f} GiB) over the ranks since they "
+        f"Unsloth: native FSDP2 shards the {what} ({nbytes:.2f} GiB) over the ranks since they "
         f"would not fit whole: {estimate}. UNSLOTH_FSDP2_SHARD_PACKED=0 keeps them whole."
     )
     return gguf, gguf
@@ -2032,6 +2061,32 @@ def _trainable_input_embedding(model, units, fraction):
     return table
 
 
+def _maybe_row_shard_input_embedding(table, mesh, mp_policy, config):
+    """Row-shard the split input embedding when requested; every rank must decide alike (collectives)."""
+    from .fsdp2_row_embedding import (
+        install_row_sharded_embedding,
+        row_sharded_embedding_problem,
+        row_sharded_embedding_requested,
+    )
+
+    if not row_sharded_embedding_requested():
+        return False
+    problem = row_sharded_embedding_problem(table, mesh, cpu_offload = bool(config.cpu_offload))
+    if problem is not None:
+        _print_rank0(
+            f"Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored for the input embedding: {problem}."
+        )
+        return False
+    lo, hi = install_row_sharded_embedding(
+        table, mesh, param_dtype = getattr(mp_policy, "param_dtype", None)
+    )
+    _print_rank0(
+        "Unsloth: native FSDP2 serves the trainable input embedding from each rank's rows (row sharded): no "
+        "whole-table all-gather in forward and no whole-table gradient in backward."
+    )
+    return True
+
+
 def _io_embedding_modules(model):
     """(input embedding, output embedding) modules, None where the model has none."""
     found = []
@@ -2952,12 +3007,20 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     model._unsloth_fsdp2_blocks = len(wrapped)
     model._unsloth_fsdp2_units = wrapped
     model._unsloth_fsdp2_extra_units = [u for u in extra_units if isinstance(u, FSDPModule)]
+    if (input_table is None or not isinstance(input_table, FSDPModule)) and _env_tristate(
+        "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING"
+    ):
+        _print_rank0(
+            "Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored: the model has no trainable, untied input "
+            "embedding in its own unit (sharded layout, UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING not 0)."
+        )
     if input_table is not None and isinstance(input_table, FSDPModule):
         input_table.__dict__["_unsloth_fsdp2_input_embedding_unit"] = True
         if hasattr(input_table, "set_unshard_in_backward"):
             # Embedding backward needs only ids + output grad (torchtitan's tok_embeddings).
             input_table.set_unshard_in_backward(False)
         INPUT_EMBEDDING_SPLITS[0] += 1
+        _maybe_row_shard_input_embedding(input_table, mesh, mp_policy, config)
     model._unsloth_fsdp2_root_only = layout.root_only
     if config.wrap_generate and pp_stage is None:  # a pipeline stage refuses generate itself
         _wrap_generate(model)
@@ -4881,23 +4944,30 @@ def _is_dcp_dir(path):
 
 
 def _dcp_group(root):
-    """(process group for torch.distributed.checkpoint, usable): the world (None) when the model's mesh
-    spans it, the mesh's own group for a 1-D sub-mesh. A multi-dimensional sub-mesh has no single
-    group, so the sharded paths are not used for it."""
+    """(DCP process group, usable): world (None) when all parameter meshes together span it, the group of
+    a 1-D sub-mesh holding every mesh, else unusable. FSDP2 x TP mixes dp and dp x tp meshes."""
     import torch.distributed as dist
 
     if not (dist.is_available() and dist.is_initialized()):
         return None, False
     from torch.distributed.tensor import DTensor
 
-    mesh = next(
-        (p.device_mesh for p in root.parameters() if isinstance(p, DTensor)),
-        None,
-    )
-    if mesh is None or mesh.size() == dist.get_world_size():
+    meshes = []
+    for p in root.parameters():
+        if isinstance(p, DTensor) and not any(p.device_mesh is m for m in meshes):
+            meshes.append(p.device_mesh)
+    if not meshes:
         return None, True
-    if mesh.ndim == 1:
-        return mesh.get_group(0), True
+    ranks = set()
+    for m in meshes:
+        ranks.update(m.mesh.flatten().tolist())
+    if len(ranks) == dist.get_world_size():
+        return None, True
+    largest = max(meshes, key = lambda m: m.size())
+    if largest.ndim == 1 and all(
+        set(m.mesh.flatten().tolist()) <= set(largest.mesh.flatten().tolist()) for m in meshes
+    ):
+        return largest.get_group(0), True
     return None, False
 
 
@@ -4973,12 +5043,37 @@ def _fsync_parent(path):
         os.close(fd)
 
 
+# Every shard file and its size, so a copy that lost or truncated one reads as incomplete (Studio's resume
+# check). dcp.load reads only `.metadata` and the shards it names.
+DCP_INVENTORY = "unsloth_dcp_files.json"
+
+
+def _write_dcp_inventory(temp):
+    import json
+
+    path = os.path.join(temp, DCP_INVENTORY)
+    files = {}
+    with os.scandir(temp) as entries:
+        for entry in entries:
+            if (
+                entry.is_file()
+                and entry.name != ".metadata"
+                and not entry.name.startswith(DCP_INVENTORY)
+            ):
+                files[entry.name] = entry.stat().st_size
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding = "utf-8") as f:
+        json.dump({"files": files}, f)
+    os.replace(tmp, path)
+
+
 def _commit_dcp_dir(temp, directory):
     """Swaps a fully written `temp` into `directory`: `directory` -> `.old`, `temp` -> `directory`,
     then `.old` and other temp leftovers go. At every point one complete copy exists, which
     _resolve_dcp_dir finds. Without `temp` a writer sharing this filesystem already swapped it."""
     if not os.path.isdir(temp):
         return
+    _write_dcp_inventory(temp)
     old, _ = _dcp_siblings(directory)
     if os.path.lexists(directory):
         if os.path.lexists(old):
@@ -5623,6 +5718,23 @@ def _check_checkpoint_tables(root, checkpoint):
         raise ValueError(error)
 
 
+def _converted_checkpoint_by_name(root, saved, unmatched):
+    names = {name for name, _ in root.named_parameters()} | set(root.state_dict().keys())
+    extra = [key for key in saved if key not in names]
+    if not extra:
+        return {}
+    try:
+        from ..import_fixes import converted_checkpoint_values
+    except Exception:
+        return {}
+    # Conversion needs 1-GPU shapes; EP local shards (tagged "_unsloth_ep") lack them, so they stay unmatched.
+    unmatched = {
+        name: t for name, t in unmatched.items() if getattr(t, "_unsloth_ep", None) is None
+    }
+    shapes = {name: tuple(tensor.shape) for name, tensor in unmatched.items()}
+    return converted_checkpoint_values(root, list(unmatched), extra, saved.__getitem__, shapes)
+
+
 def checkpoint_state_by_name(root, checkpoint):
     """(mapped, legacy_lora_b, is_adapter): a Trainer checkpoint's weights (PEFT adapter or full model, as
     save_model wrote them) keyed by `root`'s parameter / persistent buffer names, full (1-GPU) tensors on the
@@ -5667,6 +5779,7 @@ def checkpoint_state_by_name(root, checkpoint):
 
     mapped = {}
     missing = []
+    unmatched = {}
     # Persistent buffers too (e.g. DeepSeek's routing correction bias): the state dict holds them.
     tensors = list(root.named_parameters()) + _persistent_buffers(root)
     for name, param in tensors:
@@ -5689,9 +5802,16 @@ def checkpoint_state_by_name(root, checkpoint):
             if key is not None:
                 mapped[name] = saved[key]
                 break
+        if key is None:
+            unmatched[name] = param
         # A saved adapter must restore all its tensors, frozen (inactive) ones included.
         if key is None and (param.requires_grad or (owner is not None and owner in loaded)):
             missing.append(name)
+    if unmatched and not is_adapter and len(sources) == 1:
+        # transformers 5 full checkpoints hold the original per-expert layout; map back as the Trainer's resume does.
+        recovered = _converted_checkpoint_by_name(root, sources[0][1], unmatched)
+        mapped.update(recovered)
+        missing = [name for name in missing if name not in recovered]
     if absent:
         _print_rank0(
             f"Unsloth: native FSDP2 resume: {checkpoint} holds no weights for the inactive adapters "

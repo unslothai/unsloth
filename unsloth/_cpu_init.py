@@ -441,7 +441,40 @@ def _install_cpu_muon():
 
 
 _install_cpu_muon()
-del _install_cpu_muon
+
+
+def _install_cpu_adamw_4bit():
+    # Stock trl.SFTConfig rejects optim = "adamw_4bit_unsloth": build with the placeholder, then mark, like UnslothTrainingArguments.
+    import functools
+    from types import SimpleNamespace
+
+    from unsloth.optimizers.adamw_4bit import is_adamw_4bit, is_adamw_4bit_marked, mark_adamw_4bit
+
+    config_cls = _SFTConfig
+    if not isinstance(config_cls, type) or getattr(
+        config_cls, "_unsloth_accepts_adamw_4bit", False
+    ):
+        return
+    original_init = config_cls.__init__
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        incoming = SimpleNamespace(
+            optim = kwargs.get("optim", None), optim_args = kwargs.get("optim_args", None)
+        )
+        adamw_4bit = is_adamw_4bit(incoming.optim) or is_adamw_4bit_marked(incoming)
+        if adamw_4bit:
+            kwargs["optim"] = "adamw_torch"
+        original_init(self, *args, **kwargs)
+        if adamw_4bit:
+            mark_adamw_4bit(self)
+
+    config_cls.__init__ = __init__
+    config_cls._unsloth_accepts_adamw_4bit = True  # also lets HfArgumentParser offer the name
+
+
+_install_cpu_adamw_4bit()
+del _install_cpu_muon, _install_cpu_adamw_4bit
 
 
 class UnslothTrainingArguments(_SFTConfig):

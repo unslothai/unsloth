@@ -1231,6 +1231,10 @@ class MemoryPlan:
     # cannot take the whole-module offload a blind fallback would choose).
     fallback_plan: Optional["MemoryPlan"] = field(default = None, compare = False, repr = False)
     layer_split: Optional[Any] = None
+    # Group offload on the primary with these companions resident on ``parked_ordinal`` (diffusion_multigpu
+    # park_beside_stream): set when no split fits and the second card would otherwise sit idle.
+    parked_ordinal: Optional[int] = None
+    parked_components: Optional[tuple[str, ...]] = None
 
     @property
     def engages_offload(self) -> bool:
@@ -1252,6 +1256,14 @@ class MemoryPlan:
             "secondary_ordinal": self.secondary_ordinal,
             "secondary_components": (
                 list(self.secondary_components) if self.secondary_components is not None else None
+            ),
+            **(
+                {
+                    "parked_ordinal": self.parked_ordinal,
+                    "parked_components": list(self.parked_components or ()),
+                }
+                if self.parked_ordinal is not None
+                else {}
             ),
             **(
                 {"layer_split": self.layer_split.as_public_dict()}
@@ -3933,6 +3945,12 @@ _MEASURED_DENSE_BF16_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
     "flux.1": (3581, 23800),
     # Not seeded: FLUX.2-klein-4B's 2446 used a tiled decode; Qwen-Image-2.1's 5486 was recorded resident, unstreamed.
 }
+# Dense bf16 compiled tiers, 1024^2, encoders streamed: family -> ({tier: worst whole-render peak MiB}, largest DiT MiB
+# covered). Read only beside a resident transformer, to size the encoders kept there.
+_MEASURED_DENSE_BF16_TIER_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
+    # A100-SXM4-40GB, 25 steps, worst of one image and a request of four
+    "qwen-image-2.1": ({"default": 3212}, 13600),
+}
 
 
 # Small-host int8 DiT, eager, 1024^2: family -> (peak MiB above weights, DiT MiB covered); T4 fp16 4
@@ -3973,10 +3991,19 @@ def pipe_small_host_int8(pipe: Any) -> bool:
     )
 
 
-def dense_bf16_seeded(family: Optional[str]) -> bool:
-    return not _env_off(MEASURED_ACTIVATION_BF16_ENV) and (
-        str(family or "").lower() in _MEASURED_DENSE_BF16_EAGER_PEAK_MIB
-    )
+def dense_bf16_seeded(
+    family: Optional[str],
+    speed_mode: Optional[str] = None,
+    transformer_resident: bool = False,
+) -> bool:
+    """The eager table for any plan; the compiled-tier table for ``speed_mode`` only beside a resident transformer."""
+    if _env_off(MEASURED_ACTIVATION_BF16_ENV):
+        return False
+    name = str(family or "").lower()
+    if name in _MEASURED_DENSE_BF16_EAGER_PEAK_MIB:
+        return True
+    tiers = _MEASURED_DENSE_BF16_TIER_PEAK_MIB.get(name)
+    return bool(transformer_resident and tiers is not None and str(speed_mode or "") in tiers[0])
 
 
 def _dense_seed_mib(
@@ -3993,18 +4020,20 @@ def _dense_seed_mib(
     GiB DiT would then be kept partly resident, which ran slower per step than streaming it whole (3.8-4.4 vs 3.2-3.6
     s/step). ``tier_seeds``: the target is where the phase table was measured (NVIDIA with a sub-quadratic attention
     kernel, ``diffusion._measured_target``); elsewhere (math-only attention, ROCm) the tiers keep the flat estimate.
-    ``bf16``: the bf16 table, eager tier and ``tier_seeds`` targets only (all it was measured on)."""
+    ``bf16``: the bf16 tables (eager, or the compiled tier measured) on ``tier_seeds`` targets only (all they were
+    measured on)."""
     if bf16:
-        entry = _MEASURED_DENSE_BF16_EAGER_PEAK_MIB.get(family)
-        if (
-            entry is None
-            or not tier_seeds
-            or _env_off(MEASURED_ACTIVATION_BF16_ENV)
-            or speed_mode not in _MEASURED_DENSE_SPEED_MODES
-            or not 0 < dense_mib <= entry[1]
-        ):
+        if not tier_seeds or _env_off(MEASURED_ACTIVATION_BF16_ENV):
             return None
-        return entry[0]
+        if speed_mode in _MEASURED_DENSE_SPEED_MODES:
+            entry = _MEASURED_DENSE_BF16_EAGER_PEAK_MIB.get(family)
+            peak, cover = (entry[0], entry[1]) if entry is not None else (None, 0)
+        else:
+            tiers, cover = _MEASURED_DENSE_BF16_TIER_PEAK_MIB.get(family, ({}, 0))
+            peak = tiers.get(speed_mode)
+        if peak is None or not 0 < dense_mib <= cover:
+            return None
+        return peak
     entry = _MEASURED_DENSE_EAGER_PEAK_MIB.get(family)
     if entry is None or not 0 < dense_mib <= entry[1] * widen // 2:
         return None
@@ -4569,7 +4598,6 @@ STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
 TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
 EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
-# Set when the wider room kept encoder groups resident: an edit streams them, and they return off the request path.
 TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"
 TE_BACKGROUND_RESTORE_ENV = "UNSLOTH_DIFFUSION_TE_BACKGROUND_RESTORE"
 
@@ -5358,7 +5386,13 @@ def _refine_plan_from_loaded_weights(
             and compute_bytes is None
             and not packed
             and not fp8_stored
-            and dense_bf16_seeded(family)
+            and dense_bf16_seeded(
+                family,
+                speed_mode,
+                transformer_resident = policy == OFFLOAD_GROUP
+                and bool(getattr(plan, "stream_text_encoders", False))
+                and not bool(getattr(plan, "stream_transformer", True)),
+            )
             and _denoiser_is_dense_bf16(pipe)
             and bool(getattr(pipe, "_unsloth_dense_tier_seeds", False))
         )
@@ -6188,7 +6222,6 @@ def chained_restore(first: Callable[[], None], second: Callable[[], None]) -> Ca
 
 
 _BG_RESTORE_ATTR = "_unsloth_background_te_restore"
-# Groups re-pinned per turn of the generation lock, so a request arriving meanwhile waits at most one chunk's copy.
 _BG_RESTORE_CHUNK_MIB = 256
 _BG_RESTORE_QUIET_S = 0.25
 _BG_RESTORE_POLL_S = 0.02
@@ -6251,7 +6284,7 @@ class _BackgroundRestore:
         for group in groups:
             if id(group) not in ids or id(group) in chunk:
                 continue
-            # a tied set is one unit: _keep_groups_resident skips a partial one
+            # a tied set is one unit
             members = (group, *(getattr(group, "_unsloth_tied_groups", None) or ()))
             chunk.update(id(m) for m in members)
             tensors = {id(t): t for m in members for t in _resident_tensors(m)}
@@ -6358,7 +6391,6 @@ def restore_in_background(
     busy: Callable[[], bool],
     logger: Any = None,
 ) -> bool:
-    """Hand ``restore`` to the background re-pin: False means the caller restores it now."""
     if (
         restore is None
         or not background_restore_enabled()
@@ -6392,7 +6424,6 @@ def take_background_restore(pipe: Any) -> Optional[Callable[[], None]]:
 
 
 def pause_background_restore(pipe: Any) -> None:
-    """Stop ``pipe``'s background re-pin (generation lock held) so a lend's other load gets the room."""
     job = getattr(pipe, _BG_RESTORE_ATTR, None)
     if job is not None:
         job.stop.set()
@@ -6956,6 +6987,10 @@ def install_encode_release(
     surplus = int(whole) - max(int(encode_room), 0)
     if surplus <= 0:
         return 0
+    from .diffusion_multigpu import parked_components
+
+    if any(str(n).startswith("text_encoder") for n in parked_components(pipe)):
+        return 0  # the encoders run on another card: the denoiser keeps its room on this one
     try:
         import weakref
 
@@ -7670,6 +7705,9 @@ def apply_memory_plan(
         resident_te_mib = getattr(plan, "resident_text_encoder_mib", None)
         if resident_te_mib and group_kwargs["stream_text_encoders"]:
             group_kwargs["resident_text_encoder_mib"] = int(resident_te_mib)
+        parked_ordinal = getattr(plan, "parked_ordinal", None)
+        if parked_ordinal is not None and getattr(plan, "parked_components", None):
+            group_kwargs["parked"] = (int(parked_ordinal), tuple(plan.parked_components))
         _set_group_offload_failure(pipe, None)
         applied = _apply_group_offload(pipe, placement, logger, **group_kwargs)
         failure = getattr(pipe, _GROUP_OFFLOAD_FAILURE_ATTR, None)
@@ -9789,9 +9827,11 @@ def _apply_group_offload(
     resident_transformer_mib: Optional[int] = None,
     resident_text_encoder_mib: Optional[int] = None,
     denoiser: str = "transformer",
+    parked: Optional[tuple[int, tuple[str, ...]]] = None,
 ) -> bool:
     """Streams transformer blocks in groups; encoders stay resident unless stream_text_encoders is set; returns False on any failure, caller falls back.
-    ``denoiser="unet"`` streams leaf by leaf (UNet blocks are too coarse for groups)."""
+    ``denoiser="unet"`` streams leaf by leaf (UNet blocks are too coarse for groups). ``parked`` = (ordinal, names):
+    those components go resident on that card instead (diffusion_multigpu.park_beside_stream), never hooked here."""
     transformer = getattr(pipe, denoiser, None)
     if transformer is None:
         return False
@@ -9831,15 +9871,28 @@ def _apply_group_offload(
                 module = getattr(pipe, extra, None)
                 if isinstance(module, torch.nn.Module):
                     streamed[extra] = module
+        onload = torch.device(device)
+        parked_names: tuple[str, ...] = ()
+        if parked is not None:
+            from .diffusion_multigpu import park_beside_stream
+            parked_names = park_beside_stream(
+                pipe,
+                primary = onload,
+                secondary_ordinal = int(parked[0]),
+                names = tuple(n for n in parked[1] if n not in streamed),
+                logger = logger,
+            )
         # Encoders stream separately from DiTs, in their own dict so the resident placement loop skips them.
         streamed_encoders: dict[str, Any] = {}
         if stream_text_encoders:
             # Encoders run once before step 0, so stream them; match components by name prefix text_encoder.
             for name, comp in getattr(pipe, "components", {}).items():
-                if name.startswith("text_encoder") and isinstance(comp, torch.nn.Module):
+                if (
+                    name.startswith("text_encoder")
+                    and name not in parked_names
+                    and isinstance(comp, torch.nn.Module)
+                ):
                     streamed_encoders[name] = comp
-
-        onload = torch.device(device)
         # overlap H2D copies with compute; a stream makes diffusers pin, so not on an integrated GPU
         use_stream = onload.type == "cuda" and host_pinning_allowed(onload)
         gkwargs: dict[str, Any] = {
@@ -9953,7 +10006,9 @@ def _apply_group_offload(
             pipe, stream_transformer = stream_transformer, use_stream = use_stream
         )
         companions = {
-            n: m for n, m in companions.items() if n not in streamed and n not in streamed_encoders
+            n: m
+            for n, m in companions.items()
+            if n not in streamed and n not in streamed_encoders and n not in parked_names
         }
         companions_pinned = False
         if companions and "low_cpu_mem_usage" in _params:
@@ -9970,7 +10025,12 @@ def _apply_group_offload(
         # Place companions BEFORE group hooks: a companion OOM then leaves no hooks, and
         # diffusers rejects enable_model_cpu_offload once group hooks exist.
         for name, comp in getattr(pipe, "components", {}).items():
-            if name in streamed or name in streamed_encoders or name in companions:
+            if (
+                name in streamed
+                or name in streamed_encoders
+                or name in companions
+                or name in parked_names
+            ):
                 continue
             if isinstance(comp, torch.nn.Module):
                 comp.to(onload)
@@ -10150,6 +10210,9 @@ def _apply_group_offload(
                 module.to(onload)
         return True
     except Exception as exc:  # noqa: BLE001 - fall back to whole-module offload
+        if parked is not None:
+            from .diffusion_multigpu import unpark_components
+            unpark_components(pipe)  # every fallback below places the components on the primary
         # apply_group_offloading can raise after hooking part of a module, before ``installed`` counts it
         if not installed and any(
             id(comp) not in grouped_before and _has_offload_groups(comp)

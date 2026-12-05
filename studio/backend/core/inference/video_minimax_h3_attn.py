@@ -264,6 +264,8 @@ def _strided_processor_for(base: Any) -> Any:
         _unsloth_shared_qkv = False
         # a native pin skips the sdpa_kernel wrapper: no per-call cost, no Dynamo graph break
         _unsloth_native_kernel = False
+        # no kernel picked (an fp16 card's auto): the strided layout still runs, native SDPA called unwrapped
+        _unsloth_native_default = False
         # set from UNSLOTH_H3_STRIDED_SAGE at install: a sage backend runs here, not in the stock processor
         _unsloth_sage = False
         # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
@@ -292,7 +294,12 @@ def _strided_processor_for(base: Any) -> Any:
                 dispatch = getattr(base_module, "dispatch_attention_fn", None)
             sage = dispatch is not None
             if (
-                (kernel is None and not sage and not self._unsloth_int8)
+                (
+                    kernel is None
+                    and not sage
+                    and not self._unsloth_int8
+                    and not self._unsloth_native_default
+                )
                 or attention_mask is not None
                 or self._parallel_config is not None
             ):
@@ -463,9 +470,13 @@ def install_strided_attention(
     logger: Any = None,
     qk_rope: Optional[bool] = None,
     qk_rope_rounding: str = "eager",
+    shared_qkv: Optional[bool] = None,
+    native_default: bool = False,
 ) -> int:
     """Swap every H3 attention processor for the strided one, keeping its backend. Returns the count.
     ``qk_rope=False`` keeps the stock q/k norm + rope; ``None`` follows UNSLOTH_H3_QK_ROPE.
+    ``shared_qkv=False`` keeps each projection's own forward (``None`` follows UNSLOTH_H3_SHARED_QKV_QUANT).
+    ``native_default``: no kernel is picked; the strided layout calls native SDPA unwrapped instead of the stock path.
     ``qk_rope_rounding="once"``: the fused q/k norm + rope rounds the rotation once, as the reference kernel."""
     if not _enabled(STRIDED_ATTN_ENV):
         return 0
@@ -498,7 +509,8 @@ def install_strided_attention(
         new = cls()
         new._unsloth_qk_rope = qk_rope_on
         new._unsloth_qk_rope_once = qk_rope_on and qk_rope_rounding == "once"
-        new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV)
+        new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV) and shared_qkv is not False
+        new._unsloth_native_default = bool(native_default)
         new._unsloth_native_kernel = native_kernel
         new._unsloth_sage = _enabled(STRIDED_SAGE_ENV)
         new._attention_backend = getattr(old, "_attention_backend", None)

@@ -437,9 +437,46 @@ def _fused_w8a8(device: Any = None) -> Optional[Callable[..., Any]]:
     # One graph for every slice offset and chunk height (dynamic storage offset), written in place by inductor.
     _FUSED_STATE["into"] = torch.compile(_w8a8_rows_into, dynamic = True, fullgraph = True)
     _FUSED_STATE["codes"] = torch.compile(_w8a8_codes, dynamic = True, fullgraph = True)
+    from .diffusion_int8_cutlass import native_mm  # noqa: PLC0415
+
+    _FUSED_STATE["mm"] = torch.compile(native_mm, dynamic = True, fullgraph = True)
     _FUSED_STATE["fn"] = fn
     log.info("diffusion.native_quant: int8 W8A8 linear runs as one compiled function")
     return fn
+
+
+def served_native_mm_ready(index: Any) -> bool:
+    """Whether card index serves non-CUTLASS native calls compiled: reads state only, never compiles or raises."""
+    try:
+        if _FUSED_STATE["failed"] is not None or int8_fused_disabled():
+            return False
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        key = _device_key(torch.device("cuda", index) if index is not None else None)
+        if _FUSED_STATE.get("devices", {}).get(key, None) is not None:
+            return False
+        if _FUSED_STATE["fn"] is not None:
+            return True
+        from .diffusion_speed import torch_compile_runtime_available
+
+        return bool(torch_compile_runtime_available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def served_native_mm(index: Any) -> Optional[Callable[..., Any]]:
+    try:
+        import torch
+
+        if not served_native_mm_ready(index):
+            return None
+        if _fused_w8a8(torch.device("cuda", index) if index is not None else None) is None:
+            return None
+        return _FUSED_STATE.get("mm")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _key_label(key: Any) -> str:
@@ -497,6 +534,14 @@ def fused_w8a8_serves(module: Any) -> bool:
         return False
 
 
+def _traced_fallback_calls() -> list:
+    try:
+        from . import diffusion_int8_cutlass as _cut  # noqa: PLC0415
+        return list(_cut._TRACED_FALLBACK)
+    except Exception:  # noqa: BLE001
+        return [0, 0]
+
+
 def fused_w8a8_state() -> dict:
     """``failed``: the process-wide reason, else the first card's; ``devices``: each card's (None = runs it)."""
     devices = dict(_FUSED_STATE.get("devices", {}))
@@ -506,6 +551,7 @@ def fused_w8a8_state() -> dict:
     return {
         "calls": _FUSED_STATE.get("calls", 0),
         "cutlass16_calls": _CUT16_CALLS[0],
+        "cutlass16_traced_fallback": _traced_fallback_calls(),
         "failed": failed,
         "devices": {_key_label(k): why for k, why in devices.items()},
     }
@@ -534,6 +580,7 @@ def native_linear_class():
     from torch import nn
     from torch.nn import functional as F
 
+    from . import diffusion_int8_cutlass as cut16
     from . import diffusion_native_w8a8_cuda as cuda_rotq
     from . import diffusion_native_w8a8_rdna as rdna
 
@@ -770,6 +817,15 @@ def native_linear_class():
                 self.bias is None
                 and x_dtype == torch.float16
                 and xq.is_cuda
+                and _thread_compiling()
+                and getattr(self, "_cut16_traced", False)
+            ):
+                # armed from a shipped verdict: an opaque op keeps the CUTLASS GEMM (same bits)
+                return cut16.traced_gemm(xq, x_scale, self.weight_q, w_scale)
+            if (
+                self.bias is None
+                and x_dtype == torch.float16
+                and xq.is_cuda
                 and not _thread_compiling()
             ):
                 from . import diffusion_int8_cutlass as _cut  # noqa: PLC0415
@@ -949,15 +1005,7 @@ def native_linear_class():
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS
                 else torch.tensor_split(x2, -(-rows // chunk))
             )
-            if any(
-                entry.get(
-                    max(_cut._RACE_M)
-                    if part.shape[0] >= _cut._NATIVE_LARGE_M
-                    else min(_cut._RACE_M)
-                )
-                is None
-                for part in parts
-            ):
+            if any(entry.get(_cut.native_point(part.shape[0])) is None for part in parts):
                 return None
             if len(parts) == 1:
                 return self._cutlass16_rows(codes, x2, rot_h, _cut)
@@ -1135,9 +1183,9 @@ def native_linear_class():
                 and x.dtype == torch.float16
                 and not _thread_compiling()
             ):
-                # race once per card and shape, before any graph capture
+                # once per card and shape, before any graph capture: a stored verdict, or a race at idle
                 from . import diffusion_int8_cutlass as _cut  # noqa: PLC0415
-                _cut.native_prepare(self.weight_q, x.dtype, False)
+                _cut.native_prepare_or_defer(self.weight_q, x.dtype, False)
             if self._int8pack_ok(x):
                 out = self._forward_int8pack(x)
                 if out is not None:

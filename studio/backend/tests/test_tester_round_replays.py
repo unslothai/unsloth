@@ -1009,6 +1009,10 @@ CAPABILITY_TABLES = {
         [(8, 0), (10, 0), (12, 0)],
         "skipping the cuDNN search <= 1.4% slower there; T4 / L4 gain 17-19% / 2-8% from it",
     ),
+    "diffusion.py:_AUTO_STREAMED_EAGER_INT8": (
+        [(8, 9)],
+        "Auto streamed uncompiled native INT8 on L4, 1024x1024 (#21455): FLUX.3 klein 1.32x, LPIPS 0.017 mean; Qwen-Image-2.1 1.44x, LPIPS 0.045 mean; other cards keep bf16 until timed",
+    ),
 }
 # Tables that may legitimately be empty on a tree (deny-lists): listed with their measurement, must stay a known name.
 EMPTY_OK = {

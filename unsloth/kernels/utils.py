@@ -1704,7 +1704,17 @@ def _memory_gbs(device):
     """Peak DRAM bandwidth in GB/s from the reported memory clock (kHz, double data rate) and bus width, or None."""
     try:
         props = torch.cuda.get_device_properties(device)
-        clock_khz, bus_bits = int(props.memory_clock_rate), int(props.memory_bus_width)
+        bus_bits = int(props.memory_bus_width)
+        index = torch.cuda._get_device_index(device, optional = True)
+        # memory_clock_rate reads the current device (torch 2.10-2.14). Switching to a GPU without a CUDA
+        # context would create one there (and torch's lazy switch back leaves that GPU current): unknown instead.
+        if not torch.cuda.is_available() or torch.cuda.current_device() == index:
+            clock_khz = int(props.memory_clock_rate)
+        elif torch._C._cuda_hasPrimaryContext(index):
+            with torch.cuda.device(index):
+                clock_khz = int(props.memory_clock_rate)
+        else:
+            return None
     except Exception:
         return None
     if clock_khz <= 0 or bus_bits <= 0:
@@ -1736,7 +1746,11 @@ def _bnb_gemm_4bit_device_rule(device):
         try:
             if not _is_rocm_torch(torch):
                 cap = tuple(torch.cuda.get_device_capability(device))
-                if cap in _BNB_GEMM_4BIT_ARCHS:
+                gbs = _memory_gbs(device) if cap == (8, 9) else None
+                # Forced on, an sm89 card the bandwidth rule rejects gets the 16-row rule, not 64.
+                if cap in _BNB_GEMM_4BIT_ARCHS and not (
+                    cap == (8, 9) and (gbs is None or gbs > _BNB_GEMM_4BIT_SM89_MAX_GBS)
+                ):
                     rule = _BNB_GEMM_4BIT_ARCH_RULES.get(cap, rule)
                     if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
                         rule = (rule[0], True, False)
@@ -1747,9 +1761,9 @@ def _bnb_gemm_4bit_device_rule(device):
 
 
 def _bnb_picks_fused(X, quant_state, rows):
-    """bitsandbytes' own fused-or-dequantize choice (0.50+), cached on the state per row count and dtype."""
+    """bitsandbytes' fused-or-dequantize choice, cached per device (QuantStates move between GPUs in place)."""
     picks = getattr(quant_state, "_unsloth_bnb_picks", None)
-    key = (rows, X.dtype)
+    key = (X.device.index, rows, X.dtype)
     take = None if picks is None else picks.get(key)
     if take is None:
         try:
@@ -1786,6 +1800,9 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
         except Exception:
             _BNB_GEMM_4BIT = False
     if not (_BNB_GEMM_4BIT and X.is_cuda and _bnb_gemm_4bit_device_ok(X.device)):
+        return False
+    # Decline before any raw pointer: forward AD (bnb's kernel drops tangents), dispatch modes, fake/subclass tensors.
+    if _shim_rows_declined(X):
         return False
     rows_max, bf16_ok, ask_bnb = _bnb_gemm_4bit_device_rule(X.device)
     rows = X.numel() // X.shape[-1]

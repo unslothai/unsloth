@@ -1190,6 +1190,56 @@ def _is_oom(exc: BaseException) -> bool:
     return "out of memory" in str(exc).lower()
 
 
+# Fused passes read conv weights directly, skipping a layerwise-cast hook (LTX-2.5 low-RAM: bf16 stored, float32 run);
+# the cast runs around the fused call as the hooks would. "0": the fused call sees the stored dtype (stock fallback).
+STORAGE_CAST_ENV = "UNSLOTH_VAE_FUSED_STORAGE_CAST"
+
+
+def cast_hook_dtypes(module: Any) -> Optional[tuple]:
+    """(storage, compute) dtypes of a layerwise-cast hook on ``module`` itself, else None."""
+    registry = getattr(module, "_diffusers_hook", None)
+    for hook in (getattr(registry, "hooks", None) or {}).values():
+        storage = getattr(hook, "storage_dtype", None)
+        compute = getattr(hook, "compute_dtype", None)
+        if storage is not None and compute is not None and storage != compute:
+            return storage, compute
+    return None
+
+
+def _storage_cast_params(module: Any) -> list:
+    """(param, storage, compute) for each own parameter of a cast-hooked module under ``module``."""
+    out = []
+    for sub in module.modules():
+        dtypes = cast_hook_dtypes(sub)
+        if dtypes is not None:
+            out.extend((p, *dtypes) for p in sub.parameters(recurse = False))
+    return out
+
+
+def _with_storage_cast(module: Any, fast: Any) -> Any:
+    """``fast`` with every hooked parameter under ``module`` at its compute dtype for the call, restored after."""
+    found: list = []
+
+    def run(*args, **kwargs):
+        if not found:
+            found.append(_storage_cast_params(module))
+        params = found[0]
+        if not params or os.environ.get(STORAGE_CAST_ENV, "").strip().lower() in _FALSE:
+            return fast(*args, **kwargs)
+        stored = [(p, p.data, compute) for p, storage, compute in params if p.dtype == storage]
+        try:
+            for p, data, compute in stored:
+                p.data = data.to(compute)
+            if stored:
+                _count("storage_cast")
+            return fast(*args, **kwargs)
+        finally:
+            for p, data, _ in stored:
+                p.data = data
+
+    return run
+
+
 def _guard(
     module: Any,
     fast: Any,
@@ -1199,6 +1249,7 @@ def _guard(
     oom_stock: bool = False,
 ) -> None:
     """Falls back to stock for good once fast raises what stock does not; causal-cache state is restored before the stock retry; OOM retries stock once."""
+    fast = _with_storage_cast(module, fast)
 
     def forward(*args, **kwargs):
         if getattr(module, "_unsloth_vae_fused_failed", False):
