@@ -1543,13 +1543,8 @@ class FastLanguageModel(FastLlamaModel):
             fast_inference = fast_inference,
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
-            hub_kwargs = {
-                "token": token,
-                "revision": revision,
-                "cache_dir": kwargs.get("cache_dir"),
-                "subfolder": kwargs.get("subfolder"),
-                "local_files_only": kwargs.get("local_files_only"),
-            },
+            token = token,
+            revision = revision,
         )
         _gguf_packed = check_gguf_packed_request(
             kwargs,
@@ -2619,13 +2614,8 @@ class FastModel(FastBaseModel):
             fast_inference = fast_inference,
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
-            hub_kwargs = {
-                "token": token,
-                "revision": revision,
-                "cache_dir": kwargs.get("cache_dir"),
-                "subfolder": kwargs.get("subfolder"),
-                "local_files_only": kwargs.get("local_files_only"),
-            },
+            token = token,
+            revision = revision,
         )
         _gguf_packed = check_gguf_packed_request(
             kwargs,

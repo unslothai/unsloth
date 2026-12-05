@@ -104,3 +104,30 @@ def test_loaders_ask_before_the_packed_check():
         assert source.index("gguf_dense_load_goes_packed(") < source.index(
             "check_gguf_packed_request("
         )
+
+
+def test_hub_options_reach_the_shard_lookup(tiny, monkeypatch):
+    tmp_path, need = tiny
+    monkeypatch.setattr(gp, "_host_available_bytes", lambda: need // 2)
+    seen = {}
+    real = gp._gguf_local_paths
+
+    def spy(model_name, gguf_file, hub_kwargs):
+        seen.update(hub_kwargs)
+        return real(model_name, gguf_file, hub_kwargs)
+
+    monkeypatch.setattr(gp, "_gguf_local_paths", spy)
+    switched, _ = _call(
+        tmp_path,
+        {"cache_dir": "c", "local_files_only": True},
+        token = "t",
+        revision = "r",
+    )
+    assert switched
+    assert seen == {
+        "token": "t",
+        "revision": "r",
+        "cache_dir": "c",
+        "subfolder": None,
+        "local_files_only": True,
+    }

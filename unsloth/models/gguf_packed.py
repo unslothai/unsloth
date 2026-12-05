@@ -1295,8 +1295,7 @@ def check_gguf_packed_request(
     return True
 
 
-# A dense GGUF load dequantizes every tensor into host RAM before anything reaches the GPU (Qwen3-8B Q4_K_M: about
-# 16 GB on a 12.7 GB Colab T4 host, OOM-killed). Past this share of available host RAM the load goes packed instead.
+# A dense GGUF load dequantizes every tensor into host RAM before anything reaches the GPU.
 _DENSE_HOST_SHARE = 0.9
 
 
@@ -1329,11 +1328,11 @@ def gguf_dense_load_goes_packed(
     fast_inference = False,
     load_in_fp8 = False,
     qat_scheme = None,
-    hub_kwargs = None,
+    token = None,
+    revision = None,
 ):
-    """A GGUF load that asked for neither `gguf_packed = True` nor `False`, whose dequantized tensors would not fit
-    host RAM, loads packed instead (LoRA on the frozen GGUF blocks), with one log line. Sets the kwarg; returns
-    whether it did. UNSLOTH_GGUF_AUTO_PACKED=0 (or any UNSLOTH_GGUF_PACKED value) keeps the dense load."""
+    """Sets `gguf_packed = True` (one log line) when a GGUF load that did not choose would dequantize more than host
+    RAM holds; returns whether it did. UNSLOTH_GGUF_AUTO_PACKED=0 or any UNSLOTH_GGUF_PACKED value opts out."""
     gguf_file = kwargs.get("gguf_file")
     if not gguf_file or GGUF_PACKED_KWARG in kwargs or "UNSLOTH_GGUF_PACKED" in os.environ:
         return False
@@ -1357,12 +1356,15 @@ def gguf_dense_load_goes_packed(
     if available <= 0:
         return False
     try:
-        paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
+        hub_kwargs = {"token": token, "revision": revision}
+        hub_kwargs.update(
+            {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
+        )
+        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
         need = _dense_gguf_host_bytes(paths)
         if need <= _DENSE_HOST_SHARE * available:
             return False
         arch = _gguf_architecture(paths[0])
-        # The architectures a packed load maps (transformers' own plus Unsloth's), as gguf_packed_load checks them.
         with _gguf_packed_patches():
             import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
             known = set(mapping_module.GGUF_ARCHS)
