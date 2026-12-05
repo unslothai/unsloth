@@ -121,6 +121,7 @@ def _cases(rank, world):
             )
             R._unsloth_vllm_sync_peft_merged(trainer)
             out[case + "_legacy_server"] = _compare(sent, expected) if rank == 0 else len(sent)
+            out[case + "_trl_merge_lora"] = _compare(list(_trl_walk(R, model)), expected)
         except Exception as exc:
             out[case] = {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-1200:]}"}
     os.environ.pop("UNSLOTH_FSDP2_REPLICATE_FROZEN", None)
@@ -162,6 +163,28 @@ def _cases(rank, world):
     except Exception as exc:
         out["async_grpo_keeps_trl_stream"] = f"crash: {type(exc).__name__}: {exc}"
     return out
+
+
+def _trl_walk(R, model):
+    # TRL >= 1.19's PEFT walk (quantized bases, UNSLOTH_VLLM_INPLACE_MERGE=1) with its out-of-place _merge_lora.
+    from peft.tuners.lora import LoraLayer
+
+    def _merge_lora(module, weight):
+        merged = weight
+        for adapter in module.active_adapters:
+            merged = merged + module.get_delta_weight(adapter)
+        return merged.to(weight.dtype)
+
+    trl = types.ModuleType("trl_vllm_generation")
+    trl._merge_lora = _merge_lora
+    assert R._unsloth_vllm_patch_trl_merge_lora(trl)
+    lora = {m.get_base_layer().weight: m for m in model.modules() if isinstance(m, LoraLayer)}
+    for name, p in model.named_parameters():
+        if "lora_" in name:
+            continue
+        name = name.removeprefix("base_model.model.").replace(".base_layer", "")
+        weight = trl._merge_lora(lora[p], p.data) if p in lora else p.data
+        yield name, R._unsloth_vllm_full_tensor(weight)
 
 
 def _rl_function(name):
@@ -211,7 +234,9 @@ def test_native_fsdp2_sync_streams_whole_merged_tensors():
     from torch.distributed.fsdp import fully_shard
 
     if "ignored_params" not in inspect.signature(fully_shard).parameters:
-        pytest.skip("fully_shard has no ignored_params (torch < 2.7): no replicated frozen base")
+        pytest.skip(
+            reason = "fully_shard has no ignored_params (torch < 2.7): no replicated frozen base"
+        )
     import torch.multiprocessing as mp
 
     ctx = mp.get_context("spawn")
@@ -232,6 +257,8 @@ def test_native_fsdp2_sync_streams_whole_merged_tensors():
             r = res[case]
             assert "crash" not in r, (case, r["crash"])
             assert r == dict(n = 21, dtensors = 0, names = True, mismatched = 0), (case, r)
+            trl_walk = res[case + "_trl_merge_lora"]
+            assert trl_walk == dict(n = 21, dtensors = 0, names = True, mismatched = 0), (case, trl_walk)
             legacy = res[case + "_legacy_server"]
             if rank == 0:
                 assert legacy == dict(n = 21, dtensors = 0, names = True, mismatched = 0), (case, legacy)

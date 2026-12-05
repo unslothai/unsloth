@@ -5542,8 +5542,34 @@ def _unsloth_vllm_generation_refuses_quantized(generation, original):
     )
 
 
+def _unsloth_vllm_patch_trl_merge_lora(trl_module):
+    """TRL's out-of-place `_merge_lora` (its walk: quantized bases, UNSLOTH_VLLM_INPLACE_MERGE=1) adds the delta of
+    native FSDP2's sharded LoRA weights to the frozen base it keeps replicated: mixed Tensor / DTensor."""
+    original = getattr(trl_module, "_merge_lora", None)
+    if original is None or getattr(original, "_unsloth_dtensor_safe", False):
+        return False
+    import functools
+
+    @functools.wraps(original)
+    def _merge_lora(module, weight):
+        dtensor = _unsloth_dtensor_type()
+        variants = getattr(module, "lora_variant", None) or {}
+        if (
+            dtensor is None
+            or any(adapter in variants for adapter in module.active_adapters)
+            or not any(isinstance(t, dtensor) for t in (weight, *module.parameters()))
+        ):
+            return original(module, weight)
+        return _unsloth_vllm_merged_weight(module, weight)
+
+    _merge_lora._unsloth_dtensor_safe = True
+    trl_module._merge_lora = _merge_lora
+    return True
+
+
 def _unsloth_vllm_patch_iter_named_params(generation_cls):
     """Route VLLMGeneration._iter_named_params through the out-of-place PEFT merge."""
+    _unsloth_vllm_patch_trl_merge_lora(sys.modules.get(generation_cls.__module__))
     original = getattr(generation_cls, "_iter_named_params", None)
     if original is None or getattr(original, "_unsloth_out_of_place", False):
         return False
