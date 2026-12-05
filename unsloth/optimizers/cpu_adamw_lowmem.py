@@ -162,7 +162,11 @@ def q8_quantize(
         low, high = code[lo], code[lo + 1]
         u = rows_of(noise).to(torch.float32) * (1.0 / 65536)
         q = lo + ((scaled - low) > u * (high - low)).to(lo.dtype)
-    elif signed:
+    if not signed:
+        # A positive variance never becomes 0: next to a large one in its block, a kept momentum over eps alone
+        # moved the weight ~10**4 times float32 AdamW's step. The smallest code overstates it: a smaller step.
+        q = torch.where(scaled > 0, q.clamp(min = 1), q)
+    elif noise is None:
         # Keep the sign: one code step toward it when the nearest code crossed zero.
         flip = (torch.signbit(code[q]) != torch.signbit(scaled)) & (scaled != 0)
         q = torch.where(flip, torch.where(scaled > 0, q + 1, q - 1), q).clamp_(0, 255)

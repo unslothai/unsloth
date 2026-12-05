@@ -99,6 +99,25 @@ def test_q8_first_moment_reaches_both_endpoints(sign):
     assert abs(L.q8_dequantize(*m, True).mean().item() - sign) < 1e-3
 
 
+def test_q8_small_variance_is_never_zeroed():
+    """Gradients 1 and 1e-4 in one block: the small variance (1e-8 of the absmax) is under the smallest code. Stored
+    as 0 it left the momentum over eps alone, and a zero-gradient step moved the weight by 7.4 (float32: 6.7e-4)."""
+    L = _load()
+    n = L.BLOCK
+    g = torch.full((n,), 1e-4)
+    g[0] = 1.0
+    w = torch.zeros(n, dtype = torch.bfloat16)
+    m, v = L.q8_state(n), L.q8_state(n)
+    step = torch.zeros(())
+    for grad in (g, torch.zeros(n)):
+        before = w.float()
+        L.adamw_lowmem_step_(
+            w, grad.to(torch.bfloat16), m, v, step, 0, 1e-3, 0.9, 0.999, 1e-8, 0.0, 3407
+        )
+    assert int((v[0][1:] == 0).sum()) == 0
+    assert (w.float() - before)[1:].abs().max().item() < 1e-3
+
+
 def test_quiet_q8_elements_decay_beside_an_active_one():
     """One element per block keeps the absmax at 1.0: the others' 0.1% decay per step is under half a code step,
     so nearest codes froze them (0.497 after 300 steps); bracketing codes chosen stochastically decay them."""
