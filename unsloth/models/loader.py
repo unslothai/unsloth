@@ -1531,11 +1531,26 @@ class FastLanguageModel(FastLlamaModel):
     ):
         from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
         from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
-        from .gguf_packed import check_gguf_packed_request
+        from .gguf_packed import check_gguf_packed_request, gguf_dense_load_goes_packed
 
         _unsloth_load_begins()
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        gguf_dense_load_goes_packed(
+            model_name,
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+            hub_kwargs = {
+                "token": token,
+                "revision": revision,
+                "cache_dir": kwargs.get("cache_dir"),
+                "subfolder": kwargs.get("subfolder"),
+                "local_files_only": kwargs.get("local_files_only"),
+            },
+        )
         _gguf_packed = check_gguf_packed_request(
             kwargs,
             full_finetuning = full_finetuning,
@@ -2592,11 +2607,26 @@ class FastModel(FastBaseModel):
     ):
         from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
         from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
-        from .gguf_packed import check_gguf_packed_request
+        from .gguf_packed import check_gguf_packed_request, gguf_dense_load_goes_packed
 
         _unsloth_load_begins()
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        gguf_dense_load_goes_packed(
+            model_name,
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+            hub_kwargs = {
+                "token": token,
+                "revision": revision,
+                "cache_dir": kwargs.get("cache_dir"),
+                "subfolder": kwargs.get("subfolder"),
+                "local_files_only": kwargs.get("local_files_only"),
+            },
+        )
         _gguf_packed = check_gguf_packed_request(
             kwargs,
             full_finetuning = full_finetuning,

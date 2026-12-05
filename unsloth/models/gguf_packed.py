@@ -55,6 +55,7 @@ __all__ = [
     "check_gguf_packed_request",
     "gguf_packed_load",
     "gguf_packed_no_disk_spill",
+    "gguf_dense_load_goes_packed",
     "gguf_input_embedding_on_host",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
@@ -1291,6 +1292,90 @@ def check_gguf_packed_request(
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
+    return True
+
+
+# A dense GGUF load dequantizes every tensor into host RAM before anything reaches the GPU (Qwen3-8B Q4_K_M: about
+# 16 GB on a 12.7 GB Colab T4 host, OOM-killed). Past this share of available host RAM the load goes packed instead.
+_DENSE_HOST_SHARE = 0.9
+
+
+def _host_available_bytes():
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+        return int(host_memory_bytes()[1])
+    except Exception:
+        pass
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        return 0
+
+
+def _dense_gguf_host_bytes(paths, dtype_size = 2):
+    """Bytes a dense (dequantize-all) load of these GGUF shards holds in host RAM: every tensor at 16 bits."""
+    import math
+
+    with _gguf_reader_types():
+        header, _ = _merged_header(paths[0])
+    return sum(math.prod(info.shape) for info in header.tensors) * dtype_size
+
+
+def gguf_dense_load_goes_packed(
+    model_name,
+    kwargs,
+    full_finetuning = False,
+    fast_inference = False,
+    load_in_fp8 = False,
+    qat_scheme = None,
+    hub_kwargs = None,
+):
+    """A GGUF load that asked for neither `gguf_packed = True` nor `False`, whose dequantized tensors would not fit
+    host RAM, loads packed instead (LoRA on the frozen GGUF blocks), with one log line. Sets the kwarg; returns
+    whether it did. UNSLOTH_GGUF_AUTO_PACKED=0 (or any UNSLOTH_GGUF_PACKED value) keeps the dense load."""
+    gguf_file = kwargs.get("gguf_file")
+    if not gguf_file or GGUF_PACKED_KWARG in kwargs or "UNSLOTH_GGUF_PACKED" in os.environ:
+        return False
+    if os.environ.get("UNSLOTH_GGUF_AUTO_PACKED", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    if full_finetuning or fast_inference or load_in_fp8 or qat_scheme is not None:
+        return False
+    if kwargs.get("quantization_config") is not None or kwargs.get("float8_training") not in (
+        None,
+        False,
+    ):
+        return False
+    if gguf_packed_supported() is not None:
+        return False
+    available = _host_available_bytes()
+    if available <= 0:
+        return False
+    try:
+        paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
+        need = _dense_gguf_host_bytes(paths)
+        if need <= _DENSE_HOST_SHARE * available:
+            return False
+        arch = _gguf_architecture(paths[0])
+        # The architectures a packed load maps (transformers' own plus Unsloth's), as gguf_packed_load checks them.
+        with _gguf_packed_patches():
+            import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+            known = set(mapping_module.GGUF_ARCHS)
+        if arch not in known:
+            return False
+    except Exception:
+        return False
+    kwargs[GGUF_PACKED_KWARG] = True
+    print(
+        f"Unsloth: dequantizing `{gguf_file}` would hold {need / 2**30:.1f} GiB in host RAM, but only "
+        f"{available / 2**30:.1f} GiB is available, so it loads with gguf_packed = True (LoRA on the frozen GGUF "
+        "blocks). Pass gguf_packed = False to force the dense load."
+    )
     return True
 
 
