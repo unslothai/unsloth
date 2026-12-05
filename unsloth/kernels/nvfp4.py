@@ -746,7 +746,7 @@ def _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale):
 _GEMV_CALLS = {"fwd": 0}
 _GEMV_MAX_ROWS = 8
 # Rows up to which the GEMV beat main's route on Qwen3-1.7B / 8B layer shapes; unlisted GPUs keep their route.
-_GEMV_ROW_CAP = {(7, 5): 8, (8, 0): 2, (8, 9): 2, (12, 0): 2}
+_GEMV_ROW_CAP = {(7, 5): 8, (8, 0): 2, (8, 9): 2, (12, 0): 2, (12, 1): 8}
 _GEMV_ENV = None
 # (device, dtype, tile config) whose launch failed keeps main's route; the rest keep the GEMV.
 _GEMV_BROKEN = set()
@@ -818,6 +818,8 @@ _GEMV_CFG = {
     (8, 0): ((1, (1, 8, 512, 4)), (2, (2, 4, 512, 2))),
     (8, 9): ((1, (1, 4, 512, 2)), (2, (2, 4, 512, 2))),
     (12, 0): ((1, (1, 2, 512, 2)), (2, (2, 2, 512, 2))),
+    # RTX Spark: main's dense route ran 3.46 ms per Qwen3-8B layer at 1 row, this GEMV 0.71 ms; >= 1.9x to 8 rows.
+    (12, 1): ((1, (1, 1, 512, 2)), (8, (4, 4, 256, 2))),
 }
 
 
