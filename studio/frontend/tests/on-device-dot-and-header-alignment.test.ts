@@ -343,9 +343,9 @@ test("chat and the Hub answer the fit question with one formula", () => {
     7,
     "and that is every expander there is",
   );
-  // Pass raw devices to gpuSharedHostMemoryGb; pre-folding undercounted multi-socket hosts.
+  // Pass raw (unfolded) rows to gpuSharedHostMemoryGb; pre-folding undercounted multi-socket hosts.
   assert.ok(
-    GPU_INFO.includes("gpuSharedHostMemoryGb(devices)"),
+    GPU_INFO.includes("gpuSharedHostMemoryGb(runnable)"),
     "the RAM tier folds unified in, on the raw devices",
   );
   assert.ok(
