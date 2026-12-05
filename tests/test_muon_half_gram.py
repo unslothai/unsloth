@@ -477,7 +477,8 @@ def test_tall_input_copy_out_of_memory_hands_the_input_back(monkeypatch, shape):
 
 
 def test_replica_ranks_take_cublas(monkeypatch):
-    """Several ranks each stepping their own replica: cuBLAS on every rank unless one rank owns the stack."""
+    """Several ranks each stepping their own replica, outside an agreement: cuBLAS on every rank unless one rank
+    owns the stack."""
     M = _load()
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     _cuda_like(monkeypatch, M)
@@ -493,3 +494,78 @@ def test_replica_ranks_take_cublas(monkeypatch):
         assert not M._use_half_gram(Y, torch.bfloat16)
         monkeypatch.setattr(torch.distributed, "get_world_size", lambda group = None: 1)
         assert M._use_half_gram(Y, torch.bfloat16)
+
+
+def _two_ranks(monkeypatch):
+    monkeypatch.setattr(torch.distributed, "is_available", lambda: True)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group = None: 2)
+
+
+def test_replicas_take_the_half_gram_only_for_agreed_stacks(monkeypatch):
+    """Inside an optimizer step, replicas follow the agreed verdict; a stack without one is recorded, cuBLAS."""
+    M = _load()
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    _two_ranks(monkeypatch)
+    Y, Z = _wide(4096), torch.empty(2, 2048, 2056, dtype = torch.bfloat16)
+    state = M._half_gram_replicas({M._half_gram_key(Y): True}, set())
+    with torch.no_grad():
+        with state:
+            assert M._use_half_gram(Y, torch.bfloat16)
+            assert not M._use_half_gram(Z, torch.bfloat16)
+        assert state.wanted == {(2, 2048, 2056, "cpu")}
+        state.table[M._half_gram_key(Z)] = False
+        with state:
+            assert not M._use_half_gram(Z, torch.bfloat16)
+        assert not M._use_half_gram(Y, torch.bfloat16)  # outside a step: cuBLAS
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_agreed_replica_out_of_memory_retries_then_propagates(monkeypatch, failures):
+    """An agreed stack never falls back on one rank alone: out of memory retries once, then propagates."""
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(1, 16, 32, dtype = torch.bfloat16)
+    _half_gram_on_cpu(monkeypatch, M, kernel, _bmm_gram)
+    _two_ranks(monkeypatch)
+    calls = []
+
+    def gram(
+        X,
+        Y = None,
+        **kwargs,
+    ):
+        calls.append(1)
+        if len(calls) <= failures:
+            raise torch.cuda.OutOfMemoryError("injected")
+        return _bmm_gram(X, Y, **kwargs)
+
+    monkeypatch.setattr(kernel, "sym_gram", gram)
+    with torch.no_grad():
+        if failures == 1:
+            assert M._half_gram_ns([X.clone()], CO, 5) is not None
+        else:
+            with pytest.raises(torch.cuda.OutOfMemoryError):
+                M._half_gram_ns([X.clone()], CO, 5)
+    assert M._HALF_GRAM_BROKEN == []
+
+
+class _Tuner:
+    def __init__(self):
+        self.configs = [object() for _ in range(3)]
+        self.cache = {
+            (16, 32, 1, False, "torch.bfloat16"): self.configs[2],
+            (16, 16, 1, True, "torch.bfloat16"): self.configs[1],
+        }
+
+
+def test_tile_config_lookup_and_pin():
+    M = _load()
+    kernel = type("K", (), {"_syrk": _Tuner()})()
+    assert M._half_gram_config(kernel, (16, 32, 1, False)) == 2
+    assert M._half_gram_config(kernel, (16, 16, 1, True)) == 1
+    assert M._half_gram_config(kernel, (64, 64, 1, True)) == -1
+    assert M._pin_half_gram_config(kernel, (16, 32, 1, False), 0)
+    assert kernel._syrk.cache[(16, 32, 1, False, "torch.bfloat16")] is kernel._syrk.configs[0]
+    assert not M._pin_half_gram_config(kernel, (64, 64, 1, False), 0)

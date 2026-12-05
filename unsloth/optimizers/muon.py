@@ -208,8 +208,8 @@ class _single_owner_newton_schulz:
 def _replica_ranks():
     """More than one rank, each running its own Newton-Schulz (DDP replicas unless distributed_ns owns it). A
     rank-local cuBLAS fallback (out of memory, compile failure) or a card outside the table on one rank would give
-    replicas bitwise different updates of the same reduced gradient, and they would drift apart: replicas take
-    cuBLAS on every rank."""
+    replicas bitwise different updates of the same reduced gradient, and they would drift apart: replicas take the
+    half-Gram only for the stacks all ranks agreed on (_agree_half_gram), cuBLAS for the rest."""
     if getattr(_HALF_GRAM_PAUSED, "owner", 0):
         return False
     dist = getattr(torch, "distributed", None)
@@ -219,6 +219,147 @@ def _replica_ranks():
         and dist.is_initialized()
         and dist.get_world_size() > 1
     )
+
+
+# Replica agreement: the stacks one optimizer step met are recorded, then probed (compile + autotune, where out of
+# memory and compile failures happen) and agreed with one all_reduce (MIN) at the end of the first step. A stack
+# takes the half-Gram on replicas only if every rank probed it fine and reads its tuned tile configs (ranks that tuned
+# different tiles all pin the smallest index); later stacks and disagreements take cuBLAS on every rank. No collective
+# after that first step.
+_HALF_GRAM_AGREE_SLOTS = 64
+_HALF_GRAM_AGREE_FIELDS = 5
+
+
+class _half_gram_replicas:
+    """Active during UnslothMuon.step: the agreed verdicts per stack, and the stacks met so far without one."""
+
+    def __init__(self, table, wanted):
+        self.table, self.wanted = table, wanted
+
+    def __enter__(self):
+        self.outer = getattr(_HALF_GRAM_PAUSED, "replicas", None)
+        _HALF_GRAM_PAUSED.replicas = self
+
+    def __exit__(self, *exc):
+        _HALF_GRAM_PAUSED.replicas = self.outer
+
+
+def _half_gram_key(Y):
+    return (Y.size(0) if Y.dim() == 3 else 1, Y.size(-2), Y.size(-1), str(Y.device))
+
+
+def _agreed_half_gram(Y):
+    """Replicas: True only for a stack every rank agreed on; a stack without a verdict is recorded for the next
+    agreement and takes cuBLAS (as on every other rank) until then."""
+    replicas = getattr(_HALF_GRAM_PAUSED, "replicas", None)
+    if replicas is None:
+        return False
+    key = _half_gram_key(Y)
+    verdict = replicas.table.get(key)
+    if verdict is None:
+        replicas.wanted.add(key)
+        return False
+    return verdict
+
+
+def _half_gram_config(kernel, key):
+    """Index in _syrk.configs of the tuned config for an autotune key prefix, or -1."""
+    syrk = kernel._syrk
+    for k, config in getattr(syrk, "cache", {}).items():
+        if tuple(k[: len(key)]) == key:
+            for i, c in enumerate(syrk.configs):
+                if c is config:
+                    return i
+    return -1
+
+
+def _pin_half_gram_config(kernel, key, index):
+    syrk = kernel._syrk
+    cache = getattr(syrk, "cache", None)
+    if cache is None or not 0 <= index < len(syrk.configs):
+        return False
+    hits = [k for k in cache if tuple(k[: len(key)]) == key]
+    for k in hits:
+        cache[k] = syrk.configs[index]
+    return bool(hits)
+
+
+def _probe_half_gram(key):
+    """(ok, tuned config index of the Gram, of the Gram with epilogue; -1 unknown) for one stack on this rank."""
+    nb, m, k, device = key
+    device = torch.device(device)
+    mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
+    kernel = _half_gram_kernel()
+    if kernel is None:
+        return 0, -1, -1
+    if mode != "force":
+        rows = _half_gram_rows(device)
+        if rows is None or m < rows:
+            return 0, -1, -1
+    # A private generator: the probe must not move the training RNG streams.
+    generator = torch.Generator(device = device).manual_seed(0)
+    for attempt in range(2):
+        try:
+            X = torch.randn((nb, m, k), dtype = torch.bfloat16, device = device, generator = generator)
+            X /= torch.linalg.vector_norm(X.float(), dim = (-2, -1), keepdim = True).to(X.dtype)
+            box = [X]
+            del X
+            kernel.newton_schulz_sym(box, DEFAULT_NS_COEFFICIENTS, 1)
+            del box
+            break
+        except torch.cuda.OutOfMemoryError:
+            box = None
+            kernel._drop_tuner_args()
+            if attempt:
+                return 0, -1, -1
+            if torch.cuda.is_initialized():
+                torch.cuda.empty_cache()
+        except Exception as exc:
+            kernel._drop_tuner_args()
+            _HALF_GRAM_BROKEN.append(repr(exc))
+            print(f"Unsloth: Muon half-Gram kernel failed ({exc!r}); using cuBLAS from now on.")
+            return 0, -1, -1
+    return (
+        1,
+        _half_gram_config(kernel, (m, k, nb, False)),
+        _half_gram_config(kernel, (m, m, nb, True)),
+    )
+
+
+def _agree_half_gram(table, wanted, pg, device):
+    """One all_reduce (MIN) over a fixed-size payload: every rank of pg calls it at the same point, whatever stacks
+    it met. Payload: -hash, hash of the stack list (a mismatch turns them all down), then per stack ok and the two
+    tuned tile configs as (min, -max): a stack is agreed when every rank probed it fine and knows its configs."""
+    import torch.distributed as dist
+
+    keys = sorted(wanted, key = lambda key: (key[:3], key[3]))[:_HALF_GRAM_AGREE_SLOTS]
+    wanted.clear()
+    layout = zlib.crc32(repr([key[:3] for key in keys]).encode())
+    fields = _HALF_GRAM_AGREE_FIELDS
+    payload = [-layout, layout] + [0] * (fields * _HALF_GRAM_AGREE_SLOTS)
+    for i, key in enumerate(keys):
+        ok, plain, epilogue = _probe_half_gram(key)
+        payload[2 + i * fields : 2 + (i + 1) * fields] = [ok, plain, -plain, epilogue, -epilogue]
+    out = torch.tensor(payload, dtype = torch.int64, device = device)
+    dist.all_reduce(out, op = dist.ReduceOp.MIN, group = pg)
+    out = out.tolist()
+    same_layout = -out[0] == out[1]
+    kernel = _half_gram_kernel()
+    for i, key in enumerate(keys):
+        ok, plain, neg_plain, epilogue, neg_epilogue = out[2 + i * fields : 2 + (i + 1) * fields]
+        agreed = bool(same_layout and ok and plain >= 0 and epilogue >= 0 and kernel is not None)
+        if agreed and (plain != -neg_plain or epilogue != -neg_epilogue):
+            # Ranks tuned different tiles: every rank pins the smallest index (each holds both tuned entries).
+            nb, m, k, _ = key
+            if not (
+                _pin_half_gram_config(kernel, (m, k, nb, False), plain)
+                and _pin_half_gram_config(kernel, (m, m, nb, True), epilogue)
+            ):
+                raise RuntimeError(
+                    "Unsloth: Muon half-Gram could not pin the agreed tile config; set UNSLOTH_MUON_HALF_GRAM=0."
+                )
+        table[key] = agreed
+    return table
 
 
 def _use_half_gram(Y, dtype):
@@ -241,9 +382,9 @@ def _use_half_gram(Y, dtype):
         return False
     if _capturing(Y.device):
         return False  # autotuning cannot run inside a CUDA graph capture: cuBLAS there
+    if _replica_ranks():
+        return _agreed_half_gram(Y) and _half_gram_kernel() is not None
     if mode != "force":
-        if _replica_ranks():
-            return False
         rows = _half_gram_rows(Y.device)
         if rows is None or Y.size(-2) < rows:
             return False
@@ -253,7 +394,21 @@ def _use_half_gram(Y, dtype):
 def _half_gram_ns(box, ns_coefficients, ns_steps):
     """None (box[0] handed back) if its first iteration fails: a compile / launch failure turns the kernel off for
     this process; out of memory (a cold autotune allocates a 256 MiB flush cuBLAS never needs) falls back for
-    this call only. Out of memory after the input is consumed propagates."""
+    this call only. Out of memory after the input is consumed propagates.
+    Replicas (an agreed stack, already compiled and tuned): a rank-local fallback would split the replicas, so out
+    of memory retries once after emptying the cache, then propagates (cuBLAS would need the same Gram buffers);
+    other failures propagate."""
+    if _replica_ranks():
+        try:
+            out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
+        except torch.cuda.OutOfMemoryError:
+            if not box:
+                raise
+            _half_gram_kernel()._drop_tuner_args()
+            torch.cuda.empty_cache()
+            out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
+        _HALF_GRAM_CALLS["triton"] += 1
+        return out
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
     except torch.cuda.OutOfMemoryError as exc:
@@ -850,12 +1005,53 @@ class UnslothMuon(torch.optim.Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
-        for group in self.param_groups:
-            if group.get("use_muon", False):
-                self._muon_group(group)
-            else:
-                self._adamw_group(group)
+        replicas = self._half_gram_replicas()
+        with replicas if replicas is not None else contextlib.nullcontext():
+            for group in self.param_groups:
+                if group.get("use_muon", False):
+                    self._muon_group(group)
+                else:
+                    self._adamw_group(group)
+        if replicas is not None:
+            self._agree_half_gram()
         return loss
+
+    def _half_gram_replicas(self):
+        """DDP replicas: the half-Gram verdicts agreed for this optimizer (see _agree_half_gram)."""
+        if not _replica_ranks() or _compiling():
+            return None
+        state = self.__dict__.get("_half_gram_agreement")
+        if state is None:
+            state = self._half_gram_agreement = _half_gram_replicas({}, set())
+            state.groups = None
+        return state
+
+    def _agree_half_gram(self):
+        """At the end of the first step (and the first after a new param group), on every rank: probe the stacks
+        this step met and agree once. The step count and param groups are the same on every replica, so every rank
+        reaches this point the same number of times; nothing else here communicates."""
+        state = self._half_gram_agreement
+        if state.groups == len(self.param_groups):
+            state.wanted.clear()
+            return
+        state.groups = len(self.param_groups)
+        mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
+        if mode in ("0", "false", "no", "off"):
+            state.wanted.clear()
+            return
+        import torch.distributed as dist
+
+        pg = self._ns_process_group()
+        device = _collective_device(pg) if pg is not None else None
+        if device is None:
+            # No DDP model (or explicit process_group) to agree within: cuBLAS for every stack, no collective.
+            state.wanted.clear()
+            return
+        _agree_half_gram(state.table, state.wanted, pg, device)
+        if dist.get_rank(pg) == 0 and any(state.table.values()):
+            print(
+                f"Unsloth: Muon half-Gram agreed on {sum(state.table.values())} of {len(state.table)} stacks across {dist.get_world_size(pg)} replicas."
+            )
 
     def _muon_group(self, group):
         params, grads, bufs = [], [], []
