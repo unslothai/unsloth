@@ -15796,16 +15796,18 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     # Also against the room left: the fixed cap bounds the ask, not what fits.
     budget = scope.get("budget_tokens")
     if budget is not None:
-        default_k = 1
         try:
             from core.rag import config as rag_config
-            affordable = max(0, int(budget)) // max(1, int(rag_config.CHUNK_TOKENS))
+
+            budget = int(budget)
+            chunk_target = max(1, int(rag_config.CHUNK_TOKENS))
             default_k = max(1, int(rag_config.CONVERSATION_ARCHIVE_TOP_K))
         except Exception:
-            affordable = 0
-        if affordable <= 0:
+            budget = 0
+        if budget <= 0:
             return "There is no room left in this context to search earlier conversation."
-        # Room caps the default; it is not a target.
+        # One short match can fit below the chunking target; measure the result below.
+        affordable = max(1, budget // chunk_target)
         top_k = (
             min(default_k, _MAX_CONVERSATION_SEARCH_TOP_K, affordable)
             if top_k is None
@@ -15830,7 +15832,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         counter = scope.get("token_counter")
         attempt = max(1, int(top_k or 1))
         while True:
-            if _conversation_search_cost(found[0], counter) <= int(budget):
+            if _conversation_search_cost(found[0], counter) <= budget:
                 return _rendered_conversation_search(found)
             if attempt <= 1:
                 return "There is no room left in this context to search earlier conversation."

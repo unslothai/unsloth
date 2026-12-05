@@ -881,10 +881,27 @@ def test_conversation_search_top_k_is_clamped_by_the_live_budget(archived, monke
     seen.clear()
     answer = tools_mod._search_conversation(
         {"query": "pelicans", "top_k": 4},
-        {"thread_id": THREAD, "budget_tokens": 10},
+        {"thread_id": THREAD, "budget_tokens": 0},
     )
     assert "no room" in answer.lower()
     assert not seen
+
+
+@pytest.mark.parametrize("budget, fits", [(68, True), (67, False)])
+def test_conversation_search_measures_a_short_passage_below_the_chunk_target(
+    archived, budget, fits
+):
+    answer = tools_mod.execute_tool(
+        "search_conversation",
+        {"query": "pelicans"},
+        thread_id = THREAD,
+        conversation_budget_tokens = budget,
+        conversation_token_counter = lambda _text: 60,
+    )
+    if fits:
+        assert "There once was a bird with a bill" in answer
+    else:
+        assert "no room" in answer.lower()
 
 
 def test_an_omitted_top_k_still_means_the_configured_default(archived, monkeypatch):
