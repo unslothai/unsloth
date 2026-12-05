@@ -137,6 +137,18 @@ with torch.no_grad():
 out["transposed"] = {"planned": A.PLANNED_LAUNCHES[0] - before, "refused": refused}
 # Triton builds whose CompiledKernel has no packed_metadata (3.2) keep Triton's own launch: no plans there
 out["direct_launch"] = any(entry[2] for entry in A._LAUNCHERS.values())
+# A kernel launched with an option (num_warps) after the launcher convention was probed (adamw_4bit shares _run)
+from unsloth.kernels.adamw_4bit import adamw_32bit_sr_step
+gen = torch.Generator(device = dev).manual_seed(7)
+p4, g4 = (torch.randn(5000, generator = gen, device = dev) for _ in range(2))
+m4, v4 = torch.zeros_like(p4), torch.zeros_like(p4)
+ref = p4 * 0.99 - 1e-3 * (0.1 * g4) / ((0.001 * g4 * g4).sqrt() * 10.0 + 1e-8)
+try:
+    adamw_32bit_sr_step(p4, g4, m4, v4, 0.9, 0.999, 1e-8, 0.99, 1e-3, 10.0, 0)
+    torch.cuda.synchronize()
+    out["option_kernel"] = bool(torch.allclose(p4, ref, rtol = 1e-5, atol = 1e-6))
+except Exception as error:
+    out["option_kernel"] = f"{type(error).__name__}: {error}"[:300]
 print("OUT " + json.dumps(out))
 """
 
@@ -158,6 +170,7 @@ def test_launch_plans_bitwise_versioned_and_dropped_on_storage_swap():
     out = _run()
     print(json.dumps(out, indent = 1))
     assert out["plans_on"] is True
+    assert out.pop("option_kernel") is True
     transposed = out.pop("transposed")
     assert transposed["planned"] == 0 and transposed["refused"], transposed
     rows = {k: v for k, v in out.items() if isinstance(v, dict)}
@@ -177,6 +190,7 @@ def test_launch_plans_bitwise_versioned_and_dropped_on_storage_swap():
 def test_launch_plans_kill_switch():
     out = _run({"UNSLOTH_OPTIM_LAUNCH_PLANS": "0"})
     assert out["plans_on"] is False
+    assert out.pop("option_kernel") is True
     out.pop("transposed", None)
     rows = {k: v for k, v in out.items() if isinstance(v, dict)}
     for name, row in rows.items():

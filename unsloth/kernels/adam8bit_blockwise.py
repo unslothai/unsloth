@@ -607,9 +607,8 @@ def _adam32bit_multi_kernel(
 
 tag_compile_cache(__file__)
 
-# Compiled kernels by specialization: one step launches a kernel per weight (hundreds per step for
-# LoRA adapters), so later launches skip JITFunction's argument binding and specialization and, where the
-# Triton build allows, CompiledKernel's per-call launcher setup (device / stream queries, launch metadata).
+# Compiled kernels by specialization: later launches skip JITFunction's argument binding and, where the Triton
+# build allows, CompiledKernel's per-call launcher setup.
 _LAUNCHERS = {}
 _FAST_LAUNCH = None  # None: untried, True: works, False: this Triton's CompiledKernel differs
 # Whether a CompiledKernel launcher takes the constexpr values after the runtime arguments (Triton 3.3 - 3.6 do)
@@ -619,18 +618,8 @@ _DIRECT = _raw_stream is not None and not is_rocm_torch(torch)
 _INT32 = 1 << 31
 
 
-def _spec(arg):
-    # what Triton specializes on: tensor dtype + 16 byte alignment; int width (do_not_specialize ints)
-    if torch.is_tensor(arg):
-        return (arg.dtype, arg.data_ptr() % 16 == 0)
-    if isinstance(arg, int):
-        # everything Triton may specialize an int on (== 1, % 16, width), do_not_specialize or not
-        return (int, -(1 << 31) <= arg < (1 << 31), arg == 1, arg % 16 == 0)
-    return (type(arg),)
-
-
 def _key(kernel, device, args, constexprs):
-    # _spec inlined: this runs once per weight per step
+    # what Triton specializes on: tensor dtype + 16 byte alignment; int width, == 1, % 16
     return (
         kernel,
         device,
@@ -646,8 +635,11 @@ def _key(kernel, device, args, constexprs):
 
 def _new_entry(kernel, grid, args, constexprs):
     compiled = kernel.warmup(*args, grid = grid, **constexprs, enable_fp_fusion = True)
+    # launch options (num_warps) are no kernel argument: the tail is the constexpr arguments only
     names = kernel.arg_names[len(args) :]
-    tail = tuple(constexprs[name] for name in names) if len(names) == len(constexprs) else ()
+    tail = (
+        tuple(constexprs[name] for name in names) if all(n in constexprs for n in names) else None
+    )
     direct = _DIRECT and hasattr(compiled, "packed_metadata")
     if direct:
         init = getattr(compiled, "_init_handles", None)
@@ -684,11 +676,16 @@ def _run(
             entry = _LAUNCHERS[key] = _new_entry(kernel, grid, args, constexprs)
         grid = (grid[0], grid[1] if len(grid) > 1 else 1, grid[2] if len(grid) > 2 else 1)
         if _TAIL is not None:
-            _launch_entry(entry, grid, device, args, entry[1] if _TAIL else ())
-            return entry
+            if not (_TAIL and entry[1] is None):
+                _launch_entry(entry, grid, device, args, entry[1] if _TAIL else ())
+                return entry
+            kernel[grid](*args, **constexprs, enable_fp_fusion = True)
+            return None
         # First launch of the process: which calling convention this Triton's launcher takes. A launcher given
         # the wrong argument count raises TypeError before launching.
         for tail in (False, True):
+            if tail and entry[1] is None:
+                break
             try:
                 _launch_entry(entry, grid, device, args, entry[1] if tail else ())
                 _TAIL, _FAST_LAUNCH = tail, True
@@ -711,15 +708,10 @@ def _run_on(device, kernel, grid, args, **constexprs):
         return _run(kernel, grid, args, index, **constexprs)
 
 
-# Per weight launch plans. The per weight step runs once per weight per optimizer step with the same weight and
-# state tensors every time; after the first launch a plan remembers them (weak references and data pointers), the
-# compiled kernel and its grid, so later steps with the same tensors at the same addresses, a gradient of the same
-# dtype / size / alignment / device and the same compile-time options launch straight away, without the operand
-# checks and the specialization key. Keyed by the first state tensor; dropped with it. Not with Triton launch hooks
-# (profilers), nor for device-tensor step / lr (CUDA graph capture).
+# Per weight launch plans: after a weight's first launch, later steps with the same tensors at the same addresses
+# skip the operand checks and the specialization key. Keyed by the first state tensor; dropped with it.
 _PLANS = {}
-PLANNED_LAUNCHES = [0]  # launches that went through a plan (engagement count)
-# UNSLOTH_OPTIM_LAUNCH_PLANS=0: every per weight launch takes the checked path (read once, at import)
+PLANNED_LAUNCHES = [0]  # engagement count
 _PLANS_ON = os.environ.get("UNSLOTH_OPTIM_LAUNCH_PLANS", "1") != "0"
 
 

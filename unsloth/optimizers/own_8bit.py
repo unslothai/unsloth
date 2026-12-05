@@ -26,9 +26,8 @@ ROUTED = {
     "ademamix_32bit": 0,
 }
 FAMILIES = ("adam", "lion", "ademamix")
-# Lion / AdEMAMix take one launch per weight. Below this size a step is launch bound and bitsandbytes' own launch
-# is as cheap or cheaper, so smaller weights (LoRA adapters, norms, biases) keep bitsandbytes' kernel; bit for bit
-# the same result either way. UNSLOTH_OWN_8BIT_MIN_NUMEL=0 routes every size (read at import).
+# Lion / AdEMAMix launch once per weight: smaller weights are launch bound and keep bitsandbytes' kernel (bit for
+# bit the same result). UNSLOTH_OWN_8BIT_MIN_NUMEL=0 routes every size.
 MIN_PER_WEIGHT_NUMEL = int(os.environ.get("UNSLOTH_OWN_8BIT_MIN_NUMEL", str(1 << 20)))
 _SWITCH = {}
 _DECAY_ENV = "UNSLOTH_BNB_DECAY_AFTER_STEP"
@@ -147,10 +146,8 @@ def match_installed_decay_order(device):
     return _DECAY_ORDER[0] in ("after", "first")
 
 
-# Operands _kernels_for accepted, by the id of the first state tensor: a later call with the same weight and first
-# state tensor skips the per-tensor type / device / paging checks. What can still change is checked again here (the
-# gradient's type and dtype, the kernels' availability) or by the kernel step itself (every operand's identity and
-# address, the gradient's device / size / layout, through its launch plan or its operand checks).
+# Operands _kernels_for accepted, by id of the first state tensor. Later calls skip the type / device / paging
+# checks; operand identity and addresses are rechecked by the kernel step (launch plan or _check).
 _VERDICTS = {}
 
 
@@ -240,8 +237,7 @@ def _kernels_for(
         kernels = stand_in._triton_kernels(device)
     else:
         kernels = stand_in._lion_ademamix_kernels(device)
-    # every family waits for the decay-order probe: AdEMAMix follows the installed order (Lion decays first in
-    # every bitsandbytes, and takes the same gate)
+    # AdEMAMix follows the installed decay order; Lion takes the same gate
     if kernels is not None and not match_installed_decay_order(device):
         return None
     if kernels is not None and owner is not None:
