@@ -397,7 +397,7 @@ class _Flux3Interrupted(Exception):
 
 # Each reference is scaled to this area before the VAE, aspect kept, Lanczos: ComfyUI's
 # ``ReferenceMultiLatent`` ``["resize", 1]`` and BFL's multi-reference rule. Diffusers alone keeps a
-# single reference up to 4 MiP (16 MiP before 0.42.0); the 16-px grid fit stays with the blocks.
+# single reference up to 4 MiP (16 MiP before 0.42.0); ``prepare_reference`` then crops to the 16-px grid.
 REFERENCE_AREA = 1024 * 1024
 
 
@@ -413,6 +413,29 @@ def resize_reference(image: Any) -> Any:
     if size == (width, height):
         return image
     return image.resize(size, Image.LANCZOS)
+
+
+# The reference VAE encode crops its pixels to the token grid (8 px VAE x 2x2 packing), centered.
+REFERENCE_GRID = 16
+
+
+def crop_reference_to_grid(image: Any) -> Any:
+    """``image`` center-cropped to multiples of ``REFERENCE_GRID`` (ComfyUI VAE encode: keep ``side // 16 * 16``
+    from ``(side % 16) // 2``). The blocks' own single-reference step reflect-pads an off-grid image instead (1365 ->
+    1376), which shifts the reference token grid and adds a mirrored border; on-grid it is a no-op. A side under one
+    token stays as is (the blocks pad it)."""
+    width, height = image.size
+    keep_w = width // REFERENCE_GRID * REFERENCE_GRID or width
+    keep_h = height // REFERENCE_GRID * REFERENCE_GRID or height
+    if (keep_w, keep_h) == (width, height):
+        return image
+    left, top = (width - keep_w) // 2, (height - keep_h) // 2
+    return image.crop((left, top, left + keep_w, top + keep_h))
+
+
+def prepare_reference(image: Any) -> Any:
+    """A FLUX.3 edit reference as the reference stack encodes it: ~1 MiP Lanczos, then cropped to the token grid."""
+    return crop_reference_to_grid(resize_reference(image))
 
 
 def reference_noise(seed: int, height: int, width: int):
@@ -672,7 +695,7 @@ class _Flux3KleinPipelineMixin:
         row_refs = (
             [
                 [
-                    resize_reference(ref)
+                    prepare_reference(ref)
                     for ref in (refs if isinstance(refs, (list, tuple)) else [refs])
                 ]
                 for refs in row_images
@@ -694,7 +717,7 @@ class _Flux3KleinPipelineMixin:
                 kwargs["generator"] = one_generator
             if image is not None:
                 refs = list(image) if isinstance(image, (list, tuple)) else [image]
-                refs = [resize_reference(ref) for ref in refs]
+                refs = [prepare_reference(ref) for ref in refs]
                 kwargs["image"] = refs if len(refs) > 1 else refs[0]
             elif row_refs is not None and row_refs[call_index]:
                 refs = row_refs[call_index]
