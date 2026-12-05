@@ -729,6 +729,52 @@ def _clock_note(index: Any, m: int, nk: int, drift: Optional[float]) -> None:
         pass
 
 
+QUICK_RACE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_QUICK_RACE"
+# A deferred image race at 1024 to 8191 rows takes a short-timing winner this far ahead of today's path without the
+# sustained timings (2 s a race point, 80% of a unit). L4, FLUX.3 klein at 4096 / 4224 rows: short wins of 9-21% were
+# 4-12% wins sustained with operands out of L2, and the whole step ran 8.3-8.7% faster than Triton on the short picks
+# vs 8.7% on the sustained best. The idle whole-step check (``time_round_us``) still vetoes a step that runs slower.
+_QUICK_WIN = 0.08
+_QUICK = threading.local()
+
+
+def quick_race_enabled() -> bool:
+    raw = (os.environ.get(QUICK_RACE_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def quick_on() -> bool:
+    """Inside a ``quick_scope`` (a deferred image race unit) with ``QUICK_RACE_ENV`` on."""
+    return bool(getattr(_QUICK, "on", False))
+
+
+class quick_scope:
+    def __enter__(self) -> "quick_scope":
+        self.prev = getattr(_QUICK, "on", False)
+        _QUICK.on = quick_race_enabled()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _QUICK.on = self.prev
+
+
+def quick_decides(
+    m: int,
+    short: dict,
+    top: Any,
+    base_name: str,
+    index: Any = None,
+) -> bool:
+    """Short timings decide an ``m``-row race (no sustained timings): ``quick_on``, 1024 to 8191 rows, not a paired
+    family, and the fastest of ``top`` beats today's path by ``_QUICK_WIN``. A thinner win is timed sustained."""
+    if not quick_on() or not (_LARGE_M <= int(m) < _HUGE_M) or paired_for(m, index):
+        return False
+    base = short.get(base_name)
+    if not base or not top:
+        return False
+    return min(short[t] for t in top) <= base * (1.0 - _QUICK_WIN)
+
+
 def sustained_decides(m: int, short: dict, sustained: dict, base_name: str) -> tuple:
     try:
         drift = float(sustained[base_name]) / float(short[base_name]) - 1.0
@@ -1010,8 +1056,8 @@ def race(
     out_dtype = out_dtype_for(fam)
     dev = w.device
     k = w.shape[1]
-    if m >= _HUGE_M:
-        # hundreds of MB: draw on the card (a CPU draw takes seconds at load)
+    if m >= _HUGE_M or quick_on():
+        # hundreds of MB: draw on the card (a CPU draw takes seconds at load; a deferred unit's render waits on it)
         g = torch.Generator(device = dev).manual_seed(7)
         a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8, device = dev)
         xs = (torch.rand(m, generator = g, device = dev) * 0.02 + 1e-4).to(xs_dtype)
@@ -1047,6 +1093,8 @@ def race(
         info: dict = {}
         if sustained_for(m) and m < _HUGE_M and clock_stable(index):
             info = {"sustained": False, "clock": "stable"}
+        elif sustained_for(m) and quick_decides(m, timing, top, base_name, index):
+            info = {"sustained": False, "quick": True}
         elif sustained_for(m):
             sustained = time_sustained_us(fns)
             decides, drift = sustained_decides(m, timing, sustained, base_name)

@@ -12,7 +12,10 @@ next idle spell. Verdicts persist exactly as a load-time race's, so later proces
 wins is published before a waiting render is let in, and that render drops its CUDA graphs so it re-records them on
 the winning kernels.
 
-A never-idle client still converges: each render's end races ``PER_RENDER_ENV`` (default 1; 0 = idle spells only).
+A never-idle client still converges: each render's end races ``PER_RENDER_ENV`` (default 1; 0 = idle spells only),
+then more shapes while the next one should end within ``QUOTA_S_ENV`` seconds of the render's end (the last shape's
+time predicts the next): quick races (``cut.QUICK_RACE_ENV``) of FLUX.3 klein's four shapes take ~1 s each on an L4,
+so the second render waits once instead of four renders waiting 3-6 s each. 0 (or ``QUICK_RACE_ENV=0``) = one shape.
 
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
 timing check (``cut.time_us`` / ``cut.time_sustained_us`` / ``cut.time_round_us`` check about every 25-50 ms of GPU
@@ -40,6 +43,9 @@ MAX_RENDERS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_MAX_RENDERS"
 PER_RENDER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER"
 HUGE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_IDLE"
 RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
+QUOTA_S_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_QUOTA_S"
+_QUOTA_S = 4.0
+_QUOTA_MAX_S = 60.0
 # Covers the route saving the image and a back-to-back client's next request.
 _IDLE_S = 2.0
 _IDLE_MAX_S = 600.0
@@ -108,6 +114,24 @@ def per_render() -> int:
     return max(0, value)
 
 
+def quota_seconds() -> float:
+    """Seconds after a render's end its quota keeps racing shapes; 0 = ``per_render`` shapes only."""
+    try:
+        from . import diffusion_int8_cutlass as cut
+        if not cut.quick_race_enabled():
+            return 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+    raw = (os.environ.get(QUOTA_S_ENV) or "").strip()
+    try:
+        value = float(raw) if raw else _QUOTA_S
+    except ValueError:
+        value = _QUOTA_S
+    if value != value:  # NaN
+        value = _QUOTA_S
+    return max(0.0, min(_QUOTA_MAX_S, value))
+
+
 def huge_idle() -> bool:
     """Whether 16384-row races run only in idle spells (as a render's quota unit, each made the next render wait)."""
     raw = (os.environ.get(HUGE_IDLE_ENV) or "").strip().lower()
@@ -144,6 +168,7 @@ class _Job:
         "cancelled",
         "drain",
         "promote_after",
+        "extend",
     )
 
     def __init__(
@@ -157,6 +182,8 @@ class _Job:
         promote_after: int = 0,
     ) -> None:
         self.index = index
+        # its quota units may run past ``per_render`` within ``quota_seconds`` (``extend_quota``)
+        self.extend = False
         self.owner = owner
         self.drain = drain
         # idle-only job: becomes a drain job once this many renders ran back to back with it pending (0 = never)
@@ -204,6 +231,7 @@ _STATUS: dict = {
     "drains": 0,
     "trickled": 0,
     "gave_up": 0,
+    "extended": 0,  # quota units a render's end raced past ``per_render`` (``quota_seconds``)
     "yields": 0,  # idle-spell units that gave way to a render
     "max_wait_ms": 0.0,  # longest wait of a render on the race
     "error": None,
@@ -259,6 +287,17 @@ def schedule(
         _COND.notify_all()
 
 
+def extend_quota(index: Any, owner: Any = None) -> None:
+    """The drain job of ``index`` / ``owner`` (default: this context's): a render's end races more of its units while
+    the next should end within ``quota_seconds`` (quick CUTLASS races); others keep ``per_render`` units."""
+    if owner is None:
+        owner = current_owner() or 0
+    with _COND:
+        job = _JOBS.get((index, owner))
+        if job is not None:
+            job.extend = True
+
+
 def _chain(first: Callable, then: Callable) -> Callable:
     def after() -> Any:
         try:
@@ -277,6 +316,17 @@ def _drain_jobs() -> bool:
 def _quota_units() -> bool:
     """Caller holds ``_COND``: a drain job is left, finalizer included (it applies the stored step vetoes)."""
     return any(job.drain for job in _JOBS.values())
+
+
+def _quota_running() -> bool:
+    """Caller holds ``_COND``: a quota unit is running that may pass the render's quota on (``quota_seconds``)."""
+    job = _STATE["job"]
+    return (
+        bool(_STATE["running"] and _STATE["trickle"])
+        and job is not None
+        and job.extend
+        and quota_seconds() > 0
+    )
 
 
 def _starved() -> bool:
@@ -341,12 +391,11 @@ def render_begin(cancel: Any = None) -> bool:
             while (_drain_jobs() or _STATE["running"]) and not stop():
                 waited = True
                 _COND.wait(_WAIT_POLL_S)
-        elif _STATE["active"] == 1 and _STATE["quota"] > 0:
+        elif _STATE["active"] == 1 and (_STATE["quota"] > 0 or _quota_running()):
             _STATE["quota_wait"] = True
             _COND.notify_all()
             while (
-                _STATE["quota"] > 0
-                and _quota_units()
+                ((_STATE["quota"] > 0 and _quota_units()) or _quota_running())
                 and not _STATE["gave_up"]
                 and not stop()
                 and not _busy()
@@ -635,6 +684,19 @@ def _worker() -> None:
                                 _STATE["staged"] = True
                             else:
                                 _STATE["refresh"] = True
+                        if (
+                            trickle
+                            and owed
+                            and job.extend
+                            and _STATE["quota"] == 0
+                            and job.units
+                            and not _STATE["gave_up"]
+                            and time.perf_counter() - (_STATE["last_end"] or 0.0) + took
+                            <= quota_seconds()
+                        ):
+                            # the next shape should still end within the budget: the render's quota takes it too
+                            _STATE["quota"] = 1
+                            _STATUS["extended"] += 1
                     if _STATE["staged"] and not _quota_units():
                         _STATE["staged"], _STATE["refresh"] = False, True
                 _COND.notify_all()
@@ -754,6 +816,7 @@ def _reset_for_tests() -> None:
             drains = 0,
             trickled = 0,
             gave_up = 0,
+            extended = 0,
             yields = 0,
             max_wait_ms = 0.0,
             error = None,

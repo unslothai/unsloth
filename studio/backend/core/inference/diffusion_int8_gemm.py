@@ -1067,6 +1067,11 @@ _RACE_SOURCES = {
         "sustained_for",
         "_CLOCK_DRIFT",
         "sustained_decides",
+        # a deferred image race's short-timing winner by a wide margin skips the sustained timings
+        "_QUICK_WIN",
+        "quick_race_enabled",
+        "quick_on",
+        "quick_decides",
         "_CLOCK_PROBE_NK",
         "_clock_key",
         "clock_stable",
@@ -1290,6 +1295,8 @@ def _cut_cache_key(index: int) -> Optional[str]:
                 f"paired={cut.paired_enabled()}",
                 # force keeps the fastest tile even when it loses to today's path
                 f"cutlass={cut.mode()}",
+                # deferred image races decided on wide short-timing wins (QUICK_RACE_ENV=0: sustained as before)
+                f"quick={cut.quick_race_enabled()}",
                 # near-ties broken by the last row tile's fill (FILL_TIE_ENV=0: the fastest winner)
                 f"fill_ties={cut.fill_ties_enabled()}",
                 _today_tiles(index),
@@ -1466,9 +1473,24 @@ def _cutlass_plan(
                 plan[key] = entry
                 continue
             # random operands: a streamed weight need not be resident
-            w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
-            wsr = (torch.rand(n, generator = g) * 1e-3 + 1e-5).to(ws.dtype).to(dev)
-            br = (torch.randn(n, generator = g) * 0.1).to(act).to(dev) if bias is not None else None
+            if cut.quick_on() and dev.type == "cuda" and torch.cuda.is_available():
+                # a deferred unit's render waits on it: a CPU draw of an 18432 x 3072 weight took ~0.3 s
+                gd = torch.Generator(device = dev).manual_seed(11)
+                w = torch.randint(-127, 128, (n, k), generator = gd, dtype = torch.int8, device = dev)
+                wsr = (torch.rand(n, generator = gd, device = dev) * 1e-3 + 1e-5).to(ws.dtype)
+                br = (
+                    (torch.randn(n, generator = gd, device = dev) * 0.1).to(act)
+                    if bias is not None
+                    else None
+                )
+            else:
+                w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+                wsr = (torch.rand(n, generator = g) * 1e-3 + 1e-5).to(ws.dtype).to(dev)
+                br = (
+                    (torch.randn(n, generator = g) * 0.1).to(act).to(dev)
+                    if bias is not None
+                    else None
+                )
             skipped = set()
             for m in points:
                 if m in entry:
@@ -1739,6 +1761,8 @@ def _plan_or_defer(
             after = partial(_defer_after_then_step, index, owner, logger),
             owner = owner,
         )
+        # quick races (``cut.quick_scope``): a render's end races more of them within ``defer.quota_seconds``
+        defer.extend_quota(index, owner)
         if logger is not None:
             logger.info(
                 "diffusion.int8_gemm: CUTLASS race of %d weight shape(s) on cuda:%d runs after the first image; "
@@ -2631,7 +2655,12 @@ def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> A
         unseen = (_CUT_HUGE_UNSEEN.get(index) or {}).get(key)
         gate = _HUGE_GATE.set(True)
         try:
-            with torch.cuda.device(index), _empty_cache_outside_capture(), cut.race_stop(stop):
+            with (
+                torch.cuda.device(index),
+                _empty_cache_outside_capture(),
+                cut.race_stop(stop),
+                cut.quick_scope(),
+            ):
                 plan = _cutlass_plan(
                     index,
                     [(module, rec)],
