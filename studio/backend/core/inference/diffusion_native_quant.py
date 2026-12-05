@@ -537,6 +537,14 @@ def fused_w8a8_serves(module: Any) -> bool:
         return False
 
 
+def _traced_fallback_calls() -> list:
+    try:
+        from . import diffusion_int8_cutlass as _cut  # noqa: PLC0415
+        return list(_cut._TRACED_FALLBACK)
+    except Exception:  # noqa: BLE001
+        return [0, 0]
+
+
 def fused_w8a8_state() -> dict:
     """``failed``: the process-wide reason, else the first card's; ``devices``: each card's (None = runs it)."""
     devices = dict(_FUSED_STATE.get("devices", {}))
@@ -546,6 +554,7 @@ def fused_w8a8_state() -> dict:
     return {
         "calls": _FUSED_STATE.get("calls", 0),
         "cutlass16_calls": _CUT16_CALLS[0],
+        "cutlass16_traced_fallback": _traced_fallback_calls(),
         "failed": failed,
         "devices": {_key_label(k): why for k, why in devices.items()},
     }
@@ -574,6 +583,7 @@ def native_linear_class():
     from torch import nn
     from torch.nn import functional as F
 
+    from . import diffusion_int8_cutlass as cut16
     from . import diffusion_native_w8a8_cuda as cuda_rotq
     from . import diffusion_native_w8a8_rdna as rdna
 
@@ -806,6 +816,15 @@ def native_linear_class():
         def _int_mm_from_q(self, xq: Any, x_scale: Any, x_dtype: Any) -> Any:
             """int8 GEMM + fp32 epilogue of ``_int_mm_rows`` from its codes and fp32 [rows, 1] scales."""
             w_scale = self.weight_scale.view(torch.float32)
+            if (
+                self.bias is None
+                and x_dtype == torch.float16
+                and xq.is_cuda
+                and _thread_compiling()
+                and getattr(self, "_cut16_traced", False)
+            ):
+                # traced, armed at load from a stored verdict: an opaque op keeps the CUTLASS GEMM (the same bits)
+                return cut16.traced_gemm(xq, x_scale, self.weight_q, w_scale)
             if (
                 self.bias is None
                 and x_dtype == torch.float16
