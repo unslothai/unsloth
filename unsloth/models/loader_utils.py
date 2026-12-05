@@ -3101,7 +3101,7 @@ def _unsloth_compressed_tensors_fp8_apply(
         if self._parameters.get(name) is not None
     }
     try:
-        torch.nn.Linear._apply(self, fn, recurse)
+        type(self)._apply(self, fn, recurse)
         moved = {}
         for name, param in quant.items():
             device = fn(param.data.new_empty(0)).device
