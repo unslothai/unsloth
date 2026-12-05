@@ -15788,10 +15788,8 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         return "Searching earlier conversation is unavailable on this server."
     # Offered before the first trim; skip retrieval (and an embedder start) on an empty scope.
     if not conversation_archive.has_archive(str(thread_id)):
-        return (
-            "Nothing has been removed from this conversation yet; "
-            "everything said so far is in your context."
-        )
+        # Not "nothing was removed": a trim whose archive write failed also lands here.
+        return "No earlier turns of this conversation have been archived, so there is nothing to search."
 
     # Clamped: a negative top_k slices as out[:-1], nearly the whole pool.
     requested = _opt_int((arguments or {}).get("top_k"))

@@ -133,5 +133,5 @@ def test_a_search_before_the_first_trim_says_nothing_was_removed(monkeypatch):
     monkeypatch.setattr(conversation_archive, "recall", no_recall)
     answer = tools_mod._search_conversation({"query": "what I told you"}, {"thread_id": "t"})
 
-    assert answer.startswith("Nothing has been removed from this conversation yet")
+    assert answer.startswith("No earlier turns of this conversation have been archived")
     assert "matched" not in answer
