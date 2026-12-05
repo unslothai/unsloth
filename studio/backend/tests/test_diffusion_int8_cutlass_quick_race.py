@@ -390,6 +390,42 @@ def test_a_quick_unit_gives_way_inside_the_first_tile_probe(monkeypatch):
         cut._PROBE_PARTIAL.pop(9, None)
 
 
+def test_an_oom_before_a_give_way_still_voids_the_resumed_probe(monkeypatch):
+    """Tile 0 runs out of memory, the unit gives way, the resumed probe's confirmation passes: the verdict is not
+    kept, as when the probe runs in one go, and the next call probes again."""
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = None: (8, 0))
+    monkeypatch.setattr(cut, "library", lambda: object())
+    monkeypatch.setattr(cut, "tiles", lambda fam: ((1,), (2,)))
+    monkeypatch.setattr(cut, "_stored_tiles", lambda index, fam: None)
+    stored = []
+    monkeypatch.setattr(cut, "_store_tiles", lambda *a: stored.append(a))
+    ooms = [0]
+    monkeypatch.setattr(cut, "_alloc_failures", lambda index: ooms[0])
+    first = [True]
+
+    def probe(index, fam, t, pairs):
+        if t == 0 and first[0]:
+            first[0] = False
+            ooms[0] += 1
+            return False
+        return True
+
+    monkeypatch.setattr(cut, "_probe_tile", probe)
+    cut._PROBED.pop(9, None)
+    cut._PROBE_PARTIAL.pop(9, None)
+    fire = iter([False, True])
+    try:
+        with cut.quick_scope(), cut.race_stop(lambda: next(fire, True)):
+            with pytest.raises(cut.RaceYield):
+                cut.probed_tiles(9)
+        assert cut.probed_tiles(9) == (1,)
+        assert 9 not in cut._PROBED and stored == []
+        assert cut.probed_tiles(9) == (0, 1)
+    finally:
+        cut._PROBED.pop(9, None)
+        cut._PROBE_PARTIAL.pop(9, None)
+
+
 def test_the_render_after_the_first_image_waits_once_for_the_whole_quick_race(monkeypatch):
     """Back-to-back HTTP gaps (~0.14 s) finished the race only after 13 renders: render 2 now waits for it once (four
     0.15 s shapes), the shapes run to the end without giving way, and no later render waits."""

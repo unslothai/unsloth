@@ -584,7 +584,7 @@ def _store_tiles(index: int, fam: int, ok: tuple) -> None:
         pass
 
 
-# card -> {tile: probe passed} of a probe a quick unit stopped part way
+# card -> ({tile: probe passed}, OOMs before its first tile, _PROBE_OOMS then) of a probe a quick unit stopped part way
 _PROBE_PARTIAL: dict = {}
 
 
@@ -601,10 +601,11 @@ def probed_tiles(index: int) -> tuple:
                 ok = stored
             else:
                 pairs = _scale_dtypes(fam)
-                ooms = _alloc_failures(index)
-                probe_ooms = _PROBE_OOMS[0]
-                # a quick unit gives way to a render between tiles and keeps the tiles it probed (``quick_on``)
-                part = _PROBE_PARTIAL.setdefault(index, {})
+                # a quick unit gives way to a render between tiles and keeps the tiles it probed (``quick_on``),
+                # and the OOM counts from before its first tile, so an OOM before a give-way still voids the verdict
+                if index not in _PROBE_PARTIAL:
+                    _PROBE_PARTIAL[index] = ({}, _alloc_failures(index), _PROBE_OOMS[0])
+                part, ooms, probe_ooms = _PROBE_PARTIAL[index]
                 for t in range(len(tiles(fam))):
                     if t not in part:
                         if quick_on():
