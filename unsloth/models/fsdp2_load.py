@@ -88,8 +88,7 @@ def _guard_dora_init():
     @functools.wraps(update)
     def update_layer(self, *args, **kwargs):
         base = kwargs.get("base_layer", args[0] if args else None)
-        # The base's own parameters first: a packed GGUF linear's weight is a property that decodes the rank's
-        # chunk of weight_packed into a fresh tensor without the chunk marker.
+        # A packed GGUF linear's weight property decodes a fresh tensor without the chunk marker.
         params = getattr(base, "_parameters", None) or {}
         if any(_sharded_chunk(p) for p in params.values()) or (
             "weight" not in params and _sharded_chunk(getattr(base, "weight", None))

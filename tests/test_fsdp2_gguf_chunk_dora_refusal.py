@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoraConfig(use_dora = True) on a packed GGUF model that native FSDP2 loaded as per-rank chunks
-(fsdp2_load._load_gguf_chunks) refuses with fsdp2_load's DoRA message, not PEFT's raw shape mismatch.
-
-An UnslothGGUFLinear's `weight` is a property that decodes this rank's rows of weight_packed into a fresh
-tensor, so the guard must read the chunk marker on the module's own parameters, and the chunked GGUF loader
-must install the guard like the other sharded loaders do. Each case runs in a fresh interpreter on this
-checkout's unsloth/models (bare packages, as the gloo ranks do), with PEFT's DoraLinearLayer unpatched."""
+"""DoRA on a native FSDP2 chunked GGUF load refuses with fsdp2_load's message, not PEFT's shape mismatch.
+Each case runs in a fresh interpreter on this checkout (bare packages, as the gloo ranks do)."""
 
 import os
 import subprocess
@@ -97,7 +92,7 @@ def _run(case, tmp_path):
         timeout = 600,
     )
     if out.returncode == 0 and out.stdout.rstrip().endswith("SKIP"):
-        pytest.skip("packed GGUF loading needs a newer transformers")
+        pytest.skip(reason = "packed GGUF loading needs a newer transformers")
     assert out.returncode == 0 and out.stdout.rstrip().endswith("OK"), (
         out.stdout[-2000:] + out.stderr[-4000:]
     )
