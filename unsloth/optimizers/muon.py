@@ -167,7 +167,6 @@ def _stack_bytes(device):
 
 
 def _chunk_layout(grads, ns_dtype):
-    """Same-shape Newton-Schulz stacks, each (members, count, m, n, device, dtype, stack_dtype)."""
     out, buckets = [], {}
     for i, g in enumerate(grads):
         buckets.setdefault((g.device, tuple(g.shape[-2:])), []).append(i)
@@ -177,7 +176,6 @@ def _chunk_layout(grads, ns_dtype):
         itemsize = torch.empty((), dtype = stack_dtype).element_size()
         per_stack = max(1, _stack_bytes(device) // max(1, m * n * itemsize))
         if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
-            # Pre-Ampere (T4): batched fp16 matmuls of big matrices ran slower; go per matrix.
             per_stack = 1
         pieces = []
         for i in members:
@@ -904,7 +902,6 @@ class UnslothMuon(torch.optim.Optimizer):
 _GRAPH_ENV = "UNSLOTH_MUON_CUDA_GRAPH"
 _GRAPH_SEGMENT_BYTES = 32 << 20
 _GRAPH_MAX_BYTES = 64 << 20
-# Launch-bound groups only (LoRA adapters: 20 MiB at 0.6B, 90 MiB at 8B in bfloat16); full fine-tuning stays eager.
 _GRAPH_MAX_TOTAL_BYTES = 256 << 20
 _GRAPH_MAX_RETAINED_BYTES = 128 << 20
 _GRAPH_MAX_PLANS = 16
@@ -942,8 +939,6 @@ def _bump_versions(params):
 
 
 class _GraphPlan:
-    """Segments of Newton-Schulz stacks sharing one static buffer; each is filled right before its replay."""
-
     def __init__(self, key):
         self.key = key
         self.graph = None
@@ -1107,7 +1102,7 @@ class _GraphPlan:
                 _graph_warned = True
                 print(f"Unsloth: Muon CUDA graph capture failed ({exc}); stepping without it.")
             torch.cuda.synchronize(device)
-            # Refill and step the unreplayed segments: fill only reads grads and momentum, so repeating it is safe.
+            # Fill only reads grads and momentum, so refilling the unreplayed segments is safe.
             for seg in self.segments[done:]:
                 self.fill(seg, grads, momentum, nesterov)
                 self._body(seg, ns, decay)
