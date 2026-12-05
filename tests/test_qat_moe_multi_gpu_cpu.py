@@ -95,8 +95,10 @@ def test_refresh_reinstalls_r_after_fsdp2_puts_its_parameter_back(monkeypatch):
 def gloo_world():
     import torch.distributed as dist
 
-    if not dist.is_available():
-        pytest.skip("torch.distributed unavailable")
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip(
+            reason = "this torch build has no gloo backend (the DTensor case needs a gloo world)"
+        )
     if dist.is_initialized():
         yield
         return

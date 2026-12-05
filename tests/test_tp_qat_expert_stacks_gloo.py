@@ -86,6 +86,12 @@ def _case(rank, world):
         n for n, p in model.named_parameters() if ".experts." in n and tpn._is_dtensor(p)
     )
     out["tp"] = _grads(model, ids)
+    # save_pretrained_torchao under TP: rank 0 alone bakes the stacks; it must keep training like the other ranks.
+    trp = load_models_module("tp_replica")
+    trp.tp_collective(
+        model, "save_pretrained_torchao", lambda: qes.bake_trainable_expert_stacks(model)
+    )
+    out["after_export"] = _grads(model, ids)
     out["leftover"] = [n for m in model.modules() for n in m._parameters if n in m.__dict__]
     return out
 
@@ -117,6 +123,10 @@ def _worker(rank, world, tmp):
 
 
 def _spawn(world = 2):
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip(reason = "this torch build has no gloo backend for the 2-rank CPU world")
     ctx = multiprocessing.get_context("spawn")
     with tempfile.TemporaryDirectory() as tmp:
         procs = [ctx.Process(target = _worker, args = (r, world, tmp)) for r in range(world)]
@@ -156,6 +166,8 @@ def test_tp_sharded_expert_stacks_train_with_qat_like_one_process():
             g = res["ref"][1][name]
             # QAT must move the grads, else matching the reference is vacuous.
             assert (g - res["plain"][1][name]).abs().max() > 1e-2 * g.abs().max(), (rank, name)
-            torch.testing.assert_close(
-                res["tp"][1][name], g, rtol = 1e-4, atol = 1e-6, msg = f"rank {rank} {name}"
-            )
+            for arm in ("tp", "after_export"):
+                torch.testing.assert_close(
+                    res[arm][1][name], g, rtol = 1e-4, atol = 1e-6, msg = f"rank {rank} {arm} {name}"
+                )
+        assert abs(res["after_export"][0] - res["ref"][0]) < 1e-5, (rank, res["after_export"][0])

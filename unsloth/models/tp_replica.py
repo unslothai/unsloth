@@ -610,30 +610,41 @@ def _wait(key):
 
 
 def _keep_tree(root):
-    """Every module's children, parameters and PEFT merge flags: a writer that unloads or merges in place
-    (merge_and_unload) must leave rank 0 with the module tree the other ranks still have."""
+    """Every module's children, parameters, PEFT merge flags and MoE QAT hook plans: a writer that unloads,
+    merges or bakes in place (merge_and_unload, a torchao export) must leave rank 0 with the module tree the
+    other ranks still have."""
     if not isinstance(root, nn.Module):
         return []
+    from .qat_expert_stacks import _HOOKS
+
     kept = []
     for module in root.modules():
         merged = getattr(module, "merged_adapters", None)
+        hooks = module.__dict__.get(_HOOKS)
         kept.append(
             (
                 module,
                 list(module._modules.items()),
                 list(module._parameters.items()),
                 list(merged) if isinstance(merged, list) else None,
+                dict(hooks) if hooks else None,
             )
         )
     return kept
 
 
 def _restore_tree(kept):
-    for module, children, params, merged in kept:
+    from .qat_expert_stacks import _HOOKS
+    for module, children, params, merged, hooks in kept:
+        if hooks is not None:
+            module.__dict__.setdefault(_HOOKS, {}).update(hooks)
         if list(module._modules.items()) != children:
             module._modules.clear()
             module._modules.update(children)
-        if list(module._parameters.items()) != params:
+        current = list(module._parameters.items())
+        if len(current) != len(params) or any(
+            k != k0 or v is not v0 for (k, v), (k0, v0) in zip(current, params)
+        ):
             module._parameters.clear()
             module._parameters.update(params)
         if merged is not None and getattr(module, "merged_adapters", None) is not None:
@@ -651,6 +662,10 @@ def _on_rank0(
         _ACTIVE.append(what)
         payload = ("error", "rank 0 did not finish")
         kept = _keep_tree(model)
+        from .qat_expert_stacks import _BAKE_OUT_OF_PLACE
+
+        # A torchao export bakes MoE QAT stacks: into copies, since a replicated stack is rank 0's live weight.
+        _BAKE_OUT_OF_PLACE.append(True)
         try:
             result = call()
             payload = ("ok", result)
@@ -659,6 +674,7 @@ def _on_rank0(
             payload = ("error", f"{type(exc).__name__}: {exc}")
             raise
         finally:
+            _BAKE_OUT_OF_PLACE.pop()
             _restore_tree(kept)
             _ACTIVE.pop()
             _publish(key, payload)
