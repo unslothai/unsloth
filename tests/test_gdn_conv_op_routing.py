@@ -299,3 +299,53 @@ def test_in_block_torch_conv_keeps_operands_in_their_own_dtype(monkeypatch):
         got = fn(x, w, b, activation = "silu")
     assert got.dtype == x.dtype
     assert torch.equal(got, _native_formula(x, w, b, True, x.dtype))
+
+
+def _dilated_reference(x, w, b, dilation):
+    # transformers 5.26 Qwen4 PLE short conv (causal_conv1d_fn torch path), fp32.
+    T, D = x.shape[-1], x.shape[1]
+    out = torch.nn.functional.conv1d(
+        x.float(),
+        w.float().unsqueeze(1),
+        b.float() if b is not None else None,
+        padding = (w.shape[-1] - 1) * dilation,
+        groups = D,
+        dilation = dilation,
+    )[:, :, :T]
+    return torch.nn.functional.silu(out)
+
+
+@pytest.mark.parametrize("op_ready", [True, False])
+@pytest.mark.parametrize("dilation", [2, 3])
+def test_in_block_dilated_conv_is_dilated(monkeypatch, op_ready, dilation):
+    # Qwen4 PLE: causal_conv1d_fn(x, w, bias, activation = "silu", dilation = ngram_size) inside a block.
+    M = _load()
+    G = _load_op("_ugdn_convop_op_dilated")
+    gdn_op = types.ModuleType(f"{_PKG}._gdn_op")
+    gdn_op.conv_op_ready = lambda x, weight, bias, activation: op_ready
+    pkg = types.ModuleType(_PKG)
+    pkg.__path__ = []
+    monkeypatch.setitem(sys.modules, _PKG, pkg)
+    monkeypatch.setitem(sys.modules, gdn_op.__name__, gdn_op)
+    fn = M._causal_conv1d_adapter(_upstream, G._causal_depthwise_conv)
+    seen = []
+    _fake_block_trace(monkeypatch, M, seen)
+    gen = torch.Generator().manual_seed(0)
+    x = torch.randn(2, 8, 29, generator = gen)
+    w = torch.randn(8, 4, generator = gen) * 0.5
+    b = torch.randn(8, generator = gen) * 0.1
+    got = fn(x, w, b, activation = "silu", dilation = dilation)
+    assert seen == []
+    torch.testing.assert_close(got, _dilated_reference(x, w, b, dilation), rtol = 1e-5, atol = 1e-5)
+
+
+def test_in_block_undilated_conv_unchanged(monkeypatch):
+    fn = _adapter_in_block(monkeypatch, _upstream)
+    gen = torch.Generator().manual_seed(1)
+    x = torch.randn(2, 8, 29, generator = gen)
+    w = torch.randn(8, 4, generator = gen)
+    b = torch.randn(8, generator = gen)
+    for kwargs in ({}, {"dilation": 1}, {"dilation": None}):
+        assert torch.equal(
+            fn(x, w, b, activation = "silu", **kwargs), _native_formula(x, w, b, True, x.dtype)
+        )
