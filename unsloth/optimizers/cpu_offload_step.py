@@ -1686,7 +1686,18 @@ class CpuOptimizerStep:
             params = [p for g in _optimizer.param_groups for p in g["params"]]
             for index, raw in stash.items():
                 if index in saved:
-                    _optimizer.state[params[saved.index(index)]].update(raw)
+                    p = params[saved.index(index)]
+                    if id(p) not in self.owned:
+                        # torch's AdamW steps this weight: float moments, cast as torch's own load would.
+                        raw = {
+                            k: (
+                                v.to(dtype = p.dtype, device = p.device)
+                                if p.is_floating_point()
+                                else v.to(p.device)
+                            )
+                            for k, v in float_moments(raw).items()
+                        }
+                    _optimizer.state[p].update(raw)
             stash.clear()
 
         for register, hook in (

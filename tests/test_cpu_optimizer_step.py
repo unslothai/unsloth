@@ -2261,7 +2261,7 @@ def test_stock_load_keeps_8bit_moments_uncast(dtype):
     cast = plain.state[p]["exp_avg_absmax"]
     assert cast.dtype == p.dtype  # what the hooks protect against
     opt = torch.optim.AdamW([p])
-    fake = types.SimpleNamespace(optimizer = opt, _handles = [])
+    fake = types.SimpleNamespace(optimizer = opt, _handles = [], owned = {id(p): p})
     m.CpuOptimizerStep._hook_stock_load(fake)
     torch.optim.Optimizer.load_state_dict(opt, saved)
     st = opt.state[p]
@@ -2269,5 +2269,15 @@ def test_stock_load_keeps_8bit_moments_uncast(dtype):
                       ("exp_avg_sq_absmax", absmax.flip(0))):  # fmt: skip
         assert st[key].dtype == want.dtype and torch.equal(st[key], want), key
     assert float(st["step"]) == 5.0
+    # A weight the CPU step does not own is stepped by torch: float moments in its dtype, no codes.
+    fake.owned.clear()
+    opt.state.clear()
+    torch.optim.Optimizer.load_state_dict(opt, saved)
+    st = opt.state[p]
+    assert "exp_avg_absmax" not in st and "exp_avg_sq_absmax" not in st
+    want = m.float_moments(saved["state"][0])
+    for key in ("exp_avg", "exp_avg_sq"):
+        assert st[key].dtype == p.dtype, key
+        assert torch.equal(st[key], want[key].to(p.dtype)), key
     for handle in fake._handles:
         handle.remove()
