@@ -4,7 +4,7 @@
 import { useIsAccountOwner } from "@/features/auth";
 import { toast } from "@/lib/toast";
 import { useEffect } from "react";
-import { changeCorsOrigins, loadCorsOrigins } from "../api/cors-origins";
+import { changeCorsOrigins, loadCorsOrigins, refreshCorsOrigins } from "../api/cors-origins";
 import { originToAnnounce } from "../lib/blocked-origin-announce";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
@@ -70,10 +70,12 @@ export function BlockedOriginPrompt() {
             action: { label: "Allow", onClick: () => void allow(fresh.origin) },
             cancel: {
               label: "Review",
-              onClick: () =>
+              onClick: () => {
                 useSettingsDialogStore.getState().openDialog("remote-lan", {
                   scrollTarget: "remote-lan-cors",
-                }),
+                });
+                refreshCorsOrigins();
+              },
             },
           });
         }
@@ -98,6 +100,7 @@ export function BlockedOriginPrompt() {
       window.clearTimeout(timer);
       window.removeEventListener("focus", onVisible);
       document.removeEventListener("visibilitychange", onVisible);
+      for (const origin of announced.keys()) toast.dismiss(toastId(origin));
     };
   }, [isOwner]);
 

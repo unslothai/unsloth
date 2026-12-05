@@ -114,6 +114,14 @@ test("keyless API access is edited on Remote & LAN; the API tab links there and 
   assert.doesNotMatch(TAB, /<KeylessApiAccessSection/);
 });
 
+test("Review refreshes the mounted browser access section and its prompt belongs to signed-in routes", () => {
+  const prompt = readSrc("features/settings/components/blocked-origin-prompt.tsx");
+  const section = readSrc("features/settings/components/cors-origins-section.tsx");
+  assert.match(prompt, /openDialog\("remote-lan",\s*\{\s*scrollTarget: "remote-lan-cors",\s*\}\);\s*refreshCorsOrigins\(\)/);
+  assert.match(section, /onCorsOriginsChanged\(refresh\)/);
+  assert.match(readSrc("app/routes/__root.tsx"), /!isAuthFlowRoute && <BlockedOriginPrompt \/>/);
+});
+
 test("the remote and LAN polls skip their request while the tab is hidden", () => {
   for (const path of [
     "features/settings/components/lan-access-section.tsx",

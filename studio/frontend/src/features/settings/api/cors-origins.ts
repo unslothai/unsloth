@@ -57,6 +57,10 @@ export async function loadCorsOrigins(): Promise<CorsOriginsSettings> {
 
 const CHANGED_EVENT = "unsloth:cors-origins-changed";
 
+export function refreshCorsOrigins(): void {
+  window.dispatchEvent(new Event(CHANGED_EVENT));
+}
+
 export function onCorsOriginsChanged(listener: () => void): () => void {
   window.addEventListener(CHANGED_EVENT, listener);
   return () => window.removeEventListener(CHANGED_EVENT, listener);
@@ -87,6 +91,6 @@ export async function changeCorsOrigins(
       await readFastApiError(res, "Failed to update allowed web origins"),
     );
   }
-  window.dispatchEvent(new Event(CHANGED_EVENT));
+  refreshCorsOrigins();
   return fromApi(await res.json());
 }

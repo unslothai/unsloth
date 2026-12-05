@@ -54,7 +54,6 @@ import {
   usePalette,
   useTheme,
 } from "@/features/settings/stores/theme-store";
-import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { SttDownloadPrompt } from "@/features/settings/components/stt-download-prompt";
 import { TauriRepairContext } from "@/hooks/tauri-repair-context";
 import { TauriUpdateContext } from "@/hooks/tauri-update-context";
@@ -1297,7 +1296,6 @@ export function AppProvider({ children }: AppProviderProps) {
         <DeepLinkHandler onOpenUrls={receiveSharedRunConfigUrls} />
         <TauriWrapper>{children}</TauriWrapper>
         <SttDownloadPrompt />
-        <BlockedOriginPrompt />
         <Toaster
           position="top-right"
           visibleToasts={2}
