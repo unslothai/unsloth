@@ -271,6 +271,8 @@ def test_split_raises_the_shared_cache_limit_before_torch_2_13(monkeypatch):
 def test_torch_2_12_region_limit_reaches_the_autograd_thread(monkeypatch, moe):
     """torch 2.12 keeps Dynamo config per context: a reentrant checkpoint's recompute on the CUDA autograd thread
     saw the default 8, not the global raise. The region carries its own limit, split-ready for MoE classes."""
+    if not hasattr(torch._dynamo.config, "recompile_limit"):
+        pytest.skip("per-call recompile_limit needs torch >= 2.12")
     transformers = pytest.importorskip("transformers")
     base = transformers.modeling_layers.GradientCheckpointingLayer
     M = _load()
