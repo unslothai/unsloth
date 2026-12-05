@@ -442,3 +442,20 @@ def test_failed_mm_launch_falls_back_and_disables_fast_path(monkeypatch):
     assert space["_ASYNC_DISTILL_MM_FAILED"] and logger.messages
     monkeypatch.setitem(space, "_ASYNC_DISTILL_MM_OUT_DTYPE", True)
     assert not space["_async_distill_fast_head"](_FakeCudaBf16(a), _FakeCudaBf16(b))
+
+
+def test_fp32_head_reference_runs_shape_only_on_meta():
+    space, _ = _lift()
+    got = space["_async_distill_head_logits"](
+        torch.empty(5, 64, device = "meta"), torch.empty(32, 64, device = "meta")
+    )
+    assert got.device.type == "meta" and got.shape == (5, 32) and got.dtype == torch.float32
+
+
+def test_fp32_head_reference_stays_fp32_under_autocast():
+    space, _ = _lift()
+    hidden = torch.randn(5, 64)
+    weight = torch.randn(32, 64)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        got = space["_async_distill_head_logits"](hidden, weight)
+    assert got.dtype == torch.float32 and torch.equal(got, hidden @ weight.t())

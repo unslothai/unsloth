@@ -517,24 +517,6 @@ def test_enclosing_compile_traces_the_chunk_loop_without_a_recompile_per_length(
         assert len(graphs) <= len({(n + 255) // 256 for n in lengths}) + 1, len(graphs)
 
 
-def test_fp32_head_reference_runs_shape_only_on_meta():
-    from unsloth.models import rl
-    got = rl._async_distill_head_logits(
-        torch.empty(5, 64, device = "meta"), torch.empty(32, 64, device = "meta")
-    )
-    assert got.device.type == "meta" and got.shape == (5, 32) and got.dtype == torch.float32
-
-
-def test_fp32_head_reference_stays_fp32_under_autocast():
-    from unsloth.models import rl
-
-    hidden = torch.randn(5, 64)
-    weight = torch.randn(32, 64)
-    with torch.autocast("cpu", dtype = torch.bfloat16):
-        got = rl._async_distill_head_logits(hidden, weight)
-    assert got.dtype == torch.float32 and torch.equal(got, hidden @ weight.t())
-
-
 def test_failed_fused_call_keeps_no_tensor_alive(tmp_path):
     import gc
     import weakref
