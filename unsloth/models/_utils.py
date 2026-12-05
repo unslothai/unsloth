@@ -14992,10 +14992,13 @@ def _select_moe_detection_targets(
     scoped_target_modules,
     finetune_mlp_modules = True,
     finetune_language_layers = True,
+    auto_regex = False,
 ):
-    """Pick what get_moe_target_parameters keys expert detection on. Prefer the caller's ORIGINAL explicit leaf list over the scoped regex so an attention-only request is not pushed into the experts by get_peft_regex's ``mlp|feed_forward|ffn|dense`` component block. But only when the MLP and language families are BOTH still in scope: if the caller scoped either OFF the scoped regex already drops the MoE experts, and reusing the original list would wrongly re-introduce them."""
+    """Pick what get_moe_target_parameters keys expert detection on. Prefer the caller's ORIGINAL explicit leaf list over the scoped regex so an attention-only request is not pushed into the experts by get_peft_regex's ``mlp|feed_forward|ffn|dense`` component block. But only when the MLP and language families are BOTH still in scope: with either scoped OFF the original list would wrongly re-introduce the experts. *auto_regex*: the scoped regex came from get_peft_regex. With either family scoped OFF such a regex is not read either, because it cannot say so itself: it names ``experts`` in its ``(?!.*\\.experts\\.\\d)`` exclusion and lists every Linear leaf of the model, a shared expert's gate_proj / up_proj / down_proj included, which detection reads as an MLP request. A regex the caller wrote is always read."""
     if original_target_modules is not None and finetune_mlp_modules and finetune_language_layers:
         return original_target_modules
+    if auto_regex and not (finetune_mlp_modules and finetune_language_layers):
+        return None
     return scoped_target_modules
 
 
