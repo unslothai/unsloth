@@ -46,7 +46,11 @@ def _blocked(t, k, n, nb):
     return flat.view(k, nb, BLOCK)
 
 
-def q8_dequantize(codes, absmax, dtype = torch.float32):
+def q8_dequantize(
+    codes,
+    absmax,
+    dtype = torch.float32,
+):
     k = absmax.shape[0]
     n = codes.numel() // k
     blocks = _blocked(codes.to(torch.float32), k, n, absmax.shape[1])
@@ -54,7 +58,12 @@ def q8_dequantize(codes, absmax, dtype = torch.float32):
     return values.reshape(k, -1)[:, :n].reshape(codes.shape).to(dtype)
 
 
-def q8_quantize_(codes, absmax, values, generator = None):
+def q8_quantize_(
+    codes,
+    absmax,
+    values,
+    generator = None,
+):
     """Store float values (shaped like codes) into codes / absmax; stochastic rounding with a generator."""
     k = absmax.shape[0]
     n = codes.numel() // k
@@ -114,7 +123,12 @@ if triton is not None:
 
 
 def _sr_enabled():
-    return os.environ.get("UNSLOTH_MUON_8BIT_SR", "1").strip().lower() not in ("0", "false", "no", "off")
+    return os.environ.get("UNSLOTH_MUON_8BIT_SR", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
 
 
 def _kernel_ok(device):
@@ -177,11 +191,24 @@ def _torch_update(grad, codes, absmax, beta, nesterov, gen, out):
             c.copy_(x.flatten()[: hi - lo].to(torch.int8))
             absmax[j, b0:b1] = amax
             stored = (x * (amax / _LEVELS).unsqueeze(-1)).flatten()[: hi - lo]
-            o_all[j, lo:hi] = gb.flatten()[: hi - lo] + beta * (stored - gb.flatten()[: hi - lo]) if nesterov else stored
+            o_all[j, lo:hi] = (
+                gb.flatten()[: hi - lo] + beta * (stored - gb.flatten()[: hi - lo])
+                if nesterov
+                else stored
+            )
     return out
 
 
-def q8_update(grad, codes, absmax, beta, nesterov, seed, out = None, block_offset = 0):
+def q8_update(
+    grad,
+    codes,
+    absmax,
+    beta,
+    nesterov,
+    seed,
+    out = None,
+    block_offset = 0,
+):
     """momentum <- lerp(momentum, grad, 1 - beta) in 8 bits. Writes the Newton-Schulz input (the Nesterov
     update or the stored momentum) into `out` when given, else returns it as float32."""
     if grad.is_cuda and torch.cuda.is_current_stream_capturing():
@@ -190,7 +217,9 @@ def q8_update(grad, codes, absmax, beta, nesterov, seed, out = None, block_offse
     sr = _sr_enabled()
     k = absmax.shape[0]
     n = grad.numel() // k
-    target = out if out is not None else torch.empty(grad.shape, dtype = torch.float32, device = grad.device)
+    target = (
+        out if out is not None else torch.empty(grad.shape, dtype = torch.float32, device = grad.device)
+    )
     if (
         _kernel_ok(grad.device)
         and grad.is_contiguous()

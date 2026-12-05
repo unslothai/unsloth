@@ -898,7 +898,9 @@ def _q8_momentum(optimizer, state, p):
     if "momentum_8bit_index" not in state:
         # Kept in the state (and the checkpoint): a resumed run draws the same rounding noise per weight.
         positions = [id(q) for group in optimizer.param_groups for q in group["params"]]
-        state["momentum_8bit_index"] = positions.index(id(p)) if id(p) in positions else len(positions)
+        state["momentum_8bit_index"] = (
+            positions.index(id(p)) if id(p) in positions else len(positions)
+        )
     index = state["momentum_8bit_index"]
     seed = (0x5EED + step * 2654435761 + index * 0x9E3779B97F4A7C15) & 0x7FFFFFFFFFFFFFFF
     return _Q8Momentum((state["momentum_q"], state["momentum_absmax"], seed, 0))
@@ -910,7 +912,6 @@ def _full_momentum(state, grad):
     state.pop("momentum_8bit_index", None)
     if torch.is_tensor(codes) and codes.shape == grad.shape:
         from .muon_8bit import q8_dequantize
-
         return q8_dequantize(codes.to(grad.device), absmax.to(grad.device), grad.dtype)
     return torch.zeros_like(grad, memory_format = torch.preserve_format)
 
@@ -921,9 +922,14 @@ def _q8_slice(buf, e, k):
 
 
 @_compiler_disable
-def _q8_update(grad, buf, momentum, nesterov, out = None):
+def _q8_update(
+    grad,
+    buf,
+    momentum,
+    nesterov,
+    out = None,
+):
     from .muon_8bit import q8_update
-
     codes, absmax, seed, offset = buf
     return q8_update(grad, codes, absmax, momentum, nesterov, seed, out = out, block_offset = offset)
 
@@ -1073,7 +1079,9 @@ def mark_muon(training_args, eight_bit = False):
         for item in _items(getattr(training_args, "optim_args", None))
     ):
         optim_args = getattr(training_args, "optim_args", None)
-        training_args.optim_args = f"{optim_args},momentum_8bit=true" if optim_args else "momentum_8bit=true"
+        training_args.optim_args = (
+            f"{optim_args},momentum_8bit=true" if optim_args else "momentum_8bit=true"
+        )
     if not _has_marker_token(training_args):
         optim_args = getattr(training_args, "optim_args", None)
         marker = f"{_MUON_MARKER}=1"
@@ -1134,7 +1142,13 @@ def _parse_optim_args(optim_args):
                     f"Unsloth: optim = 'muon' optim_args ns_dtype={value!r} is not bf16, fp16, fp32 or auto."
                 )
             parsed[key] = dtypes[value.lower()]
-        elif key in ("nesterov", "batched", "ns_fp16_accumulate", "distributed_ns", "momentum_8bit"):
+        elif key in (
+            "nesterov",
+            "batched",
+            "ns_fp16_accumulate",
+            "distributed_ns",
+            "momentum_8bit",
+        ):
             if value.lower() not in _TRUE_VALUES + _FALSE_VALUES:
                 raise ValueError(
                     f"Unsloth: optim = 'muon' optim_args {key}={value!r} is not a boolean. "

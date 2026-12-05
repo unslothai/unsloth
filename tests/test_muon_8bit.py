@@ -23,7 +23,9 @@ def _load():
         sys.modules[name] = pkg
     out = []
     for mod in ("muon_8bit", "muon"):
-        spec = importlib.util.spec_from_file_location(f"{name}.{mod}", os.path.join(_OPT, f"{mod}.py"))
+        spec = importlib.util.spec_from_file_location(
+            f"{name}.{mod}", os.path.join(_OPT, f"{mod}.py")
+        )
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
@@ -36,7 +38,12 @@ _SHAPES = [(48, 24), (24, 48), (16, 300), (300, 16), (3, 40, 70)]
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
-def _params(dtype, device, shapes = _SHAPES, seed = 1):
+def _params(
+    dtype,
+    device,
+    shapes = _SHAPES,
+    seed = 1,
+):
     g = torch.Generator().manual_seed(seed)
     return [
         torch.nn.Parameter((torch.randn(s, generator = g) * 0.1).to(dtype).to(device)) for s in shapes
@@ -55,7 +62,9 @@ def _opt(params, **kw):
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_quantize_error_is_within_one_level_and_unbiased(device):
-    x = (torch.randn(4, 1000, device = device) * torch.logspace(-3, 0, 1000, device = device)).contiguous()
+    x = (
+        torch.randn(4, 1000, device = device) * torch.logspace(-3, 0, 1000, device = device)
+    ).contiguous()
     codes, absmax = Q8.q8_state(x)
     near = Q8.q8_quantize_(codes, absmax, x)
     deq = Q8.q8_dequantize(codes, absmax)
@@ -189,7 +198,14 @@ def test_kernel_matches_torch_route_and_split_stacks(monkeypatch):
         nb = a3.shape[1]
         Q8.q8_update(grad[:2], c3[:2], a3[:2], 0.95, True, 77, out = torch.empty_like(grad[:2]))
         Q8.q8_update(
-            grad[2:], c3[2:], a3[2:], 0.95, True, 77, out = torch.empty_like(grad[2:]), block_offset = 2 * nb
+            grad[2:],
+            c3[2:],
+            a3[2:],
+            0.95,
+            True,
+            77,
+            out = torch.empty_like(grad[2:]),
+            block_offset = 2 * nb,
         )
         assert torch.equal(c3, codes_one) and torch.equal(a3, absmax_one)
 
@@ -207,7 +223,12 @@ class _Tiny(torch.nn.Module):
         self.proj = torch.nn.Linear(16, 16, bias = False)
         self.lm_head = torch.nn.Linear(16, 32, bias = False)
 
-    def forward(self, input_ids = None, labels = None, **kwargs):
+    def forward(
+        self,
+        input_ids = None,
+        labels = None,
+        **kwargs,
+    ):
         logits = self.lm_head(self.proj(self.embed_tokens(input_ids)))
         loss = torch.nn.functional.cross_entropy(logits.flatten(0, 1), labels.flatten())
         return {"loss": loss, "logits": logits}
@@ -228,25 +249,35 @@ def test_optim_muon_8bit_name_builds_8bit_muon(tmp_path):
     model = _Tiny()
     _, kwargs = M.get_muon_cls_and_kwargs(args, model)
     assert kwargs["momentum_8bit"] is True and kwargs["ns_steps"] == 4
-    opt = M.UnslothMuon(M.muon_param_groups(model), **{k: v for k, v in kwargs.items() if k != "adamw_param_ids"})
+    opt = M.UnslothMuon(
+        M.muon_param_groups(model), **{k: v for k, v in kwargs.items() if k != "adamw_param_ids"}
+    )
     ids = torch.randint(0, 32, (2, 5))
     model(input_ids = ids, labels = ids)["loss"].backward()
     opt.step()
     assert opt.state[model.proj.weight]["momentum_q"].dtype == torch.int8
     plain = M.build_training_args(
-        transformers.TrainingArguments, output_dir = str(tmp_path), optim = "muon", report_to = "none", use_cpu = True
+        transformers.TrainingArguments,
+        output_dir = str(tmp_path),
+        optim = "muon",
+        report_to = "none",
+        use_cpu = True,
     )
     assert "momentum_8bit" not in (plain.optim_args or "")
 
 
 def test_state_pricing_counts_8bit_momentum():
-    spec = importlib.util.spec_from_file_location("_muon8_state_size", os.path.join(_OPT, "state_size.py"))
+    spec = importlib.util.spec_from_file_location(
+        "_muon8_state_size", os.path.join(_OPT, "state_size.py")
+    )
     S = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(S)
     model = _Tiny()
     model.proj.weight.data = torch.randn(3, 300)  # 900 values: 4 blocks of 256
     full = S.state_bytes_fn("muon", model, options = {"adamw_param_ids": set()})
-    eight = S.state_bytes_fn("muon", model, options = {"adamw_param_ids": set(), "momentum_8bit": True})
+    eight = S.state_bytes_fn(
+        "muon", model, options = {"adamw_param_ids": set(), "momentum_8bit": True}
+    )
     p = model.proj.weight
     assert full(p) == 900 * 4
     assert eight(p) == 900 + 4 * 4
@@ -282,7 +313,9 @@ def test_resume_places_8bit_state_through_the_state_policy(monkeypatch):
         seen.append((kwargs.get("key", args[-1] if args else None), out))
         return out
 
-    monkeypatch.setattr(torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(policy))
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(policy)
+    )
     resumed = [torch.nn.Parameter(p.detach().clone()) for p in params]
     opt2 = _opt(resumed, momentum_8bit = True)
     opt2.load_state_dict(saved)
@@ -325,7 +358,9 @@ def test_late_param_groups_resume_exactly():
         assert torch.equal(opt.state[p]["momentum_q"], opt2.state[q]["momentum_q"])
 
 
-@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason = "CUDA graphs")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None, reason = "CUDA graphs"
+)
 def test_capture_is_refused():
     grad = torch.randn(4, 300, device = "cuda")
     codes, absmax = Q8.q8_state(grad)
@@ -340,7 +375,9 @@ def test_capture_is_refused():
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU")
 def test_state_offload_resume_keeps_8bit_state_on_the_host():
-    spec = importlib.util.spec_from_file_location("_muon8_pkg.state_offload", os.path.join(_OPT, "state_offload.py"))
+    spec = importlib.util.spec_from_file_location(
+        "_muon8_pkg.state_offload", os.path.join(_OPT, "state_offload.py")
+    )
     SO = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = SO
     spec.loader.exec_module(SO)
@@ -364,7 +401,10 @@ def test_state_offload_resume_keeps_8bit_state_on_the_host():
     for p in params2:
         st = opt2.state[p]
         assert st["momentum_q"].device.type == "cpu" and st["momentum_q"].dtype == torch.int8
-        assert st["momentum_absmax"].device.type == "cpu" and st["momentum_absmax"].dtype == torch.float32
+        assert (
+            st["momentum_absmax"].device.type == "cpu"
+            and st["momentum_absmax"].dtype == torch.float32
+        )
     _set_grads(params, 2)
     _set_grads(params2, 2)
     opt.step()

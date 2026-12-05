@@ -125,7 +125,10 @@ def state_bytes_fn(
         # lm_head, norms and biases take AdamW (two moments in the weight's dtype).
         adamw_ids = _muon_adamw_ids(model, options)
         eight_bit = bool(
-            options.get("momentum_8bit", _parsed_optim_args(_sibling("muon"), args).get("momentum_8bit", False))
+            options.get(
+                "momentum_8bit",
+                _parsed_optim_args(_sibling("muon"), args).get("momentum_8bit", False),
+            )
         )
 
         def per_shard(p, shape, n):
