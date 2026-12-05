@@ -140,7 +140,9 @@ def test_supported_model_needs_nothing(monkeypatch):
 
 def test_custom_code_fallback_is_reported(monkeypatch):
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
-    assert _call(inf_mod).requires_trust_remote_code is True
+    response = _call(inf_mod)
+    assert response.requires_trust_remote_code is True
+    assert response.custom_code_fallback is True
 
 
 def test_tokenizer_only_custom_code_is_no_fallback(monkeypatch):
@@ -151,8 +153,10 @@ def test_tokenizer_only_custom_code_is_no_fallback(monkeypatch):
     )
     response = _call(inf_mod)
     assert response.requires_transformers_upgrade is True
-    assert response.requires_trust_remote_code is False
+    assert response.custom_code_fallback is False
     assert response.forces_16bit is True
+    # The repo still ships code a load runs, so the remote-code consent keeps applying.
+    assert response.requires_trust_remote_code is True
 
 
 def test_custom_config_on_a_sub_config_keeps_the_fallback(monkeypatch):
@@ -167,7 +171,7 @@ def test_custom_config_on_a_sub_config_keeps_the_fallback(monkeypatch):
         "text_config": {"auto_map": {"AutoConfig": "configuration_muse.MuseTextConfig"}},
     }
     monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
-    assert _call(inf_mod).requires_trust_remote_code is True
+    assert _call(inf_mod).custom_code_fallback is True
 
 
 def test_adapter_without_config_is_judged_by_its_base(monkeypatch):
@@ -186,7 +190,7 @@ def test_adapter_without_config_is_judged_by_its_base(monkeypatch):
         "_load_config_json",
         lambda target, *a, **kw: base_config if target == "unsloth/Muse-Glimmer-30B" else None,
     )
-    assert _call(inf_mod, model = "someone/muse-glimmer-lora").requires_trust_remote_code is False
+    assert _call(inf_mod, model = "someone/muse-glimmer-lora").custom_code_fallback is False
 
 
 def test_unreadable_base_config_keeps_the_fallback_for_an_adapter(monkeypatch):
@@ -207,7 +211,7 @@ def test_unreadable_base_config_keeps_the_fallback_for_an_adapter(monkeypatch):
         if target == "unsloth/Muse-Glimmer-30B"
         else {"model_type": "muse_glimmer"},
     )
-    assert _call(inf_mod, model = "someone/muse-glimmer-lora").requires_trust_remote_code is True
+    assert _call(inf_mod, model = "someone/muse-glimmer-lora").custom_code_fallback is True
 
 
 def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
@@ -215,12 +219,12 @@ def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
     import utils.transformers_version as tv
 
     monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: None)
-    assert _call(inf_mod).requires_trust_remote_code is True
+    assert _call(inf_mod).custom_code_fallback is True
 
 
 def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkeypatch):
     # "Continue with custom code" installs nothing and loads bnb 4-bit; /validate exempts
-    # these too (_install_only_upgrade is gated on `not requires_trust_remote_code`).
+    # these too (_install_only_upgrade is gated on `not custom_code_fallback`).
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
     response = _call(inf_mod)
     assert response.requires_transformers_upgrade is True
@@ -513,6 +517,14 @@ def test_chat_validate_narrows_the_fallback_before_its_16bit_flip():
     assert "security_targets" in body[call : call + 200]
     assert body.index("_requires_trust_remote_code_for_model(_t") < call
     assert call < body.index("Mirror /load's latest-sidecar 16-bit flip")
+    # The narrowed answer drives the dialog and the flip; consent keeps the raw auto_map answer,
+    # or chat would load a custom tokenizer without trust_remote_code.
+    assert "custom_code_fallback = await _custom_code_can_stand_in(" in body
+    assert "requires_trust_remote_code = await _custom_code_can_stand_in(" not in body
+    flip = body.split("Mirror /load's latest-sidecar 16-bit flip", 1)[1]
+    assert "not custom_code_fallback" in flip.split("_guard_chat_load_against_training", 1)[0]
+    assert "requires_trust_remote_code = requires_trust_remote_code," in body
+    assert "custom_code_fallback = custom_code_fallback" in body
 
 
 def _stand_in(
