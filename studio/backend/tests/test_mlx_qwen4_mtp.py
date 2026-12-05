@@ -231,3 +231,43 @@ def test_drafter_sizing_on_the_fused_target(monkeypatch, packs):
         config, mx.float32, (str(packs / "vlm"), True)
     )
     assert weight_bytes > 0 and plan
+
+
+def test_mtp_quantization_entries_are_drafter_relative():
+    quantization = {
+        "group_size": 64,
+        "bits": 4,
+        "mtp.fc_embedding": {"group_size": 64, "bits": 8},
+        "language_model.mtp.layers.0.self_attn.q_proj": {"group_size": 64, "bits": 8},
+        "language_model.model.layers.0.mlp.gate": False,
+    }
+    remapped = Q._remap_mtp_quantization(quantization)
+    assert remapped["fc_embedding"] == {"group_size": 64, "bits": 8}
+    assert remapped["layers.0.self_attn.q_proj"] == {"group_size": 64, "bits": 8}
+    # Everything already there stays, including the pack's own default and non-mtp entries.
+    assert {k: remapped[k] for k in quantization} == quantization
+    assert Q._remap_mtp_quantization(None) is None
+
+
+@pytest.mark.parametrize("fused", [True, False])
+def test_a_head_quantized_apart_from_the_pack_default_loads(monkeypatch, packs, fused):
+    """The tiny packs default to 4-bit and carry an 8-bit head: the splitter must build the drafter at the head's bits."""
+    import importlib
+
+    from mlx_vlm.speculative.drafters.mtp_split import MTP_SPLITTERS
+
+    _serve(monkeypatch, fused)
+    path = packs / "vlm"
+    config = json.loads((path / "config.json").read_text())
+    assert config["quantization"]["bits"] == 4
+    assert any(
+        k.startswith("mtp.") and v["bits"] == 8
+        for k, v in config["quantization"].items()
+        if isinstance(v, dict)
+    )
+    module, name = MTP_SPLITTERS["qwen4_moe"].split(":")
+    splitter = getattr(importlib.import_module(module), name)()
+    head = splitter.load(path, source_config = config)
+    head = head[0] if isinstance(head, tuple) else head
+    bits = {m.bits for _, m in head.named_modules() if hasattr(m, "bits")}
+    assert bits == {8}

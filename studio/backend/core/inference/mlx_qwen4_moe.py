@@ -594,6 +594,42 @@ def _patch_vlm_mtp_registration() -> None:
 
     validate_target_compatibility._unsloth_qwen4_moe = True
     draft_cls.validate_target_compatibility = validate_target_compatibility
+    _patch_vlm_mtp_quantization()
+
+
+_MTP_PREFIXES = ("language_model.mtp.", "model.mtp.", "mtp.")
+
+
+def _remap_mtp_quantization(quantization):
+    """Drafter-relative copies of a pack's mtp.* per-module quantization entries; the drafter builds its modules
+    without the prefix, so on mlx-vlm without the upstream remap a head quantized apart from the pack's default would
+    be built at the default bits and fail to load (upstream: Neywa-Labs/mlx-vlm cc939cce)."""
+    if not isinstance(quantization, dict):
+        return quantization
+    remapped = {}
+    for key, value in quantization.items():
+        for prefix in _MTP_PREFIXES:
+            if key.startswith(prefix):
+                remapped[key[len(prefix) :]] = value
+                break
+    return {**quantization, **remapped}
+
+
+def _patch_vlm_mtp_quantization() -> None:
+    split = importlib.import_module(_MTP_DRAFTER + ".split")
+    if hasattr(split, "_remap_mtp_quantization"):
+        return
+    splitter = split.Qwen4ExpMTPSplitter
+    original = splitter.quantization_from_source
+    if getattr(original, "_unsloth_qwen4_moe", False):
+        return
+
+    @wraps(original)
+    def quantization_from_source(self, tensors, source_config):
+        return _remap_mtp_quantization(original(self, tensors, source_config))
+
+    quantization_from_source._unsloth_qwen4_moe = True
+    splitter.quantization_from_source = quantization_from_source
 
 
 def _mtp_drafter_modules() -> list:
