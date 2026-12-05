@@ -225,3 +225,20 @@ test("a same-named file elsewhere is not the resident, and a repo id still match
     true,
   );
 });
+
+test("a file-picker load listed by its file name matches the monitor's stem", () => {
+  // A native lease reports the file name, never the path; the monitor drops the .gguf.
+  const label = "gemma-3-270m-it-Q8_0.gguf";
+  const resident = {
+    ...GGUF,
+    checkpoint: label,
+    ggufVariant: null,
+    nativePathToken: "token",
+    nativePathExpiresAtMs: 2_000,
+  };
+  const monitor = { id: "gemma-3-270m-it-Q8_0", ggufVariant: "Q8_0", checkpoint: label };
+  assert.equal(residentMatchesMonitor(resident, { ...monitor, checkpoint: null }, 1_000), false);
+  assert.equal(residentMatchesMonitor(resident, monitor, 1_000), true);
+  // An expired lease still can't apply settings.
+  assert.equal(residentMatchesMonitor(resident, monitor, 2_000), false);
+});
