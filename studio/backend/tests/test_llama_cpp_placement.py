@@ -815,8 +815,10 @@ def test_a_pass_through_drafter_pays_the_rollback_its_type_calls_for(
 
 @pytest.mark.parametrize("requested_depth", [None, 2])
 def test_a_pass_through_spec_block_budgets_the_depth_the_build_defaults_to(
-    tmp_path, requested_depth
+    tmp_path, requested_depth, monkeypatch
 ):
+    # The depth is read off the rollback copies, priced again here (a dense in-file head prices none).
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     # Extras own the spec block, so no --spec-draft-n-max is emitted: the build default runs.
     backend, gguf, _sidecar = _hybrid_reserve_backend(
         tmp_path,
@@ -836,6 +838,8 @@ def test_a_pass_through_spec_block_budgets_the_depth_the_build_defaults_to(
 
 
 def test_a_legacy_build_inherits_its_own_draft_depth_variable(tmp_path, monkeypatch):
+    # The depth is read off the rollback copies, priced again here (a dense in-file head prices none).
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     # Legacy builds spell it --draft-max / LLAMA_ARG_DRAFT_MAX.
     backend, gguf, _sidecar = _hybrid_reserve_backend(
         tmp_path,
@@ -857,6 +861,8 @@ def test_a_legacy_build_inherits_its_own_draft_depth_variable(tmp_path, monkeypa
 
 
 def test_a_post_rename_build_ignores_the_legacy_depth_variable(tmp_path, monkeypatch):
+    # The depth is read off the rollback copies, priced again here (a dense in-file head prices none).
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     backend, gguf, _sidecar = _hybrid_reserve_backend(
         tmp_path,
         caps = {
@@ -877,7 +883,9 @@ def test_a_post_rename_build_ignores_the_legacy_depth_variable(tmp_path, monkeyp
     assert set(charged) == {16 * base}
 
 
-def test_an_unreadable_help_budgets_the_deepest_shipped_draft_depth(tmp_path):
+def test_an_unreadable_help_budgets_the_deepest_shipped_draft_depth(tmp_path, monkeypatch):
+    # The depth is read off the rollback copies, priced again here (a dense in-file head prices none).
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     backend, gguf, _sidecar = _hybrid_reserve_backend(
         tmp_path,
         caps = {
