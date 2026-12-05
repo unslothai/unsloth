@@ -401,6 +401,16 @@ def turn_is_servable(
     return prompt_tokens + _RESULT_NOTICE_RESERVE + _reply_floor(context_length) <= context_length
 
 
+def turn_overflow_tokens(context_length: int, prompt_tokens: int) -> int:
+    """Tokens a prompt must lose before `turn_is_servable` accepts it; 0 once it does."""
+    if context_length <= 1:
+        return 0
+    return max(
+        0,
+        prompt_tokens + _RESULT_NOTICE_RESERVE + _reply_floor(context_length) - context_length,
+    )
+
+
 def _reply_floor(context_length: int) -> int:
     """Least reply room a turn must leave to be worth running. Not `prompt_budget`, which reserves
     all of `max_tokens` and refused 3,504-token turns at a 4096 window; llama-server admits on
@@ -691,28 +701,29 @@ def _executed_call_sites(messages: list[dict]) -> "dict[tuple[int, str], object]
 
 
 def compact_completed_tool_arguments(
-    messages: list[dict], *, protect_last: int = 0
+    messages: list[dict],
+    *,
+    protect_last: int = 0,
+    free_chars: Optional[int] = None,
 ) -> tuple[list[dict], int]:
     """Rewrites only the replayed copy, leaving the stored thread and tool arguments byte-identical;
-    only answered calls, oldest first; protect_last keeps trailing messages unchanged."""
+    only answered calls; protect_last keeps trailing messages unchanged. `free_chars` takes the
+    newest calls first and stops once their arguments shrank by that much, so the prompt changes
+    as late as it can (llama-server reuses the cache only up to the first change)."""
     answered = _executed_call_sites(messages)
     if not answered:
         return messages, 0
 
     limit = len(messages) - int(protect_last or 0)
-    out: list[dict] = []
-    compacted_calls = 0
-    for index, message in enumerate(messages):
-        calls = message.get("tool_calls") if index < limit else None
-        if message.get("role") != "assistant" or not isinstance(calls, list) or not calls:
-            out.append(message)
+    replacements: dict[tuple[int, int], str] = {}
+    savings: list[tuple[int, int, int]] = []
+    for index, message in enumerate(messages[:limit]):
+        calls = message.get("tool_calls")
+        if message.get("role") != "assistant" or not isinstance(calls, list):
             continue
-        new_calls: list[dict] = []
-        changed = False
-        for call in calls:
+        for position, call in enumerate(calls):
             function = call.get("function") if isinstance(call, dict) else None
             if not isinstance(function, dict) or (index, str(call.get("id") or "")) not in answered:
-                new_calls.append(call)
                 continue
             replacement = _compacted_arguments(
                 str(function.get("name") or ""),
@@ -720,13 +731,78 @@ def compact_completed_tool_arguments(
                 reply = answered[(index, str(call.get("id") or ""))],
             )
             if replacement is None:
+                continue
+            replacements[(index, position)] = replacement
+            savings.append(
+                (index, position, len(str(function.get("arguments") or "")) - len(replacement))
+            )
+    if free_chars is not None:
+        chosen: dict[tuple[int, int], str] = {}
+        freed = 0
+        for index, position, saved in reversed(savings):
+            if freed >= free_chars:
+                break
+            chosen[(index, position)] = replacements[(index, position)]
+            freed += saved
+        replacements = chosen
+    if not replacements:
+        return messages, 0
+
+    out: list[dict] = []
+    for index, message in enumerate(messages):
+        calls = message.get("tool_calls")
+        if not any(key[0] == index for key in replacements):
+            out.append(message)
+            continue
+        new_calls: list[dict] = []
+        for position, call in enumerate(calls):
+            replacement = replacements.get((index, position))
+            if replacement is None:
                 new_calls.append(call)
                 continue
+            function = call["function"]
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
-            changed = True
-            compacted_calls += 1
-        out.append({**message, "tool_calls": new_calls} if changed else message)
-    return (out, compacted_calls) if compacted_calls else (messages, 0)
+        out.append({**message, "tool_calls": new_calls})
+    return out, len(replacements)
+
+
+# Characters of arguments one token is taken to cover when sizing a newest-first compaction. Code
+# and prose run 3-4; the exact recount in `compact_newest_tool_arguments` catches any shortfall.
+_ARG_CHARS_PER_TOKEN = 4
+
+
+def compact_newest_tool_arguments(
+    messages: list[dict],
+    *,
+    tokens_to_free: int,
+    fits: Callable[[list[dict]], bool],
+    protect_last: int = 0,
+) -> tuple[list[dict], int]:
+    """Compacts only the newest completed calls that free about `tokens_to_free`, so the cached
+    prompt before them is still reused; every call, as before, when `fits` rejects that or raises."""
+    every, every_count = compact_completed_tool_arguments(messages, protect_last = protect_last)
+    if not every_count:
+        return messages, 0
+    fewest, fewest_count = compact_completed_tool_arguments(
+        messages,
+        protect_last = protect_last,
+        free_chars = max(1, int(tokens_to_free)) * _ARG_CHARS_PER_TOKEN,
+    )
+    if fewest_count >= every_count:
+        return every, every_count
+    try:
+        enough = bool(fits(fewest))
+    except Exception:
+        enough = False
+    return (fewest, fewest_count) if enough else (every, every_count)
+
+
+def first_changed_message(before: list[dict], after: list[dict]) -> Optional[int]:
+    """Index of the first message a compaction replaced (it keeps the rest by identity), or None."""
+    for index, (old, new) in enumerate(zip(before, after)):
+        if old is not new:
+            return index
+    return None if len(before) == len(after) else min(len(before), len(after))
 
 
 def _blamed_role(message: dict) -> str:
