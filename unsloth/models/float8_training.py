@@ -1399,6 +1399,11 @@ def _prepare_fp8_lora_loss(model):
 
 def restore_fp8_lora_for_inference(model):
     owner = _fp8_lora_owner(model)
+    try:
+        from .gguf_packed import drop_gguf_int8_codes
+        drop_gguf_int8_codes(model)
+    except Exception:
+        pass
     for module, name, method in owner.__dict__.pop("_unsloth_fp8_lora_kernel_forwards", ()):
         if method is None:
             module.__dict__.pop(name, None)
@@ -1471,9 +1476,9 @@ def enable_fp8_lora(
 ):
     """Attach the fp8 frozen-base state to every LoRA base nn.Linear (frozen, 16-bit, dims % 16, not a
     high-precision layer). Returns the converted names. A no-op unless the model was loaded with it."""
-    if os.environ.get("UNSLOTH_GGUF_LORA_INT8"):
-        from .gguf_packed import prepare_gguf_int8
-        prepare_gguf_int8(model)
+    from .gguf_packed import prepare_gguf_int8
+
+    prepare_gguf_int8(model)
     recipe = recipe or _fp8_lora_request(model)
     if recipe is None:
         return []
