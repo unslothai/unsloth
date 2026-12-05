@@ -405,3 +405,18 @@ def test_the_whole_step_check_always_gives_way(monkeypatch):
     for _ in range(cut._STEP_YIELDS + 2):
         assert g8._step_unit(0, state, None) is False
     assert seen and all(seen), seen
+
+
+def test_quota_and_drain_units_time_exactly_as_before(monkeypatch):
+    """A render's quota unit (and an opt-in drain) is waited for: it gets no stop, so its timings take no extra syncs."""
+    with defer._COND:
+        defer._STATE.update(trickle = True, drain = False)
+    assert defer.unit_stop() is None
+    with defer._COND:
+        defer._STATE.update(trickle = False, drain = True)
+    assert defer.unit_stop() is None
+    with defer._COND:
+        defer._STATE.update(trickle = False, drain = False)
+    assert defer.unit_stop() is not None
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE", "0")
+    assert defer.unit_stop() is None

@@ -478,8 +478,12 @@ class _UnitStop:
 
 
 def unit_stop() -> Optional[_UnitStop]:
-    """A unit's stop (``cut.race_stop``) under ``race_idle``; None runs the unit to the end, as before."""
-    return _UnitStop() if race_idle() else None
+    """The running unit's stop (``cut.race_stop``): idle-spell units under ``race_idle``. None for a render's quota
+    unit or a drain, which its render waits for: they run to the end and time exactly as before (a stop adds syncs
+    inside the sustained timings)."""
+    if not race_idle() or _STATE["trickle"] or _STATE["drain"]:
+        return None
+    return _UnitStop()
 
 
 def idle_unit_should_yield() -> bool:
