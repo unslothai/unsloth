@@ -38,7 +38,8 @@ def _cron_field(text: str, low: int, high: int) -> set[int]:
     found: set[int] = set()
     for part in text.split(","):
         step = 1
-        if "/" in part:
+        stepped = "/" in part
+        if stepped:
             part, step_text = part.split("/", 1)
             step = int(step_text)
             if step < 1:
@@ -52,7 +53,9 @@ def _cron_field(text: str, low: int, high: int) -> set[int]:
             a, b = part.split("-", 1)
             start, end = int(a), int(b)
         else:
-            start = end = int(part)
+            # "5/15" runs from 5 to the end of the field, as cron reads it, not at 5 alone.
+            start = int(part)
+            end = high if stepped else start
         if start < low or end > high or start > end:
             raise ValueError(f"{part} is outside {low}-{high}")
         found.update(range(start, end + 1, step))

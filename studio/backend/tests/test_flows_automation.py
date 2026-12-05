@@ -418,6 +418,15 @@ def test_a_webhook_fires_only_as_the_saved_flow_has_it_even_if_the_index_lags(
     assert client.post(path, json = {}).status_code == 409
 
 
+def test_a_cron_step_after_one_number_runs_to_the_end_of_the_field():
+    assert triggers.parse_cron("0/15 * * * *")[0] == {0, 15, 30, 45}
+    assert triggers.parse_cron("5/20 8/6 * * *")[:2] == [{5, 25, 45}, {8, 14, 20}]
+    assert triggers.parse_cron("5 * * * *")[0] == {5}
+    assert triggers.parse_cron("* * * * 1/2")[4] == {1, 3, 5, 0}
+    with pytest.raises(ValueError):
+        triggers.parse_cron("60/5 * * * *")
+
+
 def test_cron_either_day_field_matches_when_both_are_set():
     sets = triggers.parse_cron("0 9 1 * 1")
     assert triggers.cron_matches(sets, datetime(2026, 10, 26, 9, 0))
