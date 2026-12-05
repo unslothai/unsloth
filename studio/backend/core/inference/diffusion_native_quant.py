@@ -287,12 +287,19 @@ def _rows_into_output(
     (``chunk_temp_bytes``, an upper bound) outweigh the output."""
     import torch
 
+    parts = iter(parts)
     if int8_out_buffer_disabled() or rows * cols * like.element_size() < chunk_temp_bytes:
         return torch.cat([compute(*part).to(like.dtype) for part in parts])
-    out = like.new_empty(rows, cols)
+    out = None
     start = 0
     for part in parts:
         got = compute(*part)
+        if out is None:
+            if (
+                got.requires_grad
+            ):  # each slice write would add a full-size CopySlices to the backward
+                return torch.cat([got.to(like.dtype)] + [compute(*p).to(like.dtype) for p in parts])
+            out = like.new_empty(rows, cols)
         stop = start + got.shape[0]
         out[start:stop].copy_(got)
         del got  # freed before the next chunk allocates
@@ -975,8 +982,9 @@ def native_linear_class():
                         rows,
                         self.out_features,
                         x2,
-                        # int32 product + fp32 epilogue + fp32 bias term per chunk row
-                        12 * -(-rows // n) * self.out_features,
+                        # int32 product + fp32 epilogue + fp32 bias term per chunk row, fp32 bias and row scales
+                        12 * -(-rows // n) * self.out_features
+                        + 4 * (self.out_features + -(-rows // n)),
                     )
             return out.reshape(*x.shape[:-1], self.out_features)
 
@@ -1021,11 +1029,13 @@ def native_linear_class():
                     rows,
                     self.out_features,
                     x2,
-                    # fp32 + int8 activation codes, or int8 codes + int32 product + two fp32 epilogue terms
+                    # fp32 (two on CPU, mixed-dtype promotion) + int8 activation codes, or int8 codes + int32
+                    # product + two fp32 epilogue terms; plus fp32 bias and row scales
                     max(
-                        5 * part_rows * self.in_features,
+                        9 * part_rows * self.in_features,
                         part_rows * (self.in_features + 12 * self.out_features),
-                    ),
+                    )
+                    + 4 * (self.out_features + part_rows),
                 )
             return out.reshape(*x.shape[:-1], self.out_features)
 
