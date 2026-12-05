@@ -43,6 +43,7 @@ def _restore(
 
     restore.parts = [(module, frozenset(id(g) for g in groups))]
     restore.encoders_only = encoders_only
+    restore.copied_before = True
     restore.released_mib = 15535
     return module, restore, calls
 
@@ -107,11 +108,24 @@ def test_the_load_still_drops_resident_copies_and_marks_the_idle_copy():
     assert 'ekwargs["low_cpu_mem_usage"] = not pin_streamed[1]' in src
 
 
+class _Live:
+    def __init__(self, mib):
+        self.device = types.SimpleNamespace(type = "cuda")
+        self.nbytes = mib << 20
+
+
+class _Param:
+    def __init__(self, mib):
+        self.data = _Live(mib)
+
+
 class _Res:
     def __init__(self, mib):
         self._unsloth_resident = True
         self._unsloth_resident_bytes = mib << 20
-        setattr(self, dm._HOST_DROPPED_ATTR, ["w"])
+        self.param = _Param(mib)
+        self.cpu_param_dict = {}
+        setattr(self, dm._HOST_DROPPED_ATTR, [self.param])
 
 
 def _copy_pipe(
@@ -121,17 +135,24 @@ def _copy_pipe(
 ):
     encoder = types.SimpleNamespace(_unsloth_idle_host_copy = mark)
     monkeypatch.setattr(dm, "_offload_groups", lambda m: groups if m is encoder else [])
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: True)
+    monkeypatch.setattr(dm, "registered_pinned_empty", lambda nbytes, fill = None: object())
     copied = []
 
-    def rebuild(chunk):
-        for g in chunk:
-            setattr(g, dm._HOST_DROPPED_ATTR, None)
-            setattr(g, dm._PINNED_COPY_ATTR, True)
-            copied.append(g)
-        return sum(g._unsloth_resident_bytes for g in chunk)
+    def copy_into(self, lives, offsets, slab):
+        # one piece per tensor; a request arriving pauses the copy until a quiet spell
+        out = {}
+        for key, live in lives.items():
+            if not self._quiet():
+                self.paused += 1
+                if not self._wait_quiet():
+                    return None
+            out[key] = ("host", key)
+            copied.append(key)
+        return out
 
-    monkeypatch.setattr(dm, "rebuild_dropped_host_copies", rebuild)
-    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setattr(dm._BackgroundHostCopy, "_copy_into", copy_into)
 
     class _Pipe:
         components = {"text_encoder": encoder, "transformer": object()}
@@ -139,39 +160,71 @@ def _copy_pipe(
     return _Pipe(), copied
 
 
-def test_the_idle_copy_builds_chunk_by_chunk_within_the_pin_budget(monkeypatch):
+def _job(
+    pipe,
+    lock,
+    busy = lambda: False,
+):
+    return dm._BackgroundHostCopy(pipe, [pipe.components["text_encoder"]], lock, busy, None)
+
+
+def test_the_idle_copy_installs_one_pinned_group_at_a_time(monkeypatch):
     import threading
 
-    groups = [_Res(200) for _ in range(5)]
+    groups = [_Res(200) for _ in range(3)]
     pipe, copied = _copy_pipe(monkeypatch, groups)
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10_000)
-    job = dm._BackgroundHostCopy(
-        pipe, [pipe.components["text_encoder"]], threading.Lock(), lambda: False, None
-    )
-    assert len(job._next_chunk()) == 2  # 256 MiB chunks: 200 + 200
-    while job._chunk():
-        pass
-    assert copied == groups and job.copied == 1000 << 20
-    assert dm.restore_reads_pinned_copies is not None and not job.stop.is_set()
+    job = _job(pipe, threading.Lock())
+    for g in groups:
+        assert job._next_group() is g and job._copy_group(g)
+        assert getattr(g, dm._HOST_DROPPED_ATTR) is None and getattr(g, dm._PINNED_COPY_ATTR)
+        assert g.cpu_param_dict[g.param] == ("host", id(g.param))
+    assert job._next_group() is None and job.copied == 600 << 20
+    assert (
+        dm.cheap_encoder_release_mib(pipe) == 0
+    )  # no _unsloth_resident_room on the stand-in encoder
 
 
 def test_the_idle_copy_stops_at_the_pin_budget(monkeypatch):
     import threading
 
-    groups = [_Res(200) for _ in range(4)]
+    groups = [_Res(200) for _ in range(2)]
     pipe, copied = _copy_pipe(monkeypatch, groups)
     budget = {"mib": 10_000}
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: budget["mib"])
-    job = dm._BackgroundHostCopy(
-        pipe, [pipe.components["text_encoder"]], threading.Lock(), lambda: False, None
-    )
-    assert job._chunk()
-    budget["mib"] = 100  # host RAM filled up: the next chunk would pass the budget
-    assert not job._chunk() and job.stop.is_set()
-    assert copied == groups[:2]
+    job = _job(pipe, threading.Lock())
+    assert job._copy_group(groups[0])
+    budget["mib"] = 100  # host RAM filled up: the next group would pass the budget
+    assert not job._copy_group(groups[1])
+    assert getattr(groups[1], dm._HOST_DROPPED_ATTR) and len(copied) == 1
 
 
-def test_the_idle_copy_never_runs_beside_a_request(monkeypatch):
+def test_a_group_streamed_meanwhile_keeps_the_release_s_own_copy(monkeypatch):
+    import threading
+
+    groups = [_Res(200)]
+    pipe, _ = _copy_pipe(monkeypatch, groups)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10_000)
+    job = _job(pipe, threading.Lock())
+    inner = dm._BackgroundHostCopy._copy_into
+
+    def released_meanwhile(self, lives, offsets, slab):
+        out = inner(self, lives, offsets, slab)
+        groups[
+            0
+        ]._unsloth_resident = (
+            False  # a release streamed it (and rebuilt its copy) while the copy ran
+        )
+        setattr(groups[0], dm._HOST_DROPPED_ATTR, None)
+        groups[0].cpu_param_dict = {groups[0].param: "rebuilt"}
+        return out
+
+    monkeypatch.setattr(dm._BackgroundHostCopy, "_copy_into", released_meanwhile)
+    assert job._copy_group(groups[0])
+    assert groups[0].cpu_param_dict[groups[0].param] == "rebuilt"
+
+
+def test_the_idle_copy_pauses_for_a_request_and_never_takes_the_lock_to_copy(monkeypatch):
     import threading
     import time
 
@@ -184,14 +237,14 @@ def test_the_idle_copy_never_runs_beside_a_request(monkeypatch):
     # started once per load
     assert not dm.start_host_copy_build(pipe, lock = lock, busy = lambda: False, logger = None)
     time.sleep(0.6)
-    assert copied == []  # a request is in flight
+    assert copied == []  # a request is queued or running
     busy["on"] = False
     with lock:
         time.sleep(0.6)
-        assert copied == []  # the generation lock is held
+        assert copied == []  # a render holds the generation lock: no copy starts beside it
     job = getattr(pipe, dm._BG_HOST_COPY_ATTR)
     job.thread.join(5)
-    assert copied == groups
+    assert len(copied) == 2 and all(getattr(g, dm._PINNED_COPY_ATTR, False) for g in groups)
     dm.drop_host_copy_build(pipe, timeout = 1)
     assert getattr(pipe, dm._BG_HOST_COPY_ATTR) is None
 
@@ -204,6 +257,19 @@ def test_no_idle_copy_without_the_mark_or_with_the_kill_switch(monkeypatch):
     pipe, _ = _copy_pipe(monkeypatch, [_Res(200)])
     monkeypatch.setenv(dm.KEEP_RESIDENT_ENCODER_PINS_ENV, "0")
     assert not dm.start_host_copy_build(pipe, lock = threading.Lock(), busy = lambda: False)
+
+
+def test_groups_the_load_pinned_count_as_copied(monkeypatch):
+    load_pinned = _Res(100)
+    setattr(load_pinned, dm._HOST_DROPPED_ATTR, None)
+    load_pinned.cpu_param_dict = {object(): types.SimpleNamespace(is_pinned = lambda: True)}
+    monkeypatch.setattr(torch, "Tensor", types.SimpleNamespace)
+    assert dm._group_holds_pinned_copy(load_pinned)
+    pageable = _Res(100)
+    setattr(pageable, dm._HOST_DROPPED_ATTR, None)
+    pageable.cpu_param_dict = {object(): types.SimpleNamespace(is_pinned = lambda: False)}
+    assert not dm._group_holds_pinned_copy(pageable)
+    assert not dm._group_holds_pinned_copy(_Res(100))  # dropped
 
 
 def test_a_fully_copied_encoder_frees_whole_for_an_oversized_request(monkeypatch):
@@ -263,3 +329,20 @@ def test_a_held_pinned_restore_re_pins_on_idle_time_and_stops_at_the_next_guard(
     monkeypatch.setenv(dm.TE_BACKGROUND_RESTORE_ENV, "0")
     assert dm.defer_resident_restore(pipe, restore, lock = threading.Lock(), busy = lambda: False)
     assert len(started) == 1
+
+
+def test_a_release_that_copied_back_from_the_card_restores_at_the_end_of_its_request(monkeypatch):
+    """Before the idle copy finished, an oversized request takes main's path exactly: it restores before it returns."""
+    groups = [_Group(pinned = True)]
+    module, restore, calls = _restore(groups)
+    monkeypatch.setattr(dm, "restore_reads_pinned_copies", lambda r: True)
+    restore.copied_before = False
+    assert not dm.defer_resident_restore(types.SimpleNamespace(), restore)
+    restore.copied_before = True
+    assert dm.defer_resident_restore(types.SimpleNamespace(), restore)
+
+
+def test_the_release_records_whether_every_copy_existed_before_it():
+    src = inspect.getsource(dm.release_resident_groups)
+    assert "copied_before = not any(getattr(m, _HOST_DROPPED_ATTR, None) for m in pending)" in src
+    assert "restore.copied_before = copied_before" in src

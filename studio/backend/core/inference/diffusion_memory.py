@@ -6116,6 +6116,8 @@ def release_resident_groups(
                     if getattr(member, "_unsloth_resident", False) and member not in pending:
                         pending.append(member)
                         budget -= int(getattr(member, "_unsloth_resident_bytes", 0))
+        # every group this release frees already held a host copy: nothing below copies back from the card
+        copied_before = not any(getattr(m, _HOST_DROPPED_ATTR, None) for m in pending)
         try:
             rebuild_dropped_host_copies(pending)
         except Exception as exc:  # noqa: BLE001 - a group still without a host copy stays resident below
@@ -6169,6 +6171,7 @@ def release_resident_groups(
         restore.released_mib = (int(need_mib) * 1024 * 1024 - left) >> 20  # take_deferred_restore
         restore.parts = [(module, frozenset(by_module.get(id(module), ()))) for module in released]
         restore.encoders_only = all(_is_text_encoder_module(pipe, m) for m in released)
+        restore.copied_before = copied_before
         return restore
     except Exception as exc:  # noqa: BLE001 - the guard still refuses what cannot fit
         if logger is not None:
@@ -6444,7 +6447,13 @@ def defer_resident_restore(
     placement sized from the denoise phase, or encoder groups whose pinned host copies re-pin off the oversized
     request's own time: on idle time after it (with ``lock`` / ``busy``, like the #21515 re-pin), and whatever is left
     at the next request's guard. True when held; False: the caller restores now."""
-    pinned = keep_resident_encoder_pins_enabled() and restore_reads_pinned_copies(restore)
+    # only a release that found every copy already made defers; one that copied back from the card restores at the end
+    # of its own request, as before the idle copy existed
+    pinned = (
+        keep_resident_encoder_pins_enabled()
+        and bool(getattr(restore, "copied_before", False))
+        and restore_reads_pinned_copies(restore)
+    )
     if restore is None or not (_phase_placement(pipe) or pinned):
         return False
     try:
@@ -8539,13 +8548,38 @@ _HOST_DROPPED_ATTR = "_unsloth_host_dropped"
 KEEP_RESIDENT_ENCODER_PINS_ENV = "UNSLOTH_DIFFUSION_KEEP_RESIDENT_ENCODER_PINS"
 _PINNED_COPY_ATTR = "_unsloth_pinned_host_copy"
 _BG_HOST_COPY_ATTR = "_unsloth_bg_host_copy"
-_BG_HOST_COPY_CHUNK_MIB = 256
+
+
+_BG_HOST_COPY_PIECE_MIB = 64
+
+
+def _group_holds_pinned_copy(group: Any) -> bool:
+    """Whether ``group`` keeps a pinned host copy of every weight (built on idle time, or the load's own pin)."""
+    if getattr(group, _HOST_DROPPED_ATTR, None):
+        return False
+    if getattr(group, _PINNED_COPY_ATTR, False):
+        return True
+    try:
+        import torch
+
+        cpu = getattr(group, "cpu_param_dict", None)
+        if not isinstance(cpu, dict) or not cpu:
+            return False
+        pinned = all(type(src) is torch.Tensor and src.is_pinned() for src in cpu.values())
+    except Exception:  # noqa: BLE001 - unknown: not cheap
+        return False
+    if pinned:
+        setattr(group, _PINNED_COPY_ATTR, True)
+    return pinned
 
 
 class _BackgroundHostCopy:
-    """Pinned host copies of a resident text encoder's dropped groups, built chunk by chunk while no request runs (the
-    generation lock free and quiet for ``_BG_RESTORE_QUIET_S``, held per chunk), each chunk only while the pin budget
-    still holds it. Until it finishes, a release copies the rest back from the card as before."""
+    """Pinned host copies of a resident text encoder's dropped groups, built on idle time and never in a render's way.
+    The device-to-host copy runs on its own stream without the generation lock (the resident weights are read-only),
+    in ``_BG_HOST_COPY_PIECE_MIB`` pieces; it pauses between pieces while a request is queued or running and resumes
+    in the next quiet spell. A finished group's copy is installed under a non-blocking take of the lock, only if the
+    group is still resident and still without a host copy (a release may have rebuilt it meanwhile). Each group starts
+    only while the pin budget still holds it. Until a group has its copy, a release copies it back from the card."""
 
     def __init__(
         self, pipe: Any, modules: list, lock: Any, busy: Callable[[], bool], logger: Any
@@ -8560,6 +8594,7 @@ class _BackgroundHostCopy:
         self.logger = logger
         self.stop = threading.Event()
         self.copied = 0
+        self.paused = 0
         self.cuda_index: Optional[int] = None
         try:
             import torch
@@ -8569,29 +8604,62 @@ class _BackgroundHostCopy:
             self.cuda_index = None
         self.thread = threading.Thread(target = self._run, name = "unsloth-te-host-copy", daemon = True)
 
-    def _next_chunk(self) -> list:
-        left = _BG_HOST_COPY_CHUNK_MIB << 20
-        chunk: list = []
+    def _next_group(self) -> Optional[Any]:
         for module in self.modules:
             for group in _offload_groups(module) or []:
-                if not getattr(group, "_unsloth_resident", False) or not getattr(
+                if getattr(group, "_unsloth_resident", False) and getattr(
                     group, _HOST_DROPPED_ATTR, None
                 ):
-                    continue
-                chunk.append(group)
-                left -= int(getattr(group, "_unsloth_resident_bytes", 0) or 0)
-                if left <= 0:
-                    return chunk
-        return chunk
+                    return group
+        return None
 
-    def _chunk(self) -> bool:
-        chunk = self._next_chunk()
-        if not chunk:
+    def _next_chunk(self) -> list:
+        group = self._next_group()
+        return [] if group is None else [group]
+
+    def _quiet(self) -> bool:
+        return not (self.stop.is_set() or self.busy() or self.lock.locked())
+
+    def _wait_quiet(self) -> bool:
+        """Block until a quiet spell of ``_BG_RESTORE_QUIET_S``; False when stopped or the pipeline is gone."""
+        import time
+
+        quiet_since: Optional[float] = None
+        while not self.stop.is_set() and self.pipe() is not None:
+            if not self._quiet():
+                quiet_since = None
+                time.sleep(_BG_RESTORE_POLL_S)
+                continue
+            now = time.monotonic()
+            if quiet_since is None:
+                quiet_since = now
+            if now - quiet_since >= _BG_RESTORE_QUIET_S:
+                return True
+            time.sleep(_BG_RESTORE_POLL_S)
+        return False
+
+    def _copy_group(self, group: Any) -> bool:
+        """Copy ``group`` (tied partners included) to one pinned slab and install it; False to stop the job."""
+        members = [group, *(getattr(group, "_unsloth_tied_groups", None) or [])]
+        members = [m for m in members if getattr(m, _HOST_DROPPED_ATTR, None)]
+        keys: dict = {}
+        for member in members:
+            for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
+                keys.setdefault(id(t), t)
+        lives = {key: (t.data if hasattr(t, "data") else t) for key, t in keys.items()}
+        if not lives or any(live.device.type != "cuda" for live in lives.values()):
             return False
-        need = sum(int(getattr(g, "_unsloth_resident_bytes", 0) or 0) for g in chunk) >> 20
+        offsets: dict = {}
+        total = 0
+        for key, live in lives.items():
+            offsets[key] = total
+            total += -(-int(live.nbytes) // _REBUILD_ALIGN) * _REBUILD_ALIGN
         budget = None if _pinned_memory_capped() else _pin_budget_mib()
-        if budget is None or need > budget:
-            self.stop.set()
+        if (
+            budget is None
+            or (total >> 20) > budget
+            or not host_pinning_allowed(next(iter(lives.values())).device)
+        ):
             if self.logger is not None:
                 self.logger.info(
                     "diffusion.memory: idle-time pinned copy of the resident text encoder stopped at %.1f GiB "
@@ -8600,48 +8668,100 @@ class _BackgroundHostCopy:
                     budget,
                 )
             return False
-        from .diffusion_cuda_graph import hold_off_capture
-
-        with hold_off_capture() as clear:
-            if not clear:
-                return True  # a capture is recording: retry on the next quiet spell
-            self.copied += rebuild_dropped_host_copies(chunk)
-        if not all(getattr(g, _PINNED_COPY_ATTR, False) for g in chunk):
-            self.stop.set()  # the pin was refused: a pageable copy still frees the release, stop pinning more
+        slab = registered_pinned_empty(total)
+        if slab is None:
+            return False  # no registered pin here: releases keep copying back from the card
+        hosts = self._copy_into(lives, offsets, slab)
+        if hosts is None:
             return False
+        # install atomically with respect to a render (which takes the lock before any release)
+        while True:
+            if self.stop.is_set() or self.pipe() is None:
+                return False
+            if self.lock.acquire(blocking = False):
+                break
+            if not self._wait_quiet():
+                return False
+        try:
+            if not getattr(group, "_unsloth_resident", False):
+                return True  # streamed meanwhile: its copy was rebuilt by the release; the slab is dropped
+            for member in members:
+                if not getattr(member, _HOST_DROPPED_ATTR, None):
+                    continue
+                cpu = member.cpu_param_dict
+                for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
+                    cpu[t] = hosts[id(t)]
+                setattr(member, _HOST_DROPPED_ATTR, None)
+                setattr(member, _PINNED_COPY_ATTR, True)
+            self.copied += sum(int(live.nbytes) for live in lives.values())
+        finally:
+            self.lock.release()
         return True
 
-    def _run(self) -> None:
+    def _copy_into(self, lives: dict, offsets: dict, slab: Any) -> Optional[dict]:
+        """Device-to-host copies into ``slab`` on a side stream, in pieces, pausing while a request is queued or
+        running; the host views by tensor key, or None when stopped."""
         import time
-        quiet_since: Optional[float] = None
+
+        import torch
+
+        from .diffusion_cuda_graph import hold_off_capture
+
+        device = next(iter(lives.values())).device
+        stream = torch.cuda.Stream(device = device)
+        piece = _BG_HOST_COPY_PIECE_MIB << 20
+        hosts: dict = {}
+        with torch.no_grad():
+            for key, live in lives.items():
+                off = offsets[key]
+                nbytes = int(live.nbytes)
+                host = slab[off : off + nbytes].view(live.dtype).view(live.shape)
+                flat = live.reshape(-1).view(torch.uint8) if live.is_contiguous() else None
+                dst = slab[off : off + nbytes]
+                start = 0
+                while start < nbytes:
+                    if not self._quiet():
+                        stream.synchronize()
+                        self.paused += 1
+                        if not self._wait_quiet():
+                            return None
+                    with hold_off_capture() as clear:
+                        if clear:
+                            stream.wait_stream(torch.cuda.current_stream(device))
+                            with torch.cuda.stream(stream):
+                                if flat is None:
+                                    host.copy_(live, non_blocking = True)
+                                    start = nbytes
+                                else:
+                                    end = min(nbytes, start + piece)
+                                    dst[start:end].copy_(flat[start:end], non_blocking = True)
+                                    start = end
+                    if not clear:
+                        time.sleep(_BG_RESTORE_POLL_S)
+                hosts[key] = host
+            stream.synchronize()
+        return hosts
+
+    def _run(self) -> None:
         try:
             if self.cuda_index is not None:
                 import torch
                 torch.cuda.set_device(self.cuda_index)
-            while not self.stop.is_set() and self.pipe() is not None and self._next_chunk():
-                if self.busy() or self.lock.locked():
-                    quiet_since = None
-                    time.sleep(_BG_RESTORE_POLL_S)
-                    continue
-                now = time.monotonic()
-                if quiet_since is None:
-                    quiet_since = now
-                if now - quiet_since < _BG_RESTORE_QUIET_S:
-                    time.sleep(_BG_RESTORE_POLL_S)
-                    continue
-                if not self.lock.acquire(blocking = False):
-                    quiet_since = None
-                    continue
-                try:
-                    if self.stop.is_set() or self.busy():
-                        continue
-                    self._chunk()
-                finally:
-                    self.lock.release()
+            while not self.stop.is_set() and self.pipe() is not None:
+                group = self._next_group()
+                if group is None:
+                    break
+                if not self._wait_quiet():
+                    break
+                if not self._copy_group(group):
+                    self.stop.set()
+                    break
             if not self.stop.is_set() and self.logger is not None and self.copied:
                 self.logger.info(
-                    "diffusion.memory: pinned a %.1f GiB host copy of the resident text encoder between requests",
+                    "diffusion.memory: pinned a %.1f GiB host copy of the resident text encoder on idle time "
+                    "(paused %d time(s) for a request)",
                     self.copied / 2**30,
+                    self.paused,
                 )
         except Exception as exc:  # noqa: BLE001 - releases keep copying back from the card
             if self.logger is not None:
@@ -8663,9 +8783,7 @@ def cheap_encoder_release_mib(pipe: Any) -> int:
             for group in _offload_groups(module) or []:
                 if not getattr(group, "_unsloth_resident", False):
                     continue
-                if getattr(group, _HOST_DROPPED_ATTR, None) or not getattr(
-                    group, _PINNED_COPY_ATTR, False
-                ):
+                if not _group_holds_pinned_copy(group):
                     return 0
                 total += int(getattr(group, "_unsloth_resident_bytes", 0) or 0)
     except Exception:  # noqa: BLE001 - unknown: release only what the request needs
