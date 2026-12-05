@@ -117,7 +117,7 @@ def test_int8_activation_scales_are_per_row_cpu():
 @pytest.mark.gpu
 def test_int8_studio_gemm_rows_ignore_neighbours_cuda(monkeypatch):
     if not torch.cuda.is_available():
-        pytest.skip("needs CUDA")
+        pytest.skip(reason = "requires a CUDA device for the Studio int8 kernels")
     from core.inference import diffusion_convrot_quant as cq
     from core.inference import diffusion_int8_gemm as g
 
@@ -126,7 +126,9 @@ def test_int8_studio_gemm_rows_ignore_neighbours_cuda(monkeypatch):
     monkeypatch.setenv(cq.INT8_ROTQUANT_ENV, "force")
     model = _quantized("cuda")
     if not g.install(model):
-        pytest.skip("Studio int8 GEMM not available on this card / Triton")
+        pytest.skip(
+            reason = "Studio int8 GEMM is not installable on this card or Triton build (stock path would run)"
+        )
     calls, rotq = g.call_count(), cq.rotquant_call_count()
     _assert_row0_invariant(model, _batch(1, "cuda"))
     # the Studio GEMM and the fused rotation + act quant really ran (no silent stock fallback)
