@@ -408,3 +408,35 @@ def test_an_inherited_tensor_split_is_priced(tmp_path, _inkling_host, monkeypatc
         tmp_path, memory = [(0, 18_000, 24_000), (1, 18_000, 24_000)], **_TWO_CARDS
     )
     assert _ubatch_values(cmd) == [], cmd
+
+
+def test_a_reordered_selection_prices_the_split_in_child_order(tmp_path, _inkling_host):
+    """gpu_ids=[1,0] launches GPU 1 first, so -ts 2,3 puts 60% of the weights on GPU 0."""
+    _backend, cmd = _inkling_launch(
+        tmp_path,
+        memory = [(0, 16_000, 24_000), (1, 22_000, 24_000)],
+        gpu_ids = [1, 0],
+        extra_args = ["-ts", "2,3"],
+        **_TWO_CARDS,
+    )
+    assert _ubatch_values(cmd) == [], cmd
+
+
+def test_context_scratch_is_priced_whole_on_the_smaller_share(tmp_path, _inkling_host, monkeypatch):
+    """Each card holds a full copy of the context scratch, whatever its share of the layers."""
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_compute_buffer_ctx_bytes",
+        lambda self, n_ctx, n_ubatch = None, *_a, **_k: int(n_ctx) * int(n_ubatch or 512) * 4,
+    )
+    _backend, cmd = _inkling_launch(
+        tmp_path,
+        arch = "qwen4exp",
+        model_identifier = _QWEN4_ID,
+        size_gib = 29,
+        raise_cost_mib = 1024,
+        n_ctx = 196_608,
+        memory = [(0, 32_000, 48_000), (1, 14_000, 24_000)],
+        extra_args = ["-ts", "16,7"],
+    )
+    assert _ubatch_values(cmd) == [], cmd

@@ -32595,11 +32595,33 @@ class LlamaCppBackend:
                         # llama.cpp splits layers by a pass-through -ts, else by free memory;
                         # each card must hold its weight share plus its own raised compute buffer.
                         _res_split = _user_tensor_split_shares(extra_args, os.environ, _res_n)
-                        _res_cb_new_mib = _compute_buffer_pipeline / (1024 * 1024)
+                        if _res_split:
+                            # -ts shares are positional over the child's device order.
+                            _res_order, _res_mask = self._planned_child_gpu_order(
+                                gpu_ids = gpu_ids,
+                                gpu_indices = gpu_indices,
+                                tp_tensor_split = tp_tensor_split,
+                                extra_args = extra_args,
+                                env = os.environ,
+                                is_vulkan_backend = is_vulkan_backend,
+                            )
+                            _res_by_id = {int(i): (i, f) for i, f in _res_on}
+                            _res_order = [int(i) for i in (_res_mask or _res_order or ())]
+                            # Unpinned, the child enumerates in probe order.
+                            if _res_order and sorted(_res_order) != sorted(_res_by_id):
+                                _res_split = []
+                            elif _res_order:
+                                _res_on = [_res_by_id[i] for i in _res_order]
+                        # Context scratch is replicated per card, not split by layer share.
+                        _res_cc_card_mib = _cc_bytes(effective_ctx, _res_n) / _res_n / (1024 * 1024)
+                        _res_cb_new_mib = (
+                            _compute_buffer_pipeline / (1024 * 1024) + _res_cc_card_mib
+                        )
                         _res_shared_mib = (
                             _res_need_mib
                             - _pre_raise[3] / (1024 * 1024)
                             - _res_n * (_res_cb_delta / (1024 * 1024))
+                            - _res_n * _res_cc_card_mib
                         )
                         _res_each_card_fits = _res_n == 1 or (
                             _res_free_mib > 0
