@@ -529,7 +529,6 @@ def _run_ep_load(kind, path, rank, world, rows, n):
 
 
 def _held_bytes(model):
-    """Bytes this rank's model holds in parameters and buffers (each storage once)."""
     seen, total = set(), 0
     for t in list(model.parameters()) + list(model.buffers()):
         if t.is_meta or t.untyped_storage().data_ptr() in seen:
@@ -540,9 +539,6 @@ def _held_bytes(model):
 
 
 def _run_fsdp2_load(kind, path, rank, world, rows, n):
-    """Native FSDP2 sharded loading of a gguf_packed file: each rank keeps only its dim-0 chunk of every packed
-    GGUF block tensor (Linear blocks, expert stacks; still uint8), bitwise the whole load's rows, then shard_model
-    makes the chunks its shards and one step matches one process."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import DTensor
@@ -599,8 +595,6 @@ def _run_fsdp2_load(kind, path, rank, world, rows, n):
 
 
 def _run_fsdp2_load_replicated(kind, path, rank, world, rows, n):
-    """The sharded GGUF load with UNSLOTH_FSDP2_SHARD_PACKED=0: shard_model gathers each chunk back whole, and the
-    expert stacks stay GgufExpertParam (the packed expert path still runs)."""
     os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "0"
     try:
         return _run_fsdp2_load(kind, path, rank, world, rows, n)
@@ -870,8 +864,6 @@ def _check(results, routes, kind):
                 assert read[0] > 0 and read[1] == read[0], (rank, read)
                 assert sharded_codes == 0 and codes > 0, (rank, r["census"])
             if route == "fsdp2_load":
-                # Read at load: about half of every packed block tensor per rank, bitwise the whole load's rows,
-                # and every one of them sharded (not replicated) by shard_model.
                 _, _, sharded_codes, codes, read = r["census"]
                 tensors, exact, kept, full, held, held_whole, flagged = read
                 assert tensors > 0 and exact == tensors and flagged, (rank, read)
@@ -946,9 +938,6 @@ def test_packed_gguf_sharded_under_fsdp2_matches_one_process(kind, tmp_path):
 
 @pytest.mark.parametrize("kind", ["llama", "moe_file"])
 def test_packed_gguf_fsdp2_sharded_load_matches_one_process(kind, tmp_path):
-    """Native FSDP2 sharded loading of a gguf_packed file (what a model too large for one GPU takes): each rank
-    holds only its chunk of the packed GGUF blocks after the load (not the whole model), and one step matches
-    one process."""
     _requirements("moe" if kind == "moe_file" else kind)
     if "fsdp2" not in _routes():
         pytest.skip("torch without fully_shard(ignored_params)")

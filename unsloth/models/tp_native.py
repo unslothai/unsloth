@@ -4942,16 +4942,13 @@ def _is_gguf_packed_load(kwargs):
     return bool(getattr(kwargs.get("quantization_config"), "_unsloth_gguf_packed", False))
 
 
-# The size probe resolves the cached file only (force_download is left to transformers' own fetch).
 _GGUF_HUB_KWARGS = ("subfolder", "revision", "cache_dir", "token", "local_files_only")
 
 
 def _gguf_file_bytes(name, kwargs):
-    """Bytes of every shard of the GGUF file a load reads (0 when it cannot be resolved)."""
     import os
 
     from .gguf_packed import _gguf_local_paths
-
     try:
         hub = {k: kwargs.get(k) for k in _GGUF_HUB_KWARGS}
         return sum(os.path.getsize(p) for p in _gguf_local_paths(name, kwargs["gguf_file"], hub))
@@ -4960,10 +4957,6 @@ def _gguf_file_bytes(name, kwargs):
 
 
 def _gguf_chunked_load(original, cls, name, args, kwargs, state):
-    """Native FSDP2 (`state["gguf_chunks"]`, fsdp2_load._load_gguf_chunks) loading a gguf_packed file over a 1-D
-    mesh of 2+ ranks: each rank keeps only its chunk of the packed blocks. Under the automatic sharded load only
-    when the file would not fit whole on some rank's GPU (UNSLOTH_FSDP2_GGUF_SHARDED_LOAD=1 always, =0 never).
-    None: the caller's path (a whole load, or its refusal)."""
     import os
 
     load = state.get("gguf_chunks")
@@ -6605,9 +6598,8 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
         # Only a checkpoint too large for a whole load on this GPU loads sharded (the full load stays the
         # default); quantizing on load (other than the bitsandbytes 4-bit case above) keeps the full load.
         if original_kwargs.get("gguf_file"):
-            # A GGUF is read whole by transformers (no slices): the full load, never the refusal below, whatever
-            # safetensors sit beside it in the repo (same kwargs on every rank: no collective skipped). Native FSDP2
-            # keeps only this rank's chunk of the packed blocks of a gguf_packed load too large for the GPU.
+            # A GGUF is read whole (no slices): never the refusal below, whatever safetensors sit beside it.
+            # (Same kwargs on every rank: no collective skipped.)
             loaded = _gguf_chunked_load(original, cls, name, args, original_kwargs, state)
             if loaded is not None:
                 return loaded

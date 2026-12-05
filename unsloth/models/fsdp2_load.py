@@ -620,8 +620,6 @@ def _load_quantizing(
 
 
 def _gguf_chunk_target(model, module_path, module, pname, p, hf_quantizer):
-    """Whether a just-set GGUF parameter stays packed after the load (a packed Linear's blocks, not the output head,
-    or a packed expert stack): those are the ones a rank keeps only its dim-0 chunk of."""
     if not isinstance(p, torch.Tensor) or p.is_meta or p.dtype != torch.uint8 or p.dim() < 2:
         return False
     if _preload(p) is not None or getattr(hf_quantizer, "_unsloth_weight_scales", None):
@@ -635,16 +633,11 @@ def _gguf_chunk_target(model, module_path, module, pname, p, hf_quantizer):
         return False
     if not isinstance(module, GgufLinear) or pname != "weight" or p.dim() != 2:
         return False
-    # The output head is dequantized (or kept packed by the head path) whole after the load: the same test as
-    # convert_gguf_packed_model's.
+    # The output head stays whole after the load: the same test as convert_gguf_packed_model's.
     return module is not model.get_output_embeddings() and not module_path.endswith("lm_head")
 
 
 def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
-    """A gguf_packed load under native FSDP2: transformers' own GGUF load, each GGUF block tensor that stays packed
-    (Linear blocks, expert stacks) replaced by this rank's dim-0 chunk as soon as it is set, so a rank holds its
-    chunks plus one whole tensor, never the whole model. Embeddings, norms and the output head load whole.
-    shard_model turns the chunks into the FSDP2 shards (the packed codes stay uint8, gathered byte for byte)."""
     try:
         from transformers import core_model_loading as loading
     except Exception:
@@ -996,7 +989,6 @@ def begin_shard(model, mesh, config):
         empty = torch.empty(shape, dtype = p.dtype, device = "meta")
         if info.get("packed") or (type(p) is not nn.Parameter and isinstance(p, nn.Parameter)):
             # The packed 4-bit weight's full shape, still a Params4bit: the QLoRA wrap repacks it as float storage.
-            # Other Parameter subclasses (a GGUF expert stack) keep their class too: FSDP2 restores it per gather.
             meta = torch.Tensor._make_subclass(type(p), empty, p.requires_grad)
         else:
             meta = nn.Parameter(empty, requires_grad = p.requires_grad)
@@ -1159,7 +1151,6 @@ def gather_replicated(
                 if info.get("packed") or (
                     type(p) is not nn.Parameter and isinstance(p, nn.Parameter)
                 ):
-                    # As begin_shard: Params4bit and other Parameter subclasses (GGUF expert stacks) keep their class.
                     new = torch.Tensor._make_subclass(type(p), full, p.requires_grad)
                 else:
                     new = nn.Parameter(full, requires_grad = p.requires_grad)

@@ -3713,8 +3713,7 @@ _FSDP2_PRELOAD = "_unsloth_fsdp2_preload"
 
 
 def _packed_linear_of(weight, ggml_type, in_features, out_features, **kwargs):
-    """UnslothGGUFLinear over a GgufLinear's blocks; a native FSDP2 sharded load's row chunk stays the chunk (the
-    module keeps its whole shape, shard_model makes the chunk this rank's shard)."""
+    """UnslothGGUFLinear over the blocks; a sharded row chunk stays the chunk (the module keeps the whole shape)."""
     chunk = getattr(weight, _FSDP2_PRELOAD, None)
     if chunk is None:
         return UnslothGGUFLinear.from_packed(
@@ -3863,8 +3862,7 @@ def convert_gguf_packed_model(model, dtype = None):
                 )
                 chunk = getattr(param, _FSDP2_PRELOAD, None)
                 if chunk is not None:
-                    # Native FSDP2 loading kept this rank's dim-0 chunk of the stack (fsdp2_load._load_gguf_chunks):
-                    # the logical shape stays the whole stack, and shard_model makes the chunk this rank's shard.
+                    # Logical shape stays the whole stack; shard_model makes the chunk this rank's shard.
                     if scale is not None:
                         raise RuntimeError(
                             "Unsloth: native FSDP2 sharded loading cut a GGUF expert stack that has a weight "
