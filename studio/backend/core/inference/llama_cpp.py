@@ -8233,7 +8233,9 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
-_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.5
+# Qwen4 UD-Q4_K_XL, 16 GB cards, 32K, one drafted token vs none: RTX 5060 Ti --fit +13%, RTX 4060 Ti
+# --fit +4% and with the expert cache +10%; 8 GB (share near 0.1) -11%.
+_SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
 
 
 def _moe_cache_share_admits(
