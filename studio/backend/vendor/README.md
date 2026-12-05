@@ -132,3 +132,21 @@ When diffusers releases the classes, the vendored copy stops being used without 
 pinned diffusers carries them. To move to a newer PR commit, copy the two files from it, re-apply the import and
 `__future__` patch, and update the hashes and `upstream_commit` in `diffusers_minimax_h3_image_manifest.json`;
 `tests/test_vendored_truststore.py` and `tests/test_diffusion_minimax_h3_image.py` check the manifest.
+
+## oMLX fused Qwen4 runtime (Apache-2.0)
+
+- Upstream: https://github.com/jundot/omlx (oMLX, by jundot and contributors)
+- Commit: `020e17c5b327fd263f30bf9251e6922b940ae366` (recorded in `omlx_qwen4_exp_manifest.json`)
+- Files: oMLX's vendored `mlx_vlm.models.qwen4_exp` package
+  (`omlx/patches/mlx_vlm_qwen4_exp_compat/vendor/mlx_vlm/models/qwen4_exp/*.py`) in `omlx_qwen4_exp/`, and the oMLX
+  helper modules it imports (`omlx/patches/{module_cache,row_exact_gemv,row_exact_qmv,moe_verify_gather,kv_roll}.py`,
+  `omlx/patches/mlx_vlm_mtp/qwen38_fp8.py`, `omlx/patches/mlx_vlm_qwen4_exp_compat/ple_load_resources.py`) in
+  `omlx_qwen4_exp/_omlx/`. Each file keeps its upstream header; oMLX ships no `NOTICE` file. Upstream pins
+  Neywa-Labs/mlx-vlm `36494b4` (0.8.1); the package runs on PyPI mlx-vlm 0.8.1.
+- Licence: `LICENSE.omlx` beside this file, copied unmodified from the oMLX repository at that commit.
+
+It is oMLX's Qwen4 (qwen4_moe / qwen4_exp) text model with Metal kernels for the hyper-connection inputs and the
+dense attention rows (`hc_fused.py`, `attn_fused.py`, `hc_projection.py`), gathered QSA attention (`qsa_fast.py`),
+M5 tensor-unit (NAX) prefill kernels (`qsa_nax.py`, `hc_prefill_nax.py`), compiled hyper-connection decode, the
+packed device-side n-gram (PLE) table, and the Lightning MTP head (`Qwen4ExpMTPModule`). Every kernel runs only where
+oMLX's own checks allow it (Metal device, GPU class, NAX detection) and falls back to plain MLX ops per call.

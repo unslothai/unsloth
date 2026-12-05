@@ -1,0 +1,31 @@
+{
+  "files": {
+    "LICENSE.omlx": "de69b4352c9952cd5f0f4b8cb4584782a07f02c9ba82aeb5d496aa2b7fe5457d",
+    "omlx_qwen4_exp/__init__.py": "ad50cebc2d225fd7c1f3b24c00953b7ee21916a40952fe9ee8d33f39f96e0603",
+    "omlx_qwen4_exp/_omlx/kv_roll.py": "83a556c04ee87d48f2088871af43186022a14ffb3d2dc91cd37b3f34fd41c1e4",
+    "omlx_qwen4_exp/_omlx/module_cache.py": "0116332ad2aac18aa508146ebbb849541b6f539241ddaf06d4603feefb65c7f1",
+    "omlx_qwen4_exp/_omlx/moe_verify_gather.py": "a077483b6fdbd2a42dd744ad17fdc5f532b6f77485c62a8ed3c7250817d05579",
+    "omlx_qwen4_exp/_omlx/ple_load_resources.py": "9967e4bd51ff3478f55fb4e6c240a10e4586618a50321cd7272ecc13d913408b",
+    "omlx_qwen4_exp/_omlx/qwen38_fp8.py": "c8f5d2042da81e9e8414c4d3d8aee2f3e0e6dbc6a94ab882b7876365837a1d9d",
+    "omlx_qwen4_exp/_omlx/row_exact_gemv.py": "625f772fea3fffef5d1a95c27479a3e03dc9f50fdba1eb121df301a547ed342d",
+    "omlx_qwen4_exp/_omlx/row_exact_qmv.py": "f807fc765e40cf5bca140ee7f717a6e0774a2d5b435e1eb34e8d11eeadf2fa70",
+    "omlx_qwen4_exp/attn_fused.py": "6ff5d5c5246c945df74a6f7fc04e8c309652848af9632e3b4148149faea3c893",
+    "omlx_qwen4_exp/cache.py": "d94e2c0a26b144252f350b9d5a0305d2a000d8b80e0ca60d18ee84bab0ce7ac5",
+    "omlx_qwen4_exp/config.py": "e388b50803d06ec368a328fd77113d7a6e5c4f2bb71f8554d161521c075df412",
+    "omlx_qwen4_exp/hc_fused.py": "74e18bda9d046785e1977e3cc8ce2a9e30d220d6ffd9b51097c439f17962a70c",
+    "omlx_qwen4_exp/hc_prefill_nax.py": "5fc67bb0db887375991c8a6188523ff7e50eeae825c16393a59c6868af35a5a9",
+    "omlx_qwen4_exp/hc_projection.py": "a58ab55c1c47bd67cc1456d12e620231982e39265148ffb69e9f860b226693af",
+    "omlx_qwen4_exp/language.py": "807444cee2c2e0fa217640b661d90abfe8aa6304a5f628a2ed51ecfbdb30fe7a",
+    "omlx_qwen4_exp/qsa_fast.py": "5e2fbf0034a6712f8152a15215fbaae4ca41df7adf64a0c3d163a5ecf1d34a7a",
+    "omlx_qwen4_exp/qsa_nax.py": "036f73b50986cfc07b0329c94b2774bfae5201e85901b8e4cd4fd627eac8b3b5",
+    "omlx_qwen4_exp/qwen4_exp.py": "05aefb3f4bed769d9d852cfb144f75547ed65e1530b07ae214586d584354c3cc",
+    "omlx_qwen4_exp/vision.py": "85dddf7f6496804f8299d71c574f21e2d7c8479339fa95e719ed2fdcd0edfd71"
+  },
+  "license": "Apache-2.0",
+  "local_files": {},
+  "package": "omlx_qwen4_exp",
+  "patches": {},
+  "source": "https://github.com/jundot/omlx",
+  "upstream_commit": "020e17c5b327fd263f30bf9251e6922b940ae366",
+  "upstream_mlx_vlm": "Neywa-Labs/mlx-vlm 36494b4 (0.8.1); runs on PyPI mlx-vlm 0.8.1"
+}
