@@ -127,3 +127,15 @@ def test_cpu_bf16_detection(monkeypatch):
     for plat in ("darwin", "win32"):
         monkeypatch.setattr(sys, "platform", plat)
         assert muon._detect_cpu_bf16_matmul() is False
+
+
+@pytest.mark.parametrize("steps", [10, 15, 30])
+def test_gram_stays_bounded_on_low_rank_with_many_steps(steps, monkeypatch):
+    # Without restarts the Gram recurrence went inf / nan by step 10 on rank-deficient gradients.
+    g = torch.Generator().manual_seed(0)
+    G = torch.randn(64, 4, generator = g) @ torch.randn(4, 160, generator = g)
+    calls = _count_gram(monkeypatch)
+    out = muon.zeropower_via_newtonschulz(G, COEFFS, steps, EPS, torch.float32)
+    assert len(calls) == 1
+    assert torch.isfinite(out).all()
+    assert float(torch.linalg.svdvals(out.double()).max()) < 1.5

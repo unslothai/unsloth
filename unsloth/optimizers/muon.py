@@ -54,8 +54,19 @@ def _use_gram_ns(Y, dtype):
     return os.environ.get("UNSLOTH_CPU_MUON_GRAM_NS", "1") != "0"
 
 
+_GRAM_RESTART_STEPS = 5
+
+
 def _gram_newton_schulz(Y, ns_coefficients, ns_steps):
     """Y: (..., m, n) with m <= n, already normalized. Returns the ns_steps Newton-Schulz iterate."""
+    # Roundoff makes A slightly indefinite and each step scales a negative eigenvalue by ~a^2, so past
+    # _GRAM_RESTART_STEPS (rank-deficient gradients diverged by step 10) restart from X = Q X_0.
+    for start in range(0, ns_steps, _GRAM_RESTART_STEPS):
+        Y = _gram_ns_block(Y, ns_coefficients, min(_GRAM_RESTART_STEPS, ns_steps - start))
+    return Y
+
+
+def _gram_ns_block(Y, ns_coefficients, ns_steps):
     a, b, c = ns_coefficients
     A = Y @ Y.mT
     Q = None
