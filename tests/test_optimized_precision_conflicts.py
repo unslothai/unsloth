@@ -160,6 +160,13 @@ def _closure(roots, defined):
     return [node for name, node in defined.items() if name in wanted]
 
 
+def _no_gguf_file_dense_switch(model_name, kwargs, **_):
+    assert not kwargs.get(
+        "gguf_file"
+    ), "a gguf_file case needs the real gguf_dense_load_goes_packed"
+    return False
+
+
 @pytest.fixture
 def loader():
     path = Path(__file__).resolve().parents[1] / "unsloth/models/loader.py"
@@ -231,6 +238,8 @@ def loader():
         check_gguf_packed_request = _real_function(
             path.parent / "gguf_packed.py", "check_gguf_packed_request"
         ),
+        # #21593: the host-RAM switch to packed returns False without a gguf_file, and no case passes one.
+        gguf_dense_load_goes_packed = _no_gguf_file_dense_switch,
     )
     # #19947: from_pretrained imports its GGUF checks from unsloth/_gguf_load.py. That module needs only the stdlib,
     # so the fixture loads all of it (helpers added there later included) instead of stubbing one name at a time.

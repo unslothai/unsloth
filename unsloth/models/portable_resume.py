@@ -383,6 +383,9 @@ def _normalize_entry(entry, eps = 1e-8):
         entry = {**{k: v for k, v in entry.items() if k != _BNB_WRAPPED}, **wrapped}
     if ("state1" in entry) != ("state2" in entry):
         return None
+    if any(k + "_absmax" in entry for k in _TORCH_ADAM_KEYS.values()):
+        from ..optimizers.cpu_offload_step import float_moments
+        entry = float_moments(entry)
     if "m_codes" in entry and "v_codes" in entry:
         entry = _dense_4bit(entry, eps)
     out = {}
@@ -1224,6 +1227,12 @@ def install_portable_resume(trainer):
                 raise RuntimeError(
                     f"Unsloth: {checkpoint}'s {PORTABLE_OPTIMIZER} holds expert parallel rank 0's experts only "
                     "(written by an older Unsloth); its optimizer state only resumes on the layout it was saved on."
+                )
+            step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
+            if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
+                from ..optimizers.cpu_offload_step import float_moments
+                state_dict = dict(
+                    state_dict, state = {i: float_moments(v) for i, v in state_dict["state"].items()}
                 )
             return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
 

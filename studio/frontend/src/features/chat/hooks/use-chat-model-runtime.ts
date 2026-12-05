@@ -2568,7 +2568,9 @@ export function useChatModelRuntime() {
                 modelName: modelId,
                 upgrade: validation.transformers_upgrade,
                 // No installable release: custom-code models may fall back to the trust_remote_code gate.
-                trustRemoteCodeFallback: validation.requires_trust_remote_code,
+                trustRemoteCodeFallback:
+                  validation.custom_code_fallback ??
+                  validation.requires_trust_remote_code,
                 // The install refuses while chats generate and has no force flag; pass the confirmed cancel.
                 forceCancelActive,
               });
