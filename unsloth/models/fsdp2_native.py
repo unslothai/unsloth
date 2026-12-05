@@ -2073,7 +2073,12 @@ def _maybe_row_shard_input_embedding(table, mesh, mp_policy, config):
 
     if not row_sharded_embedding_requested():
         return False
-    problem = row_sharded_embedding_problem(table, mesh, cpu_offload = bool(config.cpu_offload))
+    # Partial offload keeps this unit on the GPU; unreadable FSDP2 state counts as offloaded.
+    params = [p for g in _param_groups_or_empty(table) for p in getattr(g, "fsdp_params", ())]
+    offloaded = bool(config.cpu_offload) and (
+        not params or any(getattr(p, "offload_to_cpu", True) for p in params)
+    )
+    problem = row_sharded_embedding_problem(table, mesh, cpu_offload = offloaded)
     if problem is not None:
         _print_rank0(
             f"Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored for the input embedding: {problem}."
