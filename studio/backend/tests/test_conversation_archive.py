@@ -4854,6 +4854,24 @@ def test_a_tool_recap_resolves_past_an_older_turn_with_the_same_answer():
     assert groups[0] == [copies[0]] and groups[1][1] is result
 
 
+def test_a_rerun_tool_turn_with_the_same_request_and_reply_keeps_its_own_output():
+    def run(output, id):
+        call = _assistant_call("terminal", '{"command":"status"}', id = id)
+        return [
+            {"role": "user", "content": "Run the status check."},
+            call,
+            {"role": "tool", "tool_call_id": id, "content": output * 400},
+            {"role": "assistant", "content": "Done."},
+        ]
+
+    first, second = run("healthy ", "status-1"), run("degraded ", "status-2")
+    branch = [*first, *second, {"role": "user", "content": "What changed?"}]
+
+    groups = list(conversation_archive._evicted_groups(first + second, branch))
+
+    assert any(any(message is second[2] for message in group) for group in groups)
+
+
 @pytest.mark.parametrize("restated", [False, True, "with_exchange", "in_live_branch"])
 @pytest.mark.parametrize("retry_sibling", [False, True])
 def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(

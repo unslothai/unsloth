@@ -833,6 +833,19 @@ def _evicted_groups(
     def last_equal(message: dict, before: int) -> Optional[int]:
         return next((i for i in range(before - 1, -1, -1) if branch[i] == message), None)
 
+    def restates(original: list[dict], copy: list[dict]) -> bool:
+        # A rerun with the same request and reply is a new turn: its outputs differ.
+        from core.inference.checkpoint import _RESTATED_RESULT
+        return len(original) == len(copy) and all(
+            source.get("role") == restated.get("role")
+            and source.get("tool_call_id") == restated.get("tool_call_id")
+            and (
+                source.get("role") != "tool"
+                or restated.get("content") in (source.get("content"), _RESTATED_RESULT)
+            )
+            for source, restated in zip(original, copy)
+        )
+
     groups = group_turns(evicted)
     index = 0
     while index < len(groups):
@@ -860,6 +873,7 @@ def _evicted_groups(
                         message.get("role") in ("assistant", "tool")
                         for message in branch[start + 1 : end]
                     )
+                    and restates(group_turns(branch[start + 1 : end + 1])[-1], exchange)
                 ),
                 None,
             )
