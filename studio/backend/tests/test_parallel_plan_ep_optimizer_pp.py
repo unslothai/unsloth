@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The planner refuses before launch what Core refuses after spawn and load: Muon / Adafactor on expert LoRA under
-expert parallel, and an interleaved pipeline without its micro-batch count or with a full finetune; the
-interleaved pipeline's UNSLOTH_PP_KEEP_REPLICA=0 reaches the ranks."""
-
 from __future__ import annotations
 
 import os
@@ -86,9 +82,6 @@ def _ep(
     return pp.plan(request, _host(2), _model(moe = True, **model))
 
 
-# ------------------------------------------------------------------ expert parallel x optimizer
-
-
 @pytest.mark.parametrize("optim", ["muon", "adafactor"])
 @pytest.mark.parametrize(
     "target_modules",
@@ -146,9 +139,6 @@ def test_a_16bit_gpt_oss_stack_still_refuses_muon():
     assert err.value.payload["code"] == "parallel_unsupported", err.value.payload
 
 
-# ------------------------------------------------------------------ interleaved pipeline
-
-
 def _pp(spec, mode = "lora"):
     return pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(2), _model(mode = mode))
 
@@ -173,7 +163,6 @@ def test_interleaved_pipeline_without_microbatches_is_refused_before_launch():
 
 
 def test_interleaved_pipeline_full_finetune_is_refused_before_launch():
-    # Without the whole-model replica a full finetune cannot save its weights after training.
     with pytest.raises(pp.ParallelPlanError) as err:
         _pp("pp=2,pp_schedule=interleaved1f1b,pp_microbatches=2", mode = "full")
     assert err.value.payload["code"] == "parallel_unsupported", err.value.payload

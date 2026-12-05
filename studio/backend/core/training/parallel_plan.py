@@ -820,7 +820,6 @@ def _parse_spec(raw: str, world: int) -> dict:
         and sizes["pp_schedule"] in _multi_stage_schedules()
         and not spec.get("pp_microbatches")
     ):
-        # Core builds a multi-stage schedule for one micro-batch count and refuses it unset, after the ranks load.
         raise ParallelPlanError(
             "parallel_bad_spec",
             CUSTOM,
@@ -830,14 +829,11 @@ def _parse_spec(raw: str, world: int) -> dict:
     return sizes
 
 
-# The leaf names Core's get_peft_model maps onto a MoE model's routed experts (_MOE_BROAD_MLP_TARGETS).
 _EXPERT_LORA_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
-# Pipeline schedules with 2+ stages per rank (Core parallel_env._MULTI_STAGE_SCHEDULES).
 _MULTI_STAGE_PP_SCHEDULES = ("interleaved1f1b",)
 
 
 def _expert_lora(model: dict, request: dict) -> bool:
-    """Whether Core's get_peft_model will put LoRA on the routed experts (it adds them from target_modules)."""
     if not model.get("is_moe") or model.get("mode") == "full":
         return False
     targets = request.get("target_modules")
@@ -872,7 +868,6 @@ def _core_check(
     sm = _sm(gpus or []) if any(g.get("sm") is not None for g in gpus or []) else host.get("sm")
     ep = int(sizes.get("ep") or 1)
     ep_blocker = model.get("ep_blocker")
-    # A 4-bit load can change the experts layout (gpt-oss: per-expert Linear4bit lists, whole tensors per rank).
     four_bit_lists = model.get("mode") == "qlora" or (
         model.get("mode") != "full" and "bnb-4bit" in str(request.get("model_name") or "").lower()
     )
@@ -910,7 +905,6 @@ def _core_check(
         "optim": str(request.get("optim") or "").lower(),
         "cp_backend": cp_backend,
         "pp_schedule": sizes.get("pp_schedule"),
-        # Core's "ep x optimizer" rule reads both: Muon / Adafactor step a rank's slice of each expert tensor.
         "expert_lora": _expert_lora(model, request),
         "ep_stacks": not (
             four_bit_lists
