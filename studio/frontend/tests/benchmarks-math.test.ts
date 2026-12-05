@@ -19,6 +19,7 @@ import {
   footerLines,
   headline,
   highlights,
+  looksOutOfMemory,
   ngramArgs,
   offloadDemand,
   offloadVariants,
@@ -571,4 +572,22 @@ test("the context sweep's top never falls below the context the server runs", ()
   assert.equal(residentContextTop({ max_context_length: 202496, context_length: 148992 }), 202496);
   assert.equal(residentContextTop({ native_context_length: 1048576 }), 1048576);
   assert.equal(residentContextTop(null), null);
+});
+
+test("Studio's own GPU-memory refusals count as out of memory", () => {
+  assert.equal(
+    looksOutOfMemory(
+      "This model needs about 27.3 GB of GPU memory at a 262144 context, and 21.8 GB is free next to the models already loaded. It fits with a 65536 context.",
+    ),
+    true,
+  );
+  assert.equal(
+    looksOutOfMemory(
+      "This model and its context need about 41.2 GiB, but only 30.5 GiB remains in this Mac's unified-memory budget.",
+    ),
+    true,
+  );
+  assert.equal(looksOutOfMemory("Failed to load model: Couldn't allocate memory. Try lowering the context length."), true);
+  assert.equal(looksOutOfMemory("ggml_backend_cuda_buffer_type_alloc_buffer: cudaMalloc failed: out of memory"), true);
+  assert.equal(looksOutOfMemory("Chat completion answered 400: model not loaded"), false);
 });

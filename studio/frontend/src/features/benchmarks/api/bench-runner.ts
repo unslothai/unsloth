@@ -28,6 +28,7 @@ import {
   type RunResult,
   type VariantLoad,
   type VariantOutcome,
+  looksOutOfMemory,
   offloadDemand,
   pinFromServed,
   promptsFor,
@@ -186,12 +187,6 @@ async function withLimit<T>(
     window.clearTimeout(timer);
     signal.removeEventListener("abort", onAbort);
   }
-}
-
-function looksOutOfMemory(message: string): boolean {
-  return /out of memory|OOM|failed to allocate|cudaMalloc|hipMalloc|ErrorOutOfDeviceMemory|not enough (video )?memory/i.test(
-    message,
-  );
 }
 
 async function streamOnce(

@@ -714,6 +714,14 @@ export function pinFromServed(
   return pin;
 }
 
+/** A load or generation that failed for memory, so the runner can skip the hungrier rows after it. */
+export function looksOutOfMemory(message: string): boolean {
+  // The last two are Studio's own refusals before llama-server starts (GpuMemoryShortError).
+  return /out of memory|OOM|failed to allocate|couldn't allocate memory|cudaMalloc|hipMalloc|ErrorOutOfDeviceMemory|not enough (video )?memory|needs? about [\d.]+ Gi?B|only [\d.]+ Gi?B (is free|remains)/i.test(
+    message,
+  );
+}
+
 /** The row with the pin underneath: a field the row sets itself always wins. */
 export function withPin(variant: Variant, pin: VariantLoad | null): Variant {
   return pin ? { ...variant, load: { ...pin, ...variant.load } } : variant;
