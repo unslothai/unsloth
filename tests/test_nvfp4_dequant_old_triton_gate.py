@@ -40,3 +40,35 @@ def test_dequant_launcher_stays_opaque_under_compile(N):
         pytest.skip("torch without substitute_in_graph registers no opaque op")
     schema = torch.ops.unsloth.nvfp4_dequantize_triton.default._schema
     assert [a.name for a in schema.arguments] == ["packed", "scale", "global_scale", "dtype"]
+
+
+@pytest.mark.parametrize("capability, widened", [((7, 5), True), ((8, 0), False)])
+def test_bf16_scales_are_widened_for_old_triton_below_sm80(N, monkeypatch, capability, widened):
+    monkeypatch.setattr(N, "_device_capability", lambda index: capability)
+    packed = torch.zeros((4, 8), dtype = torch.uint8, device = "meta")
+    monkeypatch.setattr(type(packed), "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(type(packed), "get_device", lambda self: 0)
+    scale = torch.ones((4, 1), dtype = torch.bfloat16)
+    global_scale = torch.ones(1, dtype = torch.bfloat16)
+    s, g = N._fp32_scales_for_old_triton(packed, scale, global_scale)
+    want = torch.float32 if widened else torch.bfloat16
+    assert s.dtype == want and g.dtype == want
+    e4m3 = torch.ones((4, 1)).to(torch.float8_e4m3fn)
+    s, g = N._fp32_scales_for_old_triton(packed, e4m3, torch.ones(1))
+    assert s is e4m3 and g.dtype == torch.float32
+
+
+def test_old_triton_gemv_declines_bf16_scales_below_sm80(N, monkeypatch):
+    monkeypatch.setattr(N, "_device_capability", lambda index: (7, 5))
+    X = torch.zeros((1, 16), dtype = torch.float16, device = "meta")
+    monkeypatch.setattr(type(X), "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(type(X), "get_device", lambda self: 0)
+    monkeypatch.setattr(N, "_IS_HIP", False)
+    monkeypatch.setattr(N, "_fused_env", lambda: (None, None))
+    monkeypatch.setattr(N, "_gemv_env", lambda: 8)
+    monkeypatch.setattr(N, "_GEMV_BROKEN", set())
+    packed = torch.zeros((4, 8), dtype = torch.uint8, device = "meta")
+    fp32 = torch.ones((4, 1), device = "meta"), torch.ones(1, device = "meta")
+    assert N._gemv_ok(X, packed, *fp32) is True
+    for scale, gs in ((fp32[0].bfloat16(), fp32[1]), (fp32[0], fp32[1].bfloat16())):
+        assert N._gemv_ok(X, packed, scale, gs) is False

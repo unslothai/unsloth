@@ -119,15 +119,27 @@ def _nvfp4_dequant_kernel(
     )
 
 
+def _old_triton_pre_sm80(t):
+    # Triton < 3.3 cannot assemble any bf16 conversion for sm75 (cvt.bf16.f32 / cvt.f32.bf16 need sm80).
+    # CUDA only: XPU (Triton 3.2 pin) has no CUDA capability to read.
+    return _GEMV_OLD_TRITON and t.is_cuda and _device_capability(t.get_device()) < (8, 0)
+
+
 def _bf16_dequant_via_fp32(packed, dtype):
-    # Triton < 3.3 cannot assemble a bf16 store for sm75 (cvt.bf16.f32 needs sm80): decode to fp32, round in torch
-    # (round to nearest even either way). CUDA only: XPU (Triton 3.2 pin) has no CUDA capability to read.
-    return (
-        dtype == torch.bfloat16
-        and _GEMV_OLD_TRITON
-        and packed.is_cuda
-        and _device_capability(packed.get_device()) < (8, 0)
-    )
+    # bf16 store on old Triton + sm75: decode to fp32, round in torch (round to nearest even either way).
+    return dtype == torch.bfloat16 and _old_triton_pre_sm80(packed)
+
+
+def _fp32_scales_for_old_triton(packed, scale, global_scale):
+    # bf16 block / global scales are read through a bf16 -> fp32 conversion: widen them on the host there.
+    if (
+        scale.dtype == torch.bfloat16 or global_scale.dtype == torch.bfloat16
+    ) and _old_triton_pre_sm80(packed):
+        if scale.dtype == torch.bfloat16:
+            scale = scale.float()
+        if global_scale.dtype == torch.bfloat16:
+            global_scale = global_scale.float()
+    return scale, global_scale
 
 
 @_opaque_under_compile(
@@ -141,6 +153,7 @@ def _nvfp4_dequantize_triton(
 ) -> torch.Tensor:
     rows, half = packed.shape
     via_fp32 = _bf16_dequant_via_fp32(packed, dtype)
+    scale, global_scale = _fp32_scales_for_old_triton(packed, scale, global_scale)
     out = torch.empty(
         (rows, half * 2), dtype = torch.float32 if via_fp32 else dtype, device = packed.device
     )
@@ -736,10 +749,10 @@ _GEMV_ENV = None
 _GEMV_BROKEN = set()
 
 
-def _gemv_key(X, M, packed, scale):
+def _gemv_key(X, M, packed, scale, global_scale):
     ROWS, BN, BK, warps = cfg = _gemv_config(M, X.device)
     mask_pad = packed.shape[0] % BN != 0 or X.shape[-1] % BK != 0
-    return (X.get_device(), X.dtype, scale.dtype, cfg, mask_pad)
+    return (X.get_device(), X.dtype, scale.dtype, global_scale.dtype, cfg, mask_pad)
 
 
 def _gemv_env():
@@ -759,12 +772,8 @@ def _gemv_env():
 def _gemv_ok(X, packed, scale, global_scale):
     if _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
         return False
-    # Triton < 3.3 cannot assemble the GEMV's bf16 conversions for sm75 (cvt.bf16.f32 needs sm80); newer Triton can.
-    if (
-        X.dtype == torch.bfloat16
-        and _GEMV_OLD_TRITON
-        and _device_capability(X.get_device()) < (8, 0)
-    ):
+    # Triton < 3.3 cannot assemble the GEMV's bf16 conversions for sm75 (activations or scales); newer Triton can.
+    if torch.bfloat16 in (X.dtype, scale.dtype, global_scale.dtype) and _old_triton_pre_sm80(X):
         return False
     mode, fused_rows = _fused_env()
     if mode in _FUSED_OFF or mode in _FUSED_FORCE:
@@ -783,7 +792,7 @@ def _gemv_ok(X, packed, scale, global_scale):
             cap = min(cap, _GEMV_OLD_TRITON_MAX_ROWS)
     if not (0 < rows <= cap):
         return False
-    if _GEMV_BROKEN and _gemv_key(X, rows, packed, scale) in _GEMV_BROKEN:
+    if _GEMV_BROKEN and _gemv_key(X, rows, packed, scale, global_scale) in _GEMV_BROKEN:
         return False
     return (
         packed.device == X.device
@@ -835,6 +844,7 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
         M,
         packed,
         scale,
+        global_scale,
     )  # before _scale_args views an e4m3 scale as bytes: _gemv_ok sees the e4m3 dtype
     scale, e4m3 = _scale_args(scale)
     ROWS, BN, BK, warps = _gemv_config(M, X.device)
@@ -856,10 +866,17 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
     except Exception as error:
         if type(error).__module__.startswith("torch._dynamo"):
             raise
+        # A driver error (Triton's launcher raises "Triton Error [CUDA]: ...", out of memory or a sticky fault)
+        # is not a reason to materialize the dense weight: raise it, as a typed out-of-memory error is.
+        message = str(error)
+        if (
+            "Triton Error [CUDA]" in message
+            or "CUDA error" in message
+            or "out of memory" in message.lower()
+        ):
+            raise
         # Triton compile / resource errors raise before launch: keep main's route for this device, dtype and tile.
-        # A driver out-of-memory (a RuntimeError from Triton's launcher) is transient: fall back, but only this call.
-        if "out of memory" not in str(error).lower():
-            _GEMV_BROKEN.add(_gemv_key(X2, *key))
+        _GEMV_BROKEN.add(_gemv_key(X2, *key))
         print(f"Unsloth: NVFP4 decode GEMV failed ({error!r}); using the previous route.")
         return None
     _GEMV_CALLS["fwd"] += 1
