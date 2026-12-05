@@ -2393,7 +2393,7 @@ def test_4bit_variance_decays_and_state_round_trips(monkeypatch):
     e = _q4_engine(monkeypatch, m, zoo)
     n = 1 << 16
     s = e.slot(torch.randn(n, dtype = torch.bfloat16))
-    m._load_q4(s.exp_avg, {"exp_avg": torch.zeros(n), "exp_avg_sq": torch.ones(n)}, (n,))
+    m._load_q4(s.exp_avg, {"exp_avg": torch.zeros(n), "exp_avg_sq": torch.ones(n)}, (n,), 1e-8)
     hp = dict(lr = 1e-6, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
     grad = torch.zeros(n, dtype = torch.bfloat16)
     for _ in range(1000):
@@ -2433,6 +2433,28 @@ def test_4bit_variance_decays_and_state_round_trips(monkeypatch):
     # a saved weight's own state loaded back is detached before reset_state zeroes the slot
     detached = e.detach_state(s, e.state_of(s))
     assert all(detached[k].data_ptr() != s.exp_avg[k].data_ptr() for k in s.exp_avg)
+
+
+def test_4bit_load_of_never_stepped_weights_stays_finite(monkeypatch):
+    """Dense moments with v = 0 (rows never stepped) into 4-bit codes: eps keeps the block scales finite."""
+    zoo = _zoo()
+    m = _load()
+    e = _q4_engine(monkeypatch, m, zoo)
+    n = 4096
+    torch.manual_seed(0)
+    exp_avg, exp_avg_sq = torch.randn(n) * 1e-3, torch.rand(n) * 1e-6
+    exp_avg[-128:], exp_avg_sq[-128:] = 0, 0
+    exp_avg[5], exp_avg_sq[5] = 0, 0
+    s = e.slot(
+        torch.randn(n, dtype = torch.bfloat16),
+        {"step": torch.tensor(10.0), "exp_avg": exp_avg, "exp_avg_sq": exp_avg_sq},
+    )
+    assert all(torch.isfinite(t).all() for t in s.exp_avg.values() if t.is_floating_point())
+    dense = m.float_moments(e.state_of(s), (n,))
+    assert torch.isfinite(dense["exp_avg"]).all() and torch.isfinite(dense["exp_avg_sq"]).all()
+    hp = dict(lr = 1e-4, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
+    e._step_grad(s, torch.randn(n, dtype = torch.bfloat16) * 1e-3, hp, None, None)
+    assert torch.isfinite(s.master.float()).all()
 
 
 @cuda

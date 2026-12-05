@@ -1230,18 +1230,8 @@ def install_portable_resume(trainer):
                 )
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
-                from ..optimizers.cpu_offload_step import float_moments
-                shapes = {
-                    key: tuple(p.shape)
-                    for live, saved in zip(inner.param_groups, state_dict.get("param_groups") or [])
-                    for p, key in zip(live["params"], saved.get("params", []))
-                }  # 4-bit codes do not keep the weight's shape
-                state_dict = dict(
-                    state_dict,
-                    state = {
-                        i: float_moments(v, shapes.get(i)) for i, v in state_dict["state"].items()
-                    },
-                )
+                from ..optimizers.cpu_offload_step import float_moments_of
+                state_dict = dict(state_dict, state = float_moments_of(inner, state_dict))
             return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
 
         scheduler = getattr(trainer, "lr_scheduler", None)

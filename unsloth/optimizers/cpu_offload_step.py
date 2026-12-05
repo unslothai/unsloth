@@ -267,8 +267,9 @@ def _zero_moment(moment):
         moment["m_codes"].fill_(0x77)
 
 
-def _q4_dense(entry, numel):
-    """float32 (exp_avg, exp_avg_sq), flat, of 4-bit codes saved by the 4-bit CPU step or AdamW4bit."""
+def _q4_dense(entry, numel, eps):
+    """float32 (exp_avg, exp_avg_sq), flat, of 4-bit codes saved by the 4-bit CPU step or AdamW4bit (m is coded
+    relative to sqrt(v) + eps, so eps must be the optimizer's)."""
     from .adamw_4bit import _dequantize_4bit, _table
 
     raw = {
@@ -280,7 +281,7 @@ def _q4_dense(entry, numel):
     for k in ("m_scale", "v_scale", "v_col"):
         if k in raw:
             raw[k] = raw[k].float()
-    return _dequantize_4bit(raw, numel, _table(), 0.0)
+    return _dequantize_4bit(raw, numel, _table(), eps)
 
 
 def _is_q4_entry(entry):
@@ -307,13 +308,17 @@ def _q8_values(codes, absmax, signed):
     return q8_dequantize(codes, _q8_absmax(absmax, codes.numel()), signed)
 
 
-def float_moments(entry, shape = None):
+def float_moments(
+    entry,
+    shape = None,
+    eps = 1e-8,
+):
     """8-bit / 4-bit moments as float32 moments, for loaders other than the CPU step (torch's load would cast the
     codes). 4-bit codes do not keep the weight's shape: flat unless shape is given."""
     if _is_q4_entry(entry):
         n = entry["m_codes"].numel() * 2
         out = {k: v for k, v in entry.items() if k not in _Q4_KEYS}
-        m, v = _q4_dense(entry, n)
+        m, v = _q4_dense(entry, n, eps)
         if shape is not None and math.prod(shape) == n:
             m, v = m.view(shape), v.view(shape)
         out["exp_avg"], out["exp_avg_sq"] = m, v
@@ -328,6 +333,29 @@ def float_moments(entry, shape = None):
                 codes.shape
             )
     return out
+
+
+def _optimizer_eps(optimizer, p):
+    return float(
+        next((g for g in optimizer.param_groups if any(q is p for q in g["params"])), {}).get(
+            "eps", 1e-8
+        )
+    )
+
+
+def float_moments_of(
+    optimizer,
+    state_dict,
+    state = None,
+):
+    """float_moments of each entry of a state dict's state, with its weight's shape and its saved group's eps."""
+    meta = {
+        key: (tuple(p.shape), float(saved.get("eps", 1e-8)))
+        for live, saved in zip(optimizer.param_groups, state_dict.get("param_groups") or [])
+        for p, key in zip(live["params"], saved.get("params", []))
+    }
+    state = state_dict["state"] if state is None else state
+    return {i: float_moments(v, *meta.get(i, (None, 1e-8))) for i, v in state.items()}
 
 
 def _load_moment(moment, key, state, shape):
@@ -362,7 +390,7 @@ def _load_moment(moment, key, state, shape):
             q8_quantize(value[start:end].float(), moment[0][start:end], moment[1][b0:b1], signed)
 
 
-def _load_q4(st, state, shape):
+def _load_q4(st, state, shape, eps):
     """A saved state into a slot's 4-bit moments: codes as saved when the layout matches, else requantized."""
     n = math.prod(shape)
     if _is_q4_entry(state) and state["m_codes"].numel() * 2 == n:
@@ -373,7 +401,7 @@ def _load_q4(st, state, shape):
                 t.copy_(_q8_codes(value) if t.dtype == torch.uint8 else value.float())
             return
     if _is_q4_entry(state):
-        m, v = _q4_dense(state, n)
+        m, v = _q4_dense(state, n, eps)
     else:
         dense = float_moments(state)
         m, v = dense.get("exp_avg"), dense.get("exp_avg_sq")
@@ -381,7 +409,8 @@ def _load_q4(st, state, shape):
             return
     from .adamw_4bit import _quantize_4bit, _table
 
-    _quantize_4bit(m.detach().to("cpu").float(), v.detach().to("cpu").float(), st, _table(), 0.0, 0)
+    # eps 0 would divide 0 by 0 where v is 0 (a weight never stepped), a NaN scale for its whole block
+    _quantize_4bit(m.detach().to("cpu").float(), v.detach().to("cpu").float(), st, _table(), eps, 0)
 
 
 def _native():
@@ -711,6 +740,7 @@ class CpuStepEngine:
         self,
         p,
         state = None,
+        eps = 1e-8,
     ):
         s = self.slots.get(id(p))
         if s is not None and s.param() is p:
@@ -737,7 +767,7 @@ class CpuStepEngine:
         # zoo's noise key: slots are made in the optimizer's parameter order, so a resume draws alike.
         s.index = len(self.slots)
         if state:
-            self.load_state(s, state)
+            self.load_state(s, state, eps)
         self.slots[id(p)] = s
         return s
 
@@ -810,17 +840,22 @@ class CpuStepEngine:
         _zero_moment(s.exp_avg_sq)
         s.step.zero_()
 
-    def load_state(self, s, state):
+    def load_state(
+        self,
+        s,
+        state,
+        eps = 1e-8,
+    ):
         self._wait([s])
         # torch's own load_state_dict casts moments to the weight dtype: loading upcasts them to float32 again.
         shape = s.master.shape
         if _moment_dtype_of(s.exp_avg) != _slot_dtype(shape, self.moment_dtype):
             s.exp_avg, s.exp_avg_sq = _new_moments(shape, self.moment_dtype)
         if isinstance(s.exp_avg, _Q4):
-            _load_q4(s.exp_avg, state, shape)
+            _load_q4(s.exp_avg, state, shape, eps)
         else:
             if _is_q4_entry(state):
-                state = float_moments(state, shape)
+                state = float_moments(state, shape, eps)
             for key in _MOMENTS:
                 _load_moment(getattr(s, key), key, state, shape)
         step = state.get("step")
@@ -1450,7 +1485,7 @@ class CpuOptimizerStep:
         elif self.engine is not None and grad_ring_enabled():
             self.engine.enable_grad_ring(sizes = sizes)
         for p, _ in owned:
-            self.engine.slot(p, optimizer.state.pop(p, None))
+            self.engine.slot(p, optimizer.state.pop(p, None), self._eps(p))
         self._acc_seen = 0.0
         self._acc_prev_seen = 0.0
         self._acc_cur_sq = {}
@@ -1578,7 +1613,7 @@ class CpuOptimizerStep:
             state = self.engine.detach_state(s, state)
             self.engine.resync_master(p)
             self.engine.reset_state(s)
-            self.engine.load_state(s, state)
+            self.engine.load_state(s, state, self._eps(p))
             self.optimizer.state.pop(p, None)
             self._prev_total = None
             self._acc_prev_total = None
@@ -1782,10 +1817,8 @@ class CpuOptimizerStep:
                 out[id(p)] = key
         return out
 
-    def _saved_params(self, saved_groups):
-        """(id in a state dict's param_groups, live weight) pairs (torch pairs them by position)."""
-        for live, saved in zip(self.optimizer.param_groups, saved_groups or []):
-            yield from ((key, p) for p, key in zip(live["params"], saved.get("params", [])))
+    def _eps(self, p):
+        return float(self._group(p).get("eps", 1e-8))
 
     def _wrap_state_dict(self):
         optimizer = self.optimizer
@@ -1861,7 +1894,9 @@ class CpuOptimizerStep:
                                 if p.is_floating_point()
                                 else v.to(p.device)
                             )
-                            for k, v in float_moments(raw, p.shape).items()
+                            for k, v in float_moments(
+                                raw, p.shape, _optimizer_eps(_optimizer, p)
+                            ).items()
                         }
                     _optimizer.state[p].update(raw)
             stash.clear()
@@ -1879,10 +1914,7 @@ class CpuOptimizerStep:
         mine = {ids[k]: k for k in self.owned if k in ids}
         state = dict(state_dict.get("state", {}))
         taken = {i: state.pop(i) for i in list(state) if i in mine}
-        shapes = {
-            saved: tuple(p.shape) for saved, p in self._saved_params(state_dict.get("param_groups"))
-        }
-        state = {i: float_moments(v, shapes.get(i)) for i, v in state.items()}
+        state = float_moments_of(self.optimizer, state_dict, state)
         result = load(dict(state_dict, state = state), *args, **kwargs)
         for key, p in self.owned.items():
             if adam_kind(self.optimizer, self._group(p)) != "adamw":
@@ -1897,7 +1929,7 @@ class CpuOptimizerStep:
             self.engine.resync_master(p)
             self.engine.reset_state(s)
             if saved is not None:
-                self.engine.load_state(s, saved)
+                self.engine.load_state(s, saved, self._eps(p))
         self._prev_total = None
         self._acc_prev_total = None
         return result
