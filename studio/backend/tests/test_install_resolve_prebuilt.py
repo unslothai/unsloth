@@ -4321,9 +4321,6 @@ def test_linux_no_rocm_set_matches_the_torch_installer():
 
 @pytest.mark.parametrize("gfx", ["gfx1152", "gfx1153"])
 def test_krackan_point_linux_takes_vulkan_not_a_hip_source_build(gfx, amd_vulkan_icd):
-    # Radeon 840M / 860M: no linux-rocm bundle maps gfx1152 / gfx1153, so before this the install fell
-    # through to a gfx1152 HIP source build (DEGIMA Ryzen AI 5 340), or ran a gfx1150 bundle only under
-    # HSA_OVERRIDE_GFX_VERSION, which gave wrong gemma-4 output.
     host = _amd_host(windows = False, rocm_gfx_target = gfx, rocm_gfx_targets = [gfx])
     assert ilp._should_prefer_vulkan_for_amd_igpu(host) is True
     route = ilp.route_backend_request(
@@ -4342,7 +4339,6 @@ def test_krackan_point_beside_a_discrete_card_stays_on_rocm(amd_vulkan_icd):
 
 @pytest.mark.parametrize("gfx", ["gfx1152", "gfx1153"])
 def test_krackan_point_windows_keeps_the_no_hip_cpu_tail(gfx, amd_vulkan_icd):
-    # No Windows HIP bundle covers these, so a failed Vulkan install falls to CPU as on main.
     host = _windows_amd_host(rocm_gfx_target = gfx, rocm_gfx_targets = [gfx])
     route = ilp.route_backend_request(
         backend = None, published_repo = FORK, published_release_tag = "pin", host = host

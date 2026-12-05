@@ -10714,7 +10714,6 @@ def route_backend_request(
                 resolved_host.has_rocm
                 and not routed_host.has_rocm
                 and _should_prefer_vulkan_for_amd_igpu(resolved_host)
-                # No Windows HIP bundle (gfx1152 / gfx1153): keep the no-HIP route's CPU tail.
                 and not _should_auto_vulkan_for_amd_windows(resolved_host, published_repo)
             )
             else None
