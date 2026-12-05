@@ -338,10 +338,12 @@ jobs:
 
           # The window handles Ctrl+Shift+R itself, so it works with no web process.
           boots="$(count 'desktop_preflight completed')"
-          wid="$(DISPLAY=":$D" xdotool search --name 'Unsloth' 2>/dev/null | head -n 1)"
+          # --onlyvisible skips the 10x10 client leader window, which has the same name. The key
+          # goes through XTEST to the focused window, the path a real keyboard takes.
+          wid="$(DISPLAY=":$D" xdotool search --onlyvisible --name 'Unsloth' 2>/dev/null | head -n 1)"
           [ -n "$wid" ] || fail "could not find the app window for the key press"
-          DISPLAY=":$D" xdotool windowfocus "$wid" 2>/dev/null || true
-          DISPLAY=":$D" xdotool key --window "$wid" ctrl+shift+r
+          DISPLAY=":$D" xdotool windowfocus "$wid" || fail "could not focus the app window"
+          DISPLAY=":$D" xdotool key ctrl+shift+r
           wait_for 30 logged "Reload requested" 1 || fail "Ctrl+Shift+R did not reach the window"
           wait_for 30 new_renderer "" || fail "Ctrl+Shift+R started no web process"
           wait_for 60 page_booted "$boots" || fail "Ctrl+Shift+R: the page never ran its preflight"
