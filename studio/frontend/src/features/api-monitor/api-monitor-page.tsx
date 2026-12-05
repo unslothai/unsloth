@@ -101,6 +101,7 @@ import { unloadResident } from "./unload-resident";
 import { useApiModelReload } from "./use-api-model-reload";
 import { ContextUsageBar as ContextUsageChip } from "@/features/chat/components/context-usage-bar";
 import {
+  checkpointNamesMonitor,
   residentHasRunSettings,
   keptRunSettingsRequest,
   runSettingsRequest,
@@ -278,8 +279,11 @@ function servedModels(
 ): ServedModel[] {
   const { id: activeId, ggufVariant: activeQuant } = monitorSelection(activeModel);
   // At most one primary row: two local files can share a public name, and marking both ejected the primary.
-  const named = (model: { id: string }): boolean =>
-    Boolean(activeId) && modelIdsMatch(model.id, activeId);
+  // /status lists a local primary by its path; the monitor names it by the file stem.
+  const named = (model: { id: string; checkpoint?: string }): boolean =>
+    Boolean(activeId) &&
+    (modelIdsMatch(model.id, activeId) ||
+      checkpointNamesMonitor(model.checkpoint ?? model.id, activeId));
   const byCheckpoint = residentCheckpoint
     ? loaded.findIndex(
         (model) =>
@@ -291,17 +295,23 @@ function servedModels(
     : -1;
   const activeIndex =
     byCheckpoint >= 0 ? byCheckpoint : byQuant >= 0 ? byQuant : loaded.findIndex(named);
-  const rows = loaded.map((model, index) => ({
-    name:
-      model.quant && !model.id.includes(":")
-        ? `${model.id}:${model.quant}`
-        : model.id,
-    id: monitorSelection(model.id).id,
-    checkpoint: model.checkpoint ?? model.id,
-    active: index === activeIndex,
-    quant: model.quant ?? null,
-    isMlx: index === activeIndex && loadedIsMlx === true,
-  }));
+  const rows = loaded.map((model, index) => {
+    // Matched by path: show and log it under the monitor's name, never the path.
+    const byPath =
+      index === activeIndex && activeModel != null && !modelIdsMatch(model.id, activeId);
+    return {
+      name: byPath
+        ? activeModel
+        : model.quant && !model.id.includes(":")
+          ? `${model.id}:${model.quant}`
+          : model.id,
+      id: byPath ? activeId : monitorSelection(model.id).id,
+      checkpoint: model.checkpoint ?? model.id,
+      active: index === activeIndex,
+      quant: model.quant ?? null,
+      isMlx: index === activeIndex && loadedIsMlx === true,
+    };
+  });
   if (activeModel && !rows.some((row) => row.active)) {
     rows.unshift({
       name: activeModel,

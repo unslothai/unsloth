@@ -3,6 +3,7 @@
 
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { modelIdsMatch, publicModelId } from "@/features/hub/lib/model-identity";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
 import { useNpuDisplayNames } from "@/features/npu/use-npu-display-name";
 import type {
@@ -305,17 +306,28 @@ function ApiMonitorPanel({
   const entries = useMemo(() => data?.entries ?? [], [data]);
   const stats = useMemo(() => computeStats(entries), [entries]);
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
+  const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
   const servedNames = useMemo(() => {
-    const names = loadedModels.map((model) =>
-      model.quant && !model.id.includes(":")
-        ? `${model.id}:${model.quant}`
-        : model.id,
-    );
     const active = data?.active_model;
+    const names = loadedModels
+      // A local primary comes back from /status as its path; `active` already names it.
+      .filter(
+        (model) =>
+          !(
+            active &&
+            publicModelId(model.id) !== model.id.trim() &&
+            modelIdsMatch(model.checkpoint ?? model.id, residentCheckpoint)
+          ),
+      )
+      .map((model) =>
+        model.quant && !model.id.includes(":")
+          ? `${model.id}:${model.quant}`
+          : model.id,
+      );
     if (!active) return names;
     const key = active.toLowerCase();
     return [active, ...names.filter((name) => name.toLowerCase() !== key)];
-  }, [loadedModels, data?.active_model]);
+  }, [loadedModels, residentCheckpoint, data?.active_model]);
   const serverStatus =
     SERVER_STATUS[
       data?.status === "idle" && servedNames.length > 0

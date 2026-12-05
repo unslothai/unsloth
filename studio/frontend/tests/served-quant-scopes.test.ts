@@ -34,6 +34,15 @@ test("the API monitor marks the primary's own quant active, not the first copy o
   assert.match(served, /ggufVariantsMatch\(model\.quant, activeQuant\)/);
 });
 
+test("the API monitor lists a local primary once, under the monitor's name, not its path", () => {
+  const served = MONITOR.slice(MONITOR.indexOf("function servedModels("));
+  assert.match(served, /checkpointNamesMonitor\(model\.checkpoint \?\? model\.id, activeId\)/);
+  assert.match(served, /name: byPath\s*\?\s*activeModel/);
+  assert.match(served, /id: byPath \? activeId : monitorSelection\(model\.id\)\.id,/);
+  const overlay = readSrc("features/api-monitor/api-monitor-overlay.tsx");
+  assert.match(overlay, /modelIdsMatch\(model\.checkpoint \?\? model\.id, residentCheckpoint\)/);
+});
+
 test("a settings reload checks the chats of the quant it reloads", () => {
   assert.match(
     RUNTIME,
