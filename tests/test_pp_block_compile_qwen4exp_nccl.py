@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.8-Flash-Next (Qwen4Exp) pp2 under Unsloth's block compile, real NCCL on two GPUs: the decoder layers
-compile on both stages, and losses, aux and step-0 gradients match one block compiled process running gradient
-accumulation over the same micro-batches. Expert LoRA on, router aux loss off (the registry's block compile row).
-Block compile is GPU only (CPU runs eager, covered by tests/test_pp_mm_moe_aux_gloo.py)."""
+"""Qwen4Exp (Qwen3.8-Flash-Next) pp2 under block compile over NCCL on two GPUs, vs one block-compiled process."""
 
 import multiprocessing
 import os
@@ -26,8 +23,7 @@ STEPS = 3
 
 
 def _helpers(gpus):
-    # Real unsloth first (the gloo helpers stub the package when it is not imported yet); the gloo file blanks
-    # CUDA_VISIBLE_DEVICES in spawned children, so it is set again before CUDA starts.
+    # Import real unsloth before gloo (it stubs the package); gloo blanks CUDA_VISIBLE_DEVICES, so it is reset below.
     os.environ["CUDA_VISIBLE_DEVICES"] = gpus
     import unsloth  # noqa: F401
     from unsloth.models import pp_native  # noqa: F401
@@ -41,7 +37,7 @@ def _helpers(gpus):
 
 def _compiled(model):
     from unsloth.models._block_compile import patch_block_compile
-    return list(patch_block_compile(model))  # class names
+    return list(patch_block_compile(model))
 
 
 def _stats():
@@ -64,7 +60,7 @@ def _case(rank, world, tmp, schedule, n_mb):
     from unsloth.models import pp_native as ppn
     from unsloth.models._block_compile import reset_block_compile_stats
 
-    torch.cuda.set_device(rank)  # torchrun layout: every GPU visible, one per local rank
+    torch.cuda.set_device(rank)
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     dist.init_process_group(
@@ -72,8 +68,7 @@ def _case(rank, world, tmp, schedule, n_mb):
     )
     try:
         ids, labels, mask = (t.cuda() for t in gloo.batch("qwen4_exp"))
-        # Every rank runs the one-process reference: compiling it may itself use the process group (rank 0 alone
-        # did, and the pipeline's first broadcast then waited on a rank still in the reference).
+        # All ranks run the reference: compiling may use the process group, so skipping it hangs the first broadcast.
         ref_model = gloo.build("qwen4_exp", lora = "experts", aux = False).cuda()
         out = {"ref_classes": _compiled(ref_model)}
         ref = gloo._reference(ref_model, ids, labels, mask, n_mb, STEPS)
@@ -87,9 +82,7 @@ def _case(rank, world, tmp, schedule, n_mb):
         reset_block_compile_stats()
         before = _stats()
         model = gloo.build("qwen4_exp", lora = "experts", aux = False).cuda()
-        _compiled(
-            model
-        )  # the classes are wrapped already (per class): this only registers its layers
+        _compiled(model)  # registers this model's layers; the classes are already wrapped
         mesh = init_device_mesh("cuda", (world,), mesh_dim_names = ("pp",))["pp"]
         pp = ppn.apply_pipeline_parallel(
             model, mesh, n_microbatches = n_mb, schedule = schedule, config = ppn.PPConfig(text_only = True)
@@ -130,9 +123,7 @@ def _worker(rank, world, port, tmp, kwargs):
     )
     try:
         _case(rank, world, tmp, **kwargs)
-    except (
-        BaseException
-    ) as error:  # the other rank then fails at its next collective: keep the first cause
+    except BaseException as error:  # peer rank fails at its next collective: keep the first error
         import traceback
         torch.save(
             {"error": repr(error), "trace": traceback.format_exc()},
@@ -178,7 +169,6 @@ def _spawn(world = 2, **kwargs):
 def test_pp2_block_compiled_qwen4exp_matches_one_process(schedule):
     results = _spawn(schedule = schedule, n_mb = 2)
     ref = results[0]["ref"]
-    # Each rank ran the same one-process reference on its own GPU.
     assert results[1]["ref"]["losses"] == pytest.approx(ref["losses"], rel = 1e-6), (
         results[1]["ref"],
         ref,
@@ -186,12 +176,10 @@ def test_pp2_block_compiled_qwen4exp_matches_one_process(schedule):
     assert results[0]["ref_stats"]["compiled_layers"] > 0, results[0]["ref_stats"]
     owned = []
     for rank, res in enumerate(results):
-        # Engaged: this stage's decoder layers ran compiled, with no more graphs than one process.
         assert res["stats"]["compiled_layers"] > 0 and not res["stats"]["failed_layers"], (
             rank,
             res["stats"],
         )
-        # Each rank reuses the graphs its one-process run compiled (the wrap is per class): no new ones expected.
         assert res["stats"]["unique_graphs"] <= results[0]["ref_stats"]["unique_graphs"], (
             rank,
             res["stats"],

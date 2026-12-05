@@ -910,7 +910,6 @@ def test_qwen4_exp_pp_under_block_compile_follows_its_2xt4_evidence(schedule, cl
     assert cell.compile.startswith("tests/test_pp_block_compile_qwen4exp_nccl.py::"), cell.compile
     clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
     caps.check(query)
-    # The eager row keeps its own evidence.
     status, eager = caps.cell_status(_qwen4_exp_pp(pp_schedule = schedule, compile = "eager"))
     assert status == "supported" and eager.compile.startswith("eager:"), eager
 
@@ -918,8 +917,8 @@ def test_qwen4_exp_pp_under_block_compile_follows_its_2xt4_evidence(schedule, cl
 @pytest.mark.parametrize(
     "kw",
     [
-        {"torch": (2, 12)},  # block compile cells are proven on torch >= 2.13 only
-        {"expert_lora": False},  # attention-only LoRA under block compile x pp did not run
+        {"torch": (2, 12)},
+        {"expert_lora": False},
         {"router_aux_loss": True},
         {"family": "qwen4_moe"},
         {"family": "qwen3_5_moe"},

@@ -1125,9 +1125,7 @@ _MOE_PP_MM_CASES = {
     ("lora+experts", False): "lora_experts_aux_off_gpipe",
     ("lora", False): "lora_aux_off_1f1b",
 }
-# Pipeline parallel under Unsloth's block compile (GPU only: CPU runs eager): pp2 1f1b and gpipe over NCCL on two
-# GPUs vs one block compiled process (losses, step-0 gradients, compiled layers on both stages, no extra graphs);
-# expert LoRA on, router aux loss off. Also 10 SFTTrainer steps of a tiny Qwen3.8-Flash-Next on 2x T4.
+# Block compile x pp evidence (GPU only): expert LoRA on, router aux loss off.
 _MOE_PP_BLOCK_COMPILE = {
     ("qwen4_exp", "lora+experts", False): (
         "tests/test_pp_block_compile_qwen4exp_nccl.py::test_pp2_block_compiled_qwen4exp_matches_one_process"
