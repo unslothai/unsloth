@@ -128,7 +128,9 @@ def test_retrieve_hybrid_dense_mode_applies_min_score(monkeypatch):
     ]
     monkeypatch.setattr(retrieval, "retrieve_dense", lambda *args, **kwargs: hits)
 
-    assert [h.chunk_id for h in retrieval.retrieve_hybrid(None, "kb", "q", mode = "dense", min_score = 0.5)] == ["high", "edge"]
+    assert [
+        h.chunk_id for h in retrieval.retrieve_hybrid(None, "kb", "q", mode = "dense", min_score = 0.5)
+    ] == ["high", "edge"]
     assert retrieval.retrieve_hybrid(None, "kb", "q", mode = "dense", min_score = 0.0) == hits
 
 
