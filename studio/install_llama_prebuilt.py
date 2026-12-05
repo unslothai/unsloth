@@ -317,6 +317,11 @@ class HostInfo:
     has_physical_nvidia: bool
     has_usable_nvidia: bool
     has_rocm: bool = False
+    # Dedicated memory of the best device per vendor, in MiB. None when it could not be read:
+    # the automatic picker then keeps its historical CUDA-before-ROCm order (see
+    # prebuilt_core.auto_detect_backend), so an unprobed host never changes behaviour.
+    nvidia_vram_mib: int | None = None
+    rocm_vram_mib: int | None = None
     # Caps before CUDA_VISIBLE_DEVICES filtering; compute_caps empties under a mask,
     # which would skip min_sm/max_sm checks.
     physical_compute_caps: list[str] = field(default_factory = list)
@@ -3046,10 +3051,55 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
     has_rocm = False
     rocm_gfx_target: str | None = None
     rocm_gfx_targets: list[str] = []
+    nvidia_vram_mib: int | None = None
+    rocm_vram_mib: int | None = None
+    if has_usable_nvidia and nvidia_smi:
+        # Only feeds the automatic picker's vendor comparison; a failed read keeps the old order.
+        try:
+            _mem = run_capture(
+                [nvidia_smi, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                timeout = 20,
+            )
+            _sizes = [int(_size) for _size in re.findall(r"(?m)^\s*(\d+)\s*$", _mem.stdout)]
+            if _sizes:
+                nvidia_vram_mib = max(_sizes)
+        except Exception as exc:
+            log(f"nvidia-smi memory probe failed: {exc}")
     if is_linux and (probe_rocm_with_nvidia or not has_usable_nvidia):
         # WSL2 ROCDXG: rocminfo needs HSA_ENABLE_DXG_DETECTION=1 and may live only in /opt/rocm/bin.
         _dxg_probe_env = {**os.environ}
         _dxg_probe_env.setdefault("HSA_ENABLE_DXG_DETECTION", "1")
+
+        def _resolve_rocm_exe(name: str) -> str | None:
+            """PATH, then the prefix the HIP SDK advertises, then /opt/rocm.
+
+            A user-local ROCm (~/rocm-7.14.1) is on no GUI-launched app's PATH, and the old
+            hardcoded /opt/rocm fallback only covered system installs. rocminfo - the probe
+            that reports the arch - was therefore skipped, no published ROCm bundle could be
+            matched, and the host fell through to Vulkan/CPU instead of its ROCm build.
+            """
+            _found = shutil.which(name)
+            if _found:
+                return _found
+            for _root in (
+                os.environ.get("HIP_PATH"),
+                os.environ.get("ROCM_PATH"),
+                "/opt/rocm",
+            ):
+                if not _root:
+                    continue
+                for _cand in (os.path.join(_root, "bin", name), os.path.join(_root, name)):
+                    if os.access(_cand, os.X_OK):
+                        return _cand
+            return None
+
+        def _amd_smi_static_has_arch(stdout: str) -> bool:
+            """`amd-smi list` carries no arch on ROCm 7.x; `static` reports TARGET_GRAPHICS_VERSION."""
+            return bool(
+                re.search(r"(?im)^\s*TARGET_GRAPHICS_VERSION:\s*gfx[1-9][0-9a-z]{2,3}", stdout)
+            )
+
+        _rocm_seen = False
         for _cmd, _check in (
             # gfx000 is the CPU agent; generic ISA lines like "gfx11-generic" are not real GPUs.
             (
@@ -3057,12 +3107,9 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
                 lambda out: bool(re.search(r"gfx[1-9][0-9a-z]{2,3}", out.lower())),
             ),
             (["amd-smi", "list"], _amd_smi_has_gpu),
+            (["amd-smi", "static"], _amd_smi_static_has_arch),
         ):
-            _exe = shutil.which(_cmd[0])
-            if not _exe and _cmd[0] == "rocminfo":
-                _opt_rocminfo = "/opt/rocm/bin/rocminfo"
-                if os.access(_opt_rocminfo, os.X_OK):
-                    _exe = _opt_rocminfo
+            _exe = _resolve_rocm_exe(_cmd[0])
             if not _exe:
                 continue
             try:
@@ -3073,14 +3120,33 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
                 )
             except Exception:
                 continue
-            if _result.returncode == 0 and _result.stdout.strip():
-                if _check(_result.stdout):
-                    has_rocm = True
-                    rocm_gfx_targets = _list_rocm_gfx_targets(_result.stdout)
-                    rocm_gfx_target = _pick_rocm_gfx_target(
-                        _result.stdout, rocr_filtered = _cmd[0] == "rocminfo"
+            if _result.returncode != 0 or not _result.stdout.strip():
+                continue
+            if not _check(_result.stdout):
+                continue
+            _rocm_seen = True
+            _targets = _list_rocm_gfx_targets(_result.stdout)
+            _target = _pick_rocm_gfx_target(_result.stdout, rocr_filtered = _cmd[0] == "rocminfo")
+            if not _target:
+                # Presence without an arch (amd-smi list): keep probing for a source that has one.
+                continue
+            has_rocm = True
+            rocm_gfx_targets = _targets
+            rocm_gfx_target = _target
+            break
+        if not has_rocm and _rocm_seen:
+            # An AMD GPU is present but no probe named its arch: the pre-fix shape, kept so a
+            # host still reports ROCm (and source-builds) rather than dropping to CPU/Vulkan.
+            has_rocm = True
+        if rocm_gfx_target:
+            _amd_smi_exe = _resolve_rocm_exe("amd-smi")
+            if _amd_smi_exe:
+                try:
+                    rocm_vram_mib = _amd_dedicated_vram_mib(
+                        run_capture([_amd_smi_exe, "static", "--vram"], timeout = 10).stdout
                     )
-                    break
+                except Exception:
+                    rocm_vram_mib = None
     elif is_windows and (probe_rocm_with_nvidia or not has_usable_nvidia):
         # The HIP SDK sets HIP_PATH / ROCM_PATH but may not add its bin dir to PATH.
         def _resolve_exe(name: str) -> str | None:
@@ -3183,8 +3249,29 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
         has_amd_gpu_without_rocm = has_amd_gpu_without_rocm,
         rocm_gfx_target = rocm_gfx_target,
         rocm_gfx_targets = rocm_gfx_targets,
+        nvidia_vram_mib = nvidia_vram_mib,
+        rocm_vram_mib = rocm_vram_mib,
         macos_version = macos_version,
     )
+
+
+def _amd_dedicated_vram_mib(stdout: str) -> int | None:
+    """Largest dedicated VRAM SIZE (MiB) in `amd-smi static --vram`; None if every block is shared.
+
+    Each `GPU: <n>` block has VRAM TYPE/SIZE. DDR and LPDDR are the APU's carve-out of system
+    memory, so they are skipped: an integrated GPU must never out-rank a discrete card by
+    advertising tens of gigabytes it does not own.
+    """
+    _best: int | None = None
+    for _block in re.split(r"(?im)^\s*GPU:\s*\d+", stdout):
+        _type = re.search(r"(?im)^\s*TYPE:\s*(\S+)", _block)
+        _size = re.search(r"(?im)^\s*SIZE:\s*(\d+)\s*MB", _block)
+        if _size is None:
+            continue
+        if _type is not None and _type.group(1).upper().startswith(("DDR", "LPDDR")):
+            continue
+        _best = max(_best or 0, int(_size.group(1)))
+    return _best
 
 
 def _normalize_forwarded_gfx(value: str | None) -> str | None:
