@@ -1384,11 +1384,11 @@ def _cpu_step_host_bytes(model, owned = None):
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
     numel = sum(p.numel() for p in owned)
     try:
-        from .cpu_offload_step import _moment_dtype, _zoo_sr
-        moments = 8 if _moment_dtype(_zoo_sr(), numel) == torch.float32 else 4
+        from .cpu_offload_step import _moment_dtype, _zoo_sr, moment_bytes
+        moments = moment_bytes(_moment_dtype(_zoo_sr(), numel))
     except Exception:
         moments = 4
-    return numel * (4 + moments)
+    return int(numel * (4 + moments))
 
 
 def _cpu_step_tier(
