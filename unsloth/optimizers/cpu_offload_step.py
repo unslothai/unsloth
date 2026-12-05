@@ -170,9 +170,15 @@ def _moment_dtype(sr, numel = 0):
 
 
 def _new_moment(shape, dtype):
-    if dtype == Q8:
-        from .cpu_adamw_lowmem import q8_state
-        return q8_state(math.prod(shape))
+    if (
+        dtype == Q8
+    ):  # host-allocated like the other moments (CPU device, UNSLOTH_CPU_OPTIMIZER_STEP_PIN_STATE)
+        from .cpu_adamw_lowmem import BLOCK
+        numel = math.prod(shape)
+        return (
+            _host_zeros((numel,), torch.uint8),
+            _host_zeros((-(-numel // BLOCK),), torch.float32),
+        )
     return _host_zeros(shape, dtype)
 
 
@@ -202,6 +208,21 @@ def _q8_values(codes, absmax, signed):
     return q8_dequantize(codes, _q8_absmax(absmax, codes.numel()), signed)
 
 
+def float_moments(entry):
+    """A saved entry with 8-bit moments as float32 moments, for any loader but the CPU step: torch's
+    load_state_dict casts the uint8 codes to the weight dtype and would step them as moments."""
+    if not isinstance(entry, dict) or not any(k + "_absmax" in entry for k in _MOMENTS):
+        return entry
+    out = {k: v for k, v in entry.items() if k not in tuple(m + "_absmax" for m in _MOMENTS)}
+    for key in _MOMENTS:
+        codes, absmax = entry.get(key), entry.get(key + "_absmax")
+        if torch.is_tensor(codes) and torch.is_tensor(absmax):
+            out[key] = _q8_values(codes.detach(), absmax.detach(), key == "exp_avg").view(
+                codes.shape
+            )
+    return out
+
+
 def _load_moment(moment, key, state, shape):
     """state[key] (float moments, or 8-bit codes with state[key + "_absmax"]) into moment, converting formats.
     torch's own load_state_dict moves state to the weight's device and casts it to the weight's dtype first."""
@@ -218,14 +239,22 @@ def _load_moment(moment, key, state, shape):
         if isinstance(moment, tuple):
             moment[0].copy_(codes)
             moment[1].copy_(absmax)
-        else:
-            moment.copy_(q8_dequantize(codes, absmax, signed).reshape(shape))
-        return
+            return
     value = value.detach().to("cpu").reshape(-1)
-    if isinstance(moment, tuple):
-        q8_quantize(value.float(), moment[0], moment[1], signed)
-    else:
+    if not isinstance(moment, tuple) and not torch.is_tensor(absmax):
         moment.copy_(value.reshape(shape))
+        return
+    # Format change in step-sized tiles: whole-weight float32 scratch would defeat the low-RAM fallback.
+    from .cpu_adamw_lowmem import _TILE, BLOCK
+
+    flat = None if isinstance(moment, tuple) else moment.view(-1)
+    for start in range(0, value.numel(), _TILE):
+        end = min(value.numel(), start + _TILE)
+        b0, b1 = start // BLOCK, -(-end // BLOCK)
+        if flat is not None:
+            flat[start:end].copy_(q8_dequantize(codes[start:end], absmax[b0:b1], signed))
+        else:
+            q8_quantize(value[start:end].float(), moment[0][start:end], moment[1][b0:b1], signed)
 
 
 def _native():
@@ -1660,6 +1689,7 @@ class CpuOptimizerStep:
         mine = {ids[k]: k for k in self.owned if k in ids}
         state = dict(state_dict.get("state", {}))
         taken = {i: state.pop(i) for i in list(state) if i in mine}
+        state = {i: float_moments(v) for i, v in state.items()}
         result = load(dict(state_dict, state = state), *args, **kwargs)
         for key, p in self.owned.items():
             if adam_kind(self.optimizer, self._group(p)) != "adamw":

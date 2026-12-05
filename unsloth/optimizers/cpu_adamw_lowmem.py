@@ -7,7 +7,8 @@ Round to nearest freezes bfloat16 moments: at beta2 = 0.999, exp_avg_sq * beta2 
 never decays. Two formats avoid that:
 - "bf16": bfloat16 moments written back with stochastic rounding (unbiased), 4 bytes per element.
 - "q8": 8-bit blockwise moments, 2 bytes per element (+ 8 bytes per 256): codes on the signed / unsigned dynamic map,
-  one float32 absmax per block of 256. The absmax is recomputed in float32 every step, so a decaying block decays.
+  one float32 absmax per block of 256, recomputed every step; each element takes one of its two bracketing codes
+  stochastically, so it decays even while another element holds the block's absmax.
 The weight is written back with stochastic rounding. Work goes tile by tile (_TILE elements); full tiles run
 through torch.compile (fused C++ loops), the tail and any host without a working compiler run the same code eagerly. Noise is a counter hash of (seed, step, weight index, element): resumes and
 replicas draw alike, and torch's RNG is never touched."""
@@ -42,7 +43,7 @@ def _dynamic_map(signed):
             if signed
             else 2 ** (i + non_sign_bits - max_exponent_bits + 1) + 1
         )
-        boundaries = torch.linspace(0.1, 1, fraction_items, dtype = torch.float32)
+        boundaries = torch.linspace(0.1, 1, fraction_items, dtype = torch.float32, device = "cpu")
         means = (boundaries[:-1] + boundaries[1:]) / 2.0
         data += ((10 ** (-(max_exponent_bits - 1) + i)) * means).tolist()
         if signed:
@@ -51,7 +52,7 @@ def _dynamic_map(signed):
     data.append(1.0)
     data += [0] * (2**total_bits - len(data))
     data.sort()
-    return torch.tensor(data, dtype = torch.float32)
+    return torch.tensor(data, dtype = torch.float32, device = "cpu")
 
 
 def _map(signed):
@@ -73,7 +74,7 @@ def _lut(signed):
     lut = _LUTS.get(signed)
     if lut is None:
         _, mid = _map(signed)
-        k = torch.arange(_KEYS, dtype = torch.int32)
+        k = torch.arange(_KEYS, dtype = torch.int32, device = "cpu")
         lo, hi = (k << 15).view(torch.float32), ((k << 15) | 0x7FFF).view(torch.float32)
         ends = [(lo, hi)] + ([(-hi, -lo)] if signed else [])
         parts = []
@@ -108,8 +109,8 @@ def _nearest_code(scaled, signed):
 def q8_state(numel):
     """Zero moment: uint8 codes [numel] and float32 absmax [ceil(numel / 256)] (absmax 0 decodes to 0)."""
     return (
-        torch.zeros(numel, dtype = torch.uint8),
-        torch.zeros(-(-numel // BLOCK), dtype = torch.float32),
+        torch.zeros(numel, dtype = torch.uint8, device = "cpu"),
+        torch.zeros(-(-numel // BLOCK), dtype = torch.float32, device = "cpu"),
     )
 
 
@@ -126,20 +127,39 @@ def q8_dequantize(codes, absmax, signed):
     return out
 
 
-def q8_quantize(x, codes, absmax, signed):
-    """Write float32 x (flat) as nearest codes, absmax per 256 (in place into codes / absmax)."""
+def q8_quantize(
+    x,
+    codes,
+    absmax,
+    signed,
+    noise = None,
+):
+    """Write float32 x (flat) as codes, absmax per 256 (in place into codes / absmax). Nearest code, or with
+    noise (16 random bits per element) one of the two bracketing codes, unbiased: nearest rounding freezes a
+    value that decays by less than half a code step while another element holds its block's absmax."""
     code, mid = _map(signed)
     n = x.numel()
     blocks = -(-n // BLOCK)
     pad = blocks * BLOCK - n
-    rows = (
-        torch.nn.functional.pad(x, (0, pad)).view(blocks, BLOCK) if pad else x.view(blocks, BLOCK)
-    )
+
+    def rows_of(t):
+        return (
+            torch.nn.functional.pad(t, (0, pad)).view(blocks, BLOCK)
+            if pad
+            else t.view(blocks, BLOCK)
+        )
+
+    rows = rows_of(x)
     amax = rows.abs().amax(1)
     absmax.copy_(amax)
     scaled = rows / torch.where(amax > 0, amax, torch.ones_like(amax))[:, None]
     q = _nearest_code(scaled, signed)  # = torch.bucketize(scaled, mid): nearest code by midpoint
-    if signed:
+    if noise is not None:
+        lo = torch.where(code[q] > scaled, q - 1, q).clamp_(0, 254)
+        low, high = code[lo], code[lo + 1]
+        u = rows_of(noise).to(torch.float32) * (1.0 / 65536)
+        q = lo + ((scaled - low) > u * (high - low)).to(lo.dtype)
+    elif signed:
         # Keep the sign: one code step toward it when the nearest code crossed zero.
         flip = (torch.signbit(code[q]) != torch.signbit(scaled)) & (scaled != 0)
         q = torch.where(flip, torch.where(scaled > 0, q + 1, q - 1), q).clamp_(0, 255)
@@ -160,7 +180,8 @@ def _hash16(base, idx):
 def _noise16(seed, step, index, start, n):
     """16 random bits per element from a counter hash of (seed, step, weight index, element)."""
     return _hash16(
-        torch.tensor(_base(seed, step, index)), torch.arange(start, start + n, dtype = torch.int64)
+        torch.tensor(_base(seed, step, index), device = "cpu"),
+        torch.arange(start, start + n, dtype = torch.int64, device = "cpu"),
     )
 
 
@@ -196,17 +217,17 @@ def _tile_update(w, g, m, v, hp, base, offsets):
     v = v * hp[2] + g * g * hp[3]
     denom = v.sqrt() / hp[4] + hp[5]
     w = w.float() * hp[7] - (m / denom) * hp[6]
-    idx = torch.arange(w.numel(), dtype = torch.int64) + offsets[0]
+    idx = torch.arange(w.numel(), dtype = torch.int64, device = w.device) + offsets[0]
     return w, m, v, _rounded(w, _hash16(base, idx)), idx
 
 
 def _tile_q8(w, g, mc, ma, vc, va, hp, base, offsets):
     m = q8_dequantize(mc, ma, True)
     v = q8_dequantize(vc, va, False)
-    _, m, v, w_new, _ = _tile_update(w, g, m, v, hp, base, offsets)
+    _, m, v, w_new, idx = _tile_update(w, g, m, v, hp, base, offsets)
     w.copy_(w_new)
-    q8_quantize(m, mc, ma, True)
-    q8_quantize(v, vc, va, False)
+    q8_quantize(m, mc, ma, True, _hash16(base, idx - offsets[0] + offsets[1]))
+    q8_quantize(v, vc, va, False, _hash16(base, idx - offsets[0] + offsets[2]))
 
 
 def _tile_bf16(w, g, m_ref, v_ref, hp, base, offsets):
@@ -281,8 +302,9 @@ def adamw_lowmem_step_(
             1.0 - lr * weight_decay,
         ],
         dtype = torch.float32,
+        device = "cpu",
     )
-    base = torch.tensor(_base(seed, t, index), dtype = torch.int64)
+    base = torch.tensor(_base(seed, t, index), dtype = torch.int64, device = "cpu")
     q8 = isinstance(exp_avg, tuple)
     w_flat, g_flat = weight.view(-1), grad.reshape(-1)
     n = w_flat.numel()
@@ -291,7 +313,7 @@ def adamw_lowmem_step_(
     for start in range(0, n, _TILE):
         end = min(n, start + _TILE)
         full = end - start == _TILE
-        offsets = torch.tensor([start, n + start, 2 * n + start], dtype = torch.int64)
+        offsets = torch.tensor([start, n + start, 2 * n + start], dtype = torch.int64, device = "cpu")
         w, g = w_flat[start:end], g_flat[start:end]
         if q8:
             b0, b1 = start // BLOCK, -(-end // BLOCK)

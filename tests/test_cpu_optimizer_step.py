@@ -291,6 +291,17 @@ def test_variance_decays_on_the_host(monkeypatch, native):
     assert s3.exp_avg.dtype == torch.float32
     assert torch.allclose(s3.exp_avg, torch.full((4096,), 0.5), rtol = 0.02)
     assert torch.allclose(s3.exp_avg_sq, torch.full((4096,), 0.25), rtol = 0.02)
+    # A stock load casts the codes (and absmax) to the weight dtype: still read as codes, not as moments.
+    cast = {k: v if k == "step" else v.to(torch.bfloat16) for k, v in q.items()}
+    s4 = e.slot(torch.randn(4096, dtype = torch.bfloat16))
+    e.load_state(s4, cast)
+    assert torch.allclose(s4.exp_avg, torch.full((4096,), 0.5), rtol = 0.02)
+    assert torch.allclose(s4.exp_avg_sq, torch.full((4096,), 0.25), rtol = 0.02)
+    # Loaders other than the CPU step get float32 moments and no absmax keys.
+    f = m.float_moments(q)
+    assert set(f) == {"step", "exp_avg", "exp_avg_sq"} and f["exp_avg"].dtype == torch.float32
+    assert torch.allclose(f["exp_avg_sq"], torch.full((4096,), 0.25), rtol = 0.02)
+    assert m.float_moments(saved) is saved
 
 
 def test_float32_moments_only_when_they_fit(monkeypatch):
@@ -600,6 +611,55 @@ def test_resume_keeps_float32_moments_decaying(route):
         zero_step()
     v1 = sum(s.exp_avg_sq.double().sum().item() for s in slots)
     assert abs(v1 / v0 - 0.999**50) < 1e-3, v1 / v0
+    w2.close()
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("route", ["wrapped", "stock_first"])
+def test_resume_keeps_8bit_moments_decaying(monkeypatch, route):
+    """stock_first: torch's own load casts the uint8 codes and absmax to bfloat16; they are still read as codes."""
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "8bit")
+    m = _load()
+    model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 0.0)
+    saved = opt.state_dict()
+    weights = [p.detach().clone() for p in model.parameters()]
+    wrapper.close()
+    resumed = _model()
+    with torch.no_grad():
+        for p, w in zip(resumed.parameters(), weights):
+            p.copy_(w)
+    opt2 = _optimizer(resumed)
+    if route == "stock_first":
+        opt2.load_state_dict(saved)
+    w2 = m.CpuOptimizerStep(opt2, model = resumed, threads = 2, seed = SEED)
+    if route == "wrapped":
+        opt2.load_state_dict(saved)
+    for g in opt2.param_groups:
+        g["betas"] = (0.9, 0.999)
+    x, y = _batches(1)[0]
+
+    def v_sum():
+        return sum(
+            m._q8_values(*s.exp_avg_sq, False).double().sum().item()
+            for s in w2.engine.slots.values()
+        )
+
+    def zero_step():
+        (_loss(resumed, x, y) * 0).backward()
+        opt2.step()
+        opt2.zero_grad(set_to_none = True)
+        torch.cuda.synchronize()
+        w2.engine.wait_all()
+
+    zero_step()
+    slots = list(w2.engine.slots.values())
+    assert slots and all(isinstance(s.exp_avg_sq, tuple) for s in slots)
+    v0 = v_sum()
+    assert 0 < v0 < sum(s.master.numel() for s in slots)  # codes read as moments: mean v near 100
+    for _ in range(50):
+        zero_step()
+    assert abs(v_sum() / v0 - 0.999**50) < 5e-3, v_sum() / v0
     w2.close()
 
 
@@ -1038,6 +1098,25 @@ def test_host_buffers_ignore_the_default_device():
     with torch.device("meta"):
         s = engine.slot(p)
     assert {t.device.type for t in (s.exp_avg, s.exp_avg_sq, s.step)} == {"cpu"}
+    engine.close()
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("pin_state", ["0", "1"])
+def test_8bit_moments_are_host_state(monkeypatch, pin_state):
+    """8-bit codes and absmax: on the CPU under another default device, pinned only when the state is."""
+    _zoo()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "8bit")
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_PIN_STATE", pin_state)
+    m = _load()
+    engine = m.CpuStepEngine(threads = 2)
+    p = torch.nn.Parameter(torch.randn(3 * 4096, device = "cuda", dtype = torch.bfloat16))
+    with torch.device("meta"):
+        s = engine.slot(p)
+    moments = (*s.exp_avg, *s.exp_avg_sq)
+    assert {t.device.type for t in moments} == {"cpu"}
+    assert all(t.is_pinned() == (pin_state == "1") for t in moments)
     engine.close()
 
 
