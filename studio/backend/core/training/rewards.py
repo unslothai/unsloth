@@ -176,6 +176,8 @@ def _check_expansion(pattern: str) -> None:
         size = _expanded_size(_sre_parse.parse(pattern, re.DOTALL | re.MULTILINE))
     except re.error as exc:
         raise RewardError(f"Invalid regex: {exc}") from exc
+    except RecursionError as exc:  # a few hundred nested groups overflow the parser
+        raise RewardError("Regex groups are nested too deeply.") from exc
     if size > MAX_PATTERN_EXPANSION:
         raise RewardError("Regex repeat counts are too large; use * or + for long runs.")
 
@@ -189,14 +191,16 @@ def _match(
     if _rx is None:
         raise RewardError(_NO_REGEX_MODULE)
     _check_expansion(pattern)
-    compiled = _rx.compile(pattern, _rx.DOTALL | _rx.MULTILINE)
     try:
+        compiled = _rx.compile(pattern, _rx.DOTALL | _rx.MULTILINE)
         if fullmatch:
             return compiled.fullmatch(text, timeout = MATCH_TIMEOUT_S)
         return compiled.search(text, timeout = MATCH_TIMEOUT_S)
     except TimeoutError:
         if explanation is not None:
             explanation["reason"] = "regex_timeout"
+        return None
+    except RecursionError:  # a deeper call stack than validation had
         return None
 
 
@@ -210,9 +214,14 @@ def _compile(pattern: Any) -> re.Pattern:
         raise RewardError(f"pattern must be a non-empty string under {MAX_PATTERN_CHARS} chars.")
     _check_expansion(pattern)
     try:
-        return re.compile(pattern, re.DOTALL | re.MULTILINE)
-    except re.error as exc:
+        compiled = re.compile(pattern, re.DOTALL | re.MULTILINE)
+        # Scoring runs on regex, whose parser overflows on shallower nesting than re's.
+        _rx.compile(pattern, _rx.DOTALL | _rx.MULTILINE)
+    except (re.error, _rx.error) as exc:
         raise RewardError(f"Invalid regex: {exc}") from exc
+    except RecursionError as exc:
+        raise RewardError("Regex groups are nested too deeply.") from exc
+    return compiled
 
 
 def _validate_score(score: Any, keys: Iterable[str]) -> dict:
