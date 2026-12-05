@@ -5861,6 +5861,18 @@ def _video_fp16_card_hosted_int8(fam: Any, target: Any) -> bool:
         return False
 
 
+def _video_quant_replan_allowed(fam: Any, target: Any, replanned: Any) -> bool:
+    """False for a resident replan on the fp16-only card's hosted int8 route: its native float16 W8A8 build is
+    offload-only (resident ``native_quant_scheme`` is None there), so a resident plan would skip the hosted read
+    and restore the dense experts (a 48 GB Quadro RTX 8000). Never raises."""
+    try:
+        return not (
+            plan_keeps_transformer_resident(replanned) and _video_fp16_card_hosted_int8(fam, target)
+        )
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _video_fp16_card_hosted_pick(
     fam: Any,
     transformer_quant: Optional[str],
@@ -12191,7 +12203,9 @@ class VideoBackend:
                         runtime_mib = runtime_mib,
                         resident_mib = worker_mib,
                     )
-                    if _video_plan_rank(replanned) < _video_plan_rank(planned):
+                    if _video_plan_rank(replanned) < _video_plan_rank(
+                        planned
+                    ) and _video_quant_replan_allowed(fam, target, replanned):
                         if log:
                             logger.info(
                                 "video.transformer_quant: %s (%d MiB steady) places the DiT as '%s' "

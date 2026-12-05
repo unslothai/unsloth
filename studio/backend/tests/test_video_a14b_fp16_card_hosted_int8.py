@@ -427,3 +427,16 @@ def test_the_fp16_route_never_reads_builds_or_writes_the_bf16_native_cache():
         ):
             guarded["_read_native_quant_from_cache"] = mentions(node.args[1], "fp16_card_hosted")
     assert guarded == dict.fromkeys(guarded, True), guarded
+
+
+def test_a_resident_int8_replan_never_takes_the_fp16_hosted_route(card):
+    # A 48 GB Turing card fits the int8 DiT resident, but its float16 native build is offload-only.
+    fam = _a14b()
+    resident = types.SimpleNamespace(offload_policy = "none")
+    grouped = types.SimpleNamespace(offload_policy = "group", stream_transformer = True)
+    assert V.native_quant_scheme(T4, "int8", fam.name) is None
+    assert V.native_quant_scheme(T4, "int8", fam.name, offload = True) == "int8"
+    assert V._video_quant_replan_allowed(fam, T4, resident) is False
+    assert V._video_quant_replan_allowed(fam, T4, grouped) is True
+    card.cap = (8, 9)
+    assert V._video_quant_replan_allowed(fam, _target(torch.bfloat16), resident) is True
