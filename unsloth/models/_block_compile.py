@@ -6,6 +6,7 @@ MLP/MoE, norms, LoRA, NF4); UNSLOTH_BLOCK_COMPILE=0 or UNSLOTH_COMPILE_DISABLE t
 
 import contextlib
 import functools
+import importlib
 import inspect
 import os
 import re
@@ -4220,12 +4221,16 @@ def _experts_outside(
 # #21369). The layer's child on the path to outside experts (the MoE block, or the experts themselves when
 # the layer holds them directly) gets its own subclass, so every entry's type guard tells them apart.
 _OUTSIDE_BLOCK_CLASSES = {}
+_OUTSIDE_PREFIX = "_ExpertsOutside_"
 
 
 def _outside_block_class(cls):
     sub = _OUTSIDE_BLOCK_CLASSES.get(cls)
     if sub is None:
-        qualname = "_ExpertsOutside_" + re.sub(r"\W", "_", f"{cls.__module__}.{cls.__qualname__}")
+        # Reversible name: a fresh interpreter rebuilds the class through this module's __getattr__.
+        qualname = _OUTSIDE_PREFIX + f"{cls.__module__}:{cls.__qualname__}".replace(
+            ".", "_x2E_"
+        ).replace(":", "_x3A_")
         # Same __name__ (name checks still match); module + qualname resolve here, so pickling works.
         sub = type(
             cls.__name__,
@@ -4234,13 +4239,22 @@ def _outside_block_class(cls):
         )
         globals()[qualname] = sub
         _OUTSIDE_BLOCK_CLASSES[cls] = sub
-        if not _ISOLATE_RECOMPILES:
-            # One shared cache limit (torch < 2.13): each placement doubles a class's entries.
-            config = torch._dynamo.config
-            limit = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
-            if len(_OUTSIDE_BLOCK_CLASSES) == 1 and hasattr(config, limit):
-                setattr(config, limit, 2 * getattr(config, limit))
     return sub
+
+
+def __getattr__(name):
+    if name.startswith(_OUTSIDE_PREFIX):
+        encoded = name[len(_OUTSIDE_PREFIX) :].replace("_x2E_", ".")
+        module_name, _, qualname = encoded.partition("_x3A_")
+        try:
+            cls = importlib.import_module(module_name)
+            for part in qualname.split("."):
+                cls = getattr(cls, part)
+        except Exception as error:
+            raise AttributeError(name) from error
+        if isinstance(cls, type):
+            return _outside_block_class(cls)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _mark_outside_block(layer, experts_name):

@@ -192,12 +192,23 @@ def test_mixed_placement_without_split_class_is_the_bug(monkeypatch, layer_cls):
         _train(layers)
 
 
-def test_shared_cache_limit_doubles_once(monkeypatch):
+def test_outside_class_unpickles_in_a_fresh_interpreter(tmp_path):
+    """The subclass is made on first placement; a new process rebuilds it from its name on load."""
     M = _load()
-    config = torch._dynamo.config
-    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
-    monkeypatch.setattr(M, "_ISOLATE_RECOMPILES", False)
-    monkeypatch.setattr(config, name, 8)
-    _move_out(M, monkeypatch, ToyLayer())
-    _move_out(M, monkeypatch, FlatLayer())
-    assert getattr(config, name) == 16
+    layer = nn.Linear(4, 4)
+    layer.__class__ = M._outside_block_class(nn.Linear)
+    blob = tmp_path / "block.pkl"
+    blob.write_bytes(pickle.dumps(layer))
+    code = (
+        "import importlib.util, pickle, sys, torch\n"
+        f"spec = importlib.util.spec_from_file_location({M.__name__!r}, {_PATH!r})\n"
+        "mod = importlib.util.module_from_spec(spec); sys.modules[spec.name] = mod; spec.loader.exec_module(mod)\n"
+        f"m = pickle.loads(open({str(blob)!r}, 'rb').read())\n"
+        "assert isinstance(m, torch.nn.Linear) and type(m).__name__ == 'Linear'\n"
+        "assert type(m) is mod._outside_block_class(torch.nn.Linear)\n"
+        "print('ok')\n"
+    )
+    import subprocess
+
+    out = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, timeout = 300)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-2000:]
