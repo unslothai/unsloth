@@ -983,8 +983,7 @@ def _drop_plan(plans, key):
     if plan is not None and plan.graph is not None:
         # Its buffers may still be read by a replay queued on any stream: finish the device's work first.
         torch.cuda.synchronize(plan.buffer.device)
-        # torch >= 2.12 frees the capture stream's cuBLAS workspaces with the graph; a pooled stream may be
-        # shared with another live plan, so every plan re-captures.
+        # torch >= 2.12 frees the capture stream's cuBLAS workspaces with the graph, maybe shared by another plan.
         plan.segments = plan.buffer = None
         _WORKSPACE_EPOCH += 1
 
@@ -1009,8 +1008,7 @@ def _workspaces_cleared(*args, **kwargs):
 
 
 def _watch_cublas_workspaces():
-    # Inductor's CUDA graph trees free the cuBLAS workspaces around every recording; a captured step reads
-    # its workspace by address, so a clear forces a re-capture.
+    # Inductor's CUDA graph trees free the cuBLAS workspaces a captured step reads by address: re-capture.
     clear = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
     if clear is None or getattr(clear, "_unsloth_muon_graphs", False):
         return
@@ -1030,8 +1028,7 @@ _watch_cublas_workspaces()
 
 
 def _capture_stream(plan, device):
-    # Decode graphs claim distinct capture streams (destroying a graph frees its stream's workspaces):
-    # take one through them when loaded so a decode graph never shares a live Muon plan's stream.
+    # Claim through the decode graphs so destroying one of them never frees a live plan's stream workspaces.
     decode = sys.modules.get("unsloth.models._decode_graphs")
     if decode is not None and hasattr(decode, "capture_stream"):
         try:
@@ -1218,7 +1215,6 @@ class _GraphPlan:
                 graph.replay()
                 done += 1
         except torch.cuda.OutOfMemoryError:
-            # Release the buffer and any captured segment's pool before the caller handles the OOM.
             torch.cuda.set_stream(current)
             self.failed = True
             self.segments = self.buffer = None
