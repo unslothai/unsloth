@@ -490,7 +490,9 @@ def test_plan_kwargs_carry_the_host_budget(tmp_path, monkeypatch):
     _needs_packed_loading()
     block_swap = pytest.importorskip("unsloth_zoo.block_swap")
     if not hasattr(block_swap, "host_offload_budget_bytes"):
-        pytest.skip("this unsloth_zoo plans without a host RAM budget")
+        pytest.skip(
+            reason = "this unsloth_zoo has no host_offload_budget_bytes (needs unsloth-zoo#3314)"
+        )
     from transformers import AutoConfig
     from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_block_swap
 
