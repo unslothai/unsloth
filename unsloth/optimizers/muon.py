@@ -159,8 +159,8 @@ def _capturing(device):
 
 
 def _half_gram_transformed():
-    """True under a transform the raw launch would bypass: forward AD, TorchScript tracing, functorch (vmap /
-    grad), or CUDA autocast (cuBLAS casts every Newton-Schulz matmul there; the kernel would keep bf16)."""
+    """Forward AD, TorchScript tracing, functorch: blind to the raw launch. CUDA autocast: cuBLAS casts every
+    matmul there, the kernel would keep bf16."""
     if getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0:
         return True
     tracing = getattr(torch._C, "_get_tracing_state", None)
@@ -211,9 +211,8 @@ def _use_half_gram(Y, dtype):
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
-    """None (box[0] handed back, kernel off for this process) if it cannot compile, tune or launch in its first
-    iteration. Out of memory there (a cold autotune allocates a 256 MiB cache flush) also hands the input back
-    for cuBLAS, which never needed that memory; out of memory after the input is consumed propagates."""
+    """None (box[0] handed back, kernel off for this process) if its first iteration fails, out of memory
+    included (a cold autotune allocates a 256 MiB flush cuBLAS never needs); later out of memory propagates."""
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
     except torch.cuda.OutOfMemoryError as exc:
