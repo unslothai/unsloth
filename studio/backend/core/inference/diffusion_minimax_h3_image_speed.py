@@ -360,10 +360,10 @@ def _install(
         logger.info(
             "diffusion.minimax_h3_image: INT8 attention is On but kept off: the strided attention processors it "
             "routes through are off (%s)",
-            f"{FP16_STRIDED_ENV}=0"
-            if fp16_contract and _enabled(STRIDED_ATTN_ENV)
-            else f"{STRIDED_ATTN_ENV}=0"
+            f"{STRIDED_ATTN_ENV}=0"
             if not _enabled(STRIDED_ATTN_ENV)
+            else f"{FP16_STRIDED_ENV}=0"
+            if not strided
             else "no H3 attention module took them",
         )
     if not compile_enabled():
