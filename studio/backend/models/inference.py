@@ -2804,7 +2804,10 @@ class ImageUrl(BaseModel):
         stripped = value.strip()
         head = stripped[:64]
         if _BARE_BASE64_HEAD.fullmatch(head):
-            return f"data:{_sniff_bare_base64_mime(head)};base64,{stripped}"
+            # Decoders use plain b64decode, which drops "-"/"_" and needs padding.
+            payload = "".join(stripped.split()).translate(str.maketrans("-_", "+/"))
+            payload += "=" * (-len(payload) % 4)
+            return f"data:{_sniff_bare_base64_mime(head)};base64,{payload}"
         return value
 
 
