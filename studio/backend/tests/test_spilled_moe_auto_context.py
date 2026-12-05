@@ -581,6 +581,10 @@ def test_the_raise_is_priced_at_the_loads_own_context(
 
 def _spilled_qwen4(tmp_path, **load_kwargs):
     """_spilled_moe named Qwen4, so the any-spill cache and the spilled MTP floor apply."""
+    return _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF", **load_kwargs)
+
+
+def _spilled_arch(tmp_path, arch, model_identifier, **load_kwargs):
     backend, gguf = placement._moe_backend(
         tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = True
     )
@@ -588,12 +592,12 @@ def _spilled_qwen4(tmp_path, **load_kwargs):
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
     backend._available_system_memory_mib = lambda: 64 * 1024
-    backend._gguf_tensor_scan = lambda _path: ("qwen4exp", dict(_TABLE_TENSORS), int(20 * GIB))
+    backend._gguf_tensor_scan = lambda _path: (arch, dict(_TABLE_TENSORS), int(20 * GIB))
     caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
     caps.update(placement._CACHE_CAPS_ON)
     backend.probe_server_capabilities = lambda _binary = None: caps
     cmd = placement._launch(
-        backend, gguf, model_identifier = "unsloth/Qwen4-GGUF", n_ctx = 0, **load_kwargs
+        backend, gguf, model_identifier = model_identifier, n_ctx = 0, **load_kwargs
     )["cmd"]
     return backend, cmd
 
@@ -682,3 +686,32 @@ def test_the_expert_cache_pins_only_the_experts_the_fit_leaves_on_the_cpu():
     assert host(20 * GIB, -1.0) == 0
     assert host(20 * GIB, None) == 20 * GIB
     assert host(0, 8 * GIB) == 0
+
+
+@pytest.mark.parametrize(
+    "arch, ident, pins",
+    [
+        ("gemma4", "unsloth/gemma-4-26B-A4B-it-GGUF", True),
+        ("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", False),
+    ],
+    ids = ["gemma4_pins", "unmeasured_stays_mmap"],
+)
+def test_measured_families_pin_for_the_expert_cache(
+    tmp_path, _moe_cache_host, monkeypatch, arch, ident, pins
+):
+    # A spilled gemma-4 left memory-mapped thrashes the page cache on a 12 GB card (4.4 to 6.9 tok/s
+    # against 56.5 pinned with the cache): like Qwen4 it is pinned for the expert cache when only the
+    # default prompt cache keeps the plain pin out. A family not measured keeps its plan.
+    limit = 2 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, fit_kwargs, growth_bytes, *, announce = True: growth_bytes <= limit,
+    )
+    backend, cmd = _spilled_arch(tmp_path, arch, ident)
+    if pins:
+        assert placement._has_moe_cache(cmd), cmd
+        assert _flag(cmd, "--load-mode") == "none", cmd
+    else:
+        assert _flag(cmd, "--load-mode") != "none", cmd
+    assert backend._moe_pins_for_cache(None) is pins

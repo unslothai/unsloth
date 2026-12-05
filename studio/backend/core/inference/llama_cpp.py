@@ -8227,6 +8227,8 @@ def _moe_resident_expert_share(
 # Qwen4 takes the cache whenever routed experts spill, below the band too. Other qwen4exp models (Flash-Next)
 # keep the band, so the model is told apart by name (_is_qwen4_family).
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
+# Beyond Qwen4, archs whose spilled loads pin for the expert cache (measured, see _moe_pins_for_cache).
+_MOE_PIN_FOR_CACHE_ARCHS = frozenset({"gemma4"})
 # Draft depth for the same models when their experts spill: one drafted token gains, two lose.
 _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
@@ -20215,6 +20217,21 @@ class LlamaCppBackend:
                 *(getattr(self, "_gguf_general_names", None) or ()),
             ),
         )
+
+    def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
+        """Whether a spilled load may be pinned only for the expert cache, pricing just the
+        experts the fit leaves on the CPU: Qwen4 (any spill) and gemma4, both measured. On a
+        12 GB RTX 3060 a memory-mapped spilled gemma-4-26B decoded 4.4 to 6.9 tok/s (page cache
+        thrash) against 56.5 pinned with the expert cache and MTP."""
+        if self._moe_cache_on_any_spill(model_path):
+            return True
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        return arch in _MOE_PIN_FOR_CACHE_ARCHS
 
     def _spilled_mtp_scratch_mib(
         self,
@@ -32955,8 +32972,8 @@ class LlamaCppBackend:
                         # The fitted layers keep their experts on the GPU: the cache serves, and the host pins, only
                         # the experts the fit left on the CPU (the shortfall), not every routed expert.
                         _moe_host_short = None
-                        # Qwen4 only for now: the other cache models' plans stay as measured.
-                        if self._moe_cache_on_any_spill(model_path):
+                        # Measured families only: the other cache models' plans stay as measured.
+                        if self._moe_pins_for_cache(model_path):
                             try:
                                 _moe_host_short = _fitter_vram_shortfall()
                             except Exception as e:
@@ -33028,7 +33045,7 @@ class LlamaCppBackend:
                                 _fit_load_mode, load_mode, _fit_extras, _fit_env
                             )
                             and _pin_refused
-                            and self._moe_cache_on_any_spill(model_path)
+                            and self._moe_pins_for_cache(model_path)
                             and self._pinned_load_mode_keeps(
                                 _pin_for_cache_kwargs := {
                                     **_fit_load_mode_kwargs,
