@@ -5026,6 +5026,10 @@ export const cs = {
       ggufInt8Base: "Základ GGUF v int8",
       ggufInt8BaseTooltip: "LoRA nad souborem GGUF: zmrazené základní váhy běží v int8 pro rychlejší trénink. Zabírá zhruba 1 bajt VRAM navíc na váhu. Auto ho zapne tam, kde bylo naměřeno zrychlení a kopie se vejde do volné VRAM.",
       ggufInt8On: "Zapnuto",
+      offloadOptimizerState: "Odložit stav optimalizátoru",
+      offloadOptimizerStateTooltip: "Uchovává stav optimalizátoru v systémové RAM a v každém kroku jej streamuje na GPU. Uvolní většinu VRAM optimalizátoru, což pomáhá hlavně při plném doladění. Spotřebuje více systémové RAM a každý krok mírně zpomalí.",
+      asyncCheckpoint: "Ukládat checkpointy na pozadí",
+      asyncCheckpointTooltip: "Zapisuje checkpointy na pozadí, zatímco trénink pokračuje, takže každé uložení trénink pozastaví jen krátce. Spotřebuje další systémovou RAM na kopii. Běhy FSDP2, tensor, pipeline a expert parallel ukládají běžně a toto nastavení odmítnou.",
       offloadCount: "Počet",
       offloadVramBudget: "Rozpočet VRAM (GiB)",
       offloadVramBudgetTooltip:

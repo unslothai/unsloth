@@ -1719,6 +1719,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setGradientCheckpointing: (gradientCheckpointing) =>
           setUserEdit({ gradientCheckpointing }),
         setGgufInt8Base: (ggufInt8Base) => setUserEdit({ ggufInt8Base }),
+        setOffloadOptimizerState: (offloadOptimizerState) =>
+          setUserEdit({ offloadOptimizerState }),
+        setAsyncCheckpoint: (asyncCheckpoint) => setUserEdit({ asyncCheckpoint }),
         setOffloadLayers: (offloadLayers) => setUserEdit({ offloadLayers }),
         setOffloadVramGb: (offloadVramGb) => setUserEdit({ offloadVramGb }),
         setOffloadVramGbForDevice: (gpuIndex, value) =>

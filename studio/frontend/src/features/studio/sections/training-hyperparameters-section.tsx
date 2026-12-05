@@ -24,7 +24,11 @@ import {
   MLX_OPTIMIZER_OPTIONS,
   OPTIMIZER_OPTIONS,
 } from "@/config/training";
-import { useTrainingConfigStore } from "@/features/training";
+import {
+  trainerHooksSupported,
+  useTrainingConfigStore,
+} from "@/features/training";
+import { useSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -99,6 +103,8 @@ export function TrainingHyperparametersSection({
 }): ReactElement {
   const t = useT();
   const platformDeviceType = usePlatformStore((state) => state.deviceType);
+  const cpuTrainingHost = usePlatformStore((state) => state.isCpuTrainingHost());
+  const system = useSystemInfo();
   const store = useTrainingConfigStore(
     useShallow((state) => ({
       epochs: state.epochs,
@@ -112,6 +118,7 @@ export function TrainingHyperparametersSection({
       warmupSteps: state.warmupSteps,
       saveSteps: state.saveSteps,
       saveTotalLimit: state.saveTotalLimit,
+      asyncCheckpoint: state.asyncCheckpoint,
       evalSteps: state.evalSteps,
       earlyStoppingPatience: state.earlyStoppingPatience,
       randomSeed: state.randomSeed,
@@ -124,6 +131,7 @@ export function TrainingHyperparametersSection({
       setEpochs: state.setEpochs,
       setSaveSteps: state.setSaveSteps,
       setSaveTotalLimit: state.setSaveTotalLimit,
+      setAsyncCheckpoint: state.setAsyncCheckpoint,
       setEvalSteps: state.setEvalSteps,
       setEarlyStoppingPatience: state.setEarlyStoppingPatience,
       setRandomSeed: state.setRandomSeed,
@@ -140,6 +148,12 @@ export function TrainingHyperparametersSection({
   );
   const checkpointToggleId = useId();
   const checkpointLimitId = useId();
+  const asyncCheckpointId = useId();
+  // Background writes only matter when checkpoints are saved; MLX and CPU runs never use them.
+  const showAsyncCheckpoint =
+    store.saveSteps > 0 &&
+    platformDeviceType !== "mac" &&
+    trainerHooksSupported(system, cpuTrainingHost);
   const limitsCheckpoints = store.saveTotalLimit > 0;
   const isMac = platformDeviceType === "mac";
   const optimizerOptions = isMac ? MLX_OPTIMIZER_OPTIONS : OPTIMIZER_OPTIONS;
@@ -440,6 +454,22 @@ export function TrainingHyperparametersSection({
                       }}
                       onBlur={() => setCheckpointLimitDraft(null)}
                       className="w-28 font-mono"
+                    />
+                  </ParamsRow>
+                )}
+                {showAsyncCheckpoint && (
+                  <ParamsRow
+                    label={t("studio.params.asyncCheckpoint")}
+                    htmlFor={asyncCheckpointId}
+                    tooltip={t("studio.params.asyncCheckpointTooltip")}
+                  >
+                    <Switch
+                      id={asyncCheckpointId}
+                      data-testid="async-checkpoint"
+                      checked={store.asyncCheckpoint}
+                      onCheckedChange={(checked) =>
+                        store.setAsyncCheckpoint(checked)
+                      }
                     />
                   </ParamsRow>
                 )}

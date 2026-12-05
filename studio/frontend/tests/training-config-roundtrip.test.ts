@@ -271,3 +271,20 @@ test("saving and reloading a config keeps the GGUF int8 base choice", () => {
   importConfig("training:\n  gguf_int8_base: OFF\n");
   assert.equal(useTrainingConfigStore.getState().ggufInt8Base, "off");
 });
+
+test("saving and reloading a config keeps optimizer state offload and background checkpoint saves", () => {
+  seedTunedModelDefaults();
+  useTrainingConfigStore.setState({ offloadOptimizerState: true, asyncCheckpoint: true });
+  const saved = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+  useTrainingConfigStore.setState({ offloadOptimizerState: false, asyncCheckpoint: false });
+  importConfig(saved);
+  assert.equal(useTrainingConfigStore.getState().offloadOptimizerState, true);
+  assert.equal(useTrainingConfigStore.getState().asyncCheckpoint, true);
+
+  importConfig("training:\n  offload_optimizer_state: maybe\n  async_checkpoint: 1\n");
+  assert.equal(useTrainingConfigStore.getState().offloadOptimizerState, true);
+  assert.equal(useTrainingConfigStore.getState().asyncCheckpoint, true);
+  importConfig("training:\n  offload_optimizer_state: false\n  async_checkpoint: false\n");
+  assert.equal(useTrainingConfigStore.getState().offloadOptimizerState, false);
+  assert.equal(useTrainingConfigStore.getState().asyncCheckpoint, false);
+});

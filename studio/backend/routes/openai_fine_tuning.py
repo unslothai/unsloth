@@ -705,6 +705,8 @@ def _batchable(request: TrainingStartRequest) -> bool:
         )
         and request.lr_scheduler_type != "reduce_lr_on_plateau"
         and not request.offload_layers
+        # Solo runs, where Unsloth's Trainer hooks read these.
+        and not (request.offload_optimizer_state or request.async_checkpoint)
         and not (
             request.is_dataset_image
             or request.is_dataset_audio

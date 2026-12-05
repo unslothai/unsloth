@@ -149,6 +149,10 @@ export interface TrainingConfigState {
   trainingToggleChoices: { packing?: boolean; trainOnCompletions?: boolean };
   gradientCheckpointing: GradientCheckpointing;
   ggufInt8Base: GgufInt8Base;
+  /** UNSLOTH_OFFLOAD_OPTIMIZER_STATE in the training worker. */
+  offloadOptimizerState: boolean;
+  /** UNSLOTH_ASYNC_CHECKPOINT in the training worker; only applies when saveSteps saves checkpoints. */
+  asyncCheckpoint: boolean;
   offloadLayers: OffloadLayers;
   offloadVramGb: number | null;
   /** Per-GPU budget in GiB keyed by the GPU index /api/system reports; used when several GPUs are visible. */
@@ -305,6 +309,8 @@ export interface TrainingConfigActions {
   setTrainOnCompletions: (value: boolean) => void;
   setGradientCheckpointing: (value: GradientCheckpointing) => void;
   setGgufInt8Base: (value: GgufInt8Base) => void;
+  setOffloadOptimizerState: (value: boolean) => void;
+  setAsyncCheckpoint: (value: boolean) => void;
   setOffloadLayers: (value: OffloadLayers) => void;
   setOffloadVramGb: (value: number | null) => void;
   setOffloadVramGbForDevice: (gpuIndex: number, value: number | null) => void;

@@ -2147,6 +2147,7 @@ async def _prepare_training_request(request: TrainingStartRequest, via_api_key: 
                 status_code = 400,
                 detail = "Drafter training is not available on Apple Silicon (MLX) yet.",
             )
+    _refuse_unsupported_training_env_toggles(request)
     from core.training.token_preview import stop_token_preview_worker
 
     # The run needs the host RAM more than the preview needs to stay warm; reaped off the request path.
@@ -2158,6 +2159,52 @@ async def _prepare_training_request(request: TrainingStartRequest, via_api_key: 
         if not directory or not Path(directory).is_absolute():
             request.tensorboard_dir = str(tensorboard_root() / (directory or ""))
         validate_job_paths(request.model_dump())
+
+
+def _refuse_unsupported_training_env_toggles(request: TrainingStartRequest) -> None:
+    """MLX and CPU training never run Unsloth's Trainer hooks, so these would be accepted and ignored."""
+    if not (request.offload_optimizer_state or request.async_checkpoint):
+        return
+    from core.training.training import should_use_mlx_training_backend
+    from utils.hardware import hardware as _hw
+
+    if should_use_mlx_training_backend():
+        where = "Apple Silicon (MLX)"
+    elif getattr(_hw.DEVICE, "value", None) == "cpu":
+        where = "CPU-only training"
+    else:
+        return
+    names = [
+        label
+        for flag, label in (
+            (request.offload_optimizer_state, "offload_optimizer_state"),
+            (request.async_checkpoint, "async_checkpoint"),
+        )
+        if flag
+    ]
+    raise HTTPException(
+        status_code = 400,
+        detail = f"{' and '.join(names)} {'is' if len(names) == 1 else 'are'} not available on {where}.",
+    )
+
+
+# Core's background checkpoint writer (unsloth/models/_async_checkpoint.py _sharded) saves these layouts synchronously.
+_SYNC_CHECKPOINT_AXES = ("tp", "pp", "ep")
+
+
+def _plan_saves_synchronously(plan: Optional[dict]) -> bool:
+    if not plan or int(plan.get("world_size") or 1) <= 1:
+        return False
+    if plan.get("mode") in ("fsdp2", "tp", "pp", "ep"):
+        return True
+    for part in str(plan.get("spec") or "").replace(";", ",").split(","):
+        key, _, value = part.strip().partition("=")
+        key = key.strip().lower()
+        if key in ("fsdp", "fsdp2") and value.strip() not in ("0", "false"):
+            return True
+        if key in _SYNC_CHECKPOINT_AXES and value.strip().isdigit() and int(value) > 1:
+            return True
+    return False
 
 
 @dataclass
@@ -2431,6 +2478,8 @@ async def _admit_training_request(
         "offload_vram_gb_per_device": request.offload_vram_gb_per_device,
         "prefetch_depth": request.prefetch_depth,
         "gguf_int8_base": request.gguf_int8_base,
+        "offload_optimizer_state": request.offload_optimizer_state,
+        "async_checkpoint": request.async_checkpoint,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
@@ -2525,6 +2574,20 @@ async def _admit_training_request(
 
     if request.parallel_mode is not None or request.parallel_spec:
         await _plan_parallel_training(request, training_kwargs, hf_token)
+    if request.async_checkpoint and _plan_saves_synchronously(training_kwargs.get("parallel")):
+        plan = training_kwargs["parallel"]
+        raise HTTPException(
+            status_code = 400,
+            detail = {
+                "code": "async_checkpoint_parallel",
+                "mode": plan.get("mode"),
+                "message": (
+                    f"Background checkpoint writes do not apply to {plan.get('mode')} runs: Unsloth saves sharded "
+                    "checkpoints synchronously."
+                ),
+                "alternative": 'turn off background checkpoint writes, or use parallel_mode "ddp" or "single"',
+            },
+        )
 
     return _AdmittedTrainingRequest(
         training_kwargs = training_kwargs,

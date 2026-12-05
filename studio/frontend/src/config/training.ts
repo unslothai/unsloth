@@ -185,6 +185,8 @@ export const DEFAULT_HYPERPARAMS = {
   trainOnCompletions: true,
   gradientCheckpointing: "unsloth" as const,
   ggufInt8Base: "auto" as GgufInt8Base,
+  offloadOptimizerState: false,
+  asyncCheckpoint: false,
   offloadLayers: 0 as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,

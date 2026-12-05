@@ -91,6 +91,17 @@ export function offloadHardwareSupported(
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
 }
 
+/** Whether Unsloth's Trainer hooks run here (UNSLOTH_ASYNC_CHECKPOINT): not under MLX or on a CPU-only
+ * host. True until `/api/system` answers; the backend refuses the same cases itself. */
+export function trainerHooksSupported(
+  system: Pick<SystemInfoResponse, "status" | "device_backend"> | null | undefined,
+  cpuTrainingHost = false,
+): boolean {
+  if (cpuTrainingHost) return false;
+  if (!system || system.status !== "ready") return true;
+  return system.device_backend !== "mlx" && system.device_backend !== "cpu";
+}
+
 /** The offload fields, sent off wherever the controls are hidden. `gpuIndices` are the GPUs
  * training can see; with more than one, the budget goes out per card. */
 export function offloadPayload(
@@ -296,6 +307,13 @@ export function buildTrainingStartPayload(
     target_modules: adapterMethod ? config.targetModules : [],
     gradient_checkpointing: config.gradientCheckpointing,
     gguf_int8_base: config.ggufInt8Base,
+    // Sent off wherever the controls are hidden. Optimizer state offload needs a card with its own VRAM.
+    offload_optimizer_state:
+      config.offloadOptimizerState && offloadHardwareSupported(system),
+    async_checkpoint:
+      config.asyncCheckpoint &&
+      config.saveSteps > 0 &&
+      trainerHooksSupported(system, cpuTrainingHost),
     ...offloadPayload(config, trainingGpuIndices(system?.gpu), system),
     use_rslora: loraVariants && config.loraVariant === "rslora",
     use_loftq: loraVariants && config.loraVariant === "loftq",
