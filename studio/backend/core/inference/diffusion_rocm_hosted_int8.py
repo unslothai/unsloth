@@ -85,6 +85,28 @@ def rocm_convrot_source(source: Any) -> Any:
         return None
 
 
+def rocm_native_read_scope(target: Any, scheme: Optional[str]) -> Any:
+    """``native_convrot_read`` for an int8 seed on a ROCm card (no torchao dense path: the hosted file is read by the
+    native reader), inactive for every other target or scheme. Never raises."""
+    from .diffusion_prequant import native_convrot_read
+
+    try:
+        from .diffusion_transformer_quant import (
+            TQ_INT8,
+            dense_transformer_supported,
+            normalize_transformer_quant,
+        )
+        active = (
+            target is not None
+            and getattr(target, "device", None) == "cuda"
+            and normalize_transformer_quant(scheme) == TQ_INT8
+            and not dense_transformer_supported(target)
+        )
+    except Exception:  # noqa: BLE001 - unanswerable keeps the torchao answer
+        active = False
+    return native_convrot_read(active)
+
+
 def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: Any) -> Optional[str]:
     """Reason an explicit int8 request on this ROCm RDNA card reads the hosted ConvRot DiT as native
     W8A8, else None; callers still need a resident compiling-tier pipeline. Never raises."""
@@ -157,14 +179,17 @@ def load_rocm_hosted_transformer(
                     getattr(source, "location", None),
                 )
             return None
-        path = _resolve_checkpoint_path(
-            convrot,
-            hf_token,
-            cache_dir,
-            local_files_only = local_files_only,
-            scheme = TQ_INT8,
-            logger = logger,
-        )
+        from .diffusion_prequant import native_convrot_read
+
+        with native_convrot_read():
+            path = _resolve_checkpoint_path(
+                convrot,
+                hf_token,
+                cache_dir,
+                local_files_only = local_files_only,
+                scheme = TQ_INT8,
+                logger = logger,
+            )
         base_name = os.path.basename(str(path or "")).lower()
         if not _is_convrot_safetensors(base_name):
             if path is not None and logger is not None:
