@@ -22,7 +22,7 @@ def _load():
     name = "_test_muon_half_gram_muon"
     spec = importlib.util.spec_from_file_location(name, os.path.join(_OPT, "muon.py"))
     module = importlib.util.module_from_spec(spec)
-    # Registered: Dynamo on torch < 2.14 looks the module of a compiled function up by name.
+    # Registered like an import: torch.compile resolves a traced function's globals through sys.modules.
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
