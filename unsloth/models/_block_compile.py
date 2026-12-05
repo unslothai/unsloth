@@ -6,6 +6,7 @@ MLP/MoE, norms, LoRA, NF4); UNSLOTH_BLOCK_COMPILE=0 or UNSLOTH_COMPILE_DISABLE t
 
 import contextlib
 import functools
+import importlib
 import inspect
 import os
 import re
@@ -1899,8 +1900,8 @@ def _region_recompile_limit(kinds):
 
 # gpt-oss flex masks in attn recompile per length; DeepSeek-V4.1 Inductor fails on torch 2.14.
 _SKIP = {"GptOssDecoderLayer", "DeepseekV41DecoderLayer"}
-# Compiled block recompute under Unsloth GC saves tensors out of forward order (CheckpointError).
-_SKIP_UNLESS_FORCED = {"Qwen4MoeTextDecoderLayer"}
+# Classes left eager unless UNSLOTH_BLOCK_COMPILE=1.
+_SKIP_UNLESS_FORCED = set()
 
 
 def _enabled():
@@ -4184,7 +4185,7 @@ def _experts_outside(
     mode = os.environ.get("UNSLOTH_BLOCK_MOE", "auto")
     if mode == "inside":
         return
-    for _, module in layer.named_modules():
+    for name, module in layer.named_modules():
         if getattr(module, "_unsloth_block_outside", False):
             continue
         experts = _experts_of(module)
@@ -4209,6 +4210,55 @@ def _experts_outside(
         module.forward = torch.compiler.disable(module.forward)
         for inner in module.modules():
             inner._unsloth_block_outside = True
+        _mark_outside_block(layer, name)
+
+
+# Layers of a class share Dynamo's cache. An outside-experts entry breaks at the layer's child holding them and
+# guards only its type, so an inside layer's GC recompute could run it (CheckpointError, #21369): that child
+# gets its own subclass, which the type guards tell apart.
+_OUTSIDE_BLOCK_CLASSES = {}
+_OUTSIDE_PREFIX = "_ExpertsOutside_"
+
+
+def _outside_block_class(cls):
+    sub = _OUTSIDE_BLOCK_CLASSES.get(cls)
+    if sub is None:
+        # Reversible qualname: module __getattr__ rebuilds it on unpickle in a fresh process.
+        qualname = _OUTSIDE_PREFIX + f"{cls.__module__}:{cls.__qualname__}".replace(
+            ".", "_x2E_"
+        ).replace(":", "_x3A_")
+        sub = type(
+            cls.__name__,
+            (cls,),
+            {"__module__": __name__, "__qualname__": qualname, "_unsloth_outside_of": cls},
+        )
+        globals()[qualname] = sub
+        _OUTSIDE_BLOCK_CLASSES[cls] = sub
+    return sub
+
+
+def __getattr__(name):
+    if name.startswith(_OUTSIDE_PREFIX):
+        encoded = name[len(_OUTSIDE_PREFIX) :].replace("_x2E_", ".")
+        module_name, _, qualname = encoded.partition("_x3A_")
+        try:
+            cls = importlib.import_module(module_name)
+            for part in qualname.split("."):
+                cls = getattr(cls, part)
+        except Exception as error:
+            raise AttributeError(name) from error
+        if isinstance(cls, type):
+            return _outside_block_class(cls)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _mark_outside_block(layer, experts_name):
+    child = layer._modules.get(experts_name.split(".", 1)[0]) if experts_name else None
+    if child is None:
+        return
+    cls = type(child)
+    if "_unsloth_outside_of" not in cls.__dict__:
+        child.__class__ = _outside_block_class(cls)
 
 
 def _experts_may_move(layer):

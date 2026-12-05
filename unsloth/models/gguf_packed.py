@@ -476,7 +476,9 @@ def _shared_eligible(module):
     if packed is None or packed.dim() != 2 or not packed.is_contiguous():
         return False
     # What _shared_graph_args needs at run time: CUDA residency, the logical row count, the SymInt ops if routed.
-    if not packed.is_cuda or packed.shape[0] != module.out_features:
+    chunk = getattr(packed, _FSDP2_PRELOAD, None)
+    rows = packed.shape[0] if chunk is None else chunk["shape"][0]
+    if not packed.is_cuda or rows != module.out_features:
         return False
     routed = _gguf_route(packed) or module._buffers.get("input_permutation") is not None
     if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
@@ -828,12 +830,36 @@ class UnslothGGUFLinear(nn.Linear):
             _set_type_tag(self)
         return result
 
-    def _load_from_state_dict(self, *args, **kwargs):
-        had_codes = self.__dict__.pop("_unsloth_gguf_int8_codes", None) is not None
-        result = super()._load_from_state_dict(*args, **kwargs)
-        if had_codes and _gguf_int8_wanted(self):
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        codes = self.__dict__.get("_unsloth_gguf_int8_codes")
+        before = self._parameters.get("weight_packed")
+        version = _packed_version(before)
+        result = super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+        if codes is None:
+            return result
+        after = self._parameters.get("weight_packed")
+        # An adapter-only load (PEFT) leaves the packed base as it was: the codes still hold. Inference tensors
+        # have no version counter, so only an absent key proves that for them.
+        if prefix + "weight_packed" not in state_dict or (
+            after is before and version is not None and _packed_version(after) == version
+        ):
+            return result
+        self.__dict__.pop("_unsloth_gguf_int8_codes", None)
+        self.__dict__.pop("_unsloth_packed_state", None)
+        if after is None or _gguf_int8_refusal(self) is not None:
+            # assign = True with a CPU / meta tensor, or a shape the kernels refuse: the packed path from here.
+            self.__dict__["_unsloth_gguf_int8_ok"] = False
+            return result
+        if _gguf_int8_wanted(self):
             # Compiled layers only read prepared codes: requantize the reloaded weight now, in eager code.
-            self.mxfp4_quant_state()._codes()
+            try:
+                self.mxfp4_quant_state()._codes()
+            except torch.cuda.OutOfMemoryError:
+                _drop_gguf_int8([self])
+                torch.cuda.empty_cache()
+                print(
+                    "Unsloth: no GPU memory to requantize a reloaded GGUF LoRA base to int8: it runs packed."
+                )
         return result
 
     def extra_repr(self):
@@ -922,22 +948,125 @@ class GgufPackedState:
         return y
 
 
-# UNSLOTH_GGUF_LORA_INT8=1: LoRA on a packed GGUF base runs the frozen base GEMMs (forward and input gradient) on
-# the rotated int8 kernels of kernels/int8_lora.py. Each layer's weight is decoded once and requantized to int8 on
-# its GPU (+1 byte per weight next to the packed blocks); calls under the int8 row floor, other dtypes, permuted
-# inputs and traced code keep the packed path.
-_GGUF_LORA_INT8 = os.environ.get("UNSLOTH_GGUF_LORA_INT8", "0").strip().lower() in (
-    "1",
-    "true",
-    "yes",
-    "on",
-)
+# LoRA on a packed GGUF base can run the frozen base GEMMs on the rotated int8 kernels of kernels/int8_lora.py
+# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, "1" = any
+# GPU that runs the kernels, "0" = never.
+def _gguf_int8_mode(value):
+    """(may run int8, automatic); anything unrecognised is off."""
+    value = (value or "auto").strip().lower()
+    if value == "auto":
+        return True, True
+    return value in ("1", "true", "yes", "on"), False
+
+
+_GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
+# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86).
+_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False}
+
+
+def _gguf_int8_auto_class_ok(device):
+    try:
+        capability = tuple(torch.cuda.get_device_capability(device))
+    except Exception:
+        return False
+    any_card = _GGUF_INT8_AUTO_CAPS.get(capability)
+    if any_card is None:
+        return False
+    if any_card:
+        return True
+    try:
+        from .float8_training import _is_geforce
+        return bool(_is_geforce(torch.device(device).index or 0))
+    except Exception:
+        return False
+
+
+def _gguf_int8_live_mode():
+    """(may run int8, automatic), read when preparing: a UNSLOTH_GGUF_LORA_INT8 set after import counts."""
+    value = os.environ.get("UNSLOTH_GGUF_LORA_INT8")
+    if value is None:
+        return _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO
+    return _gguf_int8_mode(value)
+
+
+def _gguf_int8_capped_total(device):
+    """The card's memory under torch.cuda.set_per_process_memory_fraction (Studio caps its training worker)."""
+    try:
+        total = torch.cuda.get_device_properties(device).total_memory
+    except Exception:
+        return 0
+    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+    try:
+        fraction = get_fraction(device) if get_fraction is not None else 1.0
+    except Exception:
+        fraction = 1.0
+    return int(total * min(fraction, 1.0))
+
+
+def _gguf_int8_usable_bytes(device):
+    """Bytes this process can still allocate on `device`, under its memory fraction; None if unknown."""
+    try:
+        from ._utils import usable_cuda_bytes
+        return usable_cuda_bytes(device)
+    except Exception:
+        pass
+    try:
+        return torch.cuda.mem_get_info(device)[0]
+    except Exception:
+        return None
+
+
+def _gguf_int8_auto_margin(device):
+    """Free memory auto keeps for activations beyond the codes."""
+    return max(4 << 30, _gguf_int8_capped_total(device) // 4)
+
+
+def _gguf_int8_fused_bases(model):
+    """ids of base Linears under Unsloth's fused LoRA kernels, the only int8 GEMM callers; None if unknown."""
+    try:
+        from . import llama as _llama
+    except Exception:
+        return None
+    groups = []
+    for module in model.modules():
+        if getattr(module, "apply_qkv", None) is _llama.apply_lora_qkv:
+            groups.append((module, ("q_proj", "k_proj", "v_proj")))
+        if getattr(module, "apply_o", None) is _llama.apply_lora_o:
+            groups.append((module, ("o_proj",)))
+        if _llama._fused_lora_mlp_slot(module) is not None:
+            groups.append((module, ("gate_proj", "up_proj", "down_proj")))
+    ids = set()
+    for module, names in groups:
+        for name in names:
+            proj = getattr(module, name, None)
+            base = getattr(proj, "base_layer", None)
+            if base is not None:
+                ids.add(id(base))
+    return ids
+
+
+def _packed_version(packed):
+    """The packed weight's version counter (None for none or an inference tensor, which has no counter)."""
+    if packed is None or packed.is_inference():
+        return None
+    return packed._version
+
+
+def drop_gguf_int8_codes(model):
+    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again)."""
+    for module in model.modules():
+        if (
+            "_unsloth_gguf_int8_ok" in module.__dict__
+            or "_unsloth_gguf_int8_codes" in module.__dict__
+        ):
+            module.__dict__.pop("_unsloth_gguf_int8_codes", None)
+            module.__dict__.pop("_unsloth_gguf_int8_ok", None)
+            module.__dict__.pop("_unsloth_packed_state", None)
 
 
 def _gguf_int8_wanted(module):
-    """Only layers prepare_gguf_int8 accepted (it checked the shape, device, block swap and free memory) run int8;
-    a device move or densify turns a layer off until it runs again. Read only, so safe under tracing."""
-    return _GGUF_LORA_INT8 and module.__dict__.get("_unsloth_gguf_int8_ok") is True
+    """Only layers prepare_gguf_int8 accepted run int8; read only, so safe under tracing."""
+    return module.__dict__.get("_unsloth_gguf_int8_ok") is True
 
 
 def _gguf_int8_refusal(module):
@@ -974,15 +1103,17 @@ _GGUF_INT8_VRAM_MARGIN = 1 << 30
 
 
 def prepare_gguf_int8(model):
-    """UNSLOTH_GGUF_LORA_INT8=1: quantize every eligible packed LoRA base once, eagerly (compiled layers only read
-    the codes). Skipped, with a message, when the codes do not fit in free GPU memory. Returns the layer count."""
-    if not _GGUF_LORA_INT8 or model is None:
+    """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes); skipped, with a
+    message, when the codes do not fit. Returns the layer count."""
+    enabled, auto = _gguf_int8_live_mode()
+    if not enabled or model is None:
         return 0
     try:
         from .float8_training import _block_swapped_modules
         swapped = _block_swapped_modules(model)
     except Exception:
         swapped = set()
+    fused = _gguf_int8_fused_bases(model)
     bases = []
     for module in model.modules():
         base = module._modules.get("base_layer")
@@ -991,13 +1122,27 @@ def prepare_gguf_int8(model):
             or base.__dict__.get("_unsloth_gguf_int8_ok") is not None
         ):
             continue
-        # A block-swapped layer's weight leaves the GPU between uses; int8 codes would stay there.
-        ok = id(base) not in swapped and _gguf_int8_refusal(base) is None
+        # Block-swapped weights leave the GPU between uses; the codes would stay.
+        ok = (
+            id(base) not in swapped
+            and (fused is None or id(base) in fused)
+            and _gguf_int8_refusal(base) is None
+        )
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
         if ok:
             bases.append(base)
     if not bases:
         return 0
+    if auto:
+        measured = []
+        for base in bases:
+            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device):
+                measured.append(base)
+            else:
+                base.__dict__["_unsloth_gguf_int8_ok"] = False
+        bases = measured
+        if not bases:
+            return 0
     need, peak = {}, {}
     for base in bases:
         out_features, in_features = base.shape
@@ -1008,16 +1153,21 @@ def prepare_gguf_int8(model):
         transient = in_features * (2 * out_features + 12 * min(out_features, 4096))
         peak[device] = max(peak.get(device, 0), transient)
     for device, nbytes in need.items():
-        try:
-            free = torch.cuda.mem_get_info(device)[0]
-        except Exception:
-            free = None
-        if free is None or free < nbytes + peak[device] + _GGUF_INT8_VRAM_MARGIN:
+        free = _gguf_int8_usable_bytes(device)
+        margin = _gguf_int8_auto_margin(device) if auto else _GGUF_INT8_VRAM_MARGIN
+        if free is None or free < nbytes + peak[device] + margin:
             have = "unknown" if free is None else f"{free / 2**30:.1f} GiB"
-            print(
-                f"Unsloth: UNSLOTH_GGUF_LORA_INT8=1 needs {nbytes / 2**30:.1f} GiB more on {device} for the int8 "
-                f"codes ({have} free): the packed GGUF base stays as is."
-            )
+            if auto:
+                print(
+                    f"Unsloth: the int8 GGUF LoRA base would need {nbytes / 2**30:.1f} GiB more on {device} and "
+                    f"{margin / 2**30:.0f} GiB left to train ({have} free): the packed GGUF base stays as is "
+                    "(UNSLOTH_GGUF_LORA_INT8=1 forces it)."
+                )
+            else:
+                print(
+                    f"Unsloth: UNSLOTH_GGUF_LORA_INT8=1 needs {nbytes / 2**30:.1f} GiB more on {device} for the "
+                    f"int8 codes ({have} free): the packed GGUF base stays as is."
+                )
             _drop_gguf_int8(bases)
             return 0
     try:
@@ -1027,14 +1177,20 @@ def prepare_gguf_int8(model):
         _drop_gguf_int8(bases)
         torch.cuda.empty_cache()
         print(
-            "Unsloth: UNSLOTH_GGUF_LORA_INT8=1 ran out of GPU memory quantizing the packed GGUF base: it stays "
+            "Unsloth: the int8 GGUF LoRA base ran out of GPU memory while quantizing: the packed GGUF base stays "
             "as is."
         )
         return 0
     total = sum(need.values())
-    print(
-        f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB)."
-    )
+    if auto:
+        print(
+            f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB) for "
+            "faster training. UNSLOTH_GGUF_LORA_INT8=0 keeps the packed path."
+        )
+    else:
+        print(
+            f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers (+{total / 2**30:.1f} GiB)."
+        )
     return len(bases)
 
 
@@ -1047,7 +1203,7 @@ def _drop_gguf_int8(bases):
 
 
 class GgufInt8PackedState(GgufPackedState):
-    """GgufPackedState whose frozen base GEMMs run as rotated int8 (UNSLOTH_GGUF_LORA_INT8=1). Same interface as
+    """GgufPackedState whose frozen base GEMMs run as rotated int8 (UNSLOTH_GGUF_LORA_INT8). Same interface as
     kernels.int8_lora.Int8LoRABaseState (`_unsloth_fp8_dgrad`: the fused LoRA kernels call lora_first / dgrad /
     dgrad_accum); anything the int8 kernels do not take falls back to the packed path."""
 
@@ -1067,7 +1223,7 @@ class GgufInt8PackedState(GgufPackedState):
         codes = self.module.__dict__.get("_unsloth_gguf_int8_codes")
         packed = self.packed
         if _compiling():
-            # Traced code only reads codes made in eager code (a reload or device move replaces / drops them).
+            # Identity only: an in-place write outside load_state_dict is seen only in eager calls.
             return None if codes is None or codes[0] is not packed else (codes[2], codes[3])
         # Inference tensors have no version counter: identity and device only.
         version = None if packed.is_inference() else packed._version
@@ -1095,7 +1251,8 @@ class GgufInt8PackedState(GgufPackedState):
         if not (
             (X.dtype is torch.float16 or (X.dtype is torch.bfloat16 and not self.fp16_only))
             and X.is_cuda
-            and X.numel() // max(X.shape[-1], 1) >= _int8_kernels()._MIN_ROWS
+            # Row floor eager only: traced, it would specialize the graph on the batch size.
+            and (_compiling() or X.numel() // max(X.shape[-1], 1) >= _int8_kernels()._MIN_ROWS)
         ):
             return False
         # make_fx / FakeTensor / vmap / forward AD keep the dispatched packed path (the int8 kernels read raw
@@ -1150,7 +1307,10 @@ class GgufInt8PackedState(GgufPackedState):
         if self._int8(dY):
             wq, ws = self._codes()
             return _int8_kernels().int8_lora_dgrad(dY, wq, ws, None, delta)
-        return delta.add_(super().matmul(dY, W.t()))
+        if _compiling():
+            return delta.add_(super().matmul(dY, W.t()))
+        # One addmm_, as the packed LoRA path rounds; dequantize(W.t()) takes a replay's kept weight.
+        return delta.addmm_(dY, self.dequantize(W.t(), dY.dtype).t())
 
     def dgrad(
         self,
@@ -3971,6 +4131,26 @@ def _gguf_packed_head():
     return gguf_packed_head
 
 
+# fsdp2_load._PRELOAD: a parameter native FSDP2 sharded loading holds as this rank's dim-0 chunk.
+_FSDP2_PRELOAD = "_unsloth_fsdp2_preload"
+
+
+def _packed_linear_of(weight, ggml_type, in_features, out_features, **kwargs):
+    """UnslothGGUFLinear over the blocks; a sharded row chunk stays the chunk (the module keeps the whole shape)."""
+    chunk = getattr(weight, _FSDP2_PRELOAD, None)
+    if chunk is None:
+        return UnslothGGUFLinear.from_packed(
+            weight.data, ggml_type, in_features, out_features, **kwargs
+        )
+    whole = torch.empty(tuple(chunk["shape"]), dtype = weight.dtype, device = "meta")
+    module = UnslothGGUFLinear.from_packed(whole, ggml_type, in_features, out_features, **kwargs)
+    packed = nn.Parameter(weight.data, requires_grad = False)
+    setattr(packed, _FSDP2_PRELOAD, chunk)
+    module.weight_packed = packed
+    _set_type_tag(module)
+    return module
+
+
 def convert_gguf_packed_model(model, dtype = None):
     """Swap transformers' GGUF modules for Unsloth's trainable ones, dequantize embeddings and lm_head, wrap expert
     stacks, and drop the (not trainable) quantizer. Returns a census dict."""
@@ -4066,8 +4246,8 @@ def convert_gguf_packed_model(model, dtype = None):
             bias = module.bias
             if bias is not None:
                 bias = nn.Parameter(bias.detach().to(dtype), requires_grad = False)
-            new = UnslothGGUFLinear.from_packed(
-                module.weight.data,
+            new = _packed_linear_of(
+                module.weight,
                 module.ggml_type,
                 in_features,
                 out_features,
@@ -4103,6 +4283,18 @@ def convert_gguf_packed_model(model, dtype = None):
                     packed_dtype = dtype,
                     packed_scales = None if scale is None else scale.to(param.device),
                 )
+                chunk = getattr(param, _FSDP2_PRELOAD, None)
+                if chunk is not None:
+                    # Logical shape stays the whole stack; shard_model makes the chunk this rank's shard.
+                    if scale is not None:
+                        raise RuntimeError(
+                            "Unsloth: native FSDP2 sharded loading cut a GGUF expert stack that has a weight "
+                            "scale; load it in full (UNSLOTH_FSDP2_GGUF_SHARDED_LOAD=0)."
+                        )
+                    new._original_shape = torch.Size(
+                        (chunk["shape"][0],) + tuple(new._original_shape)[1:]
+                    )
+                    setattr(new, _FSDP2_PRELOAD, chunk)
                 cut = cuts.get(param_name)
                 if cut is not None:
                     # This rank's experts only, read at load: the logical shape stays the whole stack (PEFT sizes

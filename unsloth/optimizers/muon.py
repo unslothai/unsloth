@@ -47,6 +47,107 @@ class _fp16_accumulation:
             torch.backends.cuda.matmul.allow_fp16_accumulation = self.restore
 
 
+# Half-Gram Newton-Schulz only on cards (by name) and bf16 short sides where it measured faster than cuBLAS; smaller
+# matrices were slower (A100 1024 rows 0.47x). UNSLOTH_MUON_HALF_GRAM=0 off, =force any CUDA card.
+_HALF_GRAM_MIN_ROWS = (("A100", 2048), ("L4", 2048))
+_HALF_GRAM_ENV = "UNSLOTH_MUON_HALF_GRAM"
+_HALF_GRAM_CALLS = {"triton": 0}
+_HALF_GRAM_BROKEN = []
+_HALF_GRAM_ROWS_BY_DEVICE = {}
+
+
+def _half_gram_kernel():
+    if _HALF_GRAM_BROKEN:
+        return None
+    try:
+        if __package__:
+            from . import muon_half_gram
+        else:  # loaded by path (tests): the sibling file by path too
+            import importlib.util
+            import sys
+
+            muon_half_gram = sys.modules.get("_unsloth_muon_half_gram")
+            if muon_half_gram is None:
+                path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "muon_half_gram.py")
+                spec = importlib.util.spec_from_file_location("_unsloth_muon_half_gram", path)
+                muon_half_gram = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(muon_half_gram)
+                sys.modules["_unsloth_muon_half_gram"] = muon_half_gram
+    except Exception as exc:  # no Triton: cuBLAS
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        return None
+    return muon_half_gram
+
+
+def _half_gram_rows(device):
+    """Smallest short side that takes the half-Gram on this card, or None (cuBLAS)."""
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    if index not in _HALF_GRAM_ROWS_BY_DEVICE:
+        words = torch.cuda.get_device_name(index).replace("-", " ").split()
+        _HALF_GRAM_ROWS_BY_DEVICE[index] = next(
+            (r for name, r in _HALF_GRAM_MIN_ROWS if name in words), None
+        )
+    return _HALF_GRAM_ROWS_BY_DEVICE[index]
+
+
+def _modes_active():
+    for name in ("_len_torch_function_stack", "_len_torch_dispatch_stack"):
+        length = getattr(torch._C, name, None)
+        if length is not None and length() > 0:
+            return True
+    return False
+
+
+def _on_cuda(Y):
+    return Y.device.type == "cuda"
+
+
+def _capturing(device):
+    with torch.cuda.device(device):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def _use_half_gram(Y, dtype):
+    """Y: wide (stack of) matrices. Untraceable checks come after _compiling(): no graph break."""
+    if dtype != torch.bfloat16 or _compiling():
+        return False
+    mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
+    if mode in ("0", "false", "no", "off"):
+        return False
+    # Raw Triton: plain CUDA tensors only, no torch function / dispatch modes, no autograd.
+    if type(Y) is not torch.Tensor or Y.dtype != torch.bfloat16 or not _on_cuda(Y):
+        return False
+    if (
+        torch.version.hip is not None
+        or _modes_active()
+        or (torch.is_grad_enabled() and Y.requires_grad)
+    ):
+        return False
+    if _capturing(Y.device):
+        return False  # autotuning cannot run inside a CUDA graph capture: cuBLAS there
+    if mode != "force":
+        rows = _half_gram_rows(Y.device)
+        if rows is None or Y.size(-2) < rows:
+            return False
+    return _half_gram_kernel() is not None
+
+
+def _half_gram_ns(box, ns_coefficients, ns_steps):
+    """None (box[0] handed back, kernel off for this process) if it cannot compile or launch; OOM propagates."""
+    try:
+        out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception as exc:
+        if not box:
+            raise  # failed after the first Gram: the input is gone, so no cuBLAS retry
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        print(f"Unsloth: Muon half-Gram kernel failed ({exc!r}); using cuBLAS from now on.")
+        return None
+    _HALF_GRAM_CALLS["triton"] += 1
+    return out
+
+
 def _zeropower_2d(
     grad,
     ns_coefficients,
@@ -72,6 +173,13 @@ def _zeropower_2d(
         if tall:
             ortho_grad = ortho_grad.T
         ortho_grad.div_(ortho_grad.norm().clamp(min = eps))
+        if _use_half_gram(ortho_grad, dtype):
+            box = [ortho_grad[None]]
+            del ortho_grad
+            out = _half_gram_ns(box, ns_coefficients, ns_steps)
+            if out is not None:
+                return out[0].T if tall else out[0]
+            ortho_grad = box.pop()[0]
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             gram_matrix = ortho_grad @ ortho_grad.T
@@ -120,6 +228,13 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
         Y = Y.half()
     if transpose:
         Y = Y.mT
+    if _use_half_gram(Y, dtype):
+        box = [Y]
+        del Y
+        out = _half_gram_ns(box, ns_coefficients, ns_steps)
+        if out is not None:
+            return out.mT if transpose else out
+        Y = box.pop()
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
@@ -518,8 +633,32 @@ class UnslothMuon(torch.optim.Optimizer):
 
     def _load(self, state_dict):
         routes = [group.get("use_muon", False) for group in self.param_groups]
+        # torch would widen the int8 codes to the weight dtype, so they are trimmed from its load (hooks run around it).
+        names = ("_optimizer_load_state_dict_pre_hooks", "_optimizer_load_state_dict_post_hooks")
+        hooks = {name: self.__dict__.get(name) for name in names}
+        state_dict = state_dict.copy()
+        for hook in list((hooks[names[0]] or {}).values()):
+            result = hook(self, state_dict)
+            if result is not None:
+                state_dict = result
         saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
-        super().load_state_dict(state_dict)
+        ids = set(saved_ids)
+        trimmed = dict(state_dict)
+        trimmed["state"] = {
+            i: {k: v for k, v in s.items() if k not in _Q8_KEYS}
+            if i in ids and isinstance(s, dict)
+            else s
+            for i, s in state_dict["state"].items()
+        }
+        for name, found in hooks.items():
+            if found:
+                setattr(self, name, type(found)())
+        try:
+            super().load_state_dict(trimmed)
+        finally:
+            for name, found in hooks.items():
+                if found:
+                    setattr(self, name, found)
         # torch casts moments to the weight dtype; CPU SR weights take the saved float32 ones back (bf16 freezes).
         sr = self.__dict__.get("_unsloth_sr_muon")
         params = [p for group in self.param_groups for p in group["params"]]
@@ -541,7 +680,8 @@ class UnslothMuon(torch.optim.Optimizer):
             saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
             for key in _Q8_KEYS:
                 value = saved.get(key)
-                if torch.is_tensor(value) and torch.is_tensor(state.get(key)):
+                if torch.is_tensor(value):
+                    state = self.state[p]
                     # Via torch's state policy (offload may move it); a saved-dtype stand-in keeps codes int8.
                     policy = torch.optim.Optimizer._process_value_according_to_param_policy
                     stand_in = torch.empty(0, dtype = value.dtype, device = p.device)
@@ -554,6 +694,8 @@ class UnslothMuon(torch.optim.Optimizer):
             use_muon = bool(group.setdefault("use_muon", use_muon))
             for key, value in defaults[use_muon].items():
                 group.setdefault(key, value)
+        for hook in list((hooks[names[1]] or {}).values()):
+            hook(self)
 
     @torch.no_grad()
     def step(self, closure = None):

@@ -66,7 +66,11 @@ def fake(monkeypatch):
     k = _Fake()
     monkeypatch.setattr(gp, "_int8_kernels", lambda: k)
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8", True)
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
     monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: None)
+    monkeypatch.delenv("UNSLOTH_GGUF_LORA_INT8", raising = False)
+    # The stand-in models have no fused LoRA modules: every LoRA base counts as a fused-kernel caller.
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: None)
     # CPU tensors stand in for CUDA ones
     monkeypatch.setattr(
         gp.GgufInt8PackedState,
@@ -78,10 +82,11 @@ def fake(monkeypatch):
     return k
 
 
-def test_state_class_follows_the_switch(monkeypatch, fake):
+def test_state_class_follows_the_prepared_flag(fake):
+    # The switch applies when preparing (prepare_gguf_int8); a layer runs int8 only once accepted there.
     m = _packed_linear()
     assert type(m.mxfp4_quant_state()) is gp.GgufInt8PackedState
-    monkeypatch.setattr(gp, "_GGUF_LORA_INT8", False)
+    m.__dict__["_unsloth_gguf_int8_ok"] = False
     assert type(m.mxfp4_quant_state()) is gp.GgufPackedState
 
 
@@ -330,3 +335,228 @@ def test_fake_tensors_keep_the_packed_path(monkeypatch):
     assert X.is_cuda
     assert st._int8(X) is False
     assert k.calls == []
+
+
+@pytest.mark.parametrize(
+    "value, mode",
+    [
+        (None, (True, True)),
+        ("", (True, True)),
+        ("auto", (True, True)),
+        (" Auto ", (True, True)),
+        ("1", (True, False)),
+        ("on", (True, False)),
+        ("0", (False, False)),
+        ("off", (False, False)),
+        ("bogus", (False, False)),
+    ],
+)
+def test_env_modes(value, mode):
+    assert gp._gguf_int8_mode(value) == mode
+
+
+def _auto(
+    monkeypatch,
+    capability,
+    free,
+    total = 24 << 30,
+):
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free, total))
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device = None: types.SimpleNamespace(total_memory = total),
+    )
+
+
+def test_auto_only_on_a_measured_gpu_class(monkeypatch, fake):
+    _auto(monkeypatch, (8, 0), 1 << 40)
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert fake.calls == [] and type(base.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_auto_on_sm89_with_room(monkeypatch, fake, capsys):
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 1
+    assert "UNSLOTH_GGUF_LORA_INT8=0" in capsys.readouterr().out
+    assert type(base.mxfp4_quant_state()) is gp.GgufInt8PackedState
+
+
+def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
+    free = 3 << 30
+    _auto(monkeypatch, (8, 9), free)
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert "UNSLOTH_GGUF_LORA_INT8=1 forces it" in capsys.readouterr().out
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+    forced = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(forced)])) == 1
+
+
+@pytest.mark.parametrize(
+    "capability, geforce, ok",
+    [
+        ((8, 9), False, True),
+        ((8, 9), True, True),
+        ((8, 6), True, True),
+        ((8, 6), False, False),
+        ((8, 0), True, False),
+        ((12, 0), True, False),
+        ((7, 5), True, False),
+    ],
+)
+def test_auto_classes(monkeypatch, capability, geforce, ok):
+    from unsloth.models import float8_training
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    monkeypatch.setattr(float8_training, "_is_geforce", lambda index: geforce)
+    assert gp._gguf_int8_auto_class_ok("cuda:0") is ok
+
+
+def test_only_fused_lora_bases_are_prepared(monkeypatch, fake):
+    bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 1
+    assert type(bases[1].mxfp4_quant_state()) is gp.GgufPackedState
+    assert fake.calls == ["quantize"]
+
+
+def test_fused_bases_follow_the_patched_modules():
+    from unsloth.models import llama
+
+    class _Proj(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.base_layer = nn.Linear(4, 4)
+
+    attn = nn.Module()
+    for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+        setattr(attn, name, _Proj())
+    attn.apply_qkv = llama.apply_lora_qkv  # QKV fused, O not
+    fused = gp._gguf_int8_fused_bases(nn.ModuleList([attn]))
+    assert fused == {
+        id(attn.q_proj.base_layer),
+        id(attn.k_proj.base_layer),
+        id(attn.v_proj.base_layer),
+    }
+
+
+def test_the_budget_honours_the_process_memory_cap(monkeypatch, fake, capsys):
+    from unsloth.models import _utils
+
+    base = _packed_linear(prepared = False)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    # The driver reports plenty free; the process cap leaves 1 MiB.
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: 1 << 20)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert "stays as is" in capsys.readouterr().out and fake.calls == []
+
+
+def test_auto_margin_is_a_quarter_of_the_capped_card(monkeypatch):
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device = None: types.SimpleNamespace(total_memory = 80 << 30),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda device = None: 0.5, raising = False
+    )
+    assert gp._gguf_int8_auto_margin("cuda:0") == 10 << 30
+
+
+def test_kill_switch_set_after_import(monkeypatch, fake):
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", True)  # the import-time default
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "0")
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert fake.calls == [] and "_unsloth_gguf_int8_ok" not in base.__dict__
+
+
+def test_adapter_only_load_keeps_the_codes(fake):
+    # PEFT loads adapters with strict = False: the packed base is not written, so its codes still hold.
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    codes = m.__dict__["_unsloth_gguf_int8_codes"]
+    m.load_state_dict({}, strict = False)
+    assert m.__dict__["_unsloth_gguf_int8_codes"] is codes and fake.calls == ["quantize"]
+
+
+def test_reload_onto_a_refused_weight_runs_packed(monkeypatch, fake):
+    src, dst = _packed_linear(), _packed_linear()
+    dst.mxfp4_quant_state()._codes()
+    monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: "weight not on a CUDA device")
+    dst.load_state_dict(src.state_dict())
+    assert fake.calls == ["quantize"]
+    assert dst.__dict__["_unsloth_gguf_int8_ok"] is False
+    assert "_unsloth_gguf_int8_codes" not in dst.__dict__
+    assert type(dst.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_reload_oom_runs_packed(monkeypatch, fake, capsys):
+    src, dst = _packed_linear(), _packed_linear()
+    dst.mxfp4_quant_state()._codes()
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+
+    def quantize(w):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(fake, "quantize_weight", quantize)
+    dst.load_state_dict(src.state_dict())
+    assert "runs packed" in capsys.readouterr().out
+    assert dst.__dict__["_unsloth_gguf_int8_ok"] is False
+    assert type(dst.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_restore_for_inference_drops_the_codes(fake):
+    from unsloth.models import float8_training
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    float8_training.restore_fp8_lora_for_inference(model)
+    assert not {"_unsloth_gguf_int8_codes", "_unsloth_gguf_int8_ok", "_unsloth_packed_state"} & set(
+        m.__dict__
+    )
+    assert type(m.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_traced_calls_have_no_row_floor(monkeypatch):
+    # A row-count branch in traced code specializes the graph on the batch size.
+    k = _Fake()
+    monkeypatch.setattr(gp, "_int8_kernels", lambda: k)
+    m = _packed_linear()
+    st = gp.GgufInt8PackedState(m)
+    monkeypatch.setattr(gp.GgufInt8PackedState, "_codes", lambda self: (None, None))
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(gp, "_compiling", lambda: True)
+    assert st._int8(torch.randn(1, 256, dtype = torch.float16))
+
+
+def test_dgrad_accum_fallback_accumulates_in_one_addmm(fake):
+    m = _packed_linear()
+    st = m.mxfp4_quant_state()
+    g = torch.Generator().manual_seed(0)
+    dY = torch.randn(64, 256, generator = g).bfloat16()
+    delta = torch.randn(64, 256, generator = g).bfloat16()
+    w = m.dequantize_weight(torch.bfloat16)
+    # bf16 is not the stub's int8 dtype: the packed fallback, rounded once like the packed LoRA path
+    out = st.dgrad_accum(dY, m.weight_packed, delta.clone())
+    torch.testing.assert_close(out, delta.clone().addmm_(dY, w), rtol = 0, atol = 0)
+    assert fake.calls == []
+
+
+def test_inference_mode_reload_requantizes(fake):
+    # Inference tensors have no version counter: a reload of the packed key must still drop the old codes.
+    with torch.inference_mode():
+        src, dst = _packed_linear(), _packed_linear()
+        src.weight_packed.zero_()
+    dst.mxfp4_quant_state()._codes()
+    with torch.inference_mode():
+        dst.load_state_dict(src.state_dict())
+    wq, _ = dst.mxfp4_quant_state()._codes()
+    assert torch.count_nonzero(wq) == 0 and fake.calls == ["quantize", "quantize"]
