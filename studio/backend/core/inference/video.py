@@ -3675,8 +3675,52 @@ def _h3_others_bytes(
         * 1024
         * 1024
     )
-    beside = max(text_encoder_gb, components[2]) if rotating else text_encoder_gb + components[2]
+    vae_gb = components[2]
+    if te_streamed:
+        # Beside a 3 GB streamed conditioner the VAE term decides the fit: size the VAEs this load built (5.8 GB
+        # in bf16) rather than the hub's fp32 figure (11.1 GB), never above it.
+        built_gb = _h3_vae_device_gb(pipe)
+        if built_gb is not None:
+            vae_gb = min(vae_gb, built_gb / scale)
+    beside = max(text_encoder_gb, vae_gb) if rotating else text_encoder_gb + vae_gb
     return int(beside * scale * 1000.0**3) + headroom_bytes
+
+
+def _h3_vae_device_gb(pipe: Any) -> Optional[float]:
+    """Decimal GB of the built video + audio VAEs (what lands beside a pinned denoiser), or None if unknown."""
+    if pipe is None:
+        return None
+    try:
+        from itertools import chain
+
+        from .diffusion_prequant import tensor_payload_bytes
+
+        total = 0
+        for name in ("vae", "audio_vae"):
+            module = getattr(pipe, name, None)
+            if module is None:
+                return None
+            total += sum(
+                tensor_payload_bytes(t)
+                for t in chain(module.parameters(), module.buffers())
+                if not getattr(t, "is_meta", False)
+            )
+        return total / 1e9 if total > 0 else None
+    except Exception:  # noqa: BLE001 -- unknown keeps the table figure
+        return None
+
+
+def _h3_request_vae_gb(state: Any) -> Optional[float]:
+    """The built VAEs for the request floor, only for a resident released bf16 denoiser beside a streamed
+    conditioner (every other tier keeps the shipped VAE floor)."""
+    if (
+        not getattr(state, "denoiser_pinned", False)
+        or not getattr(state, "te_streamed", False)
+        or getattr(state, "transformer_quant", None) is not None
+        or getattr(state, "denoiser_streamed", False)
+    ):
+        return None
+    return _h3_vae_device_gb(getattr(state, "pipe", None))
 
 
 def _h3_dense_denoiser_resident_bytes(
@@ -17547,6 +17591,7 @@ class VideoBackend:
                             transformer_pinned = bool(getattr(state, "denoiser_pinned", False)),
                             transformer_streamed = bool(getattr(state, "denoiser_streamed", False)),
                             text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
+                            vae_gb = _h3_request_vae_gb(state),
                         )
                         residency = getattr(state, "h3_residency", None)
                         if residency is not None and getattr(state, "denoiser_streamed", False):
