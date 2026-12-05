@@ -228,7 +228,7 @@ function ChatFileRow({
   return (
     <li
       className={cn(
-        "flex items-center gap-1 rounded-full hover:bg-accent",
+        "flex items-center gap-1 rounded-md hover:bg-accent",
         active && "bg-[var(--chat-file-selection,var(--accent))]",
       )}
       onPointerMove={(event) => {
@@ -257,7 +257,7 @@ function ChatFileRow({
             void save();
           }
         }}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-full min-h-8 px-3 py-1.5 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-md min-h-8 px-2 py-1.5 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
         aria-description={file.messageId ? t("chatFiles.showInChat") : undefined}
       >
         <HugeiconsIcon
@@ -282,7 +282,7 @@ function ChatFileRow({
       <button
         type="button"
         onClick={save}
-        className="mr-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:bg-background focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+        className="me-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:bg-background focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
         aria-label={t("chatFiles.download", { name: file.name })}
       >
         <HugeiconsIcon icon={Download01Icon} className="size-4" />
@@ -466,8 +466,8 @@ function ChatFilesContents({
           preview && "sm:shrink-0",
         )}
       >
-        <div className="flex items-center justify-between gap-2 px-1 pb-2">
-          <p className="min-w-0 truncate text-ui-13 font-medium">
+        <div className="flex items-center justify-between gap-2 pb-2">
+          <p className="min-w-0 truncate text-ui-13 font-semibold">
             {t("chatFiles.title")}
           </p>
           <button
@@ -483,7 +483,7 @@ function ChatFilesContents({
             )}
           </button>
         </div>
-        <label className="flex items-center gap-2 rounded-lg border border-input px-2 focus-within:ring-1 focus-within:ring-ring">
+        <label className="flex items-center gap-2 rounded-md border border-input ps-[calc(var(--spacing)*2-1px)] pe-2 focus-within:ring-1 focus-within:ring-ring">
           <HugeiconsIcon
             icon={Search01Icon}
             className="size-4 shrink-0 text-muted-foreground"
@@ -533,9 +533,9 @@ function ChatFilesContents({
             return (
               <section
                 key={promptId === null ? "other" : `prompt:${promptId}`}
-                className="border-b py-1 last:border-b-0"
+                className="border-b border-border/60 py-1 last:border-b-0"
               >
-                <h3 className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                <h3 className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
                   {promptId === null ? (
                     label
                   ) : (
@@ -547,7 +547,7 @@ function ChatFilesContents({
                     >
                       <HugeiconsIcon
                         icon={BubbleChatIcon}
-                        className="size-3.5 shrink-0"
+                        className="size-4 shrink-0"
                       />
                       <span dir="auto" className="truncate">
                         {label}
