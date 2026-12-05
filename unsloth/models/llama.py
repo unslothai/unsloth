@@ -3376,7 +3376,10 @@ def unsloth_fast_generate(self, *args, **kwargs):
         False,
     )
 
-    FastLlamaModel.for_inference(self)
+    from .gguf_packed import keep_gguf_int8_codes
+
+    with keep_gguf_int8_codes(restore_training_mode):
+        FastLlamaModel.for_inference(self)
 
     # Unpack a BatchEncoding passed as input_ids: v5 generate() calls .shape on it.
     _maybe_encoding = kwargs.get("input_ids", None)

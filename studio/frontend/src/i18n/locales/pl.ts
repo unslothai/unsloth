@@ -5058,6 +5058,10 @@ export const pl = {
       ggufInt8Base: "Baza int8 GGUF",
       ggufInt8BaseTooltip: "LoRA na pliku GGUF: zamrożone wagi bazowe działają w int8, co przyspiesza trening. Zajmuje około 1 bajta dodatkowego VRAM na wagę. Auto włącza to tam, gdzie zmierzono przyspieszenie, a kopia mieści się w wolnym VRAM.",
       ggufInt8On: "Wł.",
+      offloadOptimizerState: "Odciąż stan optymalizatora",
+      offloadOptimizerStateTooltip: "Przechowuje stan optymalizatora w pamięci RAM systemu i przesyła go na GPU w każdym kroku. Zwalnia większość VRAM optymalizatora, co pomaga głównie przy pełnym dostrajaniu. Zużywa więcej RAM systemu i nieco spowalnia każdy krok.",
+      asyncCheckpoint: "Zapisywanie punktów kontrolnych w tle",
+      asyncCheckpointTooltip: "Zapisuje punkty kontrolne w tle, gdy trening trwa dalej, więc każdy zapis wstrzymuje trening tylko na chwilę. Zużywa dodatkową pamięć RAM na kopię. Przebiegi FSDP2, tensor, pipeline i expert parallel zapisują normalnie i odrzucają to ustawienie.",
       offloadCount: "Liczba",
       offloadVramBudget: "Budżet VRAM (GiB)",
       offloadVramBudgetTooltip:

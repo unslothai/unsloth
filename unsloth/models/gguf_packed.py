@@ -1131,32 +1131,76 @@ def _offload_gguf_packed(module):
         or packed.dim() != 2
     ):
         return False
-    try:
-        host = torch.empty(packed.shape, dtype = packed.dtype, device = "cpu", pin_memory = True)
-    except (
-        RuntimeError
-    ):  # pinned memory exhausted: pageable works, the rare device copies are slower
-        host = torch.empty(packed.shape, dtype = packed.dtype, device = "cpu")
     home = packed.device
-    with torch.no_grad():
-        host.copy_(packed.detach())
-        packed.data = host
+    kept = module.__dict__.pop("_unsloth_gguf_packed_host", None)
+    if kept is not None and kept[1] == packed._version and kept[0].shape == packed.shape:
+        # Back from a rollout (keep_gguf_int8_codes): the host copy still holds these blocks.
+        with torch.no_grad():
+            packed.data = kept[0]
+    else:
+        try:
+            host = torch.empty(packed.shape, dtype = packed.dtype, device = "cpu", pin_memory = True)
+        except (
+            RuntimeError
+        ):  # pinned memory exhausted: pageable works, the rare device copies are slower
+            host = torch.empty(packed.shape, dtype = packed.dtype, device = "cpu")
+        with torch.no_grad():
+            host.copy_(packed.detach())
+            packed.data = host
     module.__dict__["_unsloth_gguf_packed_home"] = home
+    _GGUF_OFFLOADED_LAYERS.add(module)
     _rekey_codes(module)
     _set_type_tag(module)
     return True
 
 
-def _restore_gguf_packed(module):
+def _restore_gguf_packed(module, keep_host = False):
+    """Blocks back on their device. keep_host: the codes stay and training resumes after this (a rollout), so the
+    host copy is kept for the next offload instead of copied again."""
     home = module.__dict__.pop("_unsloth_gguf_packed_home", None)
+    _GGUF_OFFLOADED_LAYERS.discard(module)
     if home is None:
+        if not keep_host:
+            module.__dict__.pop("_unsloth_gguf_packed_host", None)
         return False
     packed = module._parameters["weight_packed"]
+    host = packed.data
     with torch.inference_mode(False), torch.no_grad():
-        packed.data = packed.data.to(home, copy = True)
+        packed.data = host.to(home, copy = True)
+    if keep_host:
+        module.__dict__["_unsloth_gguf_packed_host"] = (host, packed._version)
     _rekey_codes(module)
     _set_type_tag(module)
     return True
+
+
+# Layers whose blocks are in host RAM: a rollout (keep_gguf_int8_codes) walks the model only while there are some.
+_GGUF_OFFLOADED_LAYERS = weakref.WeakSet()
+
+
+def restore_offloaded_gguf_packed(model, keep_host = False):
+    """Bring every offloaded layer's blocks back (decode, a block-swap plan). Returns those layers."""
+    if not _GGUF_OFFLOADED_LAYERS:
+        return []
+    layers = [m for m in model.modules() if "_unsloth_gguf_packed_home" in m.__dict__]
+    for module in layers:
+        _restore_gguf_packed(module, keep_host = keep_host)
+    return layers
+
+
+def offload_prepared_gguf_packed(layers):
+    """Offload again the layers that still run int8 (after a rollout or a block-swap plan)."""
+    if not _gguf_offload_wanted():
+        return 0
+    n = sum(
+        _offload_gguf_packed(m)
+        for m in layers
+        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+        and "_unsloth_gguf_int8_codes" in m.__dict__
+    )
+    if n:
+        torch.cuda.empty_cache()
+    return n
 
 
 def gguf_packed_offloaded_bytes(model):
@@ -1175,13 +1219,44 @@ def _packed_version(packed):
     return packed._version
 
 
-# Layers holding int8 codes or an eligibility decision: with none alive, for_inference skips the model scan.
-_GGUF_INT8_MARKED = weakref.WeakSet()
+_GGUF_INT8_MARKED = "_unsloth_gguf_int8_marked"
+
+
+def _gguf_int8_roots(model):
+    """The model and, for a PEFT wrapper, its base: prepare and drop may be handed either."""
+    roots = [model]
+    getter = getattr(model, "get_base_model", None)
+    if getattr(model, "peft_config", None) and callable(getter):
+        try:
+            roots.append(getter())
+        except Exception:
+            pass
+    return roots
+
+
+# In training, generate()/rollouts keep the codes (not rebuilt each time): decode runs packed under the int8 row floor.
+_KEEP_GGUF_INT8_CODES = contextvars.ContextVar("unsloth_keep_gguf_int8_codes", default = False)
+
+
+@contextlib.contextmanager
+def keep_gguf_int8_codes(keep = True):
+    token = _KEEP_GGUF_INT8_CODES.set(bool(keep))
+    try:
+        yield
+    finally:
+        _KEEP_GGUF_INT8_CODES.reset(token)
 
 
 def drop_gguf_int8_codes(model):
-    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again)."""
-    if not _GGUF_INT8_MARKED:
+    """Free the int8 codes and eligibility (decode runs packed; for_training prepares again). Walks the model only
+    after prepare_gguf_int8 marked it: every inference switch calls this."""
+    if model is not None and _KEEP_GGUF_INT8_CODES.get():
+        # A rollout: the codes stay, but decode reads the packed blocks (same tokens as without the host copy).
+        restore_offloaded_gguf_packed(model, keep_host = True)
+        return
+    if model is None or not any(
+        [root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)]
+    ):
         return
     for module in model.modules():
         if (
@@ -1193,7 +1268,7 @@ def drop_gguf_int8_codes(model):
             module.__dict__.pop("_unsloth_packed_state", None)
             # Codes freed first: their bytes make room for the blocks coming back.
             _restore_gguf_packed(module)
-            _GGUF_INT8_MARKED.discard(module)
+            module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
 
 
 def _gguf_int8_wanted(module):
@@ -1211,6 +1286,8 @@ def _gguf_int8_refusal(module):
         return "weight not on a CUDA device"
     if module.input_permutation is not None:
         return "permuted input"
+    if module.shape[0] != getattr(module, "out_features", module.shape[0]):
+        return "rank-local shard of the weight"
     out_features, in_features = module.shape
     # out_features % 8: the sm_75 path runs cuBLAS torch._int_mm, which needs N % 8 == 0.
     if in_features % _i8.GROUP or out_features < _i8.GROUP or out_features % 8:
@@ -1238,7 +1315,10 @@ def prepare_gguf_int8(model):
     """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes); skipped, with a
     message, when the codes do not fit. Returns the layer count."""
     enabled, auto = _gguf_int8_live_mode()
-    if not enabled or model is None:
+    if model is None:
+        return 0
+    if not enabled:
+        drop_gguf_int8_codes(model)
         return 0
     try:
         from .float8_training import _block_swapped_modules
@@ -1247,13 +1327,21 @@ def prepare_gguf_int8(model):
         swapped = set()
     fused = _gguf_int8_fused_bases(model)
     bases = []
+    returned = []
+    marked = False
     for module in model.modules():
         base = module._modules.get("base_layer")
-        if (
-            not isinstance(base, UnslothGGUFLinear)
-            or base.__dict__.get("_unsloth_gguf_int8_ok") is not None
+        if not isinstance(base, UnslothGGUFLinear):
+            continue
+        decided = base.__dict__.get("_unsloth_gguf_int8_ok")
+        if "_unsloth_gguf_packed_host" in base.__dict__:
+            returned.append(base)
+        # An automatic refusal is decided again when UNSLOTH_GGUF_LORA_INT8=1 forces it.
+        if decided is not None and not (
+            decided is False and not auto and base.__dict__.get("_unsloth_gguf_int8_auto_refused")
         ):
             continue
+        base.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
         # Block-swapped weights leave the GPU between uses; the codes would stay.
         ok = (
             id(base) not in swapped
@@ -1261,9 +1349,14 @@ def prepare_gguf_int8(model):
             and _gguf_int8_refusal(base) is None
         )
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
-        _GGUF_INT8_MARKED.add(base)
+        marked = True
         if ok:
             bases.append(base)
+    if marked:
+        for root in _gguf_int8_roots(model):
+            root.__dict__[_GGUF_INT8_MARKED] = True
+    if returned:
+        offload_prepared_gguf_packed(returned)
     if not bases:
         return 0
     if auto:
@@ -1273,6 +1366,7 @@ def prepare_gguf_int8(model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False
+                base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
         bases = measured
         if not bases:
             return 0
@@ -1296,6 +1390,8 @@ def prepare_gguf_int8(model):
                     f"{margin / 2**30:.0f} GiB left to train ({have} free): the packed GGUF base stays as is "
                     "(UNSLOTH_GGUF_LORA_INT8=1 forces it)."
                 )
+                for base in bases:
+                    base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
             else:
                 print(
                     f"Unsloth: UNSLOTH_GGUF_LORA_INT8=1 needs {nbytes / 2**30:.1f} GiB more on {device} for the "
@@ -1392,7 +1488,6 @@ class GgufInt8PackedState(GgufPackedState):
                 del w
             codes = (packed, version, wq, ws)
             self.module.__dict__["_unsloth_gguf_int8_codes"] = codes
-            _GGUF_INT8_MARKED.add(self.module)
         return codes[2], codes[3]
 
     def _int8(self, X):

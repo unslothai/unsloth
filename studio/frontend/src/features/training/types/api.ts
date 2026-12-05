@@ -72,6 +72,8 @@ export interface TrainingStartRequest {
   gpu_ids?: number[];
   prefetch_depth: number | "auto";
   gguf_int8_base: GgufInt8Base;
+  offload_optimizer_state: boolean;
+  async_checkpoint: boolean;
   use_rslora: boolean;
   use_loftq: boolean;
   use_dora: boolean;

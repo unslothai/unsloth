@@ -5009,6 +5009,10 @@ export const id = {
       ggufInt8Base: "Basis int8 GGUF",
       ggufInt8BaseTooltip: "LoRA pada file GGUF: bobot dasar yang dibekukan berjalan sebagai int8 agar pelatihan lebih cepat. Memakai sekitar 1 byte VRAM tambahan per bobot. Otomatis menyalakannya di tempat yang terukur lebih cepat dan salinannya muat di VRAM kosong.",
       ggufInt8On: "Aktif",
+      offloadOptimizerState: "Pindahkan status optimizer",
+      offloadOptimizerStateTooltip: "Simpan status optimizer di RAM sistem dan alirkan ke GPU di setiap langkah. Membebaskan sebagian besar VRAM optimizer, paling membantu untuk fine-tuning penuh. Memakai lebih banyak RAM sistem dan membuat setiap langkah sedikit lebih lambat.",
+      asyncCheckpoint: "Simpan checkpoint di latar belakang",
+      asyncCheckpointTooltip: "Tulis checkpoint di latar belakang sementara pelatihan berlanjut, sehingga setiap penyimpanan hanya menjeda pelatihan sebentar. Memakai RAM sistem tambahan untuk salinannya. Run FSDP2, tensor, pipeline, dan expert parallel menyimpan seperti biasa dan menolak pengaturan ini.",
       offloadCount: "Jumlah",
       offloadVramBudget: "Anggaran VRAM (GiB)",
       offloadVramBudgetTooltip:

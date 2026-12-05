@@ -10571,8 +10571,27 @@ def _merged_torchao_config_for_peft_qat(model):
     return TorchAoConfig(quant_type = ModuleFqnToConfig(module_to_fqn_dict), **kwargs)
 
 
-# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device).
-_TORCHAO_CONVERT_DEVICE = []
+class _ThreadStack(threading.local):
+    """A per-thread list (append / pop / [-1] / truth): one export's setting never reaches another thread's."""
+
+    def __init__(self):
+        self.items = []
+
+    def append(self, item):
+        self.items.append(item)
+
+    def pop(self):
+        return self.items.pop()
+
+    def __getitem__(self, index):
+        return self.items[index]
+
+    def __len__(self):
+        return len(self.items)
+
+
+# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device), per thread.
+_TORCHAO_CONVERT_DEVICE = _ThreadStack()
 
 
 def _convert_module_by_module(model, base_config, filter_fn, device):
@@ -13663,6 +13682,12 @@ def _layer_devices(layers):
 
 def _attach_block_swap(model, offload_layers, prefetch_depth):
     layers = find_decoder_layers(model)
+    # The swapper takes over the weights it swaps: GGUF blocks held in host RAM next to int8 codes come back first.
+    try:
+        from .gguf_packed import restore_offloaded_gguf_packed
+        restored = restore_offloaded_gguf_packed(model)
+    except ImportError:
+        restored = []
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
     swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
     if swapper is not None:
@@ -13672,6 +13697,24 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
         except Exception:
             swapper.remove()
             raise
+    if swapper is not None:
+        # Swapped weights leave the GPU between uses: drop their int8 codes (a trainer re-plan swaps prepared layers).
+        try:
+            from .gguf_packed import _drop_gguf_int8
+            for i in getattr(swapper, "indices", ()):
+                _drop_gguf_int8(
+                    [
+                        m
+                        for m in layers[i].modules()
+                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+                    ]
+                )
+        except ImportError:
+            pass
+    if restored:
+        # Layers left resident keep their codes: their blocks go back to host RAM.
+        from .gguf_packed import offload_prepared_gguf_packed
+        offload_prepared_gguf_packed(restored)
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper

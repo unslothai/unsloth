@@ -5059,6 +5059,10 @@ export const nl = {
       ggufInt8Base: "GGUF-int8-basis",
       ggufInt8BaseTooltip: "LoRA op een GGUF-bestand: de bevroren basisgewichten draaien als int8 voor snellere training. Gebruikt ongeveer 1 byte extra VRAM per gewicht. Auto zet het aan waar het sneller is gemeten en de kopie in het vrije VRAM past.",
       ggufInt8On: "Aan",
+      offloadOptimizerState: "Optimizerstatus uitbesteden",
+      offloadOptimizerStateTooltip: "Houd de optimizerstatus in het systeemgeheugen en stream die bij elke stap naar de GPU. Maakt het grootste deel van het VRAM van de optimizer vrij, vooral nuttig bij volledige fine-tuning. Gebruikt meer systeemgeheugen en maakt elke stap iets trager.",
+      asyncCheckpoint: "Checkpoints op de achtergrond opslaan",
+      asyncCheckpointTooltip: "Schrijf checkpoints op de achtergrond terwijl de training doorloopt, zodat elke opslag de training maar kort pauzeert. Gebruikt extra systeemgeheugen voor de kopie. FSDP2-, tensor-, pipeline- en expert-parallel-runs slaan normaal op en weigeren deze instelling.",
       offloadCount: "Aantal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip:

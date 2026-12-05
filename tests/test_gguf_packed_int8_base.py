@@ -512,17 +512,32 @@ def test_reload_oom_runs_packed(monkeypatch, fake, capsys):
     assert type(dst.mxfp4_quant_state()) is gp.GgufPackedState
 
 
-def test_restore_for_inference_drops_the_codes(fake):
+def test_restore_for_inference_drops_the_codes(monkeypatch, fake):
     from unsloth.models import float8_training
 
-    m = _packed_linear()
-    m.mxfp4_quant_state()._codes()
+    # Through prepare_gguf_int8, as in a real run: restore only walks a model prepare marked.
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    m = _packed_linear(prepared = False)
     model = nn.ModuleList([_Lora(m)])
+    assert gp.prepare_gguf_int8(model) == 1
+    m.mxfp4_quant_state()._codes()
     float8_training.restore_fp8_lora_for_inference(model)
     assert not {"_unsloth_gguf_int8_codes", "_unsloth_gguf_int8_ok", "_unsloth_packed_state"} & set(
         m.__dict__
     )
     assert type(m.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_restore_for_inference_skips_models_prepare_never_marked(fake):
+    from unsloth.models import float8_training
+
+    model = nn.ModuleList([_Lora(_packed_linear(prepared = False))])
+    walked = []
+    original = model.modules
+    model.modules = lambda: walked.append(True) or original()
+    float8_training.restore_fp8_lora_for_inference(model)
+    float8_training.restore_fp8_lora_for_inference(model)
+    assert walked == []
 
 
 def test_traced_calls_have_no_row_floor(monkeypatch):
@@ -560,6 +575,97 @@ def test_inference_mode_reload_requantizes(fake):
         dst.load_state_dict(src.state_dict())
     wq, _ = dst.mxfp4_quant_state()._codes()
     assert torch.count_nonzero(wq) == 0 and fake.calls == ["quantize", "quantize"]
+
+
+def test_generate_inside_training_keeps_the_codes(monkeypatch, fake):
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    m = _packed_linear(prepared = False)
+    model = nn.ModuleList([_Lora(m)])
+    assert gp.prepare_gguf_int8(model) == 1
+    m.mxfp4_quant_state()._codes()
+    with gp.keep_gguf_int8_codes():
+        gp.drop_gguf_int8_codes(model)
+    assert "_unsloth_gguf_int8_codes" in m.__dict__ and fake.calls == ["quantize"]
+    with gp.keep_gguf_int8_codes(False):
+        gp.drop_gguf_int8_codes(model)
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+
+
+@pytest.mark.parametrize("training", [True, False])
+def test_fast_generate_keeps_the_codes_only_when_training_resumes(monkeypatch, training):
+    from unsloth.models import llama
+
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    def for_inference(model):
+        seen.append(gp._KEEP_GGUF_INT8_CODES.get())
+        raise _Stop
+
+    monkeypatch.setattr(llama.FastLlamaModel, "for_inference", staticmethod(for_inference))
+    stub = nn.Linear(2, 2).train(training)
+    with pytest.raises(_Stop):
+        llama.unsloth_fast_generate(stub)
+    assert seen == [training] and gp._KEEP_GGUF_INT8_CODES.get() is False
+
+
+def test_kill_switch_after_prepare_frees_the_codes(monkeypatch, fake):
+    base = _packed_linear(prepared = False)
+    model = nn.ModuleList([_Lora(base)])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 1
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "0")
+    assert gp.prepare_gguf_int8(model) == 0
+    assert "_unsloth_gguf_int8_codes" not in base.__dict__
+    assert type(base.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_forcing_decides_again_after_an_auto_refusal(monkeypatch, fake):
+    base = _packed_linear(prepared = False)
+    model = nn.ModuleList([_Lora(base)])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    monkeypatch.setattr(gp, "_gguf_int8_auto_class_ok", lambda device: False)
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "auto")
+    assert gp.prepare_gguf_int8(model) == 0 and base.__dict__["_unsloth_gguf_int8_ok"] is False
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "1")
+    assert gp.prepare_gguf_int8(model) == 1 and base.__dict__["_unsloth_gguf_int8_ok"] is True
+
+
+def test_rank_local_shard_is_refused(monkeypatch):
+    from unsloth.kernels import int8_lora
+
+    monkeypatch.setattr(int8_lora, "int8_lora_supported", lambda device: None)
+    m = _packed_linear()
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    assert gp._gguf_int8_refusal(m) is None
+    m.out_features = 2 * m.out_features
+    assert gp._gguf_int8_refusal(m) == "rank-local shard of the weight"
+
+
+def test_block_swap_plan_drops_the_codes_of_swapped_layers(monkeypatch, fake):
+    from unsloth.models import _utils
+
+    kept, swapped = _packed_linear(), _packed_linear()
+    for m in (kept, swapped):
+        m.mxfp4_quant_state()._codes()
+    layers = nn.ModuleList([nn.ModuleList([_Lora(kept)]), nn.ModuleList([_Lora(swapped)])])
+    model = nn.Module()
+    model.layers = layers
+    monkeypatch.setattr(_utils, "find_decoder_layers", lambda model: layers)
+    monkeypatch.setattr(
+        _utils,
+        "_new_block_swap",
+        lambda layers, n, depth, placement: types.SimpleNamespace(indices = [1]),
+    )
+    import unsloth.models._qat_lora_merged_experts as qat
+
+    monkeypatch.setattr(qat, "place_masters_for_offload", lambda model: None)
+    _utils._attach_block_swap(model, 1, 1)
+    assert "_unsloth_gguf_int8_codes" in kept.__dict__
+    assert "_unsloth_gguf_int8_codes" not in swapped.__dict__
+    assert swapped.__dict__["_unsloth_gguf_int8_ok"] is False
 
 
 # Packed blocks in host RAM next to the int8 codes (UNSLOTH_GGUF_LORA_INT8_OFFLOAD). On CPU, "home" is the CPU
@@ -643,7 +749,9 @@ def test_other_device_move_brings_the_blocks_back(fake):
 def test_leaving_int8_brings_the_blocks_back(fake, how):
     m = _offloaded(_packed_linear())
     if how == "for_inference":
-        gp.drop_gguf_int8_codes(nn.ModuleList([m]))
+        model = nn.ModuleList([m])
+        model.__dict__[gp._GGUF_INT8_MARKED] = True  # as prepare_gguf_int8 marks the model
+        gp.drop_gguf_int8_codes(model)
     elif how == "drop":
         gp._drop_gguf_int8([m])
     elif how == "densify":
@@ -679,29 +787,69 @@ def test_declining_fused_lora_for_fsdp_frees_the_codes(fake):
     attn = nn.Module()
     attn.base = _Lora(m)
     attn.apply_qkv = llama.apply_lora_qkv
-    assert llama._decline_fused_lora_for_fsdp(nn.ModuleList([attn]), reason = "test") == 1
+    model = nn.ModuleList([attn])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True  # as prepare_gguf_int8 marks the model
+    assert llama._decline_fused_lora_for_fsdp(model, reason = "test") == 1
     assert (
         "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
     )
 
 
-def test_for_inference_scans_only_while_codes_exist(monkeypatch, fake):
-    import weakref
-
-    monkeypatch.setattr(gp, "_GGUF_INT8_MARKED", weakref.WeakSet())  # layers left by other tests
-    m = _packed_linear()
+def _really_offloaded(monkeypatch, m):
     m.mxfp4_quant_state()._codes()
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            torch.Tensor, "is_cuda", property(lambda self: self.device.type in ("cpu", "cuda"))
+        )
+        assert gp._offload_gguf_packed(m)
+    return m
+
+
+def test_rollout_brings_the_blocks_back_and_keeps_the_codes(monkeypatch, fake):
+    m = _really_offloaded(monkeypatch, _packed_linear())
+    host = m.weight_packed.data_ptr()
+    codes = m.__dict__["_unsloth_gguf_int8_codes"]
     model = nn.ModuleList([_Lora(m)])
-    gp.drop_gguf_int8_codes(model)
-    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+    with gp.keep_gguf_int8_codes():
+        gp.drop_gguf_int8_codes(model)
+    assert "_unsloth_gguf_packed_home" not in m.__dict__ and m.weight_packed.data_ptr() != host
+    assert m.__dict__["_unsloth_gguf_int8_codes"][2] is codes[2]
+    # for_training: prepare_gguf_int8 offloads again, reusing the host copy (no second copy, no requantize)
+    monkeypatch.setattr(
+        torch.Tensor, "is_cuda", property(lambda self: self.device.type in ("cpu", "cuda"))
+    )
+    gp.prepare_gguf_int8(model)
+    monkeypatch.undo()
+    assert "_unsloth_gguf_packed_home" in m.__dict__ and m.weight_packed.data_ptr() == host
+    assert fake.calls == ["quantize"]
 
-    class _Counting(nn.ModuleList):
-        scans = 0
 
-        def modules(self):
-            type(self).scans += 1
-            return super().modules()
+def test_block_swap_plan_restores_then_offloads_the_kept_layers(monkeypatch, fake):
+    from unsloth.models import _utils
+    import unsloth.models._qat_lora_merged_experts as qat
 
-    again = _Counting([_Lora(m)])
-    gp.drop_gguf_int8_codes(again)
-    assert _Counting.scans == 0
+    kept, swapped = _packed_linear(), _packed_linear()
+    for m in (kept, swapped):
+        _really_offloaded(monkeypatch, m)
+    layers = nn.ModuleList([nn.ModuleList([_Lora(kept)]), nn.ModuleList([_Lora(swapped)])])
+    model = nn.Module()
+    model.layers = layers
+    seen = []
+
+    def new_swap(layers_, n, depth, placement):
+        # the swapper sees the blocks on their device
+        seen.append("_unsloth_gguf_packed_home" in swapped.__dict__)
+        return types.SimpleNamespace(indices = [1])
+
+    monkeypatch.setattr(_utils, "find_decoder_layers", lambda model: layers)
+    monkeypatch.setattr(_utils, "_new_block_swap", new_swap)
+    monkeypatch.setattr(qat, "place_masters_for_offload", lambda model: None)
+    monkeypatch.setattr(
+        torch.Tensor, "is_cuda", property(lambda self: self.device.type in ("cpu", "cuda"))
+    )
+    _utils._attach_block_swap(model, 1, 1)
+    monkeypatch.undo()
+    assert seen == [False]
+    assert "_unsloth_gguf_packed_home" in kept.__dict__
+    assert "_unsloth_gguf_packed_home" not in swapped.__dict__
+    assert swapped.__dict__["_unsloth_gguf_int8_ok"] is False
