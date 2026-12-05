@@ -380,6 +380,50 @@ def test_marco_recovers_the_final_answer_after_repeated_closers(monkeypatch, str
     assert answer == "Final answer.\n"
 
 
+@pytest.mark.parametrize("tool_budget", [None, 1], ids = ["next-round", "final-pass"])
+def test_marco_thoughts_only_tool_round_keeps_later_reasoning_fallback(monkeypatch, tool_budget):
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "4")
+    call = {
+        "index": 0,
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "web_search", "arguments": '{"query": "2+2"}'},
+    }
+    done = "data: [DONE]\n"
+    rounds = [
+        [
+            _sse({"reasoning_content": "Plan.\n"}),
+            _sse({"content": "Search first.\n</think>\nStill planning.\n</think>\n"}),
+            _sse({"tool_calls": [call]}),
+            'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n',
+            done,
+        ],
+        [
+            _sse({"reasoning_content": "The answer is 4."}),
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n',
+            done,
+        ],
+    ]
+    real = _llama_server(monkeypatch, [], gguf_name = "Marco DeepResearch 8B")
+    real._reasoning_always_on = False
+    opened = []
+
+    @contextlib.contextmanager
+    def fake_stream(_client, _url, payload, _cancel, headers = None, first_token_deadline = None):
+        opened.append(payload)
+        frames = rounds[min(len(opened), len(rounds)) - 1]
+        yield type("R", (), {"status_code": 200, "chunks": frames, "close": lambda self: None})()
+
+    monkeypatch.setattr(real, "_stream_with_retry", fake_stream)
+    reasoning, answer = _post(
+        monkeypatch, _ThinkingGguf(real), tools = True, max_tool_calls_per_message = tool_budget
+    )
+
+    assert len(opened) == 2
+    assert reasoning == "Plan.\nSearch first.\nStill planning.\nThe answer is 4."
+    assert answer == "The answer is 4."
+
+
 @pytest.mark.parametrize(
     "block", ["<think>\nCheck again.\n</think>", "<think>Check again.</think>"]
 )

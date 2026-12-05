@@ -41564,6 +41564,7 @@ class LlamaCppBackend:
           {"type": "content", "text": "token"}            -- streamed content tokens (cumulative)
           {"type": "reasoning", "text": "token"}          -- streamed reasoning tokens (cumulative)
         """
+        _caller_promote_reasoning_only = promote_reasoning_only
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -42739,6 +42740,9 @@ class LlamaCppBackend:
                     for truncation in _respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
+                    # A thoughts-only Marco round must not turn promotion off for later turns.
+                    if not payload.get("continue_final_message"):
+                        promote_reasoning_only = _caller_promote_reasoning_only
                     chunks = self._iter_tool_round_text(
                         response,
                         payload,
@@ -45474,6 +45478,8 @@ class LlamaCppBackend:
                     for truncation in _final_respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     buffer = ""
+                    if not stream_payload.get("continue_final_message"):
+                        promote_reasoning_only = _caller_promote_reasoning_only
                     chunks = self._iter_text_cancellable(
                         response,
                         cancel_event,
