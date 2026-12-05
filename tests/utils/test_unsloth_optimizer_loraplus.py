@@ -129,9 +129,7 @@ def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr(embeddings):
 
 def test_q_galore_does_not_put_saved_norms_in_the_embedding_group():
     torch = pytest.importorskip("torch")
-    model = _peft_model(
-        torch, torch.nn, embeddings = True, normalization = True, output_head = True
-    )
+    model = _peft_model(torch, torch.nn, embeddings = True, normalization = True, output_head = True)
     trainer = _trainer(model, embedding_learning_rate = 5e-6)
     config = SimpleNamespace(
         rank = 2,

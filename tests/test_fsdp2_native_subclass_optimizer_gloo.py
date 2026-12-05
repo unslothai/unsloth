@@ -131,8 +131,7 @@ def _unsloth_trainer_class():
         elif isinstance(node, ast.FunctionDef) and node.name in _HELPERS:
             body.append(node)
         elif isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id in _CONSTANTS
-            for t in node.targets
+            isinstance(t, ast.Name) and t.id in _CONSTANTS for t in node.targets
         ):
             body.append(node)
         elif isinstance(node, ast.ClassDef) and node.name == "UnslothTrainer":
