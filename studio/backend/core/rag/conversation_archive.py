@@ -820,6 +820,10 @@ def archive_turns(
         return _archive_turns(thread_id, evicted, live, branch, cancel_check)
 
 
+def _message_key(message: dict) -> str:
+    return json.dumps(message, sort_keys = True, default = str)
+
+
 def _evicted_groups(
     evicted: list[dict],
     branch: Optional[list[dict]],
@@ -833,18 +837,39 @@ def _evicted_groups(
     def last_equal(message: dict, before: int) -> Optional[int]:
         return next((i for i in range(before - 1, -1, -1) if branch[i] == message), None)
 
-    def restates(original: list[dict], copy: list[dict]) -> bool:
-        # A rerun with the same request and reply is a new turn: its outputs differ.
-        from core.inference.checkpoint import _RESTATED_RESULT
-        return len(original) == len(copy) and all(
-            source.get("role") == restated.get("role")
-            and source.get("tool_call_id") == restated.get("tool_call_id")
-            and (
-                source.get("role") != "tool"
-                or restated.get("content") in (source.get("content"), _RESTATED_RESULT)
-            )
-            for source, restated in zip(original, copy)
-        )
+    requests: Optional[dict[str, list[int]]] = None
+
+    def recapped_turn(
+        request: dict, exchange: list[dict], before: int
+    ) -> Optional[tuple[int, int]]:
+        """The request and answer positions of the turn this recap restates, before ``before``."""
+        from core.inference.checkpoint import _restated
+
+        nonlocal requests
+        if requests is None:
+            requests = {}
+            for position, message in enumerate(branch):
+                if message.get("role") == "user":
+                    requests.setdefault(_message_key(message), []).append(position)
+        for start in requests.get(_message_key(request), ()):
+            if start >= before:
+                break
+            end = start + 1
+            while end < before and (
+                branch[end].get("role") == "tool" or branch[end].get("tool_calls")
+            ):
+                end += 1
+            call = end - len(exchange) + 1
+            # The exact recap transform: a rerun with other calls or outputs is a new turn.
+            if (
+                end < before
+                and call > start
+                and branch[end] == exchange[-1]
+                and [copy for _, copy in _restated(branch, (start, *range(call, end + 1)))][1:]
+                == exchange
+            ):
+                return start, end
+        return None
 
     groups = group_turns(evicted)
     index = 0
@@ -861,22 +886,8 @@ def _evicted_groups(
             and not exchange[-1].get("tool_calls")
         ):
             # A recap restates a tool turn in copies with its output elided, and the GGUF loop's live
-            # branch holds earlier recaps too: resolve by value to the oldest matching turn.
-            source = next(
-                (
-                    (start, end)
-                    for end in range(positions.get(id(group[0]), len(branch)))
-                    if branch[end] == exchange[-1]
-                    and (start := last_equal(group[0], end)) is not None
-                    and end > start + 1
-                    and all(
-                        message.get("role") in ("assistant", "tool")
-                        for message in branch[start + 1 : end]
-                    )
-                    and restates(group_turns(branch[start + 1 : end + 1])[-1], exchange)
-                ),
-                None,
-            )
+            # branch holds earlier recaps too: resolve it to the oldest turn it restates.
+            source = recapped_turn(group[0], exchange, positions.get(id(group[0]), len(branch)))
             if source is not None:
                 start, end = source
                 turn = group_turns(branch[start + 1 : end + 1])[-1]

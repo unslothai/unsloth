@@ -4872,6 +4872,43 @@ def test_a_rerun_tool_turn_with_the_same_request_and_reply_keeps_its_own_output(
     assert any(any(message is second[2] for message in group) for group in groups)
 
 
+def test_a_rerun_with_a_reused_call_id_and_the_same_output_keeps_its_own_command():
+    def run(command):
+        return [
+            {"role": "user", "content": "Write the config."},
+            _assistant_call("write_file", json.dumps({"path": command}), id = "call_0"),
+            {"role": "tool", "tool_call_id": "call_0", "content": "OK"},
+            {"role": "assistant", "content": "Done."},
+        ]
+
+    first, second = run("a.toml"), run("b.toml")
+    branch = [*first, *second, {"role": "user", "content": "Which file did you write last?"}]
+
+    groups = list(conversation_archive._evicted_groups(first + second, branch))
+
+    assert any(any(message is second[1] for message in group) for group in groups)
+
+
+def test_recap_resolution_stays_linear_in_a_long_tool_history():
+    import time
+
+    branch = []
+    for turn in range(600):
+        id = f"call-{turn}"
+        branch += [
+            {"role": "user", "content": f"Step {turn}."},
+            _assistant_call("terminal", "{}", id = id),
+            {"role": "tool", "tool_call_id": id, "content": "ok"},
+            {"role": "assistant", "content": "Done."},
+        ]
+
+    started = time.perf_counter()
+    groups = list(conversation_archive._evicted_groups(branch, branch))
+
+    assert time.perf_counter() - started < 1.0
+    assert sum(len(group) for group in groups) == len(branch)
+
+
 @pytest.mark.parametrize("restated", [False, True, "with_exchange", "in_live_branch"])
 @pytest.mark.parametrize("retry_sibling", [False, True])
 def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(
