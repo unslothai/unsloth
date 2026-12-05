@@ -138,6 +138,16 @@ def _wait_state(*states, timeout = 10.0):
     raise AssertionError(f"deferred race stuck: {defer.status()}")
 
 
+def _idle_spell(monkeypatch):
+    """Studio stays idle long enough for the idle-only 16384-row races (huge_idle), then the IDLE_ENV of the test."""
+    before = defer.idle_seconds()
+    monkeypatch.setenv(defer.IDLE_ENV, "0")
+    with defer._COND:
+        defer._COND.notify_all()
+    _wait_state("done", "none")
+    monkeypatch.setenv(defer.IDLE_ENV, str(before))
+
+
 def _image_load(
     index,
     recs,
@@ -235,6 +245,10 @@ def test_a_later_8192_row_call_races_the_16384_row_point_after_its_render(monkey
     assert table["ck|rows"] == {repr(_key()): [4224, 16384]}
     defer.render_end()
     defer.render_begin()
+    assert raced[2:] == []  # idle only: never the next render's quota
+    defer.render_end()
+    _idle_spell(monkeypatch)
+    defer.render_begin()
     assert raced[2:] == [(64, 16384, False)]
     assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: 2}
     assert g8._cutlass_tile(0, a, w, xs, ws, bias) == 2
@@ -257,6 +271,7 @@ def test_the_16384_row_race_keeps_a_step_veto_made_while_it_waited(monkeypatch):
     a, w, xs, ws, bias = _call(16400)
     g8._huge_later(0, w, xs, ws, bias)
     defer.render_end()
+    _idle_spell(monkeypatch)
     defer.render_begin()
     assert raced[-1] == (64, 16384, False)
     assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: None, 16384: 2}
@@ -1274,6 +1289,7 @@ def test_a_new_load_asks_again_for_a_16384_row_race_an_unload_dropped(monkeypatc
     defer.render_begin()
     g8._huge_later(0, w, xs, ws, bias)
     defer.render_end()
+    _idle_spell(monkeypatch)
     defer.render_begin()
     assert raced[2:] == [(64, 16384, False)] and g8._cutlass_tile(0, a, w, xs, ws, bias) == 2
     defer.render_end()

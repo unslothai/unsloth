@@ -1129,6 +1129,10 @@ _RACE_UNKEYED = {
         "_probe_store",
         "_probe_extra",
         "_alloc_failures",
+        # an idle-spell race stopping for a render records nothing (_huge_unit_run gives the shape back)
+        "race_stop",
+        "_race_check",
+        "RaceYield",
     ),
     "diffusion_triton_prefetch": (),
 }
@@ -2377,14 +2381,30 @@ def _live_units(index: int) -> None:
             pass
     if not want:
         return
-    defer.schedule(
-        index,
-        [partial(_live_unit, index, key, b) for key, b in want],
-        later["logger"],
-        before = partial(_defer_before, index),
-        after = partial(_live_after, index, later["owner"], later["logger"]),
-        owner = later["owner"],
+    from . import diffusion_int8_cutlass as cut
+
+    huge_idle = defer.huge_idle()
+    groups = (
+        (
+            [w for w in want if w[1] != cut._RACE_M_HUGE],
+            [w for w in want if w[1] == cut._RACE_M_HUGE],
+        )
+        if huge_idle
+        else (want, [])
     )
+    for drain, units in zip((True, False), groups):
+        if not units:
+            continue
+        # 16384-row races are idle only (no render's quota): each takes seconds and the next render waited for it
+        defer.schedule(
+            index,
+            [partial(_live_unit, index, key, b) for key, b in units],
+            later["logger"],
+            before = partial(_defer_before, index),
+            after = partial(_live_after, index, later["owner"], later["logger"]),
+            owner = later["owner"],
+            drain = drain,
+        )
 
 
 def _live_unit(index: int, key: tuple, b: int) -> Any:
@@ -2491,13 +2511,27 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
         today = lambda a, w_, x_, s_, b_: _launch_or_ref(index, a, w_, x_, s_, b_)  # noqa: E731
     else:
         today = None
+    from . import diffusion_int8_cutlass_defer as defer
+
+    stop = defer.idle_unit_should_yield if defer.huge_idle() else None
+    r: Optional[dict] = None
     try:
-        r = cut.race(index, w, wsr, br, xs_dt, today, m)
+        with cut.race_stop(stop):
+            r = cut.race(index, w, wsr, br, xs_dt, today, m)
+    except cut.RaceYield:
+        r = None
     finally:
         del w, wsr, br
         # outside capture: frees the race's operands
         torch.cuda.synchronize(dev)
         torch.cuda.empty_cache()
+    if r is None:
+        # a render arrived: the shape goes back for the next idle spell, nothing recorded
+        _CUT_HUGE_UNSEEN.setdefault(index, {})[key] = entry
+        live = _CUT_LIVE.get(index)
+        if live is not None:
+            live.discard((key, m))
+        return False
     if not r.get("us"):
         return 0
     if cut.mode() == "force":

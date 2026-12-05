@@ -620,6 +620,37 @@ def available(index: int) -> bool:
     return bool(probed_tiles(index))
 
 
+class RaceYield(Exception):
+    """A race running under ``race_stop`` gave way: its partial timings are dropped."""
+
+
+# Per thread: the deferred race's worker sets it for one race; load-time races never stop.
+_RACE_STOP = threading.local()
+
+
+class race_stop:
+    """Inside it, ``time_us`` / ``time_sustained_us`` raise ``RaceYield`` once ``stop()`` is True (checked after every
+    synchronize, and a few times through a sustained measure), so a waiting render waits ~tens of ms, not the race."""
+
+    def __init__(self, stop: Optional[Callable[[], bool]]) -> None:
+        self.stop = stop
+        self.prev: Optional[Callable[[], bool]] = None
+
+    def __enter__(self) -> "race_stop":
+        self.prev = getattr(_RACE_STOP, "fn", None)
+        _RACE_STOP.fn = self.stop
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _RACE_STOP.fn = self.prev
+
+
+def _race_check() -> None:
+    stop = getattr(_RACE_STOP, "fn", None)
+    if stop is not None and stop():
+        raise RaceYield()
+
+
 SUSTAINED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_SUSTAINED"
 # seconds per candidate to let a power-capped card's clock settle on that kernel, then the same again timed
 _SUSTAIN_S = 0.25
@@ -725,20 +756,29 @@ def time_sustained_us(
     import torch
 
     start, end = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
+    stoppable = getattr(_RACE_STOP, "fn", None) is not None
+    mid = torch.cuda.Event() if stoppable else None
     out = {}
     for name, fn in fns.items():
         calls, t0 = 0, time.perf_counter()
         while True:
             fn()
             torch.cuda.synchronize()
+            _race_check()
             calls += 1
             if time.perf_counter() - t0 >= settle_s and calls >= 2:
                 break
         per_call = (time.perf_counter() - t0) / calls
         n = max(2, int(measure_s / max(per_call, 1e-6)))
+        # a stoppable race checks ~8 times through the measure, not only after it
+        every = max(1, n // 8) if stoppable else n + 1
         start.record()
-        for _ in range(n):
+        for i in range(n):
             fn()
+            if (i + 1) % every == 0 and i + 1 < n:
+                mid.record()
+                mid.synchronize()
+                _race_check()
         end.record()
         end.synchronize()
         out[name] = start.elapsed_time(end) * 1000.0 / n
@@ -941,6 +981,7 @@ def time_us(
         for _ in range(warm):
             fn()
     torch.cuda.synchronize()
+    _race_check()
     best = {name: float("inf") for name in fns}
     for _ in range(rounds):
         for name, fn in fns.items():
@@ -949,6 +990,7 @@ def time_us(
                 fn()
             end.record()
             end.synchronize()
+            _race_check()
             best[name] = min(best[name], start.elapsed_time(end) * 1000.0 / reps)
     return best
 
