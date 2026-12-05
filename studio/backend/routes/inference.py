@@ -22752,6 +22752,30 @@ def _requires_trust_remote_code_for_model(
         return False
 
 
+async def _custom_code_can_stand_in(
+    requires_trust_remote_code, transformers_upgrade, targets, hf_token
+):
+    """With an upgrade offered, the custom-code fallback only counts when repo code builds the config:
+    a tokenizer- or processor-only auto_map (Qwen4-35B-A3B) cannot load a model_type the installed
+    transformers lacks. The last target is the base (an adapter's has no config.json); it must be readable."""
+    if not requires_trust_remote_code or transformers_upgrade is None or not targets:
+        return requires_trust_remote_code
+    try:
+        from utils.transformers_version import _load_config_json, config_maps_custom_config
+        configs = await asyncio.to_thread(
+            _offline_guarded,
+            targets,
+            lambda: [_load_config_json(target, hf_token) for target in targets],
+        )
+        if isinstance(configs[-1], dict) and not any(
+            config_maps_custom_config(cfg) for cfg in configs if isinstance(cfg, dict)
+        ):
+            return False
+    except Exception as exc:
+        logger.debug("Custom-config check failed for %s: %s", targets, exc)
+    return requires_trust_remote_code
+
+
 def _stored_trust_remote_code(
     model_info,
     inference_config,
@@ -23073,6 +23097,9 @@ async def validate_model(
                     _requires_trust_remote_code_for_model(_t, request.hf_token)
                     for _t in security_targets
                 ),
+            )
+            requires_trust_remote_code = await _custom_code_can_stand_in(
+                requires_trust_remote_code, transformers_upgrade, security_targets, request.hf_token
             )
 
         # Mirror /load's latest-sidecar 16-bit flip: an active sidecar forces 16-bit; an offered upgrade
@@ -23446,22 +23473,9 @@ async def check_transformers_upgrade_route(
         )
     except Exception as exc:
         logger.debug("Custom-code check failed for '%s': %s", model_name, exc)
-    if requires_trust_remote_code and transformers_upgrade is not None:
-        try:
-            from utils.transformers_version import _load_config_json, config_maps_custom_config
-            configs = await asyncio.to_thread(
-                _offline_guarded,
-                targets,
-                lambda: [_load_config_json(target, request.hf_token) for target in targets],
-            )
-            # Only repo code that builds the config can load a model_type the installed transformers
-            # lacks. The last target is the base (an adapter's has no config.json); it must be readable.
-            if isinstance(configs[-1], dict) and not any(
-                config_maps_custom_config(cfg) for cfg in configs if isinstance(cfg, dict)
-            ):
-                requires_trust_remote_code = False
-        except Exception as exc:
-            logger.debug("Custom-config check failed for '%s': %s", model_name, exc)
+    requires_trust_remote_code = await _custom_code_can_stand_in(
+        requires_trust_remote_code, transformers_upgrade, targets, request.hf_token
+    )
 
     latest_tier_active = False
     active_forces_16bit = False

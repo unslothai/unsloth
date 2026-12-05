@@ -3042,7 +3042,7 @@ def _remote_tokenizer_import_error(
     try:
         import json
 
-        from transformers.dynamic_module_utils import check_imports
+        from transformers.dynamic_module_utils import check_imports, get_relative_imports
         from transformers.utils import cached_file
 
         kwargs = dict(
@@ -3064,15 +3064,23 @@ def _remote_tokenizer_import_error(
             # "other/repo--module.Class" lives in another repo; only this repo's code is checked.
             if not isinstance(ref, str) or "--" in ref or "." not in ref:
                 continue
-            module_file = cached_file(
-                tokenizer_name, ref.rsplit(".", 1)[0].replace(".", "/") + ".py", **kwargs
-            )
-            if module_file is None:
-                continue
-            try:
-                check_imports(module_file)
-            except ImportError as error:
-                return error
+            # transformers checks every sibling module the entry module imports relatively, so follow them too.
+            pending, seen = [ref.rsplit(".", 1)[0]], set()
+            while pending:
+                module = pending.pop()
+                if module in seen:
+                    continue
+                seen.add(module)
+                module_file = cached_file(
+                    tokenizer_name, module.replace(".", "/") + ".py", **kwargs
+                )
+                if module_file is None:
+                    continue
+                try:
+                    check_imports(module_file)
+                except ImportError as error:
+                    return error
+                pending.extend(get_relative_imports(module_file))
     except Exception:
         return None
     return None

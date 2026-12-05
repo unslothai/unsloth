@@ -189,3 +189,15 @@ def test_remote_code_tokenizer_that_imports_keeps_its_own_error(tmp_path):
         _loader_with_logger(records)(str(repo), None, trust_remote_code = True)
     assert "packages that were not found" not in str(excinfo.value)
     assert records == []
+
+
+def test_a_missing_compat_folder_reraises_the_root_error_alone(tmp_path):
+    _skip_below_5()
+    repo = _hub_like_repo(tmp_path)
+    import shutil
+
+    shutil.rmtree(repo / "tokenizer-compat")
+    with pytest.raises(Exception) as excinfo:
+        _loader_with_logger([])(str(repo), None, trust_remote_code = False)
+    # The compat attempt's own failure is noise next to the root error.
+    assert excinfo.value.__suppress_context__ is True

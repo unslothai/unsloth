@@ -835,14 +835,12 @@ class TestCompatPlan:
             tl,
             "_fetch_package_requires",
             lambda name, v: package_requires.get(name, []),
-            raising = False,
         )
         installed_requires = installed_requires or {}
         monkeypatch.setattr(
             tl,
             "_installed_requires",
             lambda name: installed_requires.get(_canonical(name), []),
-            raising = False,
         )
 
         def _ver(name):
@@ -1001,6 +999,35 @@ class TestCompatPlan:
         extras, blockers = tl.compat_plan("5.26.0")
         assert blockers == []
         assert extras == ("huggingface-hub==2.6.0", "hf-xet==1.9.0")
+
+    def test_capped_base_package_is_warned_not_blocked(self, monkeypatch):
+        monkeypatch.setattr(
+            tl,
+            "_installed_distributions",
+            lambda: [
+                ("datasets", ["huggingface-hub<2.0,>=0.24", 'pytest; extra == "tests"']),
+                ("peft", ["huggingface-hub>=0.25"]),
+                ("mflux", ["huggingface-hub<2", "kernels<0.13"]),
+                # Shadowed in the sidecar: the base copy's declarations never load.
+                ("kernels", ["huggingface_hub<2.0"]),
+                ("transformers", ["huggingface-hub<2.0"]),
+            ],
+        )
+        warnings = []
+        monkeypatch.setattr(tl.logger, "warning", lambda msg, *a, **k: warnings.append(msg % a))
+        tl._warn_shadowed_bounds(("huggingface-hub==2.6.0", "kernels==0.19.1", "tiktoken"))
+        assert len(warnings) == 1
+        assert (
+            "datasets declares huggingface-hub<2.0,>=0.24 but gets huggingface-hub==2.6.0"
+            in warnings[0]
+        )
+        assert "mflux declares huggingface-hub<2 " in warnings[0]
+        assert "mflux declares kernels<0.13 but gets kernels==0.19.1" in warnings[0]
+        assert "peft" not in warnings[0] and "transformers declares" not in warnings[0]
+        assert "kernels declares" not in warnings[0]
+        warnings.clear()
+        tl._warn_shadowed_bounds(("tokenizers==0.23.3",))
+        assert warnings == []
 
     def test_requirement_met_before_a_later_pin_is_rechecked(self, monkeypatch):
         # tokenizers' hub<2.0 is met by the recipe's 1.8.0 until kernels pins hub 2.6.0.

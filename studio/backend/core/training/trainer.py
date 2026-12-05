@@ -581,7 +581,7 @@ def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
                 **{**kwargs, "trust_remote_code": False},
             )
         except Exception:
-            raise exc
+            raise exc from None
         if cannot_import:
             logger.warning(
                 "%s's own tokenizer code cannot be imported (%s); using its tokenizer-compat/ "

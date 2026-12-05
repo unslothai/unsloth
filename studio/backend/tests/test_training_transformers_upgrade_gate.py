@@ -499,3 +499,50 @@ def test_the_route_is_behind_authentication():
         "current_subject"
     ]
     assert subject.default is not inspect.Parameter.empty
+
+
+# Chat /validate shares the rule: same dialog, same 16-bit flip.
+def _validate_body():
+    src = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
+    return src.split("async def validate_model", 1)[1].split("\nasync def ", 1)[0]
+
+
+def test_chat_validate_narrows_the_fallback_before_its_16bit_flip():
+    body = _validate_body()
+    call = body.index("_custom_code_can_stand_in(")
+    assert "security_targets" in body[call : call + 200]
+    assert body.index("_requires_trust_remote_code_for_model(_t") < call
+    assert call < body.index("Mirror /load's latest-sidecar 16-bit flip")
+
+
+def _stand_in(
+    monkeypatch,
+    configs,
+    requires = True,
+    upgrade = UPGRADE,
+    targets = (MODEL,),
+):
+    inf_mod = _route()
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(
+        inf_mod, "_hf_offline_if_unreachable", lambda: __import__("contextlib").nullcontext()
+    )
+    monkeypatch.setattr(tv, "_load_config_json", lambda target, *a, **kw: configs.get(target))
+    from models.inference import TransformersUpgradeInfo
+
+    info = TransformersUpgradeInfo(**upgrade) if upgrade else None
+    return asyncio.run(inf_mod._custom_code_can_stand_in(requires, info, list(targets), None))
+
+
+def test_chat_validate_tokenizer_only_auto_map_is_no_fallback(monkeypatch):
+    # Qwen4-35B-A3B in chat: the dialog offers only the install, and the load sizes 16-bit.
+    assert _stand_in(monkeypatch, {MODEL: {"model_type": "muse_glimmer"}}) is False
+
+
+def test_chat_validate_keeps_a_real_custom_config(monkeypatch):
+    config = {"model_type": "muse_glimmer", "auto_map": {"AutoConfig": "configuration_muse.C"}}
+    assert _stand_in(monkeypatch, {MODEL: config}) is True
+    # No upgrade offered, or no remote code at all: the answer is untouched.
+    assert _stand_in(monkeypatch, {MODEL: {"model_type": "x"}}, upgrade = None) is True
+    assert _stand_in(monkeypatch, {MODEL: {"model_type": "x"}}, requires = False) is False

@@ -680,6 +680,45 @@ def _installed_requires(name: str) -> list[str]:
         return []
 
 
+def _installed_distributions() -> list[tuple[str, list[str]]]:
+    from importlib.metadata import distributions
+    return [(d.metadata["Name"], list(d.requires or [])) for d in distributions()]
+
+
+def _warn_shadowed_bounds(extra_packages) -> None:
+    """Deliberately not a blocker: base packages that cap a shadowed dep (datasets, mflux and
+    data-designer-engine declare huggingface-hub<2) still import and run on the sidecar's pin,
+    and only workers that activate the sidecar see it. Logged so a later break is traceable."""
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    pins = dict(p.split("==", 1) for p in extra_packages if "==" in p)
+    pins = {_canonical_dep_name(name): version for name, version in pins.items()}
+    violated = []
+    try:
+        dists = _installed_distributions()
+    except Exception:
+        return
+    for owner, requires in dists:
+        # The sidecar carries its own copy of these, so the base env's declarations never load.
+        if _canonical_dep_name(owner) in pins or _canonical_dep_name(owner) == "transformers":
+            continue
+        for raw in requires:
+            try:
+                req = Requirement(raw)
+            except InvalidRequirement:
+                continue
+            if req.marker is not None and not req.marker.evaluate({"extra": ""}):
+                continue
+            name = _canonical_dep_name(req.name)
+            if name in pins and not req.specifier.contains(pins[name], prereleases = True):
+                violated.append(f"{owner} declares {raw} but gets {name}=={pins[name]}")
+    if violated:
+        logger.warning(
+            "Latest transformers sidecar, not blocked (these load and run on it): %s",
+            "; ".join(sorted(set(violated))),
+        )
+
+
 def _pins_meet_each_other(pins: dict[str, str]) -> bool:
     """Whether each installed package in *pins* accepts the others' pinned versions."""
     from packaging.requirements import InvalidRequirement, Requirement
@@ -911,6 +950,7 @@ def _install_latest_transformers_locked(
                 f"{version}: this environment does not satisfy {', '.join(blockers)}. "
                 "An Unsloth update is required first.",
             }
+        _warn_shadowed_bounds(extra_packages)
         hashes: dict = {}
         scan_status = None
         # A mirror's artifacts need not match PyPI's digests: no scan or pins, the install as it

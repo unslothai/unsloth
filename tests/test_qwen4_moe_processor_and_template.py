@@ -268,3 +268,16 @@ def test_import_error_names_the_missing_package(tmp_path):
     _remote_tokenizer_file(repo, _UNIMPORTABLE)
     err = NS["_remote_tokenizer_import_error"](repo)
     assert isinstance(err, ImportError) and "xgrammar_not_installed_here" in str(err)
+
+
+def test_import_error_in_a_sibling_module_is_found(tmp_path):
+    # Qwen4's processing_qwen4.py imports .encoding_qwen4; an unimportable sibling must count too.
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer_file(
+        repo, "from .encoding_qwen4 import Encoder\n\nclass Qwen4Tokenizer:\n    pass\n"
+    )
+    with open(os.path.join(repo, "encoding_qwen4.py"), "w", encoding = "utf-8") as f:
+        f.write("class Encoder:\n    def grammar(self):\n        import xgrammar_sibling_missing\n")
+    err = NS["_remote_tokenizer_import_error"](repo)
+    assert isinstance(err, ImportError) and "xgrammar_sibling_missing" in str(err)
+    assert NS["_usable_compat_tokenizer_dir"](repo, True) == str(tmp_path / "tokenizer-compat")
