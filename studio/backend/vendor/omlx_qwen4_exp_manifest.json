@@ -17,7 +17,7 @@
     "omlx_qwen4_exp/hc_fused.py": "92327bf1475d69b3733e282d1d714542ac54cb595bc392450b34ef3db59df4c6",
     "omlx_qwen4_exp/hc_prefill_nax.py": "5fc67bb0db887375991c8a6188523ff7e50eeae825c16393a59c6868af35a5a9",
     "omlx_qwen4_exp/hc_projection.py": "a58ab55c1c47bd67cc1456d12e620231982e39265148ffb69e9f860b226693af",
-    "omlx_qwen4_exp/language.py": "7a978cbb41b805d85929fe2c2bd5651599d9df4dd8a83197bc9d8039c8628684",
+    "omlx_qwen4_exp/language.py": "3c6139db7aa734567c544d258b79d48f4b91f2ac612dc7883fcff35cef777742",
     "omlx_qwen4_exp/qsa_fast.py": "99d533d932f1950d55e2de5bf647fc2bb768acf32a531793ac65b473d1c2afb5",
     "omlx_qwen4_exp/qsa_nax.py": "e0978c3795213ddba9d14d47488a5642bc2dd2e028be69fe0427c5265de5f902",
     "omlx_qwen4_exp/qwen4_exp.py": "777aa4e8933b28acfa73de8d6e27de7cdaa69bbebb72072e3a71d29cd0234905",
@@ -46,7 +46,7 @@
       "upstream_sha256": "74e18bda9d046785e1977e3cc8ce2a9e30d220d6ffd9b51097c439f17962a70c"
     },
     "omlx_qwen4_exp/language.py": {
-      "reason": "omlx.* imports rewritten onto the vendored _omlx package",
+      "reason": "omlx.* imports rewritten onto the vendored _omlx package; LanguageModel.__call__ opens its Lightning MTP verify transaction only with oMLX's MTP runtime on",
       "upstream_path": "omlx/patches/mlx_vlm_qwen4_exp_compat/vendor/mlx_vlm/models/qwen4_exp/language.py",
       "upstream_sha256": "807444cee2c2e0fa217640b661d90abfe8aa6304a5f628a2ed51ecfbdb30fe7a"
     },

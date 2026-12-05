@@ -5202,10 +5202,15 @@ class LanguageModel(Qwen3_5LanguageModel):
         mtp_capture = return_hidden and kwargs.get("capture_layer_ids") is None
         if mtp_capture:
             kwargs["capture_layer_ids"] = []
+        # Unsloth: the verify transaction below belongs to oMLX's Lightning MTP
+        # host, so only with its runtime on. Another speculative loop (mlx-vlm's
+        # verify_forward, unsloth-zoo's engine) opens its own around this call,
+        # which a second one here would leave stale.
+        lightning = mtp_capture and get_mtp_runtime().enabled
         # One-row windows (the activation step, depth-0 cycles) have no draft to
         # reject, so they run the serial decode step rather than a verify forward.
         one_row_step = (
-            mtp_capture
+            lightning
             and inputs_embeds is None
             and tuple(inputs.shape) == (1, 1)
             and cache is not None
@@ -5213,7 +5218,7 @@ class LanguageModel(Qwen3_5LanguageModel):
         )
         transaction = (
             start_speculative_cache(cache or [], inputs.shape[1])
-            if mtp_capture and not one_row_step
+            if lightning and not one_row_step
             else None
         )
         step = _MTP_ONE_ROW_STEP.set(True) if one_row_step else None
@@ -5221,7 +5226,8 @@ class LanguageModel(Qwen3_5LanguageModel):
             output = super().__call__(inputs, inputs_embeds, mask, cache, **kwargs)
             if mtp_capture and output.hidden_states:
                 output.hidden_states = [output.hidden_states[0]]
-            output.gdn_states = transaction
+            if lightning:
+                output.gdn_states = transaction
             return output
         except BaseException:
             if transaction is not None:

@@ -170,6 +170,13 @@ head), but the split `block_inject_weight` and the per-head `ngram_embedding.sha
 their own in such a pack, so a quantized mlx-lm-layout pack failed to load. The aliases point them at the entries they
 were split from; mlx-vlm reads them only after the module's own path.
 
+`omlx_qwen4_exp/language.py`'s `LanguageModel.__call__` opens its own speculative cache transaction for a
+`return_hidden` call only while oMLX's Lightning MTP runtime is on, which Studio never turns on. Studio drafts through
+unsloth-zoo's engine and mlx-vlm's `verify_forward`, which open the transaction around the call themselves; a second
+one inside made theirs stale. With the runtime off a `return_hidden` call returns the pre-mixer hyper-connection state as
+mlx-vlm's `qwen4_exp` does, and a verify block still takes oMLX's row-exact path, which it selects from the cache being
+under speculation.
+
 ### How it is imported
 
 Only through `core/inference/mlx_qwen4_moe.py`, which loads `omlx_qwen4_exp/__init__.py` by file path as
