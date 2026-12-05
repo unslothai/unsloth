@@ -269,6 +269,19 @@ def test_one_column_route_adds_the_bias_before_narrowing_to_fp16():
     assert out.dtype == torch.float16 and bool(torch.isfinite(out).all())
 
 
+def test_one_column_route_keeps_an_fp32_bias_under_fp16_autocast():
+    # fp32 input, fp16 autocast: a 70000 bias overflows fp16, the biased sum fits.
+    w = torch.full((1024, 8), -256.0).to(torch.float8_e4m3fn)
+    s = torch.full((8, 1), 1.0)
+    w.block_size = [128, 128]
+    x = torch.full((1, 8), 10.0)  # 8 x 10 x -256 = -20480
+    bias = torch.full((1024,), 70000.0)
+    with torch.autocast("cpu", dtype = torch.float16):
+        out = F8.fp8_linear(x, w, s, bias)
+    assert out.dtype == torch.float32
+    torch.testing.assert_close(out, torch.full((1, 1024), 49520.0), rtol = 0, atol = 0)
+
+
 def test_evenly_tiled_one_column_grid_on_the_host_skips_triton():
     from unsloth.kernels import utils as U
 
