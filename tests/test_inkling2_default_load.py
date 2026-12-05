@@ -218,3 +218,79 @@ def test_from_pretrained_wiring(monkeypatch, cls_name, kwargs, free_gib, expecte
         getattr(loader, cls_name).from_pretrained(MINI, **kwargs)
     load_in_4bit, packed = info.value.args[0]
     assert (load_in_4bit, captured["flags"][1], packed) == expected
+
+
+def _probe(free, index = 0):
+    def _fake():
+        idl._FIT_DEVICE.set(index)
+        return free
+
+    return _fake
+
+
+@pytest.mark.parametrize(
+    "free_gib, device_map, env, expected",
+    [
+        (
+            47,
+            "unsloth",
+            None,
+            {"": 1},
+        ),  # transformers would size the experts as bf16 and spill to CPU
+        (47, "auto", None, {"": 1}),
+        (47, {"": 0}, None, {"": 0}),  # a placement the caller chose
+        (47, "cuda:0", None, "cuda:0"),
+        (95, "unsloth", None, "unsloth"),  # bf16: the meta sizes are the real ones
+        (30, "unsloth", None, "unsloth"),  # NF4
+        (30, "unsloth", "1", "unsloth"),  # packed requested, fit not proven
+    ],
+)
+def test_packed_pick_pins_automatic_placement(monkeypatch, free_gib, device_map, env, expected):
+    monkeypatch.setattr(idl, "_device_free_bytes", _probe(free_gib * GiB, index = 1))
+    if env:
+        monkeypatch.setenv(inkling2_packed.INKLING2_PACKED_EXPERTS_ENV, env)
+    seen = {}
+
+    @idl.inkling2_default_load_scope
+    def _load():
+        idl.resolve_inkling2_default_load(MINI, True, packed_supported = True)
+        seen["map"] = idl.inkling2_default_load_device_map(device_map)
+
+    _load()
+    assert seen["map"] == expected
+    assert idl._FIT_DEVICE.get() is None
+    # Outside a load nothing changes.
+    assert idl.inkling2_default_load_device_map("unsloth") == "unsloth"
+
+
+def test_distributed_without_process_group_keeps_nf4(monkeypatch):
+    import torch
+    from unsloth.models import loader_utils
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_: (9, 0))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_: (95 * GiB, 96 * GiB))
+    monkeypatch.setattr(loader_utils, "is_distributed", lambda: False)
+    assert idl._device_free_bytes() == 95 * GiB
+    # Ranks could see different free memory: without a group to agree on it, every rank keeps the old default.
+    monkeypatch.setattr(loader_utils, "is_distributed", lambda: True)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: False)
+    assert idl._device_free_bytes() is None
+
+
+def test_distributed_takes_minimum_free(monkeypatch):
+    import torch
+    import unsloth_zoo.vllm_utils as zoo_vllm
+    from unsloth.models import loader_utils
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_: (9, 0))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_: (95 * GiB, 96 * GiB))
+    monkeypatch.setattr(loader_utils, "is_distributed", lambda: True)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(zoo_vllm, "_all_reduce_int", lambda value, op: min(value, 47 * GiB))
+    assert idl._device_free_bytes() == 47 * GiB

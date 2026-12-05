@@ -28,6 +28,7 @@ __all__ = [
     "INKLING2_DEFAULT_LOAD_HEADROOM_BYTES",
     "inkling2_default_load_scope",
     "inkling2_auto_packed_experts",
+    "inkling2_default_load_device_map",
     "pick_inkling2_default_load",
     "resolve_inkling2_default_load",
 ]
@@ -57,6 +58,8 @@ INKLING2_DEFAULT_LOAD_HEADROOM_BYTES = 24 * 1024**3
 
 # None outside a load; the pick ("16bit" / "packed" / "4bit" / "explicit") once the outermost from_pretrained made it.
 _PICK = contextvars.ContextVar("unsloth_inkling2_default_load", default = None)
+# The device whose free memory proved the pick fits, while the load runs.
+_FIT_DEVICE = contextvars.ContextVar("unsloth_inkling2_default_load_device", default = None)
 
 
 def inkling2_default_load_scope(fn):
@@ -68,9 +71,11 @@ def inkling2_default_load_scope(fn):
         if _PICK.get() is not None:
             return fn(*args, **kwargs)
         token = _PICK.set("")
+        device_token = _FIT_DEVICE.set(None)
         try:
             return fn(*args, **kwargs)
         finally:
+            _FIT_DEVICE.reset(device_token)
             _PICK.reset(token)
 
     return _wrapper
@@ -128,7 +133,9 @@ def _packed_supported() -> bool:
 
 
 def _device_free_bytes() -> Optional[int]:
-    """Free memory of the device this rank loads on; None without a CUDA / ROCm device or below sm80 (no bf16)."""
+    """Free memory of the device this rank loads on; None without a CUDA / ROCm device or below sm80 (no bf16).
+    Under a distributed launch the minimum over ranks, so every rank picks the same load; None if no process
+    group is up yet."""
     try:
         import torch
 
@@ -137,12 +144,38 @@ def _device_free_bytes() -> Optional[int]:
         local_rank = os.environ.get("LOCAL_RANK")
         index = int(local_rank) if local_rank is not None else torch.cuda.current_device()
         index = index % torch.cuda.device_count()
-        if torch.version.hip is None and torch.cuda.get_device_capability(index)[0] < 8:
+        capable = torch.version.hip is not None or torch.cuda.get_device_capability(index)[0] >= 8
+        free = int(torch.cuda.mem_get_info(index)[0]) if capable else -1
+        from .loader_utils import is_distributed
+
+        if is_distributed():
+            import torch.distributed as dist
+
+            if not (dist.is_available() and dist.is_initialized()):
+                return None
+            from unsloth_zoo.vllm_utils import _all_reduce_int
+
+            free = _all_reduce_int(free, dist.ReduceOp.MIN)
+        if free < 0:
             return None
-        free, _total = torch.cuda.mem_get_info(index)
-        return int(free)
+        _FIT_DEVICE.set(index)
+        return free
     except Exception:
         return None
+
+
+def inkling2_default_load_device_map(device_map):
+    """Pin an automatic placement to the probed card for a packed pick: transformers sizes the meta experts as bf16,
+    so "sequential" / "auto" would spill layers to the CPU although the packed weights fit."""
+    index = _FIT_DEVICE.get()
+    if _PICK.get() != "packed" or index is None or not isinstance(device_map, str):
+        return device_map
+    from .loader_utils import is_automatic_device_map
+
+    if not is_automatic_device_map(device_map):
+        return device_map
+    print(f"Unsloth: placing the packed Inkling 2 load on cuda:{index}, where it fits.")
+    return {"": index}
 
 
 def resolve_inkling2_default_load(
@@ -196,6 +229,12 @@ def resolve_inkling2_default_load(
         packed_requested = inkling2_packed_experts_enabled(),
     )
     _PICK.set(pick)
+    if (
+        pick != "packed"
+        or free_bytes is None
+        or free_bytes < packed_bytes + INKLING2_DEFAULT_LOAD_HEADROOM_BYTES
+    ):
+        _FIT_DEVICE.set(None)
     free = (
         f"{free_bytes / 1024**3:.1f} GiB free" if free_bytes is not None else "free memory unknown"
     )

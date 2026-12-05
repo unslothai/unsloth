@@ -36,7 +36,11 @@ from transformers import __version__ as transformers_version
 from peft import PeftConfig, PeftModel
 from .grouped_linear_lora import register_grouped_linear_lora_for_adapter
 from .fp8_to_nf4 import track_explicit_4bit_request
-from .inkling2_default_load import inkling2_default_load_scope, resolve_inkling2_default_load
+from .inkling2_default_load import (
+    inkling2_default_load_device_map,
+    inkling2_default_load_scope,
+    resolve_inkling2_default_load,
+)
 from .onthefly_quant import onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
@@ -1762,6 +1766,7 @@ class FastLanguageModel(FastLlamaModel):
             fast_inference = fast_inference,
             quantization_config = kwargs.get("quantization_config", None),
         )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:
@@ -2832,6 +2837,7 @@ class FastModel(FastBaseModel):
             fast_inference = fast_inference,
             quantization_config = kwargs.get("quantization_config", None),
         )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:
