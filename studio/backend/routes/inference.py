@@ -47727,10 +47727,6 @@ async def chat_count_tokens(
             _system_prompt, request, controls = _date_controls
         )
     openai_messages = _set_or_prepend_system_message(openai_messages, _system_prompt)
-    # Price the history generation sends: off the loop, since resolving can probe the template.
-    openai_messages = await asyncio.to_thread(
-        _without_promoted_thought_echo, llama_backend, payload, openai_messages
-    )
 
     # A pending turn (unanswered user or tool result) lets the loop splice in RAG this cannot see.
     if (
@@ -47873,6 +47869,10 @@ async def chat_count_tokens(
 
     # Omitted keys fall back to load-time --chat-template-kwargs, so omitting prices the LOADED mode.
     _normalize_chat_reasoning_controls(payload)
+    # After normalising, so a nested preserve_thinking decides as it does for generation.
+    openai_messages = await asyncio.to_thread(
+        _without_promoted_thought_echo, llama_backend, payload, openai_messages
+    )
     _template_kwargs = llama_backend._request_reasoning_kwargs(
         payload.enable_thinking,
         payload.reasoning_effort,

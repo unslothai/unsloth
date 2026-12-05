@@ -389,3 +389,15 @@ def test_the_token_count_prices_the_thought_once(monkeypatch):
     asyncio.run(inference_routes.chat_count_tokens(payload, "tester"))
     assistant = _assistant(counted["messages"])
     assert assistant["reasoning_content"] == _THOUGHT and not assistant["content"]
+
+    # A nested preserve_thinking=false keeps the copy, as generation does.
+    payload = _count_request(
+        [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": _THOUGHT, "reasoning_content": _THOUGHT},
+            {"role": "user", "content": "go on"},
+        ],
+        chat_template_kwargs = {"preserve_thinking": False},
+    )
+    asyncio.run(inference_routes.chat_count_tokens(payload, "tester"))
+    assert _assistant(counted["messages"])["content"] == _THOUGHT
