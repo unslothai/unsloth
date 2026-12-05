@@ -125,6 +125,7 @@ def test_hip_graph_crash_names_the_build(hip_build, code, log):
         "low_vram_abort",
         "low_vram_heap",
         "oom_logged",
+        "graph_in_build_path",
     ],
 )
 def test_hip_graph_crash_dir_declines(hip_build, monkeypatch, case):
@@ -145,6 +146,9 @@ def test_hip_graph_crash_dir_declines(hip_build, monkeypatch, case):
         proc, log = _Crashed(hip_build, 0xC0000409), LOW_VRAM_LOG
     elif case == "low_vram_heap":
         log = LOW_VRAM_LOG
+    elif case == "graph_in_build_path":
+        proc = _Crashed(hip_build, 0xC0000409)
+        log = LOW_VRAM_LOG.replace("ggml-cuda.cu:2900", "D:/graphs/llama.cpp/ggml-cuda.cu:2900")
     elif case == "oom_logged":
         log = "E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 512 MiB: out of memory"
     assert LlamaCppBackend._hip_graph_crash_dir(proc, env, log) is None
@@ -204,9 +208,11 @@ def test_launch_env_sets_disable_graphs_for_a_crashed_build():
     assert src.index("env.update(_key_env)") < i
 
 
-def test_llama_update_clears_graphs_off_dirs():
+def test_llama_update_clears_graphs_off_dirs_only_when_replaced():
     import utils.llama_cpp_update as upd
 
     src = inspect.getsource(upd)
     i = src.index("llama._llama_update_in_progress = False")
-    assert "llama._hip_graphs_off_dirs.clear()" in src[i : i + 200]
+    assert "if runtime_replaced:\n" in src[i : i + 300]
+    assert "llama._hip_graphs_off_dirs.clear()" in src[i : i + 300]
+    assert "runtime_replaced = not kept_existing" in src

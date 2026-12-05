@@ -26145,6 +26145,10 @@ class LlamaCppBackend:
     _HIP_GRAPH_ABORT_CODE = 0xC0000409
     # ggml_cuda_error prints "ROCm error: <msg>", the function, then the failing call; its abort line has no colon.
     _GGML_GPU_ERROR_RE = re.compile(r"\b(?:ROCm|CUDA) error: |out of memory", re.IGNORECASE)
+    # The failing call or its function name, never the source path after " at ".
+    _GGML_GRAPH_CALL_RE = re.compile(
+        r"\b(?:cuda|hip)Graph\w*\s*\(|in function \w*graph\w*", re.IGNORECASE
+    )
 
     @classmethod
     def _hip_graph_crash_dir(
@@ -26175,7 +26179,7 @@ class LlamaCppBackend:
         if err is None:
             if code == cls._HIP_GRAPH_ABORT_CODE:
                 return None
-        elif "graph" not in "\n".join(lines[err : err + 4]).lower():
+        elif not cls._GGML_GRAPH_CALL_RE.search("\n".join(lines[err + 1 : err + 3])):
             return None
         args = getattr(proc, "args", None)
         binary = args[0] if isinstance(args, (list, tuple)) and args else None
