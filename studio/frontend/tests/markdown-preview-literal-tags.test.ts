@@ -199,6 +199,6 @@ test("Hub model cards are wired to the literal-tag pipeline", () => {
   assert.ok(rehypePlugins, `${path}: Streamdown has no rehypePlugins`);
   assert.match(
     initializers.get(rehypePlugins) ?? rehypePlugins,
-    /withLiteralUnknownTags\(\s*README_ALLOWED_TAGS,/,
+    /withLiteralUnknownTags\(\s*README_ALLOWED_TAGS,[\s\S]*\{\s*dataImages:\s*true\s*\}/,
   );
 });
