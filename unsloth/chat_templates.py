@@ -125,6 +125,30 @@ def _is_blank(content):
     )
 
 
+def _chat_template_text(chat_template):
+    if isinstance(chat_template, str):
+        return chat_template
+    if isinstance(chat_template, dict):
+        default = chat_template.get("default")
+        if isinstance(default, str):
+            return default
+        return "\n".join(value for value in chat_template.values() if isinstance(value, str))
+    if isinstance(chat_template, (list, tuple)):
+        templates = []
+        for entry in chat_template:
+            if isinstance(entry, dict):
+                template = entry.get("template")
+                if isinstance(template, str):
+                    templates.append((entry.get("name"), template))
+            elif isinstance(entry, str):
+                templates.append((None, entry))
+        for name, template in templates:
+            if name == "default":
+                return template
+        return "\n".join(template for _, template in templates)
+    return ""
+
+
 def _render_dataset_row(row, tokenizer):
     if not isinstance(row, dict):
         raise _MalformedRow("row is not a dict")
@@ -167,14 +191,28 @@ def _render_dataset_row(row, tokenizer):
     tools = row.get("tools")
     try:
         # get_chat_template(mapping = ...) templates read ShareGPT keys themselves.
-        if sharegpt and "'role' not in messages[0]" not in (tokenizer.chat_template or ""):
+        chat_template = _chat_template_text(
+            getattr(tokenizer, "chat_template", None)
+            or getattr(getattr(tokenizer, "tokenizer", None), "chat_template", None)
+        )
+        if sharegpt and "'role' not in messages[0]" not in chat_template:
             roles = {"human": "user", "gpt": "assistant"}
             value = [
                 dict(m, role = roles.get(m["from"], m["from"]), content = m["value"]) for m in value
             ]
         tools = json.loads(tools) if isinstance(tools, str) else tools
+        template_kwargs = {}
+        raw_chat_template = getattr(tokenizer, "chat_template", None) or getattr(
+            getattr(tokenizer, "tokenizer", None), "chat_template", None
+        )
+        if isinstance(raw_chat_template, (list, tuple)):
+            template_kwargs["chat_template"] = chat_template
         text = tokenizer.apply_chat_template(
-            value, tools = tools or None, tokenize = False, add_generation_prompt = False
+            value,
+            tools = tools or None,
+            tokenize = False,
+            add_generation_prompt = False,
+            **template_kwargs,
         )
     except Exception as e:
         raise _MalformedRow(f"chat template failed: {e}") from e
@@ -187,19 +225,27 @@ def check_dataset(dataset, tokenizer, max_seq_length, response_part = None):
     # mlx-lm's TokenizerWrapper is not callable; Unsloth's attributes live on the HF tokenizer.
     if tokenizer.__class__.__name__ == "TokenizerWrapper" and hasattr(tokenizer, "_tokenizer"):
         tokenizer = tokenizer._tokenizer
+    text_tokenizer = tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
     chat_template = getattr(tokenizer, "chat_template", None)
+    if chat_template is None and text_tokenizer is not tokenizer:
+        chat_template = getattr(text_tokenizer, "chat_template", None)
     if response_part is None:
         response_part = getattr(tokenizer, "_unsloth_output_part", None)
     if response_part is None and chat_template is not None:
         try:
             from unsloth_zoo.dataset_utils import get_chat_template_parts
-            response_part = get_chat_template_parts(tokenizer)[1]
+            template_tokenizer = (
+                tokenizer if getattr(tokenizer, "chat_template", None) is not None else text_tokenizer
+            )
+            response_part = get_chat_template_parts(template_tokenizer)[1]
         except Exception:
             pass
 
-    text_tokenizer = tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
     bos = getattr(text_tokenizer, "bos_token", None)
-    bos_in_template = bos is not None and bos in (chat_template or "")
+    chat_template_text = _chat_template_text(chat_template)
+    bos_in_template = bos is not None and (
+        bos in chat_template_text or "bos_token" in chat_template_text
+    )
     rows = malformed = empty = found = media = 0
     problems = []
     pending = {True: [], False: []}
