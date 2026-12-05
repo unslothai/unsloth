@@ -20742,9 +20742,9 @@ class LlamaCppBackend:
                 flash_attn = flash_attn,
             )
             return kv if kv > 0 else None
-        # A one-layer MTP head fits less context with a quantized KV than f16, so floor it at f16.
+        # Floored at f16, so a mirrored draft type only moves the price of a separate drafter.
         f16_bpe = _kv_bytes_per_elem("f16")
-        return self._nextn_kv_bytes(
+        kv = self._nextn_kv_bytes(
             n_ctx,
             max(bpe_k, f16_bpe),
             max(bpe_v, f16_bpe),
@@ -20752,6 +20752,18 @@ class LlamaCppBackend:
             kv_unified = kv_unified,
             flash_attn = flash_attn,
         )
+        # Off Vulkan a quantized head cache also grows the draft compute buffer by about an f16 KV
+        # (A100 q4_0: KV -798 MiB, compute +896 MiB), so charge the quantized KV on top.
+        if kv is not None and min(bpe_k, bpe_v) < f16_bpe and not self._is_vulkan_backend():
+            kv += self._nextn_kv_bytes(
+                n_ctx,
+                bpe_k,
+                bpe_v,
+                n_parallel = n_parallel,
+                kv_unified = kv_unified,
+                flash_attn = flash_attn,
+            )
+        return kv
 
     def _cpu_resident_draft_bytes(
         self,
