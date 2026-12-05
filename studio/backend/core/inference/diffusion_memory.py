@@ -7456,6 +7456,28 @@ def _measured_request_extra_mib(
     )
     tier_moved = bool(getattr(pipe, TIER_MOVED_ATTR, False))
     tier_peak = int(tier_peak_mib) if tier_moved and tier_peak_mib else None
+    if (
+        tier_peak is None
+        and tier_moved
+        and sized["dense_bf16"]
+        and isinstance(identity, tuple)
+        and len(identity) == 3
+        and identity[2] not in (None, speed_mode)
+    ):
+        # a deferred profile's engaged tier with a bf16 seed of its own: priced from it until it records a peak, not
+        # from the flat estimate (which streamed resident encoder groups out and back on every compiled render)
+        tier_peak = _dense_seed_mib(
+            str(family or "").lower(),
+            str(identity[2]),
+            int(dense_mib or 0),
+            max(2, int(compute_bytes or 2)),
+            sized["dense_tier_seeds"],
+            bf16 = True,
+        )
+        if tier_peak is not None:
+            tier_peak = measured_image_runtime_mib(
+                family, str(identity[2]), **{**sized, "static_seed": True}
+            )
     if (unpriced_references and tier_seeded) or (
         # eager-only seeds: same invalidation as a learned peak
         (learned or need is None or sized["dense_bf16"] or sized["small_host_int8"])

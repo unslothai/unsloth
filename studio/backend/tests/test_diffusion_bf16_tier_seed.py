@@ -202,3 +202,57 @@ def test_the_request_guard_reads_the_tier_seed_from_the_reserve(store):
     )
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) == 0
     assert dm.measured_request_extra_mib(pipe, width = 2048, height = 2048) == 14848 - SEED_HEADROOM
+
+
+def _deferred_pipe():
+    """Speed unset: placed on the eager tier from its seed, then the deferred profile engaged the default tier."""
+    pipe = types.SimpleNamespace(
+        _unsloth_dense_tier_seeds = True,
+        _unsloth_peak_identity = ("qwen-image-2.1", "dense:bfloat16", "default"),
+        _unsloth_measured_reserve = (
+            EAGER_HEADROOM,
+            "qwen-image-2.1",
+            "off",
+            13572,
+            None,
+            None,
+            None,
+            False,
+            True,
+            False,
+            True,
+        ),
+    )
+    setattr(pipe, dm.TIER_MOVED_ATTR, True)
+    return pipe
+
+
+def test_the_compiled_tier_after_a_deferred_switch_reads_its_seed_not_the_flat_estimate(store):
+    """Before: the flat 8192 MiB estimate streamed 3 GiB of the encoder out and back on every compiled render."""
+    pipe = _deferred_pipe()
+    assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) == 0
+    assert (
+        dm.measured_request_extra_mib(pipe, width = 1024, height = 1024, batch_size = 1, cfg = False) == 0
+    )
+    # 4 MP: the eager seed scales to 4 x 4432 x 1.15 = 20387 -> 20480, above the compiled tier's 14848
+    assert dm.measured_request_extra_mib(pipe, width = 2048, height = 2048) == 20480 - EAGER_HEADROOM
+
+
+def test_a_deferred_switch_without_a_tier_seed_keeps_the_flat_estimate(store, monkeypatch):
+    monkeypatch.setitem(
+        dm._MEASURED_DENSE_BF16_TIER_PEAK_MIB, "qwen-image-2.1", ({"off": 4432}, 13600)
+    )
+    pipe = _deferred_pipe()
+    flat = dm.estimate_image_runtime_mib(
+        width = 1024, height = 1024, batch_size = 1, family = "qwen-image-2.1"
+    )
+    assert (
+        dm.measured_request_extra_mib(pipe, width = 1024, height = 1024)
+        == int(flat) - EAGER_HEADROOM
+        > 0
+    )
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_BF16", "0")
+    assert (
+        dm.measured_request_extra_mib(_deferred_pipe(), width = 1024, height = 1024)
+        == int(flat) - EAGER_HEADROOM
+    )
