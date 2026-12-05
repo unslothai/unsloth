@@ -2662,7 +2662,7 @@ def refine_plan_for_multigpu(
         if busy is not None:
             return None, busy
         enc_limit = encoder_card_limit_mib(secondary)
-        return plan_encoder_park(
+        names, why = plan_encoder_park(
             sizes,
             encoders_limit_mib = (
                 None if enc_limit is None else int(enc_limit) - reserve.get(int(secondary), 0)
@@ -2671,6 +2671,13 @@ def refine_plan_for_multigpu(
             headroom_mib = headroom,
             overhead_mib = overhead,
         )
+        if names is None:
+            return None, why
+        # a lower-capability card of a mixed pair may not run the parked weights' kernels
+        refused = placement_refusal(pipe, names, primary, int(secondary))
+        if refused is not None:
+            return None, refused
+        return names, why
 
     if layer_force:
         return layer_split_or_plan()

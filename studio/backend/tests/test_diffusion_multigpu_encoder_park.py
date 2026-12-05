@@ -176,6 +176,19 @@ def test_kill_switch_keeps_the_one_card_fallback(monkeypatch):
     assert kinds["encoder_park"] == f"{mg.PARK_ENCODERS_ENV}=0"
 
 
+def test_a_lower_card_that_cannot_run_the_encoder_is_never_parked_on(monkeypatch):
+    _t4_pair(monkeypatch, T4_TE_INT8)
+    caps = {0: (8, 9), 1: (7, 5)}
+    monkeypatch.setattr(mg, "_capability", lambda o: caps.get(int(o)))
+    pipe = _Pipe()
+    pipe.text_encoder = torch.nn.Linear(2, 2).to(torch.bfloat16)
+    with mg.selection_scope(mg.make_selection(0, [0, 1])):
+        refined = mg.refine_plan_for_multigpu(pipe, _group_plan())
+    assert refined.parked_ordinal is None
+    kinds = {c.kind: c.reason for c in mg.placement_decision(pipe).rejected}
+    assert "bf16 compute needs sm 8.0" in kinds["encoder_park"]
+
+
 def test_only_group_offload_parks(monkeypatch):
     _t4_pair(monkeypatch, T4_TE_INT8)
     plan = dataclasses.replace(_group_plan(), offload_policy = dm.OFFLOAD_MODEL)
