@@ -19,6 +19,8 @@ PREFETCH_DEPTH_ENV = "UNSLOTH_DIFFUSION_PREFETCH_DEPTH"
 CROSS_FORWARD_ENV = "UNSLOTH_DIFFUSION_PREFETCH_CROSS_FORWARD"
 # "0": pins always count on top of the host copies they replace
 PIN_REPLACES_HOST_ENV = "UNSLOTH_DIFFUSION_PIN_REPLACES_HOST"
+# "0": a streamed list's first forward records its order instead of prefetching in list order
+SEED_LIST_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
 # Groups carried while the last streamed block still runs (see GroupPrefetcher._carry).
 TAIL_CARRY_GROUPS = 1
 DEFAULT_PREFETCH_DEPTH = 2
@@ -59,6 +61,15 @@ def cross_forward_enabled() -> bool:
 
 def pin_replaces_host_enabled() -> bool:
     return (os.environ.get(PIN_REPLACES_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def seed_list_order_enabled() -> bool:
+    return (os.environ.get(SEED_LIST_ORDER_ENV) or "").strip().lower() not in (
         "0",
         "off",
         "false",
@@ -1565,8 +1576,8 @@ def spread_stream_indices(
 
 class PrefetchedListStreamer:
     """Streams ``blocks[resident:]`` (or as many members spread among the resident ones) via pinned slabs and
-    event-fenced copies ``depth`` members ahead, from the second forward on (the first records the order); a forward
-    that raises still releases its queued copies."""
+    event-fenced copies ``depth`` members ahead, in list order from the first forward (``SEED_LIST_ORDER_ENV`` = 0:
+    from the second, the first records the order); a forward that raises still releases its queued copies."""
 
     def __init__(self) -> None:
         self.handles: list = []
@@ -1826,6 +1837,9 @@ def stream_module_list(
             block.to(onload)
         pf = GroupPrefetcher(owner, streamer.groups, onload, depth)
         pf.fence_first = True
+        if seed_list_order_enabled():
+            # a forward leaving list order stops prefetching (``onload``); ``end`` records the order that ran
+            pf.order = [id(g) for g in streamer.groups]
         disable = getattr(getattr(torch, "compiler", None), "disable", None)
 
         def _eager(fn: Any) -> Any:

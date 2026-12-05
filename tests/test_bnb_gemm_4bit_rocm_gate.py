@@ -290,7 +290,8 @@ def test_memory_clock_read_on_the_asked_device(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
-    monkeypatch.setattr(torch._C, "_cuda_hasPrimaryContext", lambda i: contexts[i])
+    # CPU-only torch builds (the CPU CI shards) have no _cuda_hasPrimaryContext; the routing is still tested there.
+    monkeypatch.setattr(torch._C, "_cuda_hasPrimaryContext", lambda i: contexts[i], raising = False)
     monkeypatch.setattr(torch.cuda, "device", _Dev)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: _Props())
     for first in (0, 1):
