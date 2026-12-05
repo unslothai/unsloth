@@ -551,6 +551,103 @@ def test_auto_batches_the_one_stage_recipe_too(monkeypatch):
     )
 
 
+def _compiled_dit():
+    torch = pytest.importorskip("torch")
+    dit = torch.nn.Linear(2, 2)
+    dit.compile()
+    return dit
+
+
+@pytest.mark.parametrize("two_stage", ["0", "1"])
+def test_auto_batches_a_compiled_low_vram_ltx25_load_eager(two_stage, monkeypatch):
+    """The default speed mode compiles the DiT. Under Low VRAM the weight stream dominates, so an eager batch beats one
+    compiled clip at a time (A100: 2.85x the clips per minute by 4): Auto batches it, eager, with no compile."""
+    from core.inference import video_ltx25
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, two_stage)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    for policy in ("streaming", "group", "sequential"):
+        state = _state(
+            offload_policy = policy, pipe = types.SimpleNamespace(transformer = _compiled_dit())
+        )
+        assert video_batch.load_decline_reason(state) is None, policy
+        assert video_batch.auto_size_decline(state, 2) is None
+        assert video_batch.auto_size_decline(state, 4) is None
+        assert "not 3" in video_batch.auto_size_decline(state, 3)
+
+
+def test_auto_keeps_a_compiled_resident_ltx25_load_serial(monkeypatch):
+    """A DiT kept on the card stays serial on Auto: compiled or not, it is compute bound."""
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    pipe = types.SimpleNamespace(transformer = _compiled_dit())
+    for fields in (
+        dict(memory_mode = "auto", offload_policy = "none"),
+        dict(memory_mode = "auto", offload_policy = "group"),
+        dict(memory_mode = "low_vram", offload_policy = "none"),
+    ):
+        why = video_batch.load_decline_reason(_state(pipe = pipe, **fields))
+        assert why is not None and "compiled" in why, fields
+    # Force still batches it eager.
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert (
+        video_batch.load_decline_reason(
+            _state(pipe = pipe, memory_mode = "auto", offload_policy = "none")
+        )
+        is None
+    )
+
+
+def test_a_compiled_low_vram_ltx25_load_renders_alone_without_an_eager_stance(monkeypatch):
+    """Without torch.compiler.set_stance a batch could only run compiled, compiling on a user's request."""
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: False)
+    state = _state(pipe = types.SimpleNamespace(transformer = _compiled_dit()))
+    assert "compiled" in video_batch.load_decline_reason(state)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert "compiled" in video_batch.load_decline_reason(state)
+
+
+def test_a_compiled_low_vram_wan_load_keeps_its_measured_refusal(monkeypatch):
+    """Wan 2.2 5B measured an eager batch slower than one compiled clip, streamed too: Auto keeps it serial."""
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
+    state = _state(
+        family = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers"),
+        offload_policy = "group",
+        pipe = types.SimpleNamespace(transformer = _compiled_dit()),
+    )
+    assert "compiled" in video_batch.load_decline_reason(state)
+    assert (
+        video_batch.load_decline_reason(_state(family = state.family, offload_policy = "group")) is None
+    )
+
+
+def test_a_compiled_low_vram_ltx25_batch_runs_eager(monkeypatch):
+    """The batch enters eager_render: compiled blocks run their eager code, so no batch shape compiles."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    compiles = []
+
+    def _backend_fn(gm, example_inputs):
+        compiles.append(1)
+        return gm.forward
+
+    dit = torch.nn.Linear(2, 2)
+    dit.compile(backend = _backend_fn)
+    dit(torch.ones(1, 2))
+    before = len(compiles)
+    pipe = types.SimpleNamespace(transformer = dit)
+    with video_batch.eager_render(pipe):
+        dit(torch.ones(4, 3, 2))
+    assert len(compiles) == before
+
+
 @pytest.mark.parametrize("two_stage", ["0", "1"])
 @pytest.mark.parametrize("backend", ["mps", "cpu"])
 def test_auto_keeps_a_low_vram_request_that_planned_resident_serial(

@@ -60,6 +60,14 @@ AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
 # a time (force runs any size).
 AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
+# Families whose Low VRAM batch Auto runs eager on a compiled load (``eager_render``, never a compile on a user's
+# request): streaming the weights dominates, so an eager batch beats one compiled clip at a time. LTX-2.5 at the
+# default speed mode under Low VRAM (A100-80, 768x512x49, int8 DiT): two stages, 27.2 s per clip one at a time, 30.0 s
+# for an eager batch of 2 (1.82x the clips per minute) and 35.3 s for 4 (3.09x); one stage, 20.1 s, 22.9 s (1.75x)
+# and 28.3 s (2.85x). The same batch through the compiled denoiser is no faster (23.0 / 28.2 s, one stage) and
+# compiles once per batch size. A DiT kept on the card stays serial (``streamed_load``); Wan's measured loss (below)
+# keeps its refusal.
+EAGER_STREAMED_FAMILIES = frozenset({LTX25_FAMILY})
 # Auto splits waiting clips into sizes it admits (3 = 2 + 1, 7 = 4 + 2 + 1) instead of one job rendering them serially.
 SPLIT_FAMILIES = frozenset({"wan2.2-ti2v-5b", LTX25_FAMILY})
 SPLIT_ENV = "UNSLOTH_VIDEO_BATCH_SPLIT"
@@ -139,7 +147,7 @@ def load_decline_reason(state: Any) -> Optional[str]:
     # A compiled or graph-captured load batches eager (eager_render): never a compile or a capture on a
     # user's request. Measured on Wan 2.2 5B (A100-40, 960x544x33, 12 steps): one compiled clip replays
     # faster than a batch runs eager (7.7 vs 16.3 s per clip on the card, 12.2 vs 17.0 streamed), so
-    # Auto keeps such loads serial; force batches them eager.
+    # Auto keeps such loads serial, except a streamed load of EAGER_STREAMED_FAMILIES; force batches them eager.
     eager = eager_batch_available()
     if getattr(pipe, "_unsloth_cuda_graphs", None) and (chosen == "auto" or not eager):
         return "CUDA graphs replay one clip faster than a batch runs eager"
@@ -147,9 +155,11 @@ def load_decline_reason(state: Any) -> Optional[str]:
         from .diffusion_cfg_batch import compiled_denoiser, per_call_scaled
     except Exception:  # noqa: BLE001 -- no torch here: nothing to batch
         return "torch is unavailable"
+    # Auto batches a compiled load eager only where that was measured to win: a streamed LTX-2.5 DiT.
+    auto_eager = eager and fam.name in EAGER_STREAMED_FAMILIES and streamed_load(state)
     for module in _denoisers(pipe):
         why = compiled_denoiser(module)
-        if why is not None and (chosen == "auto" or not eager):
+        if why is not None and (not eager or (chosen == "auto" and not auto_eager)):
             return f"{why}: one compiled clip is faster than a batch run eager"
         try:
             scaled = per_call_scaled(module)
