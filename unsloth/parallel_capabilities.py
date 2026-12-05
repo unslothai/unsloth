@@ -1550,7 +1550,7 @@ def _moe_cells():
                             cells.append(
                                 Cell(
                                     name + ", block compile",
-                                    {**match, "compile": ("block",)},
+                                    {**match, "compile": ("block",), "pp": (2,)},
                                     evidence[0],
                                     evidence[1],
                                     block_compile,

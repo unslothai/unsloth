@@ -918,6 +918,7 @@ def test_qwen4_exp_pp_under_block_compile_follows_its_2xt4_evidence(schedule, cl
     "kw",
     [
         {"torch": (2, 12)},
+        {"pp": 4},
         {"expert_lora": False},
         {"router_aux_loss": True},
         {"family": "qwen4_moe"},
