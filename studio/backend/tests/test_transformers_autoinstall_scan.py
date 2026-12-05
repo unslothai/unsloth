@@ -197,7 +197,6 @@ def test_typosquatted_plan_package_is_flagged(index):
 
 
 def test_shadow_deps_from_compat_plan_are_expected(index):
-    # transformers 5.26 (Qwen4): compat_plan pins hub 2.x, kernels and their deps into the sidecar.
     from utils.transformers_version import _venv_t5_latest_packages
 
     index.requires += ["kernels<0.20,>=0.19.1"]

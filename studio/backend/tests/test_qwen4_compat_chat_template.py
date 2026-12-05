@@ -167,7 +167,6 @@ def _remote_tokenizer(repo, body):
 
 
 def test_remote_code_tokenizer_that_cannot_import_takes_tokenizer_compat(tmp_path):
-    """Qwen4 after the remote-code consent: tokenization_qwen4.py imports xgrammar, which is not installed."""
     _skip_below_5()
     repo = _hub_like_repo(tmp_path)
     _remote_tokenizer(
@@ -182,7 +181,6 @@ def test_remote_code_tokenizer_that_cannot_import_takes_tokenizer_compat(tmp_pat
 
 
 def test_remote_code_tokenizer_that_imports_keeps_its_own_error(tmp_path):
-    """No silent swap when the repo's own code imports fine and fails for another reason."""
     _skip_below_5()
     repo = _hub_like_repo(tmp_path)
     _remote_tokenizer(repo, "import os\n")
@@ -201,12 +199,10 @@ def test_a_missing_compat_folder_reraises_the_root_error_alone(tmp_path):
     shutil.rmtree(repo / "tokenizer-compat")
     with pytest.raises(Exception) as excinfo:
         _loader_with_logger([])(str(repo), None, trust_remote_code = False)
-    # The compat attempt's own failure is noise next to the root error.
     assert excinfo.value.__suppress_context__ is True
 
 
 def test_unsloth_import_check_catches_a_reworded_import_error(tmp_path, monkeypatch):
-    """The loader asks Unsloth's import check first, so a reworded transformers message still falls back."""
     import sys
     import types
 

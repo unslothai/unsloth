@@ -15,9 +15,7 @@ export type TransformersUpgradePhase = "consent" | "installing" | "error";
 
 export interface TransformersUpgradeCheck {
   upgrade: TransformersUpgradeInfo | null;
-  /** The repo ships code a load runs (any auto_map), so the remote-code consent applies. */
   requiresTrustRemoteCode: boolean;
-  /** A declined install still has a path via the model's own code (a tokenizer-only auto_map has none). */
   customCodeFallback?: boolean;
   latestTierActive: boolean;
   /** The latest sidecar forces 16-bit. */

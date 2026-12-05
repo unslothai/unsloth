@@ -3022,7 +3022,6 @@ def _compat_tokenizer_dir(
         return None
 
 
-# Remote-code classes a tokenizer or processor config can name.
 _REMOTE_TOKENIZER_AUTO_MAP = (
     ("tokenizer_config.json", "AutoTokenizer"),
     ("processor_config.json", "AutoProcessor"),
@@ -3037,8 +3036,6 @@ def _remote_tokenizer_import_error(
     local_files_only = False,
     revision = None,
 ):
-    """ImportError transformers' import check raises for the repo's own remote tokenizer or processor
-    code (a package it imports is not installed, e.g. Qwen4's xgrammar), else None."""
     try:
         import json
 
@@ -3068,7 +3065,7 @@ def _remote_tokenizer_import_error(
                 for r in refs
                 if isinstance(r, str) and "--" not in r and "." in r
             ]
-            # transformers checks every sibling module the entry module imports relatively, so follow them too.
+            # transformers checks every relatively imported sibling module, so follow them too.
             seen = set()
             while pending:
                 module = pending.pop()
@@ -3098,8 +3095,6 @@ def _usable_compat_tokenizer_dir(
     local_files_only = False,
     revision = None,
 ):
-    """tokenizer-compat/ to fall back to after the root load failed. With trust_remote_code the repo's own
-    tokenizer is kept unless its code cannot even import."""
     kwargs = dict(
         token = token, cache_dir = cache_dir, local_files_only = local_files_only, revision = revision
     )

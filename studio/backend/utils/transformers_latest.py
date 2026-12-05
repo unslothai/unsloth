@@ -477,8 +477,7 @@ def check_upgrade_for_model(model_name: str, hf_token: str | None = None) -> dic
         return None
 
 
-# Sidecars install --no-deps: unmet shadowable deps become --target pins (their own deps checked
-# the same way), others block.
+# Sidecars install --no-deps: unmet shadowable deps become --target pins (deps checked too); others block.
 _SHADOWABLE_DEPS = LATEST_SIDECAR_SHADOW_DEPS
 # Provided by the sidecar recipe; checked against its pin, not the base env.
 _SIDECAR_PROVIDED = {"huggingface-hub": "1.8.0", "hf-xet": "1.4.2"}
@@ -549,7 +548,6 @@ def _fetch_requires_dist(version: str) -> list[str] | None:
 
 
 def _fetch_package_requires(name: str, version: str) -> list[str] | None:
-    """requires_dist of *name* *version* from PyPI, or None if unreadable."""
     body = _fetch_text(f"https://pypi.org/pypi/{name}/{version}/json")
     if body is None or body == _FETCH_MISSING:
         return None
@@ -604,7 +602,6 @@ def compat_plan(version: str) -> tuple[tuple[str, ...], list[str]]:
         return (), []
     pins: dict[str, str] = {}
     blockers: list[str] = []
-    # Met without a pin; rechecked at the end in case a later dep pins the same package.
     met: list = []
     pending = list(reqs)
     while pending:
@@ -642,7 +639,6 @@ def compat_plan(version: str) -> tuple[tuple[str, ...], list[str]]:
                 pins.update(base_pins)
                 continue
             if satisfied:
-                # Alone, so the base release's own deps (hub's hf-xet floor) are planned like any other.
                 pins[name] = installed
                 pending.extend(_installed_requires(req.name))
                 continue
@@ -656,7 +652,6 @@ def compat_plan(version: str) -> tuple[tuple[str, ...], list[str]]:
         if exact is None:
             blockers.append(raw)
             continue
-        # --no-deps: the pinned release's own requirements must hold in the sidecar too.
         deps = _fetch_package_requires(name, exact)
         if deps is None:
             blockers.append(f"{raw} (its dependencies could not be read from PyPI; retry)")
@@ -672,7 +667,6 @@ def compat_plan(version: str) -> tuple[tuple[str, ...], list[str]]:
 
 
 def _installed_requires(name: str) -> list[str]:
-    """requires_dist of the base env's installed *name*, from its local metadata."""
     from importlib.metadata import PackageNotFoundError, requires
     try:
         return list(requires(name) or [])
@@ -686,9 +680,7 @@ def _installed_distributions() -> list[tuple[str, list[str]]]:
 
 
 def _warn_shadowed_bounds(extra_packages) -> None:
-    """Deliberately not a blocker: base packages that cap a shadowed dep (datasets, mflux and
-    data-designer-engine declare huggingface-hub<2) still import and run on the sidecar's pin,
-    and only workers that activate the sidecar see it. Logged so a later break is traceable."""
+    """Warn only, never block: base packages capping a shadowed dep still run on the sidecar's pin."""
     from packaging.requirements import InvalidRequirement, Requirement
 
     pins = dict(p.split("==", 1) for p in extra_packages if "==" in p)
@@ -720,9 +712,7 @@ def _warn_shadowed_bounds(extra_packages) -> None:
 
 
 def _pins_meet_each_other(pins: dict[str, str]) -> bool:
-    """Whether each installed package in *pins* accepts the others' pinned versions."""
     from packaging.requirements import InvalidRequirement, Requirement
-
     for name in pins:
         for raw in _installed_requires(name):
             try:

@@ -22755,9 +22755,7 @@ def _requires_trust_remote_code_for_model(
 async def _custom_code_can_stand_in(
     requires_trust_remote_code, transformers_upgrade, targets, hf_token
 ):
-    """With an upgrade offered, the custom-code fallback only counts when repo code builds the config:
-    a tokenizer- or processor-only auto_map (Qwen4-35B-A3B) cannot load a model_type the installed
-    transformers lacks. The last target is the base (an adapter's has no config.json); it must be readable."""
+    """The last target is the base (an adapter has no config.json); an unreadable base keeps the fallback."""
     if not requires_trust_remote_code or transformers_upgrade is None or not targets:
         return requires_trust_remote_code
     try:

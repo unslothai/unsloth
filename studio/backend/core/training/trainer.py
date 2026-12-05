@@ -562,7 +562,6 @@ def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
 
 
 def _tokenizer_import_error(name, hf_token, exc, kwargs):
-    """ImportError the repo's own remote tokenizer code raises on import (Qwen4: xgrammar), else None."""
     try:
         from unsloth.models.vision import _remote_tokenizer_import_error
         error = _remote_tokenizer_import_error(
@@ -590,7 +589,6 @@ def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
         )
     except Exception as exc:
         # Qwen4: a Hub id's root tokenizer is tiktoken remote code that only converts from a local folder.
-        # With remote code on, the repo's own tokenizer is kept unless its code cannot import (xgrammar).
         if kwargs.get("subfolder"):
             raise
         import_error = None

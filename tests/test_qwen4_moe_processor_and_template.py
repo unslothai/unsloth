@@ -238,7 +238,7 @@ def _remote_tokenizer_file(repo, body):
         f.write(body)
 
 
-# Qwen4's tokenization_qwen4.py imports xgrammar inside a method; transformers' import check refuses it anyway.
+# xgrammar is imported inside a method, but transformers' import check still refuses it.
 _UNIMPORTABLE = "class Qwen4Tokenizer:\n    def init_xgrammar(self):\n        import xgrammar_not_installed_here\n"
 
 
@@ -260,7 +260,6 @@ def test_importable_remote_tokenizer_is_kept_with_remote_code(tmp_path):
     _remote_tokenizer_file(repo, "import os\n\nclass Qwen4Tokenizer:\n    pass\n")
     assert NS["_remote_tokenizer_import_error"](repo) is None
     assert NS["_usable_compat_tokenizer_dir"](repo, True) is None
-    # Without remote code the compat folder is used, as before.
     assert NS["_usable_compat_tokenizer_dir"](repo, False) == str(tmp_path / "tokenizer-compat")
 
 
@@ -272,7 +271,6 @@ def test_import_error_names_the_missing_package(tmp_path):
 
 
 def test_import_error_in_a_sibling_module_is_found(tmp_path):
-    # Qwen4's processing_qwen4.py imports .encoding_qwen4; an unimportable sibling must count too.
     repo = _hub_like_repo(tmp_path)
     _remote_tokenizer_file(
         repo, "from .encoding_qwen4 import Encoder\n\nclass Qwen4Tokenizer:\n    pass\n"

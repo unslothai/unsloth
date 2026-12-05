@@ -55,8 +55,6 @@ _READ_CHUNK_BYTES = 1 << 16
 # A clean verdict is reused for a while; anything else is recomputed on the next ask.
 _CLEAN_TTL_SECONDS = 6 * 60 * 60
 
-# Every package the latest sidecar recipe may install (utils.transformers_version), plus the
-# shadow deps compat_plan may pin (_expected_packages).
 _EXPECTED_PACKAGES = frozenset(
     {
         "transformers",

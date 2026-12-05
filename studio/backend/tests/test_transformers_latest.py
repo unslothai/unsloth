@@ -661,8 +661,6 @@ class TestLatestTierRouting:
     def test_activation_keeps_hub_kernels_off_unless_the_user_set_it(
         self, tmp_path: Path, monkeypatch, preset
     ):
-        # kernels 0.19 in the sidecar makes transformers 5.26 kernelize every load; train() then
-        # fetches kernels-community/* from the Hub and died on a 429 (Qwen4 4-bit LoRA, R9700).
         _shared_setup_5(monkeypatch, tmp_path)
         monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "latest")
         monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", lambda: True)
@@ -932,7 +930,6 @@ class TestCompatPlan:
         extras, blockers = tl.compat_plan("5.99.0")
         assert blockers == ["huggingface-hub>=2.1"]
 
-    # transformers 5.26.0 (Qwen4) against an env that ships huggingface-hub 1.33 and kernels 0.12.
     _RELEASES_5_26 = {
         "huggingface-hub": "2.6.0",
         "hf-xet": "1.9.0",
@@ -1000,7 +997,6 @@ class TestCompatPlan:
         }
         packages = tv._venv_t5_latest_packages("5.26.0", extras)
         assert "huggingface_hub==1.8.0" not in packages and "hf_xet==1.4.2" not in packages
-        # The pin marker must accept every spec, or the sidecar is rebuilt without them.
         assert all(tv._is_safe_pin_spec(p) for p in packages)
 
     def test_unmet_dep_of_a_pinned_package_blocks(self, monkeypatch):
@@ -1025,7 +1021,6 @@ class TestCompatPlan:
         assert not any(p.startswith("kernels==") for p in extras)
 
     def test_inconsistent_base_hub_pair_pins_hf_xet_on_its_own(self, monkeypatch):
-        # Base hub 2.6.0 meets transformers, but the base hf-xet 1.5.0 is below hub's own floor.
         self._patch_env(
             monkeypatch,
             ["huggingface-hub<3.0,>=2.4.0"],
@@ -1047,7 +1042,6 @@ class TestCompatPlan:
                 ("datasets", ["huggingface-hub<2.0,>=0.24", 'pytest; extra == "tests"']),
                 ("peft", ["huggingface-hub>=0.25"]),
                 ("mflux", ["huggingface-hub<2", "kernels<0.13"]),
-                # Shadowed in the sidecar: the base copy's declarations never load.
                 ("kernels", ["huggingface_hub<2.0"]),
                 ("transformers", ["huggingface-hub<2.0"]),
             ],
@@ -1069,7 +1063,6 @@ class TestCompatPlan:
         assert warnings == []
 
     def test_requirement_met_before_a_later_pin_is_rechecked(self, monkeypatch):
-        # tokenizers' hub<2.0 is met by the recipe's 1.8.0 until kernels pins hub 2.6.0.
         self._patch_env(
             monkeypatch,
             ["tokenizers>=0.23.1", "kernels>=0.19.1"],
@@ -1092,7 +1085,6 @@ class TestCompatPlan:
         }
         monkeypatch.setattr(tl, "_fetch_text", lambda url: bodies[url.split("/")[4]])
         assert tl._fetch_package_requires("tomlkit", "0.15.3") == []
-        # transformers always declares dependencies, so a null there is unreadable metadata.
         assert tl._fetch_requires_dist("5.26.0") is None
 
     def test_pinned_version_conflicting_with_a_later_requirement_blocks(self, monkeypatch):

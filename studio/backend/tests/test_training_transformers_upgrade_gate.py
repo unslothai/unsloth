@@ -146,8 +146,6 @@ def test_custom_code_fallback_is_reported(monkeypatch):
 
 
 def test_tokenizer_only_custom_code_is_no_fallback(monkeypatch):
-    # Qwen4-35B-A3B: auto_map only on the tokenizer/processor, so its code cannot build the model
-    # on the installed transformers and the install is the only path (16-bit).
     inf_mod = _stub(
         monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
     )
@@ -155,12 +153,10 @@ def test_tokenizer_only_custom_code_is_no_fallback(monkeypatch):
     assert response.requires_transformers_upgrade is True
     assert response.custom_code_fallback is False
     assert response.forces_16bit is True
-    # The repo still ships code a load runs, so the remote-code consent keeps applying.
     assert response.requires_trust_remote_code is True
 
 
 def test_custom_config_on_a_sub_config_keeps_the_fallback(monkeypatch):
-    # Composite models map AutoConfig on text_config / llm_config, not the root.
     inf_mod = _stub(
         monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
     )
@@ -203,7 +199,6 @@ def test_unreadable_base_config_keeps_the_fallback_for_an_adapter(monkeypatch):
         "utils.models.model_config.get_base_model_from_lora_identifier",
         lambda *a, **k: "unsloth/Muse-Glimmer-30B",
     )
-    # A readable adapter-side config must not stand in for a gated or unreachable base.
     monkeypatch.setattr(
         tv,
         "_load_config_json",
@@ -224,7 +219,7 @@ def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
 
 def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkeypatch):
     # "Continue with custom code" installs nothing and loads bnb 4-bit; /validate exempts
-    # these too (_install_only_upgrade is gated on `not custom_code_fallback`).
+    # these too.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
     response = _call(inf_mod)
     assert response.requires_transformers_upgrade is True
@@ -505,7 +500,6 @@ def test_the_route_is_behind_authentication():
     assert subject.default is not inspect.Parameter.empty
 
 
-# Chat /validate shares the rule: same dialog, same 16-bit flip.
 def _validate_body():
     src = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
     return src.split("async def validate_model", 1)[1].split("\nasync def ", 1)[0]
@@ -517,8 +511,6 @@ def test_chat_validate_narrows_the_fallback_before_its_16bit_flip():
     assert "security_targets" in body[call : call + 200]
     assert body.index("_requires_trust_remote_code_for_model(_t") < call
     assert call < body.index("Mirror /load's latest-sidecar 16-bit flip")
-    # The narrowed answer drives the dialog and the flip; consent keeps the raw auto_map answer,
-    # or chat would load a custom tokenizer without trust_remote_code.
     assert "custom_code_fallback = await _custom_code_can_stand_in(" in body
     assert "requires_trust_remote_code = await _custom_code_can_stand_in(" not in body
     flip = body.split("Mirror /load's latest-sidecar 16-bit flip", 1)[1]
@@ -548,13 +540,11 @@ def _stand_in(
 
 
 def test_chat_validate_tokenizer_only_auto_map_is_no_fallback(monkeypatch):
-    # Qwen4-35B-A3B in chat: the dialog offers only the install, and the load sizes 16-bit.
     assert _stand_in(monkeypatch, {MODEL: {"model_type": "muse_glimmer"}}) is False
 
 
 def test_chat_validate_keeps_a_real_custom_config(monkeypatch):
     config = {"model_type": "muse_glimmer", "auto_map": {"AutoConfig": "configuration_muse.C"}}
     assert _stand_in(monkeypatch, {MODEL: config}) is True
-    # No upgrade offered, or no remote code at all: the answer is untouched.
     assert _stand_in(monkeypatch, {MODEL: {"model_type": "x"}}, upgrade = None) is True
     assert _stand_in(monkeypatch, {MODEL: {"model_type": "x"}}, requires = False) is False

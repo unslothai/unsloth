@@ -467,9 +467,7 @@ def gguf_training_transformers_ready() -> tuple[bool, str]:
 
 
 def _disable_hub_kernels() -> None:
-    # transformers 5.26 needs the kernels pin, and with it installed every load kernelizes: train()
-    # fetches and runs Hub kernel code (kernels-community/*), needing network and failing on a 429.
-    # Off unless the user set USE_HUB_KERNELS themselves.
+    # With the kernels pin, every load kernelizes and train() fetches Hub kernel code, which can 429.
     os.environ.setdefault("USE_HUB_KERNELS", "NO")
 
 
@@ -1303,8 +1301,7 @@ def _remote_code_min_version(cfg: dict | None) -> tuple[int, int, int] | None:
 
 
 def config_maps_custom_config(cfg: dict | None) -> bool:
-    """Whether config.json (or a sub-config) maps AutoConfig to repo code; a tokenizer- or
-    processor-only auto_map (Qwen4-35B-A3B) cannot build an architecture the installed transformers lacks."""
+    """Whether config.json or a sub-config maps AutoConfig (a tokenizer- or processor-only auto_map does not)."""
     if not isinstance(cfg, dict):
         return False
     for level in (cfg, *(sub for sub in cfg.values() if isinstance(sub, dict))):
@@ -3360,8 +3357,6 @@ def _is_valid_version_string(version: str) -> bool:
     return isinstance(version, str) and re.fullmatch(_LATEST_VERSION_RE, version) is not None
 
 
-# Deps utils.transformers_latest may pin into the latest sidecar when the base env does not meet a
-# release's requirement (transformers 5.26 needs huggingface-hub 2.x and kernels 0.19).
 LATEST_SIDECAR_SHADOW_DEPS = frozenset(
     {
         "huggingface-hub",
@@ -3376,7 +3371,6 @@ LATEST_SIDECAR_SHADOW_DEPS = frozenset(
     }
 )
 
-# Only plain recipe package specs may come from the on-disk pin; anything else is rebuilt.
 _PIN_SPEC_RE = re.compile(r"^[A-Za-z0-9_.-]+(==[A-Za-z0-9_.+-]+)?$")
 _PIN_ALLOWED_NAMES = frozenset(
     {"transformers", "huggingface_hub", "hf_xet", "tiktoken"} | LATEST_SIDECAR_SHADOW_DEPS

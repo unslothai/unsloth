@@ -125,7 +125,6 @@ test("a model shipping its own code keeps the custom-code way out", async () => 
 });
 
 test("a tokenizer-only auto_map offers no custom-code way out but keeps the consent", async () => {
-  // Qwen4-35B-A3B: its repo code is a tokenizer and a processor, which cannot build qwen4_moe.
   stub.resetStub();
   stub.state.checkResult = {
     upgrade: UPGRADE,
@@ -140,7 +139,6 @@ test("a tokenizer-only auto_map offers no custom-code way out but keeps the cons
   const outcome = await confirmTrainingTransformersUpgrade({ modelName: MODEL });
 
   assert.equal(stub.calls[1]?.args[0].trustRemoteCodeFallback, false);
-  // The remote-code consent after the install still sees the repo's tokenizer code.
   assert.equal(outcome.requiresTrustRemoteCode, true);
   assert.equal(outcome.forces16Bit, true);
 });
