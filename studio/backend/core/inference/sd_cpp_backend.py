@@ -6008,6 +6008,7 @@ class SdCppDiffusionBackend:
                 native_speed = state.native_speed,
                 threads = state.threads,
                 env = state.spawn_env(),
+                extra_args = state.vram_budget_args(),
             )
         if after_device_loss:
             logger.warning(

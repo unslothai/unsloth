@@ -1812,6 +1812,20 @@ def test_a_mac_abort_first_moves_only_the_text_encoder_to_the_cpu(monkeypatch):
     assert b._cpu_backend_forced is True
 
 
+def test_the_text_encoder_restart_keeps_a_vram_budget_the_load_already_needed(monkeypatch):
+    from dataclasses import replace
+
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "mps")
+    _on_physical_mac(monkeypatch)
+    b._state = replace(b._state, vram_budget = "6")
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 3)
+    assert len(servers) == 2
+    assert servers[1].started["extra_args"] == ["--max-vram", "6"]
+
+
 def test_a_mac_abort_with_the_encoder_switched_off_goes_straight_to_the_cpu_backend(monkeypatch):
     b = SdCppDiffusionBackend()
     servers: list = []
