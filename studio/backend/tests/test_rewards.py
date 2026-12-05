@@ -535,6 +535,15 @@ def test_deeply_nested_regex_groups_are_a_400_not_a_500(client, depth):
     assert client.post("/api/rewards/preview", json = preview).status_code == 400
 
 
+def test_an_integer_past_the_float_range_is_a_400_not_a_500(client):
+    raw = _md("big", "type: length\nmax_chars: 10\nscore: {over: 0, under: " + "9" * 401 + "}")
+    with pytest.raises(rewards.RewardError, match = "finite number"):
+        rewards.parse_reward_markdown(raw)
+    assert client.post("/api/rewards", json = {"markdown": raw}).status_code == 400
+    raw = _md("big", "type: length\nmax_chars: " + "9" * 401 + "\nscore: {over: 0, under: 1}")
+    assert client.post("/api/rewards", json = {"markdown": raw}).status_code == 400
+
+
 def test_a_currency_sign_does_not_cost_a_correct_answer(user_root):
     specs = {r["name"]: r for r in rewards.list_rewards()}
     numeric, exact = specs["numeric-close"]["rule"], specs["exact-answer"]["rule"]

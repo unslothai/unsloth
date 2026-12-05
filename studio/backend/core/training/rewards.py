@@ -112,7 +112,13 @@ class _NoAliasLoader(yaml.SafeLoader):
 
 
 def _number(value: Any, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    try:
+        # An integer past the float range raises instead of reading as infinite.
+        numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+        finite = numeric and math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
         raise RewardError(f"{field} must be a finite number.")
     return float(value)
 
