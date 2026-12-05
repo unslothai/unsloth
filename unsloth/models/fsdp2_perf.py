@@ -447,8 +447,7 @@ def auto_cpu_offload_units(
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
 
     def gathered(params):
-        # Packed GGUF codes (uint8) and float8 codes gather at their own byte each: FSDP2 is kept from casting
-        # them to param_dtype (fsdp2_qlora's init_dtype_attrs, fsdp2_load's byte gathers).
+        # Packed uint8 / float8 codes gather uncast (fsdp2_qlora's init_dtype_attrs).
         return sum(
             p.numel()
             * (

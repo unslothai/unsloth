@@ -321,8 +321,7 @@ def test_auto_cpu_offload_torchao_low_bit_state_bytes():
 
 @pytest.mark.parametrize("code_dtype", [torch.uint8, getattr(torch, "float8_e4m3fn", torch.uint8)])
 def test_auto_cpu_offload_gathers_packed_and_fp8_codes_at_their_byte(monkeypatch, code_dtype):
-    """Packed GGUF codes (uint8) and frozen FP8 codes gather at one byte each, not param_dtype: a 10-layer stack of
-    them priced at bf16 offloads units that fit."""
+    """Packed GGUF (uint8) and frozen FP8 codes gather at one byte, not param_dtype."""
     perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
     real_plan = perf.plan_cpu_offload_units
 
