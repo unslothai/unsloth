@@ -37,14 +37,28 @@ def _mirror_packing_bins(lengths, cap):
     return bins
 
 
+def _mirror_multirow_counts(completion_counts, bins):
+    if bins is None or len(bins) <= 1:
+        return completion_counts
+    counts = [0] * len(completion_counts)
+    for lo, hi in bins:
+        if hi - lo >= 2:
+            counts[lo:hi] = completion_counts[lo:hi]
+    return counts
+
+
 @pytest.fixture(autouse = True)
 def _packing_bins(monkeypatch):
     try:
-        from unsloth_zoo.rl_replacements import grpo_packing_bins  # noqa: F401
+        from unsloth_zoo.rl_replacements import (  # noqa: F401
+            grpo_packing_bins,
+            grpo_packing_multirow_counts,
+        )
     except Exception:
         package = types.ModuleType("unsloth_zoo")
         module = types.ModuleType("unsloth_zoo.rl_replacements")
         module.grpo_packing_bins = _mirror_packing_bins
+        module.grpo_packing_multirow_counts = _mirror_multirow_counts
         package.rl_replacements = module
         monkeypatch.setitem(sys.modules, "unsloth_zoo", package)
         monkeypatch.setitem(sys.modules, "unsloth_zoo.rl_replacements", module)

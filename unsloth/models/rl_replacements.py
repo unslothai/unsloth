@@ -6415,20 +6415,21 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     _pk_unsafe = getattr(
                         unwrapped_model, "_unsloth_seq_packing_nograd_unsafe_T", None
                     )
-                    # One packed forward per bin of whole rows, each within one padded [batch_size, seq_len] mini-batch's token
-                    # budget: the bins the gradient pass builds, so a batch the autotuner splits still packs, as the loss does.
+                    # One packed forward per bin of whole rows within one padded [batch_size, seq_len] budget, as the gradient pass bins.
                     _pk_cap = batch_size * seq_len
                     try:
-                        from unsloth_zoo.rl_replacements import grpo_packing_bins as _pk_bin_plan
+                        from unsloth_zoo.rl_replacements import (
+                            grpo_packing_bins as _pk_bin_plan,
+                            grpo_packing_multirow_counts as _pk_multirow,
+                        )
                     except Exception:
-                        _pk_bin_plan = None
+                        _pk_bin_plan = _pk_multirow = None
                     if _pk_bin_plan is not None:
                         _pk_bins = _pk_bin_plan(_pk_len_cpu, _pk_cap)
                     else:
-                        # Older unsloth_zoo: one bin, or the padded loop.
                         _pk_bins = [(0, total_rows)] if _pk_T <= _pk_cap else None
                     if _pk_bins is not None and len(_pk_bins) > 1:
-                        # From here on _pk_T is the longest packed forward's tokens: what the trusted envelope, the unsafe mark and an OOM refer to.
+                        # _pk_T is now the longest bin: what the trusted envelope, the unsafe mark and an OOM refer to.
                         _pk_T = max(sum(_pk_len_cpu[_pk_lo:_pk_hi]) for _pk_lo, _pk_hi in _pk_bins)
                     # Decided from the host lengths alone, so a capped batch skips the flatten and the active-row sync below.
                     _pk_fits = (
@@ -6463,14 +6464,12 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             )
                         # Completion tokens per row, one read: active rows and the re-verify row pick.
                         _pk_ccount_cpu = _pk_cmask.sum(dim = 1).tolist()
-                        # Rows share a packed forward only inside a bin: count the fullest bin's active rows, and let a
-                        # re-verify pick its rows only from bins of two or more.
-                        _pk_vcount_cpu = _pk_ccount_cpu
-                        if len(_pk_bins) > 1:
-                            _pk_vcount_cpu = [0] * len(_pk_ccount_cpu)
-                            for _pk_lo, _pk_hi in _pk_bins:
-                                if _pk_hi - _pk_lo >= 2:
-                                    _pk_vcount_cpu[_pk_lo:_pk_hi] = _pk_ccount_cpu[_pk_lo:_pk_hi]
+                        # Rows share a forward only inside a bin: re-verify picks rows from multi-row bins only.
+                        _pk_vcount_cpu = (
+                            _pk_ccount_cpu
+                            if len(_pk_bins) == 1
+                            else _pk_multirow(_pk_ccount_cpu, _pk_bins)
+                        )
                         _pk_active = max(
                             sum(1 for _pk_c in _pk_ccount_cpu[_pk_lo:_pk_hi] if _pk_c > 0)
                             for _pk_lo, _pk_hi in _pk_bins
@@ -6484,7 +6483,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         # Per-row completion start after left-packing, matching create_completion_attention_mask.
                         _pk_cstart = (_pk_L - logits_to_keep) - left_pad_tokens_per_prompt  # [rows]
                         _pk_ctgt = (_pk_nz_idx[1:, 1] >= _pk_cstart[_pk_nz_idx[1:, 0]]) & _pk_within
-                        # Token offset of each row in the row-major flattened stream: a bin of rows is one contiguous slice.
+                        # Row offsets in the row-major flat stream: a bin is one contiguous slice.
                         _pk_offs = [0]
                         for _pk_n in _pk_len_cpu:
                             _pk_offs.append(_pk_offs[-1] + _pk_n)
