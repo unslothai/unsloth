@@ -426,3 +426,17 @@ def test_settle_holds_captures_off_for_the_whole_probe(monkeypatch):
         leave.set()
         if worker.ident is not None:
             worker.join(5)
+
+
+def test_an_unreadable_capture_state_still_ends_the_capture(monkeypatch):
+    states = iter([None, False])
+    ended: list = []
+
+    class Graph:
+        def capture_end(self):
+            ended.append(True)
+
+    monkeypatch.setattr(CG, "_stream_capturing", lambda stream: next(states))
+    monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
+    assert CG.end_open_capture(Graph(), object()) is True
+    assert ended == [True]

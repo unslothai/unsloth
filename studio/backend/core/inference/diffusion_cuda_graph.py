@@ -1153,7 +1153,9 @@ def end_open_capture(graph: Any, stream: Any) -> bool:
     later launch and device sync fails. True when the stream no longer captures."""
     if stream is None:
         return False
-    if not _stream_capturing(stream):
+    if (
+        _stream_capturing(stream) is False
+    ):  # unreadable (a pending error) is not proof it ended: end it anyway
         return True
     try:
         with _torch().cuda.stream(stream):
