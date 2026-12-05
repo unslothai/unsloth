@@ -9242,23 +9242,19 @@ def existing_install_matches_plan(
 
 _LISTED_VULKAN_DEVICE_RE = re.compile(r"^\s*Vulkan\d+:", re.MULTILINE)
 _LISTED_SYCL_DEVICE_RE = re.compile(r"^\s*SYCL\d+:", re.MULTILINE)
-# ggml-cuda names its devices GGML_CUDA_NAME + index: "CUDA0", or "ROCm0" in a HIP build.
+# ggml-cuda names its devices GGML_CUDA_NAME + index ("CUDA0").
 _LISTED_CUDA_DEVICE_RE = re.compile(r"^\s*CUDA\d+:", re.MULTILINE)
-_LISTED_ROCM_DEVICE_RE = re.compile(r"^\s*ROCm\d+:", re.MULTILINE)
 _CUDA_DEVICE_INSTALL_KINDS = frozenset(
     {"linux-cuda", "linux-arm64-cuda", "windows-cuda", "windows-arm64-cuda"}
 )
-_ROCM_DEVICE_INSTALL_KINDS = frozenset({"linux-rocm", "windows-hip", "windows-rocm"})
 
 
 def _listed_gpu_device_check(
     install_kind: str, host: HostInfo
 ) -> "tuple[str, re.Pattern[str]] | None":
-    """(label, --list-devices pattern) a CUDA / ROCm bundle must match on a host with that GPU, else None."""
+    """(label, --list-devices pattern) a CUDA bundle must match on a host with a usable NVIDIA GPU, else None."""
     if install_kind in _CUDA_DEVICE_INSTALL_KINDS and host.has_usable_nvidia:
         return "CUDA", _LISTED_CUDA_DEVICE_RE
-    if install_kind in _ROCM_DEVICE_INSTALL_KINDS and host.has_rocm:
-        return "ROCm", _LISTED_ROCM_DEVICE_RE
     return None
 
 
@@ -9378,7 +9374,7 @@ def validate_prebuilt_choice(
         server_path, install_dir, host, _LISTED_SYCL_DEVICE_RE
     ):
         raise PrebuiltFallback(f"{choice.name} lists no SYCL GPU on this host")
-    # CUDA / ROCm load their backend with dlopen; a missing runtime library leaves a server that
+    # CUDA bundles load their backend with dlopen; a missing runtime library leaves a server that
     # starts, passes the -ngl 1 smoke test and runs on CPU. Only checked when the host has the GPU.
     _gpu_listing = _listed_gpu_device_check(choice.install_kind, host)
     if _gpu_listing is not None and not bundle_lists_vulkan_device(

@@ -4370,7 +4370,7 @@ def _run_gpu_device_gate(
     install_kind,
     listing = None,
 ):
-    """validate_prebuilt_choice on a stubbed CUDA / ROCm install. `listing` replaces
+    """validate_prebuilt_choice on a stubbed GPU install. `listing` replaces
     bundle_lists_vulkan_device (None keeps the real --list-devices probe); returns its calls."""
     src = INSTALL_LLAMA_PREBUILT
     server_path = tmp_path / "install" / "build" / "bin" / "llama-server"
@@ -4438,7 +4438,6 @@ _NVIDIA_HOST = dict(has_physical_nvidia = True, has_usable_nvidia = True, comput
     [
         ("linux-cuda", _NVIDIA_HOST, "CUDA"),
         ("linux-arm64-cuda", _NVIDIA_HOST, "CUDA"),
-        ("linux-rocm", dict(has_rocm = True), "ROCm"),
     ],
 )
 def test_gpu_bundle_that_lists_no_gpu_falls_back(
@@ -4484,12 +4483,13 @@ def test_gpu_bundle_that_lists_its_gpu_is_kept_and_checked_once(tmp_path, monkey
     [
         # No usable NVIDIA GPU (masked by CUDA_VISIBLE_DEVICES, or none): nothing to list.
         ("linux-cuda", dict(has_physical_nvidia = True, has_usable_nvidia = False)),
-        ("linux-rocm", dict(has_rocm = False)),
+        # ROCm bundles are not checked yet (no real-host evidence for the probe environment).
+        ("linux-rocm", dict(has_rocm = True)),
         # CPU and Vulkan bundles keep their own rules.
         ("linux-cpu", _NVIDIA_HOST),
         ("linux-vulkan", _NVIDIA_HOST),
     ],
-    ids = ["cuda-no-usable-gpu", "rocm-no-rocm", "cpu-bundle", "vulkan-bundle"],
+    ids = ["cuda-no-usable-gpu", "rocm-bundle", "cpu-bundle", "vulkan-bundle"],
 )
 def test_gpu_device_gate_skips_hosts_and_bundles_it_does_not_cover(
     tmp_path, monkeypatch, install_kind, host_kwargs
