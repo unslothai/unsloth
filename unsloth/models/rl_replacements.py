@@ -6415,7 +6415,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     _pk_unsafe = getattr(
                         unwrapped_model, "_unsloth_seq_packing_nograd_unsafe_T", None
                     )
-                    # One packed forward per bin of whole rows within one padded [batch_size, seq_len] budget, as the gradient pass bins.
                     _pk_cap = batch_size * seq_len
                     try:
                         from unsloth_zoo.rl_replacements import (
@@ -6429,7 +6428,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     else:
                         _pk_bins = [(0, total_rows)] if _pk_T <= _pk_cap else None
                     if _pk_bins is not None and len(_pk_bins) > 1:
-                        # _pk_T is now the longest bin: what the trusted envelope, the unsafe mark and an OOM refer to.
                         _pk_T = max(sum(_pk_len_cpu[_pk_lo:_pk_hi]) for _pk_lo, _pk_hi in _pk_bins)
                     # Decided from the host lengths alone, so a capped batch skips the flatten and the active-row sync below.
                     _pk_fits = (
@@ -6464,7 +6462,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             )
                         # Completion tokens per row, one read: active rows and the re-verify row pick.
                         _pk_ccount_cpu = _pk_cmask.sum(dim = 1).tolist()
-                        # Rows share a forward only inside a bin: re-verify picks rows from multi-row bins only.
+                        # With several bins, re-verify picks rows only from multi-row bins: a one-row bin shares no forward.
                         _pk_vcount_cpu = (
                             _pk_ccount_cpu
                             if len(_pk_bins) == 1
@@ -6483,7 +6481,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         # Per-row completion start after left-packing, matching create_completion_attention_mask.
                         _pk_cstart = (_pk_L - logits_to_keep) - left_pad_tokens_per_prompt  # [rows]
                         _pk_ctgt = (_pk_nz_idx[1:, 1] >= _pk_cstart[_pk_nz_idx[1:, 0]]) & _pk_within
-                        # Row offsets in the row-major flat stream: a bin is one contiguous slice.
                         _pk_offs = [0]
                         for _pk_n in _pk_len_cpu:
                             _pk_offs.append(_pk_offs[-1] + _pk_n)
@@ -6493,7 +6490,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             _pk_s, _pk_e = _pk_offs[_pk_lo], _pk_offs[_pk_hi]
                             if _pk_e - _pk_s < 2:
                                 continue
-                            # Targets whose predecessor is in the same row; the pair across a bin edge never is.
+                            # Bin-internal targets: the pair across a bin edge is excluded.
                             _pk_bctgt = _pk_ctgt[_pk_s : _pk_e - 1]
                             _pk_bflat = _pk_flat[:, _pk_s:_pk_e]
                             with torch.no_grad():
@@ -6535,7 +6532,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                             temperature,
                                         )[0]
                                     else:
-                                        # Model returned logits directly: scaling/softcapping already applied by the model forward.
                                         _pk_sel = chunked_selective_log_softmax(
                                             _pk_out,
                                             _pk_ids,
