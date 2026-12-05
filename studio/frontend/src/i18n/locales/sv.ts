@@ -4445,6 +4445,7 @@ export const sv = {
       advancedSettings: "Avancerade inställningar",
       defaultAdvancedSettings: "Standardvärden",
       nonDefaultAdvancedSettings: "{count} ändrade från standard",
+      ggufQuant: "GGUF-kvantisering",
     },
     datasetPicker: {
       noun: "datauppsättningar",

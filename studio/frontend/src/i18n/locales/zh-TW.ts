@@ -4353,6 +4353,7 @@ export const zhTW = {
       advancedSettings: "進階設定",
       defaultAdvancedSettings: "預設值",
       nonDefaultAdvancedSettings: "{count} 項非預設值",
+      ggufQuant: "GGUF 量化",
     },
     datasetPicker: {
       noun: "資料集",

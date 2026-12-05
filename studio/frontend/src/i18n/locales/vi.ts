@@ -4555,6 +4555,7 @@ export const vi = {
       advancedSettings: "Cài đặt nâng cao",
       defaultAdvancedSettings: "Mặc định",
       nonDefaultAdvancedSettings: "{count} mục khác mặc định",
+      ggufQuant: "Lượng tử hóa GGUF",
     },
     datasetPicker: {
       noun: "tập dữ liệu",

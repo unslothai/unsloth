@@ -4310,6 +4310,7 @@ export const de = {
       advancedSettings: "Erweiterte Einstellungen",
       defaultAdvancedSettings: "Standardwerte",
       nonDefaultAdvancedSettings: "{count} abweichend",
+      ggufQuant: "GGUF-Quantisierung",
     },
     datasetPicker: {
       noun: "Datensätze",
