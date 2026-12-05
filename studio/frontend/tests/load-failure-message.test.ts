@@ -3,7 +3,11 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadFailureToastParts } from "../src/features/chat/lib/load-failure-message.ts";
+import { readSrc } from "./helpers/kit.ts";
+import {
+  LOAD_FAILURE_TOAST_DURATION,
+  loadFailureToastParts,
+} from "../src/features/chat/lib/load-failure-message.ts";
 
 test("runtime output and log path stay out of the toast", () => {
   const message =
@@ -46,4 +50,20 @@ test("only diagnostic block boundaries are stripped", () => {
     summary: message,
     detail: "",
   });
+});
+
+test("a failed model load stays on screen until it is closed (#21169)", () => {
+  // Sonner never starts a close timer for an infinite duration.
+  assert.equal(LOAD_FAILURE_TOAST_DURATION, Number.POSITIVE_INFINITY);
+  const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
+  const failure = runtime.slice(runtime.indexOf("loadFailureToastParts(message)"));
+  const [shownAgain, replacesProgress] = failure.split("} else {", 2);
+  for (const branch of [shownAgain, replacesProgress.slice(0, replacesProgress.indexOf("throw err;"))]) {
+    assert.match(branch, /toast\.error\(title, \{[^}]*duration: LOAD_FAILURE_TOAST_DURATION/);
+  }
+  assert.match(
+    runtime,
+    /modelErrorToast\(message, \{\s*id: toastId,\s*closeButton: true,\s*duration: LOAD_FAILURE_TOAST_DURATION,/,
+    "the NPU load failure stays too",
+  );
 });
