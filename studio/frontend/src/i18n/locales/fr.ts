@@ -1069,6 +1069,7 @@ export const fr = {
       settings: "Paramètres",
       api: "API",
       apiMonitor: "Moniteur API",
+      benchmarks: "Benchmarks",
       lightMode: "Mode clair",
       darkMode: "Mode sombre",
       guidedTour: "Visite guidée",

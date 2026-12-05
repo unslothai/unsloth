@@ -1068,6 +1068,7 @@ export const ptBR = {
       settings: "Configurações",
       api: "API",
       apiMonitor: "Monitor de API",
+      benchmarks: "Benchmarks",
       lightMode: "Modo claro",
       darkMode: "Modo escuro",
       guidedTour: "Tour guiado",

@@ -1069,6 +1069,7 @@ export const hi = {
       settings: "सेटिंग्स",
       api: "API",
       apiMonitor: "API मॉनिटर",
+      benchmarks: "बेंचमार्क",
       lightMode: "लाइट मोड",
       darkMode: "डार्क मोड",
       guidedTour: "गाइडेड टूर",

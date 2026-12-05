@@ -1166,6 +1166,7 @@ export const id = {
       settings: "Pengaturan",
       api: "API",
       apiMonitor: "Monitor API",
+      benchmarks: "Benchmark",
       lightMode: "Mode Terang",
       darkMode: "Mode Gelap",
       guidedTour: "Tur Terpandu",
