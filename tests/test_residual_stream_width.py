@@ -140,24 +140,32 @@ def test_glm5_next_carries_hc_mult_streams(model_type):
 
 
 def test_unknown_hyper_connection_family_counts_its_streams():
-    # A new family with hyper-connection fields (stream count + sinkhorn / eps / low-rank) is not one stream.
     for extra in ({"hc_sinkhorn_iters": 20}, {"hc_eps": 1e-6}, {"hc_lowrank": 64}):
         cfg = types.SimpleNamespace(
             model_type = "new_hc_family", hidden_size = 1024, hc_mult = 4, **extra
         )
         assert residual_stream_width(cfg) == 4096
-    # A lone count with no other hyper-connection field stays hidden_size (it may mean something else).
     assert (
         residual_stream_width(types.SimpleNamespace(model_type = "other", hidden_size = 64, hc_count = 4))
         == 64
     )
 
 
-def test_glm5_next_native_config():
-    try:
-        from transformers.models.glm5_next.configuration_glm5_next import Glm5NextTextConfig
-    except Exception:
-        pytest.skip("this transformers has no glm5_next")
-    text = Glm5NextTextConfig()
+@pytest.mark.parametrize(
+    "module, cls",
+    [
+        ("glm5_next", "Glm5NextTextConfig"),
+        ("deepseek_v4", "DeepseekV4Config"),
+        ("hy_v4", "HYV4Config"),
+        ("hy_v4_vl", "HYV4VLTextConfig"),
+    ],
+)
+def test_native_hyper_connection_configs(module, cls):
+    # Each of these models feeds its layers inputs_embeds expanded to [batch, seq, hc_mult, hidden].
+    config_module = pytest.importorskip(
+        f"transformers.models.{module}.configuration_{module}",
+        reason = f"this transformers has no {module}",
+    )
+    text = getattr(config_module, cls)()
     assert text.hc_mult > 1
     assert residual_stream_width(text) == text.hidden_size * text.hc_mult
