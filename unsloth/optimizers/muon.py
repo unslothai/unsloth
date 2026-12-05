@@ -518,8 +518,32 @@ class UnslothMuon(torch.optim.Optimizer):
 
     def _load(self, state_dict):
         routes = [group.get("use_muon", False) for group in self.param_groups]
+        # torch would widen the int8 codes to the weight dtype, so they are trimmed from its load (hooks run around it).
+        names = ("_optimizer_load_state_dict_pre_hooks", "_optimizer_load_state_dict_post_hooks")
+        hooks = {name: self.__dict__.get(name) for name in names}
+        state_dict = state_dict.copy()
+        for hook in list((hooks[names[0]] or {}).values()):
+            result = hook(self, state_dict)
+            if result is not None:
+                state_dict = result
         saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
-        super().load_state_dict(state_dict)
+        ids = set(saved_ids)
+        trimmed = dict(state_dict)
+        trimmed["state"] = {
+            i: {k: v for k, v in s.items() if k not in _Q8_KEYS}
+            if i in ids and isinstance(s, dict)
+            else s
+            for i, s in state_dict["state"].items()
+        }
+        for name, found in hooks.items():
+            if found:
+                setattr(self, name, type(found)())
+        try:
+            super().load_state_dict(trimmed)
+        finally:
+            for name, found in hooks.items():
+                if found:
+                    setattr(self, name, found)
         # torch casts moments to the weight dtype; CPU SR weights take the saved float32 ones back (bf16 freezes).
         sr = self.__dict__.get("_unsloth_sr_muon")
         params = [p for group in self.param_groups for p in group["params"]]
@@ -541,7 +565,8 @@ class UnslothMuon(torch.optim.Optimizer):
             saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
             for key in _Q8_KEYS:
                 value = saved.get(key)
-                if torch.is_tensor(value) and torch.is_tensor(state.get(key)):
+                if torch.is_tensor(value):
+                    state = self.state[p]
                     # Via torch's state policy (offload may move it); a saved-dtype stand-in keeps codes int8.
                     policy = torch.optim.Optimizer._process_value_according_to_param_policy
                     stand_in = torch.empty(0, dtype = value.dtype, device = p.device)
@@ -554,6 +579,8 @@ class UnslothMuon(torch.optim.Optimizer):
             use_muon = bool(group.setdefault("use_muon", use_muon))
             for key, value in defaults[use_muon].items():
                 group.setdefault(key, value)
+        for hook in list((hooks[names[1]] or {}).values()):
+            hook(self)
 
     @torch.no_grad()
     def step(self, closure = None):
