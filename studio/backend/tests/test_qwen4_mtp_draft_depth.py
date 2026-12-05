@@ -313,8 +313,17 @@ def test_a_user_depth_wins_over_the_split_depth(monkeypatch):
     assert backend.spec_draft_n_max == 3
 
 
-def _two_gpu_launch_depth(tmp_path, model_id, gpus, **load_kwargs):
+def _two_gpu_launch_depth(
+    tmp_path,
+    model_id,
+    gpus,
+    *,
+    vulkan = False,
+    **load_kwargs,
+):
     backend, gguf = _qwen4_reserve_backend(tmp_path, ())
+    if vulkan:
+        backend._is_vulkan_backend = lambda _binary = None: True
     backend._select_gpus = lambda *args, **kwargs: (list(gpus), False)
     backend._select_gpus_split_aware = lambda *args, **kwargs: (list(gpus), False)
     import test_llama_cpp_placement as placement
@@ -344,6 +353,10 @@ def test_a_user_depth_wins_on_a_split_launch(tmp_path):
     assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1), spec_draft_n_max = 3) == 3
 
 
-def test_a_rocm_split_launch_keeps_the_default_depth(tmp_path, monkeypatch):
+def test_a_rocm_split_launch_drafts_one_token(tmp_path, monkeypatch):
     monkeypatch.setattr(lc.LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
-    assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1)) == QWEN4_N
+    assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1)) == 1
+
+
+def test_a_vulkan_split_launch_keeps_the_default_depth(tmp_path):
+    assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1), vulkan = True) == QWEN4_N

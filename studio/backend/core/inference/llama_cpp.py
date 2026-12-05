@@ -6161,7 +6161,7 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
-# CUDA split across GPUs: each verify crosses the cards, so only the first draft pays (ROCm / Vulkan unmeasured).
+# CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 
 
@@ -34138,11 +34138,7 @@ class LlamaCppBackend:
                 ):
                     _spec_split_gpus = 1
                 spec_flags = self._build_speculative_flags(
-                    split_across_gpus = bool(
-                        _spec_split_gpus > 1
-                        and not is_vulkan_backend
-                        and not LlamaCppBackend._host_torch_is_rocm()
-                    ),
+                    split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
                     speculative_type = speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
