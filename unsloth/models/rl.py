@@ -6807,12 +6807,38 @@ def _async_grpo_replays_sampling_masks(async_module):
     return any(callable(getattr(loop, "_check_sampling_replay", None)) for loop in loops)
 
 
+def _async_grpo_engine_spans_ranks(model):
+    """How the model's vLLM engine spans torchrun ranks, or None for a per-rank engine."""
+    llm = _fast_inference_engine(model)
+    ep = getattr(llm, "_unsloth_expert_parallel", None)
+    if isinstance(ep, int) and ep > 1:
+        return f"expert parallel over {ep} ranks"
+    parallel = getattr(
+        getattr(getattr(llm, "llm_engine", None), "vllm_config", None), "parallel_config", None
+    )
+    for key, what in (
+        ("tensor_parallel_size", "tensor parallel"),
+        ("pipeline_parallel_size", "pipeline parallel"),
+    ):
+        size = getattr(parallel, key, 1)
+        if isinstance(size, int) and size > 1:
+            return f"{what} over {size} ranks"
+    return None
+
+
 def _check_async_grpo_fast_inference(
     async_module,
     model,
     train_dataset,
     config = None,
 ):
+    spans = _async_grpo_engine_spans_ranks(model)
+    if spans is not None:
+        raise ValueError(
+            f"Unsloth: AsyncGRPOTrainer generates on the main process only, but this fast_inference vLLM engine is "
+            f"{spans}: every generate step needs all of those ranks, so training would hang. Use GRPOTrainer, "
+            "which generates on every rank, or load with fast_inference=False and run a separate vLLM server."
+        )
     if not hasattr(async_module, "select_adapter_sync"):
         raise ValueError(
             "Unsloth: AsyncGRPOTrainer with fast_inference=True syncs a LoRA adapter, which needs TRL >= 1.14. "
