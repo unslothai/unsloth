@@ -394,7 +394,7 @@ def _detect_cpu_bf16_matmul():
         if not sys.platform.startswith("linux"):
             return False
         try:
-            with open("/proc/cpuinfo") as f:
+            with open("/proc/cpuinfo", encoding = "utf-8", errors = "replace") as f:
                 return any(line.startswith("Features") and "bf16" in line.split() for line in f)
         except OSError:
             return False
