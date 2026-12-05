@@ -9112,7 +9112,7 @@ _DEVICE_VISIBILITY_ENV = (
 )
 
 # No internal spaces in the id excludes ggml_cuda_init's '  Device 0:' lines.
-_LISTED_DEVICE_RE = re.compile(r"^\s+(\S+):\s")
+_LISTED_DEVICE_RE = re.compile(r"^\s+(\S+):\s(.*)$")
 _LIST_DEVICES_HEADER = "Available devices:"
 
 
@@ -9131,8 +9131,8 @@ class _ExitedProcess:
         return self.returncode
 
 
-def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
-    """Only lines below the header count: backend init logging above it also has colons."""
+def _listed_device_rows(text: Optional[str]) -> Optional[list[tuple[str, str]]]:
+    """(id, description) rows below the header: backend init logging above it also has colons."""
     if not text:
         return None
     lines = text.splitlines()
@@ -9142,7 +9142,7 @@ def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
     else:
         # No header: an old build or unreadable output, neither of which is evidence.
         return None
-    devices = []
+    rows = []
     for line in lines[index + 1 :]:
         if not line.strip():
             continue
@@ -9150,37 +9150,19 @@ def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
             break  # dedent ends the block
         match = _LISTED_DEVICE_RE.match(line)
         if match:
-            devices.append(match.group(1))
-    return devices
+            rows.append((match.group(1), match.group(2)))
+    return rows
+
+
+def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
+    rows = _listed_device_rows(text)
+    return None if rows is None else [ident for ident, _ in rows]
 
 
 # Software rasterizers llama.cpp's Vulkan backend may list; never a GPU for Auto sizing.
 _SOFTWARE_GPU_NAME_RE = re.compile(
     r"llvmpipe|lavapipe|swiftshader|microsoft basic render", re.IGNORECASE
 )
-_LISTED_DEVICE_ROW_RE = re.compile(r"^\s+(\S+):\s*(.*)$")
-
-
-def _listed_device_rows(text: Optional[str]) -> Optional[list[tuple[str, str]]]:
-    """(id, description) rows under the --list-devices header; None without the header (no evidence)."""
-    if not text:
-        return None
-    lines = text.splitlines()
-    for index, line in enumerate(lines):
-        if line.strip() == _LIST_DEVICES_HEADER:
-            break
-    else:
-        return None
-    rows = []
-    for line in lines[index + 1 :]:
-        if not line.strip():
-            continue
-        if not line[:1].isspace():
-            break
-        match = _LISTED_DEVICE_ROW_RE.match(line)
-        if match:
-            rows.append((match.group(1), match.group(2)))
-    return rows
 
 
 # Exact or versioned soname: a prefix match also hit 'ggml-cuda.dll.disabled'.
@@ -13491,6 +13473,13 @@ class LlamaCppBackend:
     def _run_list_devices(
         binary: str, env: Optional[Mapping[str, str]] = None
     ) -> Optional[list[str]]:
+        rows = LlamaCppBackend._run_list_device_rows(binary, env)
+        return None if rows is None else [ident for ident, _ in rows]
+
+    @staticmethod
+    def _run_list_device_rows(
+        binary: str, env: Optional[Mapping[str, str]] = None
+    ) -> Optional[list[tuple[str, str]]]:
         """``--list-devices`` once, parsed. The flag prints and exits, so this leaves no
         server behind; it is on the argv denylist for that reason, which does not apply
         to Unsloth calling it deliberately."""
@@ -13525,7 +13514,7 @@ class LlamaCppBackend:
         if result.returncode != 0:
             logger.debug(f"llama-server --list-devices exited {result.returncode}")
             return None
-        return _parse_listed_devices(result.stdout)
+        return _listed_device_rows(result.stdout)
 
     @staticmethod
     def _is_vulkan_backend(binary: Optional[str] = None) -> bool:
@@ -17106,26 +17095,12 @@ class LlamaCppBackend:
         cached = LlamaCppBackend._vulkan_no_gpu_verdicts.get(key)
         if cached is not None and stamp and cached[0] == stamp:
             return cached[1]
-        verdict = False
-        try:
-            result = subprocess.run(
-                [binary, "--list-devices"],
-                capture_output = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 30,
-                env = utf8_child_env(dict(source)),
-                **_windows_hidden_subprocess_kwargs(),
-            )
-        except Exception as e:
-            logger.debug(f"llama-server --list-devices failed: {e}")
-            return False
-        rows = _listed_device_rows(result.stdout) if result.returncode == 0 else None
-        if rows is not None:
-            verdict = not any(
-                ident.lower().startswith("vulkan") and not _SOFTWARE_GPU_NAME_RE.search(name)
-                for ident, name in rows
-            )
+        # Launch env, so a probe that cannot load the Vulkan lib does not read as no GPU.
+        rows = LlamaCppBackend._run_list_device_rows(binary, env)
+        verdict = rows is not None and not any(
+            ident.lower().startswith("vulkan") and not _SOFTWARE_GPU_NAME_RE.search(name)
+            for ident, name in rows
+        )
         if stamp and rows is not None:
             LlamaCppBackend._vulkan_no_gpu_verdicts[key] = (stamp, verdict)
         return verdict
