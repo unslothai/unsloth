@@ -3690,6 +3690,7 @@ _python_request() {  # requested version -> what uv is asked for
 }
 
 _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
+    _uv_is_astral "$1" || return 1
     _floor=${2:-$UV_MIN_VERSION}
     _raw=$("$1" --version 2>/dev/null | awk '{print $2}') || return 1
     [ -n "$_raw" ] || return 1
@@ -3705,6 +3706,18 @@ _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
 
 # ── uv from a pinned release ──
 # Mirrors Install-UvFromRelease in install.ps1; bumping the version means bumping every hash (<asset>.sha256) and every _uv_pinned_wheel entry.
+
+# Other programs ship a binary named uv (a cargo crate, #21474) and can answer --version with "uv 1.2.3".
+# Only astral's lists the venv subcommand; --help with no subcommand is the least a stranger can act on.
+_uv_is_astral() {
+    _uia_help=$("$1" --help 2>/dev/null </dev/null) || { unset _uia_help; return 1; }
+    case "$_uia_help" in
+        *"Create a virtual environment"*) unset _uia_help; return 0 ;;
+    esac
+    unset _uia_help
+    return 1
+}
+
 UV_PINNED_VERSION="0.13.5"
 # sha256 of astral's versioned install.sh for UV_PINNED_VERSION (the release's uv-installer.sh asset), checked before the
 # unpinned-host fallback runs it.
@@ -3965,7 +3978,14 @@ https://github.com/astral-sh/uv/releases/download/$UV_PINNED_VERSION"
 # Only installed when no usable uv is on PATH; never written to a shell profile.
 _STUDIO_UV_DIR=""
 _STUDIO_UV_STALE=false
-if [ "$_STUDIO_KEEPS_TOOLS" = true ] && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
+# A uv on PATH that is not astral's (#21474) belongs to the user: the pinned uv goes to Studio's own
+# directory, not ~/.local/bin where it could replace that program, and goes first on PATH from there.
+_UV_ON_PATH_FOREIGN=""
+if command -v uv >/dev/null 2>&1 && ! _uv_is_astral uv; then
+    _UV_ON_PATH_FOREIGN=$(command -v uv)
+fi
+if { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_ON_PATH_FOREIGN" ]; } \
+   && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
     _STUDIO_UV_DIR="$STUDIO_HOME/uv"
     if [ -x "$_STUDIO_UV_DIR/uv" ]; then
         # Studio puts this one first at runtime, so a stale copy is replaced even when PATH has a good uv.
@@ -4026,8 +4046,13 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     fi
     if [ "$_uv_refreshed" = false ] && [ "$_uv_present_before" = false ]; then
         tauri_log "ERROR" "Could not install uv"
-        step "error" "could not download uv, and none is installed" "$C_ERR"
-        substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        if [ -n "$_UV_ON_PATH_FOREIGN" ]; then
+            step "error" "could not download uv; $_UV_ON_PATH_FOREIGN is a different program named uv" "$C_ERR"
+            substep "Check the network, or put astral's uv ahead of it on PATH: https://docs.astral.sh/uv/"
+        else
+            step "error" "could not download uv, and none is installed" "$C_ERR"
+            substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        fi
         exit 1
     fi
     # Kept a uv below the floor: its bundled roots still trust the compromised emSign CA, so the OS
@@ -8702,10 +8727,13 @@ if ! _path_has_dir "$_UNSLOTH_LOGIN_PATH" "$_LOCAL_BIN"; then  # not on a new sh
         fi
 fi
 
-# Persist uv's destination too, as astral's installer did; honour both of its opt-outs.
+# Persist uv's destination too, as astral's installer did; honour both of its opt-outs. Studio's own
+# uv directory never is: Studio puts it first itself, and in a shell it would shadow the user's own
+# program named uv (#21474).
 if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] \
    && [ -z "${UV_NO_MODIFY_PATH:-}" ] && [ -z "${UV_UNMANAGED_INSTALL:-}" ] \
-   && [ "$_STUDIO_HOME_REDIRECT" != "env" ]; then
+   && [ "$_STUDIO_HOME_REDIRECT" != "env" ] \
+   && [ "$_UNSLOTH_UV_BIN_DIR" != "${_STUDIO_UV_DIR:-}" ]; then
     if _unsloth_conda_env_active; then
         _uv_repoint_literal=$(printf '%s' "$_UNSLOTH_UV_BIN_DIR" | sed 's/[\\"$`]/\\&/g')
         # Also match the $HOME-relative spelling the shim block writes, across every astral startup file.
