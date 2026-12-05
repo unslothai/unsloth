@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+"""CPU: QAT on 3-D MoE expert stacks under tensor / expert parallel and FSDP2 (one process, gloo world of 1)."""
+
+import os
+import types
+import weakref
+
+import pytest
+import torch
+
+from unsloth.models import _qat_lora_merged_experts as merged
+from unsloth.models import fsdp2_save
+from unsloth.models import qat_expert_stacks as qes
+from unsloth.models import tp_native as tpn
+
+
+class _Experts(torch.nn.Module):
+    def __init__(
+        self,
+        experts = 4,
+        hidden = 8,
+    ):
+        super().__init__()
+        self.num_experts = experts
+        self.gate_up_proj = torch.nn.Parameter(torch.randn(experts, hidden, hidden))
+
+    def forward(self, hidden_states, top_k_index, top_k_weights):
+        return hidden_states
+
+
+def _fake_quantize(monkeypatch):
+    monkeypatch.setattr(qes, "_quantize_stack", lambda w, q, t: w * 2)
+
+
+def test_writer_keeps_fake_quantizing_expert_stacks_after_an_fsdp2_torchao_export(monkeypatch):
+    _fake_quantize(monkeypatch)
+    model = torch.nn.Module()
+    model.experts = _Experts()
+    qes._install_hooks(model.experts, "gate_up_proj", object(), False)
+    with fsdp2_save._module_tree_kept(model):
+        assert qes.bake_trainable_expert_stacks(model) == 1
+    assert set(model.experts.__dict__[qes._HOOKS]) == {
+        "gate_up_proj"
+    }  # the other ranks still have theirs
+
+
+def test_host_master_merged_qat_stacks_stay_replicated_under_ep_and_tp():
+    block = torch.nn.Module()
+    block.experts = _Experts()
+    assert tpn.expert_shard_problem(block, 2) is None  # control: a plain fused stack shards
+    # merged QAT-LoRA with its master on the host: no buffer, the master lives in __dict__
+    block.experts.__dict__[merged._PLAN] = {"gate_up_proj": object()}
+    block.experts.__dict__[merged._MASTER + "gate_up_proj"] = torch.zeros(4, 8, 8)
+    assert tpn.expert_shard_problem(block, 2) is not None
+
+
+def test_refresh_reinstalls_r_after_fsdp2_puts_its_parameter_back(monkeypatch):
+    owner = _Experts()
+    wrapper = types.SimpleNamespace(merged = False, disable_adapters = False)
+    state = merged._MergedStack(owner, "gate_up_proj", wrapper, object(), False)
+    calls = []
+    monkeypatch.setattr(state, "wanted_key", lambda: ("default", 1))
+    monkeypatch.setattr(state, "follow_swap", lambda: False)
+    monkeypatch.setattr(
+        state,
+        "quantized",
+        lambda adapter, residual = False: calls.append(adapter) or torch.ones(4, 8, 8),
+    )
+    assert state.refresh() is True
+    assert state.refresh() is False  # unchanged adapter and slot: no work
+    # FSDP2 reshard -> unshard: its own parameter (the step-0 R) is back in the slot under the same key
+    owner._parameters["gate_up_proj"] = torch.nn.Parameter(
+        torch.zeros(4, 8, 8), requires_grad = False
+    )
+    assert state.refresh() is True and bool((owner.gate_up_proj == 1).all())
+    assert len(calls) == 2
+
+
+@pytest.fixture
+def gloo_world():
+    import torch.distributed as dist
+
+    if not dist.is_available():
+        pytest.skip("torch.distributed unavailable")
+    if dist.is_initialized():
+        yield
+        return
+    store = dist.HashStore()
+    dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
+    try:
+        yield
+    finally:
+        dist.destroy_process_group()
+
+
+def test_full_finetune_qat_under_tp_quantizes_the_local_experts(monkeypatch, gloo_world):
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import Shard, distribute_tensor
+
+    _fake_quantize(monkeypatch)
+    mesh = init_device_mesh("cpu", (1,))
+    owner = _Experts()
+    full = owner.gate_up_proj.detach().clone()
+    owner.gate_up_proj = torch.nn.Parameter(distribute_tensor(full, mesh, [Shard(0)]))
+    qes._install_hooks(owner, "gate_up_proj", object(), False)
+    seen = []
+
+    def forward(hidden_states, top_k_index, top_k_weights):
+        shard = types.SimpleNamespace(swaps = [(owner, "gate_up_proj")], frozen = {})
+        with tpn._expert_locals(shard):
+            seen.append(owner.gate_up_proj)
+        return hidden_states
+
+    owner.forward = forward
+    owner(torch.zeros(2, 8), None, None)
+    (w,) = seen
+    assert not tpn._is_dtensor(w) and torch.equal(w, full * 2)
+    assert "gate_up_proj" not in owner.__dict__  # nothing left shadowing the parameter

@@ -641,6 +641,14 @@ def raise_if_export_cannot_use_trained_stacks(model):
         )
 
 
+def _is_dtensor(t):
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        return False
+    return isinstance(t, DTensor)
+
+
 def _install_hooks(owner, attr, quantizer, transposed):
     """Per forward: reads of `owner.<attr>` inside the forward return the fake-quantized stack (straight-through
     gradient to the parameter). The parameter itself stays in `_parameters`, so state dicts, optimizers and
@@ -655,7 +663,9 @@ def _install_hooks(owner, attr, quantizer, transposed):
     def pre(module, args):
         for name, (q, t) in module.__dict__[_HOOKS].items():
             p = module._parameters.get(name)
-            if p is not None:
+            # A tensor-parallel DTensor stack is fake quantized on its local experts inside the sharded forward
+            # (tp_native._expert_locals): shadowing it here would hand the DTensor to the local expert matmul.
+            if p is not None and not _is_dtensor(p):
                 module.__dict__[name] = _quantize_stack(p, q, t)
 
     def post(module, args, output):

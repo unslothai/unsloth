@@ -1076,6 +1076,10 @@ def _module_tree_kept(model):
     each fake-quantized Linear), and the config's quantization_config, so the writer's model stays
     the sharded model the other ranks hold. The swapped-in modules only carried gathered weights."""
     saved = [(module, dict(module._modules)) for module in model.modules()]
+    # The export bakes MoE QAT expert stacks and empties their hook plans: the writer keeps fake quantizing them
+    # afterwards, as the other ranks do.
+    qat_hooks = "_unsloth_qat_expert_hooks"
+    plans = [(m, dict(m.__dict__[qat_hooks])) for m in model.modules() if m.__dict__.get(qat_hooks)]
     config = getattr(model, "config", None)
     missing = object()
     quantization_config = (
@@ -1084,6 +1088,8 @@ def _module_tree_kept(model):
     try:
         yield
     finally:
+        for module, plan in plans:
+            module.__dict__[qat_hooks].update(plan)
         for module, children in saved:
             current = module._modules
             if current.keys() != children.keys() or any(
