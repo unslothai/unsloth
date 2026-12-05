@@ -3390,12 +3390,7 @@ def _check_same_prompts(prompts, manager) -> None:
         )
 
 
-from .batch_digest import (
-    _BATCH_DIGEST_KEYS,
-    _BATCH_DIGEST_MODALITY,
-    _batch_digest_keys,
-    batch_digest,
-)  # noqa: F401
+from .batch_digest import batch_digest
 
 
 def _check_same_batch(inputs, manager) -> None:
