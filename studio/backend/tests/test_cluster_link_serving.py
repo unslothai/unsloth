@@ -570,10 +570,15 @@ def test_a_live_native_session_is_not_dialled_again(monkeypatch, relays):
         assert node.transport == "native_tls"
     assert calls["dialled"] == [("192.168.1.20", 50053)]
     assert calls["close"] == []
-    # A worker that left native mode (its agent restarted) is dialled again.
-    relays.statuses["node-a"]["native"]["active"] = False
+    # With no client on the session the dial is harmless, and it still catches a blocked port.
+    relays.statuses["node-a"]["busy"] = False
     cs.load_nodes()
     assert calls["dialled"] == [("192.168.1.20", 50053)] * 2
+    # A worker that left native mode (its agent restarted) is dialled again too.
+    relays.statuses["node-a"]["busy"] = True
+    relays.statuses["node-a"]["native"]["active"] = False
+    cs.load_nodes()
+    assert calls["dialled"] == [("192.168.1.20", 50053)] * 3
 
 
 def test_the_tls_port_is_dialled_for_real(monkeypatch):
