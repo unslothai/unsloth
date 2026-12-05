@@ -501,7 +501,7 @@ _BATCH_MEMBER_FIELDS = frozenset(
         "packing",
     }
 )
-_BATCH_OPTIMIZERS = ("adamw_8bit", "adamw_torch", "muon", "muon_8bit")
+_BATCH_OPTIMIZERS = ("adamw_8bit", "adamw_torch", "muon")
 _BATCH_MAX_DEFAULT = 4
 
 

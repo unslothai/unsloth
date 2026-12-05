@@ -266,3 +266,109 @@ def test_8bit_momentum_takes_the_batched_path(monkeypatch):
     _set_grads(params, 0)
     opt.step()
     assert stacks == [3]
+
+
+def test_resume_places_8bit_state_through_the_state_policy(monkeypatch):
+    params = _params(torch.float32, "cpu")
+    opt = _opt(params, momentum_8bit = True)
+    _set_grads(params, 0)
+    opt.step()
+    saved = copy.deepcopy(opt.state_dict())
+    seen = []
+    real = torch.optim.Optimizer._process_value_according_to_param_policy
+
+    def policy(param, value, *args, **kwargs):
+        out = real(param, value, *args, **kwargs)
+        seen.append((kwargs.get("key", args[-1] if args else None), out))
+        return out
+
+    monkeypatch.setattr(torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(policy))
+    resumed = [torch.nn.Parameter(p.detach().clone()) for p in params]
+    opt2 = _opt(resumed, momentum_8bit = True)
+    opt2.load_state_dict(saved)
+    kept = {id(t) for _, t in seen}
+    for p in resumed:
+        st = opt2.state[p]
+        # The tensors the optimizer keeps are the ones the policy (state offload) returned.
+        assert id(st["momentum_q"]) in kept and st["momentum_q"].dtype == torch.int8
+        assert id(st["momentum_absmax"]) in kept and st["momentum_absmax"].dtype == torch.float32
+
+
+def test_late_param_groups_resume_exactly():
+    def build():
+        first = _params(torch.float32, "cpu", shapes = [(24, 48)])
+        late = _params(torch.float32, "cpu", shapes = [(16, 40), (40, 16)], seed = 2)
+        opt = _opt(first, momentum_8bit = True)
+        for p in late:
+            opt.add_param_group({"params": [p], "use_muon": True})
+        return first + late, opt
+
+    params, opt = build()
+    for step, active in enumerate(([0, 2], [0, 1, 2])):
+        g = torch.Generator().manual_seed(step)
+        for i, p in enumerate(params):
+            p.grad = torch.randn(p.shape, generator = g) if i in active else None
+        opt.step()
+    saved = copy.deepcopy(opt.state_dict())
+    params2, opt2 = build()
+    for p, q in zip(params, params2):
+        q.data.copy_(p.data)
+    opt2.load_state_dict(saved)
+    for which in (params, params2):
+        g = torch.Generator().manual_seed(9)
+        for p in which:
+            p.grad = torch.randn(p.shape, generator = g)
+    opt.step()
+    opt2.step()
+    for p, q in zip(params, params2):
+        assert torch.equal(p, q)
+        assert torch.equal(opt.state[p]["momentum_q"], opt2.state[q]["momentum_q"])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason = "CUDA graphs")
+def test_capture_is_refused():
+    grad = torch.randn(4, 300, device = "cuda")
+    codes, absmax = Q8.q8_state(grad)
+    out = torch.empty_like(grad)
+    Q8.q8_update(grad, codes, absmax, 0.95, True, 1, out = out)  # compile + probe outside the capture
+    graph = torch.cuda.CUDAGraph()
+    with pytest.raises(RuntimeError, match = "CUDA graph"):
+        with torch.cuda.graph(graph):
+            Q8.q8_update(grad, codes, absmax, 0.95, True, 2, out = out)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU")
+def test_state_offload_resume_keeps_8bit_state_on_the_host():
+    spec = importlib.util.spec_from_file_location("_muon8_pkg.state_offload", os.path.join(_OPT, "state_offload.py"))
+    SO = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = SO
+    spec.loader.exec_module(SO)
+
+    def build(source = None):
+        params = _params(torch.float32, "cuda")
+        if source is not None:
+            for p, q in zip(params, source):
+                p.data.copy_(q.data)
+        opt = _opt(params, momentum_8bit = True)
+        assert SO.offload_optimizer_state(opt) is not None
+        return params, opt
+
+    params, opt = build()
+    for step in range(2):
+        _set_grads(params, step)
+        opt.step()
+    saved = copy.deepcopy(opt.state_dict())
+    params2, opt2 = build(params)
+    opt2.load_state_dict(saved)
+    for p in params2:
+        st = opt2.state[p]
+        assert st["momentum_q"].device.type == "cpu" and st["momentum_q"].dtype == torch.int8
+        assert st["momentum_absmax"].device.type == "cpu" and st["momentum_absmax"].dtype == torch.float32
+    _set_grads(params, 2)
+    _set_grads(params2, 2)
+    opt.step()
+    opt2.step()
+    for p, q in zip(params, params2):
+        assert torch.equal(p, q)
+        assert opt2.state[q]["momentum_q"].device.type == "cpu"

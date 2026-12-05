@@ -95,8 +95,10 @@ if triton is not None:
         scale = tl.where(amax > 0, 127.0 / amax, 0.0)
         x = m * scale
         if SR:
-            # Random stream by block position in the whole weight: a stack split across chunks draws the same.
-            x = tl.floor(x + tl.rand(SEED, (OFFSET + pid) * BLOCK + tl.arange(0, BLOCK)))
+            # The weight's block index goes into the 64-bit Philox seed (a 32-bit offset would wrap on large
+            # expert stacks); a stack split across chunks draws the same numbers.
+            key = SEED.to(tl.int64) + (OFFSET + pid).to(tl.int64) * 0x9E3779B1
+            x = tl.floor(x + tl.rand(key, tl.arange(0, BLOCK)))
         else:
             x = tl.floor(x + 0.5)
         x = tl.minimum(tl.maximum(x, -127.0), 127.0)
@@ -145,20 +147,57 @@ def _generator(device, seed):
     return g
 
 
+_FALLBACK_BLOCKS = 4096  # torch route: 1M values per pass bounds its float32 temporaries
+
+
+def _torch_update(grad, codes, absmax, beta, nesterov, gen, out):
+    k, nb = absmax.shape
+    n = grad.numel() // k
+    g_all, c_all = grad.reshape(k, n), codes.view(k, n)
+    o_all = out.view(k, n)
+    for j in range(k):
+        for b0 in range(0, nb, _FALLBACK_BLOCKS):
+            b1 = min(nb, b0 + _FALLBACK_BLOCKS)
+            lo, hi = b0 * BLOCK, min(n, b1 * BLOCK)
+            g = g_all[j, lo:hi].to(torch.float32)
+            c = c_all[j, lo:hi]
+            pad = (b1 - b0) * BLOCK - (hi - lo)
+            gb = torch.nn.functional.pad(g, (0, pad)).view(-1, BLOCK)
+            old = torch.nn.functional.pad(c.to(torch.float32), (0, pad)).view(-1, BLOCK)
+            old = old * (absmax[j, b0:b1] / _LEVELS).unsqueeze(-1)
+            m = old + (1 - beta) * (gb - old)
+            amax = m.abs().amax(-1)
+            scale = torch.where(amax > 0, _LEVELS / amax, torch.zeros_like(amax))
+            x = m * scale.unsqueeze(-1)
+            if gen is not None:
+                x = torch.floor(x + torch.rand(x.shape, generator = gen, device = x.device))
+            else:
+                x = torch.floor(x + 0.5)
+            x = x.clamp_(-_LEVELS, _LEVELS)
+            c.copy_(x.flatten()[: hi - lo].to(torch.int8))
+            absmax[j, b0:b1] = amax
+            stored = (x * (amax / _LEVELS).unsqueeze(-1)).flatten()[: hi - lo]
+            o_all[j, lo:hi] = gb.flatten()[: hi - lo] + beta * (stored - gb.flatten()[: hi - lo]) if nesterov else stored
+    return out
+
+
 def q8_update(grad, codes, absmax, beta, nesterov, seed, out = None, block_offset = 0):
     """momentum <- lerp(momentum, grad, 1 - beta) in 8 bits. Writes the Newton-Schulz input (the Nesterov
     update or the stored momentum) into `out` when given, else returns it as float32."""
+    if grad.is_cuda and torch.cuda.is_current_stream_capturing():
+        # The seed is a launch argument: a replayed graph would draw the same rounding every step.
+        raise RuntimeError("Unsloth: Muon 8-bit momentum cannot run inside a CUDA graph capture.")
     sr = _sr_enabled()
     k = absmax.shape[0]
     n = grad.numel() // k
+    target = out if out is not None else torch.empty(grad.shape, dtype = torch.float32, device = grad.device)
     if (
         _kernel_ok(grad.device)
         and grad.is_contiguous()
         and codes.is_contiguous()
         and absmax.is_contiguous()
-        and (out is None or out.is_contiguous())
+        and target.is_contiguous()
     ):
-        target = out if out is not None else torch.empty(grad.shape, dtype = torch.float32, device = grad.device)
         with torch.cuda.device(grad.device):
             _q8_kernel[(k * absmax.shape[1],)](
                 grad, codes, absmax, target, n, absmax.shape[1], seed & 0x7FFFFFFF, block_offset,
@@ -166,14 +205,12 @@ def q8_update(grad, codes, absmax, beta, nesterov, seed, out = None, block_offse
                 NESTEROV = bool(nesterov), WRITE_X = True, SR = sr, BLOCK = BLOCK,
             )  # fmt: skip
         return target
-    old = q8_dequantize(codes, absmax)
-    g = grad.to(torch.float32)
-    m = old + (1 - beta) * (g - old)
     gen = _generator(grad.device, seed + block_offset * 0x632BE59BD9B4E019) if sr else None
-    x, amax = q8_quantize_(codes, absmax, m, gen)
-    stored = (x * (amax / _LEVELS).unsqueeze(-1)).reshape(k, -1)[:, :n].reshape(grad.shape)
-    update = g + beta * (stored - g) if nesterov else stored
-    if out is not None:
-        out.copy_(update)
-        return out
-    return update
+    if target.is_contiguous() and codes.is_contiguous():
+        return _torch_update(grad, codes, absmax, beta, nesterov, gen, target)
+    scratch = torch.empty(grad.shape, dtype = torch.float32, device = grad.device)
+    dense = codes.contiguous()
+    _torch_update(grad, dense, absmax, beta, nesterov, gen, scratch)
+    codes.copy_(dense)
+    target.copy_(scratch)
+    return target

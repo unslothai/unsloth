@@ -509,7 +509,14 @@ class UnslothMuon(torch.optim.Optimizer):
             for key in _Q8_KEYS:
                 value = saved.get(key)
                 if torch.is_tensor(value) and torch.is_tensor(state.get(key)):
-                    state[key] = value.to(state[key].device, copy = True)
+                    # Through torch's state policy (state offload keeps what it returns on the host), with a
+                    # stand-in of the saved dtype so the codes stay int8 and the scales float32.
+                    policy = torch.optim.Optimizer._process_value_according_to_param_policy
+                    stand_in = torch.empty(0, dtype = value.dtype, device = p.device)
+                    out = policy(stand_in, value.clone(), i, state_dict["param_groups"], key)
+                    if out.dtype != value.dtype:
+                        out = value.to(device = out.device, dtype = value.dtype)
+                    state[key] = out
         defaults = self.__dict__.get("_route_defaults") or _default_routes()
         for group, use_muon in zip(self.param_groups, routes):
             use_muon = bool(group.setdefault("use_muon", use_muon))
@@ -864,21 +871,17 @@ class UnslothMuon(torch.optim.Optimizer):
 _Q8_KEYS = ("momentum_q", "momentum_absmax")
 
 
+def _compiler_disable(fn):
+    # torch.compile of the step runs the 8-bit update eagerly (its seed changes every step).
+    disable = getattr(getattr(torch, "compiler", None), "disable", None)
+    return disable(fn) if disable is not None else fn
+
+
 class _Q8Momentum(tuple):
     """(codes, absmax, seed, first block) of one weight or a slice of an expert stack."""
 
 
-def _q8_ids(optimizer):
-    ids = optimizer.__dict__.get("_q8_index")
-    if ids is None:
-        ids = {}
-        for group in optimizer.param_groups:
-            for p in group["params"]:
-                ids.setdefault(id(p), len(ids))
-        optimizer.__dict__["_q8_index"] = ids
-    return ids
-
-
+@_compiler_disable
 def _q8_momentum(optimizer, state, p):
     from .muon_8bit import q8_quantize_, q8_state
 
@@ -892,8 +895,11 @@ def _q8_momentum(optimizer, state, p):
             q8_quantize_(codes, absmax, full.to(grad.device))
         state["momentum_q"], state["momentum_absmax"] = codes, absmax
     step = state["momentum_8bit_step"] = int(state.get("momentum_8bit_step", 0)) + 1
-    ids = _q8_ids(optimizer)
-    index = ids.setdefault(id(p), len(ids))
+    if "momentum_8bit_index" not in state:
+        # Kept in the state (and the checkpoint): a resumed run draws the same rounding noise per weight.
+        positions = [id(q) for group in optimizer.param_groups for q in group["params"]]
+        state["momentum_8bit_index"] = positions.index(id(p)) if id(p) in positions else len(positions)
+    index = state["momentum_8bit_index"]
     seed = (0x5EED + step * 2654435761 + index * 0x9E3779B97F4A7C15) & 0x7FFFFFFFFFFFFFFF
     return _Q8Momentum((state["momentum_q"], state["momentum_absmax"], seed, 0))
 
@@ -901,6 +907,7 @@ def _q8_momentum(optimizer, state, p):
 def _full_momentum(state, grad):
     codes, absmax = state.pop("momentum_q", None), state.pop("momentum_absmax", None)
     state.pop("momentum_8bit_step", None)
+    state.pop("momentum_8bit_index", None)
     if torch.is_tensor(codes) and codes.shape == grad.shape:
         from .muon_8bit import q8_dequantize
 
@@ -913,6 +920,7 @@ def _q8_slice(buf, e, k):
     return _Q8Momentum((codes[e : e + k], absmax[e : e + k], seed, offset + e * absmax.shape[1]))
 
 
+@_compiler_disable
 def _q8_update(grad, buf, momentum, nesterov, out = None):
     from .muon_8bit import q8_update
 
