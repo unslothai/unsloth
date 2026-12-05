@@ -557,8 +557,6 @@ def test_no_eos_id_anywhere_fails(monkeypatch, tmp_path):
         q4nx.write_flm_tokenizer_config(tmp_path, None, {})
 
 
-
-
 def test_a_reconversion_removes_stale_source_and_generation_metadata(monkeypatch, tmp_path):
     export_mod, _b, _s, _c = _backend(monkeypatch, tmp_path, object())
     out = tmp_path / "out"
@@ -582,9 +580,7 @@ def test_unigram_vocab_entries_resolve_eos_and_bos_ids(monkeypatch, tmp_path):
             }
         )
     )
-    (tmp_path / "tokenizer_config.json").write_text(
-        '{"bos_token": "<bos>", "eos_token": "<eos>"}'
-    )
+    (tmp_path / "tokenizer_config.json").write_text('{"bos_token": "<bos>", "eos_token": "<eos>"}')
 
     q4nx.write_flm_tokenizer_config(tmp_path)
 
@@ -596,9 +592,7 @@ def test_unigram_vocab_entries_resolve_eos_and_bos_ids(monkeypatch, tmp_path):
 def test_nested_vlm_text_config_supplies_eos_and_bos_ids(monkeypatch, tmp_path):
     q4nx = _backend(monkeypatch, tmp_path, object())[0].q4nx
     (tmp_path / "tokenizer.json").write_text('{"added_tokens": [], "model": {"vocab": {}}}')
-    (tmp_path / "tokenizer_config.json").write_text(
-        '{"bos_token": "<bos>", "eos_token": "<eos>"}'
-    )
+    (tmp_path / "tokenizer_config.json").write_text('{"bos_token": "<bos>", "eos_token": "<eos>"}')
 
     q4nx.write_flm_tokenizer_config(
         tmp_path,
@@ -608,6 +602,7 @@ def test_nested_vlm_text_config_supplies_eos_and_bos_ids(monkeypatch, tmp_path):
     config = json.loads((tmp_path / "tokenizer_config.json").read_text())
     assert config["bos_token_id"] == 10
     assert config["eos_token_id"] == [11, 12]
+
 
 def test_standalone_conversions_do_not_overlap(monkeypatch, tmp_path):
     import threading

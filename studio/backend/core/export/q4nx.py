@@ -151,7 +151,13 @@ def staged_output(out_dir: Path):
         refuse_symlink()
         # The last model's companions must not survive beside the new weights (REAP's report
         # included: a pruned conversion stages a fresh one).
-        for name in ("model.q4nx", *CONFIG_FILES, SOURCE_FILE, "reap_report.json", *TOKENIZER_FILES):
+        for name in (
+            "model.q4nx",
+            *CONFIG_FILES,
+            SOURCE_FILE,
+            "reap_report.json",
+            *TOKENIZER_FILES,
+        ):
             (out_dir / name).unlink(missing_ok = True)
         for path in staging.iterdir():
             os.replace(path, out_dir / path.name)
