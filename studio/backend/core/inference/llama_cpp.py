@@ -9716,6 +9716,27 @@ def _llama_server_key_launch(
     return ["--api-key-file", str(path)], {}, path
 
 
+def _user_tensor_split_shares(
+    extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]], n_cards: int
+) -> Optional[list[float]]:
+    """Per-card weight shares of a pass-through -ts (argv wins over env); None if absent, [] if unreadable."""
+    try:
+        split = _last_flag_value(extra_args, _TENSOR_SPLIT_FLAGS)
+    except ValueError:
+        return []
+    split = split or str((env or {}).get("LLAMA_ARG_TENSOR_SPLIT", "")).strip() or None
+    if split is None:
+        return None
+    try:
+        ratios = [float(part) for part in re.split(r"[,/]", split) if part.strip()]
+    except ValueError:
+        return []
+    total = sum(ratios)
+    if len(ratios) != n_cards or total <= 0 or any(r < 0 or r != r for r in ratios):
+        return []
+    return [r / total for r in ratios]
+
+
 def _extra_args_have_tensor_split(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]]
 ) -> bool:
@@ -32571,8 +32592,9 @@ class LlamaCppBackend:
                         _res_cost_mib = _res_need_mib - _res_before_mib
                         _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
                         _res_free_mib = sum(max(0.0, float(f)) for _i, f in _res_on)
-                        # Without a -ts llama.cpp splits layers by free memory; the smaller
-                        # card must hold its weight share plus its own raised compute buffer.
+                        # llama.cpp splits layers by a pass-through -ts, else by free memory;
+                        # each card must hold its weight share plus its own raised compute buffer.
+                        _res_split = _user_tensor_split_shares(extra_args, os.environ, _res_n)
                         _res_cb_new_mib = _compute_buffer_pipeline / (1024 * 1024)
                         _res_shared_mib = (
                             _res_need_mib
@@ -32581,11 +32603,17 @@ class LlamaCppBackend:
                         )
                         _res_each_card_fits = _res_n == 1 or (
                             _res_free_mib > 0
+                            and _res_split != []
                             and all(
-                                _res_shared_mib * max(0.0, float(f)) / _res_free_mib
+                                _res_shared_mib
+                                * (
+                                    _res_split[k]
+                                    if _res_split
+                                    else max(0.0, float(f)) / _res_free_mib
+                                )
                                 + _res_cb_new_mib
                                 <= _gpu_usable((i, f), _pin_fraction)
-                                for i, f in _res_on
+                                for k, (i, f) in enumerate(_res_on)
                             )
                         )
                         _res_fits = bool(

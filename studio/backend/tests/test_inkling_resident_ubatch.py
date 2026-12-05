@@ -385,3 +385,26 @@ def test_a_split_raise_with_room_on_both_cards_is_kept(tmp_path, _inkling_host):
     )
     assert cmd[cmd.index("--fit") + 1] == "off", cmd
     assert _ubatch_values(cmd) == ["2048"], cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, ubatch",
+    [([], ["2048"]), (["-ts", "1,1"], ["2048"]), (["-ts", "7,3"], []), (["-ts", "1,1,1"], [])],
+    ids = ["free_split", "even", "uneven", "mismatched"],
+)
+def test_a_split_raise_prices_the_users_tensor_split(tmp_path, _inkling_host, extra_args, ubatch):
+    _backend, cmd = _inkling_launch(
+        tmp_path,
+        memory = [(0, 18_000, 24_000), (1, 18_000, 24_000)],
+        extra_args = extra_args,
+        **_TWO_CARDS,
+    )
+    assert _ubatch_values(cmd) == ubatch, cmd
+
+
+def test_an_inherited_tensor_split_is_priced(tmp_path, _inkling_host, monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_TENSOR_SPLIT", "7,3")
+    _backend, cmd = _inkling_launch(
+        tmp_path, memory = [(0, 18_000, 24_000), (1, 18_000, 24_000)], **_TWO_CARDS
+    )
+    assert _ubatch_values(cmd) == [], cmd
