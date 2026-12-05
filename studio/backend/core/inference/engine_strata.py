@@ -84,9 +84,12 @@ class Strata(ServerEngine):
             if windows
             else ["sh"]
         )
-        run(
-            [*argv, installer], env = {**_homes(env_path), "STRATA_FEED": feed, "STRATA_NO_PATH": "1"}
-        )
+        env = {**_homes(env_path), "STRATA_FEED": feed, "STRATA_NO_PATH": "1"}
+        if windows:
+            # The feed check otherwise writes under %LOCALAPPDATA%\Strata.
+            env["STRATA_COMPONENTS_DIR"] = str(env_path / "components")
+            env["STRATA_RUNTIME_DIR"] = str(env_path / "runtime")
+        run([*argv, installer], env = env)
 
     def command(self, launch: Launch) -> Command:
         windows = platform.system() == "Windows"
