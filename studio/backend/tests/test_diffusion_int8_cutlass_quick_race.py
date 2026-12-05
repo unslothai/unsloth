@@ -674,9 +674,11 @@ def test_the_render_verdict_sends_every_cutlass_entry_back(monkeypatch):
     try:
         g8._CUT_PLAN[5] = {("k1",): {512: 3, 4608: 7}, ("k2",): {512: None, 4608: 2}}
         g8._render_verdict(5, None, True, 0.6, 0.55)
-        assert refreshed == [] and g8._CUT_PLAN[5][("k1",)][4608] == 7
+        # kept: the graphs record once more on them (A100, FLUX.2 klein 4B: graphs recorded at the render that switched
+        # ran 0.550 s per render, re-recorded after the check 0.535 s, as main's)
+        assert refreshed == [True] and g8._CUT_PLAN[5][("k1",)][4608] == 7
         g8._render_verdict(5, None, False, 0.615, 0.8)
-        assert refreshed == [True] and g8._CUT_PLAN.get(5, {}) == {}
+        assert refreshed == [True, True] and g8._CUT_PLAN.get(5, {}) == {}
     finally:
         for d in _cut_dicts():
             d.pop(5, None)

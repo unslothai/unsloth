@@ -2739,8 +2739,9 @@ def _empty_cache_outside_capture():
 
 def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlass_s: float) -> None:
     """``defer.verify``'s verdict: renders on the eager race's winners ran ``cutlass_s`` against ``triton_s`` on the
-    Triton kernel (median per render). Slower: every CUTLASS entry of the plan goes back to the Triton kernel, the
-    large-row ones stored as a step veto (``_step_apply`` re-applies it to a later load that serves those tiles)."""
+    Triton kernel (fastest render of each side). Faster: kept, and the CUDA graphs record once more on them. Slower:
+    every CUTLASS entry of the plan goes back to the Triton kernel, the large-row ones stored as a step veto
+    (``_step_apply`` re-applies it to a later load that serves those tiles)."""
     from . import diffusion_int8_cutlass_defer as defer
 
     if keep:
@@ -2752,6 +2753,9 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
                 cutlass_s,
                 triton_s,
             )
+        # record them once more: graphs recorded at the render that switched to them ran 0.550 s per render on an
+        # A100 (FLUX.2 klein 4B INT8), recorded again after the check 0.535 s, as main's (which switch later)
+        defer.request_refresh()
         return
     plan = _CUT_PLAN.get(index) or {}
     losers = [
