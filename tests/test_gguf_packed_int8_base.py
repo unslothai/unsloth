@@ -560,3 +560,112 @@ def test_inference_mode_reload_requantizes(fake):
         dst.load_state_dict(src.state_dict())
     wq, _ = dst.mxfp4_quant_state()._codes()
     assert torch.count_nonzero(wq) == 0 and fake.calls == ["quantize", "quantize"]
+
+
+# Packed blocks in host RAM next to the int8 codes (UNSLOTH_GGUF_LORA_INT8_OFFLOAD). On CPU, "home" is the CPU
+# device, so the device copies are no-ops; the GPU job checks the real move.
+def _offloaded(m):
+    m.mxfp4_quant_state()._codes()
+    m.__dict__["_unsloth_gguf_packed_home"] = m.weight_packed.device
+    return m
+
+
+def test_offload_keeps_the_parameter_and_the_codes(monkeypatch, fake):
+    m = _packed_linear()
+    st = m.mxfp4_quant_state()
+    st._codes()
+    packed, codes = m.weight_packed, m.__dict__["_unsloth_gguf_int8_codes"]
+    before = packed.detach().clone()
+    monkeypatch.setattr(
+        torch.Tensor, "is_cuda", property(lambda self: self.device.type in ("cpu", "cuda"))
+    )
+    assert gp._offload_gguf_packed(m)
+    monkeypatch.undo()
+    assert m.weight_packed is packed and torch.equal(packed.detach(), before)
+    assert m.__dict__["_unsloth_gguf_int8_codes"][2] is codes[2]
+    assert st._codes()[0] is codes[2] and fake.calls == ["quantize"]
+    assert gp.gguf_packed_offloaded_bytes(nn.ModuleList([m])) == packed.numel()
+    assert gp._restore_gguf_packed(m) and "_unsloth_gguf_packed_home" not in m.__dict__
+    assert st._codes()[0] is codes[2] and fake.calls == ["quantize"]
+
+
+def test_offloaded_fallbacks_decode_the_blocks(fake):
+    m = _offloaded(_packed_linear())
+    st = m.mxfp4_quant_state()
+    assert st.offloaded
+    w = m.dequantize_weight(torch.float64)
+    W = m.weight_packed
+    # float64 is not the stub's int8 dtype: every call takes the fallback
+    X, dY = torch.randn(8, 256, dtype = torch.float64), torch.randn(8, 256, dtype = torch.float64)
+    torch.testing.assert_close(st.matmul(X, W), X @ w.t())
+    torch.testing.assert_close(st.dgrad(dY, W), dY @ w)
+    XA, Bt = torch.randn(8, 4, dtype = torch.float64), torch.randn(4, 256, dtype = torch.float64)
+    torch.testing.assert_close(st.lora_first(X, W, XA, Bt, 0.5), X @ w.t() + 0.5 * XA @ Bt)
+    d = torch.randn(8, 256, dtype = torch.float64)
+    torch.testing.assert_close(st.dgrad_accum(dY, W, d.clone()), dY @ w + d)
+    torch.testing.assert_close(st.dequantize(W.t(), torch.float64), w.t())
+    torch.testing.assert_close(m(X.float()), (X.float() @ m.dequantize_weight(torch.float32).t()))
+    assert fake.calls == ["quantize"]
+
+
+def test_offloaded_layers_run_int8_at_any_row_count(monkeypatch):
+    k = _Fake()
+    k._MIN_ROWS = 4096
+    monkeypatch.setattr(gp, "_int8_kernels", lambda: k)
+    m = _packed_linear()
+    st = gp.GgufInt8PackedState(m)
+    monkeypatch.setattr(gp.GgufInt8PackedState, "_codes", lambda self: (None, None))
+    monkeypatch.setattr(gp._int8_kernels_utils(), "_shim_rows_declined", lambda X: False)
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    X = torch.randn(2, 256, dtype = torch.float16)
+    assert not st._int8(X)
+    m.__dict__["_unsloth_gguf_packed_home"] = torch.device("cpu")
+    assert st._int8(X)
+
+
+def test_same_device_move_keeps_the_host_blocks(fake):
+    m = _offloaded(_packed_linear())
+    packed, codes = m.weight_packed, m.__dict__["_unsloth_gguf_int8_codes"]
+    m.to("cpu")
+    m.to(torch.float16)
+    assert m.weight_packed is packed and "_unsloth_gguf_packed_home" in m.__dict__
+    assert m.__dict__["_unsloth_gguf_int8_codes"] is codes and m.compute_dtype is torch.float16
+
+
+def test_other_device_move_brings_the_blocks_back(fake):
+    m = _offloaded(_packed_linear())
+    m.to("meta")
+    assert "_unsloth_gguf_packed_home" not in m.__dict__ and m.weight_packed.device.type == "meta"
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+
+
+@pytest.mark.parametrize("how", ["for_inference", "drop", "densify", "reload"])
+def test_leaving_int8_brings_the_blocks_back(fake, how):
+    m = _offloaded(_packed_linear())
+    if how == "for_inference":
+        gp.drop_gguf_int8_codes(nn.ModuleList([m]))
+    elif how == "drop":
+        gp._drop_gguf_int8([m])
+    elif how == "densify":
+        gp._densify_in_place(m)
+    else:
+        m.load_state_dict(_packed_linear().state_dict())
+    assert "_unsloth_gguf_packed_home" not in m.__dict__
+
+
+def test_adapter_only_load_keeps_the_host_blocks(fake):
+    m = _offloaded(_packed_linear())
+    m.load_state_dict({}, strict = False)
+    assert "_unsloth_gguf_packed_home" in m.__dict__ and "_unsloth_gguf_int8_codes" in m.__dict__
+
+
+@pytest.mark.parametrize(
+    "env, world, wanted",
+    [({}, "1", True), ({"UNSLOTH_GGUF_LORA_INT8_OFFLOAD": "0"}, "1", False), ({}, "2", False)],
+)
+def test_offload_wanted(monkeypatch, env, world, wanted):
+    monkeypatch.delenv("UNSLOTH_GGUF_LORA_INT8_OFFLOAD", raising = False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("WORLD_SIZE", world)
+    assert gp._gguf_offload_wanted() is wanted
