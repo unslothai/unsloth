@@ -733,6 +733,18 @@ def test_final_answer_bound_counts_the_prompt_without_the_catalogue(monkeypatch)
                 wire_tools = None,
                 count_prepared_prompt = True,
             )
+            # A round with every tool turned off sends no catalogue either.
+            toolless_bound = inference._openai_llama_admission_recost(
+                reservation,
+                payload.messages,
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                injected_tools = tools,
+                wire_tools = [],
+                count_prepared_prompt = True,
+            )
+            assert toolless_bound == final_bound
             assert (
                 round_bound == 10000 - 9000 - inference._OPENAI_LLAMA_ADMISSION_WIRE_RESERVE_TOKENS
             )

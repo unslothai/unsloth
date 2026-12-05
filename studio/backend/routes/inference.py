@@ -3011,13 +3011,14 @@ def _openai_llama_admission_recost(
             markup = _openai_llama_admission_markup(llama_backend),
             vision = vision,
         )
-        # Where the ledger took the tokenizer's count, the bound takes it too. The final answer
-        # sends no catalogue, so it is counted without the one the ledger charges.
+        # Where the ledger took the tokenizer's count, the bound takes it too. A request that
+        # sends no catalogue (the final answer, or a round with tools turned off) is counted
+        # without the one the ledger charges.
         wire_counted_tokens = None
         if count_prepared_prompt:
             wire_counted_tokens = (
                 prompt_tokens
-                if wire_tools is not None or not injected_tools
+                if wire_tools or not injected_tools
                 else _count_gguf_admission_prompt(
                     llama_backend, payload, conversation, None, cancel_event = cancel_event
                 )
