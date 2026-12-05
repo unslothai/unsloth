@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Sharded (DCP) optimizer save + resume on a 2-D FSDP2 x TP model, 4 gloo ranks (dp = 2, tp = 2). The first
-parameters (embeddings, norms) are DTensors on the 1-D dp sub-mesh, the TP linears on the dp x tp mesh;
-_dcp_group used to take the first mesh, so each TP lane saved half the shards and dcp.save failed its global
-plan validation."""
+"""DCP optimizer save + resume under FSDP2 x TP (4 gloo ranks, dp = 2 x tp = 2): parameters span the dp
+and dp x tp meshes, so a group taken from the first mesh saves half the shards."""
 
 import multiprocessing
 import os
