@@ -265,7 +265,7 @@ def test_memory_estimate_uses_the_qwen4_default(monkeypatch, gpu_count):
     assert est(Q4, extras = ["--spec-draft-n-max", "3"]) == 3
 
 
-# Split across GPUs: one drafted token (2x T4, prebuilt: 1 draft 1.12x no-MTP, 2 drafts 0.97x, 3 drafts 0.88x).
+# Split across GPUs: one drafted token.
 
 
 def test_split_depth_is_one():
@@ -345,6 +345,5 @@ def test_a_user_depth_wins_on_a_split_launch(tmp_path):
 
 
 def test_a_rocm_split_launch_keeps_the_default_depth(tmp_path, monkeypatch):
-    # Only CUDA was measured (2x T4); a ROCm build splitting Qwen4 over two GPUs keeps depth 2.
     monkeypatch.setattr(lc.LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
     assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1)) == QWEN4_N

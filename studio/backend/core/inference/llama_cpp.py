@@ -6161,9 +6161,7 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
-# Qwen4 MTP draft depth when a CUDA launch splits the model across GPUs: each verify step crosses the cards
-# (1.6-2.6x a decode step on 2x T4, prebuilt, layer split), so only the first draft pays. 2x T4 vs no MTP:
-# 1 draft 1.12x, 2 drafts 0.97x, 3 0.88x. ROCm / Vulkan multi-GPU are not measured and keep the default.
+# CUDA split across GPUs: each verify crosses the cards, so only the first draft pays (ROCm / Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 
 
@@ -34125,8 +34123,7 @@ class LlamaCppBackend:
                         and not _sidecar_borrows_target_tensors(launch_mtp_draft_path)
                     )
                 )
-                # GPUs the model is split across: the selection (or every detected GPU), a device named in
-                # extras or env, and one when the split mode confines the model to a single card.
+                # GPUs the model is split across: the selection, else a named --device, else every detected GPU.
                 _spec_split_gpus = len(
                     gpu_indices if gpu_indices is not None else (_detected_gpus or ())
                 )
@@ -34141,7 +34138,6 @@ class LlamaCppBackend:
                 ):
                     _spec_split_gpus = 1
                 spec_flags = self._build_speculative_flags(
-                    # Measured on CUDA only (2x T4); ROCm and Vulkan multi-GPU keep the default depth.
                     split_across_gpus = bool(
                         _spec_split_gpus > 1
                         and not is_vulkan_backend
