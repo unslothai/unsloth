@@ -164,6 +164,12 @@ verify flag) and compiled kernel extension (`omlx.custom_kernels.{attention,spar
 reported absent; every call site already checks for them and takes its pure-MLX path, as in an oMLX install without
 the extension. oMLX's SSD-backed PLE offload stays in `language.py` but Studio always selects resident PLE.
 
+`omlx_qwen4_exp/qwen4_exp.py` also gains `Model.quantization_path_aliases`. oMLX's `sanitize` reads mlx-lm's Qwen4
+layout (unprefixed keys, folded norms, `block_inject_weight` merged into `input_mix_weight_down`, one n-gram table per
+head), but the split `block_inject_weight` and the per-head `ngram_embedding.shards.N` have no quantization entry of
+their own in such a pack, so a quantized mlx-lm-layout pack failed to load. The aliases point them at the entries they
+were split from; mlx-vlm reads them only after the module's own path.
+
 ### How it is imported
 
 Only through `core/inference/mlx_qwen4_moe.py`, which loads `omlx_qwen4_exp/__init__.py` by file path as

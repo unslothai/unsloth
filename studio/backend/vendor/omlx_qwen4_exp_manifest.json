@@ -20,7 +20,7 @@
     "omlx_qwen4_exp/language.py": "7a978cbb41b805d85929fe2c2bd5651599d9df4dd8a83197bc9d8039c8628684",
     "omlx_qwen4_exp/qsa_fast.py": "99d533d932f1950d55e2de5bf647fc2bb768acf32a531793ac65b473d1c2afb5",
     "omlx_qwen4_exp/qsa_nax.py": "e0978c3795213ddba9d14d47488a5642bc2dd2e028be69fe0427c5265de5f902",
-    "omlx_qwen4_exp/qwen4_exp.py": "fc4e91ab4535723bdc964aea6b8e3fae70dc1791389ca8f2ef7cc310d165bb0d",
+    "omlx_qwen4_exp/qwen4_exp.py": "777aa4e8933b28acfa73de8d6e27de7cdaa69bbebb72072e3a71d29cd0234905",
     "omlx_qwen4_exp/vision.py": "85dddf7f6496804f8299d71c574f21e2d7c8479339fa95e719ed2fdcd0edfd71"
   },
   "license": "Apache-2.0",

@@ -198,6 +198,21 @@ class Model(Qwen3_5Model):
             self.mtp = Qwen4ExpMTPModule(config.text_config)
             self.language_model.bind_mtp_owner(self)
 
+    def quantization_path_aliases(self, path):
+        """Checkpoint quantization keys for modules an mlx-lm-layout pack does not name.
+
+        mlx-lm merges block_inject_weight into input_mix_weight_down and keeps one
+        table per n-gram head (``ngram_embedding.N``); sanitize splits / renames them,
+        so their quantization comes from the source entries.
+        """
+        short = path.removeprefix("language_model.")
+        if short.endswith("_hyper_connection.block_inject_weight"):
+            return (short.replace("block_inject_weight", "input_mix_weight_down"),)
+        head, sep, index = short.rpartition(".ngram_embedding.shards.")
+        if sep and index.isdigit():
+            return (f"{head}.ngram_embedding.{index}",)
+        return ()
+
     def sanitize(self, weights):
         weights = _from_mlx_lm_layout(self, weights)
         if get_ple_runtime_mode() == "mmap" and not getattr(
