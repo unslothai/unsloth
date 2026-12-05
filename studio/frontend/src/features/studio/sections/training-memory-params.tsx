@@ -156,7 +156,7 @@ export function TrainingMemoryParams(): ReactElement {
     store.isEmbeddingModel ||
     store.isDecision
   );
-  // LoRA on a GGUF file (Unsloth's packed GGUF base): NVIDIA GPUs only, so never on a Mac.
+  // Packed GGUF LoRA is NVIDIA only.
   const showGgufInt8Base =
     !isMac &&
     store.trainingGguf != null &&

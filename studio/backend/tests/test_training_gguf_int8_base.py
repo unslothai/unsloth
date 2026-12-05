@@ -78,13 +78,11 @@ def test_worker_sets_it_before_importing_unsloth():
 
     source = inspect.getsource(worker.run_training_process)
     applied = source.index("_apply_gguf_int8_base(config)")
-    # Every import in the worker entrypoint (the trainer, and with it unsloth, loads later).
     first_import = re.search(r"^\s*(from [\w.]+ import|import [\w.]+)", source, re.M)
     assert first_import is not None and applied < first_import.start()
 
 
 def test_start_route_forwards_it():
-    # /api/train/start builds training_kwargs field by field; the choice must be one of them.
     import ast
     import inspect
 

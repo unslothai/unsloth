@@ -4492,8 +4492,7 @@ def _download_decision_checkpoint(event_queue: Any, config: dict) -> None:
         event_queue.put({"type": "model_load_completed", "ts": time.time()})
 
 
-# Studio's GGUF int8 base choice -> UNSLOTH_GGUF_LORA_INT8, which unsloth reads at import. "auto" sets nothing:
-# the user's own environment, else unsloth's automatic rule, decides.
+# unsloth reads UNSLOTH_GGUF_LORA_INT8 at import; "auto" leaves the user's environment / unsloth's default.
 _GGUF_INT8_BASE_ENV = {"on": "1", "off": "0"}
 
 
