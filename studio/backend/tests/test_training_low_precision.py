@@ -268,5 +268,10 @@ def test_module_counts():
     counts = low_precision_module_counts(model)
     assert counts == {"FakeQuantizedLinear": 1, "Linear[float8_e4m3fn]": 1}
     assert low_precision_module_counts(torch.nn.Sequential(plain)) == {}
+    fp8_lora = torch.nn.Linear(4, 4)
+    fp8_lora.__dict__["_unsloth_fp8_lora"] = object()
+    assert low_precision_module_counts(torch.nn.Sequential(plain, fp8_lora)) == {
+        "Linear[fp8_lora]": 1
+    }
     holder = types.SimpleNamespace(modules = lambda: [subclass])
     assert low_precision_module_counts(holder) == {"SimpleNamespace[Float8Tensor]": 1}

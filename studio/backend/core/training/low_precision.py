@@ -29,6 +29,10 @@ def low_precision_module_counts(model: Any) -> dict[str, int]:
     counts: Counter[str] = Counter()
     for module in model.modules():
         name = type(module).__name__
+        if "_unsloth_fp8_lora" in getattr(module, "__dict__", {}):
+            # float8_training = "fp8_lora": the frozen base keeps its class, get_peft_model attaches the fp8 state.
+            counts[f"{name}[fp8_lora]"] += 1
+            continue
         if any(marker in name for marker in _MODULE_MARKERS):
             counts[name] += 1
             continue

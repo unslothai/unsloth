@@ -145,6 +145,7 @@ def _prepare(monkeypatch, quantized):
         _offload_peft_kwargs = lambda: {},
         qat_scheme = None,
         _qat_peft_kwargs = lambda: {},
+        _report_low_precision = lambda: None,
     )
     assert namespace["prepare_model_for_training"](instance, use_loftq = True) is True
     statuses = [c.kwargs.get("status_message") or "" for c in progress.call_args_list]

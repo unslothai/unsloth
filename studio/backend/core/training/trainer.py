@@ -1957,7 +1957,7 @@ class UnslothTrainer:
                     logger.info(f"Loaded text-diffusion model (profile: {loaded})")
 
             raise_if_offloaded(self.model, device_map, "Unsloth training")
-            if full_finetuning or (self.lora_base_precision or "default") != "default":
+            if full_finetuning:
                 self._report_low_precision()
 
             restored_repo_id = restore_hf_cache_repo_identity(
@@ -2394,8 +2394,8 @@ class UnslothTrainer:
                     **self._qat_peft_kwargs(),
                 )
 
-            if self.qat_scheme:
-                self._report_low_precision()
+            # fp8_lora and QAT convert the base inside get_peft_model, so count after it.
+            self._report_low_precision()
 
             if self.should_stop:
                 logger.info("Stopped during LoRA configuration\n")
