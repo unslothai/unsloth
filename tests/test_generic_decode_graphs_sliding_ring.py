@@ -110,9 +110,20 @@ def gemma3():
     ).eval()
 
 
-def _generate(model, ids, mask, graphs, new):
+def _generate(
+    model,
+    ids,
+    mask,
+    graphs,
+    new,
+    scope_outside = False,
+):
     scope = vision._GraphDecodeSteps(model) if graphs else contextlib.nullcontext()
-    with torch.inference_mode(), scope:
+    # generate() enters the graph scope outside inference mode, so end() runs after it exits.
+    outer, inner = (
+        (scope, torch.inference_mode()) if scope_outside else (torch.inference_mode(), scope)
+    )
+    with outer, inner:
         return model.generate(
             input_ids = ids,
             attention_mask = mask,
@@ -130,9 +141,10 @@ def _sliding(cache):
     return [l for l in cache.layers if type(l) in GG._SLIDING_LAYERS]
 
 
+@pytest.mark.parametrize("scope_outside", [False, True])
 @pytest.mark.parametrize("bsz,pad,length", [(1, 0, 3), (2, 2, 5), (1, 0, 12)])
 def test_graphed_decode_uses_the_ring_and_matches_eager(
-    host, gemma3, monkeypatch, bsz, pad, length
+    host, gemma3, monkeypatch, bsz, pad, length, scope_outside
 ):
     window = gemma3.config.sliding_window
     new = 5 * window
@@ -149,7 +161,7 @@ def test_graphed_decode_uses_the_ring_and_matches_eager(
     monkeypatch.setattr(
         torch.Tensor, "roll", lambda t, *a, **k: rolls.append(1) or real_roll(t, *a, **k)
     )
-    graphed = _generate(gemma3, ids, mask, True, new)
+    graphed = _generate(gemma3, ids, mask, True, new, scope_outside)
     s = GG.stats(gemma3)
     assert torch.equal(eager.sequences, graphed.sequences)
     # Keys: filling (a prompt shorter than the window), rolling, ring.

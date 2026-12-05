@@ -1565,9 +1565,13 @@ def _unrotate(layer):
 
 def _unrotate_layers(state):
     layers, state.ring_layers = state.ring_layers, []
-    for layer in layers:
-        layer.__dict__.pop(_RING_FROM, None)
-        _unrotate(layer)
+    if not layers:
+        return
+    # end() runs after generate()'s inference mode exits; its cache tensors are inference tensors.
+    with torch.inference_mode():
+        for layer in layers:
+            layer.__dict__.pop(_RING_FROM, None)
+            _unrotate(layer)
 
 
 def _ring_update(original, counter):
