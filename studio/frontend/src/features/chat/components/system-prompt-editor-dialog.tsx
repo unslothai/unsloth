@@ -15,6 +15,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import {
+  isVolatilePromptVariable,
+  volatilePromptVariables,
+} from "@/features/chat/utils/system-prompt-volatile-variables";
 import { BracesIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -145,6 +149,7 @@ function SystemPromptEditorBody({
       PROMPT_VARIABLE_PATTERN.test(promptDraft),
   );
   const variablesError = getPromptVariablesError(variablesDraft);
+  const volatileVariables = volatilePromptVariables(promptDraft);
   const dirty =
     promptDraft !== systemPrompt || variablesDraft !== systemVariables;
 
@@ -212,7 +217,11 @@ function SystemPromptEditorBody({
                   {["{{$date}}", "{{$time}}", "{{$now}}"].map((token) => (
                     <span
                       key={token}
-                      title={`${token} is replaced automatically when you send`}
+                      title={
+                        isVolatilePromptVariable(token)
+                          ? `${token} is replaced automatically when you send. It changes on every message, so the whole chat is processed again each turn`
+                          : `${token} is replaced automatically when you send`
+                      }
                       className="rounded-full bg-muted px-2 py-0.5 font-mono text-ui-10 text-muted-foreground"
                     >
                       {token}
@@ -262,6 +271,15 @@ function SystemPromptEditorBody({
             aria-label={title}
           />
         </div>
+        {volatileVariables.length > 0 ? (
+          <p className="px-1 text-ui-11 text-muted-foreground">
+            {volatileVariables.join(" and ")}{" "}
+            {volatileVariables.length > 1 ? "change" : "changes"} on every
+            message, so the whole chat is processed again each turn instead
+            of reusing the prompt cache. {"{{$date}}"} only changes once a
+            day.
+          </p>
+        ) : null}
       </div>
       <DialogFooter className="flex-row flex-wrap items-center gap-x-3 gap-y-2 sm:justify-between">
         <div className="flex items-center gap-2">
