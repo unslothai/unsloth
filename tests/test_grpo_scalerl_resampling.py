@@ -314,15 +314,44 @@ def test_truncation_warning_all_masked(monkeypatch, caplog):
         assert "50% of completions hit max_completion_length" in caplog.text
         assert "set mask_truncated_completions = True" not in caplog.text
         caplog.clear()
+        # Masking off: masking every row would zero the loss, so only advise a longer budget.
         R._unsloth_grpo_truncation_warn(_trunc_trainer(1.0), "train")
-        assert "set mask_truncated_completions = True" in caplog.text
+        assert "raise max_completion_length." in caplog.text
+        assert "set mask_truncated_completions = True" not in caplog.text
         assert "learns nothing" not in caplog.text
+        caplog.clear()
+        R._unsloth_grpo_truncation_warn(_trunc_trainer(0.99), "train")
+        assert "set mask_truncated_completions = True" in caplog.text
         caplog.clear()
         monkeypatch.setenv("UNSLOTH_GRPO_TRUNCATION_WARN", "0")
         t = _trunc_trainer(1.0)
         t.mask_truncated_completions = True
         R._unsloth_grpo_truncation_warn(t, "train")
         assert caplog.text == ""
+
+
+@pytest.mark.parametrize(
+    "steps_per_generation, num_iterations, whole_step",
+    [(4, 1, True), (8, 1, True), (2, 2, True), (2, 1, False), (3, 1, False)],
+)
+def test_truncation_warning_all_masked_generation_share(
+    monkeypatch, caplog, steps_per_generation, num_iterations, whole_step
+):
+    # TRL generates every steps_per_generation * num_iterations micro-steps; with
+    # gradient_accumulation_steps = 4 a shorter cycle lets other batches add gradient to the step.
+    monkeypatch.delenv("UNSLOTH_GRPO_TRUNCATION_WARN", raising = False)
+    from unsloth_zoo.log import logger as zl
+
+    zl.propagate = True
+    with caplog.at_level(logging.WARNING):
+        t = _trunc_trainer(1.0, 0)
+        t.args.gradient_accumulation_steps = 4
+        t.args.steps_per_generation = steps_per_generation
+        t.num_iterations = num_iterations
+        t.mask_truncated_completions = True
+        R._unsloth_grpo_truncation_warn(t, "train")
+        assert ("this step learns nothing" in caplog.text) == whole_step
+        assert ("this generation batch adds nothing to the step" in caplog.text) != whole_step
 
 
 def test_pre_items_are_self_contained():
