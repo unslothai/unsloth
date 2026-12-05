@@ -195,20 +195,13 @@ def _released_weights_reachable(local_files_only) -> bool:
     )
     if not offline:
         return True
-    try:
-        from huggingface_hub import try_to_load_from_cache
-    except Exception:
-        return False
-    for repo in (
-        "thinkingmachines/Inkling-2-Mini",
-        "unsloth/Inkling-2-Mini",
-    ):  # cache dirs keep Hub casing
-        try:
-            if isinstance(try_to_load_from_cache(repo, "model.safetensors.index.json"), str):
-                return True
-        except Exception:
-            pass
-    return False
+    from .loader_utils import _complete_in_cache
+
+    # Hub casing: cache dirs are case sensitive. Every shard, so an interrupted download keeps NF4.
+    return any(
+        _complete_in_cache(repo)
+        for repo in ("thinkingmachines/Inkling-2-Mini", "unsloth/Inkling-2-Mini")
+    )
 
 
 def inkling2_default_load_device_map(device_map):

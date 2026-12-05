@@ -389,13 +389,11 @@ def test_16bit_pick_outranks_the_legacy_packed_flag(monkeypatch):
 
 @pytest.mark.parametrize("cached, expected", [(False, (True, False)), (True, (False, True))])
 def test_offline_needs_the_released_weights_cached(monkeypatch, cached, expected):
-    import huggingface_hub
+    from unsloth.models import loader_utils
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(
-        huggingface_hub,
-        "try_to_load_from_cache",
-        lambda repo, *_a, **_k: "/cache/index.json" if cached and repo == MINI else None,
+        loader_utils, "_complete_in_cache", lambda repo, *_a, **_k: cached and repo == MINI
     )
 
     @idl.inkling2_default_load_scope
@@ -405,3 +403,27 @@ def test_offline_needs_the_released_weights_cached(monkeypatch, cached, expected
         )
 
     assert _load() == expected
+
+
+def test_offline_partial_snapshot_keeps_nf4(monkeypatch, tmp_path):
+    import json
+    import huggingface_hub
+
+    index = tmp_path / "index.json"
+    index.write_text(
+        json.dumps({"weight_map": {"a": "model-00001.safetensors", "b": "model-00002.safetensors"}})
+    )
+    present = {
+        "config.json": str(tmp_path / "config.json"),
+        "model.safetensors.index.json": str(index),
+    }
+    present["model-00001.safetensors"] = str(tmp_path / "s1")  # shard 2 never arrived
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(
+        huggingface_hub,
+        "try_to_load_from_cache",
+        lambda repo, name, **_: present.get(name) if repo == MINI else None,
+    )
+    assert idl._released_weights_reachable(False) is False
+    present["model-00002.safetensors"] = str(tmp_path / "s2")
+    assert idl._released_weights_reachable(False) is True
