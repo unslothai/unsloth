@@ -60,7 +60,7 @@ export type {
   TrainingConfigState,
 } from "./types/config";
 export { getModelConfig, listLocalModels } from "./api/models-api";
-export { trainerHooksSupported } from "./api/mappers";
+export { trainerHooksSupported, trainsOnGguf } from "./api/mappers";
 export type {
   DecisionCheckpoint,
   LocalModelInfo,

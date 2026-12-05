@@ -2207,6 +2207,25 @@ def _plan_saves_synchronously(plan: Optional[dict]) -> bool:
     return False
 
 
+def _async_checkpoint_refusal(training_kwargs: dict) -> Optional[dict]:
+    """Where Core would write the checkpoints synchronously anyway, so the setting would do nothing."""
+    plan = training_kwargs.get("parallel")
+    if _plan_saves_synchronously(plan):
+        reason = f"{plan.get('mode')} runs save sharded checkpoints synchronously"
+        alternative = 'turn off background checkpoint saves, or use parallel_mode "ddp" or "single"'
+    elif training_kwargs.get("gguf_file"):
+        # Studio names the base GGUF in each checkpoint's adapter_config.json from on_save.
+        reason = "a LoRA on a GGUF file updates each checkpoint as it is saved"
+        alternative = "turn off background checkpoint saves"
+    else:
+        return None
+    return {
+        "code": "async_checkpoint_unsupported",
+        "message": f"Background checkpoint saves do not apply here: {reason}.",
+        "alternative": alternative,
+    }
+
+
 @dataclass
 class _AdmittedTrainingRequest:
     training_kwargs: dict
@@ -2574,20 +2593,9 @@ async def _admit_training_request(
 
     if request.parallel_mode is not None or request.parallel_spec:
         await _plan_parallel_training(request, training_kwargs, hf_token)
-    if request.async_checkpoint and _plan_saves_synchronously(training_kwargs.get("parallel")):
-        plan = training_kwargs["parallel"]
-        raise HTTPException(
-            status_code = 400,
-            detail = {
-                "code": "async_checkpoint_parallel",
-                "mode": plan.get("mode"),
-                "message": (
-                    f"Background checkpoint writes do not apply to {plan.get('mode')} runs: Unsloth saves sharded "
-                    "checkpoints synchronously."
-                ),
-                "alternative": 'turn off background checkpoint writes, or use parallel_mode "ddp" or "single"',
-            },
-        )
+    refusal = _async_checkpoint_refusal(training_kwargs) if request.async_checkpoint else None
+    if refusal is not None:
+        raise HTTPException(status_code = 400, detail = refusal)
 
     return _AdmittedTrainingRequest(
         training_kwargs = training_kwargs,

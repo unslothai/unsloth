@@ -26,6 +26,7 @@ import {
 } from "@/config/training";
 import {
   trainerHooksSupported,
+  trainsOnGguf,
   useTrainingConfigStore,
 } from "@/features/training";
 import { useSystemInfo } from "@/hooks/use-system";
@@ -119,6 +120,8 @@ export function TrainingHyperparametersSection({
       saveSteps: state.saveSteps,
       saveTotalLimit: state.saveTotalLimit,
       asyncCheckpoint: state.asyncCheckpoint,
+      trainingGguf: state.trainingGguf,
+      selectedModel: state.selectedModel,
       evalSteps: state.evalSteps,
       earlyStoppingPatience: state.earlyStoppingPatience,
       randomSeed: state.randomSeed,
@@ -149,9 +152,10 @@ export function TrainingHyperparametersSection({
   const checkpointToggleId = useId();
   const checkpointLimitId = useId();
   const asyncCheckpointId = useId();
-  // Background writes only matter when checkpoints are saved; MLX and CPU runs never use them.
+  // Background writes only matter when checkpoints are saved; MLX, CPU and GGUF LoRA runs never use them.
   const showAsyncCheckpoint =
     store.saveSteps > 0 &&
+    !trainsOnGguf(store) &&
     platformDeviceType !== "mac" &&
     trainerHooksSupported(system, cpuTrainingHost);
   const limitsCheckpoints = store.saveTotalLimit > 0;

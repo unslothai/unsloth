@@ -65,6 +65,15 @@ test("background saves are not sent when no checkpoints are saved", () => {
   assert.deepEqual(sent({ saveSteps: 0 }), { offload: true, async: false });
 });
 
+test("a LoRA on a GGUF file does not send background saves", () => {
+  const trainingGguf = { model: CONFIG.selectedModel } as TrainingConfigState["trainingGguf"];
+  assert.deepEqual(sent({ trainingGguf }), { offload: true, async: false });
+  assert.deepEqual(
+    sent({ trainingGguf: { ...trainingGguf, model: "other/repo-GGUF" } as TrainingConfigState["trainingGguf"] }),
+    { offload: true, async: true },
+  );
+});
+
 test("MLX and CPU hosts send neither; a unified-memory APU keeps only background saves", () => {
   assert.deepEqual(sent({}, system("mlx")), { offload: false, async: false });
   assert.deepEqual(sent({}, system("cpu")), { offload: false, async: false });

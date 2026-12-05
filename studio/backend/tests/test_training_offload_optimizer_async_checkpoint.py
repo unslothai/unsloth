@@ -153,3 +153,35 @@ def test_batched_multi_lora_leaves_them_to_a_solo_run(monkeypatch, field):
     base = _request(local_datasets = ["/tmp/train.jsonl"], lora_dropout = 0, optim = "adamw_8bit")
     assert _batchable(base)
     assert _batchable(base.model_copy(update = {field: True})) is False
+
+
+@pytest.mark.parametrize(
+    "kwargs, refused",
+    [
+        ({}, False),
+        ({"parallel": {"mode": "ddp", "world_size": 2, "spec": "dp=2"}}, False),
+        ({"parallel": {"mode": "fsdp2", "world_size": 2, "spec": "dp=2,fsdp=1"}}, True),
+        ({"gguf_file": "/models/qwen3-0.6b-q4_k_m.gguf"}, True),
+        ({"gguf_file": None}, False),
+    ],
+)
+def test_refused_where_core_saves_synchronously(kwargs, refused):
+    from routes.training import _async_checkpoint_refusal
+
+    detail = _async_checkpoint_refusal(kwargs)
+    assert (detail is not None) is refused
+    if refused:
+        assert detail["code"] == "async_checkpoint_unsupported" and detail["alternative"]
+
+
+@pytest.mark.parametrize("gguf_file, reads", [(None, False), ("/models/base.gguf", True)])
+def test_progress_callback_overrides_on_save_only_for_gguf(gguf_file, reads):
+    # Core (unsloth/models/_async_checkpoint.py _reads_checkpoint) saves synchronously while any callback
+    # overrides on_save, so Studio's own progress callback must not, except where it edits the checkpoint.
+    from transformers import TrainerCallback
+
+    from core.training.trainer import UnslothTrainer
+
+    stub = type("Stub", (), {"gguf_file": gguf_file})()
+    callback = UnslothTrainer._create_progress_callback(stub)
+    assert (type(callback).on_save is not TrainerCallback.on_save) is reads

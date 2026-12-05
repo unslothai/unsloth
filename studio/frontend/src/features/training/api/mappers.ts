@@ -91,6 +91,13 @@ export function offloadHardwareSupported(
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
 }
 
+/** A LoRA on a GGUF file: Studio edits each checkpoint as it is saved, so Unsloth writes them synchronously. */
+export function trainsOnGguf(
+  config: Pick<TrainingConfigState, "trainingGguf" | "selectedModel">,
+): boolean {
+  return config.trainingGguf != null && config.trainingGguf.model === config.selectedModel;
+}
+
 /** Whether Unsloth's Trainer hooks run here (UNSLOTH_ASYNC_CHECKPOINT): not under MLX or on a CPU-only
  * host. True until `/api/system` answers; the backend refuses the same cases itself. */
 export function trainerHooksSupported(
@@ -313,6 +320,7 @@ export function buildTrainingStartPayload(
     async_checkpoint:
       config.asyncCheckpoint &&
       config.saveSteps > 0 &&
+      !trainsOnGguf(config) &&
       trainerHooksSupported(system, cpuTrainingHost),
     ...offloadPayload(config, trainingGpuIndices(system?.gpu), system),
     use_rslora: loraVariants && config.loraVariant === "rslora",
