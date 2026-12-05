@@ -31431,12 +31431,30 @@ class LlamaCppBackend:
                         _res_cost_mib = _res_need_mib - _res_before_mib
                         _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
                         _res_free_mib = sum(max(0.0, float(f)) for _i, f in _res_on)
+                        # Without a -ts llama.cpp splits layers by free memory; the smaller
+                        # card must hold its weight share plus its own raised compute buffer.
+                        _res_cb_new_mib = _compute_buffer_pipeline / (1024 * 1024)
+                        _res_shared_mib = (
+                            _res_need_mib
+                            - _pre_raise[3] / (1024 * 1024)
+                            - _res_n * (_res_cb_delta / (1024 * 1024))
+                        )
+                        _res_each_card_fits = _res_n == 1 or (
+                            _res_free_mib > 0
+                            and all(
+                                _res_shared_mib * max(0.0, float(f)) / _res_free_mib
+                                + _res_cb_new_mib
+                                <= _gpu_usable((i, f), _pin_fraction)
+                                for i, f in _res_on
+                            )
+                        )
                         _res_fits = bool(
                             _res_on
                             and effective_ctx > 0
                             and self._can_estimate_kv()
                             and _res_need_mib <= _res_budget_mib
                             and _res_free_mib - _res_need_mib >= _RESIDENT_MOE_UBATCH_MIN_FREE_MIB
+                            and _res_each_card_fits
                             and (
                                 _res_n == 1
                                 or self._every_gpu_holds_reserve(

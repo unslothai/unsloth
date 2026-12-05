@@ -370,9 +370,18 @@ def test_a_split_raise_prices_the_compute_buffer_on_every_card(tmp_path, _inklin
     assert _ubatch_values(cmd) == [], cmd
 
 
-def test_a_split_raise_with_room_on_both_cards_is_kept(tmp_path, _inkling_host):
+def test_a_split_raise_that_overflows_the_smaller_cards_share_keeps_512(tmp_path, _inkling_host):
+    """llama.cpp splits by free memory: card 1 takes a third of 22 GiB plus its 2.5 GiB buffer."""
     _backend, cmd = _inkling_launch(
         tmp_path, memory = [(0, 20_000, 24_000), (1, 10_000, 16_000)], **_TWO_CARDS
+    )
+    assert cmd[cmd.index("--fit") + 1] == "off", cmd
+    assert _ubatch_values(cmd) == [], cmd
+
+
+def test_a_split_raise_with_room_on_both_cards_is_kept(tmp_path, _inkling_host):
+    _backend, cmd = _inkling_launch(
+        tmp_path, memory = [(0, 16_000, 16_000), (1, 16_000, 16_000)], **_TWO_CARDS
     )
     assert cmd[cmd.index("--fit") + 1] == "off", cmd
     assert _ubatch_values(cmd) == ["2048"], cmd
