@@ -29590,9 +29590,10 @@ class LlamaCppBackend:
                             floor_ctx,
                         )
 
-                    def _host_input_bytes_now(weights: int, on = None) -> int:
-                        # ``on``: the devices a launch would use (default every candidate). A
-                        # unified-memory GPU the launch leaves out does not make the tables VRAM.
+                    def _host_input_bytes_now(
+                        weights: int, on: Optional[Iterable[int]] = None
+                    ) -> int:
+                        # ``on``: the launch's devices (default all); an excluded APU does not count.
                         _ids = [i for i, _f in gpus] if on is None else list(on)
                         if not (
                             _ids
@@ -30218,8 +30219,7 @@ class LlamaCppBackend:
                             "in host memory; not charged to VRAM.",
                             _host_input_embd / (1024**3),
                         )
-                    # With a unified-memory GPU in the pool the tables are charged above, yet a
-                    # dGPU-only subset still leaves them in host RAM.
+                    # An APU in the pool charges the tables above; dGPU-only subsets do not.
                     _discrete_host_input = (
                         max(
                             0,

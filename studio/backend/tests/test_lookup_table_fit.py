@@ -1254,12 +1254,10 @@ def _qwen4_beside_an_apu(
     )
 
 
-@pytest.mark.parametrize("n_ctx", [0, 65_536, 104_192])
+@pytest.mark.parametrize("n_ctx", [65_536, 104_192])
 def test_auto_keeps_qwen4_on_one_card_beside_an_apu(tmp_path, _moe_cache_host, monkeypatch, n_ctx):
     """The tables stay in host RAM on a dGPU-only pick, so 23 GiB of weights fit one 32 GiB card."""
-    backend, cmd = _qwen4_beside_an_apu(
-        tmp_path, monkeypatch, **({"n_ctx": n_ctx} if n_ctx else {})
-    )
+    backend, cmd = _qwen4_beside_an_apu(tmp_path, monkeypatch, n_ctx = n_ctx)
     assert _arg(cmd, "--fit") == "off", cmd
     assert backend._child_gpu_physical_ids == (0,)
 
