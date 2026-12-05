@@ -51,7 +51,7 @@ export type LoadedModelEntry = {
   detail: string;
   /** Only on a `tts` row: the Audio page workflows that run the model, first one first. */
   workflows?: AudioWorkflowId[];
-  /** Only on `source: "stt"`: its unload takes an engine, not a model id. */
+  /** Engine to target when unloading a speech-to-text row. */
   sttEngine?: SttEngine;
   inactive?: boolean;
   loading?: boolean;
