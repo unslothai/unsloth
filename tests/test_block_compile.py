@@ -122,6 +122,119 @@ def test_batch_change_does_not_recompile(monkeypatch, dynamic_batch):
         assert extra >= 1  # the control: without the batch mark the batch change recompiles
 
 
+@torch.compiler.disable
+def _toy_moe_tune(width):
+    return float(width) / 8
+
+
+class ToyMoeExperts(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.hidden_dim = 8
+        self.gate_up_proj = torch.nn.Parameter(torch.randn(8, 8))
+        self.down_proj = torch.nn.Parameter(torch.randn(8, 8))
+
+    def forward(self, x):
+        if not hasattr(self, "_unsloth_moe_configs"):
+            self._unsloth_moe_configs = None
+        if self._unsloth_moe_configs is None:
+            self._unsloth_moe_configs = _toy_moe_tune(x.shape[-1])
+        return (x @ self.gate_up_proj) * self._unsloth_moe_configs
+
+
+def _fake_zoo_triton_backend(monkeypatch, triton_forward):
+    zoo = {"__name__": "unsloth_zoo.temporary_patches.moe_utils"}
+    exec("def forward_moe_backend(self, *args):\n    return None\n", zoo)
+    zoo.update(
+        select_moe_backend = lambda: "unsloth_triton",
+        forward_triton_grouped_gemm = triton_forward,
+        _gate_up_is_interleaved = lambda experts: "GptOss" in type(experts).__name__,
+    )
+    fake = types.ModuleType(zoo["__name__"])
+    fake.get_forward_moe_backend = lambda: zoo["forward_moe_backend"]
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+
+
+def test_moe_configs_settle_before_the_first_trace(monkeypatch):
+    M = _load()
+    from torch._dynamo.testing import CompileCounter
+
+    counter = CompileCounter()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(fn, backend = counter, fullgraph = False, dynamic = None),
+    )
+    warmed = []
+
+    def triton_forward(experts, x, index, weights):
+        warmed.append((experts, tuple(x.shape), tuple(index.shape)))
+        return experts(x)
+
+    _fake_zoo_triton_backend(monkeypatch, triton_forward)
+    torch._dynamo.reset()
+
+    class ToyMoeBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate = types.SimpleNamespace(top_k = 2)
+            self.experts = ToyMoeExperts()
+
+    class ToyMoeDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.mlp = ToyMoeBlock()
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+            **kwargs,
+        ):
+            return hidden_states + self.mlp.experts(hidden_states)
+
+    M._wrap(ToyMoeDecoderLayer, {})
+    layers = [ToyMoeDecoderLayer().train() for _ in range(2)]
+
+    def step():
+        for layer in layers:
+            x = torch.randn(2, 16, 8, requires_grad = True)
+            layer(x, attention_mask = torch.ones(2, 1, 16, 16)).sum().backward()
+
+    step()
+    first = counter.frame_count
+    step()
+    torch._dynamo.reset()
+    assert counter.frame_count == first
+    assert warmed == [(layer.mlp.experts, (1, 8), (1, 2)) for layer in layers]
+
+
+def test_moe_warmup_skips_experts_the_triton_forward_does_not_take(monkeypatch):
+    M = _load()
+    warmed = []
+    _fake_zoo_triton_backend(monkeypatch, lambda experts, *args: warmed.append(experts))
+
+    class GptOssExperts(ToyMoeExperts):
+        pass
+
+    packed = ToyMoeExperts()
+    packed.gate_up_proj = torch.nn.Parameter(
+        torch.zeros(8, 8, dtype = torch.uint8), requires_grad = False
+    )
+    plain = ToyMoeExperts()
+    layer = torch.nn.Module()
+    for i, experts in enumerate((GptOssExperts(), packed, plain)):
+        block = torch.nn.Module()
+        block.gate = types.SimpleNamespace(top_k = 2)
+        block.experts = experts
+        layer.add_module(f"block{i}", block)
+    M._warm_moe_configs(layer, torch.randn(2, 4, 8))
+    assert warmed == [plain]
+
+
 class _MaskDecoderLayer(torch.nn.Module):
     """SDPA over a mask that transformers drops (None) for an unpadded micro batch."""
 
