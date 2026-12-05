@@ -182,6 +182,46 @@ def _is_dtensor(t):
     return DTensor is not None and isinstance(t, DTensor)
 
 
+def _bump_versions(tensors):
+    """Advance autograd versions as an in-place op would (kernels/adam8bit_blockwise.bump_versions, without its
+    Triton import: the torch path runs here too)."""
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    if increment is None:
+        return
+    for t in tensors:
+        try:
+            increment(t)
+        except Exception:  # no counter (inference tensor)
+            pass
+
+
+def _shard_ordinal(p):
+    """Which shard of a DTensor this rank steps: its coordinate over the mesh dims that shard p (0 for a plain or
+    replicated tensor, so replicas draw the same rounding). Folded into the rounding seed so shards of one weight
+    draw distinct noise instead of repeating one sequence."""
+    if not _is_dtensor(p):
+        return 0
+    try:
+        from torch.distributed.tensor import Shard
+
+        coord = p.device_mesh.get_coordinate()
+        if coord is None:
+            return 0
+        ordinal = 0
+        for dim, placement in enumerate(p.placements):
+            if isinstance(placement, Shard):
+                ordinal = ordinal * p.device_mesh.size(dim) + coord[dim]
+        return ordinal
+    except Exception:
+        return 0
+
+
+def _seed_index(base, count, p):
+    """The rounding seed index of weight `base` (of `count`) for this rank's shard of p: shards of one weight
+    and different weights never share an index, replicas do."""
+    return base + count * _shard_ordinal(p)
+
+
 def _local(t):
     """The plain local tensor of a DTensor (shares its storage), else t."""
     DTensor = _dtensor_class()
@@ -412,14 +452,19 @@ class AdamW4bit(torch.optim.Optimizer):
             with torch.enable_grad():
                 loss = closure()
         batches = {}
-        index = -1
+        base = -1
         order = self.__dict__.get("_param_order", {})
+        # Seeds are step + 2 * index; a shard's index moves by a multiple of the weight count, so it never meets
+        # another weight's (or shard's) seed.
+        count = max(len(order), sum(len(g["params"]) for g in self.param_groups))
+        outer = []  # DTensor weights: their versions advance too (autograd may have saved the DTensor itself)
         for gi, group in enumerate(self.param_groups):
             for p in group["params"]:
                 if p.grad is None:
                     continue
                 # Position among all weights, so a subset step (in-backward tier) seeds as the full step does.
-                index = order.get(id(p), index + 1)
+                base = order.get(id(p), base + 1)
+                index = base
                 if p.grad.is_sparse:
                     raise RuntimeError("Unsloth: AdamW4bit does not support sparse gradients.")
                 st = self.state[p]
@@ -432,6 +477,9 @@ class AdamW4bit(torch.optim.Optimizer):
                     and tuple(grad.placements) != tuple(p.placements)
                 ):
                     grad = grad.redistribute(p.device_mesh, p.placements)
+                if _is_dtensor(p):
+                    outer.append(p)
+                    index = _seed_index(base, count, p)
                 p, grad = _local(p), _local(grad)
                 if not st:
                     self._init_state(p, st, group, full_numel)
@@ -478,6 +526,8 @@ class AdamW4bit(torch.optim.Optimizer):
                     self._use_triton = False
                     for p, g, st, gi, index in chunk_items:
                         self._step_one(p, g, st, self.param_groups[gi], index)
+        if outer:
+            _bump_versions(outer)
         return loss
 
     _unsloth_per_weight_step = True  # auto_fit's in-backward tier may step any subset

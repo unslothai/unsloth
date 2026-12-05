@@ -648,3 +648,32 @@ def test_state_offload_chunks_step_like_one_call():
     full = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]])
     chunked = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]], offload_chunk_bytes = 64 << 10)
     assert all(torch.equal(a, b) for a, b in zip(full, chunked))
+
+
+def test_shard_seed_indices_never_collide(monkeypatch):
+    """2 weights x 2 shards x 2 replicas on a (replicate, shard) mesh: every (weight, shard) gets its own rounding
+    seed, replicas of one shard share it, and step seeds stay distinct too."""
+    from types import SimpleNamespace
+
+    from torch.distributed.tensor import Replicate, Shard
+
+    monkeypatch.setattr(A, "_is_dtensor", lambda t: isinstance(t, SimpleNamespace))
+    seeds = A._Seeds()
+    count = 2
+    by_shard = {}
+    for weight in range(count):
+        for replica in range(2):
+            for shard in range(2):
+                mesh = SimpleNamespace(
+                    get_coordinate = lambda r = replica, s = shard: [r, s], size = lambda dim: 2
+                )
+                p = SimpleNamespace(device_mesh = mesh, placements = [Replicate(), Shard(0)])
+                index = A._seed_index(weight, count, p)
+                by_shard.setdefault((weight, shard), set()).add(index)
+    assert all(len(v) == 1 for v in by_shard.values()), by_shard  # replicas agree
+    indices = [next(iter(v)) for v in by_shard.values()]
+    assert len(set(indices)) == len(indices) == 4, by_shard  # no two (weight, shard) pairs collide
+    for step in (1, 2, 1000):
+        assert len({seeds(step, i) for i in indices}) == 4
+    plain = torch.nn.Parameter(torch.zeros(4))
+    assert A._seed_index(1, count, plain) == 1  # a plain weight keeps its position index
