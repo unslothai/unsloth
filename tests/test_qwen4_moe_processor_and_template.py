@@ -52,6 +52,19 @@ NS, MISSING = _load(
     "_remote_tokenizer_import_error",
     "_usable_compat_tokenizer_dir",
 )
+
+
+def _tf_major():
+    try:
+        return int(transformers.__version__.split(".")[0])
+    except ValueError:
+        return 0
+
+
+_needs_tf5_qwen3_vl = pytest.mark.skipif(
+    getattr(transformers, "Qwen3VLProcessor", None) is None or _tf_major() < 5,
+    reason = "needs transformers 5.x Qwen3-VL",
+)
 TEMPLATE = (
     "{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n{% endfor %}"
 )
@@ -200,15 +213,9 @@ def test_compat_tokenizer_dir(tmp_path):
     )
 
 
+@_needs_tf5_qwen3_vl
 def test_vlm_fallback_takes_the_compat_tokenizer_when_the_root_has_none(tmp_path):
     pytest.importorskip("torchvision")
-    from packaging.version import Version
-
-    if (
-        getattr(transformers, "Qwen3VLProcessor", None) is None
-        or Version(transformers.__version__).major < 5
-    ):
-        pytest.skip("needs transformers 5.x Qwen3-VL")
     repo = _hub_like_repo(tmp_path)
     with pytest.raises(Exception):
         transformers.PreTrainedTokenizerFast.from_pretrained(repo)
@@ -235,15 +242,9 @@ def _remote_tokenizer_file(repo, body):
 _UNIMPORTABLE = "class Qwen4Tokenizer:\n    def init_xgrammar(self):\n        import xgrammar_not_installed_here\n"
 
 
+@_needs_tf5_qwen3_vl
 def test_unimportable_remote_tokenizer_falls_back_to_compat_with_remote_code(tmp_path, capsys):
     pytest.importorskip("torchvision")
-    from packaging.version import Version
-
-    if (
-        getattr(transformers, "Qwen3VLProcessor", None) is None
-        or Version(transformers.__version__).major < 5
-    ):
-        pytest.skip("needs transformers 5.x Qwen3-VL")
     repo = _hub_like_repo(tmp_path)
     _remote_tokenizer_file(repo, _UNIMPORTABLE)
     processor, err = NS["_construct_vlm_processor_fallback"](repo, "qwen3_vl", None, True)
@@ -281,3 +282,21 @@ def test_import_error_in_a_sibling_module_is_found(tmp_path):
     err = NS["_remote_tokenizer_import_error"](repo)
     assert isinstance(err, ImportError) and "xgrammar_sibling_missing" in str(err)
     assert NS["_usable_compat_tokenizer_dir"](repo, True) == str(tmp_path / "tokenizer-compat")
+
+
+def test_import_error_in_the_fast_class_of_a_slow_fast_pair_is_found(tmp_path):
+    repo = _hub_like_repo(tmp_path)
+    config_path = os.path.join(repo, "tokenizer_config.json")
+    with open(config_path, encoding = "utf-8") as f:
+        config = json.load(f)
+    config["auto_map"] = {
+        "AutoTokenizer": ["tokenization_slow.SlowTok", "tokenization_fast.FastTok"]
+    }
+    with open(config_path, "w", encoding = "utf-8") as f:
+        json.dump(config, f)
+    with open(os.path.join(repo, "tokenization_slow.py"), "w", encoding = "utf-8") as f:
+        f.write("class SlowTok:\n    pass\n")
+    with open(os.path.join(repo, "tokenization_fast.py"), "w", encoding = "utf-8") as f:
+        f.write("import xgrammar_fast_missing\n\nclass FastTok:\n    pass\n")
+    err = NS["_remote_tokenizer_import_error"](repo)
+    assert isinstance(err, ImportError) and "xgrammar_fast_missing" in str(err)

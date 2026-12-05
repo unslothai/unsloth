@@ -561,6 +561,27 @@ def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
     return tokenizer
 
 
+def _tokenizer_import_error(name, hf_token, exc, kwargs):
+    """ImportError the repo's own remote tokenizer code raises on import (Qwen4: xgrammar), else None."""
+    try:
+        from unsloth.models.vision import _remote_tokenizer_import_error
+        error = _remote_tokenizer_import_error(
+            name,
+            token = hf_token,
+            cache_dir = kwargs.get("cache_dir"),
+            local_files_only = bool(kwargs.get("local_files_only")),
+            revision = kwargs.get("revision"),
+        )
+        if error is not None:
+            return error
+    except Exception:
+        pass
+    # Fallback when Unsloth's check is unavailable: transformers' check_imports wording.
+    if isinstance(exc, ImportError) and "packages that were not found" in str(exc):
+        return exc
+    return None
+
+
 def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
     from transformers import AutoTokenizer
     try:
@@ -570,9 +591,13 @@ def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
     except Exception as exc:
         # Qwen4: a Hub id's root tokenizer is tiktoken remote code that only converts from a local folder.
         # With remote code on, the repo's own tokenizer is kept unless its code cannot import (xgrammar).
-        cannot_import = isinstance(exc, ImportError) and "packages that were not found" in str(exc)
-        if kwargs.get("subfolder") or (kwargs.get("trust_remote_code") and not cannot_import):
+        if kwargs.get("subfolder"):
             raise
+        import_error = None
+        if kwargs.get("trust_remote_code"):
+            import_error = _tokenizer_import_error(name, hf_token, exc, kwargs)
+            if import_error is None:
+                raise
         try:
             compat = AutoTokenizer.from_pretrained(
                 name,
@@ -582,12 +607,13 @@ def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
             )
         except Exception:
             raise exc from None
-        if cannot_import:
+        if import_error is not None:
             logger.warning(
-                "%s's own tokenizer code cannot be imported (%s); using its tokenizer-compat/ "
-                "tokenizer instead.",
+                "%s's own tokenizer code cannot be imported (%s). Using its tokenizer-compat/ tokenizer "
+                "instead: the repo's remote tokenizer and chat encoding code are not in use, so "
+                "tokenization may differ from it.",
                 name,
-                exc,
+                import_error,
             )
         return compat
 

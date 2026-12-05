@@ -3058,14 +3058,18 @@ def _remote_tokenizer_import_error(
             if path is None:
                 continue
             with open(path, "r", encoding = "utf-8") as f:
-                ref = (json.load(f).get("auto_map") or {}).get(key)
-            if isinstance(ref, (list, tuple)):
-                ref = next((r for r in ref if isinstance(r, str)), None)
+                refs = (json.load(f).get("auto_map") or {}).get(key)
+            # AutoTokenizer maps to a [slow, fast] pair whose classes may live in different modules.
+            if not isinstance(refs, (list, tuple)):
+                refs = [refs]
             # "other/repo--module.Class" lives in another repo; only this repo's code is checked.
-            if not isinstance(ref, str) or "--" in ref or "." not in ref:
-                continue
+            pending = [
+                r.rsplit(".", 1)[0]
+                for r in refs
+                if isinstance(r, str) and "--" not in r and "." in r
+            ]
             # transformers checks every sibling module the entry module imports relatively, so follow them too.
-            pending, seen = [ref.rsplit(".", 1)[0]], set()
+            seen = set()
             while pending:
                 module = pending.pop()
                 if module in seen:
@@ -3106,8 +3110,9 @@ def _usable_compat_tokenizer_dir(
     compat_dir = _compat_tokenizer_dir(tokenizer_name, **kwargs)
     if trust_remote_code and compat_dir is not None:
         print(
-            f"Unsloth: {tokenizer_name}'s own tokenizer code cannot be imported ({import_error}); "
-            "using its tokenizer-compat/ tokenizer instead."
+            f"Unsloth: {tokenizer_name}'s own tokenizer code cannot be imported ({import_error}). "
+            "Using its tokenizer-compat/ tokenizer instead: the repo's remote tokenizer and chat "
+            "encoding code are not in use."
         )
     return compat_dir
 

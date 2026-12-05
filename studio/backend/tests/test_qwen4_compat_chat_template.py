@@ -71,6 +71,7 @@ def _loader():
     for node in ast.parse(source).body:
         if isinstance(node, ast.FunctionDef) and node.name in (
             "_with_compat_chat_template",
+            "_tokenizer_import_error",
             "_load_root_or_compat_tokenizer",
             "_load_adapter_aware_tokenizer",
         ):
@@ -154,6 +155,7 @@ def _loader_with_logger(records):
     for node in ast.parse(source).body:
         if isinstance(node, ast.FunctionDef) and node.name in (
             "_with_compat_chat_template",
+            "_tokenizer_import_error",
             "_load_root_or_compat_tokenizer",
         ):
             exec(ast.get_source_segment(source, node), ns)
@@ -201,3 +203,28 @@ def test_a_missing_compat_folder_reraises_the_root_error_alone(tmp_path):
         _loader_with_logger([])(str(repo), None, trust_remote_code = False)
     # The compat attempt's own failure is noise next to the root error.
     assert excinfo.value.__suppress_context__ is True
+
+
+def test_unsloth_import_check_catches_a_reworded_import_error(tmp_path, monkeypatch):
+    """The loader asks Unsloth's import check first, so a reworded transformers message still falls back."""
+    import sys
+    import types
+
+    _skip_below_5()
+    repo = _hub_like_repo(tmp_path)
+    _remote_tokenizer(repo, "import os\n")
+    vision = types.ModuleType("unsloth.models.vision")
+    vision._remote_tokenizer_import_error = lambda name, **kwargs: ImportError(
+        "needs xgrammar_reworded"
+    )
+    for name, module in (
+        ("unsloth", types.ModuleType("unsloth")),
+        ("unsloth.models", types.ModuleType("unsloth.models")),
+        ("unsloth.models.vision", vision),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+    records = []
+    loaded = _loader_with_logger(records)(str(repo), None, trust_remote_code = True)
+    assert loaded.convert_tokens_to_ids("hi") == 2
+    assert len(records) == 1 and "xgrammar_reworded" in records[0]
+    assert "chat encoding code are not in use" in records[0]
