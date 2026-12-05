@@ -1144,6 +1144,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             # 2.1 is a 32-block single-stream DiT with no add-prefixed projections or txt_mlp, so
             # MMDiT exclusions do not apply; txt_in exclusion affects quality, not crashes.
             int8_exclude_tokens = ("txt_in",),
+            # timestep conditioning: fp8 activation quant here dominated the FP8 image delta (int8 keeps it dense)
+            fp8_weight_only_tokens = ("modulation", "norm_out", "time_text_embed"),
             rdna_auto_w8a8 = _QWENIMAGE21_RDNA_AUTO_W8A8,
             int8_convrot = ConvRotSpec(
                 group = 256,
