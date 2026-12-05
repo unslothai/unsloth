@@ -3091,14 +3091,15 @@ def _route_compressed_tensors_fp8_to_unsloth(
 def _apply_keeping_storage_dtype(param, fn):
     """Module._apply's callback for a quantization tensor whose dtype must never change: a callback that keeps the
     dtype (device moves with non_blocking, to_empty, share_memory) runs as is; a dtype cast only moves the device."""
-    probe = fn(param.data.new_empty(0))
+    data = param.data  # each .data access is a new alias: compare against this one
+    probe = fn(data.new_empty(0))
     if probe.dtype == param.dtype:
-        new = fn(param.data)
+        new = fn(data)
     elif probe.device != param.device:
-        new = param.data.to(probe.device)
+        new = data.to(probe.device)
     else:
         return param
-    if new is param.data:
+    if new is data:
         return param
     moved = torch.nn.Parameter(new, requires_grad = False)
     moved.__dict__.update(param.__dict__)  # block_size and similar tags
