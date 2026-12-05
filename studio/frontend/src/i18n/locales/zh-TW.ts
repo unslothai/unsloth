@@ -4766,6 +4766,10 @@ export const zhTW = {
       ggufInt8Base: "GGUF int8 基底",
       ggufInt8BaseTooltip: "在 GGUF 檔案上做 LoRA：凍結的基底權重以 int8 執行，訓練更快。每個權重額外佔用約 1 位元組 VRAM。自動模式會在實測更快且副本放得進可用 VRAM 時開啟。",
       ggufInt8On: "開啟",
+      offloadOptimizerState: "卸載最佳化器狀態",
+      offloadOptimizerStateTooltip: "將最佳化器狀態保留在系統記憶體中，並在每一步傳送到 GPU。釋放最佳化器佔用的大部分顯示記憶體，對完整微調幫助最大。會使用更多系統記憶體，並讓每一步稍微變慢。",
+      asyncCheckpoint: "在背景儲存檢查點",
+      asyncCheckpointTooltip: "在訓練持續進行時於背景寫入檢查點，因此每次儲存只會短暫暫停訓練。會額外使用系統記憶體保存副本。FSDP2、張量、管線與專家平行執行會照常儲存，並拒絕此設定。",
       offloadCount: "數量",
       offloadVramBudget: "VRAM 預算（GiB）",
       offloadVramBudgetTooltip:

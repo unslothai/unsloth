@@ -377,6 +377,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "offload_vram_gb_per_device": values.get("offload_vram_gb_per_device"),
         "prefetch_depth": values.get("prefetch_depth") or 2,
         "gguf_int8_base": values.get("gguf_int8_base") or "auto",
+        "offload_optimizer_state": bool(values.get("offload_optimizer_state")),
+        "async_checkpoint": bool(values.get("async_checkpoint")),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),

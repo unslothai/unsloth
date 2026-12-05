@@ -179,6 +179,11 @@ export function mapBackendModelConfigToTrainingPatch(
     patch.ggufInt8Base = ggufInt8Base;
   }
 
+  const offloadOptimizerState = toBoolean(training?.offload_optimizer_state);
+  if (offloadOptimizerState !== undefined) patch.offloadOptimizerState = offloadOptimizerState;
+  const asyncCheckpoint = toBoolean(training?.async_checkpoint);
+  if (asyncCheckpoint !== undefined) patch.asyncCheckpoint = asyncCheckpoint;
+
   // Only patch when the config carries the key; model-switch reset lives in setSelectedModel.
   if (Object.hasOwn(training ?? {}, "vision_image_size")) {
     const raw = training?.vision_image_size;

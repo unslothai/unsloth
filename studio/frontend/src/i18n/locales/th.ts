@@ -4803,6 +4803,10 @@ export const th = {
       ggufInt8Base: "ฐาน GGUF แบบ int8",
       ggufInt8BaseTooltip: "LoRA บนไฟล์ GGUF: น้ำหนักฐานที่ตรึงไว้จะทำงานเป็น int8 เพื่อให้เทรนเร็วขึ้น ใช้ VRAM เพิ่มประมาณ 1 ไบต์ต่อน้ำหนัก โหมดอัตโนมัติจะเปิดเมื่อวัดแล้วว่าเร็วกว่าและสำเนาพอดีกับ VRAM ที่ว่าง",
       ggufInt8On: "เปิด",
+      offloadOptimizerState: "ย้ายสถานะ optimizer ไปที่ RAM",
+      offloadOptimizerStateTooltip: "เก็บสถานะของ optimizer ไว้ใน RAM ของระบบและส่งไปยัง GPU ในแต่ละสเต็ป ช่วยคืน VRAM ส่วนใหญ่ของ optimizer ซึ่งช่วยได้มากที่สุดกับการ fine-tune แบบเต็ม ใช้ RAM ของระบบมากขึ้นและทำให้แต่ละสเต็ปช้าลงเล็กน้อย",
+      asyncCheckpoint: "บันทึก checkpoint เบื้องหลัง",
+      asyncCheckpointTooltip: "เขียน checkpoint ในเบื้องหลังขณะที่การเทรนดำเนินต่อไป ทำให้การบันทึกแต่ละครั้งหยุดการเทรนเพียงชั่วครู่ ใช้ RAM ของระบบเพิ่มสำหรับสำเนา การรันแบบ FSDP2, tensor, pipeline และ expert parallel จะบันทึกตามปกติและปฏิเสธการตั้งค่านี้",
       offloadCount: "จำนวน",
       offloadVramBudget: "งบ VRAM (GiB)",
       offloadVramBudgetTooltip:
