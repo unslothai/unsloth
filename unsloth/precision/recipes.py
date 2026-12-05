@@ -725,14 +725,22 @@ _add(
                 "bf16 forward, 1.09x input gradient once Triton 3.8's prefetch split is skipped (forward 0.2x "
                 "before). Eval "
                 "loss after 100 steps at Qwen3-1.7B vs the bf16 mean (A/A 0.03%): +0.14% with the int8 forward, +0.05% "
-                "on the exact base. sm86 / sm87 (A10, RTX 30, Orin) share this gate untimed",
+                "on the exact base. RTX 3090 (sm_86, GeForce: half-rate FP32 accumulation), Unsloth LoRA r=16 on all "
+                "linears, bs 2 x 2048, 25 steps, fresh process per run, 3 interleaved runs per arm: 1.57x bf16 step "
+                "time at Llama-3.2-3B (bf16 A/A 0.6%) and 1.58x at Qwen3-4B (A/A 0.7%), peak memory 14.5 -> 11.9 GB "
+                "and 17.5 -> 14.4 GB, eval loss within +0.02%; 200 steps at Llama-3.2-3B: eval loss 1.17536 bf16 vs "
+                "1.17577. sm87 (Orin) and non-GeForce sm86 (A10, RTX A6000) share this gate untimed",
             ),
             "sm89": Gate(
                 "explicit",
                 evidence = "L4, same setup: 1.19x bf16 step time at Qwen3-1.7B (bs 4, bf16 A/A 4.9%) and 1.19x "
                 "at Qwen3-4B (bs 1, A/A 0.3%); an earlier VM gave 1.25x / 1.22x; Qwen3-8B does not fit 16-bit LoRA on "
                 "24 GB. GEMMs alone (geomean): 1.7x bf16 forward, 1.5x input gradient once Triton 3.8's "
-                "prefetch split is skipped (forward 0.3x before). Numerics are bit-identical to the A100 / sm120 kernels",
+                "prefetch split is skipped (forward 0.3x before). Numerics are bit-identical to the A100 / sm120 kernels. "
+                "RTX 4090 (GeForce: half-rate FP32 accumulation), bs 2 x 2048, 25 steps, 3 interleaved runs per arm: "
+                "1.65x bf16 step time at Llama-3.2-3B (bf16 A/A 1.9%) and 1.60x at Qwen3-4B (A/A 0.9%), peak memory "
+                "14.5 -> 11.9 GB and 17.5 -> 14.4 GB, eval loss within +0.08%; 200 steps at Llama-3.2-3B: eval loss "
+                "1.17556 bf16 vs 1.17578",
             ),
             "sm90": Gate("unprobed", "H100 is not available to test on"),
             "sm100": Gate("unprobed", "B200: correctness only, never timed"),

@@ -95,7 +95,12 @@ def _sr_level(s, n, lv):
     rises with c, so the count is the last such c: estimate c = 15 + 3 * log2(s / n), then correct it by exact
     comparisons, instead of 15 full-size compares (the CPU / torch path cost)."""
     # n * lv[c] subnormal (n < 2 ** -121) can be several levels off the estimate; n inf / nan keeps the loop too.
-    if s.device.type != "cpu" or not bool(((n >= 2.0**-121) & (n <= _F32_MAX) | (n == 0)).all()):
+    # The range check reads a tensor value: a graph break under torch.compile, so compiled calls take the loop.
+    if (
+        s.device.type != "cpu"
+        or torch.compiler.is_compiling()
+        or not bool(((n >= 2.0**-121) & (n <= _F32_MAX) | (n == 0)).all())
+    ):
         return _sr_code_loop(s, n, lv)
     # s = 0 (zero-grad rows) gives -inf, s = inf gives inf; float32 rounding leaves it at most one level off.
     est = torch.log2(s / n).mul_(15.0 / _V_RANGE_LOG2).add_(15.0)
@@ -114,7 +119,12 @@ def _sr_code(s, n, lv, idx, seed):
 
 
 def _nf4_code(r, rmax, mids):
-    if r.device.type == "cpu" and r.dim() == 2 and bool(torch.isfinite(rmax).all()):
+    if (
+        r.device.type == "cpu"
+        and r.dim() == 2
+        and not torch.compiler.is_compiling()  # the finite check reads a tensor value: keep the loop's one graph
+        and bool(torch.isfinite(rmax).all())
+    ):
         # Count of k with r > rmax * mids[k], as the loop below: the per-row bounds are sorted, so one
         # searchsorted (left: bounds strictly below r) replaces 15 full-size compares.
         bounds = (rmax * mids[None, :]).contiguous()
@@ -187,6 +197,24 @@ def _step_4bit_torch(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqr
         p.copy_(work)
 
 
+_NATIVE_CPU_STEP = []
+
+
+def _native_cpu_step(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
+    """unsloth_zoo's fused C++ step, same results as _step_4bit_torch; False (torch path) when unavailable."""
+    if not _NATIVE_CPU_STEP:
+        try:
+            from unsloth_zoo.cpu.stochastic_rounding_native import native_adamw4bit_step
+        except Exception:
+            native_adamw4bit_step = None
+        _NATIVE_CPU_STEP.append(native_adamw4bit_step)
+    step = _NATIVE_CPU_STEP[0]
+    if step is None:
+        return False
+    cols = _cols(p) if "v_col" in st else 0
+    return step(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed, cols)
+
+
 def _step_32bit_torch(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
     gg = g.float()
     m.mul_(b1).add_(gg, alpha = 1.0 - b1)
@@ -206,6 +234,46 @@ def _dtensor_class():
 def _is_dtensor(t):
     DTensor = _dtensor_class()
     return DTensor is not None and isinstance(t, DTensor)
+
+
+def _bump_versions(tensors):
+    """Advance autograd versions as an in-place op would (kernels/adam8bit_blockwise.bump_versions, without its
+    Triton import: the torch path runs here too)."""
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    if increment is None:
+        return
+    for t in tensors:
+        try:
+            increment(t)
+        except Exception:  # no counter (inference tensor)
+            pass
+
+
+def _shard_ordinal(p):
+    """Which shard of a DTensor this rank steps: its coordinate over the mesh dims that shard p (0 for a plain or
+    replicated tensor, so replicas draw the same rounding). Folded into the rounding seed so shards of one weight
+    draw distinct noise instead of repeating one sequence."""
+    if not _is_dtensor(p):
+        return 0
+    try:
+        from torch.distributed.tensor import Shard
+
+        coord = p.device_mesh.get_coordinate()
+        if coord is None:
+            return 0
+        ordinal = 0
+        for dim, placement in enumerate(p.placements):
+            if isinstance(placement, Shard):
+                ordinal = ordinal * p.device_mesh.size(dim) + coord[dim]
+        return ordinal
+    except Exception:
+        return 0
+
+
+def _seed_index(base, count, p):
+    """The rounding seed index of weight `base` (of `count`) for this rank's shard of p: shards of one weight
+    and different weights never share an index, replicas do."""
+    return base + count * _shard_ordinal(p)
 
 
 def _local(t):
@@ -325,6 +393,7 @@ class AdamW4bit(torch.optim.Optimizer):
         self._use_triton = os.environ.get("UNSLOTH_ADAMW_4BIT_TRITON", "1") != "0"
         self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
         self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
+        self.native_cpu_calls = 0  # engagement count
 
     def _quantized(
         self,
@@ -391,8 +460,12 @@ class AdamW4bit(torch.optim.Optimizer):
                 _step_32bit_torch(p, g, st["exp_avg"], st["exp_avg_sq"], b1, b2, eps, wd_factor,
                                   step_size, inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
             return
-        _step_4bit_torch(p, g, st, self._table_on(p.device), b1, b2, eps, wd_factor, step_size,
-                         inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
+        table, seed = self._table_on(p.device), self._seed(st["step"], index)
+        if p.device.type == "cpu" and _native_cpu_step(p, g, st, table, b1, b2, eps, wd_factor, step_size,
+                                                        inv_sqrt_bc2, seed):  # fmt: skip
+            self.native_cpu_calls += 1
+            return
+        _step_4bit_torch(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed)
 
     def _step_launch(self, items):
         from ..kernels.adamw_4bit import MultiTensorPlan4bit
@@ -438,14 +511,18 @@ class AdamW4bit(torch.optim.Optimizer):
             with torch.enable_grad():
                 loss = closure()
         batches = {}
-        index = -1
+        base = -1
         order = self.__dict__.get("_param_order", {})
+        # A shard's seed index moves by a multiple of the weight count: no two weights or shards share one.
+        count = max(len(order), sum(len(g["params"]) for g in self.param_groups))
+        outer = []  # DTensor weights: their versions advance too (autograd may have saved the DTensor itself)
         for gi, group in enumerate(self.param_groups):
             for p in group["params"]:
                 if p.grad is None:
                     continue
                 # Position among all weights, so a subset step (in-backward tier) seeds as the full step does.
-                index = order.get(id(p), index + 1)
+                base = order.get(id(p), base + 1)
+                index = base
                 if p.grad.is_sparse:
                     raise RuntimeError("Unsloth: AdamW4bit does not support sparse gradients.")
                 st = self.state[p]
@@ -458,6 +535,9 @@ class AdamW4bit(torch.optim.Optimizer):
                     and tuple(grad.placements) != tuple(p.placements)
                 ):
                     grad = grad.redistribute(p.device_mesh, p.placements)
+                if _is_dtensor(p):
+                    outer.append(p)
+                    index = _seed_index(base, count, p)
                 p, grad = _local(p), _local(grad)
                 if not st:
                     self._init_state(p, st, group, full_numel)
@@ -504,6 +584,8 @@ class AdamW4bit(torch.optim.Optimizer):
                     self._use_triton = False
                     for p, g, st, gi, index in chunk_items:
                         self._step_one(p, g, st, self.param_groups[gi], index)
+        if outer:
+            _bump_versions(outer)
         return loss
 
     _unsloth_per_weight_step = True  # auto_fit's in-backward tier may step any subset
@@ -630,9 +712,10 @@ class AdamW4bit(torch.optim.Optimizer):
                 setattr(self, n, hooks)
         policy = torch.optim.Optimizer._process_value_according_to_param_policy
         slots = self._slots()
+        count = max(len(self.__dict__.get("_param_order", {})), len(slots))
         for index, (i, (p, group)) in enumerate(zip(ids, slots)):
             if i in dense:
-                values = self._load_dense(p, group, index, *dense[i])
+                values = self._load_dense(p, group, _seed_index(index, count, p), *dense[i])
             else:
                 values = {k: v.clone() for k, v in saved.get(i, {}).items()}
             for k, v in values.items():

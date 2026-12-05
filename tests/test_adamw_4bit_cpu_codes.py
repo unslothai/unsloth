@@ -80,3 +80,57 @@ def test_m_code_equals_the_compare_loop_with_ties_and_zero_rows():
     assert torch.equal(A._nf4_code(r, rmax[:, None], mids), _nf4_loop(r, rmax[:, None], mids))
     rmax[4] = float("nan")  # a non-finite block keeps the loop
     assert torch.equal(A._nf4_code(r, rmax[:, None], mids), _nf4_loop(r, rmax[:, None], mids))
+
+
+def test_level_codes_compile_as_one_graph_and_match_the_loops():
+    # The fast paths' value checks would graph-break; compiled calls must take the loops.
+    lv, mids = A._table()[32:48], A._table()[16:31]
+    g = torch.Generator().manual_seed(2)
+    r = torch.randn(64, A.BLOCK, generator = g)
+    rmax = r.abs().amax(1)[:, None]
+    s = torch.rand(64 * A.BLOCK, generator = g)
+    n = s.view(-1, A.BLOCK).amax(1).repeat_interleave(A.BLOCK)
+
+    def codes(s, n, r, rmax):
+        return A._sr_level(s, n, lv), A._nf4_code(r, rmax, mids)
+
+    torch._dynamo.reset()
+    try:
+        explain = torch._dynamo.explain(codes)(s, n, r, rmax)
+        got = torch.compile(codes, fullgraph = True, backend = "eager")(s, n, r, rmax)
+    finally:
+        torch._dynamo.reset()
+    assert explain.graph_break_count == 0, explain.break_reasons
+    assert torch.equal(torch.where(n > 0, got[0], torch.zeros_like(got[0])), _sr_loop(s, n, lv))
+    assert torch.equal(got[1], _nf4_loop(r, rmax, mids))
+
+
+def _native_available():
+    try:
+        from unsloth_zoo.cpu import stochastic_rounding_native as native
+    except Exception:
+        return False
+    return hasattr(native, "native_adamw4bit_step") and native.native_sr_available()
+
+
+@pytest.mark.skipif(not _native_available(), reason = "unsloth_zoo native CPU step not built here")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_cpu_step_uses_the_native_step_and_matches_the_torch_path(monkeypatch, dtype):
+    """torch's vectorized sqrt is not always correctly rounded (AVX-512); unsloth_zoo tests bit equality."""
+    torch.manual_seed(0)
+    w0 = torch.randn(256, 512).to(dtype)
+    out = {}
+    for arm in ("native", "torch"):
+        monkeypatch.setenv("UNSLOTH_CPU_ADAMW4BIT_NATIVE", "1" if arm == "native" else "0")
+        p = torch.nn.Parameter(w0.clone())
+        opt = A.AdamW4bit([p], lr = 1e-3)
+        for t in range(4):
+            torch.manual_seed(10 + t)
+            p.grad = (torch.randn(256, 512) * 1e-3).to(dtype)
+            opt.step()
+        out[arm] = (p.detach().float(), opt.native_cpu_calls)
+    assert out["native"][1] == 4 and out["torch"][1] == 0
+    diff = (out["native"][0] - out["torch"][0]).abs()
+    # A 1-ulp sqrt difference can move a level code at a boundary: rare, and less than one lr step.
+    assert float(diff.max()) < 1e-3
+    assert float((diff > 0).float().mean()) < 0.02

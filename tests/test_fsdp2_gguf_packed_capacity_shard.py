@@ -27,6 +27,13 @@ def _modules():
     return native, gp
 
 
+def _perf():
+    """fsdp2_perf as fsdp2_native will import it. fsdp2_native imports it lazily inside functions, so reading
+    sys.modules directly only worked when an earlier test in the same worker had already triggered that import."""
+    from unsloth_models_loader import load_models_module
+    return load_models_module("fsdp2_perf")
+
+
 class _Mxfp4Like(nn.Module):
     _unsloth_mxfp4_packed_linear = True
 
@@ -155,7 +162,7 @@ def _capacity(
     free,
     fraction = None,
 ):
-    perf = sys.modules["unsloth.models.fsdp2_perf"]
+    perf = _perf()
     monkeypatch.setattr(perf, "_device_free_bytes", lambda device = None: free)
     monkeypatch.setattr(native, "_agree_over_ranks", lambda dist, device, flags, mesh = None: flags)
     monkeypatch.setattr(native, "_shardable_packed_params", lambda model, cands, units: set(cands))
@@ -266,7 +273,7 @@ def _fp8_capacity(
     free,
     fraction = None,
 ):
-    perf = sys.modules["unsloth.models.fsdp2_perf"]
+    perf = _perf()
     monkeypatch.setattr(perf, "_device_free_bytes", lambda device = None: free)
     monkeypatch.setattr(native, "_agree_over_ranks", lambda dist, device, flags, mesh = None: flags)
     monkeypatch.setattr(native, "_shardable_packed_params", lambda model, cands, units: set(cands))
