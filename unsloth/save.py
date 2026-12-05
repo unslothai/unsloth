@@ -372,7 +372,11 @@ def _save_bare_params4bit_quant_state(model):
     except Exception:
         yield
         return
-    if not callable(getattr(model, "modules", None)):
+    if (
+        not isinstance(Params4bit, type)
+        or not isinstance(Linear4bit, type)
+        or not callable(getattr(model, "modules", None))
+    ):
         yield
         return
     handles = []
@@ -421,6 +425,8 @@ def _add_bare_params4bit_quant_state(model, state_dict):
     try:
         from bitsandbytes.nn import Linear4bit, Params4bit
     except Exception:
+        return state_dict
+    if not isinstance(Params4bit, type) or not isinstance(Linear4bit, type):
         return state_dict
     added = {}
     for module_name, module in model.named_modules():
