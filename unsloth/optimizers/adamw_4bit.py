@@ -35,6 +35,7 @@ _NF4 = (
 )  # fmt: skip
 _CHUNK_ROWS_ELEMS = 1 << 20
 _V_RANGE_LOG2 = 5
+_F32_MAX = torch.finfo(torch.float32).max
 _MAX_PLANS = 8
 _MAX_GROUPS = 4  # must match MAX_GROUPS in kernels/adamw_4bit.py (not imported here: that module needs triton)
 
@@ -82,10 +83,30 @@ def _round_to(p, x, idx, seed):
         p.copy_(x)
 
 
-def _sr_code(s, n, lv, idx, seed):
+def _sr_code_loop(s, n, lv):
     k = torch.zeros(s.shape, dtype = torch.int64, device = s.device)
     for c in range(1, 16):
         k += (s >= n * lv[c]).to(torch.int64)
+    return k
+
+
+def _sr_level(s, n, lv):
+    """Count of c in 1..15 with s >= n * lv[c], as _sr_code_loop wherever n > 0 (callers zero n <= 0). n * lv[c]
+    rises with c, so the count is the last such c: estimate c = 15 + 3 * log2(s / n), then correct it by exact
+    comparisons, instead of 15 full-size compares (the CPU / torch path cost)."""
+    # n * lv[c] subnormal (n < 2 ** -121) can be several levels off the estimate; n inf / nan keeps the loop too.
+    if s.device.type != "cpu" or not bool(((n >= 2.0**-121) & (n <= _F32_MAX) | (n == 0)).all()):
+        return _sr_code_loop(s, n, lv)
+    # s = 0 (zero-grad rows) gives -inf, s = inf gives inf; float32 rounding leaves it at most one level off.
+    est = torch.log2(s / n).mul_(15.0 / _V_RANGE_LOG2).add_(15.0)
+    k = est.nan_to_num_(0.0, 15.0, 0.0).floor_().clamp_(0, 15).to(torch.int64)
+    k += ((k < 15) & (s >= n * lv[(k + 1).clamp_(max = 15)])).to(torch.int64)
+    k -= ((k > 0) & (s < n * lv[k])).to(torch.int64)
+    return k
+
+
+def _sr_code(s, n, lv, idx, seed):
+    k = _sr_level(s, n, lv)
     k = torch.where(n > 0, k, torch.zeros_like(k))
     lo, hi = n * lv[k], n * lv[(k + 1).clamp(max = 15)]
     u = (_hash(idx, seed) >> 8).to(torch.float32) * (1.0 / 16777216.0)
@@ -93,6 +114,11 @@ def _sr_code(s, n, lv, idx, seed):
 
 
 def _nf4_code(r, rmax, mids):
+    if r.device.type == "cpu" and r.dim() == 2 and bool(torch.isfinite(rmax).all()):
+        # Count of k with r > rmax * mids[k], as the loop below: the per-row bounds are sorted, so one
+        # searchsorted (left: bounds strictly below r) replaces 15 full-size compares.
+        bounds = (rmax * mids[None, :]).contiguous()
+        return torch.searchsorted(bounds, r.contiguous(), right = False)
     c = torch.zeros(r.shape, dtype = torch.int64, device = r.device)
     for k in range(15):
         c += (r > rmax * mids[k]).to(torch.int64)
