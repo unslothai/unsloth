@@ -368,3 +368,51 @@ def test_one_quiet_spell_covers_consecutive_groups(monkeypatch):
     getattr(pipe, dm._BG_HOST_COPY_ATTR).thread.join(5)
     assert len(copied) == 40
     assert time.monotonic() - t0 < 40 * dm._BG_RESTORE_QUIET_S / 2
+
+
+def test_a_request_mid_group_drops_the_device_refs_and_the_group_restarts(monkeypatch):
+    """A paused copy must not keep a group's device weights alive while a release frees them for the request."""
+    import contextlib
+    import gc
+    import threading
+    import weakref
+
+    import core.inference.diffusion_cuda_graph as cg
+
+    class _Stream:
+        def synchronize(self):
+            pass
+
+        def wait_stream(self, other):
+            pass
+
+    monkeypatch.setattr(torch.cuda, "Stream", lambda device = None: _Stream())
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device = None: None)
+    monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
+    monkeypatch.setattr(cg, "hold_off_capture", lambda: contextlib.nullcontext(True))
+    monkeypatch.setattr(dm, "_BG_HOST_COPY_PIECE_MIB", 1)
+    live = torch.arange(3 << 18, dtype = torch.float32)  # 3 MiB: three pieces
+    slab = torch.empty(live.nbytes, dtype = torch.uint8)
+    busy = {"calls": 0}
+
+    def quiet(self):
+        busy["calls"] += 1
+        return busy["calls"] < 2  # a request arrives after the first piece
+
+    monkeypatch.setattr(dm._BackgroundHostCopy, "_quiet", quiet)
+
+    class _Pipe:
+        components = {}
+
+    pipe = _Pipe()
+    job = dm._BackgroundHostCopy(pipe, [], threading.Lock(), lambda: True, None)
+    lives = {1: live}
+    assert job._copy_into(lives, {1: 0}, slab) is dm._COPY_RETRY and job.paused == 1
+    ref = weakref.ref(live)
+    del live, lives
+    gc.collect()
+    assert ref() is None  # nothing in the job still holds the device tensor
+    busy["calls"] = -10
+    live = torch.arange(3 << 18, dtype = torch.float32)
+    hosts = job._copy_into({1: live}, {1: 0}, slab)
+    assert torch.equal(hosts[1], live)

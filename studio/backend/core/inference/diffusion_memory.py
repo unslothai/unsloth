@@ -8551,6 +8551,7 @@ _BG_HOST_COPY_ATTR = "_unsloth_bg_host_copy"
 
 
 _BG_HOST_COPY_PIECE_MIB = 64
+_COPY_RETRY = object()
 
 
 def _group_holds_pinned_copy(group: Any) -> bool:
@@ -8577,10 +8578,11 @@ def _group_holds_pinned_copy(group: Any) -> bool:
 class _BackgroundHostCopy:
     """Pinned host copies of a resident text encoder's dropped groups, built on idle time and never in a render's way.
     The device-to-host copy runs on its own stream without the generation lock (the resident weights are read-only),
-    in ``_BG_HOST_COPY_PIECE_MIB`` pieces; it pauses between pieces while a request is queued or running and resumes
-    in the next quiet spell. A finished group's copy is installed under a non-blocking take of the lock, only if the
-    group is still resident and still without a host copy (a release may have rebuilt it meanwhile). Each group starts
-    only while the pin budget still holds it. Until a group has its copy, a release copies it back from the card."""
+    in ``_BG_HOST_COPY_PIECE_MIB`` pieces; a request queued or running drops the group in flight (and its device
+    refs), which restarts in the next quiet spell. A finished group's copy is installed under a non-blocking take of
+    the lock, only if the group is still resident and still without a host copy (a release may have rebuilt it
+    meanwhile). Each group starts only while the pin budget still holds it. Until a group has its copy, a release
+    copies it back from the card."""
 
     def __init__(
         self, pipe: Any, modules: list, lock: Any, busy: Callable[[], bool], logger: Any
@@ -8699,8 +8701,8 @@ class _BackgroundHostCopy:
             return False
         self.stage = "copy"
         hosts = self._copy_into(lives, offsets, slab)
-        if hosts is None:
-            return False
+        if hosts is _COPY_RETRY:
+            return True
         self.stage = "install"
         # install atomically with respect to a render (which takes the lock before any release)
         while True:
@@ -8727,8 +8729,8 @@ class _BackgroundHostCopy:
         return True
 
     def _copy_into(self, lives: dict, offsets: dict, slab: Any) -> Optional[dict]:
-        """Device-to-host copies into ``slab`` on a side stream, in pieces, pausing while a request is queued or
-        running; the host views by tensor key, or None when stopped."""
+        """Device-to-host copies into ``slab`` on a side stream, in pieces; the host views by tensor key, or
+        ``_COPY_RETRY`` when a request arrived (the group restarts in the next quiet spell)."""
         import time
 
         import torch
@@ -8753,8 +8755,8 @@ class _BackgroundHostCopy:
                     if not self._quiet():
                         stream.synchronize()
                         self.paused += 1
-                        if not self._wait_quiet():
-                            return None
+                        # drop this group's device refs: a release during the request must free its memory
+                        return _COPY_RETRY
                     self.stage = "copy piece"
                     with hold_off_capture() as clear:
                         if clear:
