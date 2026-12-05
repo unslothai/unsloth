@@ -56,6 +56,7 @@ TABS = [
     ("/library", "library", "Library"),
     ("/images", "images", "Images"),
     ("/studio", "train", "Train"),
+    ("/routines", "routines", "Routines"),
     ("/video", "video", "Video"),
     ("/export", "export", "Export"),
 ]
@@ -63,7 +64,7 @@ TABS = [
 _SIGNED_OUT_PATHS = ("/login", "/change-password")
 
 # Only default-pinned rows (SIDEBAR_NAV_DEFAULT_PINNED) carry a data-testid; a test checks it.
-INLINE_ROW_IDS = ("hub", "projects", "library", "images", "train")
+INLINE_ROW_IDS = ("hub", "projects", "library", "images", "train", "routines")
 # The Projects row yields to the Projects section once projects load (app-sidebar.tsx).
 ROW_STAND_INS = {"projects": '[data-sidebar-section="projects"]'}
 GATED_ROW_ID = "train"

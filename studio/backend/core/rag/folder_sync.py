@@ -993,9 +993,18 @@ def scope_lock(scope: str) -> threading.RLock:
     return _scope_lock(scope)
 
 
-def request_sync(folder_id: str, *, rebuild: bool = False) -> str:
+class FolderSyncInProgress(RuntimeError):
+    pass
+
+
+def request_sync(
+    folder_id: str,
+    *,
+    rebuild: bool = False,
+    defer_running: bool = False,
+) -> str:
     with _folder_lock(folder_id):
-        return _request_sync(folder_id, rebuild = rebuild)
+        return _request_sync(folder_id, rebuild = rebuild, defer_running = defer_running)
 
 
 def _fold_into_active_job(conn, active, kind: str) -> None:
@@ -1015,7 +1024,12 @@ def _fold_into_active_job(conn, active, kind: str) -> None:
     )
 
 
-def _request_sync(folder_id: str, *, rebuild: bool = False) -> str:
+def _request_sync(
+    folder_id: str,
+    *,
+    rebuild: bool = False,
+    defer_running: bool = False,
+) -> str:
     job_id = str(uuid.uuid4())
     with closing(rag_db.get_connection()) as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -1035,6 +1049,8 @@ def _request_sync(folder_id: str, *, rebuild: bool = False) -> str:
             (folder_id,),
         ).fetchone()
         if active is not None:
+            if defer_running and active["status"] == "running":
+                raise FolderSyncInProgress(folder_id)
             _fold_into_active_job(conn, active, "rebuild" if rebuild else "sync")
             conn.commit()
             return active["id"]

@@ -201,6 +201,7 @@ FRONTEND_SHIPPED_SIDEBAR_NAV = [
     ("audio", False),
     ("train", True),
     ("recipes", False),
+    ("routines", True),
     ("export", False),
     ("api", False),
     ("tasks", False),
@@ -241,6 +242,7 @@ def test_customization_sidebar_nav_preserves_order_and_normalizes():
         ("audio", False),
         ("train", True),
         ("recipes", False),
+        ("routines", True),
         ("export", False),
         ("api", False),
         ("tasks", False),
@@ -466,6 +468,30 @@ def test_get_set_roundtrip(monkeypatch):
     assert pers.get_personalization()["appearance"]["theme"] == "dark"
 
 
+def test_routines_sidebar_storage_roundtrip_keeps_legacy_ids(monkeypatch):
+    store: dict = {}
+    monkeypatch.setattr("storage.studio_db.get_app_setting", lambda k, d = None: store.get(k, d))
+    monkeypatch.setattr("storage.studio_db.upsert_app_settings", lambda d: store.update(d))
+    customization = {
+        "sidebarNav": [
+            {"id": "hub", "pinned": True},
+            {"id": "routines", "pinned": False},
+            {"id": "recipes", "pinned": True},
+        ],
+        "sidebarNavAuto": ["projects", "routines"],
+    }
+    data = {"appearance": {"customization": customization}}
+
+    pers.set_personalization(data)
+    persisted = store[pers.PERSONALIZATION_SETTING_KEY]["appearance"]["customization"]
+    assert persisted["sidebarNav"] == [
+        customization["sidebarNav"][0],
+        customization["sidebarNav"][2],
+    ]
+    assert persisted["sidebarNavAuto"] == ["projects"]
+    assert pers.get_personalization() == data
+
+
 def test_personalization_route_roundtrip_real_shape(monkeypatch):
     store: dict = {}
     client = _shared_setup_1(monkeypatch, store)
@@ -536,6 +562,7 @@ def test_personalization_route_roundtrip_real_shape(monkeypatch):
                     {"id": "projects", "pinned": False},
                     {"id": "library", "pinned": True},
                     {"id": "recipes", "pinned": False},
+                    {"id": "routines", "pinned": True},
                     {"id": "export", "pinned": False},
                     {"id": "api", "pinned": False},
                     {"id": "tasks", "pinned": False},

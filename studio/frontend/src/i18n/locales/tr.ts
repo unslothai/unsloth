@@ -1139,6 +1139,7 @@ export const tr = {
       hub: "Model merkezi",
       train: "Eğit",
       recipes: "Tarifler",
+      routines: "Rutinler",
       images: "Görseller",
       video: "Video",
       audio: "Ses",

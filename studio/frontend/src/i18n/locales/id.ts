@@ -1143,6 +1143,7 @@ export const id = {
       hub: "Hub model",
       train: "Latih",
       recipes: "Resep",
+      routines: "Rutinitas",
       images: "Gambar",
       video: "Video",
       audio: "Audio",

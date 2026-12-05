@@ -519,6 +519,7 @@ from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
 from routes.prompts import router as prompts_router
+from routes.routines import router as routines_router
 from routes.scheduled_tasks import router as scheduled_tasks_router
 from routes.library import router as library_router
 from routes.profile_stats import router as profile_stats_router
@@ -1108,6 +1109,11 @@ async def lifespan(app: FastAPI):
     app.state.scheduled_task_scheduler = ScheduledTaskScheduler(app)
     app.state.scheduled_task_scheduler.start()
 
+    from core.routines import RoutineSupervisor
+
+    app.state.routine_supervisor = RoutineSupervisor(app)
+    await asyncio.to_thread(app.state.routine_supervisor.start)
+
     from core.inference.chat_generation_runs import ChatGenerationSupervisor
 
     app.state.chat_generation_supervisor = ChatGenerationSupervisor(app)
@@ -1207,6 +1213,10 @@ async def lifespan(app: FastAPI):
     from core.inference.openai_codex_auth import shutdown_flows
 
     await shutdown_flows()
+    _routine_supervisor = getattr(app.state, "routine_supervisor", None)
+    if _routine_supervisor is not None:
+        await asyncio.to_thread(_routine_supervisor.stop)
+
     try:
         from core.rag.folder_sync import stop_auto_sync
         stop_auto_sync()
@@ -2270,6 +2280,7 @@ app.include_router(models_router, prefix = "/api/models", tags = ["models"])
 app.include_router(chat_history_router, prefix = "/api/chat", tags = ["chat"])
 app.include_router(chat_export_router, prefix = "/api/chat-export", tags = ["chat"])
 app.include_router(research_runs_router, prefix = "/api/chat/research-runs", tags = ["research-runs"])
+app.include_router(routines_router, prefix = "/api/routines", tags = ["routines"])
 app.include_router(
     chat_generation_runs_router,
     prefix = "/api/inference/chat-runs",

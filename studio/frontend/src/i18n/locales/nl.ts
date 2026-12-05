@@ -1155,6 +1155,7 @@ export const nl = {
       hub: "Modelhub",
       train: "Trainen",
       recipes: "Recepten",
+      routines: "Routines",
       images: "Afbeeldingen",
       video: "Video",
       audio: "Audio",
