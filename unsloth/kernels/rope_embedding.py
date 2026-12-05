@@ -86,11 +86,25 @@ def _rope_heads_tile(
     s = sin1[None, :]
     # x0 * c - x1 * s and x1 * c + x0 * s with the contraction pinned: left to the backend it
     # changes with the tile shape. These are the fma forms the one-head-per-program kernels got.
+    # A bf16 tl.fma lowers to llvm.fma.bf16. Intel XPU LTS drivers have no
+    # SPV_INTEL_bfloat16_arithmetic, so that intrinsic aborts the process (exit 8,
+    # no Python traceback). Widen only that all-bf16 compute to fp32 and round once
+    # on the way out. CAST_TO_SIN has already moved x into sin's dtype, so Gemma's
+    # fp32 tables (and any fp16 / fp32 rotation) do not take this branch.
+    widen_bf16: tl.constexpr = x0.dtype == tl.bfloat16 and c.dtype == tl.bfloat16
+    if widen_bf16:
+        x0 = x0.to(tl.float32)
+        x1 = x1.to(tl.float32)
+        c = c.to(tl.float32)
+        s = s.to(tl.float32)
     out0 = tl.fma(x0, c, -(x1 * s))
     if BACKWARD_PASS:
         out1 = tl.fma(x1, c, x0 * s)
     else:
         out1 = tl.fma(x0, s, x1 * c)
+    if widen_bf16:
+        out0 = out0.to(tl.bfloat16)
+        out1 = out1.to(tl.bfloat16)
     tl.store(out_ptr, out0, mask = mask)
     tl.store(out_ptr + half_head_dim * out_dim_stride, out1, mask = mask)
 
