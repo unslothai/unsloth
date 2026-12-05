@@ -2275,11 +2275,17 @@ def fast_linear_forward(
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
     # Forward AD: the decode kernels below drop or reject tangents (callers use the return value, not `out`).
-    if q_len != 1 or (not _is_compiling() and _forward_ad_active()):
+    forward_ad = not _is_compiling() and _forward_ad_active()
+    if q_len != 1 or forward_ad:
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
-        result = matmul_lora(
-            X, W, W_quant, lora_A, lora_B, lora_S, fused = not _has_lora_dropout_module(proj)
-        )
+        fused = not _has_lora_dropout_module(proj)
+        if forward_ad and _shim_autocast_mismatch(X):
+            # The result keeps X's dtype (matmul_lora); under an autocast to the other 16-bit dtype the tangents of
+            # the mixed operands would come back in fp32, so this route computes in X's dtype.
+            with torch.autocast(X.device.type, enabled = False):
+                result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S, fused = fused)
+        else:
+            result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S, fused = fused)
         # matmul_lora is bias-free; the q_len == 1 path below adds the base bias too.
         if bias is not None:
             result += bias
@@ -2324,7 +2330,13 @@ def fast_linear_forward(
             out = fp8_linear(X, W, W_quant)
     elif type(W_quant) is Int4QuantState:
         out = _int4_matmul(X, W, W_quant, out = out)
-    elif bsz == 1 and q_len == 1 and _quant_state_dtype(W_quant) != torch_float32:
+    elif (
+        bsz == 1
+        and q_len == 1
+        and _quant_state_dtype(W_quant) != torch_float32
+        # Raw-pointer kernel: a TorchFunctionMode, a dispatch mode or a fake / subclass weight dequantizes instead.
+        and (_is_compiling() or not _shim_rows_declined(X, W))
+    ):
         # The 4bit gemv kernels are fp16/bf16 only.
         out = fast_gemv(X, W, W_quant, out = out)
     elif (
@@ -2712,6 +2724,10 @@ def matmul_lora(
     elif lora_first:
         if XA is None:
             XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
+        if XA.dtype is not dtype:
+            # An autocast to another dtype returned XA in that dtype; the in-place accumulates below are not
+            # autocast, and the result keeps X's dtype as the decode path does.
+            XA = XA.to(dtype)
         B = B.t() if B.dtype is dtype else B.t().to(dtype)
         if getattr(type(W_quant), "_unsloth_fp8_dgrad", False):
             out = W_quant.lora_first(X, W, XA, B, s, out = out)
@@ -2776,6 +2792,12 @@ def matmul_lora(
         A, B = A.t(), B.t()
         if XA is None:
             XA = torch_matmul(X, A.to(dtype))
+        # Under an autocast to another dtype the base GEMM and XA come back in that dtype, and the in-place addmm_
+        # is not autocast: the LoRA term and the result keep X's dtype, as fast_linear_forward's decode path does.
+        if out.dtype is not dtype:
+            out = out.to(dtype)
+        if XA.dtype is not dtype:
+            XA = XA.to(dtype)
         out = addmm_(out, XA, B.to(dtype), alpha = s)
 
     return out.view(batch, seq_len, -1) if reshape else out
