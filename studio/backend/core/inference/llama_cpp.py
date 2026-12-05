@@ -8384,6 +8384,23 @@ def _argv_loads_pinned(argv: Iterable[str], env: Optional[Mapping[str, str]] = N
     return bool(reserves_ram and not mlock and not direct_io)
 
 
+def _moe_cache_dropped_by_mmap(
+    fit_load_mode: Optional[str],
+    requested_load_mode: Optional[str],
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]],
+) -> bool:
+    """Whether a planned --moe-cache-mib will be dropped at launch because the load stays mmap:
+    Studio's fit kept mmap and nothing else (the request, extra args, inherited env) names a
+    load mode, so the argv never loads pinned (``_argv_loads_pinned``)."""
+    return (
+        fit_load_mode is None
+        and not requested_load_mode
+        and not extra_args_select_load_mode(extra_args)
+        and not memory_env_selects_load_mode(env)
+    )
+
+
 _GPU_MEMORY_SKIP_TORCH: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
     "_GPU_MEMORY_SKIP_TORCH", default = False
 )
@@ -32974,6 +32991,16 @@ class LlamaCppBackend:
                                 "MoE cache: system RAM cannot hold the %.1f GB of routed "
                                 "experts pinned; launching without --moe-cache-mib.",
                                 _moe_expert_bytes / (1024**3),
+                            )
+                        elif _moe_cache_dropped_by_mmap(
+                            _fit_load_mode, load_mode, _fit_extras, _fit_env
+                        ):
+                            # The cache rides only a pinned load; decided here, the micro-batch and the
+                            # spilled MTP floor below are priced as the launch will run.
+                            _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                            logger.info(
+                                "MoE cache: the load stays memory-mapped and the cache needs a "
+                                "pinned load; launching without --moe-cache-mib."
                             )
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
                         # The cache the full raise counted on is not added: residency decides again.

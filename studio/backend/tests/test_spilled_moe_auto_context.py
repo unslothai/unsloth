@@ -577,3 +577,68 @@ def test_the_raise_is_priced_at_the_loads_own_context(
     )
     _backend, cmd = _spilled_moe(tmp_path, n_ctx = n_ctx)
     assert placement._ubatch_values(cmd) == ubatch, cmd
+
+
+def _spilled_qwen4(tmp_path, **load_kwargs):
+    """_spilled_moe named Qwen4, so the any-spill cache and the spilled MTP floor apply."""
+    backend, gguf = placement._moe_backend(
+        tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = True
+    )
+    backend._context_length = 1048576
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
+    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._gguf_tensor_scan = lambda _path: ("qwen4exp", dict(_TABLE_TENSORS), int(20 * GIB))
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(placement._CACHE_CAPS_ON)
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    cmd = placement._launch(
+        backend, gguf, model_identifier = "unsloth/Qwen4-GGUF", n_ctx = 0, **load_kwargs
+    )["cmd"]
+    return backend, cmd
+
+
+def test_the_mmap_cache_drop_truth_table():
+    dropped = lc._moe_cache_dropped_by_mmap
+    assert dropped(None, None, [], {})
+    # Studio's own pinned load keeps the cache.
+    assert not dropped("none", None, [], {})
+    # A load mode named anywhere else decides at launch, as before.
+    assert not dropped(None, "none", [], {})
+    assert not dropped(None, None, ["--load-mode", "none"], {})
+    assert not dropped(None, None, [], {"LLAMA_ARG_LOAD_MODE": "none"})
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids = ["pinned", "mmap"])
+def test_a_cache_the_mmap_load_drops_is_never_priced(
+    tmp_path, _moe_cache_host, monkeypatch, pinned
+):
+    # Host RAM could pin the experts, but when the load stays memory-mapped (pinning would hold too
+    # much of the RAM) the cache is never launched: the micro-batch raise it would serve and the
+    # spilled MTP floor are priced without it, at the micro-batch that really launches.
+    placement._ubatch_sized_compute_buffer(monkeypatch, 2.0)
+    monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
+    shares = []
+    real_floor = lc._spill_mtp_below_floor
+    monkeypatch.setattr(
+        lc, "_spill_mtp_below_floor", lambda share: shares.append(share) or real_floor(share)
+    )
+    for sub in ("ref", "run"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, ref = _spilled_qwen4(tmp_path / "ref")
+    assert placement._ubatch_values(ref) == [], ref
+    ref_share = shares[-1]
+    assert ref_share is not None
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    if not pinned:
+        monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
+    shares.clear()
+    _backend, cmd = _spilled_qwen4(tmp_path / "run")
+    if pinned:
+        assert placement._has_moe_cache(cmd), cmd
+        assert placement._ubatch_values(cmd) == ["2048"], cmd
+    else:
+        assert not placement._has_moe_cache(cmd), cmd
+        assert placement._ubatch_values(cmd) in ([], ["512"]), cmd
+        assert shares[-1] == pytest.approx(ref_share)
