@@ -88,6 +88,20 @@ def test_preference_rows_without_a_prompt_column_use_the_shared_turns(objective)
         format_rl_dataset(Dataset.from_list([{"chosen": "4", "rejected": "5"}]), objective)
 
 
+@pytest.mark.parametrize("objective", ["dpo", "orpo"])
+@pytest.mark.parametrize("empty", ["chosen", "rejected"])
+def test_an_empty_preference_conversation_is_refused_by_name(objective, empty):
+    row = {
+        "prompt": "2+2?",
+        "chosen": [{"role": "assistant", "content": "4"}],
+        "rejected": [{"role": "assistant", "content": "5"}],
+    }
+    good = dict(row)
+    row[empty] = []
+    with pytest.raises(ValueError, match = f"empty {empty}"):
+        format_rl_dataset(Dataset.from_list([good, row]), objective)
+
+
 def test_missing_roles_name_the_columns_found():
     with pytest.raises(ValueError, match = "chosen, rejected"):
         resolve_role_columns(["prompt", "text"], "orpo")

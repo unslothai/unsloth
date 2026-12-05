@@ -263,6 +263,13 @@ def format_rl_dataset(
                 chosen_cell, rejected_cell = _implicit_text_prompt(chosen_cell, rejected_cell)
             chosen = _as_messages(chosen_cell, "assistant")
             rejected = _as_messages(rejected_cell, "assistant")
+            for name, branch in (("chosen", chosen), ("rejected", rejected)):
+                if not branch:
+                    # An empty conversation cell ([]) has no reply to prefer or to reject.
+                    raise ValueError(
+                        f"{objective.upper()} needs a chosen and a rejected reply in every row; "
+                        f"a row has an empty {name} cell."
+                    )
             from utils.datasets.chat_templates import _drop_none_values
 
             shared = 0
