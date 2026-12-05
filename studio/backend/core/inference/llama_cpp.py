@@ -4884,6 +4884,51 @@ def _mla_mtp_auto_enabled() -> bool:
     )
 
 
+_SPEC_DRAFT_SAMPLING_ENV = "UNSLOTH_SPEC_DRAFT_SAMPLING"
+_SPEC_DRAFT_SAMPLING_FLAGS = frozenset({"--spec-draft-sampling"})
+
+
+def _extra_args_select_stateful_sampler(extra_args: Optional[Sequence[str]]) -> bool:
+    """Mirostat or adaptive-p in the extras: their state updates from the chain's own pick, which
+    rejection verification can replace, so those launches keep the greedy draft."""
+    mirostat = _last_flag_value(extra_args, frozenset({"--mirostat"}))
+    if mirostat is not None and mirostat.strip() not in ("", "0"):
+        return True
+    samplers = _last_flag_value(extra_args, frozenset({"--samplers"}))
+    if samplers and any(
+        name.strip().lower() in ("adaptive_p", "adaptive-p", "adaptivep")
+        for name in samplers.split(";")
+    ):
+        return True
+    sequence = _last_flag_value(extra_args, frozenset({"--sampler-seq", "--sampling-seq"}))
+    return bool(sequence) and "a" in sequence
+
+
+def _spec_draft_sampling_flags(
+    caps: Optional[Mapping[str, Any]],
+    extra_args: Optional[Sequence[str]],
+    env: Optional[Mapping[str, str]] = None,
+) -> list[str]:
+    """``--spec-draft-sampling probabilistic`` for an MTP launch: at T > 0 the draft is sampled and
+    the target verifies it by rejection sampling, so its output distribution is unchanged and more
+    drafts are accepted; T = 0 stays greedy inside llama-server. Never overrides a user choice."""
+    env = os.environ if env is None else env
+    if not (caps or {}).get("supports_spec_draft_sampling"):
+        return []
+    if str(env.get(_SPEC_DRAFT_SAMPLING_ENV) or "").strip().lower() in ("greedy", "0", "off"):
+        return []
+    if env.get("LLAMA_ARG_SPEC_DRAFT_SAMPLING"):
+        return []
+    if _extra_args_set_any_flag(extra_args, _SPEC_DRAFT_SAMPLING_FLAGS):
+        return []
+    try:
+        if _extra_args_select_stateful_sampler(extra_args):
+            return []
+    except ValueError:
+        return []  # a sampler flag with no value: leave the choice to llama-server's default
+    return ["--spec-draft-sampling", "probabilistic"]
+
+
 def _extra_args_set_spec_type(extra_args: Optional[Iterable[str]]) -> bool:
     """User passed --spec-type / --spec-default? llama-server takes one
     --spec-type (comma-separated to chain), so suppress auto-emit."""
@@ -11858,6 +11903,7 @@ class LlamaCppBackend:
                 "spec_draft_n_max_flag": None,
                 "spec_draft_n_max_default": None,
                 "supports_kv_unified": False,
+                "supports_spec_draft_sampling": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -11935,6 +11981,7 @@ class LlamaCppBackend:
         spec_draft_n_max_flag: Optional[str] = None
         spec_draft_n_max_default: Optional[int] = None
         supports_kv_unified = False
+        supports_spec_draft_sampling = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -12127,6 +12174,15 @@ class LlamaCppBackend:
                     spec_draft_n_max_default = int(_n_max_default.group(1))
 
             supports_kv_unified = _is_real("--kv-unified")
+            # Trusted only when the flag's help block offers the probabilistic mode.
+            supports_spec_draft_sampling = bool(
+                probe_ok
+                and _is_real("--spec-draft-sampling")
+                and re.search(
+                    r"(?<![a-z0-9_-])probabilistic(?![a-z0-9_-])",
+                    (blocks.get("--spec-draft-sampling") or "").lower(),
+                )
+            )
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -12272,6 +12328,7 @@ class LlamaCppBackend:
             "spec_draft_n_max_flag": spec_draft_n_max_flag,
             "spec_draft_n_max_default": spec_draft_n_max_default,
             "supports_kv_unified": supports_kv_unified,
+            "supports_spec_draft_sampling": supports_spec_draft_sampling,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,
@@ -38662,6 +38719,13 @@ class LlamaCppBackend:
                     )
             flags.extend(["--spec-type", spec_value, n_max_flag, str(draft_n_max)])
             flags.extend(ngram_knobs)
+            # Gemma 4's assistant accepts its sampled drafts less often than its argmax.
+            if not (
+                _is_gemma_mtp_name(model_identifier, model_path)
+                or _is_gemma_mtp_name(None, mtp_draft_path)
+                or getattr(self, "_architecture", None) == "gemma4"
+            ):
+                flags.extend(_spec_draft_sampling_flags(caps, extra_args))
             self._speculative_type = "draft-mtp"
             chain_label = "chained ngram-mod" if chain_ngram else "MTP-only"
             logger.info(f"Spec decoding: {mtp_token} ({chain_label})")
