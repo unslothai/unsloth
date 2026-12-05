@@ -93,13 +93,14 @@ def routes(monkeypatch):
 
 
 @pytest.mark.parametrize("tag", [True, False])
-def test_fp8_linear_routes_one_column_grid_to_the_block_path(routes, tag):
+def test_fp8_linear_one_column_grid_dequantizes_with_its_block_size(routes, tag):
     w, s = _weights(256, 64, tag = tag)
     X = torch.randn(3, 64)
-    assert F8.fp8_linear(X, w, s) == "block"
+    got = F8.fp8_linear(X, w, s)
+    torch.testing.assert_close(got, X @ _reference(w, s, (128, 128)).t(), rtol = 1e-5, atol = 1e-4)
     # Per-row (out, 1) scales stay rowwise.
     assert F8.fp8_linear(X, w, torch.rand(256, 1)) == "rowwise"
-    assert routes == ["block", "rowwise"]
+    assert routes == ["rowwise"]
 
 
 def test_fp8_linear_transposed_view_dequantizes_the_stored_layout(routes):
@@ -108,6 +109,48 @@ def test_fp8_linear_transposed_view_dequantizes_the_stored_layout(routes):
     got = F8.fp8_linear(X, w.t(), s)
     torch.testing.assert_close(got, X @ _reference(w, s, (128, 128)), rtol = 1e-5, atol = 1e-4)
     assert routes == []
+
+
+@pytest.mark.parametrize("view", ["view_as", "t_t"])
+def test_fp8_linear_weight_view_keeps_a_non_default_block_size(routes, view):
+    w, s = _weights(180, 64, (96, 128), tag = False)
+    w.block_size = [96, 128]
+    v = w.view_as(w) if view == "view_as" else w.t().t()
+    X = torch.randn(2, 64)
+    torch.testing.assert_close(
+        F8.fp8_linear(X, v, s), X @ _reference(w, s, (96, 128)).t(), rtol = 1e-5, atol = 1e-4
+    )
+
+
+def test_host_dequant_with_e8m0_scales():
+    if not hasattr(torch, "float8_e8m0fnu"):
+        pytest.skip("no float8_e8m0fnu")
+    w, s = _weights(256, 64)
+    s8 = torch.tensor([[1.0], [2.0]]).to(torch.float8_e8m0fnu)
+    torch.testing.assert_close(
+        F8.weight_dequant(w, s8, torch.float32),
+        _reference(w, s8.float(), (128, 128)),
+        rtol = 0,
+        atol = 0,
+    )
+
+
+def test_lora_parameters_carry_the_module_block_size():
+    from unsloth.kernels import utils as U
+
+    w, s = _weights(1024, 8, tag = False)
+    layer = torch.nn.Module()
+    layer.weight = torch.nn.Parameter(w, requires_grad = False)
+    layer.weight_scale_inv = torch.nn.Parameter(
+        torch.arange(1.0, 9.0).view(8, 1), requires_grad = False
+    )
+    layer.block_size = (128, 128)
+    proj = torch.nn.Module()
+    proj.base_layer = layer
+    proj.weight = layer.weight
+    W, W_quant, *_ = U.get_lora_parameters(proj)
+    assert list(getattr(W, "block_size", [])) == [128, 128]
+    assert F8._one_column_block_grid(W, W_quant) == [128, 128]
 
 
 @pytest.mark.gpu
@@ -151,10 +194,11 @@ def test_block_size_tag_survives_a_transposed_view():
     torch.testing.assert_close(got, _reference(w, s, (64, 128)).t(), rtol = 0, atol = 0)
 
 
-def test_fp8_linear_block_route_adds_bias(monkeypatch):
-    monkeypatch.setattr(
-        F8, "fp8_block_quant_linear", lambda X, w, s: torch.zeros(X.shape[0], w.shape[0])
-    )
+def test_fp8_linear_one_column_adds_bias_in_the_output_dtype():
     w, s = _weights(256, 64)
-    out = F8.fp8_linear(torch.randn(3, 64), w, s, torch.ones(256))
-    assert torch.equal(out, torch.ones(3, 256))
+    X = torch.randn(3, 64, dtype = torch.bfloat16)
+    out = F8.fp8_linear(X, w, s, torch.ones(256))
+    assert out.dtype == torch.bfloat16
+    torch.testing.assert_close(
+        out, (X @ _reference(w, s, (128, 128)).t().to(X.dtype)) + 1, rtol = 2e-2, atol = 2e-2
+    )
