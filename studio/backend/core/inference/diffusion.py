@@ -17909,6 +17909,7 @@ class DiffusionBackend:
                     or _hires_pass is not None
                     else (
                         stance_rows,
+                        batch_size,
                         width,
                         height,
                         steps,
