@@ -5023,6 +5023,9 @@ export const cs = {
         "Uchovává vrstvy dekodéru v systémové RAM a každou z nich přesune do GPU těsně před jejím spuštěním, takže i model větší než vaše VRAM lze trénovat s LoRA. Režim Automaticky odloží co nejméně vrstev, aby se model vešel; zadaný počet odloží přesně tolik vrstev. Vyžaduje gradient checkpointing.",
       offloadOff: "Vypnuto",
       offloadAuto: "Automaticky",
+      ggufInt8Base: "Základ GGUF v int8",
+      ggufInt8BaseTooltip: "LoRA nad souborem GGUF: zmrazené základní váhy běží v int8 pro rychlejší trénink. Zabírá zhruba 1 bajt VRAM navíc na váhu. Auto ho zapne tam, kde bylo naměřeno zrychlení a kopie se vejde do volné VRAM.",
+      ggufInt8On: "Zapnuto",
       offloadCount: "Počet",
       offloadVramBudget: "Rozpočet VRAM (GiB)",
       offloadVramBudgetTooltip:

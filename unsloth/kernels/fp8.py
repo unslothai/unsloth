@@ -3021,10 +3021,12 @@ def fp8_linear(
     if one_column is not None:
         W = _blockwise_weight_dequant_any_shape(stored, weight_scale, one_column, X.dtype)
         out = torch.matmul(X, W if transposed else W.t())
-        # Autocast returns its own dtype; callers accumulate the LoRA term in place in X.dtype.
-        if out.dtype != X.dtype:
-            out = out.to(X.dtype)
-        return out if bias is None else out + bias.to(out.dtype)
+        # Autocast returns its own dtype: add the bias in the wider of it and X.dtype (either alone can overflow
+        # fp16), then return X.dtype, where callers accumulate the LoRA term in place.
+        if bias is not None:
+            acc = torch.promote_types(out.dtype, X.dtype)
+            out = out.to(acc) + bias.to(acc)
+        return out if out.dtype == X.dtype else out.to(X.dtype)
     if transposed and (
         weight_scale.ndim == 2
         and weight_scale.shape[1] > 1

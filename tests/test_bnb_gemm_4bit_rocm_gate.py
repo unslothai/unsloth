@@ -430,3 +430,59 @@ def test_cold_scan_keeps_a_context_free_sm89_card(monkeypatch):
         U._bnb_gemm_4bit_ok(torch.zeros(8, 1, 256), None, None)
     assert U._BNB_GEMM_4BIT is True
     assert not U._bnb_gemm_4bit_arch_ok(1)
+
+
+@pytest.mark.parametrize(
+    "name, ok",
+    [
+        ("NVIDIA GeForce RTX 3090", True),
+        ("NVIDIA GeForce RTX 3060", True),
+        ("NVIDIA A10", False),
+        ("NVIDIA RTX A6000", False),
+    ],
+)
+def test_sm86_geforce_only(monkeypatch, name, ok):
+    _device(monkeypatch, False, None, (8, 6))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+@pytest.mark.parametrize("name, on", [("NVIDIA GeForce RTX 3090", True), ("NVIDIA A10", False)])
+def test_sm86_setup_turns_on_only_for_geforce(monkeypatch, name, on):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert _setup(monkeypatch, False, None, (8, 6))[0] is on
+    if on:
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+        assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0)) == (16, True, True)
+
+
+def test_sm86_kill_switch_and_stand_in_stay_off(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA GeForce RTX 3090")
+    assert _setup(monkeypatch, False, None, (8, 6), env = "0")[0] is False
+    # fast_linear_forward's stand-in rows branch runs only where the rule does not follow bitsandbytes.
+    monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0))[2]
+
+
+@pytest.mark.parametrize(
+    "N, K, rows, ok",
+    [
+        (9728, 2560, 16, True),  # Qwen3-4B MLP on an RTX 3090: fused
+        (2688, 1344, 4, True),
+        (2688, 1344, 8, False),  # small weight: bitsandbytes would dequantize, Unsloth does
+    ],
+)
+def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
+    ops = pytest.importorskip("bitsandbytes.backends.cuda.ops")
+    if not hasattr(ops, "_gpu_dispatch_props"):
+        pytest.skip("bitsandbytes without the sm86 heuristic")
+    monkeypatch.setattr(ops, "_gpu_dispatch_props", lambda index: (82, 8, 6))
+    _device(monkeypatch, False, None, (8, 6))
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X, W = None: False)
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
+    with torch.no_grad():
+        assert bool(U._bnb_gemm_4bit_ok(_X(rows, K, torch.bfloat16), W, _state(N, K))) is ok

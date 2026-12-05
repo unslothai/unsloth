@@ -405,3 +405,100 @@ def test_state_offload_resume_keeps_8bit_state_on_the_host():
     for p, q in zip(params, params2):
         assert torch.equal(p, q)
         assert opt2.state[q]["momentum_q"].device.type == "cpu"
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_resume_never_widens_the_int8_momentum(monkeypatch, dtype):
+    first = _params(dtype, "cpu")
+    opt = _opt(first, momentum_8bit = True)
+    for step in range(2):
+        _set_grads(first, step)
+        opt.step()
+    saved = copy.deepcopy(opt.state_dict())
+    resumed = [torch.nn.Parameter(p.detach().clone()) for p in first]
+    opt2 = _opt(resumed, momentum_8bit = True)
+    real = torch.optim.Optimizer._process_value_according_to_param_policy
+    widened = []
+
+    def policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        out = real(param, value, param_id, param_groups, key)
+        if key == "momentum_q" and out.is_floating_point():
+            widened.append(out.dtype)
+        return out
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(policy)
+    )
+    opt2.load_state_dict(saved)
+    assert widened == []
+    for p, q in zip(first, resumed):
+        assert opt2.state[q]["momentum_q"].dtype == torch.int8
+        assert torch.equal(opt.state[p]["momentum_q"], opt2.state[q]["momentum_q"])
+        assert torch.equal(opt.state[p]["momentum_absmax"], opt2.state[q]["momentum_absmax"])
+
+
+def test_resume_honours_a_load_pre_hook_and_keeps_unmapped_state():
+    first = _params(torch.float32, "cpu")
+    opt = _opt(first, momentum_8bit = True)
+    for step in range(2):
+        _set_grads(first, step)
+        opt.step()
+    saved = copy.deepcopy(opt.state_dict())
+    saved["state"]["metadata"] = {"momentum_q": torch.tensor([13], dtype = torch.int8)}
+    resumed = [torch.nn.Parameter(p.detach().clone()) for p in first]
+    opt2 = _opt(resumed, momentum_8bit = True)
+
+    def clear(optimizer, state_dict):
+        state_dict = copy.deepcopy(state_dict)
+        for i, s in state_dict["state"].items():
+            if i != "metadata":
+                s.pop("momentum_q", None)
+                s.pop("momentum_absmax", None)
+        return state_dict
+
+    opt2.register_load_state_dict_pre_hook(clear)
+    opt2.load_state_dict(saved)
+    assert all("momentum_q" not in opt2.state[q] for q in resumed)
+    assert torch.equal(opt2.state["metadata"]["momentum_q"], torch.tensor([13], dtype = torch.int8))
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason = "CUDA graphs on NVIDIA GPUs",
+)
+def test_8bit_momentum_never_builds_a_cuda_graph(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MUON_CUDA_GRAPH", "1")
+    params = _params(torch.float32, "cuda")
+    opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02, momentum_8bit = True)
+    for step in range(4):
+        g = torch.Generator().manual_seed(step)
+        for p in params:
+            p.grad = torch.randn(p.shape, generator = g).to(p.device)
+        opt.step()
+    assert not opt.__dict__.get("_muon_graphs")
+    assert all("momentum_q" in opt.state[p] for p in params)
+
+
+def test_load_post_hook_sees_the_restored_int8_momentum():
+    first = _params(torch.float32, "cpu")
+    opt = _opt(first, momentum_8bit = True)
+    _set_grads(first, 0)
+    opt.step()
+    resumed = [torch.nn.Parameter(p.detach().clone()) for p in first]
+    opt2 = _opt(resumed, momentum_8bit = True)
+    seen = []
+    opt2.register_load_state_dict_post_hook(
+        lambda o: seen.append([o.state[q].get("momentum_q") for q in resumed])
+    )
+    opt2.load_state_dict(copy.deepcopy(opt.state_dict()))
+    assert len(seen) == 1
+    for p, codes in zip(first, seen[0]):
+        assert codes is not None and codes.dtype == torch.int8
+        assert torch.equal(codes, opt.state[p]["momentum_q"])

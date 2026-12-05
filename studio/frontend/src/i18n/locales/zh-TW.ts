@@ -4763,6 +4763,9 @@ export const zhTW = {
         "將解碼器層保留在系統 RAM 中，並在每一層執行前才串流至 GPU，讓大於 VRAM 的模型也能以 LoRA 訓練。「自動」會盡量少卸載，只要放得下即可；指定數量則精確卸載該數量的層。需要啟用梯度檢查點。",
       offloadOff: "關閉",
       offloadAuto: "自動",
+      ggufInt8Base: "GGUF int8 基底",
+      ggufInt8BaseTooltip: "在 GGUF 檔案上做 LoRA：凍結的基底權重以 int8 執行，訓練更快。每個權重額外佔用約 1 位元組 VRAM。自動模式會在實測更快且副本放得進可用 VRAM 時開啟。",
+      ggufInt8On: "開啟",
       offloadCount: "數量",
       offloadVramBudget: "VRAM 預算（GiB）",
       offloadVramBudgetTooltip:
