@@ -40,7 +40,13 @@ _GRAM_MIN_ASPECT = 1.5
 
 
 def _use_gram_ns(Y, dtype):
-    if Y.device.type != "cpu" or dtype != torch.float32 or Y.dtype != torch.float32:
+    # Plain tensors only: on a Partial DTensor Gram, the in-place diagonal add would be summed across ranks.
+    if (
+        type(Y) is not torch.Tensor
+        or Y.device.type != "cpu"
+        or dtype != torch.float32
+        or Y.dtype != torch.float32
+    ):
         return False
     m, n = Y.shape[-2:]
     if min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
@@ -395,6 +401,8 @@ def _cpu_bf16_matmul():
     if flag in ("0", "1"):
         return flag == "1"
     if _CPU_BF16_MATMUL is None:
+        if _compiling():
+            return False  # detection is untraceable; UnslothMuon.__init__ caches it eagerly
         _CPU_BF16_MATMUL = _detect_cpu_bf16_matmul()
     return _CPU_BF16_MATMUL
 
@@ -540,6 +548,8 @@ class UnslothMuon(torch.optim.Optimizer):
             raise ValueError("Number of steps must be less than 100 for computational efficiency")
         self.batched = batched
         self.ns_dtype = ns_dtype
+        if ns_dtype is None:
+            _cpu_bf16_matmul()
         self.ns_fp16_accumulate = ns_fp16_accumulate
         self.distributed_ns = bool(distributed_ns)
         self.process_group = process_group
