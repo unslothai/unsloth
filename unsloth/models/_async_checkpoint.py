@@ -507,6 +507,11 @@ def _callback(trainer):
             if _final_step(trainer) or control.should_training_stop:
                 wait_for_async_checkpoint(trainer)
 
+        def on_log(self, args, state, control, **kwargs):
+            # The end-of-training log runs before save_total_limit=1 deletes non-best checkpoints.
+            if _final_step(trainer):
+                wait_for_async_checkpoint(trainer)
+
         def on_train_end(self, args, state, control, **kwargs):
             wait_for_async_checkpoint(trainer)
 
