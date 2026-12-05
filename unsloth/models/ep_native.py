@@ -43,6 +43,8 @@ import weakref
 import torch
 import torch.nn as nn
 
+from .fsdp2_load import _BYTE_GATHER_DTYPES
+
 __all__ = [
     "apply_expert_parallel",
     "expert_parallel_loading",
@@ -68,19 +70,6 @@ __all__ = [
 ]
 
 _EP = "_unsloth_ep"  # on each expert parameter: its gather layout; on the model: the mesh
-# One-byte float codes / scales (block FP8 experts, e8m0 scales): gathered as uint8, since gloo and older NCCL have
-# no float8 collectives (fsdp2_load gathers them the same way).
-_BYTE_GATHER_DTYPES = tuple(
-    getattr(torch, n)
-    for n in (
-        "float8_e4m3fn",
-        "float8_e5m2",
-        "float8_e8m0fnu",
-        "float8_e4m3fnuz",
-        "float8_e5m2fnuz",
-    )
-    if hasattr(torch, n)
-)
 _EP_ENV = "UNSLOTH_EP_SIZE"
 _EP_REP = "_unsloth_ep_replicas"  # on the model: the replica mesh (ep < world), or None
 _EP_LORA_B = "_unsloth_ep_lora_b_layout"  # on each sharded expert lora_B: the UNSLOTH_MOE_LORA_B_LAYOUT it was cut by

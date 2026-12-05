@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Expert parallel gathers of one-byte float experts (block FP8 weights, e8m0 scales) on gloo: the fused stack
-gather (_gather_expert, all_gather and gather-to-rank) and the per-expert list gather (gather_list_state) send
-them as uint8. Before, the float8 tensors went into the collective as they are and gloo raised "Invalid scalar
-type"; the result must be the 1-GPU tensors, bitwise."""
+"""EP gathers (fused stack + per-expert lists) of float8 / e8m0 experts on gloo, which has no float8
+collectives: the result must be the 1-GPU tensors, bitwise."""
 
 import multiprocessing
 import os
@@ -29,7 +27,6 @@ E, EP, ROWS, COLS = 4, 2, 3, 5
 
 
 def _expert(e, dtype):
-    # Bit patterns per expert (any byte, NaN codes included), compared bitwise.
     g = torch.Generator().manual_seed(100 + e)
     return torch.randint(0, 256, (ROWS, COLS), generator = g, dtype = torch.uint8).view(dtype)
 

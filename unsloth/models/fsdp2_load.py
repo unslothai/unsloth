@@ -902,7 +902,13 @@ def _as_storage(local, info, dtype):
 
 _BYTE_GATHER_DTYPES = tuple(
     getattr(torch, n)
-    for n in ("float8_e4m3fn", "float8_e5m2", "float8_e8m0fnu")
+    for n in (
+        "float8_e4m3fn",
+        "float8_e5m2",
+        "float8_e8m0fnu",
+        "float8_e4m3fnuz",
+        "float8_e5m2fnuz",
+    )
     if hasattr(torch, n)
 )
 
