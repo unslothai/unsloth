@@ -691,16 +691,16 @@ class _Reader:
 
         if tensor.device.type != "cuda":
             return tensor.to("cpu")
-        from .diffusion_cuda_graph import synchronize_outside_capture
+        from .diffusion_cuda_graph import device_read_outside_capture
 
-        # The write runs beside the first render: a device sync inside its CUDA graph capture would invalidate it.
-        synchronize_outside_capture(tensor.device)
-        stream = self.streams.get(tensor.device.index)
-        if stream is None:
-            stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
-        with torch.cuda.stream(stream):
-            host = tensor.to("cpu", non_blocking = False)
-        stream.synchronize()
+        # The write runs beside the first render: keep the whole read outside its CUDA graph capture.
+        with device_read_outside_capture(tensor.device):
+            stream = self.streams.get(tensor.device.index)
+            if stream is None:
+                stream = self.streams[tensor.device.index] = torch.cuda.Stream(device = tensor.device)
+            with torch.cuda.stream(stream):
+                host = tensor.to("cpu", non_blocking = False)
+            stream.synchronize()
         return host
 
 
