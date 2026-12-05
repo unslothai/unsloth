@@ -4500,7 +4500,10 @@ export const sv = {
       reasonTypeMismatch:
         "Den här modellen matchar inte träningstypen som valdes i föregående steg.",
       reasonEmptyId: "Ange ett modell-ID eller en lokal modellsökväg.",
-      reasonGguf: "GGUF-modeller kan inte användas för träning.",
+      reasonGguf:
+        "Endast en GGUF som redan har hämtats till den här enheten kan tränas. Hämta den i Chatt först.",
+      reasonGgufNeedsLora:
+        "Träning på en GGUF tränar en LoRA på GGUF:ens egna vikter. Välj LoRA som träningsmetod.",
       reasonAdapter:
         "Utdata från adaptrar kan inte användas som basmodeller för träning.",
       reasonNotTrainable: "Den här lokala modellen går inte att träna.",
@@ -4827,7 +4830,7 @@ export const sv = {
       memory: "Minne",
       optimizer: "Optimerare",
       optimizerTooltip:
-        "Optimeringsalgoritm. 8-bitarsvarianter minskar minnesanvändningen. Fused rekommenderas för bildmodeller.",
+        "Optimeringsalgoritm. 8-bitarsvarianter minskar minnesanvändningen. Fused rekommenderas för bildmodeller. Lion och AdEMAMix behöver oftast en lägre inlärningshastighet än AdamW.",
       optimizerTooltipMlx:
         "Optimeringsalgoritm. AdamW är standard. Lion använder mindre minne men behöver vanligen lägre inlärningshastighet.",
       lrScheduler: "LR-schemaläggare",
@@ -4836,10 +4839,18 @@ export const sv = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linjär",
@@ -4874,6 +4885,9 @@ export const sv = {
       offloadLayersTooltip: "Håll avkodarlager i systemminnet och strömma vart och ett till GPU:n precis innan det körs, så att en modell som är större än ditt VRAM kan tränas med LoRA. Auto avlastar så få som behövs; ett antal avlastar exakt så många. Kräver gradient checkpointing.",
       offloadOff: "Av",
       offloadAuto: "Auto",
+      ggufInt8Base: "GGUF int8-bas",
+      ggufInt8BaseTooltip: "LoRA på en GGUF-fil: de frysta basvikterna körs som int8 för snabbare träning. Använder ungefär 1 byte extra VRAM per vikt. Auto slår på det där det har uppmätts snabbare och kopian får plats i ledigt VRAM.",
+      ggufInt8On: "På",
       offloadCount: "Antal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip: "Det mesta VRAM den här körningen får använda. Auto avlastar tillräckligt många lager för att hålla sig under det, och två körningar kan dela ett kort genom att ta varsin del. Tomt använder hela kortet.",
@@ -4927,6 +4941,8 @@ export const sv = {
         learningRatePositive: "Ange en inlärningshastighet större än noll.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        cptLoraTargetRequired:
+          "Välj minst en projektionsmodul, till exempel q_proj. embed_tokens och lm_head tränas tillsammans med LoRA, inte på egen hand.",
         decisionColumnsMissing:
           "Beslutsmodeller behöver kolumnerna state, questions och gold (eller answers). Saknas: {columns}.",
         decisionOwnerOnly:
@@ -5467,12 +5483,11 @@ export const sv = {
       projectNone: "Inget",
       model: "Modell",
       modelLoaded: "Den modell som är inläst",
-      modelOnDevice: "På den här enheten",
       modelNote: "Om modellen inte är inläst när uppgiften körs frågar Unsloth först.",
       modelNoteAllowed: "Byter till den här modellen bara när du inte använder Unsloth och sedan tillbaka.",
-      modelEmpty: "Ladda ner en modell i Model Hub eller lägg till en anslutning för att välja en annan.",
       modelMissing: "{model} (finns inte på den här enheten)",
       modelIncompatible: "{model} (stöder inte textutdata)",
+      modelAdapter: "{model} är en adapter. Välj modellen du slog ihop eller exporterade den till.",
       allowLoad: "Byt automatiskt när jag är borta",
       allowLoadHint:
         "När uppgiften ska köras och du inte har använt Unsloth på 5 minuter läser den in den här modellen utan att fråga, kör uppgiften och byter sedan tillbaka till modellen du hade. Om du använder Unsloth eller tränar just då hoppas körningen över och din modell lämnas orörd. Avstängt frågar Unsloth innan modellen läses in.",

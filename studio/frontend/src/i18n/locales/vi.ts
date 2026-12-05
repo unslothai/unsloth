@@ -4609,7 +4609,10 @@ export const vi = {
       reasonTypeMismatch:
         "Mô hình này không khớp với loại huấn luyện đã chọn ở bước trước.",
       reasonEmptyId: "Hãy nhập ID mô hình hoặc đường dẫn mô hình cục bộ.",
-      reasonGguf: "Không thể dùng mô hình GGUF để huấn luyện.",
+      reasonGguf:
+        "Chỉ có thể huấn luyện GGUF đã được tải xuống trên thiết bị này. Hãy tải xuống trong Trò chuyện trước.",
+      reasonGgufNeedsLora:
+        "Huấn luyện trên GGUF sẽ huấn luyện một LoRA trên chính trọng số của GGUF. Hãy chọn LoRA làm phương pháp huấn luyện.",
       reasonAdapter:
         "Không thể dùng đầu ra adapter làm mô hình gốc để huấn luyện.",
       reasonNotTrainable: "Mô hình trên thiết bị này không huấn luyện được.",
@@ -4943,7 +4946,7 @@ export const vi = {
       memory: "Bộ nhớ",
       optimizer: "Trình tối ưu hóa",
       optimizerTooltip:
-        "Thuật toán tối ưu hóa. Các biến thể 8-bit giảm mức sử dụng bộ nhớ. Nên dùng Fused cho mô hình thị giác.",
+        "Thuật toán tối ưu hóa. Các biến thể 8-bit giảm mức sử dụng bộ nhớ. Nên dùng Fused cho mô hình thị giác. Lion và AdEMAMix thường cần tốc độ học thấp hơn AdamW.",
       optimizerTooltipMlx:
         "Thuật toán tối ưu hóa. AdamW là mặc định. Lion dùng ít bộ nhớ hơn nhưng thường cần tốc độ học thấp hơn.",
       lrScheduler: "Bộ lập lịch LR",
@@ -4952,10 +4955,18 @@ export const vi = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Tuyến tính",
@@ -4992,6 +5003,9 @@ export const vi = {
         "Giữ các lớp decoder trong RAM hệ thống và truyền từng lớp sang GPU ngay trước khi chạy, để mô hình lớn hơn VRAM của bạn vẫn huấn luyện được với LoRA. Tự động sẽ chuyển ít lớp nhất có thể để vừa; nhập số lượng sẽ chuyển đúng bấy nhiêu lớp. Cần bật gradient checkpointing.",
       offloadOff: "Tắt",
       offloadAuto: "Tự động",
+      ggufInt8Base: "Nền int8 cho GGUF",
+      ggufInt8BaseTooltip: "LoRA trên tệp GGUF: các trọng số nền bị đóng băng chạy ở int8 để huấn luyện nhanh hơn. Dùng thêm khoảng 1 byte VRAM cho mỗi trọng số. Tự động sẽ bật ở nơi đã đo được nhanh hơn và bản sao vừa trong VRAM trống.",
+      ggufInt8On: "Bật",
       offloadCount: "Số lượng",
       offloadVramBudget: "Ngân sách VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5047,6 +5061,8 @@ export const vi = {
         learningRatePositive: "Hãy nhập tốc độ học lớn hơn 0.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        cptLoraTargetRequired:
+          "Hãy chọn ít nhất một mô-đun chiếu, chẳng hạn q_proj. embed_tokens và lm_head được huấn luyện cùng LoRA, không thể tự huấn luyện riêng.",
         decisionColumnsMissing:
           "Mô hình quyết định cần các cột state, questions và gold (hoặc answers). Còn thiếu: {columns}.",
         decisionOwnerOnly:
@@ -5591,15 +5607,13 @@ export const vi = {
       projectNone: "Không có",
       model: "Mô hình",
       modelLoaded: "Mô hình bất kỳ đang được nạp",
-      modelOnDevice: "Trên thiết bị này",
       modelNote:
         "Nếu mô hình này chưa được nạp khi tác vụ chạy, Unsloth sẽ hỏi bạn trước.",
       modelNoteAllowed:
         "Chỉ nạp mô hình này khi bạn không dùng Unsloth, sau đó khôi phục lại mô hình bạn đang dùng.",
-      modelEmpty:
-        "Tải xuống một mô hình trong Trung tâm mô hình hoặc thêm kết nối để chọn mô hình khác.",
       modelMissing: "{model} (không có trên thiết bị này)",
       modelIncompatible: "{model} (không hỗ trợ đầu ra văn bản)",
+      modelAdapter: "{model} là một adapter. Hãy chọn mô hình mà bạn đã hợp nhất hoặc xuất nó vào.",
       allowLoad: "Tự động chuyển khi tôi không dùng",
       allowLoadHint:
         "Khi đến giờ chạy tác vụ và bạn đã không dùng Unsloth trong 5 phút, Unsloth sẽ nạp mô hình này mà không hỏi, chạy tác vụ, rồi chuyển lại mô hình bạn đang dùng. Nếu lúc đó bạn đang dùng Unsloth hoặc đang huấn luyện, lượt chạy sẽ bị bỏ qua và mô hình của bạn được giữ nguyên. Khi tắt, Unsloth sẽ hỏi trước khi nạp.",

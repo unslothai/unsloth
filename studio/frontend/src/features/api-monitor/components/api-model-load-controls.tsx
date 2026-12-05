@@ -262,6 +262,7 @@ export function ApiModelLoadControls({
       updatedAt: lora.updatedAt,
       source: lora.source,
       exportType: lora.exportType,
+      ggufBase: lora.ggufBase,
     }));
     return [
       ...fromLoras,

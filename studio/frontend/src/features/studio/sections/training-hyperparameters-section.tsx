@@ -54,6 +54,22 @@ function formatOptimizerLabel(
       return t("studio.params.optimizerOptions.adamwTorch");
     case "adamw_torch_fused":
       return t("studio.params.optimizerOptions.adamwTorchFused");
+    case "adamw_torch_8bit":
+      return t("studio.params.optimizerOptions.adamwTorch8bit");
+    case "adamw_4bit_unsloth":
+      return t("studio.params.optimizerOptions.adamw4bitUnsloth");
+    case "lion_8bit":
+      return t("studio.params.optimizerOptions.lion8bit");
+    case "paged_lion_8bit":
+      return t("studio.params.optimizerOptions.pagedLion8bit");
+    case "ademamix_8bit":
+      return t("studio.params.optimizerOptions.ademamix8bit");
+    case "paged_ademamix_8bit":
+      return t("studio.params.optimizerOptions.pagedAdemamix8bit");
+    case "muon":
+      return t("studio.params.optimizerOptions.muon");
+    case "muon_8bit":
+      return t("studio.params.optimizerOptions.muon8bit");
     default:
       return fallback;
   }
@@ -127,9 +143,9 @@ export function TrainingHyperparametersSection({
   const limitsCheckpoints = store.saveTotalLimit > 0;
   const isMac = platformDeviceType === "mac";
   const optimizerOptions = isMac ? MLX_OPTIMIZER_OPTIONS : OPTIMIZER_OPTIONS;
-  const isCudaAliasOptimizer = OPTIMIZER_OPTIONS.some(
-    (option) => option.value === store.optimizerType,
-  );
+  const isCudaAliasOptimizer =
+    OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType) &&
+    !MLX_OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType);
   const selectedOptimizer =
     isMac && isCudaAliasOptimizer ? "adamw" : store.optimizerType;
   const tabs = [

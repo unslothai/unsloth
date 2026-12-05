@@ -18,6 +18,7 @@ pytest.importorskip("pandas")
 from torch_version_tag import drop_rocm_tag  # noqa: E402
 
 GFX1151_LDS = 65536
+GFX950_LDS = 163840
 F32, BF16, F16 = torch.float32, torch.bfloat16, torch.float16
 SHAPES = [(512, 256), (2048, 768), (1024, 352), (2880, 2880)]
 DTYPES = [(BF16, None), (F16, None), (F32, BF16), (F32, None)]
@@ -36,6 +37,26 @@ COMPILED = {
         (64, 64, 16, 1),
     ): 16384,
     ("dX", 4, 4, (64, 16, 32, 2)): 8192,
+}
+
+GFX950_COMPILED = {
+    ("fwd", 2, 2, (64, 128, 128, 3)): 148208,
+    ("fwd", 2, 2, (128, 128, 64, 3)): 99056,
+    ("fwd", 4, 2, (64, 64, 128, 3)): 147456,
+    ("fwd", 4, 2, (64, 128, 128, 3)): 196608,
+    ("fwd", 4, 2, (128, 128, 64, 3)): 147456,
+    ("dX", 2, 2, (64, 64, 256, 3)): 129328,
+    ("dX", 2, 2, (64, 64, 256, 4)): 172464,
+    ("dX", 2, 2, (128, 128, 64, 3)): 151984,
+    ("dX", 4, 2, (64, 64, 256, 3)): 153536,
+    ("dX", 4, 2, (64, 64, 256, 4)): 204736,
+    ("dX", 4, 2, (64, 128, 64, 3)): 150464,
+    ("dX", 4, 2, (128, 128, 64, 3)): 248768,
+    ("dW", 2, 2, (64, 64, 256, 3)): 85952,
+    ("dW", 2, 2, (64, 64, 256, 4)): 128960,
+    ("dW", 2, 2, (128, 128, 64, 3)): 100288,
+    ("dW", 4, 2, (64, 64, 256, 1)): 65536,
+    ("dW", 4, 2, (128, 128, 64, 1)): 32768,
 }
 
 
@@ -60,23 +81,33 @@ def ac(monkeypatch):
 
 
 class _Utils:
-    def __init__(self, lds):
+    def __init__(
+        self,
+        lds,
+        arch = None,
+    ):
         self.lds = lds
+        self.arch = arch
 
     def get_device_properties(self, index):
-        return {"max_shared_mem": self.lds}
+        props = {"max_shared_mem": self.lds}
+        if self.arch is not None:
+            props["arch"] = self.arch
+        return props
 
 
 def _rocm(
     ac,
     monkeypatch,
     lds = GFX1151_LDS,
+    arch = None,
 ):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (11, 5))
     monkeypatch.setattr(torch.version, "hip", "7.13.0")
-    driver = types.SimpleNamespace(active = types.SimpleNamespace(utils = _Utils(lds)))
+    monkeypatch.delenv("TRITON_HIP_USE_ASYNC_COPY", raising = False)
+    driver = types.SimpleNamespace(active = types.SimpleNamespace(utils = _Utils(lds, arch)))
     monkeypatch.setattr(ac.triton.runtime, "driver", driver)
 
 
@@ -114,8 +145,9 @@ def test_rocm_configs_fit_lds(ac, monkeypatch, which, act, weight):
                 assert min(c.BLOCK_SIZE_M, c.BLOCK_SIZE_N, c.BLOCK_SIZE_K) >= 16
 
 
-def test_rocm_bf16_picks(ac, monkeypatch):
-    _rocm(ac, monkeypatch)
+@pytest.mark.parametrize("arch", [None, "gfx1151", "gfx942:sramecc+:xnack-", "gfx1201"])
+def test_rocm_bf16_picks(ac, monkeypatch, arch):
+    _rocm(ac, monkeypatch, arch = arch)
     heuristic = [_tiles(c) for c in _pick(ac, "heuristic", 512, 512, BF16, None)]
     assert heuristic == [(64, 64, 128, 8, 3), (64, 64, 128, 8, 3), (64, 64, 128, 4, 3)]
     default = [_tiles(c) for c in _pick(ac, "default", 512, 512, BF16, None)]
@@ -168,6 +200,48 @@ def test_rocm_unknown_lds_keeps_configs(ac, monkeypatch):
     ] * 3
 
 
+def test_gfx950_picks_fit_compiled_lds(ac, monkeypatch):
+    _rocm(ac, monkeypatch, lds = GFX950_LDS, arch = "gfx950:sramecc+:xnack-")
+    for which in ("heuristic", "default"):
+        for act, weight in ((BF16, None), (F32, BF16)):
+            for kind, c in zip(("fwd", "dX", "dW"), _pick(ac, which, 1536, 2048, act, weight)):
+                stages = 1 if kind == "dW" and act == F32 else c.num_stages
+                key = (kind, act.itemsize, (weight or act).itemsize, _tiles(c)[:3] + (stages,))
+                compiled = GFX950_COMPILED[key]
+                assert compiled <= GFX950_LDS, (which, key, compiled)
+    heuristic = [_tiles(c) for c in _pick(ac, "heuristic", 1536, 2048, BF16, None)]
+    assert heuristic == [(64, 128, 128, 8, 3), (64, 64, 256, 8, 3), (64, 64, 256, 4, 4)]
+
+
+def test_gfx950_estimate_bounds_compiled_lds(ac):
+    for (kind, a, w, (m, n, k, s)), compiled in GFX950_COMPILED.items():
+        c = types.SimpleNamespace(BLOCK_SIZE_M = m, BLOCK_SIZE_N = n, BLOCK_SIZE_K = k, num_stages = s)
+        est = ac._estimate_smem(kind, c, a, w, ("rocm", 16))
+        assert compiled <= est, (kind, a, w, (m, n, k, s), est, compiled)
+        if not (kind == "dW" and a == 4):  # float32 dW runs one stage: loose by design.
+            assert est <= compiled * 1.1 + 1024, (kind, a, w, (m, n, k, s), est, compiled)
+
+
+@pytest.mark.parametrize(
+    "arch,lds,env,model",
+    [
+        ("gfx1151", GFX1151_LDS, None, 0),
+        ("gfx942:sramecc+:xnack-", GFX1151_LDS, None, 0),
+        ("gfx950:sramecc+:xnack-", GFX950_LDS, None, 16),
+        ("gfx1250", 327680, None, 8),
+        (None, GFX1151_LDS, None, 0),
+        (None, GFX950_LDS, None, 8),
+        ("gfx950", GFX950_LDS, "0", 0),
+        ("gfx942", GFX1151_LDS, "1", 8),
+    ],
+)
+def test_rocm_lds_model_by_arch(ac, monkeypatch, arch, lds, env, model):
+    _rocm(ac, monkeypatch, lds = lds, arch = arch)
+    if env is not None:
+        monkeypatch.setenv("TRITON_HIP_USE_ASYNC_COPY", env)
+    assert ac._rocm_lds_model(None, lds) == ("rocm", model)
+
+
 @pytest.mark.parametrize(
     "capability,smem", [((8, 0), 166912), ((8, 9), 101376), ((9, 0), 232448), ((7, 5), 65536)]
 )
@@ -187,7 +261,14 @@ def test_nvidia_never_takes_the_rocm_model(ac, monkeypatch, capability, smem):
     assert not called
 
 
-def _compile_lds(fn, ptr_types, consts, num_warps, num_stages):
+def _compile_lds(
+    fn,
+    ptr_types,
+    consts,
+    num_warps,
+    num_stages,
+    arch = "gfx1151",
+):
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
@@ -204,13 +285,20 @@ def _compile_lds(fn, ptr_types, consts, num_warps, num_stages):
     attrs = {(i,): [["tt.divisibility", 16]] for i, p in enumerate(params) if p in ptr_types}
     kernel = triton.compile(
         ASTSource(fn, signature, constexprs, attrs),
-        target = GPUTarget("hip", "gfx1151", 32),
+        target = GPUTarget("hip", arch, 64 if arch.startswith("gfx9") else 32),
         options = dict(num_warps = num_warps, num_stages = num_stages),
     )
     return kernel.metadata.shared
 
 
-def test_picked_configs_compile_within_gfx1151_lds(ac, monkeypatch):
+@pytest.mark.parametrize(
+    "arch,lds,shapes",
+    [
+        ("gfx1151", GFX1151_LDS, ((512, 512), (512, 256), (1536, 2048))),
+        ("gfx950", GFX950_LDS, ((1536, 2048),)),
+    ],
+)
+def test_picked_configs_compile_within_lds(ac, monkeypatch, arch, lds, shapes):
     if tuple(int(x) for x in triton.__version__.split(".")[:2]) < (3, 6):
         pytest.skip("the LDS model is measured on Triton 3.6 and 3.8")
     try:
@@ -219,11 +307,12 @@ def test_picked_configs_compile_within_gfx1151_lds(ac, monkeypatch):
         pytest.skip(f"kernels unimportable: {e}")
     names = {F32: "*fp32", BF16: "*bf16"}
     real_driver = triton.runtime.driver
-    _rocm(ac, monkeypatch)
+    _rocm(ac, monkeypatch, lds = lds, arch = arch)
+    model = ac._rocm_lds_model(None, lds)
     picked = set()
     for which in ("heuristic", "default"):
         for act, weight in ((BF16, None), (F32, BF16)):
-            for n, k in ((512, 512), (512, 256), (1536, 2048)):
+            for n, k in shapes:
                 for kind, c in zip(("fwd", "dX", "dW"), _pick(ac, which, n, k, act, weight)):
                     picked.add((kind, act, weight or act, n, k, _tiles(c)))
     monkeypatch.setattr(ac.triton.runtime, "driver", real_driver)
@@ -247,7 +336,7 @@ def test_picked_configs_compile_within_gfx1151_lds(ac, monkeypatch):
             )  # fmt: skip
             stages = 1 if act == F32 else stages
         try:
-            lds = _compile_lds(fn, ptrs, consts, warps, stages)
+            shared = _compile_lds(fn, ptrs, consts, warps, stages, arch)
         except Exception as e:
             if "hip" in str(e).lower() or "amd" in str(e).lower():  # pragma: no cover
                 pytest.skip(f"no Triton AMD backend: {type(e).__name__}: {e}")
@@ -255,5 +344,15 @@ def test_picked_configs_compile_within_gfx1151_lds(ac, monkeypatch):
         tile = types.SimpleNamespace(
             BLOCK_SIZE_M = m, BLOCK_SIZE_N = bn, BLOCK_SIZE_K = bk, num_stages = stages
         )
-        est = ac._estimate_smem(kind, tile, act.itemsize, weight.itemsize, ac._ROCM_LDS)
-        assert lds <= est <= GFX1151_LDS, (kind, act, weight, n, k, (m, bn, bk, stages), lds, est)
+        est = ac._estimate_smem(kind, tile, act.itemsize, weight.itemsize, model)
+        assert shared <= est <= lds, (
+            arch,
+            kind,
+            act,
+            weight,
+            n,
+            k,
+            (m, bn, bk, stages),
+            shared,
+            est,
+        )

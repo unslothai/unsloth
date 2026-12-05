@@ -1856,16 +1856,24 @@ def _thread_values(cmd):
 
 
 @pytest.mark.parametrize(
-    "platform, cap, expected",
+    "platform, cap, restricted, expected",
     [
-        ("linux", None, []),
-        ("linux", "6", ["6"]),
-        ("win32", None, ["2"]),
-        ("win32", "6", ["2"]),
-        ("win32", "1", ["1"]),
+        ("linux", None, None, []),
+        ("linux", "6", None, ["6"]),
+        ("win32", None, None, ["2"]),
+        ("win32", "6", None, ["2"]),
+        ("win32", "1", None, ["1"]),
+        # A cpuset / cgroup-limited Linux host: llama.cpp would count every core, so Studio passes the allowed ones.
+        ("linux", None, 5, ["5"]),
+        ("linux", "6", 5, ["6"]),
     ],
 )
-def test_every_launch_honours_the_studio_thread_cap(monkeypatch, tmp_path, platform, cap, expected):
+def test_every_launch_honours_the_studio_thread_cap(
+    monkeypatch, tmp_path, platform, cap, restricted, expected
+):
+    import core.inference.llama_cpp as llama_mod
+
+    monkeypatch.setattr(llama_mod, "_restricted_cpu_default_threads", lambda *_a: restricted)
     if cap is None:
         monkeypatch.delenv("UNSLOTH_CPU_THREADS", raising = False)
     else:

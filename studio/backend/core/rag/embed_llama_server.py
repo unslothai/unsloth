@@ -39,6 +39,7 @@ from utils.process_lifetime import (
 
 from . import config
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.rocm_pal_env import strip_copy_serialize_default
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +207,10 @@ class LlamaServerBackend:
         self._mmproj_path: str | None = None
         # The model whose projector failed to load: its media is refused without two more restarts.
         self._mmproj_broken: str | None = None
+        self._no_projector: set[str] = set()
+        self._media_last_used = 0.0
+        self._media_model = None
+        self._media_watcher: threading.Thread | None = None
         atexit.register(self._shutdown)
 
     @contextmanager
@@ -727,6 +732,7 @@ class LlamaServerBackend:
         from core.inference.llama_cpp import LlamaCppBackend
 
         LlamaCppBackend._sanitize_p2p_env(env)
+        strip_copy_serialize_default(env)
         env["LLAMA_SET_ROWS"] = "1"
         if sys.platform == "darwin":
             # Managed installs put an entrypoint in front; dylibs sit next to the real target (#8566).
@@ -1274,14 +1280,15 @@ class LlamaServerBackend:
     ):
         import base64
 
-        from .media import PROJECTOR_FAILED_MESSAGE, MediaEmbeddingUnsupported
+        from .media import PROJECTOR_FAILED_MESSAGE, UNSUPPORTED_MESSAGE, MediaEmbeddingUnsupported
 
         self._served_identity_local.value = None
         prefetched, prefetch_error = None, None
-        if self._mmproj_path is None and self._model_path is not None:
+        path = self._model_path
+        if self._mmproj_path is None and path is not None and path not in self._no_projector:
             # The first projector download (~550 MB) runs outside _serve_lock so text search keeps
             # answering; under the lock it is only redone if the model changed meanwhile.
-            prefetched = self._model_path
+            prefetched = path
             try:
                 self._resolve_mmproj(prefetched)
             except Exception as exc:  # noqa: BLE001 - reported below, for the model it was for
@@ -1292,10 +1299,18 @@ class LlamaServerBackend:
                 raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
             if self._mmproj_path is None:
                 # Fetch before restarting: spawn only looks locally, and a refusal skips the restart.
-                if prefetched != self._model_path:
-                    self._resolve_mmproj(self._model_path)
-                elif prefetch_error is not None:
-                    raise prefetch_error
+                try:
+                    if self._model_path in self._no_projector:
+                        raise MediaEmbeddingUnsupported()
+                    if prefetched != self._model_path:
+                        self._resolve_mmproj(self._model_path)
+                    elif prefetch_error is not None:
+                        raise prefetch_error
+                except MediaEmbeddingUnsupported as exc:
+                    # Only "ships no projector" is remembered; a network failure is retried.
+                    if str(exc) == UNSUPPORTED_MESSAGE:
+                        self._no_projector.add(self._model_path)
+                    raise
                 self._media_wanted = True
                 try:
                     self._restart(model_name)
@@ -1340,6 +1355,9 @@ class LlamaServerBackend:
                     vec = np.asarray(item["embedding"], dtype = np.float32)
                     rows.append(vec[0] if vec.ndim == 2 else vec)
             self._served_identity_local.value = (self._model_repo, self._model_pooling)
+            self._media_last_used = time.monotonic()
+            self._media_model = model_name
+            self._watch_projector()
         if not rows:
             return np.zeros((0, self.dim(model_name = model_name)), dtype = np.float32)
         arr = np.stack(rows)
@@ -1348,6 +1366,46 @@ class LlamaServerBackend:
             norms[norms == 0] = 1.0
             arr = arr / norms
         return arr
+
+    def _watch_projector(self) -> None:
+        """Caller holds _serve_lock. Check the handle, not is_alive(), or a projector can be left with no watcher."""
+        if self._media_watcher is not None:
+            return
+        self._media_watcher = account_thread(
+            target = self._drop_idle_projector,
+            daemon = True,
+            name = "llama-embed-projector-idle",
+        )
+        self._media_watcher.start()
+
+    def _drop_idle_projector(self) -> None:
+        idle = max(1.0, config.MEDIA_PROJECTOR_IDLE_S)
+        while True:
+            wait = self._media_last_used + idle - time.monotonic()
+            if wait > 0:
+                time.sleep(min(wait, 5.0))
+                if self._closed:
+                    return
+                continue
+            try:
+                with self._operation(), self._serve_lock:
+                    if time.monotonic() - self._media_last_used < idle:
+                        continue
+                    self._media_watcher = None
+                    if not self._media_wanted:
+                        return
+                    self._media_wanted = False
+                    if self._process_alive() and self._mmproj_path is not None:
+                        logger.info("no media for %.0fs; dropping the vision projector", idle)
+                        if self._current(self._media_model):
+                            self._restart(self._media_model)
+                        else:
+                            with self._lifecycle_lock:
+                                self._kill_process()
+                    return
+            except Exception:  # noqa: BLE001
+                logger.debug("projector idle drop skipped", exc_info = True)
+                return
 
     def dim(self, *, model_name = None) -> int:
         """Under _serve_lock: _dim is per subprocess; a model switch must not cache its width."""

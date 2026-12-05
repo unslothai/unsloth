@@ -37,7 +37,6 @@ def ac(monkeypatch, tmp_path):
             monkeypatch.delitem(sys.modules, name)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.delenv("UNSLOTH_MOE_AUTOTUNE_FORK_RNG", raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (9, 0))
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
@@ -79,21 +78,65 @@ def test_unparseable_file_is_not_unlinked(ac):
     assert os.path.exists(path)
 
 
-def _fake_tuner(*args, **kwargs):
-    torch.randn(16)
-    return ("fwd", "dx", "dw")
+def test_tuning_does_not_rewind_another_threads_draws(ac, monkeypatch):
+    import threading
+
+    entered, drawn = threading.Event(), threading.Event()
+
+    def tuner(*args, **kwargs):
+        entered.set()
+        assert drawn.wait(5)
+        return ("fwd", "dx", "dw")
+
+    def sampler(out):
+        assert entered.wait(5)
+        out.append(torch.randn(8))
+        drawn.set()
+
+    monkeypatch.setattr(ac, "_run_moe_autotuning_on", tuner)
+    torch.manual_seed(1234)
+    other = []
+    thread = threading.Thread(target = sampler, args = (other,))
+    thread.start()
+    assert ac._run_moe_autotuning(8, 64, 32, 2, torch.bfloat16, 8192) == ("fwd", "dx", "dw")
+    thread.join(5)
+    after = torch.randn(8)
+    assert not torch.equal(other[0], after), "another thread's draws were replayed"
 
 
-@pytest.mark.parametrize("fork", ["1", "0"])
-def test_cold_tuning_does_not_advance_the_rng(ac, monkeypatch, fork):
-    monkeypatch.setenv("UNSLOTH_MOE_AUTOTUNE_FORK_RNG", fork)
-    monkeypatch.setattr(ac, "_run_moe_autotuning_on", _fake_tuner)
+class _Tuned:
+    def __init__(self):
+        self.best_config = types.SimpleNamespace(
+            kwargs = {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 64},
+            num_warps = 4,
+            num_stages = 3,
+        )
+
+
+def test_tuning_operands_leave_the_global_rng_alone(ac, monkeypatch):
+    seen = []
+    fakes = {
+        "grouped_gemm.interface": dict(
+            grouped_gemm_forward = lambda **kw: seen.append(kw["X"].clone()),
+            grouped_gemm_dX = lambda **kw: None,
+            _autotuner_for = lambda *a: _Tuned(),
+        ),
+        "grouped_gemm.kernels.forward": dict(_autotuned_grouped_gemm_forward_kernel = None),
+        "grouped_gemm.kernels.backward": dict(_autotuned_grouped_gemm_dX_kernel = None),
+    }
+    for name, attrs in fakes.items():
+        module = types.ModuleType(f"unsloth.kernels.moe.{name}")
+        module.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(ac, "_autotune_dw_config", lambda *a: "dw")
     torch.manual_seed(1234)
     warm = torch.randn(4)
-    torch.manual_seed(1234)
-    assert ac._run_moe_autotuning(8, 64, 32, 2, torch.bfloat16, 8192) == ("fwd", "dx", "dw")
-    cold = torch.randn(4)
-    assert torch.equal(warm, cold) == (fork == "1")
+    for _ in range(2):
+        torch.manual_seed(1234)
+        configs = ac._run_moe_autotuning_on("cpu", 8, 64, 32, 2, torch.float32)
+        assert configs[2] == "dw"
+        assert torch.equal(torch.randn(4), warm)
+    assert torch.equal(seen[0], seen[1])
 
 
 def test_replace_retries_a_transient_permission_error(ac, monkeypatch):

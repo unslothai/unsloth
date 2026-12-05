@@ -19,6 +19,7 @@ import {
   modelConfigHandoffForDestination,
   resolveInitialConfig,
   resolveResidentInitialConfig,
+  SidebarFailedLoadConfig,
   SidebarModelConfig,
   ModelInfo,
   hubRepoIdFor,
@@ -82,7 +83,7 @@ import {
   INVENTORY_FRESHNESS_WINDOW_MS,
   useDeviceInventorySources,
 } from "@/features/hub/inventory";
-import { modelIdsMatch } from "@/features/hub/lib/model-identity";
+import { modelIdsMatch, withoutNamedQuant } from "@/features/hub/lib/model-identity";
 import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
 import { chatLocalModelOptions } from "./local-model-options";
@@ -336,6 +337,7 @@ import {
   listStoredChatThreads,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
+import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import { attachmentsSample } from "./utils/pasted-text";
 import {
   type DocumentAnnotations,
@@ -3117,6 +3119,7 @@ export function ChatPage({
   const modelsFromStore = useChatRuntimeStore((state) => state.models);
   const lorasFromStore = useChatRuntimeStore((state) => state.loras);
   const modelsError = useChatRuntimeStore((state) => state.modelsError);
+  const failedModelLoad = useChatRuntimeStore((state) => state.failedModelLoad);
   const modelLoading = useChatRuntimeStore((state) => state.modelLoading);
   const clearCheckpoint = useChatRuntimeStore((state) => state.clearCheckpoint);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -3379,8 +3382,13 @@ export function ChatPage({
     reasoningEffort,
     supportsReasoningOff,
   ]);
+  // Opening a chat that adopts its connected model keeps its restored pills, not fresh-pick defaults.
+  const adoptedExternalCheckpointRef = useRef<string | null>(null);
   useEffect(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
+    // Consumed only by its own checkpoint: an adoption can land before this effect runs for the previous one.
+    const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
+    if (adopted) adoptedExternalCheckpointRef.current = null;
     if (!selection) return;
     const provider = externalProvidersForChat.find(
       (p) => p.id === selection.providerId,
@@ -3410,6 +3418,7 @@ export function ChatPage({
           ? (takeEffortDisplacedByPin() ?? state.reasoningEffort)
           : state.reasoningEffort,
       pinned: pinnedEffort,
+      restore: pinnedEffort === null,
     });
     // Remember the chat's own level so clearing the pin can restore it.
     if (pinnedEffort && nextReasoningEffort !== state.reasoningEffort) {
@@ -3438,10 +3447,13 @@ export function ChatPage({
     );
     // Kimi's k2.6/k2.5 default to thinking enabled server-side, so the Think pill comes up clicked. Search stays
     // off; the composer's mutual-exclusion handlers flip the two. Per https://platform.kimi.ai/docs/models.
-    const isKimi = kimiSearchExcludesThinking(
-      provider?.providerType,
-      selection.modelId,
-    );
+    const isKimi =
+      !adopted &&
+      kimiSearchExcludesThinking(provider?.providerType, selection.modelId);
+    // The chat's saved Thinking: the outgoing model may have constrained the live flag.
+    const adoptedThinking = adopted
+      ? (threadScopedOverride("reasoningEnabled") ?? state.reasoningEnabled)
+      : state.reasoningEnabled;
     // Web search on by default only for Anthropic and OpenAI, both with structured citations.
     // OpenRouter and Kimi work on opt-in but are less reliable.
     const searchOnByDefault =
@@ -3498,9 +3510,9 @@ export function ChatPage({
         ? reasoningCaps.supportsReasoningOff
           ? isKimi
             ? true
-            : state.reasoningEnabled
+            : adoptedThinking
           : true
-        : state.reasoningEnabled,
+        : adoptedThinking,
       supportsPreserveThinking: providerSupportsPreserveThinking(provider?.providerType),
       preserveThinking: resolvePreserveThinkingOnLoad({
         supports_preserve_thinking: providerSupportsPreserveThinking(provider?.providerType),
@@ -4177,6 +4189,16 @@ export function ChatPage({
 
   // Every user pick, staged and no-op included: an automatic switch dispatched earlier must not land after it.
   const userPickCountRef = useRef(0);
+  const localPicksInFlightRef = useRef(0);
+  const noticeOpenKey =
+    active && view.mode === "single"
+      ? (view.threadId ?? newChatThreadId ?? null)
+      : null;
+  const picksAtOpenRef = useRef(0);
+  // Layout effect: runs before the notice's passive auto-switch effect in the same commit.
+  useLayoutEffect(() => {
+    picksAtOpenRef.current = userPickCountRef.current;
+  }, [noticeOpenKey]);
   const handleCheckpointChange = useCallback(
     (
       value: string,
@@ -4191,8 +4213,15 @@ export function ChatPage({
       const currentVariant = store.activeGgufVariant;
       if (!meta?.adoptOnly) userPickCountRef.current += 1;
       if (!value) return;
-      // NPU picks have no adopt path: loadNpuModel always reaches /load.
-      if (meta?.adoptOnly && (isNpuModelId(value) || isExternalModelId(value))) {
+      // NPU has no adopt path: loadNpuModel always reaches /load. An external switch would cancel a load.
+      if (
+        meta?.adoptOnly &&
+        (isNpuModelId(value) ||
+          (isExternalModelId(value) &&
+            (modelOperationInProgress ||
+              loadingModel ||
+              meta.stillWanted?.() === false)))
+      ) {
         return;
       }
       setPendingHubAutoLoad(null);
@@ -4272,6 +4301,7 @@ export function ChatPage({
               ? (takeEffortDisplacedByPin() ?? store.reasoningEffort)
               : store.reasoningEffort,
           pinned: pinnedEffort,
+          restore: meta?.adoptOnly === true,
         });
         if (pinnedEffort && nextReasoningEffort !== store.reasoningEffort) {
           noteEffortDisplacedByPin(store.reasoningEffort);
@@ -4305,10 +4335,16 @@ export function ChatPage({
         );
         // See sibling useEffect: Kimi's k2.x default to thinking enabled. Search stays off; the
         // composer's mutual exclusion flips them.
-        const isKimi = kimiSearchExcludesThinking(
-          selectedProvider?.providerType,
-          selectedExternal?.modelId,
-        );
+        const isKimi =
+          !meta?.adoptOnly &&
+          kimiSearchExcludesThinking(
+            selectedProvider?.providerType,
+            selectedExternal?.modelId,
+          );
+        adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
+        const adoptedThinking = meta?.adoptOnly
+          ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
+          : store.reasoningEnabled;
         // Mirror of sibling useEffect: Anthropic/OpenAI get Search on by default; others stay off.
         const searchOnByDefault =
           supportsBuiltinWebSearch &&
@@ -4364,9 +4400,9 @@ export function ChatPage({
             ? reasoningCaps.supportsReasoningOff
               ? isKimi
                 ? true
-                : store.reasoningEnabled
+                : adoptedThinking
               : true
-            : store.reasoningEnabled,
+            : adoptedThinking,
           supportsPreserveThinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
           preserveThinking: resolvePreserveThinkingOnLoad({
             supports_preserve_thinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
@@ -4393,6 +4429,8 @@ export function ChatPage({
         return;
       }
       useChatRuntimeStore.setState({ lastOpenRouterChosenModel: null });
+      const userPick = !meta?.adoptOnly;
+      if (userPick) localPicksInFlightRef.current += 1;
       // Restore the chat's own effort where the load applies its fields: anything after can abort.
       void (async () => {
         let showImageCompatibilityWarning = false;
@@ -4442,7 +4480,9 @@ export function ChatPage({
           stillWanted: meta?.stillWanted,
         };
         await stageOrLoad(selection);
-      })();
+      })().finally(() => {
+        if (userPick) localPicksInFlightRef.current -= 1;
+      });
     },
     [
       activeThreadId,
@@ -4461,6 +4501,44 @@ export function ChatPage({
       isModelSelectionIntentCurrent,
     ],
   );
+
+  const handleModelPickerChange = useCallback(
+    (value: string, meta: ModelSelectorChangeMeta) => {
+      const store = useChatRuntimeStore.getState();
+      const currentCheckpoint = store.params.checkpoint;
+      const currentVariant = store.activeGgufVariant;
+      const shownThreadId =
+        view.mode === "single"
+          ? (view.threadId ??
+            newChatShownId ??
+            (view.newThreadNonce ? newChatThreadId : activeThreadId) ??
+            undefined)
+          : (projectChatShownId ?? undefined);
+      if (value && shownThreadId) {
+        const variant =
+          meta.ggufVariant !== undefined
+            ? meta.ggufVariant
+            : value === currentCheckpoint
+              ? (currentVariant ?? null)
+              : null;
+        void persistChatModelSelection(
+          shownThreadId,
+          withoutNamedQuant(value, variant),
+          variant,
+        );
+      }
+      handleCheckpointChange(value, meta);
+    },
+    [
+      activeThreadId,
+      handleCheckpointChange,
+      newChatShownId,
+      newChatThreadId,
+      projectChatShownId,
+      view,
+    ],
+  );
+
   useEffect(() => {
     if (!active || !settingsHydrated || !chatModelRequest || search.new !== chatModelRequest.newChat) return;
     const store = useExternalProvidersStore.getState();
@@ -4508,6 +4586,19 @@ export function ChatPage({
       handleCheckpointChange,
     ],
   );
+  const handleLoadFailedModel = useCallback(
+    (config: PerModelConfig, isDiffusion?: boolean) => {
+      if (!failedModelLoad) return;
+      handleModelPickerChange(failedModelLoad.id, {
+        ...failedModelLoad.meta,
+        config,
+        isDiffusion,
+        forceReload: true,
+      });
+    },
+    [failedModelLoad, handleModelPickerChange],
+  );
+  const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -4783,6 +4874,7 @@ export function ChatPage({
       exportType: lora.exportType,
       sizeBytes: lora.sizeBytes,
       audioType: lora.audioType,
+      ggufBase: lora.ggufBase,
     }));
     return [...fromLoras, ...localModels];
   }, [lorasFromStore, localModels]);
@@ -4792,7 +4884,7 @@ export function ChatPage({
       models,
       loraModels,
       externalModels,
-      onPick: handleCheckpointChange,
+      onPick: handleModelPickerChange,
       eject: handleEject,
       ejectAll: () => void ejectAllModels(),
       externalConnections,
@@ -4820,7 +4912,7 @@ export function ChatPage({
       models,
       loraModels,
       externalModels,
-      handleCheckpointChange,
+      handleModelPickerChange,
       handleEject,
       ejectAllModels,
       externalConnections,
@@ -4865,15 +4957,24 @@ export function ChatPage({
   // Opening a chat may only take a slot that already serves its model as is: a reload stays a click.
   const handleAutoSwitchToChatModel = useCallback(
     (target: ChatModelSwitchTarget, stillWanted: () => boolean) => {
-      const picks = userPickCountRef.current;
+      const picks = picksAtOpenRef.current;
+      const openThreadId = noticeOpenKey;
+      if (openThreadId && persistChatModelSelection.isPending(openThreadId)) {
+        return persistChatModelSelection.whenSettled(openThreadId);
+      }
       handleCheckpointChange(target.modelId, {
         ...chatModelSwitchMeta(target, loraModels),
         isDownloaded: true,
         adoptOnly: true,
-        stillWanted: () => stillWanted() && userPickCountRef.current === picks,
+        stillWanted: () =>
+          stillWanted() &&
+          userPickCountRef.current === picks &&
+          localPicksInFlightRef.current === 0 &&
+          !(openThreadId && persistChatModelSelection.isPending(openThreadId)),
       });
+      return null;
     },
-    [handleCheckpointChange, loraModels],
+    [handleCheckpointChange, loraModels, noticeOpenKey],
   );
 
   const inventoryRefreshStartedRef = useRef(false);
@@ -5420,7 +5521,7 @@ export function ChatPage({
       </div>
 
       <ChatSettingsPanel
-        open={active && modelConfigRequest === null && settingsOpen}
+        open={runSettingsOpen}
         onOpenChange={(open) => {
           setSettingsOpen(open);
         }}
@@ -5436,6 +5537,17 @@ export function ChatPage({
               loadedContextLength={loadedContextLength}
               loadedConfig={activeModelConfig}
               onReload={handleReloadActiveModel}
+            />
+          ) : view.mode !== "compare" &&
+            runSettingsOpen &&
+            failedModelLoad &&
+            !modelLoading &&
+            !isExternalModel ? (
+            <SidebarFailedLoadConfig
+              id={failedModelLoad.id}
+              displayName={failedModelLoad.displayName}
+              meta={failedModelLoad.meta}
+              onLoad={handleLoadFailedModel}
             />
           ) : null
         }

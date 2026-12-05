@@ -392,8 +392,15 @@ def _rope_over_full_positions(module) -> None:
             return forward(x, position_ids, *args, **kwargs)
         start = manager.mesh.get_local_rank() * local
         full = full.to(position_ids.device)
+        # The caller's bound, not the alignment positions appended after it: those would switch
+        # LongRoPE factors / dynamic NTK scaling for every real token. Cap the appended ones at it.
+        bound = getattr(manager, "position_bound", None)
+        if not isinstance(bound, torch.Tensor) or bound.numel() != 1:
+            bound = full.max()
+        bound = bound.to(device = full.device, dtype = full.dtype)
         ids = torch.cat(
-            [full[:, start : start + local], full.max().expand(full.shape[0], 1)], dim = -1
+            [full[:, start : start + local].clamp_max(bound), bound.expand(full.shape[0], 1)],
+            dim = -1,
         )
         cos, sin = forward(x, ids, *args, **kwargs)
         return cos[:, :local], sin[:, :local]
@@ -1159,13 +1166,19 @@ class ContextParallelManager:
                 f"Unsloth: context parallelism needs 2D [batch, seq] position_ids, got {position_ids.ndim}D."
             )
         if (
-            ulysses
-            and packed_seq_lengths is None
+            packed_seq_lengths is None
             and isinstance(position_ids, torch.Tensor)
             and position_ids.ndim == 2
             and _positions_restart(position_ids, inputs.get("attention_mask"))
         ):
-            # Restarting positions mark packed documents that attention and scans could not see.
+            # Restarting positions mark packed documents that attention and scans could not see, and
+            # without lengths the target crossing each document boundary stays supervised.
+            if not ulysses:
+                raise ValueError(
+                    "Unsloth: ring context parallelism does not support packed batches (position_ids "
+                    "that restart). Pass unpacked rows, or use context_parallel_backend = 'ulysses' "
+                    "with packed_seq_lengths."
+                )
             raise ValueError(
                 "Unsloth: Ulysses context parallelism needs packed_seq_lengths for packed batches; "
                 "position_ids that restart are not enough."
@@ -2296,6 +2309,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
     original_predict = _original("predict")
     original_evaluation_loop = _original("evaluation_loop")
     original_save_model = _original("save_model")
+    original_get_train_dataloader = _original("get_train_dataloader")
     has_total_train_batch_size = hasattr(trainer_cls, "get_total_train_batch_size")
     if has_total_train_batch_size:
         original_get_total_train_batch_size = _original("get_total_train_batch_size")
@@ -2545,6 +2559,11 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
         finally:
             state.parallelism_config = installed
 
+    @functools.wraps(original_get_train_dataloader)
+    def patched_get_train_dataloader(self, *args, **kwargs):
+        loader = original_get_train_dataloader(self, *args, **kwargs)
+        return _seed_workers_by_data_rank(self, loader)
+
     @functools.wraps(original_evaluation_loop)
     def patched_evaluation_loop(self, *args, **kwargs):
         manager = getattr(self, "_context_parallel_manager", None)
@@ -2571,6 +2590,9 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
                 args = (args[0] // manager.size, *args[1:])
             elif kwargs.get("num_items_in_batch") is not None:
                 kwargs["num_items_in_batch"] = kwargs["num_items_in_batch"] // manager.size
+            if not self.__dict__.get("_unsloth_cp_batch_checked"):
+                _check_same_batch(inputs, manager)
+                self._unsloth_cp_batch_checked = True
             # Without gradient checkpointing the model would build a cache for the sharded scans.
             if hasattr(inputs, "setdefault"):
                 inputs.setdefault("use_cache", False)
@@ -2609,6 +2631,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
         "evaluation_loop": patched_evaluation_loop,
         "save_model": patched_save_model,
         "training_step": patched_training_step,
+        "get_train_dataloader": patched_get_train_dataloader,
     }
     if has_total_train_batch_size:
         cp_methods["get_total_train_batch_size"] = patched_get_total_train_batch_size
@@ -3367,6 +3390,38 @@ def _check_same_prompts(prompts, manager) -> None:
         )
 
 
+from .batch_digest import batch_digest
+
+
+def _check_same_batch(inputs, manager) -> None:
+    if not (dist.is_available() and dist.is_initialized()):
+        return
+    digests = [None] * manager.size
+    dist.all_gather_object(digests, batch_digest(inputs), group = manager.group)
+    if len(set(digests)) != 1:
+        raise RuntimeError(
+            "Unsloth: context parallel peers received different batches. Random per-sample transforms "
+            "in the dataset or collator must draw from the same seed on every peer of a cp group."
+        )
+
+
+def _seed_workers_by_data_rank(trainer, loader):
+    """transformers seeds dataloader workers by process_index; cp peers share rows, so seed by dp rank."""
+    manager = getattr(trainer, "_context_parallel_manager", None)
+    mesh = getattr(manager, "device_mesh", None)
+    # A root-mesh manager (parallel_env): tensor parallel's prepare_data_loader seeds by dp rank already.
+    if mesh is None or manager.size <= 1:
+        return loader
+    # accelerate's DataLoaderShard iterates its base_dataloader; skip_first_batches copies the shard's.
+    for target in (loader, getattr(loader, "base_dataloader", None)):
+        init_fn = getattr(target, "worker_init_fn", None)
+        if isinstance(init_fn, functools.partial) and "rank" in (init_fn.keywords or {}):
+            target.worker_init_fn = functools.partial(
+                init_fn.func, *init_fn.args, **{**init_fn.keywords, "rank": mesh.get_local_rank(0)}
+            )
+    return loader
+
+
 def _grpo_eval_groups_fit(args) -> bool:
     generations = (
         getattr(args, "num_generations_eval", None) or getattr(args, "num_generations", None) or 1
@@ -3506,6 +3561,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             "_get_per_token_logps",
             "_get_per_token_logps_and_entropies",
             "_get_train_sampler",
+            "get_train_dataloader",
         )
     }
     # GRPO generates (and scores rewards) inside training_step, so it switches CP on only for the
@@ -3733,6 +3789,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             self.gather_function = _cp_gather_for_metrics(self.accelerator, manager.size)
         return originals["evaluation_loop"](self, *args, **kwargs)
 
+    def patched_get_train_dataloader(self, *args, **kwargs):
+        loader = originals["get_train_dataloader"](self, *args, **kwargs)
+        return _seed_workers_by_data_rank(self, loader)
+
     # Bound per CP-enabling trainer, as for SFT; trainers without CP keep the class's methods.
     cp_methods = {
         "training_step": _step_wrapper("training_step"),
@@ -3743,6 +3803,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
     }
     if originals["predict"] is not None:
         cp_methods["predict"] = functools.wraps(originals["predict"])(patched_predict)
+    if originals["get_train_dataloader"] is not None:
+        cp_methods["get_train_dataloader"] = functools.wraps(originals["get_train_dataloader"])(
+            patched_get_train_dataloader
+        )
     if kind == "grpo_trainer":
         cp_methods["compute_loss"] = _scoped("compute_loss", sticky = True)
         for name in ("_get_per_token_logps", "_get_per_token_logps_and_entropies"):

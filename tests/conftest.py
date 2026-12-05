@@ -85,6 +85,17 @@ def _no_deleted_torch_config_entries():
 
 
 @pytest.fixture(autouse = True)
+def _no_leftover_unsloth_trainer_stand_in():
+    """A test that leaves a stand-in for unsloth.trainer in sys.modules errors at its own teardown; see
+    tests/_shared/module_identity_guard.py."""
+    from module_identity_guard import after_test, before_test
+
+    before_test()
+    yield
+    after_test()
+
+
+@pytest.fixture(autouse = True)
 def _fresh_parallel_layout():
     """unsloth.models.tp_env reads the UNSLOTH_TP_SIZE / UNSLOTH_PARALLEL layout once per process. A test
     that read it under another environment would hand every later test in its worker that stale layout,

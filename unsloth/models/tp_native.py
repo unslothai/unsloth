@@ -72,6 +72,67 @@ def _resume_torch_load(path, **kwargs):
     return torch.load(path, weights_only = True, **kwargs)
 
 
+def _load_portable_optimizer(model, optimizer, checkpoint):
+    """Reshards the 1-GPU optimizer.pt into this rank's optimizer, read memory-mapped (an eager read costs
+    ranks x file size of host RAM). Host-resident state is copied out of the mapping after: a later save
+    rewrites the file, and Windows refuses to replace a mapped one."""
+    import os
+
+    from .fsdp2_native import _inner_optimizer, _load_full_optimizer_state
+    from .portable_resume import PORTABLE_OPTIMIZER, portable_load_optimizer
+
+    state = _load_full_optimizer_state(os.path.join(checkpoint, PORTABLE_OPTIMIZER))
+    read = _storage_spans(state)
+    try:
+        portable_load_optimizer(model, optimizer, state)
+    finally:
+        del state
+        _copy_out_of(_inner_optimizer(optimizer), read)
+
+
+def _storage_spans(obj):
+    """(start, end) addresses of every CPU tensor storage in a nested dict / list / tuple."""
+    spans, stack = set(), [obj]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+        elif torch.is_tensor(item) and item.device.type == "cpu":
+            storage = item.untyped_storage()
+            if storage.nbytes():
+                spans.add((storage.data_ptr(), storage.data_ptr() + storage.nbytes()))
+    return sorted(spans)
+
+
+def _copy_out_of(optimizer, spans):
+    """Copies in place every optimizer state tensor still inside `spans`; the tensor objects are kept, an
+    offloader may hold them."""
+    import bisect
+
+    if not spans:
+        return
+    starts = [s for s, _ in spans]
+
+    def copy_out(t):
+        local = t._local_tensor if _is_dtensor(t) else t
+        if not torch.is_tensor(local) or local.device.type != "cpu":
+            return
+        ptr = local.untyped_storage().data_ptr()
+        i = bisect.bisect_right(starts, ptr) - 1
+        if i >= 0 and ptr < spans[i][1]:
+            with torch.no_grad():
+                local.set_(local.clone())
+
+    for entry in list(optimizer.state.values()):
+        if not isinstance(entry, dict):
+            continue
+        for value in entry.values():
+            for t in value if isinstance(value, (list, tuple)) else (value,):
+                copy_out(t)
+
+
 __all__ = [
     "TPConfig",
     "TPPlan",
@@ -312,7 +373,15 @@ def _style_for(path, compiled):
 
 def _weight(module):
     base = getattr(module, "_modules", {}).get("base_layer", module)
-    return getattr(base, "_parameters", {}).get("weight", getattr(base, "weight", None)), base
+    params = getattr(base, "_parameters", {})
+    if "weight" in params:
+        return params["weight"], base
+    if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) and "weight_packed" in params:
+        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read, and tensor parallel refuses
+        # these bases (_refuse_base) after reading only their logical shape and dtype, so a meta stand-in.
+        dtype = getattr(base, "compute_dtype", None) or torch.get_default_dtype()
+        return torch.empty((base.out_features, base.in_features), dtype = dtype, device = "meta"), base
+    return getattr(base, "weight", None), base
 
 
 def _has_params(module):
@@ -1951,8 +2020,8 @@ def _packed_expert_problem(p, E, tp):
         return "a trainable packed expert stack"
     if p.dim() < 3 or p.shape[0] != E or not callable(getattr(p, "_init_kwargs", None)):
         return f"a packed expert stack {tuple(p.shape)} not stacked by expert"
-    if tp is not None and (E % tp or E // tp < 2):
-        return f"packed experts: {E} experts do not split into at least 2 per rank over {tp}"
+    if tp is not None and (E % tp or E // tp < min_local_experts()):
+        return f"packed experts: {E} experts do not split into at least {min_local_experts()} per rank over {tp}"
     for key, value in p._init_kwargs().items():
         if (
             isinstance(value, torch.Tensor)
@@ -2116,7 +2185,7 @@ def _preload_expert_plain(owner, p, rank, tp, ranks):
         not isinstance(E, int)
         or isinstance(E, bool)
         or E % tp
-        or E // tp < 2
+        or E // tp < min_local_experts()
         or p.dim() < 2
         or p.shape[0] != E
     ):
@@ -2293,6 +2362,9 @@ def expert_shard_problem(
         b is not None for b in leaf._buffers.values()
     ):
         return "expert submodules / buffers"
+    # Merged QAT-LoRA masters are full [E, ...] tensors, not sliced by expert: the stacks stay replicated.
+    if leaf.__dict__.get("_unsloth_qat_lora_merged_stacks"):
+        return "merged QAT-LoRA expert masters"
     stacks = expert_stacks(leaf)
     if not stacks:
         return f"no fused expert stack of {E} experts"
@@ -2310,6 +2382,9 @@ def expert_shard_problem(
                     or tuple(p.quant_state.shape) != local
                 ):
                     return f"{name} was sharded by sharded_loading as {preload}, not for {E} experts over tp {tp}"
+                if local[0] < 2:
+                    # _shard_moe_experts keeps 2 4-bit experts per rank
+                    return f"{name}: 4-bit experts cut to 1 per rank ({preload[0]} over {preload[1]}), not 2"
                 continue
             problem = _expert_params4bit_problem(p, E, tp)
             if problem is not None:
@@ -2347,8 +2422,8 @@ def expert_shard_problem(
             return f"{name} is {type(p).__name__} {p.dtype} (quantized, packed or distributed)"
         if p.dim() < 2 or name not in stacks:
             return f"{name} {tuple(p.shape)} is not stacked by expert"
-    if codes and tp is not None and (E % tp or E // tp < 2):
-        return f"FP8 experts: {E} experts do not split into at least 2 per rank over {tp}"
+    if codes and tp is not None and (E % tp or E // tp < min_local_experts()):
+        return f"FP8 experts: {E} experts do not split into at least {min_local_experts()} per rank over {tp}"
     for wrapper in wrappers:
         if type(wrapper).__name__ != "ParamWrapper" or not isinstance(
             getattr(wrapper, "lora_A", None), nn.ModuleDict
@@ -2463,9 +2538,14 @@ class _ExpertShard:
         self.frozen = {}
 
 
+def _qat_quantize_stack():
+    from .qat_expert_stacks import _quantize_stack
+    return _quantize_stack
+
+
 @contextlib.contextmanager
 def _expert_locals(shard):
-    saved = []
+    saved, quantized = [], []
     try:
         for owner, name in shard.swaps:
             current = owner._parameters.get(name)
@@ -2481,8 +2561,16 @@ def _expert_locals(shard):
                 local = cached[1]
             owner._parameters[name] = local
             saved.append((owner, name, current))
+            # Full-finetuning QAT: fake quantize local experts per expert (exact); the pre-hook skips DTensor stacks.
+            hooks = owner.__dict__.get("_unsloth_qat_expert_hooks")
+            if hooks and name in hooks:
+                q, t = hooks[name]
+                owner.__dict__[name] = _qat_quantize_stack()(local, q, t)
+                quantized.append((owner, name))
         yield
     finally:
+        for owner, name in quantized:
+            owner.__dict__.pop(name, None)
         for owner, name, current in reversed(saved):
             owner._parameters[name] = current
 
@@ -2607,11 +2695,9 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # Quantized stacks keep 2 per rank: a 1-expert 4-bit/packed shard is 2-D storage PEFT and zoo read as Linear.
-    quantized = any(
-        p is not None and (_is_params4bit(p) or _is_packed_expert(p))
-        for p in leaf._parameters.values()
-    )
+    # 4-bit stacks keep 2 per rank: a 1-expert bitsandbytes shard is [n, 1] storage PEFT and zoo read as Linear.
+    # Packed stacks keep 3-D [1, N, K] in _original_shape, so they can cut to one expert.
+    quantized = any(p is not None and _is_params4bit(p) for p in leaf._parameters.values())
     per_rank = max(2 if quantized else min_local_experts(), -(-E // tp))
     if per_rank == 1:
         _patch_param_wrapper_one_expert_delta()
@@ -3782,7 +3868,12 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
     weight, base = _weight(head)
     if not isinstance(base, nn.Linear) or weight is None or weight.ndim != 2:
         return f"lm_head is {type(base).__name__}, not a dense nn.Linear"
-    if _is_dtensor(weight) or _is_params4bit(weight) or not weight.is_floating_point():
+    if (
+        _is_dtensor(weight)
+        or _is_params4bit(weight)
+        or not weight.is_floating_point()
+        or getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
+    ):
         return "a quantized or already distributed lm_head"
     if base.bias is not None:
         return "an lm_head bias"
@@ -4049,6 +4140,10 @@ def vocab_parallel_cross_entropy(
         total = part if total is None else total + part
     if torch.is_tensor(n_items):
         n_items = n_items.to(total.device)
+        # n_items 0 (no labelled tokens): divide by 1 like the one-process losses, not 0 / 0 = NaN.
+        n_items = torch.where(n_items == 0, torch.ones_like(n_items), n_items)
+    elif n_items == 0:
+        n_items = 1
     return total / n_items
 
 
@@ -4529,6 +4624,16 @@ def check_tp_dp_composition(model, dp_mesh):
                     f"Unsloth: trainable per-head norms ({region.path}.{name}) are not supported with tensor "
                     "parallel x FSDP2 data parallel; keep them frozen."
                 )
+        names = {id(p): n for n, p in region.module.named_parameters()}
+        for owner, name in region.replicated_params:
+            param = owner._parameters.get(name)
+            if param is not None and param.requires_grad:
+                raise ValueError(
+                    f"Unsloth: trainable replicated tensor parallel parameters "
+                    f"({region.path}.{names.get(id(param), name)}) are not supported with tensor parallel x "
+                    "FSDP2 data parallel (FSDP2 replaces the Parameter, losing the hook that sums its gradient "
+                    "over tp); keep them frozen, e.g. train with LoRA instead of full finetuning."
+                )
     for level in chain:
         level.__dict__["_unsloth_tp_dp_mesh"] = dp_mesh
     return tp_mesh
@@ -4851,6 +4956,48 @@ _TP_GGUF_HINT = (
 
 def _is_gguf_packed_load(kwargs):
     return bool(getattr(kwargs.get("quantization_config"), "_unsloth_gguf_packed", False))
+
+
+_GGUF_HUB_KWARGS = ("subfolder", "revision", "cache_dir", "token", "local_files_only")
+
+
+def _gguf_file_bytes(name, kwargs):
+    import os
+
+    from .gguf_packed import _gguf_local_paths
+    try:
+        hub = {k: kwargs.get(k) for k in _GGUF_HUB_KWARGS}
+        return sum(os.path.getsize(p) for p in _gguf_local_paths(name, kwargs["gguf_file"], hub))
+    except Exception:
+        return 0
+
+
+def _gguf_chunked_load(original, cls, name, args, kwargs, state):
+    import os
+
+    load = state.get("gguf_chunks")
+    if load is None or not _is_gguf_packed_load(kwargs):
+        return None
+    forced = os.environ.get("UNSLOTH_FSDP2_GGUF_SHARDED_LOAD", "").strip().lower()
+    if forced in ("0", "false", "no", "off"):
+        return None
+    mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
+    if mesh.ndim != 1 or mesh.size() <= 1:
+        return None
+    if state.get("auto") and forced not in ("1", "true", "yes", "on"):
+        try:
+            from .fsdp2_native import FSDP2Config
+            offload = FSDP2Config.from_env().cpu_offload
+        except Exception:
+            offload = False
+        if offload:
+            return None  # shard_model's CPU offload takes whole parameters, not loaded chunks
+        device = _load_device(kwargs.get("device_map"), mesh)
+        if not _whole_load_exceeds_device(
+            name, kwargs, mesh, device, nbytes = _gguf_file_bytes(name, kwargs)
+        ):
+            return None
+    return load(original, cls, name, args, kwargs, mesh, state)
 
 
 def gguf_sharded_load_message(
@@ -5579,6 +5726,10 @@ def _cut_expert_stacks(
 ):
     """Cut every routed expert stack of a just-loaded experts `module` (of `block`) to this rank's experts:
     (stacks cut, bytes saved, negative). Every stack of a block or none: one cut stack would leave it unshardable."""
+    finalize = getattr(module, "finalize_packed", None)
+    if experts_only and callable(finalize):
+        # no-op until the last raw tensor is set; the cut needs the packed stacks.
+        finalize()
     params = {n: p for n, p in module._parameters.items() if p is not None}
     if not params or any(
         p.is_meta or getattr(p, _EXPERT_PRELOAD, None) is not None for p in params.values()
@@ -5780,7 +5931,7 @@ def ep_packed_load_cut(model, experts):
         return None
     tp, rank = info["tp"], info["rank"]
     E = experts.__dict__.get("num_experts")
-    if not isinstance(E, int) or isinstance(E, bool) or E % tp or E // tp < 2:
+    if not isinstance(E, int) or isinstance(E, bool) or E % tp or E // tp < min_local_experts():
         return None
     for block in moe_blocks_with_experts(model):
         chain = _experts_chain(block)
@@ -6312,6 +6463,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
     from .bnb_sharded_load import (
         bnb4_quantization,
         checkpoint_quantization,
+        meta_load_kwargs,
         meta_state_dict,
         prequantized_skeleton,
     )
@@ -6462,8 +6614,11 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
         # Only a checkpoint too large for a whole load on this GPU loads sharded (the full load stays the
         # default); quantizing on load (other than the bitsandbytes 4-bit case above) keeps the full load.
         if original_kwargs.get("gguf_file"):
-            # A GGUF is read whole by transformers (no slices): always the full load, never the refusal below,
-            # whatever safetensors sit beside it in the repo (same kwargs on every rank: no collective skipped).
+            # A GGUF is read whole (no slices): never the refusal below, whatever safetensors sit beside it.
+            # (Same kwargs on every rank: no collective skipped.)
+            loaded = _gguf_chunked_load(original, cls, name, args, original_kwargs, state)
+            if loaded is not None:
+                return loaded
             return original(cls, name, *args, **original_kwargs)
         mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
         on_load = other or (
@@ -6483,6 +6638,9 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
             return original(cls, name, *args, **original_kwargs)
     config = kwargs.get("config")
     if kwargs.get("gguf_file"):
+        loaded = _gguf_chunked_load(original, cls, name, args, original_kwargs, state)
+        if loaded is not None:
+            return loaded
         # Before the loop: a gguf_packed load also carries a quantization_config, which must not be what is named.
         raise ValueError(gguf_sharded_load_message(label, kwargs, state.get("gguf_hint")))
     for key in _UNSUPPORTED_LOAD_KWARGS:
@@ -6509,7 +6667,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
                 original, cls, name, args, kwargs, kwargs["config"], meta_state_dict(reader)
             )
         else:
-            kwargs = dict(kwargs, device_map = "meta")
+            kwargs = meta_load_kwargs(dict(kwargs, device_map = "meta"))
             with torch.random.fork_rng(devices = []):
                 loaded = original(cls, name, *args, **kwargs)
     finally:
@@ -6946,6 +7104,7 @@ def tp_trainer_setup(
     _tp_scaler(trainer, dp_size)
     if not pipeline:  # pipeline parallel forms the router aux loss itself (pp_env)
         _tp_router_aux(trainer, tp_mesh.size())
+    _tp_first_batch_check(trainer, tp_mesh)
     trainer.__dict__["save_model"] = types.MethodType(_tp_trainer_save_model, trainer)
     for name in ("evaluate", "predict") if cp_data is not None and not pipeline else ():
         trainer.__dict__[name] = _refuse_tp_trainer_call(name)
@@ -7081,6 +7240,26 @@ _CKPT_DIR = "unsloth_tp"
 def _ckpt_path(directory, rank):
     import os
     return os.path.join(directory, _CKPT_DIR, f"rank{rank:05d}.pt")
+
+
+# The rank set a resume needs: a checkpoint missing any listed rank file reads as incomplete (Studio's check).
+RANK_INVENTORY = "ranks.json"
+
+
+def _write_rank_inventory(directory, subdir):
+    import json
+    import os
+
+    import torch.distributed as dist
+
+    if dist.is_initialized() and dist.get_rank() != 0:
+        return
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    path = os.path.join(directory, subdir, RANK_INVENTORY)
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding = "utf-8") as f:
+        json.dump({"world": world, "files": [f"rank{r:05d}.pt" for r in range(world)]}, f)
+    os.replace(tmp, path)
 
 
 def _atomic_torch_save(obj, path):
@@ -7240,6 +7419,14 @@ def _load_optimizer_local_state(optimizer, saved):
     param_of = dict(zip(saved_ids, params))
     wrap = {tuple(x) for x in saved["dtensor"]}
     param_groups = saved["param_groups"]
+    # Offloaded state (state_offload / cpu_offload_step) stays on the host, as in portable_resume._load_named:
+    # moving it to the device first held all of it there at once.
+    on_host = getattr(getattr(inner, "_unsloth_state_offloader", None), "load_on_host", None)
+    if not callable(on_host):
+        on_host = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "load_on_host", None)
+    from .portable_resume import _is_bnb
+
+    host = callable(on_host) and not _is_bnb(inner)  # bitsandbytes state: loaded as before
     # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW (Studio steps sharded full finetunes with torch
     # AdamW): its moments become exp_avg / exp_avg_sq, 8-bit codes dequantized on this rank's shard.
     to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
@@ -7262,14 +7449,18 @@ def _load_optimizer_local_state(optimizer, saved):
         for key, value in entry.items():
             if (index, origin.get(key, key)) in wrap:
                 local = p._local_tensor
-                value = DTensor.from_local(
-                    value.to(local.device),
-                    p.device_mesh,
-                    p.placements,
-                    run_check = False,
-                    shape = p.shape,
-                    stride = p.stride(),
-                )
+                if host:
+                    from .portable_resume import _host_dtensor
+                    value = _host_dtensor(value, p, local)
+                else:
+                    value = DTensor.from_local(
+                        value.to(local.device),
+                        p.device_mesh,
+                        p.placements,
+                        run_check = False,
+                        shape = p.shape,
+                        stride = p.stride(),
+                    )
             out[key] = value
         state[index] = out
         converted_any = converted_any or bool(origin)
@@ -7279,7 +7470,11 @@ def _load_optimizer_local_state(optimizer, saved):
         # bitsandbytes' group keys (optim_bits, ...) out, torch AdamW's (foreach, fused, ...) in.
         param_groups = [dict(group) for group in param_groups]
         _align_param_group_keys(inner, {"param_groups": param_groups})
-    inner.load_state_dict({"state": state, "param_groups": param_groups})
+    loaded = {"state": state, "param_groups": param_groups}
+    if host:
+        # The class method: the instance's load_state_dict is the offloader's override.
+        return on_host(functools.partial(type(inner).load_state_dict, inner), loaded)
+    inner.load_state_dict(loaded)
 
 
 def _release_inference_replica(*models):
@@ -7331,6 +7526,7 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
             _atomic_torch_save(scheduler.state_dict(), os.path.join(output_dir, SCHEDULER_NAME))
+        _write_rank_inventory(output_dir, _CKPT_DIR)
 
     _agree_write(write)
 
@@ -7358,8 +7554,21 @@ def _tp_resume_payload(self, checkpoint):
             "no optimizer state to resume from)." + _env_hint()
         )
     else:
-        payload = _resume_torch_load(path, map_location = "cpu")
-        want, got = _tp_layout(self), payload["layout"]
+        from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
+        refuse_pickle_checkpoint_on_old_torch(path)  # Not voted: every rank refuses alike.
+        try:
+            # Voted on below, never raised: raising here would leave the peers waiting in the vote.
+            payload = _resume_torch_load(path, map_location = "cpu")
+            got = payload["layout"]
+        except Exception as exc:
+            payload, got = None, None
+            error = RuntimeError(
+                f"Unsloth: tensor parallel resume cannot read this rank's state {path} "
+                f"({type(exc).__name__}: {exc}); the file is damaged or was not written by Unsloth's tensor "
+                "parallel Trainer, and the checkpoint has no 1-GPU optimizer.pt to resume from instead."
+            )
+    if payload is not None:
+        want = _tp_layout(self)
         if want != got:
             diff = {
                 k: (got.get(k), want.get(k))
@@ -7393,8 +7602,8 @@ def _tp_resume_payload(self, checkpoint):
             return _PORTABLE
         if error is None:
             error = RuntimeError(
-                f"Unsloth: tensor parallel resume from {checkpoint}: another rank's checkpoint state was written "
-                "on another layout (see that rank's error)."
+                f"Unsloth: tensor parallel resume from {checkpoint}: another rank's checkpoint state is unreadable "
+                "or was written on another layout (see that rank's error)."
             )
         raise error
     # Outside "layout" so an older Unsloth still resumes this checkpoint; absent in older checkpoints.
@@ -7445,9 +7654,7 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     _release_inference_replica(self.model)
     payload = _tp_resume_payload(self, checkpoint)
     if payload is _PORTABLE:
-        from .portable_resume import PORTABLE_OPTIMIZER, portable_load_optimizer
-        state = _resume_torch_load(os.path.join(checkpoint, PORTABLE_OPTIMIZER), map_location = "cpu")
-        portable_load_optimizer(self.model, self.optimizer, state)
+        _load_portable_optimizer(self.model, self.optimizer, checkpoint)
     elif payload.get("optimizer") is not None:
         _load_optimizer_local_state(self.optimizer, payload["optimizer"])
     from transformers.trainer import SCHEDULER_NAME
@@ -7621,6 +7828,42 @@ def _tp_router_aux(trainer, tp):
             return original(*args, **kwargs)
         finally:
             inner.router_aux_loss_coef = coef
+
+    trainer.__dict__["training_step"] = types.MethodType(training_step, trainer)
+
+
+def _check_same_tp_batch(inputs, tp_mesh):
+    """tp peers compute one forward together; differing rows would silently train on mixed shards."""
+    import torch.distributed as dist
+
+    if (
+        tp_mesh is None
+        or tp_mesh.size() <= 1
+        or not (dist.is_available() and dist.is_initialized())
+    ):
+        return
+    from ..batch_digest import batch_digest
+
+    digests = [None] * tp_mesh.size()
+    dist.all_gather_object(digests, batch_digest(inputs), group = tp_mesh.get_group())
+    if len(set(digests)) != 1:
+        raise RuntimeError(
+            "Unsloth: tensor parallel peers received different batches. The dataloader must shard by data "
+            "parallel rank only, and random per-sample transforms in the dataset or collator must draw from "
+            "the same seed on every peer of a tp group." + _env_hint()
+        )
+
+
+def _tp_first_batch_check(trainer, tp_mesh):
+    if tp_mesh is None or tp_mesh.size() <= 1:
+        return
+    original = trainer.training_step
+
+    def training_step(self, model, inputs, *args, **kwargs):
+        if not self.__dict__.get("_unsloth_tp_batch_checked"):
+            _check_same_tp_batch(inputs, tp_mesh)
+            self.__dict__["_unsloth_tp_batch_checked"] = True
+        return original(model, inputs, *args, **kwargs)
 
     trainer.__dict__["training_step"] = types.MethodType(training_step, trainer)
 

@@ -4629,7 +4629,10 @@ export const cs = {
       reasonTypeMismatch:
         "Tento model neodpovídá typu trénování vybranému v předchozím kroku.",
       reasonEmptyId: "Zadejte ID modelu nebo místní cestu k modelu.",
-      reasonGguf: "Modely GGUF nelze použít k trénování.",
+      reasonGguf:
+        "Trénovat lze pouze GGUF, který je už stažený v tomto zařízení. Nejprve ho stáhněte v Chatu.",
+      reasonGgufNeedsLora:
+        "Trénování na GGUF trénuje LoRA nad vlastními vahami GGUF. Jako metodu trénování zvolte LoRA.",
       reasonAdapter:
         "Výstupy adaptérů nelze použít jako základní modely pro trénování.",
       reasonNotTrainable: "Tento model v zařízení nelze trénovat.",
@@ -4963,7 +4966,7 @@ export const cs = {
       memory: "Paměť",
       optimizer: "Optimalizátor",
       optimizerTooltip:
-        "Optimalizační algoritmus. 8bitové varianty snižují využití paměti. Pro modely zpracovávající obraz se doporučuje varianta Fused.",
+        "Optimalizační algoritmus. 8bitové varianty snižují využití paměti. Pro modely zpracovávající obraz se doporučuje varianta Fused. Lion a AdEMAMix obvykle potřebují nižší rychlost učení než AdamW.",
       optimizerTooltipMlx:
         "Optimalizační algoritmus. Výchozí je AdamW. Lion využívá méně paměti, ale obvykle potřebuje nižší rychlost učení.",
       lrScheduler: "Plánovač LR",
@@ -4972,10 +4975,18 @@ export const cs = {
       optimizerOptions: {
         adamw8bit: "AdamW 8bit",
         pagedAdamw8bit: "Paged AdamW 8bit",
-        adamwBnb8bit: "AdamW BNB 8bit",
+        adamwBnb8bit: "AdamW 8bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4bit (Unsloth)",
+        lion8bit: "Lion 8bit",
+        pagedLion8bit: "Paged Lion 8bit",
+        ademamix8bit: "AdEMAMix 8bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineární",
@@ -5012,6 +5023,9 @@ export const cs = {
         "Uchovává vrstvy dekodéru v systémové RAM a každou z nich přesune do GPU těsně před jejím spuštěním, takže i model větší než vaše VRAM lze trénovat s LoRA. Režim Automaticky odloží co nejméně vrstev, aby se model vešel; zadaný počet odloží přesně tolik vrstev. Vyžaduje gradient checkpointing.",
       offloadOff: "Vypnuto",
       offloadAuto: "Automaticky",
+      ggufInt8Base: "Základ GGUF v int8",
+      ggufInt8BaseTooltip: "LoRA nad souborem GGUF: zmrazené základní váhy běží v int8 pro rychlejší trénink. Zabírá zhruba 1 bajt VRAM navíc na váhu. Auto ho zapne tam, kde bylo naměřeno zrychlení a kopie se vejde do volné VRAM.",
+      ggufInt8On: "Zapnuto",
       offloadCount: "Počet",
       offloadVramBudget: "Rozpočet VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5067,6 +5081,8 @@ export const cs = {
         learningRatePositive: "Zadejte rychlost učení větší než nula.",
         embeddingLearningRateRange:
           "Zadejte rychlost učení embeddingů větší než 0 a menší než 1.",
+        cptLoraTargetRequired:
+          "Vyberte alespoň jeden projekční modul, například q_proj. embed_tokens a lm_head se trénují spolu s LoRA, ne samostatně.",
         decisionColumnsMissing:
           "Rozhodovací modely potřebují sloupce state, questions a gold (nebo answers). Chybí: {columns}.",
         decisionOwnerOnly:
@@ -5618,15 +5634,13 @@ export const cs = {
       projectNone: "Žádný",
       model: "Model",
       modelLoaded: "Aktuálně načtený model",
-      modelOnDevice: "V tomto zařízení",
       modelNote:
         "Pokud tento model při spuštění úlohy nebude načtený, Unsloth se nejprve zeptá.",
       modelNoteAllowed:
         "Tento model se načte jen tehdy, když Unsloth nepoužíváte, a pak se obnoví původní stav.",
-      modelEmpty:
-        "Chcete-li vybrat jiný, stáhněte model v Centru modelů nebo přidejte připojení.",
       modelMissing: "{model} (není v tomto zařízení)",
       modelIncompatible: "{model} (nepodporuje textový výstup)",
+      modelAdapter: "{model} je adaptér. Vyberte model, do kterého jste ho sloučili nebo exportovali.",
       allowLoad: "Přepnout automaticky, když nejsem u počítače",
       allowLoadHint:
         "Když je úloha na řadě a vy jste Unsloth 5 minut nepoužili, načte se tento model bez ptaní, úloha se spustí a pak se přepne zpět na váš původní model. Pokud v tu dobu Unsloth používáte nebo trénujete, běh se přeskočí a váš model zůstane beze změny. Když je volba vypnutá, Unsloth se před načtením zeptá.",

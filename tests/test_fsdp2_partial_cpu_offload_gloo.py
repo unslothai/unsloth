@@ -3,6 +3,7 @@
 
 import multiprocessing
 import os
+import types
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
@@ -135,6 +136,30 @@ def _auto_worker(rank, world, port, out, path):
                 "root": _offloaded(model),
                 "n": model._unsloth_fsdp2_cpu_offload_units,
             }
+        model = _build(REPO_ID, "AutoModelForCausalLM").train()
+        blocks = list(native.find_shard_units(model))
+        in_blocks = {id(p) for b in blocks for p in b.parameters()}
+        emb = {
+            id(p)
+            for m in model.modules()
+            if isinstance(m, torch.nn.Embedding)
+            for p in m.parameters()
+        }
+        state = lambda p: 8 if id(p) in emb or p.numel() < 4096 else 2 + 8 / 256
+        cost = lambda params: sum(p.numel() * (8 + state(p)) for p in params) / world
+        root = [p for p in model.parameters() if id(p) not in in_blocks]
+        fixed = cost(root) + 4 * sum(p.numel() for p in root)
+        fixed += 3 * 4 * max(sum(p.numel() for p in b.parameters()) for b in blocks)
+        budget = fixed + sum(cost(list(b.parameters())) for b in blocks)
+        assert cost(root) < sum(p.numel() for p in root) * 16 / world
+        perf._offload_budget_bytes = lambda device, params, budget = budget: int(budget)
+        for optim, case in (("adamw_8bit", "8bit"), ("adamw_torch_fused", "fp32")):
+            model = _build(REPO_ID, "AutoModelForCausalLM").train()
+            cfg = native.FSDP2Config(param_dtype = torch.float32, fit_layout = False, cpu_offload = True)
+            cfg.cpu_offload_units = "auto"
+            cfg.optim = optim
+            native.shard_model(model, cfg)
+            res[case] = model._unsloth_fsdp2_cpu_offload_units
         out.put({"rank": rank, "res": res})
     except Exception as exc:
         import traceback
@@ -153,6 +178,7 @@ def test_auto_cpu_offload_units_agree_over_ranks(tmp_path):
         assert res["fits"] == {"blocks": [False, False], "root": False, "n": 0}, p
         assert res["one"] == {"blocks": [False, True], "root": False, "n": 1}, p
         assert res["none"] == {"blocks": [True, True], "root": True, "n": None}, p
+        assert res["8bit"] == 0 and res["fp32"] != 0, p
 
 
 def test_auto_cpu_offload_env_and_plan(monkeypatch):
@@ -190,6 +216,25 @@ def test_auto_cpu_offload_counts_replicated_frozen_whole(monkeypatch):
     assert budgets["fixed"] == (16 * 8 + 8 * 8) * 4 + 3 * 4 * 8
 
 
+def test_auto_cpu_offload_skips_cpu_lookup_tables(monkeypatch):
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    unit = torch.nn.Linear(8, 8)
+    embed, head = torch.nn.Embedding(16, 8), torch.nn.Linear(8, 16, bias = False)
+    model = torch.nn.Sequential(embed, unit, head)
+    for p in (embed.weight, head.weight):
+        p.requires_grad_(False)
+    seen = []
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: 1 << 40)
+    monkeypatch.setattr(
+        perf, "plan_cpu_offload_units", lambda units, fixed, budget: seen.append(fixed) or 0
+    )
+    tables = {embed.weight, head.weight}
+    layout = perf.FSDP2Layout()
+    perf.auto_cpu_offload_units(model, [unit], layout, tables, None, 2)
+    perf.auto_cpu_offload_units(model, [unit], layout, tables, None, 2, on_cpu = {id(embed.weight)})
+    assert seen[0] - seen[1] == 16 * 8 * 4
+
+
 def test_auto_cpu_offload_counts_units_kept_gathered(monkeypatch):
     perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
     units = [torch.nn.Linear(8, 8, bias = False) for _ in range(5)]
@@ -212,3 +257,116 @@ def test_auto_cpu_offload_counts_units_kept_gathered(monkeypatch):
     )
     perf.auto_cpu_offload_units(model, units, layout, set(), None, 2, prefetch = (4, 1))
     assert seen["fixed"] == [3 * 4 * 64, 5 * 4 * 64, (2 + 3) * 4 * 64, 5 * 4 * 64]
+
+
+def test_auto_cpu_offload_8bit_adamw_state_bytes(monkeypatch):
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    units = [torch.nn.Linear(128, 64, bias = True) for _ in range(2)]
+    model = torch.nn.Sequential(torch.nn.Embedding(64, 128), *units)
+    seen = {}
+
+    def plan(unit_bytes, fixed, budget):
+        seen.setdefault("units", []).append(unit_bytes)
+        seen.setdefault("fixed", []).append(fixed)
+        return 0
+
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: 1 << 40)
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", plan)
+    layout = perf.FSDP2Layout(reshard_after_forward = True)
+    run = lambda optim: perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, prefetch = (1, 1), optim = optim
+    )
+    gathered = 4 * 64 * 128 + 3 * 4 * (128 * 64 + 64)
+    fp32_unit = (128 * 64 + 64) * 16 / 2
+    run(None)
+    run("adamw_torch_fused")
+    run("adamw_8bit")
+    run("paged_adamw_8bit")
+    monkeypatch.setenv("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "0")
+    run("adamw_8bit")
+    eight_unit = (128 * 64 * (8 + 2 + 8 / 256) + 64 * 16) / 2
+    expect_units = [[fp32_unit] * 2] * 2 + [[eight_unit] * 2] * 2 + [[fp32_unit] * 2]
+    assert seen["units"] == expect_units
+    assert seen["fixed"] == [64 * 128 * 16 / 2 + gathered] * 5
+
+
+def test_auto_cpu_offload_plan_ignores_optim_under_cls_override():
+    native = __import__("importlib").import_module("unsloth.models.fsdp2_native")
+    args = types.SimpleNamespace(optim = "adamw_8bit")
+    assert native._planned_optim(args) == "adamw_8bit"
+    assert native._planned_optim(args, (torch.optim.AdamW, {"lr": 1e-3})) is None
+    assert native._planned_optim(types.SimpleNamespace()) is None
+
+
+def test_auto_cpu_offload_torchao_low_bit_state_bytes():
+    """torchao AdamW8bit / AdamW4bit keep about 2.03 / 1.06 bytes of state per element (blocks of 256 / 128 with a
+    float32 scale and code map); the planner charged them torch AdamW's 8. Small or odd-sized weights keep
+    zeros_like(weight) moments."""
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    model = torch.nn.Sequential(torch.nn.Linear(128, 64, bias = True))
+    weight, bias = model[0].weight, model[0].bias
+    eight = perf.optimizer_state_bytes(model, "adamw_torch_8bit")
+    four = perf.optimizer_state_bytes(model, "adamw_torch_4bit")
+    eight_weight = 2 * (8192 + 8192 // 256 * 4 + 256 * 4)
+    four_weight = 2 * (8192 // 2 + 8192 // 128 * 4 + 16 * 4)
+    assert eight(weight) * weight.numel() == eight_weight
+    assert four(weight) * weight.numel() == four_weight
+    assert eight(bias) == four(bias) == 2 * 4
+    # _static_bytes multiplies the per-element figure by numel: weight + bias, each with 2 x fp32 grads + state.
+    grads = 2 * 4 * (8192 + 64)
+    assert perf._static_bytes([weight, bias], 1, eight) == grads + eight_weight + 2 * 64 * 4
+    assert perf._static_bytes([weight, bias], 1, four) == grads + four_weight + 2 * 64 * 4
+    assert perf.optimizer_state_bytes(model, "adamw_torch_fused") is None
+
+
+@pytest.mark.parametrize("code_dtype", [torch.uint8, getattr(torch, "float8_e4m3fn", torch.uint8)])
+def test_auto_cpu_offload_gathers_packed_and_fp8_codes_at_their_byte(monkeypatch, code_dtype):
+    """Packed GGUF (uint8) and frozen FP8 codes gather at one byte, not param_dtype."""
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    real_plan = perf.plan_cpu_offload_units
+
+    class Unit(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.codes = torch.nn.Parameter(
+                torch.zeros(1024, 1024, dtype = code_dtype), requires_grad = False
+            )
+            self.norm = torch.nn.Parameter(
+                torch.ones(1024, dtype = torch.bfloat16), requires_grad = False
+            )
+
+    units = [Unit() for _ in range(10)]
+    model = torch.nn.Sequential(*units)
+    seen = []
+    monkeypatch.setattr(
+        perf, "plan_cpu_offload_units", lambda u, fixed, budget: seen.append(fixed) or 0
+    )
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: 1 << 40)
+    layout = perf.FSDP2Layout(reshard_after_forward = True)
+    perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
+    )
+    one_unit = 1024 * 1024 * 1 + 1024 * 2  # gathered: codes at 1 byte, the bf16 norm at 2
+    # (1 + prefetch depth) resharded units gathered at once, each at its real gathered size.
+    assert seen[0] % one_unit == 0 and 2 <= seen[0] // one_unit <= 4
+
+    # A budget that holds the real gathered bytes and the shards offloads nothing; priced at bf16 it offloaded.
+    del seen[:]
+    shards = {}
+
+    def spy(unit_bytes, fixed, budget):
+        shards["sum"] = sum(unit_bytes)
+        seen.append(fixed)
+        return 0
+
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", spy)
+    perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
+    )
+    budget = seen[0] + shards["sum"]
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", real_plan)
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: budget)
+    n, total, _ = perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
+    )
+    assert (n, total) == (0, 10)

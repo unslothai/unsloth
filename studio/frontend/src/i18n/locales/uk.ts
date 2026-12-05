@@ -4646,7 +4646,10 @@ export const uk = {
         "Ця модель не відповідає типу навчання, вибраному на попередньому кроці.",
       reasonEmptyId:
         "Введіть ідентифікатор моделі або локальний шлях до моделі.",
-      reasonGguf: "Моделі GGUF не можна використовувати для навчання.",
+      reasonGguf:
+        "Навчати можна лише GGUF, уже завантажений на цей пристрій. Спершу завантажте його в чаті.",
+      reasonGgufNeedsLora:
+        "Навчання на GGUF навчає LoRA поверх власних ваг GGUF. Виберіть LoRA як метод навчання.",
       reasonAdapter:
         "Вихідні адаптери не можна використовувати як базові моделі для навчання.",
       reasonNotTrainable: "Цю модель на пристрої не можна навчати.",
@@ -4987,7 +4990,7 @@ export const uk = {
       memory: "Пам’ять",
       optimizer: "Оптимізатор",
       optimizerTooltip:
-        "Алгоритм оптимізації. 8-бітні варіанти зменшують використання пам’яті. Для мультимодальних моделей із зором рекомендовано Fused.",
+        "Алгоритм оптимізації. 8-бітні варіанти зменшують використання пам’яті. Для мультимодальних моделей із зором рекомендовано Fused. Lion і AdEMAMix зазвичай потребують нижчої швидкості навчання, ніж AdamW.",
       optimizerTooltipMlx:
         "Алгоритм оптимізації. За замовчуванням використовується AdamW. Lion використовує менше пам’яті, але зазвичай потребує нижчої швидкості навчання.",
       lrScheduler: "Планувальник LR",
@@ -4996,10 +4999,18 @@ export const uk = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Лінійний",
@@ -5038,6 +5049,9 @@ export const uk = {
         "Зберігати шари декодера в системній RAM і передавати кожен на GPU безпосередньо перед виконанням, щоб модель, більша за вашу VRAM, могла навчатися з LoRA. «Авто» переносить якомога менше шарів; кількість переносить рівно стільки шарів. Потрібні контрольні точки градієнта.",
       offloadOff: "Вимкнено",
       offloadAuto: "Авто",
+      ggufInt8Base: "База GGUF в int8",
+      ggufInt8BaseTooltip: "LoRA на файлі GGUF: заморожені базові ваги працюють в int8 для швидшого навчання. Займає приблизно 1 байт додаткової VRAM на вагу. Auto вмикає це там, де виміряно прискорення і копія вміщується у вільну VRAM.",
+      ggufInt8On: "Увімк.",
       offloadCount: "Кількість",
       offloadVramBudget: "Ліміт VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5093,6 +5107,8 @@ export const uk = {
         learningRatePositive: "Введіть швидкість навчання, більшу за нуль.",
         embeddingLearningRateRange:
           "Введіть швидкість навчання ембедингів, більшу за 0 і меншу за 1.",
+        cptLoraTargetRequired:
+          "Виберіть принаймні один проєкційний модуль, наприклад q_proj. embed_tokens і lm_head навчаються разом із LoRA, а не самостійно.",
         decisionColumnsMissing:
           "Моделям рішень потрібні стовпці state, questions і gold (або answers). Відсутні: {columns}.",
         decisionOwnerOnly: "Лише власник Unsloth може донавчати моделі рішень.",
@@ -5635,15 +5651,13 @@ export const uk = {
       projectNone: "Немає",
       model: "Модель",
       modelLoaded: "Будь-яка завантажена модель",
-      modelOnDevice: "На цьому пристрої",
       modelNote:
         "Якщо під час запуску завдання цю модель не завантажено, Unsloth спершу запитає вас.",
       modelNoteAllowed:
         "Завантажує цю модель, лише коли ви не користуєтеся Unsloth, а потім повертає попередню.",
-      modelEmpty:
-        "Завантажте модель у Центрі моделей або додайте підключення, щоб вибрати іншу.",
       modelMissing: "{model} (немає на цьому пристрої)",
       modelIncompatible: "{model} (не підтримує текстовий вивід)",
+      modelAdapter: "{model} — це адаптер. Виберіть модель, у яку ви його об’єднали або експортували.",
       allowLoad: "Перемикати автоматично, коли мене немає",
       allowLoadHint:
         "Коли настає час завдання, а ви не користувалися Unsloth 5 хвилин, ця модель завантажується без запиту, завдання виконується, а потім повертається модель, яка була у вас. Якщо в цей час ви користуєтеся Unsloth або виконується навчання, запуск пропускається, а вашу модель не чіпають. Якщо вимкнено, Unsloth питає перед завантаженням.",

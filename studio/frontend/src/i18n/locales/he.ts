@@ -4387,7 +4387,9 @@ export const he = {
       cantUseModel: "לא ניתן להשתמש במודל לאימון",
       reasonTypeMismatch: "מודל זה אינו תואם לסוג האימון שנבחר בשלב הקודם.",
       reasonEmptyId: "הזן מזהה מודל או נתיב מודל מקומי.",
-      reasonGguf: "לא ניתן להשתמש במודלי GGUF לצורך אימון.",
+      reasonGguf: "ניתן לאמן רק GGUF שכבר הורד למכשיר הזה. הורד אותו קודם בצ'אט.",
+      reasonGgufNeedsLora:
+        "אימון על GGUF מאמן LoRA על המשקלים של ה-GGUF עצמו. בחר LoRA כשיטת האימון.",
       reasonAdapter:
         "לא ניתן להשתמש בתוצרי מתאמים (Adapters) כמודלי בסיס לאימון.",
       reasonNotTrainable: "מודל מקומי זה אינו ניתן לאימון.",
@@ -4706,7 +4708,7 @@ export const he = {
       memory: "זיכרון",
       optimizer: "אופטימייזר (Optimizer)",
       optimizerTooltip:
-        "אלגוריתם אופטימיזציה. גרסאות 8-bit חוסכות שימוש בזיכרון. Fused מומלץ למודלי ראייה.",
+        "אלגוריתם אופטימיזציה. גרסאות 8-bit חוסכות שימוש בזיכרון. Fused מומלץ למודלי ראייה. Lion ו-AdEMAMix דורשים בדרך כלל קצב למידה נמוך יותר מ-AdamW.",
       optimizerTooltipMlx:
         "אלגוריתם אופטימיזציה. AdamW הוא ברירת המחדל. Lion משתמש בפחות זיכרון אך לרוב דורש קצב למידה נמוך יותר.",
       lrScheduler: "מתזמן קצב למידה (LR Scheduler)",
@@ -4715,10 +4717,18 @@ export const he = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "לינארי (Linear)",
@@ -4754,6 +4764,9 @@ export const he = {
       offloadLayersTooltip: "שמירת שכבות המפענח בזיכרון המערכת והזרמת כל אחת ל-GPU רגע לפני שהיא רצה, כך שמודל גדול מה-VRAM שלך מתאמן עם LoRA. אוטומטי מעביר כמה שפחות שכבות שנדרש; מספר מעביר בדיוק כמה שצוין. דורש gradient checkpointing.",
       offloadOff: "כבוי",
       offloadAuto: "אוטומטי",
+      ggufInt8Base: "בסיס GGUF ב-int8",
+      ggufInt8BaseTooltip: "LoRA על קובץ GGUF: משקלי הבסיס הקפואים רצים ב-int8 לאימון מהיר יותר. צורך בערך בייט VRAM נוסף אחד לכל משקל. מצב אוטומטי מפעיל זאת היכן שנמדד שיפור מהירות והעותק נכנס ב-VRAM הפנוי.",
+      ggufInt8On: "פועל",
       offloadCount: "מספר",
       offloadVramBudget: "תקציב VRAM ‏(GiB)",
       offloadVramBudgetTooltip: "כמות ה-VRAM המרבית שהריצה הזו רשאית להשתמש בה. אוטומטי מעביר מספיק שכבות כדי להיכנס מתחתיה, ושתי ריצות יכולות לחלוק כרטיס אחד כשכל אחת לוקחת חלק ממנו. שדה ריק משתמש בכרטיס כולו.",
@@ -4804,6 +4817,8 @@ export const he = {
         learningRatePositive: "הזן קצב למידה הגדול מאפס.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        cptLoraTargetRequired:
+          "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:
           "מודלי החלטה צריכים את העמודות state, questions ו-gold (או answers). חסרות: {columns}.",
         decisionOwnerOnly:
@@ -5334,12 +5349,11 @@ export const he = {
       projectNone: "ללא",
       model: "מודל",
       modelLoaded: "המודל שטעון באותו רגע",
-      modelOnDevice: "במכשיר הזה",
       modelNote: "אם המודל הזה לא טעון כשהמשימה רצה, Unsloth שואל קודם.",
       modelNoteAllowed: "עובר למודל הזה רק כשאינך משתמש ב-Unsloth, ואז חוזר למה שהיה.",
-      modelEmpty: "הורד מודל ממרכז המודלים או הוסף חיבור כדי לבחור מודל אחר.",
       modelMissing: "{model} (לא במכשיר הזה)",
       modelIncompatible: "{model} (לא תומך בפלט טקסט)",
+      modelAdapter: "{model} הוא מתאם. בחרו את המודל שאליו מיזגתם או ייצאתם אותו.",
       allowLoad: "להחליף אוטומטית כשאני לא כאן",
       allowLoadHint:
         "כשמגיע זמן המשימה ולא השתמשת ב-Unsloth במשך 5 דקות, היא טוענת את המודל הזה בלי לשאול, מריצה את המשימה ואז חוזרת למודל שהיה לך. אם באותו זמן אתה משתמש ב-Unsloth או שמתבצע אימון, ההרצה מדולגת והמודל שלך נשאר כמו שהוא. כשהאפשרות כבויה, Unsloth שואל לפני הטעינה.",

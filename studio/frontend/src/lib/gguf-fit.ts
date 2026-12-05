@@ -169,8 +169,10 @@ export function classifyGgufFitWithLookupTables(
   const full = fitOf(size);
   const table = ggufVariantLookupTableBytes(variant);
   if (table <= 0) return full;
-  if (full !== "oom") return full;
-  return fitOf(size - table) === "oom" ? full : "streamed";
+  // llama.cpp keeps the tables in host memory, never in VRAM, so the GPU verdict is the rest.
+  const rest = fitOf(size - table);
+  if (full !== "oom") return rest;
+  return rest === "oom" ? full : "streamed";
 }
 
 export function classifyGgufVariantFit(

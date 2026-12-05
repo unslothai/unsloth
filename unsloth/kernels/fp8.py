@@ -266,6 +266,30 @@ def _is_transposed_view(x):
     )
 
 
+def _block_size_tag(t):
+    """block_size tagged on `t`, or on its base: `W.t()` is a view and keeps no Python attributes."""
+    tag = getattr(t, "block_size", None)
+    base = getattr(t, "_base", None)
+    return tag if tag is not None or base is None else getattr(base, "block_size", None)
+
+
+def _one_column_block_grid(weight, scale):
+    """[b0, b1] if `scale` is a (ceil(out / b0), 1) block grid of `weight` (in_features <= b1), else None.
+    Untagged, a scale as long as the weight's columns keeps the transposed per-row reading."""
+    if scale.ndim != 2 or scale.shape[1] != 1 or scale.numel() == 1 or weight.dim() != 2:
+        return None
+    tag = _block_size_tag(scale) or _block_size_tag(weight)
+    block = tag or (128, 128)
+    if len(block) != 2 or int(block[0]) <= 1:
+        return None
+    m, n = weight.shape
+    if scale.shape[0] == m or scale.shape[0] != -(-m // int(block[0])) or n > int(block[1]):
+        return None
+    if tag is None and scale.shape[0] == n:
+        return None
+    return [int(block[0]), int(block[1])]
+
+
 def _has_fbgemm_rowwise():
     try:
         return hasattr(torch.ops.fbgemm, "quantize_fp8_per_row") and hasattr(
@@ -362,6 +386,9 @@ def weight_dequant(
     # Per-tensor scale: single value for entire weight matrix
     if s.numel() == 1:
         return _scale_mul(x, s.view(1, 1), dtype)
+    # Block scales with one column (in_features <= block_size[1]), not per-row scales.
+    elif (block := _one_column_block_grid(x, s)) is not None:
+        return _blockwise_weight_dequant_any_shape(x, s, block, dtype)
     # Row quantized weight: scale shape is (m, 1) or (n, 1)
     elif s.ndim == 2 and s.shape[1] == 1:
         if x.shape[0] == s.shape[0]:
@@ -1881,6 +1908,7 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
         or n % block_size[1] != 0
         or block_size[0] != block_size[1]
         or kernel_fp8_unsupported
+        or not (weight.is_cuda or weight.device.type == "xpu")
     ):
         # Uneven tiling, rectangular blocks, or an uncompilable fp8 dtype: the triton kernel uses one
         # BLOCK_SIZE for both axes, so it mis-indexes when block_size[0] != [1].
@@ -2986,9 +3014,21 @@ def fp8_linear(
 ):
     # Transposed block view (LoRA_MLP backward's downW.t()): the block kernel re-orients rectangular scale grids
     # from the shapes, but a square grid (or non-square blocks) is ambiguous, so dequantize the stored layout.
-    if (
-        _is_transposed_view(weight)
-        and weight_scale.ndim == 2
+    transposed = _is_transposed_view(weight)
+    # One-column block grid (in_features <= block): dequantize with the resolved block size, since a view drops it.
+    stored = weight.t() if transposed else weight
+    one_column = _one_column_block_grid(stored, weight_scale)
+    if one_column is not None:
+        W = _blockwise_weight_dequant_any_shape(stored, weight_scale, one_column, X.dtype)
+        out = torch.matmul(X, W if transposed else W.t())
+        # Autocast returns its own dtype: add the bias in the wider of it and X.dtype (either alone can overflow
+        # fp16), then return X.dtype, where callers accumulate the LoRA term in place.
+        if bias is not None:
+            acc = torch.promote_types(out.dtype, X.dtype)
+            out = out.to(acc) + bias.to(acc)
+        return out if out.dtype == X.dtype else out.to(X.dtype)
+    if transposed and (
+        weight_scale.ndim == 2
         and weight_scale.shape[1] > 1
         and (
             weight_scale.shape[0] == weight_scale.shape[1]
@@ -3031,7 +3071,8 @@ def module_forward_patch(forward_function, scale_attr = "weight_scale"):
             and getattr(weight, "block_size", None) is None
             and getattr(weight_scale, "block_size", None) is None
         ):
-            weight.block_size = list(module_block_size)
+            # On the scale too: a weight view made under torch.compile loses the weight's tag.
+            weight.block_size = weight_scale.block_size = list(module_block_size)
         out = forward_function(X, weight, weight_scale)
         # The kernels take no bias, so a biased Linear (Qwen2-style q/k/v) adds it here; fbgemm keeps it fp32.
         bias = self._parameters.get("bias")
@@ -3073,23 +3114,34 @@ if FP8GroupedLinear is not None:
             out_per = W.shape[0] // n_groups
             xg = x.reshape(-1, n_groups, hidden).transpose(0, 1)
             y = torch.bmm(xg, W.view(n_groups, out_per, hidden).transpose(1, 2))
+            # Under autocast bmm runs in the autocast dtype, not x's: backward multiplies in the same dtype.
+            mm_dtype = y.dtype
             y = y.transpose(0, 1).reshape(*x.shape[:-2], n_groups, out_per)
             if bias is not None:
                 y = y + bias.view(n_groups, out_per)
             ctx.save_for_backward(weight, scale_inv)
             ctx.n_groups, ctx.out_per, ctx.x_shape = n_groups, out_per, x.shape
             ctx.dtype, ctx.has_bias, ctx.block_size = x.dtype, bias is not None, block_size
+            ctx.mm_dtype = mm_dtype
             return y
 
         @staticmethod
         def backward(ctx, grad_y):
             weight, scale_inv = ctx.saved_tensors
             ng, out_per, hidden = ctx.n_groups, ctx.out_per, ctx.x_shape[-1]
-            W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype).view(
-                ng, out_per, hidden
-            )
+            # Same weight bits as the forward (dequant to x.dtype, autocast to mm_dtype); fp32 or mm_dtype x is
+            # one rounding of the dequant's fp32 math, so decode straight to mm_dtype in one buffer.
+            if ctx.dtype == torch.float32 or ctx.dtype == ctx.mm_dtype:
+                W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.mm_dtype)
+            else:
+                W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype).to(
+                    ctx.mm_dtype
+                )
+            W = W.view(ng, out_per, hidden)
             gy = grad_y.reshape(-1, ng, out_per).transpose(0, 1)
-            grad_x = torch.bmm(gy, W).transpose(0, 1).reshape(ctx.x_shape)
+            grad_x = (
+                torch.bmm(gy.to(ctx.mm_dtype), W).transpose(0, 1).reshape(ctx.x_shape).to(ctx.dtype)
+            )
             grad_bias = gy.sum(1).reshape(-1) if ctx.has_bias else None
             return grad_x, None, None, None, None, grad_bias
 

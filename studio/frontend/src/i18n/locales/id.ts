@@ -4607,7 +4607,10 @@ export const id = {
       reasonTypeMismatch:
         "Model ini tidak cocok dengan jenis pelatihan yang dipilih di langkah sebelumnya.",
       reasonEmptyId: "Masukkan ID model atau jalur model lokal.",
-      reasonGguf: "Model GGUF tidak dapat digunakan untuk pelatihan.",
+      reasonGguf:
+        "Hanya GGUF yang sudah diunduh di perangkat ini yang dapat dilatih. Unduh terlebih dahulu di Chat.",
+      reasonGgufNeedsLora:
+        "Pelatihan pada GGUF melatih LoRA di atas bobot GGUF itu sendiri. Pilih LoRA sebagai metode pelatihan.",
       reasonAdapter:
         "Output adapter tidak dapat digunakan sebagai model dasar pelatihan.",
       reasonNotTrainable: "Model di perangkat ini tidak dapat dilatih.",
@@ -4944,7 +4947,7 @@ export const id = {
       memory: "Memori",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "Algoritme optimisasi. Varian 8-bit mengurangi penggunaan memori. Fused disarankan untuk model vision.",
+        "Algoritme optimisasi. Varian 8-bit mengurangi penggunaan memori. Fused disarankan untuk model vision. Lion dan AdEMAMix biasanya memerlukan learning rate yang lebih rendah daripada AdamW.",
       optimizerTooltipMlx:
         "Algoritme optimisasi. AdamW adalah default. Lion menggunakan lebih sedikit memori tetapi biasanya memerlukan laju pembelajaran yang lebih rendah.",
       lrScheduler: "Penjadwal LR",
@@ -4953,10 +4956,18 @@ export const id = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4995,6 +5006,9 @@ export const id = {
         "Simpan lapisan decoder di RAM sistem dan alirkan masing-masing ke GPU tepat sebelum dijalankan, sehingga model yang lebih besar dari VRAM Anda dapat dilatih dengan LoRA. Otomatis meng-offload sesedikit mungkin agar muat; jumlah tertentu meng-offload tepat sebanyak itu. Memerlukan gradient checkpointing.",
       offloadOff: "Nonaktif",
       offloadAuto: "Otomatis",
+      ggufInt8Base: "Basis int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA pada file GGUF: bobot dasar yang dibekukan berjalan sebagai int8 agar pelatihan lebih cepat. Memakai sekitar 1 byte VRAM tambahan per bobot. Otomatis menyalakannya di tempat yang terukur lebih cepat dan salinannya muat di VRAM kosong.",
+      ggufInt8On: "Aktif",
       offloadCount: "Jumlah",
       offloadVramBudget: "Anggaran VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5052,6 +5066,8 @@ export const id = {
           "Masukkan laju pembelajaran yang lebih besar dari nol.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        cptLoraTargetRequired:
+          "Pilih setidaknya satu modul proyeksi, seperti q_proj. embed_tokens dan lm_head dilatih bersama LoRA, bukan sendiri.",
         decisionColumnsMissing:
           "Model keputusan memerlukan kolom state, questions, dan gold (atau answers). Tidak ada: {columns}.",
         decisionOwnerOnly:
@@ -5598,15 +5614,13 @@ export const id = {
       projectNone: "Tidak ada",
       model: "Model",
       modelLoaded: "Model apa pun yang sedang dimuat",
-      modelOnDevice: "Di perangkat ini",
       modelNote:
         "Jika model ini belum dimuat saat tugas dijalankan, Unsloth akan bertanya terlebih dahulu.",
       modelNoteAllowed:
         "Memuat model ini hanya saat Anda tidak menggunakan Unsloth, lalu mengembalikan model yang sebelumnya Anda gunakan.",
-      modelEmpty:
-        "Unduh model di Hub model atau tambahkan koneksi untuk memilih model lain.",
       modelMissing: "{model} (tidak ada di perangkat ini)",
       modelIncompatible: "{model} (tidak mendukung keluaran teks)",
+      modelAdapter: "{model} adalah adaptor. Pilih model tempat Anda menggabungkan atau mengekspornya.",
       allowLoad: "Beralih otomatis saat saya tidak ada",
       allowLoadHint:
         "Saat tugas ini jatuh tempo dan Anda belum menggunakan Unsloth selama 5 menit, Unsloth memuat model ini tanpa bertanya, menjalankan tugas, lalu beralih kembali ke model yang sebelumnya Anda gunakan. Jika Anda sedang menggunakan Unsloth atau melatih model pada saat itu, proses dilewati dan model Anda tidak diubah. Jika nonaktif, Unsloth bertanya sebelum memuat.",

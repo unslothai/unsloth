@@ -4310,7 +4310,8 @@ export const ko = {
       reasonInvalidHubId:
         "유효한 Hugging Face 모델 ID를 입력하세요. 형식은 repo 또는 owner/repo이며, 마침표나 하이픈을 연속으로 쓸 수 없고 .git 접미사를 붙일 수 없습니다(각 부분 최대 96자).",
       reasonEmptyId: "모델 ID 또는 로컬 모델 경로를 입력하세요.",
-      reasonGguf: "GGUF 모델은 학습에 사용할 수 없습니다.",
+      reasonGguf: "이 기기에 이미 다운로드된 GGUF만 학습할 수 있습니다. 먼저 채팅에서 다운로드하세요.",
+      reasonGgufNeedsLora: "GGUF로 학습하면 GGUF 자체 가중치 위에서 LoRA를 학습합니다. 학습 방법으로 LoRA를 선택하세요.",
       reasonAdapter:
         "어댑터 출력은 기본 학습 모델로 사용할 수 없습니다.",
       reasonNotTrainable: "기기에 있는 이 모델은 학습할 수 없습니다.",
@@ -4622,7 +4623,7 @@ export const ko = {
       memory: "메모리",
       optimizer: "옵티마이저",
       optimizerTooltip:
-        "최적화 알고리즘입니다. 8비트 변형은 메모리 사용량을 줄입니다. 비전 모델에는 Fused가 권장됩니다.",
+        "최적화 알고리즘입니다. 8비트 변형은 메모리 사용량을 줄입니다. 비전 모델에는 Fused가 권장됩니다. Lion과 AdEMAMix는 보통 AdamW보다 낮은 학습률이 필요합니다.",
       optimizerTooltipMlx:
         "최적화 알고리즘입니다. 기본값은 AdamW입니다. Lion은 메모리를 적게 사용하지만 일반적으로 더 낮은 학습률이 필요합니다.",
       lrScheduler: "LR 스케줄러",
@@ -4631,10 +4632,18 @@ export const ko = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4670,6 +4679,9 @@ export const ko = {
       offloadLayersTooltip: "디코더 레이어를 시스템 RAM에 두고 각 레이어를 실행 직전에 GPU로 전송해, VRAM보다 큰 모델을 LoRA로 학습합니다. 자동은 필요한 만큼만, 숫자는 정확히 그만큼 오프로드합니다. 그래디언트 체크포인팅이 필요합니다.",
       offloadOff: "끄기",
       offloadAuto: "자동",
+      ggufInt8Base: "GGUF int8 베이스",
+      ggufInt8BaseTooltip: "GGUF 파일에서 LoRA: 고정된 베이스 가중치를 int8로 실행해 학습을 빠르게 합니다. 가중치당 약 1바이트의 VRAM을 추가로 사용합니다. 자동은 더 빠르게 측정되었고 복사본이 여유 VRAM에 들어가는 경우 켭니다.",
+      ggufInt8On: "켜기",
       offloadCount: "개수",
       offloadVramBudget: "VRAM 예산 (GiB)",
       offloadVramBudgetTooltip: "이 학습이 쓸 수 있는 최대 VRAM입니다. 자동은 그 안에 맞도록 레이어를 오프로드하고, 두 학습이 카드 하나를 나눠 쓸 수 있습니다. 비우면 카드 전체를 씁니다.",
@@ -4747,6 +4759,8 @@ export const ko = {
         learningRatePositive: "0보다 큰 학습률을 입력하세요.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        cptLoraTargetRequired:
+          "q_proj 같은 프로젝션 모듈을 하나 이상 선택하세요. embed_tokens와 lm_head는 LoRA와 함께 학습되며 단독으로는 학습되지 않습니다.",
         decisionColumnsMissing:
           "판단 모델에는 state, questions, gold(또는 answers) 열이 필요합니다. 누락된 열: {columns}",
         decisionOwnerOnly:
@@ -5242,12 +5256,11 @@ export const ko = {
       projectNone: "없음",
       model: "모델",
       modelLoaded: "로드되어 있는 모델",
-      modelOnDevice: "이 기기",
       modelNote: "작업 실행 시 이 모델이 로드되어 있지 않으면 먼저 묻습니다.",
       modelNoteAllowed: "Unsloth를 사용하지 않는 동안에만 이 모델로 전환하고, 끝나면 원래 모델로 돌아갑니다.",
-      modelEmpty: "다른 모델을 고르려면 Model Hub에서 모델을 다운로드하거나 연결을 추가하세요.",
       modelMissing: "{model} (이 기기에 없음)",
       modelIncompatible: "{model} (텍스트 출력 미지원)",
+      modelAdapter: "{model}은(는) 어댑터입니다. 병합하거나 내보낸 모델을 선택하세요.",
       allowLoad: "자리를 비우면 자동으로 전환",
       allowLoadHint:
         "이 작업 시간이 되었고 5분 동안 Unsloth를 사용하지 않았다면, 묻지 않고 이 모델을 로드해 작업을 실행한 뒤 원래 모델로 되돌립니다. 그때 Unsloth를 사용 중이거나 학습 중이면 실행을 건너뛰고 모델은 그대로 둡니다. 끄면 로드하기 전에 Unsloth가 묻습니다.",

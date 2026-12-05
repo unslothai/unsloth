@@ -1,0 +1,1851 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+import math
+import os
+import sys
+import zlib
+
+import torch
+
+__all__ = [
+    "UnslothMuon",
+    "muon_param_groups",
+    "zeropower_via_newtonschulz",
+]
+
+DEFAULT_NS_COEFFICIENTS = (3.4445, -4.7750, 2.0315)
+DEFAULT_NS_STEPS = 5
+DEFAULT_EPS = 1e-7
+_ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "spectral_unclamped")
+_MAX_STACK_BYTES = 128 << 20
+
+
+def _adjust_lr(lr, adjust_lr_fn, shape):
+    A, B = shape[-2:]
+    if adjust_lr_fn is None or adjust_lr_fn == "original":
+        ratio = math.sqrt(max(1, A / B))
+    elif adjust_lr_fn == "match_rms_adamw":
+        ratio = 0.2 * math.sqrt(max(A, B))
+    elif adjust_lr_fn == "spectral_unclamped":
+        ratio = math.sqrt(A / B)
+    else:
+        ratio = 1.0
+    return lr * ratio
+
+
+# CPU float32 Gram-space Newton-Schulz: X_k = Q_k X_0 with Q_k a polynomial in X_0 X_0^T, so steps run on m x m
+# matrices; fewer FLOPs than the direct form at n / m >= 1.5. UNSLOTH_CPU_MUON_GRAM_NS=0 restores the direct form.
+_GRAM_MIN_ASPECT = 1.5
+
+
+def _use_gram_ns(Y, dtype):
+    # Plain tensors only: on a Partial DTensor Gram, the in-place diagonal add would be summed across ranks.
+    if (
+        type(Y) is not torch.Tensor
+        or Y.device.type != "cpu"
+        or dtype != torch.float32
+        or Y.dtype != torch.float32
+    ):
+        return False
+    m, n = Y.shape[-2:]
+    if min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
+        return False
+    return os.environ.get("UNSLOTH_CPU_MUON_GRAM_NS", "1") != "0"
+
+
+_GRAM_RESTART_STEPS = 5
+
+
+def _gram_newton_schulz(Y, ns_coefficients, ns_steps):
+    """Y: (..., m, n) with m <= n, already normalized. Returns the ns_steps Newton-Schulz iterate."""
+    # Restart: roundoff negative eigenvalues of A grow ~a^2 per step (low-rank gradients hit inf by step 10).
+    for start in range(0, ns_steps, _GRAM_RESTART_STEPS):
+        Y = _gram_ns_block(Y, ns_coefficients, min(_GRAM_RESTART_STEPS, ns_steps - start))
+    return Y
+
+
+def _gram_ns_block(Y, ns_coefficients, ns_steps):
+    a, b, c = ns_coefficients
+    A = Y @ Y.mT
+    Q = None
+    for k in range(ns_steps):
+        P = (
+            torch.baddbmm(A, A, A, beta = b, alpha = c)
+            if A.ndim == 3
+            else torch.addmm(A, A, A, beta = b, alpha = c)
+        )
+        P.diagonal(dim1 = -2, dim2 = -1).add_(a)
+        Q = P if Q is None else P @ Q
+        if k + 1 < ns_steps:
+            A = P @ (P @ A)
+    return Q @ Y
+
+
+class _fp16_accumulation:
+    def __init__(self, enabled):
+        matmul = torch.backends.cuda.matmul
+        self.enabled = enabled and hasattr(matmul, "allow_fp16_accumulation")
+
+    def __enter__(self):
+        if self.enabled:
+            self.restore = torch.backends.cuda.matmul.allow_fp16_accumulation
+            torch.backends.cuda.matmul.allow_fp16_accumulation = True
+
+    def __exit__(self, *exc):
+        if self.enabled:
+            torch.backends.cuda.matmul.allow_fp16_accumulation = self.restore
+
+
+# Half-Gram Newton-Schulz only on cards (by name) and bf16 short sides where it measured faster than cuBLAS; smaller
+# matrices were slower (A100 1024 rows 0.47x). UNSLOTH_MUON_HALF_GRAM=0 off, =force any CUDA card.
+_HALF_GRAM_MIN_ROWS = (("A100", 2048), ("L4", 2048))
+_HALF_GRAM_ENV = "UNSLOTH_MUON_HALF_GRAM"
+_HALF_GRAM_CALLS = {"triton": 0}
+_HALF_GRAM_BROKEN = []
+_HALF_GRAM_ROWS_BY_DEVICE = {}
+
+
+def _half_gram_kernel():
+    if _HALF_GRAM_BROKEN:
+        return None
+    try:
+        if __package__:
+            from . import muon_half_gram
+        else:  # loaded by path (tests): the sibling file by path too
+            import importlib.util
+            import sys
+
+            muon_half_gram = sys.modules.get("_unsloth_muon_half_gram")
+            if muon_half_gram is None:
+                path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "muon_half_gram.py")
+                spec = importlib.util.spec_from_file_location("_unsloth_muon_half_gram", path)
+                muon_half_gram = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(muon_half_gram)
+                sys.modules["_unsloth_muon_half_gram"] = muon_half_gram
+    except Exception as exc:  # no Triton: cuBLAS
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        return None
+    return muon_half_gram
+
+
+def _half_gram_rows(device):
+    """Smallest short side that takes the half-Gram on this card, or None (cuBLAS)."""
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    if index not in _HALF_GRAM_ROWS_BY_DEVICE:
+        words = torch.cuda.get_device_name(index).replace("-", " ").split()
+        _HALF_GRAM_ROWS_BY_DEVICE[index] = next(
+            (r for name, r in _HALF_GRAM_MIN_ROWS if name in words), None
+        )
+    return _HALF_GRAM_ROWS_BY_DEVICE[index]
+
+
+def _modes_active():
+    for name in ("_len_torch_function_stack", "_len_torch_dispatch_stack"):
+        length = getattr(torch._C, name, None)
+        if length is not None and length() > 0:
+            return True
+    return False
+
+
+def _on_cuda(Y):
+    return Y.device.type == "cuda"
+
+
+def _capturing(device):
+    with torch.cuda.device(device):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def _use_half_gram(Y, dtype):
+    """Y: wide (stack of) matrices. Untraceable checks come after _compiling(): no graph break."""
+    if dtype != torch.bfloat16 or _compiling():
+        return False
+    mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
+    if mode in ("0", "false", "no", "off"):
+        return False
+    # Raw Triton: plain CUDA tensors only, no torch function / dispatch modes, no autograd.
+    if type(Y) is not torch.Tensor or Y.dtype != torch.bfloat16 or not _on_cuda(Y):
+        return False
+    if (
+        torch.version.hip is not None
+        or _modes_active()
+        or (torch.is_grad_enabled() and Y.requires_grad)
+    ):
+        return False
+    if _capturing(Y.device):
+        return False  # autotuning cannot run inside a CUDA graph capture: cuBLAS there
+    if mode != "force":
+        rows = _half_gram_rows(Y.device)
+        if rows is None or Y.size(-2) < rows:
+            return False
+    return _half_gram_kernel() is not None
+
+
+def _half_gram_ns(box, ns_coefficients, ns_steps):
+    """None (box[0] handed back, kernel off for this process) if it cannot compile or launch; OOM propagates."""
+    try:
+        out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception as exc:
+        if not box:
+            raise  # failed after the first Gram: the input is gone, so no cuBLAS retry
+        _HALF_GRAM_BROKEN.append(repr(exc))
+        print(f"Unsloth: Muon half-Gram kernel failed ({exc!r}); using cuBLAS from now on.")
+        return None
+    _HALF_GRAM_CALLS["triton"] += 1
+    return out
+
+
+def _zeropower_2d(
+    grad,
+    ns_coefficients,
+    ns_steps,
+    eps,
+    dtype = torch.bfloat16,
+    fp16_accumulate = False,
+    owned = False,
+):
+    a, b, c = ns_coefficients
+    tall = grad.size(0) > grad.size(1)
+    if dtype == torch.float16:
+        # Normalize in float32 first: small momenta would flush to zero in float16.
+        ortho_grad = grad.float()
+        ortho_grad = (ortho_grad / ortho_grad.norm().clamp(min = eps)).half()
+        if tall:
+            ortho_grad = ortho_grad.T
+    else:
+        ortho_grad = grad.to(dtype)
+        if ortho_grad is grad and not owned:
+            # Clone: in-place normalize would rescale the momentum buffer (nesterov off).
+            ortho_grad = ortho_grad.clone()
+        if tall:
+            ortho_grad = ortho_grad.T
+        ortho_grad.div_(ortho_grad.norm().clamp(min = eps))
+        if _use_half_gram(ortho_grad, dtype):
+            box = [ortho_grad[None]]
+            del ortho_grad
+            out = _half_gram_ns(box, ns_coefficients, ns_steps)
+            if out is not None:
+                return out[0].T if tall else out[0]
+            ortho_grad = box.pop()[0]
+    if ns_steps > 0 and _use_gram_ns(ortho_grad, dtype):
+        ortho_grad = _gram_newton_schulz(ortho_grad, ns_coefficients, ns_steps)
+        return ortho_grad.T if tall else ortho_grad
+    with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
+        for _ in range(ns_steps):
+            gram_matrix = ortho_grad @ ortho_grad.T
+            gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
+            ortho_grad = torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a)
+    if tall:
+        ortho_grad = ortho_grad.T
+    return ortho_grad
+
+
+def zeropower_via_newtonschulz(
+    X,
+    ns_coefficients,
+    ns_steps,
+    eps,
+    dtype = torch.bfloat16,
+    fp16_accumulate = False,
+):
+    if ns_steps >= 100:
+        raise ValueError("Number of steps must be less than 100 for computational efficiency")
+    if X.ndim not in (2, 3):
+        raise ValueError("Muon orthogonalizes 2-D matrices or 3-D stacks of matrices")
+    if X.ndim == 2:
+        return _zeropower_2d(X, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate)
+    if X.size(0) == 1:
+        return _zeropower_2d(
+            X[0], ns_coefficients, ns_steps, eps, dtype, fp16_accumulate
+        ).unsqueeze(0)
+    return _zeropower_stack(
+        [X], ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned = False
+    )
+
+
+def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned):
+    # owned: holder holds the only reference to a scratch stack, so normalize it in place and free it early.
+    X = holder.pop()
+    a, b, c = ns_coefficients
+    transpose = X.size(-2) > X.size(-1)
+    Y = X.float() if dtype == torch.float16 else X.to(dtype)
+    own = owned and Y is X
+    del X
+    norm = torch.linalg.vector_norm(Y, dim = (-2, -1), keepdim = True).clamp(min = eps)
+    Y = Y.div_(norm) if own else Y / norm
+    del norm
+    if dtype == torch.float16:
+        Y = Y.half()
+    if transpose:
+        Y = Y.mT
+    if _use_half_gram(Y, dtype):
+        box = [Y]
+        del Y
+        out = _half_gram_ns(box, ns_coefficients, ns_steps)
+        if out is not None:
+            return out.mT if transpose else out
+        Y = box.pop()
+    if ns_steps > 0 and _use_gram_ns(Y, dtype):
+        Y = _gram_newton_schulz(Y, ns_coefficients, ns_steps)
+        return Y.mT if transpose else Y
+    with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
+        for _ in range(ns_steps):
+            A = torch.bmm(Y, Y.mT)
+            B = torch.baddbmm(A, A, A, beta = b, alpha = c)
+            del A
+            Y = torch.baddbmm(Y, B, Y, beta = a)
+            del B
+    if transpose:
+        Y = Y.mT
+    return Y
+
+
+def _orthogonalize_owned(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate):
+    if holder[0].size(0) == 1:
+        return _zeropower_2d(
+            holder.pop()[0], ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned = True
+        ).unsqueeze(0)
+    return _zeropower_stack(
+        holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumulate, owned = True
+    )
+
+
+_BIG_MATRIX_NUMEL = 1 << 20
+
+
+# Under 80 SMs (L4: 58) batched Newton-Schulz of big matrices was slower than per matrix.
+_SMALL_GPU_SMS = 80
+_SMALL_GPU_STACK_BYTES = 8 << 20
+_STACK_BYTES = {}
+
+
+def _stack_bytes(device):
+    key = str(device)
+    if key not in _STACK_BYTES:
+        cap = _MAX_STACK_BYTES
+        if device.type == "cuda":
+            try:
+                sms = torch.cuda.get_device_properties(device).multi_processor_count
+                if sms < _SMALL_GPU_SMS:
+                    cap = min(cap, _SMALL_GPU_STACK_BYTES)
+            except Exception:
+                pass
+        _STACK_BYTES[key] = cap
+    return min(_STACK_BYTES[key], _MAX_STACK_BYTES)
+
+
+def _chunk_layout(grads, ns_dtype):
+    out, buckets = [], {}
+    for i, g in enumerate(grads):
+        # Not dict.setdefault: torch 2.4 Dynamo graph-breaks on it.
+        bucket = (g.device, tuple(g.shape[-2:]))
+        if bucket not in buckets:
+            buckets[bucket] = []
+        buckets[bucket].append(i)
+    for (device, (m, n)), members in buckets.items():
+        dtype = _ns_dtype(device, ns_dtype)
+        stack_dtype = torch.float32 if dtype == torch.float16 else dtype
+        itemsize = torch.empty((), dtype = stack_dtype).element_size()
+        per_stack = max(1, _stack_bytes(device) // max(1, m * n * itemsize))
+        if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
+            per_stack = 1
+        pieces = []
+        for i in members:
+            g = grads[i]
+            if g.ndim == 3 and g.size(0) > per_stack:
+                for e in range(0, g.size(0), per_stack):
+                    pieces.append((i, e, min(per_stack, g.size(0) - e)))
+            else:
+                pieces.append((i, None, g.numel() // (m * n)))
+        start = 0
+        while start < len(pieces):
+            chunk, count = [], 0
+            while start < len(pieces):
+                k = pieces[start][2]
+                if chunk and count + k > per_stack:
+                    break
+                chunk.append(pieces[start])
+                count += k
+                start += 1
+            out.append((chunk, count, m, n, device, dtype, stack_dtype))
+    return out
+
+
+def _per_matrix_device(device):
+    return (
+        device.type == "cuda"
+        and torch.version.hip is None
+        and torch.cuda.get_device_capability(device)[0] < 8
+    )
+
+
+_CPU_BF16_MATMUL = None
+
+
+def _detect_cpu_bf16_matmul():
+    import platform
+    import sys
+
+    machine = platform.machine().lower()
+    if machine in ("aarch64", "arm64"):
+        # Windows / macOS on Arm stay float32: their bfloat16 CPU matmuls ran 15x to 60x slower.
+        if not sys.platform.startswith("linux"):
+            return False
+        try:
+            with open("/proc/cpuinfo") as f:
+                return any(line.startswith("Features") and "bf16" in line.split() for line in f)
+        except OSError:
+            return False
+    try:
+        return bool(torch.cpu._is_amx_tile_supported())
+    except Exception:
+        return False
+
+
+def _cpu_bf16_matmul():
+    # bfloat16 only where CPU bfloat16 GEMMs beat float32 (AMX, Linux Arm BF16). UNSLOTH_CPU_MUON_BF16_NS=1 / 0 forces it.
+    global _CPU_BF16_MATMUL
+    flag = os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "")
+    if flag in ("0", "1"):
+        return flag == "1"
+    if _CPU_BF16_MATMUL is None:
+        if _compiling():
+            return False  # detection is untraceable; UnslothMuon.__init__ caches it eagerly
+        _CPU_BF16_MATMUL = _detect_cpu_bf16_matmul()
+    return _CPU_BF16_MATMUL
+
+
+def _ns_dtype(device, ns_dtype):
+    if ns_dtype is not None:
+        return ns_dtype
+    if device.type == "cpu":
+        return torch.bfloat16 if _cpu_bf16_matmul() else torch.float32
+    if (
+        device.type == "cuda"
+        and torch.version.hip is None
+        and torch.cuda.get_device_capability(device)[0] < 8
+    ):
+        return torch.float16
+    return torch.bfloat16
+
+
+def _is_muon_shape(p):
+    return p.ndim in (2, 3)
+
+
+def _embedding_weight_ids(model):
+    ids = set()
+    for owner in (model, getattr(model, "module", None)):
+        if owner is None:
+            continue
+        for getter in ("get_input_embeddings", "get_output_embeddings"):
+            try:
+                weight = getattr(getattr(owner, getter)(), "weight", None)
+            except Exception:
+                continue
+            if weight is not None:
+                ids.add(id(weight))
+        weight = getattr(getattr(owner, "lm_head", None), "weight", None)
+        if weight is not None:
+            ids.add(id(weight))
+    return ids
+
+
+_ADAMW_NAME_HINTS = ("embed", "lm_head", "wte", "wpe", "modules_to_save")
+_NORM_TYPES = (
+    torch.nn.LayerNorm,
+    torch.nn.GroupNorm,
+    torch.nn.modules.batchnorm._NormBase,
+    getattr(torch.nn, "RMSNorm", torch.nn.LayerNorm),
+)
+
+
+def _is_norm(module):
+    return isinstance(module, _NORM_TYPES) or "norm" in type(module).__name__.lower()
+
+
+def _adamw_only_ids(model, legacy = False):
+    # legacy: routing from before norms and biases moved to AdamW, for old checkpoints.
+    ids = set(_embedding_weight_ids(model))
+    for module in model.modules():
+        if isinstance(module, torch.nn.Embedding) or (not legacy and _is_norm(module)):
+            ids.update(id(p) for p in module.parameters(recurse = False))
+    for name, p in model.named_parameters():
+        lowered = name.lower()
+        if any(hint in lowered for hint in _ADAMW_NAME_HINTS) or (
+            not legacy and lowered.endswith("bias")
+        ):
+            ids.add(id(p))
+    return ids
+
+
+class _AdamwIds(frozenset):
+    legacy = None
+
+
+def muon_param_groups(
+    model,
+    weight_decay = 0.0,
+    decay_parameter_names = None,
+    adamw_param_ids = (),
+):
+    adamw_ids = set(adamw_param_ids) | _adamw_only_ids(model)
+    if decay_parameter_names is not None:
+        decay_parameter_names = set(decay_parameter_names)
+    buckets = {}
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        muon = _is_muon_shape(p) and id(p) not in adamw_ids
+        decay = decay_parameter_names is None or name in decay_parameter_names
+        buckets.setdefault((muon, decay), []).append(p)
+    groups = []
+    for (muon, decay), params in sorted(
+        buckets.items(), key = lambda kv: (not kv[0][0], not kv[0][1])
+    ):
+        groups.append(
+            {
+                "params": params,
+                "use_muon": muon,
+                "weight_decay": weight_decay if decay else 0.0,
+            }
+        )
+    return groups
+
+
+class UnslothMuon(torch.optim.Optimizer):
+    _unsloth_muon_sr = True
+
+    def __init__(
+        self,
+        params,
+        lr = 1e-3,
+        weight_decay = 0.1,
+        momentum = 0.95,
+        nesterov = True,
+        ns_coefficients = DEFAULT_NS_COEFFICIENTS,
+        eps = DEFAULT_EPS,
+        ns_steps = DEFAULT_NS_STEPS,
+        adjust_lr_fn = "match_rms_adamw",
+        adamw_betas = (0.9, 0.999),
+        adamw_eps = 1e-8,
+        adamw_lr = None,
+        adamw_param_ids = (),
+        batched = True,
+        ns_dtype = None,
+        ns_fp16_accumulate = False,
+        require_muon = False,
+        distributed_ns = False,
+        process_group = None,
+        momentum_8bit = False,
+    ):
+        if isinstance(lr, torch.Tensor) and lr.numel() != 1:
+            raise ValueError("Tensor lr must be 1-element")
+        if not 0.0 <= lr:
+            raise ValueError(f"Learning rate should be >= 0 but is: {lr}")
+        if not 0.0 <= momentum:
+            raise ValueError(f"momentum should be >= 0 but is: {momentum}")
+        if not 0.0 <= weight_decay:
+            raise ValueError(f"weight decay should be >= 0 but is: {weight_decay}")
+        if adjust_lr_fn not in _ADJUST_LR_FNS:
+            raise ValueError(f"Adjust learning rate function {adjust_lr_fn} is not supported")
+        if len(ns_coefficients) != 3:
+            raise ValueError("Coefficients must be a tuple of exactly 3 values")
+        if ns_steps >= 100:
+            raise ValueError("Number of steps must be less than 100 for computational efficiency")
+        self.batched = batched
+        self.ns_dtype = ns_dtype
+        if ns_dtype is None:
+            _cpu_bf16_matmul()
+        self.ns_fp16_accumulate = ns_fp16_accumulate
+        self.distributed_ns = bool(distributed_ns)
+        self.process_group = process_group
+        self.momentum_8bit = bool(momentum_8bit)
+        self._ns_replicated = {}
+        muon_defaults = {
+            "momentum": momentum,
+            "nesterov": nesterov,
+            "ns_coefficients": tuple(ns_coefficients),
+            "eps": eps,
+            "ns_steps": ns_steps,
+            "adjust_lr_fn": adjust_lr_fn,
+        }
+        adamw_defaults = {
+            "betas": tuple(adamw_betas),
+            "eps": adamw_eps,
+            "amsgrad": False,
+            "maximize": False,
+        }
+        if adamw_lr is not None:
+            adamw_defaults["lr"] = adamw_lr
+        adamw_ids = set(adamw_param_ids)
+        legacy_ids = getattr(adamw_param_ids, "legacy", None)
+        legacy_layout = []
+        self._route_defaults = {True: dict(muon_defaults), False: dict(adamw_defaults)}
+        self._adamw_ids = adamw_ids
+
+        if isinstance(params, torch.Tensor):
+            raise TypeError(
+                "params argument given to the optimizer should be an iterable of Tensors or dicts"
+            )
+        params = list(params)
+        if params and not isinstance(params[0], dict):
+            params = [{"params": params}]
+        groups = []
+        for group in params:
+            group = dict(group)
+            members = group.pop("params")
+            members = [members] if isinstance(members, torch.Tensor) else list(members)
+            if "use_muon" in group:
+                split = {bool(group.pop("use_muon")): members}
+                legacy_split = split
+            else:
+                split = {True: [], False: []}
+                legacy_split = {True: [], False: []}
+                for p in members:
+                    split[_is_muon_shape(p) and id(p) not in adamw_ids].append(p)
+                    old = legacy_ids if legacy_ids is not None else adamw_ids
+                    legacy_split[_is_muon_shape(p) and id(p) not in old].append(p)
+            legacy_layout += [(m, legacy_split[m]) for m in (True, False) if legacy_split.get(m)]
+            for use_muon in (True, False):
+                members = split.get(use_muon)
+                if not members:
+                    continue
+                routed = dict(muon_defaults if use_muon else adamw_defaults)
+                routed.update(group)
+                if use_muon:
+                    bad = [tuple(p.shape) for p in members if not _is_muon_shape(p)]
+                    if bad:
+                        raise ValueError(
+                            f"Unsloth: Muon takes 2-D matrices and 3-D stacks of matrices, got shapes {bad[:4]}. "
+                            "Put these parameters in a group with use_muon = False (AdamW)."
+                        )
+                routed["use_muon"] = use_muon
+                routed["params"] = members
+                groups.append(routed)
+        if not groups:
+            raise ValueError("optimizer got an empty parameter list")
+        if require_muon and not any(group["use_muon"] for group in groups):
+            raise ValueError(
+                "Unsloth: optim = 'muon' found no trainable 2-D or 3-D hidden weight, so every parameter "
+                "would train with AdamW. Under FSDP1 parameters arrive flattened; train on one GPU or with "
+                "DDP, or pick another optim."
+            )
+        defaults = {"lr": lr, "weight_decay": weight_decay}
+        super().__init__(groups, defaults)
+        layout = [len(m) for _, m in legacy_layout]
+        self._legacy_layout = (
+            legacy_layout if layout != [len(g["params"]) for g in groups] else None
+        )
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        self.__dict__.setdefault("batched", True)
+        self.__dict__.setdefault("ns_dtype", None)
+        self.__dict__.setdefault("ns_fp16_accumulate", False)
+        self.__dict__.setdefault("distributed_ns", False)
+        self.__dict__.setdefault("momentum_8bit", False)
+        self.__dict__.setdefault("process_group", None)
+        self.__dict__.setdefault("_ns_replicated", {})
+        self.__dict__.setdefault("_adamw_ids", set())
+        self.__dict__.setdefault("_route_defaults", _default_routes())
+        self.__dict__.setdefault("_legacy_layout", None)
+
+    def add_param_group(self, param_group):
+        routes = self.__dict__.get("_route_defaults")
+        if routes is None or "use_muon" in param_group:
+            if routes is not None:
+                param_group = dict(param_group)
+                for key, value in routes[bool(param_group["use_muon"])].items():
+                    param_group.setdefault(key, value)
+            super().add_param_group(param_group)
+            members = param_group["params"]
+            self._track_rounding([members] if isinstance(members, torch.Tensor) else members)
+            return
+        group = dict(param_group)
+        members = group.pop("params")
+        members = [members] if isinstance(members, torch.Tensor) else list(members)
+        adamw_ids = self.__dict__.get("_adamw_ids", set())
+        split = {True: [], False: []}
+        for p in members:
+            split[_is_muon_shape(p) and id(p) not in adamw_ids].append(p)
+        for use_muon in (True, False):
+            if split[use_muon]:
+                super().add_param_group(
+                    {**routes[use_muon], **group, "params": split[use_muon], "use_muon": use_muon}
+                )
+        self._track_rounding(members)
+
+    def _track_rounding(self, params):
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        if sr is not None:
+            sr.track(params)
+
+    def load_state_dict(self, state_dict):
+        """Keep each group's route: torch replaces groups with saved ones, which may lack use_muon."""
+        saved = [len(g["params"]) for g in state_dict["param_groups"]]
+        legacy = self.__dict__.get("_legacy_layout")
+        if (
+            legacy
+            and saved != [len(g["params"]) for g in self.param_groups]
+            and saved == [len(m) for _, m in legacy]
+        ):
+            return self._load_legacy(state_dict, legacy)
+        self._load(state_dict)
+
+    def _load_legacy(self, state_dict, legacy):
+        current = self.param_groups
+        owner = {id(p): g for g in current for p in g["params"]}
+        self.param_groups = []
+        for use_muon, members in legacy:
+            base = next(
+                (owner[id(p)] for p in members if owner[id(p)]["use_muon"] == use_muon),
+                owner[id(members[0])],
+            )
+            group = {k: v for k, v in base.items() if k != "params"}
+            for key, value in self._route_defaults[use_muon].items():
+                group.setdefault(key, value)
+            self.param_groups.append({**group, "use_muon": use_muon, "params": list(members)})
+        self._load(state_dict)
+        where = {id(p): g for g in self.param_groups for p in g["params"]}
+        rebuilt = []
+        for g in current:
+            src = next(
+                (where[id(p)] for p in g["params"] if where[id(p)]["use_muon"] == g["use_muon"]),
+                where[id(g["params"][0])],
+            )
+            new = {k: v for k, v in src.items() if k != "params"}
+            if src["use_muon"] != g["use_muon"]:
+                for key in self._route_defaults[src["use_muon"]]:
+                    new.pop(key, None)
+                new.update({k: g[k] for k in self._route_defaults[g["use_muon"]] if k in g})
+            new["use_muon"], new["params"] = g["use_muon"], g["params"]
+            rebuilt.append(new)
+            for p in g["params"]:
+                if where[id(p)]["use_muon"] != g["use_muon"]:
+                    self.state.pop(p, None)
+        self.param_groups = rebuilt
+
+    def _load(self, state_dict):
+        routes = [group.get("use_muon", False) for group in self.param_groups]
+        # torch would widen the int8 codes to the weight dtype, so they are trimmed from its load (hooks run around it).
+        names = ("_optimizer_load_state_dict_pre_hooks", "_optimizer_load_state_dict_post_hooks")
+        hooks = {name: self.__dict__.get(name) for name in names}
+        state_dict = state_dict.copy()
+        for hook in list((hooks[names[0]] or {}).values()):
+            result = hook(self, state_dict)
+            if result is not None:
+                state_dict = result
+        saved_ids = [i for group in state_dict["param_groups"] for i in group["params"]]
+        ids = set(saved_ids)
+        trimmed = dict(state_dict)
+        trimmed["state"] = {
+            i: {k: v for k, v in s.items() if k not in _Q8_KEYS}
+            if i in ids and isinstance(s, dict)
+            else s
+            for i, s in state_dict["state"].items()
+        }
+        for name, found in hooks.items():
+            if found:
+                setattr(self, name, type(found)())
+        try:
+            super().load_state_dict(trimmed)
+        finally:
+            for name, found in hooks.items():
+                if found:
+                    setattr(self, name, found)
+        # torch casts moments to the weight dtype; CPU SR weights take the saved float32 ones back (bf16 freezes).
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        params = [p for group in self.param_groups for p in group["params"]]
+        for i, p in zip(saved_ids, params):
+            if sr is None or not sr.covers(p) or p.device.type != "cpu":
+                continue
+            saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
+            for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                value = saved.get(key)
+                if (
+                    torch.is_tensor(value)
+                    and value.dtype == torch.float32
+                    and torch.is_tensor(state.get(key))
+                    and state[key].dtype != torch.float32
+                    and value.shape == state[key].shape
+                ):
+                    state[key] = value.to(state[key].device, copy = True)
+        for i, p in zip(saved_ids, params):
+            saved, state = state_dict["state"].get(i, {}), self.state.get(p, {})
+            for key in _Q8_KEYS:
+                value = saved.get(key)
+                if torch.is_tensor(value):
+                    state = self.state[p]
+                    # Via torch's state policy (offload may move it); a saved-dtype stand-in keeps codes int8.
+                    policy = torch.optim.Optimizer._process_value_according_to_param_policy
+                    stand_in = torch.empty(0, dtype = value.dtype, device = p.device)
+                    out = policy(stand_in, value.clone(), i, state_dict["param_groups"], key)
+                    if out.dtype != value.dtype:
+                        out = value.to(device = out.device, dtype = value.dtype)
+                    state[key] = out
+        defaults = self.__dict__.get("_route_defaults") or _default_routes()
+        for group, use_muon in zip(self.param_groups, routes):
+            use_muon = bool(group.setdefault("use_muon", use_muon))
+            for key, value in defaults[use_muon].items():
+                group.setdefault(key, value)
+        for hook in list((hooks[names[1]] or {}).values()):
+            hook(self)
+
+    @torch.no_grad()
+    def step(self, closure = None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        for group in self.param_groups:
+            if group.get("use_muon", False):
+                self._muon_group(group)
+            else:
+                self._adamw_group(group)
+        return loss
+
+    def _muon_group(self, group):
+        params, grads, bufs = [], [], []
+        eight = self.__dict__.get("momentum_8bit", False)
+        for p in group["params"]:
+            if p.grad is None:
+                continue
+            if torch.is_complex(p):
+                raise RuntimeError("Muon does not support complex parameters")
+            if p.grad.is_sparse:
+                raise RuntimeError("Muon does not support sparse gradients")
+            state = self.state[p]
+            if eight:
+                buf = _q8_momentum(self, state, p)
+            else:
+                if "momentum_buffer" not in state:
+                    state["momentum_buffer"] = _full_momentum(state, p.grad)
+                buf = state["momentum_buffer"]
+            params.append(p)
+            grads.append(p.grad)
+            bufs.append(buf)
+        if not params:
+            # Still join the layout gather with no params, or peers hang.
+            self._ns_group([], [])
+            return
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        sr_steps = {}
+        if sr is not None and sr.active():
+            for p in params:
+                if sr.covers(p):
+                    sr_steps[id(p)] = sr.count_step(self, p)
+        lr = group["lr"]
+        lr = lr.item() if isinstance(lr, torch.Tensor) else lr
+        weight_decay = group["weight_decay"]
+        decay = 1 - lr * weight_decay if weight_decay != 0 and lr != 0 else 1.0
+        momentum = group["momentum"]
+        nesterov = group["nesterov"]
+        coefficients = group["ns_coefficients"]
+        ns_steps = group["ns_steps"]
+        eps = group["eps"]
+        adjust_lr_fn = group["adjust_lr_fn"]
+
+        fp16_acc = self.ns_fp16_accumulate
+        if not sr_steps and not eight and self._graph_step(group, params, grads, bufs, lr):
+            return
+        held = [t for b in bufs for t in b[:2]] if eight else bufs
+        if not self.batched or not _foreach_ok(params + grads + held):
+            self._ns_group([], [])
+            for p, g, buf in zip(params, grads, bufs):
+                if eight:
+                    if not _foreach_ok([p, g]):
+                        raise RuntimeError(
+                            "Unsloth: Muon 8-bit momentum takes whole matrices; sharded (DTensor) weights are not supported."
+                        )
+                    update = _q8_update(g, buf, momentum, nesterov)
+                else:
+                    buf.lerp_(g, 1 - momentum)
+                    update = g.lerp(buf, momentum) if nesterov else buf
+                dtype = _ns_dtype(update.device, self.ns_dtype)
+                if update.ndim == 2:
+                    update = _zeropower_2d(update, coefficients, ns_steps, eps, dtype, fp16_acc)
+                else:
+                    update = torch.stack(
+                        [
+                            _zeropower_2d(u, coefficients, ns_steps, eps, dtype, fp16_acc)
+                            for u in update.unbind(0)
+                        ]
+                    )
+                alpha = -_adjust_lr(lr, adjust_lr_fn, p.shape)
+                if id(p) in sr_steps:
+                    sr.update_(self, p, p.detach(), update, 0, decay, alpha, sr_steps[id(p)])
+                    continue
+                p.mul_(1 - lr * weight_decay)
+                p.add_(update, alpha = alpha)
+            return
+
+        if not eight:
+            torch._foreach_lerp_(bufs, grads, 1 - momentum)
+
+        chunks = []
+        for layout, count, m, n, device, dtype, stack_dtype in _chunk_layout(grads, self.ns_dtype):
+            alpha = -_adjust_lr(lr, adjust_lr_fn, (m, n))
+            chunk = []
+            for i, e, k in layout:
+                p, g, buf = params[i], grads[i], bufs[i]
+                if e is None:
+                    chunk.append((p, g, buf, p, 0))
+                else:
+                    piece = _q8_slice(buf, e, k) if eight else buf[e : e + k]
+                    chunk.append((p[e : e + k], g[e : e + k], piece, p, e * m * n))
+            chunks.append((chunk, count, m, n, device, dtype, stack_dtype, alpha))
+
+        ns = (coefficients, ns_steps, eps, momentum, nesterov, fp16_acc)
+        apply = (lr, weight_decay, decay, sr, sr_steps)
+        pg = self._ns_group(params, chunks)
+        if pg is not None:
+            return self._ns_owned(chunks, ns, apply, pg)
+        for c in chunks:
+            self._ns_apply(c, self._ns_chunk(c, ns), apply)
+
+    @staticmethod
+    def _ns_chunk(c, ns):
+        chunk, count, m, n, device, dtype, stack_dtype, _ = c
+        coefficients, ns_steps, eps, momentum, nesterov, fp16_acc = ns
+        X = torch.empty((count, m, n), dtype = stack_dtype, device = device)
+        views, offset = [], 0
+        for _, g, *_ in chunk:
+            k = g.numel() // (m * n)
+            views.append(X[offset : offset + k].view(g.shape))
+            offset += k
+        chunk_grads = [g for _, g, *_ in chunk]
+        chunk_bufs = [buf for _, _, buf, *_ in chunk]
+        if isinstance(chunk_bufs[0], _Q8Momentum):
+            for view, g, buf in zip(views, chunk_grads, chunk_bufs):
+                _q8_update(g, buf, momentum, nesterov, out = view)
+        elif not nesterov:
+            torch._foreach_copy_(views, chunk_bufs)
+        elif all(g.dtype == stack_dtype for g in chunk_grads):
+            torch._foreach_copy_(views, chunk_grads)
+            torch._foreach_lerp_(views, chunk_bufs, momentum)
+        else:
+            torch._foreach_copy_(views, torch._foreach_lerp(chunk_grads, chunk_bufs, momentum))
+        holder = [X]
+        del X, views
+        return _orthogonalize_owned(holder, coefficients, ns_steps, eps, dtype, fp16_acc)
+
+    def _ns_apply(self, c, O, apply):
+        chunk, _, m, n, device, _, _, alpha = c
+        lr, weight_decay, decay, sr, sr_steps = apply
+        targets, outs, offset = [], [], 0
+        for p, g, _, owner, start_at in chunk:
+            k = g.numel() // (m * n)
+            out = O[offset : offset + k]
+            out = out[0] if g.ndim == 2 else out
+            offset += k
+            if id(owner) in sr_steps:
+                sr.update_(
+                    self, owner, p.detach(), out, start_at, decay, alpha, sr_steps[id(owner)]
+                )
+            else:
+                targets.append(p)
+                outs.append(out)
+        if not targets:
+            return
+        if weight_decay != 0 and lr != 0:
+            # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
+            factor = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
+            torch._foreach_mul_(targets, factor)
+        torch._foreach_add_(targets, outs, alpha = alpha)
+
+    def _graph_step(self, group, params, grads, bufs, lr):
+        if _compiling() or not self.batched or self.distributed_ns:
+            return False
+        device = params[0].device
+        if device.type != "cuda" or torch.version.hip is not None:
+            return False
+        if self.__dict__.get("_unsloth_state_offloader") is not None or not _graph_enabled():
+            return False
+        if _capturing_on(device) or _cuda_autocast() or not _foreach_ok(params + grads + bufs):
+            return False
+        # float32 weights only: addcmul_ would round the 0-dim lr factor to a half-precision weight dtype.
+        if any(t.device != device for t in grads) or any(p.dtype != torch.float32 for p in params):
+            return False
+        weight_decay = group["weight_decay"]
+        key = (
+            tuple(p.data_ptr() for p in params),
+            tuple(b.data_ptr() for b in bufs),
+            tuple((g.device, g.dtype, g.shape) for g in grads),
+            group["ns_coefficients"],
+            group["ns_steps"],
+            group["eps"],
+            weight_decay != 0,
+            self.ns_dtype,
+            self.ns_fp16_accumulate,
+            _MAX_STACK_BYTES,
+            _WORKSPACE_EPOCH,
+        )
+        plans = self.__dict__.setdefault("_muon_graphs", {})
+        ids = tuple(map(id, params))
+        plan = plans.get(ids)
+        if plan is None or plan.key != key:
+            _drop_plan(plans, ids)
+            while len(plans) >= _GRAPH_MAX_PLANS:
+                _drop_plan(plans, next(iter(plans)))
+            plans[ids] = _GraphPlan(key)
+            return False
+        if plan.failed:
+            return False
+        if plan.graph is None and not plan.build(
+            params, grads, bufs, self.ns_dtype, _retained_bytes(plans)
+        ):
+            return False
+        momentum = group["momentum"]
+        with torch.cuda.device(device):
+            torch._foreach_lerp_(bufs, grads, 1 - momentum)
+            decay = 1 - lr * weight_decay
+            alphas = [-_adjust_lr(lr, group["adjust_lr_fn"], (c[2], c[3])) for c in plan.chunks]
+            plan.set_scalars([decay] + alphas)
+            ns = (
+                group["ns_coefficients"],
+                group["ns_steps"],
+                group["eps"],
+                self.ns_fp16_accumulate,
+            )
+            plan.step(grads, momentum, group["nesterov"], ns, weight_decay != 0)
+        _bump_versions(params)
+        return True
+
+    def _ns_group(self, params, chunks):
+        """The process group to split Newton-Schulz over, or None to run every stack here (DDP-replicated only).
+        Stack, device and content checks follow the layout all_gather, so any disagreement steps every rank locally."""
+        if not self.distributed_ns or not self.batched or self.__dict__.get("momentum_8bit", False):
+            return None
+        if _compiling():
+            return None
+        if getattr(self, "_unsloth_state_offloader", None) is not None:
+            return None
+        import torch.distributed as dist
+
+        if not (dist.is_available() and dist.is_initialized()):
+            return None
+        pg = self._ns_process_group()
+        if pg is None or dist.get_world_size(pg) < 2:
+            return None
+        device = _collective_device(pg)
+        if device is None:
+            return None
+        # Hooks may exist on some ranks only: mark ineligible in the exchange, don't return early.
+        hooked = bool(
+            self._optimizer_step_pre_hooks
+            or self._optimizer_step_post_hooks
+            or _global_step_hooks()
+        )
+        ok = bool(chunks) and not hooked and all(c[4] == device for c in chunks)
+        layout = repr(
+            [(c[1], c[2], c[3], str(c[5]), str(c[6])) for c in chunks]
+            + [(tuple(p.shape), str(p.dtype)) for p in params]
+        )
+        # Param ids keep same-layout groups apart; cached verdicts join the exchange so all ranks recheck together.
+        key = (zlib.crc32(layout.encode()) if ok else 0, len(chunks), tuple(id(p) for p in params))
+        cached = self._ns_replicated.get(key)
+        mine = [key[0], key[1], int(ok), 0 if cached is None else 1 + int(cached)]
+        every = _all_gather(torch.tensor(mine, dtype = torch.int64, device = device), pg)
+        every = every.view(-1, 4).tolist()
+        if not ok or any(row[:3] != every[0][:3] for row in every):
+            self._ns_replicated.clear()
+            return None
+        if every[0][3] == 0 or any(row[3] != every[0][3] for row in every):
+            # Norms can't prove equal tensors (sign flips, permutations): compare a positional checksum.
+            tensors = [t for c in chunks for p, g, buf, *_ in c[0] for t in (p, g, buf)]
+            gathered = _all_gather(_content_checksum(tensors), pg).view(dist.get_world_size(pg), -1)
+            self._ns_replicated[key] = bool((gathered == gathered[0]).all())
+        return pg if self._ns_replicated[key] else None
+
+    def _ns_process_group(self):
+        """An explicit process_group, else the one DDP model's group: WORLD could join independent replica groups."""
+        if self.process_group is not None:
+            return self.process_group
+        if "_ns_ddp_group" not in self.__dict__:
+            self._ns_ddp_group = _ddp_group_of(
+                [p for group in self.param_groups for p in group["params"]]
+            )
+        return self._ns_ddp_group
+
+    def _ns_owned(self, chunks, ns, apply, pg):
+        import torch.distributed as dist
+
+        world, rank = dist.get_world_size(pg), dist.get_rank(pg)
+        costs = [count * m * n * min(m, n) for _, count, m, n, *_ in chunks]
+        owned, load = [[] for _ in range(world)], [0] * world
+        for i in sorted(range(len(chunks)), key = lambda i: (-costs[i], i)):
+            r = min(range(world), key = lambda r: (load[r], r))
+            owned[r].append(i)
+            load[r] += costs[i]
+        device, dtype = chunks[0][4], chunks[0][5]
+        pending = None
+        for k in range(max(len(o) for o in owned)):
+            O = self._ns_chunk(chunks[owned[rank][k]], ns) if k < len(owned[rank]) else None
+            if pending is not None:
+                self._ns_receive(pending, chunks, owned, apply)
+                pending = None
+            sizes = [
+                chunks[o[k]][1] * chunks[o[k]][2] * chunks[o[k]][3] if k < len(o) else 0
+                for o in owned
+            ]
+            size = max(sizes)
+            send = torch.empty(size, dtype = dtype, device = device)
+            if O is not None:
+                send[: sizes[rank]].view(O.shape).copy_(O)
+                O = None
+            pending = (_all_gather(send, pg, async_op = True), send, k, size, sizes)
+        if pending is not None:
+            self._ns_receive(pending, chunks, owned, apply)
+
+    def _ns_receive(self, pending, chunks, owned, apply):
+        (work, recv), _, k, size, sizes = pending
+        work.wait()
+        for r, o in enumerate(owned):
+            if k < len(o):
+                c = chunks[o[k]]
+                O = recv[r * size : r * size + sizes[r]].view(c[1], c[2], c[3])
+                self._ns_apply(c, O, apply)
+
+    def _adamw_group(self, group):
+        params = [p for p in group["params"] if p.grad is not None]
+        if any(p.grad.is_sparse for p in params):
+            raise RuntimeError("AdamW does not support sparse gradients")
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        if sr is not None and sr.active():
+            covered = [p for p in params if sr.covers(p)]
+            if covered:
+                sr.adamw_(self, group, covered, self._adamw_step)
+                done = {id(p) for p in covered}
+                params = [p for p in params if id(p) not in done]
+        self._adamw_step(group, params)
+
+    def _adamw_step(self, group, members):
+        from torch.optim.adamw import adamw
+
+        params, grads, exp_avgs, exp_avg_sqs, steps = [], [], [], [], []
+        for p in members:
+            state = self.state[p]
+            if len(state) == 0:
+                state["step"] = torch.tensor(0.0, dtype = torch.float32)
+                state["exp_avg"] = torch.zeros_like(p, memory_format = torch.preserve_format)
+                state["exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
+            for key in (
+                "exp_avg",
+                "exp_avg_sq",
+            ):
+                if state[key].dtype != p.dtype:
+                    state[key] = state[key].to(p.dtype)
+            params.append(p)
+            grads.append(p.grad)
+            exp_avgs.append(state["exp_avg"])
+            exp_avg_sqs.append(state["exp_avg_sq"])
+            steps.append(state["step"])
+        if not params:
+            return
+        beta1, beta2 = group["betas"]
+        adamw(
+            params,
+            grads,
+            exp_avgs,
+            exp_avg_sqs,
+            [],
+            steps,
+            foreach = None,
+            capturable = False,
+            differentiable = False,
+            fused = None,
+            grad_scale = None,
+            found_inf = None,
+            has_complex = any(torch.is_complex(p) for p in params),
+            amsgrad = False,
+            beta1 = beta1,
+            beta2 = beta2,
+            lr = group["lr"],
+            weight_decay = group["weight_decay"],
+            eps = group["eps"],
+            maximize = False,
+        )
+
+
+_GRAPH_ENV = "UNSLOTH_MUON_CUDA_GRAPH"
+_GRAPH_SEGMENT_BYTES = 32 << 20
+_GRAPH_MAX_BYTES = 64 << 20
+_GRAPH_MAX_TOTAL_BYTES = 256 << 20
+_GRAPH_MAX_RETAINED_BYTES = 128 << 20
+_GRAPH_MAX_PLANS = 16
+_graph_warned = False
+_WORKSPACE_EPOCH = 0
+
+
+def _retained_bytes(plans):
+    return sum(p.bytes for p in plans.values() if p.graph is not None)
+
+
+def _drop_plan(plans, key):
+    global _WORKSPACE_EPOCH
+    plan = plans.pop(key, None)
+    if plan is not None and plan.graph is not None:
+        # Its buffers may still be read by a replay queued on any stream: finish the device's work first.
+        torch.cuda.synchronize(plan.buffer.device)
+        # torch >= 2.12 frees the capture stream's cuBLAS workspaces with the graph, maybe shared by another plan.
+        plan.segments = plan.buffer = None
+        _WORKSPACE_EPOCH += 1
+
+
+def _capturing_on(device):
+    # The query reads the current device's stream: ask the operands' device, not the caller's.
+    with torch.cuda.device(device):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def _cuda_autocast():
+    # A replay keeps the precision of its capture: step eagerly while autocast can change the matmuls.
+    try:
+        return torch.is_autocast_enabled("cuda")
+    except TypeError:
+        return torch.is_autocast_enabled()
+
+
+def _workspaces_cleared(*args, **kwargs):
+    global _WORKSPACE_EPOCH
+    _WORKSPACE_EPOCH += 1
+
+
+def _watch_cublas_workspaces():
+    # Inductor's CUDA graph trees free the cuBLAS workspaces a captured step reads by address: re-capture.
+    clear = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
+    if clear is None:
+        return
+    # One wrapper, a hook per loaded copy of this module (tests load it by path beside the package).
+    hooks = getattr(clear, "_unsloth_muon_hooks", None)
+    if hooks is None:
+        hooks = []
+
+        def cleared(*args, **kwargs):
+            for hook in hooks:
+                hook()
+            return clear(*args, **kwargs)
+
+        cleared._unsloth_muon_hooks = hooks
+        try:
+            torch._C._cuda_clearCublasWorkspaces = cleared
+        except Exception:
+            return
+    hooks.append(_workspaces_cleared)
+
+
+_watch_cublas_workspaces()
+
+
+def _capture_stream(plan, device):
+    # Claim through the decode graphs so destroying one of them never frees a live plan's stream workspaces.
+    decode = sys.modules.get("unsloth.models._decode_graphs")
+    if decode is not None and hasattr(decode, "capture_stream"):
+        try:
+            plan.claim = decode.StreamClaim()
+            return decode.capture_stream(plan.claim, device)
+        except Exception:
+            pass
+    return torch.cuda.Stream(device)
+
+
+def _graph_enabled():
+    return os.environ.get(_GRAPH_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _bump_versions(params):
+    # A replayed graph writes the weights without bumping their autograd version counters.
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    if increment is None:
+        return
+    try:
+        increment(params)
+    except Exception:
+        for p in params:
+            try:
+                increment(p)
+            except Exception:
+                return
+
+
+class _GraphPlan:
+    def __init__(self, key):
+        self.key = key
+        self.graph = None
+        self.failed = False
+        self.bytes = 0
+
+    def build(
+        self,
+        params,
+        grads,
+        bufs,
+        ns_dtype,
+        retained = 0,
+    ):
+        layout = _chunk_layout(grads, ns_dtype)
+        if len({str(c[6]) for c in layout}) != 1:
+            self.failed = True
+            return False
+        stack_dtype, device = layout[0][6], layout[0][4]
+        itemsize = torch.empty((), dtype = stack_dtype).element_size()
+        segments, size = [], 0
+        for c in layout:
+            numel = c[1] * c[2] * c[3]
+            if not segments or (size + numel) * itemsize > _GRAPH_SEGMENT_BYTES:
+                segments.append([])
+                size = 0
+            segments[-1].append((c, size))
+            size += numel
+        biggest = max(sum(c[1] * c[2] * c[3] for c, _ in seg) for seg in segments)
+        total = sum(c[1] * c[2] * c[3] for c in layout)
+        too_big = biggest * itemsize > _GRAPH_MAX_BYTES or total * itemsize > _GRAPH_MAX_TOTAL_BYTES
+        if too_big or retained + biggest * itemsize > _GRAPH_MAX_RETAINED_BYTES:
+            self.failed = True
+            return False
+        self.buffer = torch.empty(biggest, dtype = stack_dtype, device = device)
+        self.bytes = biggest * itemsize
+        self.segments, self.chunks = [], []
+        for seg in segments:
+            views, buf_views, pieces, same_flags, stacks, chunks = [], [], [], [], [], []
+            for (members, count, m, n, _, dtype, _), start in seg:
+                X = self.buffer[start : start + count * m * n].view(count, m, n)
+                same = all(grads[i].dtype == stack_dtype for i, _, _ in members)
+                targets, outs, offset = [], [], 0
+                for i, e, k in members:
+                    g = grads[i]
+                    shape = g.shape if e is None else (k,) + tuple(g.shape[1:])
+                    views.append(X[offset : offset + k].view(shape))
+                    buf_views.append(bufs[i] if e is None else bufs[i][e : e + k])
+                    pieces.append((i, e, k))
+                    same_flags.append(same)
+                    targets.append(params[i] if e is None else params[i][e : e + k])
+                    outs.append((offset, k, g.ndim == 2 and e is None))
+                    offset += k
+                chunk = (targets, outs, m, n, dtype, len(self.chunks))
+                self.chunks.append(chunk)
+                chunks.append(chunk)
+                stacks.append(X)
+            self.segments.append(
+                {
+                    "views": views,
+                    "bufs": buf_views,
+                    "pieces": pieces,
+                    "same": same_flags,
+                    "split": any(e is not None for _, e, _ in pieces),
+                    "stacks": stacks,
+                    "chunks": chunks,
+                    "graph": None,
+                }
+            )
+        self.scalars = torch.ones(1 + len(self.chunks), dtype = torch.float32, device = device)
+        self.host = [
+            torch.ones(1 + len(self.chunks), dtype = torch.float32, device = "cpu").pin_memory()
+            for _ in range(2)
+        ]
+        self.events = [None, None]
+        self.flip = 0
+        return True
+
+    @staticmethod
+    def fill(seg, grads, momentum, nesterov):
+        if not nesterov:
+            torch._foreach_copy_(seg["views"], seg["bufs"])
+            return
+        if seg["split"]:
+            pieces = [grads[i] if e is None else grads[i][e : e + k] for i, e, k in seg["pieces"]]
+        else:
+            pieces = [grads[i] for i, _, _ in seg["pieces"]]
+        for same in (True, False):
+            index = [j for j, s in enumerate(seg["same"]) if s == same]
+            if not index:
+                continue
+            if len(index) == len(pieces):
+                views, gs, bs = seg["views"], pieces, seg["bufs"]
+            else:
+                views = [seg["views"][j] for j in index]
+                gs = [pieces[j] for j in index]
+                bs = [seg["bufs"][j] for j in index]
+            if same:
+                torch._foreach_copy_(views, gs)
+                torch._foreach_lerp_(views, bs, momentum)
+            else:
+                torch._foreach_copy_(views, torch._foreach_lerp(gs, bs, momentum))
+
+    def set_scalars(self, values):
+        # Pinned double buffer: the copy two steps back has finished before its host side is rewritten.
+        j, self.flip = self.flip, self.flip ^ 1
+        if self.events[j] is not None:
+            self.events[j].synchronize()
+        self.host[j].copy_(torch.tensor(values, dtype = torch.float64, device = "cpu"))
+        self.scalars.copy_(self.host[j], non_blocking = True)
+        if self.events[j] is None:
+            self.events[j] = torch.cuda.Event()
+        self.events[j].record()
+
+    def _body(self, seg, ns, decay):
+        coefficients, ns_steps, eps, fp16_acc = ns
+        for X, (targets, outs, m, n, dtype, j) in zip(seg["stacks"], seg["chunks"]):
+            O = _orthogonalize_owned([X], coefficients, ns_steps, eps, dtype, fp16_acc)
+            updates = [O[o : o + k][0] if whole2d else O[o : o + k] for o, k, whole2d in outs]
+            if decay:
+                torch._foreach_mul_(targets, self.scalars[0])
+            # 0-dim tensor scalars, not Python floats: the learning rate changes between replays.
+            torch._foreach_addcmul_(targets, updates, [self.scalars[1 + j]] * len(updates))
+
+    def step(self, grads, momentum, nesterov, ns, decay):
+        if self.graph is None:
+            return self._capture(grads, momentum, nesterov, ns, decay)
+        for seg in self.segments:
+            self.fill(seg, grads, momentum, nesterov)
+            seg["graph"].replay()
+
+    def _capture(self, grads, momentum, nesterov, ns, decay):
+        global _graph_warned
+        device = self.buffer.device
+        current = torch.cuda.current_stream(device)
+        pool = torch.cuda.graph_pool_handle()
+        side = _capture_stream(self, device)
+        done = 0
+        try:
+            for seg in self.segments:
+                self.fill(seg, grads, momentum, nesterov)
+                side.wait_stream(current)
+                with torch.cuda.stream(side):
+                    # Warm cuBLAS on the capture stream with copies, not the live stacks.
+                    for X, chunk in zip(seg["stacks"], seg["chunks"]):
+                        _orthogonalize_owned([X.clone()], ns[0], ns[1], ns[2], chunk[4], ns[3])
+                current.wait_stream(side)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(
+                    graph, pool = pool, stream = side, capture_error_mode = "thread_local"
+                ):
+                    self._body(seg, ns, decay)
+                seg["graph"] = graph
+                graph.replay()
+                done += 1
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.set_stream(current)
+            self.failed = True
+            self.segments = self.buffer = None
+            raise
+        except Exception as exc:
+            # torch < 2.15 skips restoring the stream when capture_end raises inside torch.cuda.graph.
+            torch.cuda.set_stream(current)
+            self.failed = True
+            if not _graph_warned:
+                _graph_warned = True
+                print(f"Unsloth: Muon CUDA graph capture failed ({exc}); stepping without it.")
+            torch.cuda.synchronize(device)
+            # Fill only reads grads and momentum, so refilling the unreplayed segments is safe.
+            for seg in self.segments[done:]:
+                self.fill(seg, grads, momentum, nesterov)
+                self._body(seg, ns, decay)
+            self.segments = self.buffer = None
+            return
+        self.graph = True
+
+
+_Q8_KEYS = ("momentum_q", "momentum_absmax")
+
+
+def _compiler_disable(fn):
+    # torch.compile of the step runs the 8-bit update eagerly (its seed changes every step).
+    disable = getattr(getattr(torch, "compiler", None), "disable", None)
+    return disable(fn) if disable is not None else fn
+
+
+class _Q8Momentum(tuple):
+    """(codes, absmax, seed, first block) of one weight or a slice of an expert stack."""
+
+
+@_compiler_disable
+def _q8_momentum(optimizer, state, p):
+    from .muon_8bit import q8_quantize_, q8_state
+
+    grad = p.grad
+    codes = state.get("momentum_q")
+    if codes is None or codes.shape != grad.shape:
+        codes, absmax = q8_state(grad)
+        full = state.pop("momentum_buffer", None)
+        if torch.is_tensor(full) and full.shape == grad.shape:
+            q8_quantize_(codes, absmax, full.to(grad.device))
+        state["momentum_q"], state["momentum_absmax"] = codes, absmax
+    step = state["momentum_8bit_step"] = int(state.get("momentum_8bit_step", 0)) + 1
+    if "momentum_8bit_index" not in state:
+        positions = [id(q) for group in optimizer.param_groups for q in group["params"]]
+        state["momentum_8bit_index"] = (
+            positions.index(id(p)) if id(p) in positions else len(positions)
+        )
+    index = state["momentum_8bit_index"]
+    seed = (0x5EED + step * 2654435761 + index * 0x9E3779B97F4A7C15) & 0x7FFFFFFFFFFFFFFF
+    return _Q8Momentum((state["momentum_q"], state["momentum_absmax"], seed, 0))
+
+
+def _full_momentum(state, grad):
+    codes, absmax = state.pop("momentum_q", None), state.pop("momentum_absmax", None)
+    state.pop("momentum_8bit_step", None)
+    state.pop("momentum_8bit_index", None)
+    if torch.is_tensor(codes) and codes.shape == grad.shape:
+        from .muon_8bit import q8_dequantize
+        return q8_dequantize(codes.to(grad.device), absmax.to(grad.device), grad.dtype)
+    return torch.zeros_like(grad, memory_format = torch.preserve_format)
+
+
+def _q8_slice(buf, e, k):
+    codes, absmax, seed, offset = buf
+    return _Q8Momentum((codes[e : e + k], absmax[e : e + k], seed, offset + e * absmax.shape[1]))
+
+
+@_compiler_disable
+def _q8_update(
+    grad,
+    buf,
+    momentum,
+    nesterov,
+    out = None,
+):
+    from .muon_8bit import q8_update
+    codes, absmax, seed, offset = buf
+    return q8_update(grad, codes, absmax, momentum, nesterov, seed, out = out, block_offset = offset)
+
+
+def _compiling():
+    try:
+        return torch.compiler.is_compiling()
+    except Exception:
+        return False
+
+
+def _global_step_hooks():
+    from torch.optim import optimizer as torch_optimizer
+    return bool(
+        getattr(torch_optimizer, "_global_optimizer_pre_hooks", None)
+        or getattr(torch_optimizer, "_global_optimizer_post_hooks", None)
+    )
+
+
+def _collective_device(pg):
+    import torch.distributed as dist
+
+    backend = str(dist.get_backend(pg)).lower()
+    if "nccl" in backend and torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    if "gloo" in backend:
+        return torch.device("cpu")
+    return None
+
+
+def _ddp_group_of(params):
+    import gc
+
+    from torch.nn.parallel import DistributedDataParallel
+
+    ids = {id(p) for p in params}
+    owners = [
+        obj
+        for obj in gc.get_objects()
+        if isinstance(obj, DistributedDataParallel)
+        and ids <= {id(p) for p in obj.module.parameters()}
+    ]
+    return owners[0].process_group if len(owners) == 1 else None
+
+
+_CHECKSUM_SLICE = 1 << 22
+
+
+def _content_checksum(tensors):
+    sums = []
+    for t in tensors:
+        flat = t.detach().reshape(-1)
+        total = torch.zeros((), dtype = torch.float64, device = flat.device)
+        for start in range(0, flat.numel(), _CHECKSUM_SLICE):
+            part = flat[start : start + _CHECKSUM_SLICE].double()
+            pattern = torch.arange(
+                start + 1, start + 1 + part.numel(), dtype = torch.float64, device = flat.device
+            )
+            total += (part * torch.frac(pattern * 0.6180339887498949)).sum()
+        sums.append(total)
+    return torch.stack(sums)
+
+
+def _all_gather(
+    tensor,
+    pg,
+    async_op = False,
+):
+    import torch.distributed as dist
+
+    world = dist.get_world_size(pg)
+    out = torch.empty(world * tensor.numel(), dtype = tensor.dtype, device = tensor.device)
+    if tensor.device.type == "cpu":
+        work = dist.all_gather(list(out.chunk(world)), tensor, group = pg, async_op = async_op)
+    else:
+        work = dist.all_gather_into_tensor(out, tensor, group = pg, async_op = async_op)
+    return (work, out) if async_op else out
+
+
+def _default_routes():
+    return {
+        True: {
+            "momentum": 0.95,
+            "nesterov": True,
+            "ns_coefficients": DEFAULT_NS_COEFFICIENTS,
+            "eps": DEFAULT_EPS,
+            "ns_steps": DEFAULT_NS_STEPS,
+            "adjust_lr_fn": "match_rms_adamw",
+        },
+        False: {"betas": (0.9, 0.999), "eps": 1e-8, "amsgrad": False, "maximize": False},
+    }
+
+
+def _foreach_ok(tensors):
+    # foreach needs plain tensors; DTensor shards (FSDP2) take the per-matrix path.
+    return all(type(t) in (torch.Tensor, torch.nn.Parameter) for t in tensors)
+
+
+MUON_NAME = "muon"
+MUON_8BIT_NAME = "muon_8bit"
+_MUON_PLACEHOLDER = "adamw_torch"
+_MUON_MARKER = "unsloth_muon"
+_TRUE_VALUES = ("1", "true", "yes")
+_FALSE_VALUES = ("0", "false", "no")
+_announced = False
+
+
+def is_muon(optim):
+    return str(getattr(optim, "value", optim)).strip().lower() in (MUON_NAME, MUON_8BIT_NAME)
+
+
+def is_muon_8bit(optim):
+    return str(getattr(optim, "value", optim)).strip().lower() == MUON_8BIT_NAME
+
+
+def _items(optim_args):
+    return [i for i in str(optim_args or "").replace(" ", "").split(",") if i]
+
+
+def _has_marker_token(args):
+    return any(
+        item.partition("=")[0] == _MUON_MARKER for item in _items(getattr(args, "optim_args", None))
+    )
+
+
+_MUON_PLACEHOLDERS = (_MUON_PLACEHOLDER, "adamw_torch_fused")
+
+
+def _has_placeholder_optim(args):
+    optim = getattr(args, "optim", None)
+    return str(getattr(optim, "value", optim)).strip().lower() in _MUON_PLACEHOLDERS
+
+
+def is_muon_marked(training_args):
+    return _has_placeholder_optim(training_args) and _has_marker_token(training_args)
+
+
+def _strip_marker(optim_args):
+    kept = [i for i in _items(optim_args) if i.partition("=")[0] != _MUON_MARKER]
+    return ",".join(kept) or None
+
+
+def mark_muon(training_args, eight_bit = False):
+    if eight_bit and not any(
+        item.partition("=")[0] == "momentum_8bit"
+        for item in _items(getattr(training_args, "optim_args", None))
+    ):
+        optim_args = getattr(training_args, "optim_args", None)
+        training_args.optim_args = (
+            f"{optim_args},momentum_8bit=true" if optim_args else "momentum_8bit=true"
+        )
+    if not _has_marker_token(training_args):
+        optim_args = getattr(training_args, "optim_args", None)
+        marker = f"{_MUON_MARKER}=1"
+        training_args.optim_args = f"{marker},{optim_args}" if optim_args else marker
+    _patch_trainer_get_optimizer_cls_and_kwargs()
+    return training_args
+
+
+def unmark_muon(training_args):
+    if _has_marker_token(training_args):
+        training_args.optim_args = _strip_marker(training_args.optim_args)
+    return training_args
+
+
+def _translates(args_cls, flag):
+    """True if flag's class provides args_cls.__init__; a dataclass subclass's generated one skips translation."""
+    for klass in getattr(args_cls, "__mro__", ()):
+        if flag in vars(klass):
+            return bool(vars(klass)[flag]) and args_cls.__init__ is klass.__init__
+    return False
+
+
+def build_training_args(args_cls, **kwargs):
+    from .adamw_4bit import is_adamw_4bit, mark_adamw_4bit
+
+    if is_adamw_4bit(kwargs.get("optim")) and not _translates(
+        args_cls, "_unsloth_accepts_adamw_flash"
+    ):  # Unsloth configs translate it themselves
+        return mark_adamw_4bit(args_cls(**{**kwargs, "optim": "adamw_torch"}))
+    if not is_muon(kwargs.get("optim")) or _translates(args_cls, "_unsloth_accepts_muon"):
+        return args_cls(**kwargs)
+    eight_bit = is_muon_8bit(kwargs.get("optim"))
+    return mark_muon(args_cls(**{**kwargs, "optim": _MUON_PLACEHOLDER}), eight_bit = eight_bit)
+
+
+def _parse_optim_args(optim_args):
+    parsed = {}
+    for item in _items(optim_args):
+        key, _, value = item.partition("=")
+        if key == _MUON_MARKER:
+            continue
+        if key in ("momentum",):
+            parsed[key] = float(value)
+        elif key == "ns_steps":
+            parsed[key] = int(value)
+        elif key == "ns_dtype":
+            dtypes = {
+                "bf16": torch.bfloat16,
+                "bfloat16": torch.bfloat16,
+                "fp16": torch.float16,
+                "float16": torch.float16,
+                "fp32": torch.float32,
+                "float32": torch.float32,
+                "auto": None,
+            }
+            if value.lower() not in dtypes:
+                raise ValueError(
+                    f"Unsloth: optim = 'muon' optim_args ns_dtype={value!r} is not bf16, fp16, fp32 or auto."
+                )
+            parsed[key] = dtypes[value.lower()]
+        elif key in (
+            "nesterov",
+            "batched",
+            "ns_fp16_accumulate",
+            "distributed_ns",
+            "momentum_8bit",
+        ):
+            if value.lower() not in _TRUE_VALUES + _FALSE_VALUES:
+                raise ValueError(
+                    f"Unsloth: optim = 'muon' optim_args {key}={value!r} is not a boolean. "
+                    "Use true / false, 1 / 0 or yes / no."
+                )
+            parsed[key] = value.lower() in _TRUE_VALUES
+        elif key == "adjust_lr_fn":
+            value = None if value.lower() in ("none", "") else value
+            if value not in _ADJUST_LR_FNS:
+                raise ValueError(
+                    f"Unsloth: optim = 'muon' optim_args adjust_lr_fn={value!r} is not one of "
+                    "original, match_rms_adamw, spectral_unclamped."
+                )
+            parsed[key] = value
+        else:
+            raise ValueError(
+                f"Unsloth: optim = 'muon' does not understand optim_args key {key!r}. "
+                "Supported: momentum, nesterov, ns_steps, adjust_lr_fn, batched, ns_dtype, ns_fp16_accumulate, "
+                "distributed_ns, momentum_8bit."
+            )
+    return parsed
+
+
+def adamw_param_ids_for(model):
+    ids = _AdamwIds(_adamw_only_ids(model))
+    ids.legacy = frozenset(_adamw_only_ids(model, legacy = True))
+    return ids
+
+
+def get_muon_cls_and_kwargs(args, model):
+    global _announced
+    if model is None:
+        raise ValueError(
+            "Unsloth: optim = 'muon' needs the model to keep embeddings and lm_head on AdamW, "
+            "but the trainer built the optimizer without it."
+        )
+    kwargs = {
+        "lr": args.learning_rate,
+        "weight_decay": args.weight_decay,
+        "adamw_betas": (args.adam_beta1, args.adam_beta2),
+        "adamw_eps": args.adam_epsilon,
+        "adamw_param_ids": adamw_param_ids_for(model),
+        "require_muon": True,
+    }
+    kwargs.update(_parse_optim_args(getattr(args, "optim_args", None)))
+    if not _announced:
+        _announced = True
+        print(
+            "Unsloth: using Muon (optim = 'muon'): Newton-Schulz orthogonalized momentum for 2-D hidden "
+            "weights (LoRA A / B included) and 3-D expert stacks, AdamW for embeddings, lm_head, norms "
+            f"and biases. Muon lr is scaled by adjust_lr_fn = {kwargs.get('adjust_lr_fn', 'match_rms_adamw')!r}."
+        )
+    return UnslothMuon, kwargs
+
+
+def _patch_trainer_get_optimizer_cls_and_kwargs():
+    from transformers import Trainer
+
+    original = Trainer.__dict__["get_optimizer_cls_and_kwargs"]
+    original = getattr(original, "__func__", original)
+    if _wrapped_with(original, "_unsloth_muon"):
+        return
+
+    def get_optimizer_cls_and_kwargs(
+        args,
+        model = None,
+        *other,
+        **kwargs,
+    ):
+        if is_muon_marked(args):
+            return get_muon_cls_and_kwargs(args, model)
+        if _has_marker_token(args):
+            import copy
+            args = copy.copy(args)
+            args.optim_args = _strip_marker(args.optim_args)
+        return original(args, model, *other, **kwargs)
+
+    get_optimizer_cls_and_kwargs._unsloth_muon = True
+    get_optimizer_cls_and_kwargs.__wrapped__ = original
+    get_optimizer_cls_and_kwargs.__doc__ = original.__doc__
+    Trainer.get_optimizer_cls_and_kwargs = staticmethod(get_optimizer_cls_and_kwargs)
+
+
+def _wrapped_with(fn, mark):
+    seen = set()
+    while fn is not None and id(fn) not in seen:
+        seen.add(id(fn))
+        if getattr(fn, mark, False):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+    return False
+
+
+def _patch_hf_argument_parser():
+    try:
+        from transformers import HfArgumentParser
+    except ImportError:
+        return
+    original = getattr(HfArgumentParser, "_add_dataclass_arguments", None)
+    if original is None or getattr(original, "_unsloth_muon", False):
+        return
+
+    def _add_dataclass_arguments(self, dtype, *args, **kwargs):
+        result = original(self, dtype, *args, **kwargs)
+        if not getattr(dtype, "_unsloth_accepts_muon", False):
+            return result
+        for action in self._actions:
+            if action.dest != "optim" or not action.choices or MUON_NAME in action.choices:
+                continue
+            action.choices = list(action.choices) + [MUON_NAME, MUON_8BIT_NAME]
+            convert = action.type
+            if callable(convert):
+                action.type = lambda value, convert = convert: (
+                    str(value).strip().lower() if is_muon(value) else convert(value)
+                )
+        return result
+
+    _add_dataclass_arguments._unsloth_muon = True
+    HfArgumentParser._add_dataclass_arguments = _add_dataclass_arguments
+
+
+_patch_hf_argument_parser()
