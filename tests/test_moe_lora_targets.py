@@ -1,3 +1,4 @@
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -677,3 +678,71 @@ def test_default_scope_still_adapts_the_routed_experts(vision, family):
         _tiny_shared_expert_moe(family), r = 4, use_gradient_checkpointing = False
     )
     assert _adapted_expert_parameters(model)
+
+
+class _SharedExpert(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.gate_proj = torch.nn.Linear(4, 8)
+        self.up_proj = torch.nn.Linear(4, 8)
+        self.down_proj = torch.nn.Linear(8, 4)
+
+
+class _SharedExpertMlp(_Mlp):
+    def __init__(self):
+        super().__init__()
+        self.shared_expert = _SharedExpert()
+
+
+class _Attention(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        for leaf in ("q_proj", "k_proj", "v_proj", "o_proj"):
+            setattr(self, leaf, torch.nn.Linear(4, 4))
+
+
+class _Layer(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.self_attn = _Attention()
+        self.mlp = _SharedExpertMlp()
+
+
+class _SharedExpertMoeModel(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.config = SimpleNamespace(num_experts = 2, model_type = "qwen3_moe")
+        self.model = torch.nn.Module()
+        self.model.layers = torch.nn.ModuleList([_Layer(), _Layer()])
+
+
+def test_generated_regex_is_not_read_for_experts_once_a_family_is_scoped_off():
+    # The regex get_peft_regex really builds for a frozen MLP, not a hand-written one.
+    from unsloth_zoo.peft_utils import get_peft_regex
+    from unsloth.models._utils import (
+        _select_moe_detection_targets,
+        get_moe_target_parameters,
+    )
+
+    model = _SharedExpertMoeModel()
+    regex = get_peft_regex(
+        model,
+        finetune_vision_layers = False,
+        finetune_language_layers = True,
+        finetune_attention_modules = True,
+        finetune_mlp_modules = False,
+    )
+    matched = [name for name, _ in model.named_modules() if re.fullmatch(regex, name)]
+    assert matched and not any(".mlp." in name for name in matched)
+    # Read as text it still asks for the experts: this is what get_peft_model used to hand to detection.
+    assert get_moe_target_parameters(model, regex) == ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    for flags in (
+        dict(finetune_mlp_modules = False, finetune_language_layers = True),
+        dict(finetune_mlp_modules = True, finetune_language_layers = False),
+    ):
+        selected = _select_moe_detection_targets(None, regex, auto_regex = True, **flags)
+        assert selected is None
+        assert get_moe_target_parameters(model, selected) is None
+    # Both families in scope, or a regex the caller wrote: read as before.
+    assert _select_moe_detection_targets(None, regex, auto_regex = True) is regex
+    assert _select_moe_detection_targets(None, regex, finetune_mlp_modules = False) is regex
