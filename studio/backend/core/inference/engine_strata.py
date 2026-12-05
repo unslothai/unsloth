@@ -31,7 +31,7 @@ def _homes(env_path: Path) -> dict:
 class Strata(ServerEngine):
     id = "strata"
     name = "Strata"
-    version = "0.2.23"
+    version = "0.2.28"
     formats = ("gguf",)
     gpu_platforms = ("cuda", "rocm")
     exact_token_count = True
