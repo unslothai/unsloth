@@ -851,7 +851,6 @@ def _evicted_groups(
     def recapped_turn(
         request: dict, exchange: list[dict], before: int
     ) -> Optional[tuple[int, int]]:
-        """The request and answer positions of the turn this recap restates, before ``before``."""
         from core.inference.checkpoint import _restated
 
         nonlocal recaps
@@ -896,8 +895,7 @@ def _evicted_groups(
             and exchange[-1].get("role") == "assistant"
             and not exchange[-1].get("tool_calls")
         ):
-            # A recap restates a tool turn in copies with its output elided, and the GGUF loop's live
-            # branch holds earlier recaps too: resolve it to the oldest turn it restates.
+            # Recap copies elide the output and may already be on the GGUF loop's live branch.
             source = recapped_turn(group[0], exchange, positions.get(id(group[0]), len(branch)))
             if source is not None:
                 start, end = source
