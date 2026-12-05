@@ -37,7 +37,7 @@ from mlx_vlm.speculative.ops.linear import _target_verify_linear
 from ._omlx.module_cache import cached_per_module, stacked_weights
 
 from . import hc_prefill_nax
-from .hc_projection import _HEADER
+from .hc_projection import _HEADER, stock_quantized_linear
 
 logger = logging.getLogger(__name__)
 
@@ -662,7 +662,7 @@ def write_enabled() -> bool:
 
 def _quantized_ok(projection, dtype) -> bool:
     return (
-        type(projection) is nn.QuantizedLinear
+        stock_quantized_linear(projection)
         and getattr(projection, "group_size", None) in _GROUP_SIZES
         and getattr(projection, "bits", None) in _SUPPORTED_BITS
         and getattr(projection, "mode", "affine") == "affine"

@@ -225,3 +225,96 @@ def test_processor_still_reads_tokenizer_compat(monkeypatch, tmp_path):
     _serve(monkeypatch, False)
     _serve(monkeypatch, True)
     _processor_check(tmp_path)
+
+
+def _zoo(name):
+    """An unsloth_zoo module, or skip; off macOS unsloth_zoo initialises torch unless told not to."""
+    import os
+
+    skip_init = "UNSLOTH_ZOO_DISABLE_GPU_INIT"
+    if "unsloth_zoo" in sys.modules or skip_init in os.environ:
+        return pytest.importorskip(name)
+    os.environ[skip_init] = "1"
+    try:
+        return pytest.importorskip(name)
+    finally:
+        os.environ.pop(skip_init, None)
+
+
+def _gated_residual(package):
+    """A quantized hyper-connection block in the geometry the fused kernels take (4 streams, 64-aligned widths)."""
+    import mlx.nn as nn
+
+    language = importlib.import_module(_PACKAGE + ".language")
+    from types import SimpleNamespace
+
+    config = SimpleNamespace(hidden_size = 64, hc_count = 4, hc_lowrank = 64, rms_norm_eps = 1e-6)
+    module = language.Qwen4ExpGatedResidual(config)
+    nn.quantize(module, group_size = 64, bits = 4)
+    module.set_dtype(mx.bfloat16)
+    return module
+
+
+def _zoo_generation_classes():
+    """The QuantizedLinear subclasses unsloth-zoo swaps in for a generation, or stand-ins named like them."""
+    import mlx.nn as nn
+
+    classes = []
+    try:
+        zoo = _zoo("unsloth_zoo.mlx.inference")
+        route = getattr(zoo, "_NAX_QMM_ROUTE", None)
+        nax = zoo._nax_qmm_classes(
+            *((route,) if route is not None else ()),
+            nn.QuantizedLinear.__call__,
+            nn.QuantizedEmbedding.as_linear,
+        )
+        classes += [nax[nn.QuantizedLinear]] if nax else []
+        dense = zoo._dense_qmm_class(nn.QuantizedLinear.__call__)
+        classes += [dense] if dense is not None else []
+    except (pytest.skip.Exception, Exception):  # noqa: BLE001
+        pass
+    if not classes:
+        classes = [
+            type(
+                "_NaxSmallMQuantizedLinear",
+                (nn.QuantizedLinear,),
+                {
+                    "__module__": "unsloth_zoo.mlx.inference",
+                    "_unsloth_nax_qmm_native": nn.QuantizedLinear,
+                },
+            )
+        ]
+    return classes
+
+
+def test_fused_kernels_keep_zoo_generation_scope_projections(monkeypatch):
+    """Studio holds unsloth-zoo's generation scopes around every request, and on an M5 its NAX scope swaps each
+    eligible QuantizedLinear's class for its own subclass until the request ends. The fused hyper-connection layout
+    check (and the exact hybrid projection) must still take those projections, or Studio decodes on the canonical
+    path while plain mlx-vlm runs the kernels."""
+    import mlx.nn as nn
+
+    package = _serve(monkeypatch, True)
+    hc_fused = importlib.import_module(_PACKAGE + ".hc_fused")
+    hc_projection = importlib.import_module(_PACKAGE + ".hc_projection")
+    module = _gated_residual(package)
+    module.__dict__.pop("_omlx_hc_layout", None)
+    assert hc_fused._check_static_layout(module) == mx.bfloat16
+    down, inject = module.input_mix_weight_down, module.block_inject_weight
+    stock_hybrid = hc_projection.compatible_projections(down, inject)
+    for scoped in _zoo_generation_classes():
+        assert scoped.__module__.startswith("unsloth_zoo.")
+        for projection in (down, inject):
+            projection.__class__ = scoped
+        assert hc_fused._check_static_layout(module) == mx.bfloat16
+        assert hc_projection.stock_quantized_linear(down)
+        assert hc_projection.compatible_projections(down, inject) == stock_hybrid
+        for projection in (down, inject):
+            projection.__class__ = nn.QuantizedLinear
+    # Any other subclass may compute something else, so it still refuses.
+    foreign = type("Lora", (nn.QuantizedLinear,), {})
+    down.__class__ = foreign
+    assert not hc_projection.stock_quantized_linear(down)
+    assert hc_fused._check_static_layout(module) is False
+    down.__class__ = nn.QuantizedLinear
+    assert hc_fused._check_static_layout(module) == mx.bfloat16

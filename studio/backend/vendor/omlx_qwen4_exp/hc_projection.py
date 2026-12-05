@@ -38,6 +38,22 @@ import mlx.nn as nn
 logger = logging.getLogger(__name__)
 
 
+def stock_quantized_linear(module) -> bool:
+    """Whether ``module`` is MLX's QuantizedLinear over its stock packed tensors.
+
+    Unsloth patch: unsloth-zoo's generation scopes (M5 NAX small-row and dense
+    prefill matmuls) swap a QuantizedLinear's class for a subclass of their own
+    for the length of a generation. Such a subclass only reroutes the call over
+    the same weight, scales and biases, which the fused kernels read directly,
+    so it qualifies; any other subclass does not.
+    """
+    cls = type(module)
+    return cls is nn.QuantizedLinear or (
+        issubclass(cls, nn.QuantizedLinear)
+        and cls.__module__.startswith("unsloth_zoo.")
+    )
+
+
 _HC_COUNT = 4
 _WIDEST_QMV_BLOCK = 512
 # MLX's qmv traversal is the same for every group size; only the scale/bias
@@ -263,8 +279,8 @@ def _kernel():
 def compatible_projections(down, injection) -> bool:
     """Whether two raw Qwen4 projection banks match the native contract."""
     if not (
-        type(down) is nn.QuantizedLinear
-        and type(injection) is nn.QuantizedLinear
+        stock_quantized_linear(down)
+        and stock_quantized_linear(injection)
         and getattr(down, "group_size", None)
         == getattr(injection, "group_size", None)
         in _GROUP_SIZES
@@ -356,4 +372,4 @@ def hybrid_projection(
         return None
 
 
-__all__ = ["compatible_projections", "hybrid_projection"]
+__all__ = ["compatible_projections", "hybrid_projection", "stock_quantized_linear"]

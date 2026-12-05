@@ -177,6 +177,14 @@ one inside made theirs stale. With the runtime off a `return_hidden` call return
 mlx-vlm's `qwen4_exp` does, and a verify block still takes oMLX's row-exact path, which it selects from the cache being
 under speculation.
 
+`omlx_qwen4_exp/hc_projection.py` gains `stock_quantized_linear`, which `hc_fused._quantized_ok` and
+`compatible_projections` use in place of `type(projection) is nn.QuantizedLinear`. Studio holds unsloth-zoo's
+generation scopes around every request, and on an M5 its NAX small-row scope (like its dense prefill scope) swaps
+each eligible QuantizedLinear's class for a subclass of its own until the request ends. The exact type check then
+refused the hyper-connection projections, so Studio decoded on the canonical path while plain mlx-vlm took the fused
+kernels. The check accepts only those `unsloth_zoo.*` subclasses, which reroute the call over the same packed tensors
+the kernels read.
+
 ### How it is imported
 
 Only through `core/inference/mlx_qwen4_moe.py`, which loads `omlx_qwen4_exp/__init__.py` by file path as
