@@ -693,7 +693,9 @@ def test_a_replaced_file_with_the_same_size_and_mtime_is_rehashed(tiny, _hub_cac
     new = target.stat()
     assert (new.st_size, new.st_mtime_ns) == (st.st_size, st.st_mtime_ns)
     if new.st_ino == st.st_ino:
-        pytest.skip("this filesystem reused the inode")
+        pytest.skip(
+            reason = "the filesystem gave the replacement the old inode, so a swap is indistinguishable here"
+        )
     _fresh_process()
     hashed_bytes[0] = 0
     assert twins.dense_twin_folder("o/Turbo", "text_encoder") is None
