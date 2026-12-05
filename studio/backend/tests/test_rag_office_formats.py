@@ -530,7 +530,11 @@ def test_xlsx_reads_shared_inline_dates_and_gaps(tmp_path):
     )
 
 
-def _xlsx_sheet(path, row_xml, styles_xml = None):
+def _xlsx_sheet(
+    path,
+    row_xml,
+    styles_xml = None,
+):
     members = {
         "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Cells" sheetId="1" r:id="rId1"/></sheets></workbook>',
         "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
