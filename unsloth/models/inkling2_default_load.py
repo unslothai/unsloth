@@ -112,16 +112,50 @@ def _packed_supported() -> bool:
     return _zoo() is not None
 
 
-def _device_free_bytes() -> Optional[int]:
+_UNKNOWN_DEVICE = -1
+
+
+def _target_device(device_map) -> Optional[int]:
+    """CUDA index a caller-chosen single-card map names; None for an automatic map (the current card);
+    _UNKNOWN_DEVICE for anything else (CPU, several devices), which keeps NF4."""
+    if device_map is None:
+        return None
+    if isinstance(device_map, str):
+        from .loader_utils import is_automatic_device_map
+        if is_automatic_device_map(device_map):
+            return None
+    if isinstance(device_map, dict):
+        targets = {str(v) for v in device_map.values()}
+        if len(targets) != 1:
+            return _UNKNOWN_DEVICE
+        device_map = next(iter(device_map.values()))
+    if isinstance(device_map, bool):
+        return _UNKNOWN_DEVICE
+    if isinstance(device_map, int):
+        return device_map
+    text = str(device_map)
+    if text == "cuda":
+        return None
+    if text.startswith("cuda:") and text[5:].isdigit():
+        return int(text[5:])
+    return _UNKNOWN_DEVICE
+
+
+def _device_free_bytes(index: Optional[int] = None) -> Optional[int]:
     """Free bytes on this device (None: no CUDA/ROCm, sm<80, or no process group when distributed); min over ranks."""
     try:
         import torch
 
         if not torch.cuda.is_available():
             return None
-        local_rank = os.environ.get("LOCAL_RANK")
-        index = int(local_rank) if local_rank is not None else torch.cuda.current_device()
-        index = index % torch.cuda.device_count()
+        if index is None:
+            local_rank = os.environ.get("LOCAL_RANK")
+            index = int(local_rank) if local_rank is not None else torch.cuda.current_device()
+            index = index % torch.cuda.device_count()
+        elif index < 0:
+            return None
+        else:  # a per-rank CUDA_VISIBLE_DEVICES leaves one card while LOCAL_RANK counts ranks
+            index = index % torch.cuda.device_count()
         capable = torch.version.hip is not None or torch.cuda.get_device_capability(index)[0] >= 8
         free = int(torch.cuda.mem_get_info(index)[0]) if capable else -1
         from .loader_utils import is_distributed
@@ -164,6 +198,8 @@ def resolve_inkling2_default_load(
     full_finetuning = False,
     fast_inference = False,
     quantization_config = None,
+    dtype = None,
+    device_map = None,
     free_bytes = None,
     packed_supported = None,
 ):
@@ -184,6 +220,7 @@ def resolve_inkling2_default_load(
         or full_finetuning
         or fast_inference
         or quantization_config is not None
+        or str(dtype).replace("torch.", "") == "float32"  # sizes assume 16 bit weights
         or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
     ):
         _PICK.set("explicit")
@@ -192,7 +229,8 @@ def resolve_inkling2_default_load(
 
     override = _override()
     if free_bytes is None and override == "auto":
-        free_bytes = _device_free_bytes()
+        index = _target_device(device_map)
+        free_bytes = None if index == _UNKNOWN_DEVICE else _device_free_bytes(index)
     if packed_supported is None:
         packed_supported = _packed_supported()
     bf16_bytes, packed_bytes = sizes

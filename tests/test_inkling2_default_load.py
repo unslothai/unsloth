@@ -187,7 +187,7 @@ class _Resolved(Exception):
     ],
 )
 def test_from_pretrained_wiring(monkeypatch, cls_name, kwargs, free_gib, expected):
-    monkeypatch.setattr(idl, "_device_free_bytes", lambda: free_gib * GiB)
+    monkeypatch.setattr(idl, "_device_free_bytes", lambda *_: free_gib * GiB)
     monkeypatch.setattr(idl, "_packed_supported", lambda: True)
     monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)  # a CPU host has no usable bitsandbytes
 
@@ -215,7 +215,7 @@ def test_from_pretrained_wiring(monkeypatch, cls_name, kwargs, free_gib, expecte
 
 
 def _probe(free, index = 0):
-    def _fake():
+    def _fake(*_):
         idl._FIT_DEVICE.set(index)
         return free
 
@@ -287,3 +287,55 @@ def test_distributed_takes_minimum_free(monkeypatch):
     monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
     monkeypatch.setattr(zoo_vllm, "_all_reduce_int", lambda value, op: min(value, 47 * GiB))
     assert idl._device_free_bytes() == 47 * GiB
+
+
+@pytest.mark.parametrize(
+    "device_map, expected",
+    [
+        ("unsloth", None),
+        ("auto", None),
+        ("cuda", None),
+        ({"": 1}, 1),
+        ({"": "cuda:1"}, 1),
+        ("cuda:2", 2),
+        ({"": "cpu"}, idl._UNKNOWN_DEVICE),
+        ({"model.a": 0, "model.b": 1}, idl._UNKNOWN_DEVICE),
+        ("cpu", idl._UNKNOWN_DEVICE),
+    ],
+)
+def test_target_device(device_map, expected):
+    assert idl._target_device(device_map) == expected
+
+
+def test_probes_the_card_the_caller_named(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        idl, "_device_free_bytes", lambda index = None: seen.append(index) or 30 * GiB
+    )
+
+    @idl.inkling2_default_load_scope
+    def _load(device_map):
+        return idl.resolve_inkling2_default_load(
+            MINI, True, device_map = device_map, packed_supported = True
+        )
+
+    assert _load({"": 1}) == (True, False)
+    assert seen == [1]
+    # A split or CPU map cannot prove a fit: NF4 as before, nothing probed.
+    assert _load({"model.a": 0, "model.b": 1}) == (True, False)
+    assert seen == [1]
+
+
+@pytest.mark.parametrize("dtype", ["float32", "torch.float32"])
+def test_float32_request_keeps_nf4(dtype):
+    import torch
+
+    value = torch.float32 if dtype.startswith("torch") else dtype
+
+    @idl.inkling2_default_load_scope
+    def _load():
+        return idl.resolve_inkling2_default_load(
+            MINI, True, dtype = value, free_bytes = 200 * GiB, packed_supported = True
+        )
+
+    assert _load() == (True, False)

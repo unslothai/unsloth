@@ -1764,6 +1764,8 @@ class FastLanguageModel(FastLlamaModel):
             full_finetuning = full_finetuning,
             fast_inference = fast_inference,
             quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
@@ -2834,6 +2836,8 @@ class FastModel(FastBaseModel):
             full_finetuning = full_finetuning,
             fast_inference = fast_inference,
             quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
