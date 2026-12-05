@@ -56,7 +56,6 @@ def _params(shapes, dtype, device):
 def _grads(params, step):
     g = torch.Generator().manual_seed(1000 + step)
     for p in params:
-        # A new tensor every step, as backward after zero_grad(set_to_none = True) makes.
         p.grad = torch.randn(p.shape, generator = g, device = "cpu").to(p.dtype).to(p.device)
 
 
@@ -75,7 +74,7 @@ def _run(
     opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02, **kw)
     for step in range(steps):
         for group in opt.param_groups:
-            group["lr"] = 0.02 * (1 - step / 10)  # the schedule moves the learning rate every step
+            group["lr"] = 0.02 * (1 - step / 10)
         _grads(params, step)
         opt.step()
         if reload_at == step:
@@ -112,7 +111,6 @@ def test_graph_step_is_bitwise_the_eager_step(monkeypatch, dtype, kw):
 @needs_cuda
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_half_precision_weights_stay_eager(monkeypatch, dtype):
-    # addcmul_ would round the float32 learning rate factor to the weight dtype.
     a, oa, _ = _run(monkeypatch, _lora_shapes(1), dtype, False)
     b, ob, cb = _run(monkeypatch, _lora_shapes(1), dtype, True)
     assert cb == 0

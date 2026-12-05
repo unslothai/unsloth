@@ -167,8 +167,7 @@ def _stack_bytes(device):
 
 
 def _chunk_layout(grads, ns_dtype):
-    """Same-shape Newton-Schulz stacks: (members, count, m, n, device, dtype, stack_dtype) per stack, a member being
-    (gradient index, first expert or None for the whole tensor, matrices)."""
+    """Same-shape Newton-Schulz stacks, each (members, count, m, n, device, dtype, stack_dtype)."""
     out, buckets = [], {}
     for i, g in enumerate(grads):
         buckets.setdefault((g.device, tuple(g.shape[-2:])), []).append(i)
@@ -690,10 +689,6 @@ class UnslothMuon(torch.optim.Optimizer):
         torch._foreach_add_(targets, outs, alpha = alpha)
 
     def _graph_step(self, group, params, grads, bufs, lr):
-        """Replay the stacked Newton-Schulz and weight update of a launch-bound group (LoRA) as one CUDA graph.
-        Momentum and stack filling run eagerly (gradients move between steps); the first step of a layout runs
-        the eager path, the second captures. False: not eligible, take the eager path."""
-        # Compiler and device checks first: a compiled CPU step must not guard on the environment switch.
         if _compiling() or not self.batched or self.distributed_ns:
             return False
         device = params[0].device
@@ -703,8 +698,7 @@ class UnslothMuon(torch.optim.Optimizer):
             return False
         if torch.cuda.is_current_stream_capturing() or not _foreach_ok(params + grads + bufs):
             return False
-        # One device, float32 weights (LoRA adapters): a half-precision weight would round the 0-dim learning rate
-        # factor to its own dtype in addcmul_, where eager add_(alpha = ...) keeps it in float32.
+        # float32 weights only: addcmul_ would round the 0-dim lr factor to a half-precision weight dtype.
         if any(t.device != device for t in grads) or any(p.dtype != torch.float32 for p in params):
             return False
         weight_decay = group["weight_decay"]
@@ -724,7 +718,6 @@ class UnslothMuon(torch.optim.Optimizer):
         ids = tuple(map(id, params))
         plan = plans.get(ids)
         if plan is None or plan.key != key:
-            # First sight of this layout: run eagerly, capture on the next step if nothing moved.
             _drop_plan(plans, ids)
             while len(plans) >= _GRAPH_MAX_PLANS:
                 _drop_plan(plans, next(iter(plans)))
@@ -909,8 +902,6 @@ class UnslothMuon(torch.optim.Optimizer):
 
 
 _GRAPH_ENV = "UNSLOTH_MUON_CUDA_GRAPH"
-# A captured group fills and replays its stacks in segments of about this size (one static buffer); a single
-# stack over _GRAPH_MAX_BYTES (full fine-tuning: compute bound, nothing to win) is never captured.
 _GRAPH_SEGMENT_BYTES = 32 << 20
 _GRAPH_MAX_BYTES = 64 << 20
 # Launch-bound groups only (LoRA adapters: 20 MiB at 0.6B, 90 MiB at 8B in bfloat16); full fine-tuning stays eager.
@@ -951,8 +942,7 @@ def _bump_versions(params):
 
 
 class _GraphPlan:
-    """One layout's captured step: segments of Newton-Schulz stacks that share one static buffer and one memory
-    pool, each filled eagerly and then replayed, so the graph keeps about one segment of workspace alive."""
+    """Segments of Newton-Schulz stacks sharing one static buffer; each is filled right before its replay."""
 
     def __init__(self, key):
         self.key = key
@@ -985,7 +975,6 @@ class _GraphPlan:
         biggest = max(sum(c[1] * c[2] * c[3] for c, _ in seg) for seg in segments)
         total = sum(c[1] * c[2] * c[3] for c in layout)
         too_big = biggest * itemsize > _GRAPH_MAX_BYTES or total * itemsize > _GRAPH_MAX_TOTAL_BYTES
-        # Static buffers of every captured layout of this optimizer together stay under one segment cap.
         if too_big or retained + biggest * itemsize > _GRAPH_MAX_RETAINED_BYTES:
             self.failed = True
             return False
@@ -1076,7 +1065,7 @@ class _GraphPlan:
             updates = [O[o : o + k][0] if whole2d else O[o : o + k] for o, k, whole2d in outs]
             if decay:
                 torch._foreach_mul_(targets, self.scalars[0])
-            # A 0-dim alpha tensor, not alpha =: the learning rate changes between replays.
+            # 0-dim tensor scalars, not Python floats: the learning rate changes between replays.
             torch._foreach_addcmul_(targets, updates, [self.scalars[1 + j]] * len(updates))
 
     def step(self, grads, momentum, nesterov, ns, decay):
@@ -1118,8 +1107,7 @@ class _GraphPlan:
                 _graph_warned = True
                 print(f"Unsloth: Muon CUDA graph capture failed ({exc}); stepping without it.")
             torch.cuda.synchronize(device)
-            # Replayed segments are done. Refill the rest (the failure may have come before or inside a fill;
-            # filling only reads gradients and momentum, so it is safe to repeat) and step them eagerly.
+            # Refill and step the unreplayed segments: fill only reads grads and momentum, so repeating it is safe.
             for seg in self.segments[done:]:
                 self.fill(seg, grads, momentum, nesterov)
                 self._body(seg, ns, decay)
