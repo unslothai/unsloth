@@ -679,3 +679,31 @@ def test_compiled_lora_mlp_backward_never_reads_stale_memory(mlp):
         timeout = 600,
     )
     assert "NONFINITE 0" in run.stdout, run.stdout[-2000:] + run.stderr[-3000:]
+
+
+@pytest.mark.parametrize("rows", [2, 8])
+@pytest.mark.parametrize("supplied", [False, True])
+def test_decode_forward_ad_keeps_the_tangent(nf4_kernels, monkeypatch, rows, supplied):
+    # Decode rows under forward AD: the raw-pointer kernels (rows GEMV, bitsandbytes' fused GEMM) would drop the
+    # base weight's tangent, and the dequantize fallback must not hand a dual to an out= matmul.
+    import torch.autograd.forward_ad as fwAD
+
+    _, block = _lora_block(dtype = torch.float16)
+    proj = block.o_proj
+    monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", "1")
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
+    monkeypatch.setitem(U._GEMV_ROWS_CAP, torch.cuda.current_device(), 4)
+    monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", True)
+    x = torch.randn(rows, 1, 256, dtype = torch.float16, device = DEVICE)
+    tangent = torch.randn_like(x)
+    out = torch.empty_like(x) if supplied else None
+    with torch.no_grad():
+        expected = proj(tangent).float()  # bias-free: the JVP is the layer applied to the direction
+        with fwAD.dual_level():
+            y = U.fast_linear_forward(proj, fwAD.make_dual(x, tangent), out = out)
+            dy = fwAD.unpack_dual(y).tangent
+            assert dy is not None
+            rel = ((dy.float() - expected).norm() / expected.norm()).item()
+    assert rel < 1e-2, rel
