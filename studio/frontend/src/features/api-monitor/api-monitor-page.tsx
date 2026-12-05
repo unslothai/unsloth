@@ -881,6 +881,20 @@ function RequestDetail({
             label: "Input (prompt)",
             value: optionalCount(entry.prompt_tokens),
           },
+          ...(entry.cached_prompt_tokens != null && entry.prompt_tokens != null
+            ? [
+                {
+                  label: "Cached input",
+                  value: optionalCount(entry.cached_prompt_tokens),
+                },
+                {
+                  label: "Fresh input",
+                  value: optionalCount(
+                    entry.prompt_tokens - entry.cached_prompt_tokens,
+                  ),
+                },
+              ]
+            : []),
           {
             label: "Output (completion)",
             value: optionalCount(entry.completion_tokens),
