@@ -33,6 +33,54 @@ def _adjust_lr(lr, adjust_lr_fn, shape):
     return lr * ratio
 
 
+# CPU float32 Gram-space Newton-Schulz: X_k = Q_k X_0 with Q_k a polynomial in X_0 X_0^T, so steps run on m x m
+# matrices; fewer FLOPs than the direct form at n / m >= 1.5. UNSLOTH_CPU_MUON_GRAM_NS=0 restores the direct form.
+_GRAM_MIN_ASPECT = 1.5
+
+
+def _use_gram_ns(Y, dtype):
+    # Plain tensors only: on a Partial DTensor Gram, the in-place diagonal add would be summed across ranks.
+    if (
+        type(Y) is not torch.Tensor
+        or Y.device.type != "cpu"
+        or dtype != torch.float32
+        or Y.dtype != torch.float32
+    ):
+        return False
+    m, n = Y.shape[-2:]
+    if min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
+        return False
+    return os.environ.get("UNSLOTH_CPU_MUON_GRAM_NS", "1") != "0"
+
+
+_GRAM_RESTART_STEPS = 5
+
+
+def _gram_newton_schulz(Y, ns_coefficients, ns_steps):
+    """Y: (..., m, n) with m <= n, already normalized. Returns the ns_steps Newton-Schulz iterate."""
+    # Restart: roundoff negative eigenvalues of A grow ~a^2 per step (low-rank gradients hit inf by step 10).
+    for start in range(0, ns_steps, _GRAM_RESTART_STEPS):
+        Y = _gram_ns_block(Y, ns_coefficients, min(_GRAM_RESTART_STEPS, ns_steps - start))
+    return Y
+
+
+def _gram_ns_block(Y, ns_coefficients, ns_steps):
+    a, b, c = ns_coefficients
+    A = Y @ Y.mT
+    Q = None
+    for k in range(ns_steps):
+        P = (
+            torch.baddbmm(A, A, A, beta = b, alpha = c)
+            if A.ndim == 3
+            else torch.addmm(A, A, A, beta = b, alpha = c)
+        )
+        P.diagonal(dim1 = -2, dim2 = -1).add_(a)
+        Q = P if Q is None else P @ Q
+        if k + 1 < ns_steps:
+            A = P @ (P @ A)
+    return Q @ Y
+
+
 class _fp16_accumulation:
     def __init__(self, enabled):
         matmul = torch.backends.cuda.matmul
@@ -181,6 +229,9 @@ def _zeropower_2d(
             if out is not None:
                 return out[0].T if tall else out[0]
             ortho_grad = box.pop()[0]
+    if ns_steps > 0 and _use_gram_ns(ortho_grad, dtype):
+        ortho_grad = _gram_newton_schulz(ortho_grad, ns_coefficients, ns_steps)
+        return ortho_grad.T if tall else ortho_grad
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             gram_matrix = ortho_grad @ ortho_grad.T
@@ -236,6 +287,9 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
         if out is not None:
             return out.mT if transpose else out
         Y = box.pop()
+    if ns_steps > 0 and _use_gram_ns(Y, dtype):
+        Y = _gram_newton_schulz(Y, ns_coefficients, ns_steps)
+        return Y.mT if transpose else Y
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
@@ -327,11 +381,47 @@ def _per_matrix_device(device):
     )
 
 
+_CPU_BF16_MATMUL = None
+
+
+def _detect_cpu_bf16_matmul():
+    import platform
+    import sys
+
+    machine = platform.machine().lower()
+    if machine in ("aarch64", "arm64"):
+        # Windows / macOS on Arm stay float32: their bfloat16 CPU matmuls ran 15x to 60x slower.
+        if not sys.platform.startswith("linux"):
+            return False
+        try:
+            with open("/proc/cpuinfo") as f:
+                return any(line.startswith("Features") and "bf16" in line.split() for line in f)
+        except OSError:
+            return False
+    try:
+        return bool(torch.cpu._is_amx_tile_supported())
+    except Exception:
+        return False
+
+
+def _cpu_bf16_matmul():
+    # bfloat16 only where CPU bfloat16 GEMMs beat float32 (AMX, Linux Arm BF16). UNSLOTH_CPU_MUON_BF16_NS=1 / 0 forces it.
+    global _CPU_BF16_MATMUL
+    flag = os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "")
+    if flag in ("0", "1"):
+        return flag == "1"
+    if _CPU_BF16_MATMUL is None:
+        if _compiling():
+            return False  # detection is untraceable; UnslothMuon.__init__ caches it eagerly
+        _CPU_BF16_MATMUL = _detect_cpu_bf16_matmul()
+    return _CPU_BF16_MATMUL
+
+
 def _ns_dtype(device, ns_dtype):
     if ns_dtype is not None:
         return ns_dtype
     if device.type == "cpu":
-        return torch.float32
+        return torch.bfloat16 if _cpu_bf16_matmul() else torch.float32
     if (
         device.type == "cuda"
         and torch.version.hip is None
@@ -467,6 +557,8 @@ class UnslothMuon(torch.optim.Optimizer):
             raise ValueError("Number of steps must be less than 100 for computational efficiency")
         self.batched = batched
         self.ns_dtype = ns_dtype
+        if ns_dtype is None:
+            _cpu_bf16_matmul()
         self.ns_fp16_accumulate = ns_fp16_accumulate
         self.distributed_ns = bool(distributed_ns)
         self.process_group = process_group
