@@ -9242,7 +9242,6 @@ def existing_install_matches_plan(
 
 _LISTED_VULKAN_DEVICE_RE = re.compile(r"^\s*Vulkan\d+:", re.MULTILINE)
 _LISTED_SYCL_DEVICE_RE = re.compile(r"^\s*SYCL\d+:", re.MULTILINE)
-# ggml-cuda names its devices GGML_CUDA_NAME + index ("CUDA0").
 _LISTED_CUDA_DEVICE_RE = re.compile(r"^\s*CUDA\d+:", re.MULTILINE)
 _CUDA_DEVICE_INSTALL_KINDS = frozenset(
     {"linux-cuda", "linux-arm64-cuda", "windows-cuda", "windows-arm64-cuda"}
@@ -9250,19 +9249,25 @@ _CUDA_DEVICE_INSTALL_KINDS = frozenset(
 
 
 def _listed_gpu_device_check(
-    install_kind: str, host: HostInfo
+    install_kind: str, host: HostInfo, server_path: Path, runtime_line: str | None
 ) -> "tuple[str, re.Pattern[str]] | None":
     """(label, --list-devices pattern) a CUDA bundle must match on a host with a usable NVIDIA GPU, else None."""
-    if install_kind in _CUDA_DEVICE_INSTALL_KINDS and host.has_usable_nvidia:
-        return "CUDA", _LISTED_CUDA_DEVICE_RE
-    return None
+    if install_kind not in _CUDA_DEVICE_INSTALL_KINDS or not host.has_usable_nvidia:
+        return None
+    # Windows bundles without cudart get it from ensure_cuda_runtime_wheels after the install.
+    if host.is_windows:
+        patterns = windows_runtime_line_info().get(runtime_line or "")
+        if not patterns or not windows_runtime_dirs_for_patterns(
+            patterns, [str(server_path.parent), *windows_runtime_dirs()]
+        ):
+            return None
+    return "CUDA", _LISTED_CUDA_DEVICE_RE
 
 
 def _list_devices_env(
     server_path: Path, install_dir: Path, host: HostInfo, runtime_line: str | None
 ) -> dict[str, str]:
-    """binary_env plus, on Linux, the CUDA runtime dirs the runtime-line detection found: the
-    server dlopens libggml-cuda, so ldd on it never asks for libcudart (Studio's launch adds them too)."""
+    """binary_env plus, on Linux, the runtime-line's CUDA dirs: ldd never asks for the dlopened backend's libcudart."""
     env = binary_env(server_path, install_dir, host, runtime_line = runtime_line)
     match = re.fullmatch(r"cuda(\d+)", runtime_line or "")
     if host.is_linux and match is not None:
@@ -9374,9 +9379,10 @@ def validate_prebuilt_choice(
         server_path, install_dir, host, _LISTED_SYCL_DEVICE_RE
     ):
         raise PrebuiltFallback(f"{choice.name} lists no SYCL GPU on this host")
-    # CUDA bundles load their backend with dlopen; a missing runtime library leaves a server that
-    # starts, passes the -ngl 1 smoke test and runs on CPU. Only checked when the host has the GPU.
-    _gpu_listing = _listed_gpu_device_check(choice.install_kind, host)
+    # ggml-cuda is dlopened: without its runtime the server passes -ngl 1 on the CPU.
+    _gpu_listing = _listed_gpu_device_check(
+        choice.install_kind, host, server_path, choice.runtime_line
+    )
     if _gpu_listing is not None and not bundle_lists_vulkan_device(
         server_path, install_dir, host, _gpu_listing[1], runtime_line = choice.runtime_line
     ):

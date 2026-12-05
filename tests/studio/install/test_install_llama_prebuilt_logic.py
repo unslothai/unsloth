@@ -4453,7 +4453,16 @@ def test_gpu_bundle_that_lists_no_gpu_falls_back(
         )
 
 
+def _windows_cuda12_runtime_dir(tmp_path: Path, monkeypatch) -> None:
+    runtime = tmp_path / "cuda12_dlls"
+    runtime.mkdir()
+    for name in ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll"):
+        (runtime / name).write_bytes(b"")
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "windows_runtime_dirs", lambda: [str(runtime)])
+
+
 def test_windows_cuda_bundle_that_lists_no_gpu_falls_back(tmp_path, monkeypatch):
+    _windows_cuda12_runtime_dir(tmp_path, monkeypatch)
     with pytest.raises(PrebuiltFallback, match = "lists no CUDA GPU"):
         _run_gpu_device_gate(
             monkeypatch,
@@ -4462,6 +4471,20 @@ def test_windows_cuda_bundle_that_lists_no_gpu_falls_back(tmp_path, monkeypatch)
             install_kind = "windows-cuda",
             listing = False,
         )
+
+
+def test_windows_cuda_bundle_without_a_runtime_is_left_to_the_wheel_step(tmp_path, monkeypatch):
+    """Published Windows CUDA bundles ship no cudart; chat-only hosts get it from
+    ensure_cuda_runtime_wheels after the install, so the listing must not reject them first."""
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "windows_runtime_dirs", lambda: [])
+    calls = _run_gpu_device_gate(
+        monkeypatch,
+        tmp_path,
+        host = windows_host(**_NVIDIA_HOST),
+        install_kind = "windows-cuda",
+        listing = False,
+    )
+    assert calls == []
 
 
 def test_gpu_bundle_that_lists_its_gpu_is_kept_and_checked_once(tmp_path, monkeypatch):
