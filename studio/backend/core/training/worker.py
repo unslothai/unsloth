@@ -2841,6 +2841,7 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "paged_lion_8bit",
         "ademamix_8bit",
         "paged_ademamix_8bit",
+        "muon_8bit",
     )
 )
 _MLX_STUDIO_NATIVE_OPTIMIZERS = ("adafactor", "adamw", "adam", "sgd", "muon", "lion")
