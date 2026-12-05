@@ -185,41 +185,47 @@ def _zero_moment(moment):
         t.zero_()
 
 
+def _q8_absmax(absmax, numel = None):
+    """float32 absmax per 256 of a saved 8-bit moment (CpuOptimizerStep's load hooks keep it float32 through
+    torch's load_state_dict, which would cast it to the weight's dtype)."""
+    return absmax.detach().to("cpu").reshape(-1).float()
+
+
+def _q8_codes(codes):
+    codes = codes.detach().to("cpu").reshape(-1)
+    return codes.round().to(torch.uint8) if codes.is_floating_point() else codes.to(torch.uint8)
+
+
 def _q8_values(codes, absmax, signed):
     from .cpu_adamw_lowmem import q8_dequantize
-
-    absmax = absmax.reshape(-1)
-    absmax = absmax.view(torch.float32) if absmax.dtype == torch.int32 else absmax.float()
-    return q8_dequantize(codes.reshape(-1), absmax, signed)
+    codes = _q8_codes(codes)
+    return q8_dequantize(codes, _q8_absmax(absmax, codes.numel()), signed)
 
 
 def _load_moment(moment, key, state, shape):
-    """state[key] (float moments, or uint8 codes with state[key + "_absmax"]) into moment, converting formats."""
+    """state[key] (float moments, or 8-bit codes with state[key + "_absmax"]) into moment, converting formats.
+    torch's own load_state_dict moves state to the weight's device and casts it to the weight's dtype first."""
     from .cpu_adamw_lowmem import q8_dequantize, q8_quantize
 
     value = state.get(key)
     if not torch.is_tensor(value):
         return
     signed = key == "exp_avg"
-    # torch's own load_state_dict moves state to the weight's device (and casts floats to its dtype) first.
-    value = value.detach().to("cpu").reshape(-1)
     absmax = state.get(key + "_absmax")
-    saved_q8 = value.dtype == torch.uint8 and torch.is_tensor(absmax)
-    if saved_q8:
-        absmax = absmax.detach().to("cpu").reshape(-1)
-        # Saved as the float32 bits in int32, so a stock load cannot cast them to the weight's dtype.
-        absmax = absmax.view(torch.float32) if absmax.dtype == torch.int32 else absmax.float()
-    if isinstance(moment, tuple):
-        codes, scales = moment
-        if saved_q8:
-            codes.copy_(value)
-            scales.copy_(absmax)
+    if torch.is_tensor(absmax):
+        codes = _q8_codes(value)
+        absmax = _q8_absmax(absmax, codes.numel())
+        if isinstance(moment, tuple):
+            moment[0].copy_(codes)
+            moment[1].copy_(absmax)
         else:
-            q8_quantize(value.float(), codes, scales, signed)
+            moment.copy_(q8_dequantize(codes, absmax, signed).reshape(shape))
         return
-    if saved_q8:
-        value = q8_dequantize(value, absmax, signed)
-    moment.copy_(value.reshape(shape))
+    value = value.detach().to("cpu").reshape(-1)
+    if isinstance(moment, tuple):
+        q8_quantize(value.float(), moment[0], moment[1], signed)
+    else:
+        moment.copy_(value.reshape(shape))
 
 
 def _native():
@@ -672,8 +678,7 @@ class CpuStepEngine:
             ):  # 8-bit: codes in the weight's shape, float32 absmax per 256
                 codes, absmax = moment
                 out[key] = (codes.clone() if copy else codes).view(s.master.shape)
-                # float32 bits as int32: torch's load_state_dict casts floating state to the weight's dtype
-                out[key + "_absmax"] = (absmax.clone() if copy else absmax).view(torch.int32)
+                out[key + "_absmax"] = absmax.clone() if copy else absmax
             else:
                 out[key] = moment.clone() if copy else moment
         return out
@@ -1598,6 +1603,54 @@ class CpuOptimizerStep:
 
         self._override("state_dict", state_dict)
         self._override("load_state_dict", load_state_dict)
+        self._hook_stock_load()
+
+    def _hook_stock_load(self):
+        """torch's own Optimizer.load_state_dict (portable resume, a direct class call) casts every state tensor of a
+        floating weight to the weight's dtype and device: 8-bit moments' uint8 codes and float32 absmax would come
+        back as bf16. A pre hook takes them out of the dict before that cast and the post hook puts them back on
+        the weight's state, as saved, where the next step adopts them."""
+        optimizer = self.optimizer
+        stash = {}
+
+        def pre(_optimizer, state_dict):
+            stash.clear()
+            state = state_dict.get("state")
+            if not isinstance(state, dict):
+                return None
+            kept = {}
+            for index, entry in state.items():
+                raw = {}
+                if isinstance(entry, dict):
+                    for key in _MOMENTS:
+                        if torch.is_tensor(entry.get(key + "_absmax")):
+                            raw[key] = entry[key]
+                            raw[key + "_absmax"] = entry[key + "_absmax"]
+                if raw:
+                    stash[index] = raw
+                    entry = {k: v for k, v in entry.items() if k not in raw}
+                kept[index] = entry
+            if not stash:
+                return None
+            stash["_saved"] = [i for g in state_dict.get("param_groups", []) for i in g["params"]]
+            return dict(state_dict, state = kept)
+
+        def post(_optimizer):
+            saved = stash.pop("_saved", None)
+            if saved is None:
+                return
+            params = [p for g in _optimizer.param_groups for p in g["params"]]
+            for index, raw in stash.items():
+                if index in saved:
+                    _optimizer.state[params[saved.index(index)]].update(raw)
+            stash.clear()
+
+        for register, hook in (
+            (getattr(optimizer, "register_load_state_dict_pre_hook", None), pre),
+            (getattr(optimizer, "register_load_state_dict_post_hook", None), post),
+        ):
+            if register is not None:
+                self._handles.append(register(hook))
 
     def _load(self, load, state_dict, *args, **kwargs):
         self.engine.wait_all()

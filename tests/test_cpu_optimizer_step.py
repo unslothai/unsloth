@@ -279,9 +279,7 @@ def test_variance_decays_on_the_host(monkeypatch, native):
     e.moment_dtype = m.Q8
     s = e.slot(torch.randn(4096, dtype = torch.bfloat16), saved)
     q = e.state_of(s)
-    assert (
-        q["exp_avg"].dtype == torch.uint8 and q["exp_avg_absmax"].dtype == torch.int32
-    )  # float32 bits
+    assert q["exp_avg"].dtype == torch.uint8 and q["exp_avg_absmax"].dtype == torch.float32
     s2 = e.slot(torch.randn(4096, dtype = torch.bfloat16))
     e.load_state(s2, q)
     assert torch.equal(s2.exp_avg[0], s.exp_avg[0]) and torch.equal(
@@ -1073,9 +1071,9 @@ def test_nonfinite_previous_norm_is_not_used():
 @pytest.mark.gpu
 @pytest.mark.parametrize("moments", ["", "8bit"])
 def test_stock_load_bypass_is_adopted(monkeypatch, moments):
-    """Portable resume loads state through torch's Optimizer.load_state_dict: the next step adopts it. torch moves
-    the state to the weight's device and casts floating state to its dtype first: 8-bit codes and their absmax
-    (float32 bits saved as int32) come back exactly."""
+    """Portable resume loads state through torch's Optimizer.load_state_dict: the next step adopts it. torch casts
+    every state tensor to the weight's dtype and device; the wrapper's load hooks keep 8-bit codes and their
+    float32 absmax out of that cast, so they come back exactly."""
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", moments)
     m = _load()
     model, opt, wrapper, _ = _run_cpu_step(m, 2, clip = 0.0)
@@ -2161,3 +2159,36 @@ def test_fraction_steps_the_rest_on_the_gpu_optimizer(monkeypatch):
     )
     assert all(torch.isfinite(p).all() for p in model.parameters())
     wrapper.close()
+
+
+@pytest.mark.parametrize("dtype", ["bfloat16", "float16", "float8_e4m3fn"])
+def test_stock_load_keeps_8bit_moments_uncast(dtype):
+    """torch's Optimizer.load_state_dict casts every state tensor of a floating weight to the weight's dtype (fp8
+    would wreck codes above 16 and every float32 absmax). CpuOptimizerStep's load hooks take 8-bit moments out
+    before that cast and put them back as saved; other state still takes torch's path."""
+    if not hasattr(torch, dtype):
+        pytest.skip(f"torch without {dtype}")
+    m = _load()
+    p = torch.nn.Parameter(torch.zeros(4096, dtype = getattr(torch, dtype)), requires_grad = False)
+    codes = torch.arange(4096, dtype = torch.int64).remainder(256).to(torch.uint8)
+    absmax = torch.linspace(1e-7, 3.0, 16, dtype = torch.float32)
+    saved = {
+        "state": {0: {"step": torch.tensor(5.0), "exp_avg": codes, "exp_avg_absmax": absmax,
+                      "exp_avg_sq": codes.flip(0), "exp_avg_sq_absmax": absmax.flip(0)}},
+        "param_groups": [dict(torch.optim.AdamW([p]).param_groups[0], params = [0])],
+    }  # fmt: skip
+    plain = torch.optim.AdamW([p])
+    torch.optim.Optimizer.load_state_dict(plain, saved)
+    cast = plain.state[p]["exp_avg_absmax"]
+    assert cast.dtype == p.dtype  # what the hooks protect against
+    opt = torch.optim.AdamW([p])
+    fake = types.SimpleNamespace(optimizer = opt, _handles = [])
+    m.CpuOptimizerStep._hook_stock_load(fake)
+    torch.optim.Optimizer.load_state_dict(opt, saved)
+    st = opt.state[p]
+    for key, want in (("exp_avg", codes), ("exp_avg_absmax", absmax), ("exp_avg_sq", codes.flip(0)),
+                      ("exp_avg_sq_absmax", absmax.flip(0))):  # fmt: skip
+        assert st[key].dtype == want.dtype and torch.equal(st[key], want), key
+    assert float(st["step"]) == 5.0
+    for handle in fake._handles:
+        handle.remove()
