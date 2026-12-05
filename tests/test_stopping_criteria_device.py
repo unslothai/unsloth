@@ -85,9 +85,7 @@ def test_multi_eos_matches_any_final_id():
     assert criteria[0](torch.tensor([7, 128001]), None) is True
     assert criteria[0](torch.tensor([7, 128009]), None) is True
     assert criteria[0](torch.tensor([7, 8]), None) is False
-    result = criteria(
-        torch.tensor([[7, 128001], [7, 128009], [7, 8], [128001, 7]]), scores = None
-    )
+    result = criteria(torch.tensor([[7, 128001], [7, 128009], [7, 8], [128001, 7]]), scores = None)
     torch.testing.assert_close(result, torch.tensor([True, True, False, False]))
 
 
@@ -103,7 +101,12 @@ class _MappingTokenizer:
     def __init__(self, mapping):
         self.mapping = mapping
 
-    def __call__(self, texts, add_special_tokens = False, return_tensors = "pt"):
+    def __call__(
+        self,
+        texts,
+        add_special_tokens = False,
+        return_tensors = "pt",
+    ):
         return types.SimpleNamespace(input_ids = torch.tensor([self.mapping[texts[0]]]))
 
 
