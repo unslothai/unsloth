@@ -2465,12 +2465,17 @@ def _single_text(content: Any) -> Optional[str]:
     return None
 
 
+# Below this a real answer can equal its thought by chance ("4", "Yes."), and the copy costs little.
+_PROMOTED_THOUGHT_MIN_CHARS = 64
+
+
 def _drop_promoted_thought_echo(messages: list[dict]) -> list[dict]:
     """Empty the answer of a past reasoning-only turn whose answer is the promoted copy of its thought.
 
     Replayed beside reasoning_content, the copy doubles the turn's tokens, so a long stopped thought
     pushes the fit into a reset and the next turns reread the whole chat. The trailing message is a
-    resume target and is left alone."""
+    resume target and is left alone. The frontend sanitizes content but not reasoning, so a thought
+    with search-image or audio tokens no longer matches and keeps its copy; normalize both or neither."""
     out = None
     for index, message in enumerate(messages[:-1]):
         if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -2480,6 +2485,8 @@ def _drop_promoted_thought_echo(messages: list[dict]) -> list[dict]:
             continue
         answer = _single_text(message.get("content"))
         if answer is None or answer.strip() != reasoning.strip():
+            continue
+        if len(answer.strip()) < _PROMOTED_THOUGHT_MIN_CHARS:
             continue
         if out is None:
             out = list(messages)

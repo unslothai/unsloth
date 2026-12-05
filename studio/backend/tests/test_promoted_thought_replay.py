@@ -138,8 +138,9 @@ def test_a_template_that_drops_past_thinking_keeps_the_copy():
             "tool_calls": [{"id": "a", "type": "function", "function": {"name": "f"}}],
         },
         {"role": "assistant", "content": "2+2"},
+        {"role": "assistant", "content": "Yes.", "reasoning_content": "Yes."},
     ],
-    ids = ["real-answer", "no-answer", "tool-call", "no-reasoning"],
+    ids = ["real-answer", "no-answer", "tool-call", "no-reasoning", "short-coincidence"],
 )
 def test_other_turns_are_sent_unchanged(turn):
     messages = [{"role": "user", "content": "q"}, turn, {"role": "user", "content": "r"}]
@@ -269,3 +270,14 @@ def test_the_route_resolves_preserve_thinking_only_when_there_is_a_copy_to_drop(
     ]
     assert not _assistant(_without_promoted_thought_echo(backend, payload, copied))["content"]
     assert calls
+
+
+def test_a_resumed_thought_promotes_the_whole_thought_and_is_dropped():
+    # The frontend seeds `<think>` + resumed and appends the continuation into the same reasoning part.
+    resumed, rest = _THOUGHT[:40], _THOUGHT[40:]
+    shown = _finalize_reasoning_only_cumulative("<think>" + _THOUGHT, rest, "stop", True, resumed)
+    reasoning, answer = shown[len("<think>") :].split("</think>", 1)
+    assert reasoning == answer == _THOUGHT
+    turn = {"role": "assistant", "content": answer, "reasoning_content": reasoning}
+    out = llama_cpp._drop_promoted_thought_echo([turn, {"role": "user", "content": "go on"}])
+    assert out[0]["content"] == "" and out[0]["reasoning_content"] == _THOUGHT
