@@ -771,7 +771,7 @@ def test_eager_route_chunks_write_one_output_without_a_cat(eager_cr, monkeypatch
 
     cr = eager_cr
     m = _linear(bias = bias)
-    x = _x().reshape(2, 20, 512)
+    x = _x(240).reshape(4, 60, 512)  # 8 chunks: the output outweighs one chunk's temporaries
     cr._STATE["gemm"] = {None: False}  # the cuBLAS _int_mm branch, the one that chunks
     whole = m._forward_cuda_eager(x)
     stock = m._forward_int_mm(m._rotate(x))
@@ -785,9 +785,9 @@ def test_eager_route_chunks_write_one_output_without_a_cat(eager_cr, monkeypatch
     cats = []
     monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
     got = m._forward_cuda_eager(x)
-    assert len(seen) > 1 and sum(seen) == 40
+    assert len(seen) > 1 and sum(seen) == 240
     assert not cats
-    assert got.dtype == x.dtype and got.shape == (2, 20, 96)
+    assert got.dtype == x.dtype and got.shape == (4, 60, 96)
     assert torch.equal(got, whole) and torch.equal(got, stock)
     monkeypatch.setenv(nq.NATIVE_INT8_OUT_BUFFER_ENV, "0")
     assert torch.equal(m._forward_cuda_eager(x), whole) and cats

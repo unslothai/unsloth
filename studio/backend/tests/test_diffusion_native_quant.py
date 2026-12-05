@@ -492,6 +492,22 @@ def test_int_mm_chunks_write_one_output_without_a_cat(monkeypatch, dtype, bias):
     assert torch.equal(layer._forward_int_mm(x), whole) and cats
 
 
+@pytest.mark.skipif(not _int_mm_on_cpu(), reason = "torch._int_mm has no CPU kernel in this build")
+def test_int_mm_keeps_the_cat_where_one_chunk_outweighs_the_output(monkeypatch):
+    # wide input, narrow output, few chunks: a buffer held through every chunk would peak above the growing cat list
+    torch.manual_seed(0)
+    layer = nq.native_linear_class()(
+        torch.nn.Linear(512, 16).to(torch.bfloat16), "int8", act_int8 = True
+    )
+    x = torch.randn(80, 512, dtype = torch.bfloat16)
+    whole = layer._forward_int_mm(x)
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 512 * 40)
+    cat = torch.cat
+    cats = []
+    monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
+    assert torch.equal(layer._forward_int_mm(x), whole) and cats
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA torch._int_mm")
 @pytest.mark.parametrize("compiled", [False, True])
 def test_int_mm_takes_a_transposed_activation_without_rotation(compiled):

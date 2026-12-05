@@ -280,13 +280,15 @@ def int8_out_buffer_disabled() -> bool:
 
 
 def _rows_into_output(
-    parts: Any, compute: Callable[..., Any], rows: int, cols: int, like: Any
+    parts: Any, compute: Callable[..., Any], rows: int, cols: int, like: Any, chunk_temp_bytes: int
 ) -> Any:
     """Eager row chunks of one Linear joined in ``like``'s dtype: each written into its slice of a single [rows, cols]
-    output (one output, no second full copy) or, kill switch, torch.cat. The same cast either way, so the same bits."""
+    output (no second full output at the join, no extra copy) or torch.cat. The same cast either way, so the same bits.
+    The buffer lives through every chunk, the cat's partial list grows: the buffer lowers the peak only where the
+    output is at least one chunk's temporaries (``chunk_temp_bytes``, an upper bound), else torch.cat stays."""
     import torch
 
-    if int8_out_buffer_disabled():
+    if int8_out_buffer_disabled() or rows * cols * like.element_size() < chunk_temp_bytes:
         return torch.cat([compute(*part).to(like.dtype) for part in parts])
     out = like.new_empty(rows, cols)
     start = 0
@@ -974,6 +976,8 @@ def native_linear_class():
                         rows,
                         self.out_features,
                         x2,
+                        # int32 product + fp32 epilogue + fp32 bias term per chunk row
+                        12 * -(-rows // n) * self.out_features,
                     )
             return out.reshape(*x.shape[:-1], self.out_features)
 
@@ -1010,12 +1014,19 @@ def native_linear_class():
             if _thread_compiling() or rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
                 out = self._int_mm_rows(x2).to(x.dtype)
             else:
+                n = -(-rows // chunk)
+                part_rows = -(-rows // n)
                 out = _rows_into_output(
-                    ((part,) for part in torch.tensor_split(x2, -(-rows // chunk))),
+                    ((part,) for part in torch.tensor_split(x2, n)),
                     self._int_mm_rows,
                     rows,
                     self.out_features,
                     x2,
+                    # fp32 + int8 activation codes, or int8 codes + int32 product + two fp32 epilogue terms
+                    max(
+                        5 * part_rows * self.in_features,
+                        part_rows * (self.in_features + 12 * self.out_features),
+                    ),
                 )
             return out.reshape(*x.shape[:-1], self.out_features)
 
