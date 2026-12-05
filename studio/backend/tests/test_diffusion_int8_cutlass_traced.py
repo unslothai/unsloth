@@ -26,6 +26,7 @@ def fresh(monkeypatch):
     monkeypatch.setitem(cut._TRACED, "cards", {})
     monkeypatch.setattr(cut, "_TRACED_FALLBACK", [0, 0])
     monkeypatch.setattr(cut, "_NATIVE_PLAN", {})
+    monkeypatch.setattr(cut, "_TRACED_PLAN", {})
     monkeypatch.setattr(cut, "_NATIVE_DEFERRED", {})
     monkeypatch.setattr(nq, "_CUT16_CALLS", [0])
     yield
@@ -96,7 +97,9 @@ def test_the_op_passes_opcheck_on_cpu():
     try:
         want = cut.reference_native(xq, wq, xs.reshape(-1), ws, torch.float16)
     except RuntimeError as exc:
-        pytest.skip(str(exc))
+        if "int_mm" not in str(exc):
+            raise
+        pytest.skip(f"this CPU build has no int8 _int_mm: {exc}")
     assert torch.equal(op(xq, xs, wq, ws), want)
     torch.library.opcheck(op, (xq, xs, wq, ws))
 
@@ -145,7 +148,7 @@ def test_run_time_serves_the_plan_tile_and_never_races(monkeypatch):
 
     monkeypatch.setattr(cut, "native_prepare_or_defer", no_race)
     monkeypatch.setattr(cut, "native_prepare", no_race)
-    monkeypatch.setattr(cut, "native_tile", lambda xq, w, xs, ws: 3)
+    monkeypatch.setattr(cut, "_traced_tile", lambda xq, w, xs, ws: 3)
     monkeypatch.setattr(
         cut,
         "native_gemm",
@@ -157,7 +160,7 @@ def test_run_time_serves_the_plan_tile_and_never_races(monkeypatch):
 
 
 def test_run_time_without_a_tile_runs_the_compiled_epilogue(monkeypatch):
-    monkeypatch.setattr(cut, "native_tile", lambda *a: None)
+    monkeypatch.setattr(cut, "_traced_tile", lambda *a: None)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     ran = []
     monkeypatch.setattr(
@@ -174,8 +177,9 @@ def test_run_time_without_a_tile_runs_the_compiled_epilogue(monkeypatch):
 
 
 def test_a_failed_launch_drops_the_plan_and_falls_back(monkeypatch):
-    monkeypatch.setattr(cut, "native_tile", lambda *a: 3)
-    cut._NATIVE_PLAN[(0, 48, 32)] = {512: 3}
+    monkeypatch.setattr(cut, "_traced_tile", lambda *a: 3)
+    cut._TRACED_PLAN[(0, 48, 32)] = {512: 3}
+    cut._NATIVE_PLAN[(0, 48, 32)] = {512: 1}
 
     def boom(*a):
         raise RuntimeError("ui8_gemm tile 3: launch failed")
@@ -183,7 +187,7 @@ def test_a_failed_launch_drops_the_plan_and_falls_back(monkeypatch):
     monkeypatch.setattr(cut, "native_gemm", boom)
     monkeypatch.setattr(cut, "_traced_fallback", lambda *a: "fallback")
     assert cut._traced_run(_Cuda(64, 32), _Cuda(64, 1), _Cuda(48, 32), _Cuda(48)) == "fallback"
-    assert cut._NATIVE_PLAN == {}
+    assert cut._TRACED_PLAN == {} and cut._NATIVE_PLAN == {(0, 48, 32): {512: 1}}
 
 
 _WON = {m: 2 for m in cut._NATIVE_RACE_M}
@@ -248,7 +252,8 @@ def test_install_arms_only_linears_with_a_shipped_verdict(card):
     dit = torch.nn.Sequential(a, b, other, torch.nn.Linear(4, 4))
     assert cut.install_traced(dit, device = torch.device("cuda", 0)) == 2
     assert a._cut16_traced and b._cut16_traced and not other._cut16_traced
-    assert cut._NATIVE_PLAN[(0, 128, 512)] == _WON and (0, 64, 512) not in cut._NATIVE_PLAN
+    assert cut._TRACED_PLAN[(0, 128, 512)] == _WON and (0, 64, 512) not in cut._TRACED_PLAN
+    assert not cut._NATIVE_PLAN
     assert cut.traced_enabled_for(0)
     [(index, units, kw)] = card["scheduled"]
     assert index == 0 and len(units) == 1 and kw["drain"] is False and kw["promote_after"] == 0
@@ -259,7 +264,7 @@ def test_a_local_verdict_never_arms(card):
     card["local"][(0, 128, 512)] = dict(_WON)
     layer = _layer()
     assert cut.install_traced(torch.nn.Sequential(layer), device = torch.device("cuda", 0)) == 0
-    assert layer._cut16_traced is False and not cut._NATIVE_PLAN and not cut._TRACED["cards"]
+    assert layer._cut16_traced is False and not cut._TRACED_PLAN and not cut._TRACED["cards"]
     assert card["probes"] == 0
     assert [len(u) for _i, u, _k in card["scheduled"]] == [1]
     cut.install_traced(torch.nn.Sequential(_layer()), device = torch.device("cuda", 0))
@@ -273,7 +278,7 @@ def test_a_shipped_verdict_this_card_cannot_serve_keeps_int_mm(card, why):
         card["kind"] = "eager"
     layer = _layer()
     assert cut.install_traced(torch.nn.Sequential(layer), device = torch.device("cuda", 0)) == 0
-    assert layer._cut16_traced is False and not cut._NATIVE_PLAN
+    assert layer._cut16_traced is False and not cut._TRACED_PLAN
     assert len(card["scheduled"]) == 1
 
 
@@ -369,9 +374,16 @@ def test_the_idle_unit_races_a_stand_in_and_stores_the_verdict(monkeypatch):
 
     monkeypatch.setattr(cut, "native_prepare", prepare)
     cut._NATIVE_DEFERRED[(0, 64, 512)] = 7
-    assert cut._traced_defer_unit((0, 64, 512)) == 1
+    # stored for the next load only: no winner reported, so no graph refresh
+    assert cut._traced_defer_unit((0, 64, 512)) == 0
     assert raced == [((64, 512), torch.int8, torch.float16, False)] and not cut._NATIVE_DEFERRED
+    assert (0, 64, 512) not in cut._NATIVE_PLAN
     assert cut._traced_defer_unit((0, 64, 512)) == 0 and len(raced) == 1
+    # an eager plan already in the process survives the idle race
+    cut._NATIVE_PLAN[(0, 64, 512)] = {512: 1, 4096: 1}
+    cut._NATIVE_DEFERRED[(0, 64, 512)] = 7
+    assert cut._traced_defer_unit((0, 64, 512)) == 0 and len(raced) == 2
+    assert cut._NATIVE_PLAN[(0, 64, 512)] == {512: 1, 4096: 1}
 
 
 def test_the_idle_unit_gives_way_to_a_render(monkeypatch):
@@ -410,3 +422,36 @@ def test_the_idle_unit_gives_way_to_a_render(monkeypatch):
     assert cut._traced_defer_unit((0, 64, 512)) is False
     assert seen == [stop]
     assert (0, 64, 512) not in cut._NATIVE_PLAN and cut._NATIVE_DEFERRED == {(0, 64, 512): 7}
+
+
+def test_arming_leaves_an_eager_plan_alone(card):
+    cut._NATIVE_PLAN[(0, 128, 512)] = {512: 1, 4096: 1}
+    _ship(card, 128, 512)
+    assert cut.install_traced(torch.nn.Sequential(_layer()), device = torch.device("cuda", 0)) == 1
+    assert cut._NATIVE_PLAN[(0, 128, 512)] == {512: 1, 4096: 1}
+    assert cut._TRACED_PLAN[(0, 128, 512)] == _WON
+
+
+@pytest.mark.parametrize("t4_first", [True, False])
+def test_a_split_denoiser_arms_each_linear_by_its_own_card(card, monkeypatch, t4_first):
+    caps = {0: (7, 5), 1: (8, 9)}
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: caps[index])
+    _ship(card, 128, 512)
+    t4, l4 = _layer(), _layer()
+    with FakeTensorMode(allow_non_fake_inputs = True):
+        for m, i in ((t4, 0), (l4, 1)):
+            m.weight_q = torch.empty(m.weight_q.shape, dtype = torch.int8, device = f"cuda:{i}")
+    order = (t4, l4) if t4_first else (l4, t4)
+    assert cut.install_traced(torch.nn.Sequential(*order)) == 1
+    assert t4._cut16_traced and not l4._cut16_traced
+    assert set(cut._TRACED_PLAN) == {(0, 128, 512)} and set(cut._TRACED["cards"]) == {0}
+
+
+def test_the_op_reads_only_armed_entries(monkeypatch):
+    monkeypatch.setattr(cut, "eligible", lambda *a: True)
+    w, xs, ws = _Cuda(48, 32), torch.ones(4176, 1), torch.ones(48)
+    cut._NATIVE_PLAN[(0, 48, 32)] = {512: 1, 4096: 1}
+    assert cut._traced_tile(_Cuda(4176, 32), w, xs, ws) is None
+    cut._TRACED_PLAN[(0, 48, 32)] = {4096: 4}
+    assert cut._traced_tile(_Cuda(4176, 32), w, xs, ws) == 4
+    assert cut._traced_tile(_Cuda(600, 32), w, xs[:600], ws) is None

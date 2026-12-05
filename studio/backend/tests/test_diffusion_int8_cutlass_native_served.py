@@ -146,7 +146,9 @@ def test_native_mm_is_the_native_epilogue_bit_for_bit():
     try:
         want = cut.reference_native(a, w, xs, ws, torch.float16)
     except RuntimeError as exc:
-        pytest.skip(str(exc))
+        if "int_mm" not in str(exc):
+            raise
+        pytest.skip(f"this CPU build has no int8 _int_mm: {exc}")
     got = cut.native_mm(a, xs.reshape(-1, 1), w, ws)
     assert got.dtype == torch.float16 and torch.equal(got, want)
 

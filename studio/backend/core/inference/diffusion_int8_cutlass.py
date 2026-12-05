@@ -1396,6 +1396,8 @@ def native_gemm(xq: Any, weight_q: Any, x_scale: Any, w_scale: Any, tile: int) -
 TRACED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_TRACED"
 _TRACED_OP = "unsloth_studio::i8_cutlass16_rt"
 _TRACED: dict = {"op": None, "op_error": None, "cards": {}}
+# (card, N, K) -> shipped entry the op serves; apart from _NATIVE_PLAN so eager loads keep their own races
+_TRACED_PLAN: dict = {}
 _TRACED_FALLBACK = [0, 0]
 
 
@@ -1423,6 +1425,23 @@ def _traced_fallback(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
     return native_mm(xq, x_scale, weight_q, w_scale)
 
 
+def _traced_tile(xq: Any, weight_q: Any, x_scale: Any, w_scale: Any) -> Optional[int]:
+    """``native_tile`` read from the armed shipped entries, not this process's eager races."""
+    import torch
+
+    entry = _TRACED_PLAN.get(
+        (weight_q.device.index, int(weight_q.shape[0]), int(weight_q.shape[1]))
+    )
+    tile = (entry or {}).get(native_point(xq.shape[0]))
+    if tile is None or x_scale.dtype != torch.float32 or w_scale.dtype != torch.float32:
+        return None
+    return (
+        tile
+        if eligible(xq, weight_q, x_scale.reshape(-1), w_scale.reshape(-1), None, torch.float16)
+        else None
+    )
+
+
 def _traced_run(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
     """The op at run time: the plan's tile, else the fallback; it never races (unarmed shapes keep _int_mm)."""
     import torch
@@ -1430,7 +1449,7 @@ def _traced_run(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
     from . import diffusion_native_quant as nq
 
     if xq.is_cuda:
-        tile = native_tile(xq, weight_q, x_scale, w_scale)
+        tile = _traced_tile(xq, weight_q, x_scale, w_scale)
         if tile is not None:
             try:
                 out = native_gemm(xq, weight_q, x_scale, w_scale, tile)
@@ -1439,7 +1458,7 @@ def _traced_run(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
             except torch.cuda.OutOfMemoryError:
                 raise
             except Exception:  # noqa: BLE001
-                _NATIVE_PLAN.clear()
+                _TRACED_PLAN.clear()
     return _traced_fallback(xq, x_scale, weight_q, w_scale)
 
 
@@ -1542,6 +1561,7 @@ def _traced_defer_unit(key: tuple) -> Any:
         if not safe:
             return False
         races = _NATIVE_RACES.get(key)
+        prev = _NATIVE_PLAN.pop(key, None)
         try:
             with torch.cuda.device(card), race_stop(stop):
                 dev = torch.device("cuda", card)
@@ -1549,13 +1569,14 @@ def _traced_defer_unit(key: tuple) -> Any:
                 w = torch.randint(
                     -127, 128, (key[1], key[2]), generator = g, dtype = torch.int8, device = dev
                 )
-                # re-race: stored for the next load, never armed in this one
-                _NATIVE_PLAN.pop(key, None)
+                # stored on disk for the next load; this load's plan and graphs stay as they were
                 native_prepare(w, torch.float16, False)
                 del w
         finally:
+            _NATIVE_PLAN.pop(key, None)
+            if prev is not None:
+                _NATIVE_PLAN[key] = prev
             if stop is not None and stop.fired:
-                _NATIVE_PLAN.pop(key, None)
                 if races is None:
                     _NATIVE_RACES.pop(key, None)
                 else:
@@ -1564,7 +1585,7 @@ def _traced_defer_unit(key: tuple) -> Any:
                 _NATIVE_DEFERRED.pop(key, None)
     if stop is not None and stop.fired:
         return False
-    return 1 if any(v is not None for v in (_NATIVE_PLAN.get(key) or {}).values()) else 0
+    return 0  # nothing this load runs changed: no graph refresh
 
 
 def _traced_defer(index: int, keys: list) -> int:
@@ -1620,44 +1641,48 @@ def install_traced(
         ]
         for m in cands:
             m._cut16_traced = False
-        if not cands or traced_disabled() or not torch.cuda.is_available():
+        if not cands or traced_disabled() or not torch.cuda.is_available() or library() is None:
             return 0
-        if device is None:
-            for m in cands:
-                if m.weight_q.is_cuda:
-                    device = m.weight_q.device
-                    break
-        device = torch.device(device) if device is not None else torch.device("cuda")
-        if device.type != "cuda":
-            return 0
-        index = device.index if device.index is not None else int(torch.cuda.current_device())
-        if family(torch.cuda.get_device_capability(index)) != 75 or library() is None:
-            return 0
-        armed, waiting = 0, []
+        if device is not None:
+            device = torch.device(device)
+            if device.type != "cuda":
+                return 0
+            if device.index is None:
+                device = torch.device("cuda", int(torch.cuda.current_device()))
+        sm75: dict = {}
+        armed, waiting = 0, {}
         for m in cands:
+            # each Linear on the card it runs on (a split denoiser spans cards)
+            dev = device if device is not None else m.weight_q.device
+            if dev.type != "cuda":
+                continue
+            index = dev.index if dev.index is not None else int(torch.cuda.current_device())
+            if index not in sm75:
+                sm75[index] = family(torch.cuda.get_device_capability(index)) == 75
+            if not sm75[index]:
+                continue
             key = (index, int(m.weight_q.shape[0]), int(m.weight_q.shape[1]))
             entry = _traced_verdict(index, key)
             if entry is None:
-                if key not in waiting:
-                    waiting.append(key)
+                waiting.setdefault(index, [])
+                if key not in waiting[index]:
+                    waiting[index].append(key)
                 continue
             if traced_op() is None:
                 return 0
-            _NATIVE_PLAN[key] = dict(entry)
+            _TRACED_PLAN[key] = dict(entry)
             m._cut16_traced = True
             armed += 1
-        queued = _traced_defer(index, waiting) if waiting else 0
-        if armed:
             _TRACED["cards"][index] = True
+        queued = sum(_traced_defer(i, keys) for i, keys in waiting.items())
     except Exception:  # noqa: BLE001
         return 0
     if logger is not None and (armed or queued):
         logger.info(
-            "diffusion.int8_cutlass: %d sm75 fp16 int8 W8A8 Linear(s) on cuda:%d launch CUTLASS from compiled graphs "
-            "through an opaque op (shipped verdicts); %d shape(s) without one keep cuBLAS _int_mm and race at idle "
+            "diffusion.int8_cutlass: %d sm75 fp16 int8 W8A8 Linear(s) launch CUTLASS from compiled graphs through an "
+            "opaque op (shipped verdicts); %d shape(s) without one keep cuBLAS _int_mm and race at idle "
             "(%s=0 keeps _int_mm)",
             armed,
-            index,
             queued,
             TRACED_ENV,
         )
