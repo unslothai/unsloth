@@ -2071,8 +2071,7 @@ def _maybe_row_shard_input_embedding(table, mesh, mp_policy, config):
 
     if not row_sharded_embedding_requested():
         return False
-    # Partial offload keeps the input embedding unit on the GPU: refuse only when its own shards live on the
-    # host, or when FSDP2's per-parameter state cannot be read.
+    # Partial offload keeps this unit on the GPU; unreadable FSDP2 state counts as offloaded.
     params = [p for g in _param_groups_or_empty(table) for p in getattr(g, "fsdp_params", ())]
     offloaded = bool(config.cpu_offload) and (
         not params or any(getattr(p, "offload_to_cpu", True) for p in params)
