@@ -1427,6 +1427,107 @@ def test_codex_revert_and_fork_rebuild_the_inherited_prefix(codex_home):
     assert chain == ["Fork of the retry", "Try again", "List the files"]
 
 
+def test_codex_cyclic_history_bases_terminate_and_keep_both_tails(codex_home):
+    first = _continuation(codex_home, "cyca", "cyca", "cycb", 1, "From cycle A")
+    second = _continuation(codex_home, "cycb", "cycb", "cyca", 1, "From cycle B")
+    for path in (first, second):
+        lines = [json.loads(line) for line in path.read_text().splitlines()]
+        lines[0]["payload"]["history_base"]["end_ordinal_exclusive"] = 3
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    messages = codex.read_transcript(first, "t", "s1").messages
+    texts = [part.get("text") for message in messages for part in message["content"]]
+
+    assert "From cycle A" in texts
+    assert "From cycle B" in texts
+
+
+def test_codex_null_ordinals_and_non_int_cuts_do_not_crash(codex_home):
+    base = _write(
+        codex_home / "sessions" / "2026" / "09" / "22" / "rollout-2026-09-22T12-00-00-nullbase.jsonl",
+        [
+            x_line(
+                "session_meta",
+                {"id": "nullbase", "cwd": "/Users/me/app", "source": "cli"},
+            ),
+            {
+                **x_line("event_msg", {"type": "user_message", "message": "Base question"}),
+                "ordinal": None,
+            },
+        ],
+    )
+    lines = [json.loads(line) for line in base.read_text().splitlines()]
+    lines.append(
+        {
+            **x_line("event_msg", {"type": "user_message", "message": "Later question"}),
+            "ordinal": 7,
+        }
+    )
+    base.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    for name, cut in (("intcut", 5), ("boolcut", True)):
+        fork = _write(
+            codex_home
+            / "sessions"
+            / "2026"
+            / "09"
+            / "23"
+            / f"rollout-2026-09-23T12-00-00-{name}.jsonl",
+            [
+                {
+                    **x_line(
+                        "session_meta",
+                        {
+                            "id": name,
+                            "cwd": "/Users/me/app",
+                            "source": "cli",
+                            "history_base": {
+                                "thread_id": "nullbase",
+                                "end_ordinal_exclusive": cut,
+                            },
+                        },
+                    ),
+                    "ordinal": 8,
+                },
+                {
+                    **x_line("event_msg", {"type": "user_message", "message": f"{name} tail"}),
+                    "ordinal": 9,
+                },
+            ],
+        )
+        messages = codex.read_transcript(fork, "t", name).messages
+        texts = [part.get("text") for message in messages for part in message["content"]]
+        assert f"{name} tail" in texts
+
+    messages = codex.read_transcript(
+        codex_home
+        / "sessions"
+        / "2026"
+        / "09"
+        / "23"
+        / "rollout-2026-09-23T12-00-00-intcut.jsonl",
+        "t",
+        "intcut",
+    ).messages
+    texts = [part.get("text") for message in messages for part in message["content"]]
+    assert "Base question" in texts
+    assert "Later question" not in texts
+
+    messages = codex.read_transcript(
+        codex_home
+        / "sessions"
+        / "2026"
+        / "09"
+        / "23"
+        / "rollout-2026-09-23T12-00-00-boolcut.jsonl",
+        "t",
+        "boolcut",
+    ).messages
+    texts = [part.get("text") for message in messages for part in message["content"]]
+    assert "Base question" in texts
+    assert "Later question" in texts
+
+
 _PAGINATED_ROLLOUT = Path(__file__).parent / "fixtures" / "codex_paginated_rollout.jsonl"
 _PAGINATED_SID = "01a1d5af-1734-7651-b549-42d9e5803184"
 
