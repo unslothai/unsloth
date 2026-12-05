@@ -80,3 +80,36 @@ def test_m_code_equals_the_compare_loop_with_ties_and_zero_rows():
     assert torch.equal(A._nf4_code(r, rmax[:, None], mids), _nf4_loop(r, rmax[:, None], mids))
     rmax[4] = float("nan")  # a non-finite block keeps the loop
     assert torch.equal(A._nf4_code(r, rmax[:, None], mids), _nf4_loop(r, rmax[:, None], mids))
+
+
+def _native_available():
+    try:
+        from unsloth_zoo.cpu import stochastic_rounding_native as native
+    except Exception:
+        return False
+    return hasattr(native, "native_adamw4bit_step") and native.native_sr_available()
+
+
+@pytest.mark.skipif(not _native_available(), reason = "unsloth_zoo native CPU step not built here")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_cpu_step_uses_the_native_step_and_matches_the_torch_path(monkeypatch, dtype):
+    """The native step's sqrt is correctly rounded and torch's vectorized one is not always (AVX-512), so the
+    two paths agree to within that rounding; unsloth_zoo's test checks bit equality against a correctly rounded
+    torch path."""
+    torch.manual_seed(0)
+    w0 = torch.randn(256, 512).to(dtype)
+    out = {}
+    for arm in ("native", "torch"):
+        monkeypatch.setenv("UNSLOTH_CPU_ADAMW4BIT_NATIVE", "1" if arm == "native" else "0")
+        p = torch.nn.Parameter(w0.clone())
+        opt = A.AdamW4bit([p], lr = 1e-3)
+        for t in range(4):
+            torch.manual_seed(10 + t)
+            p.grad = (torch.randn(256, 512) * 1e-3).to(dtype)
+            opt.step()
+        out[arm] = (p.detach().float(), opt.native_cpu_calls)
+    assert out["native"][1] == 4 and out["torch"][1] == 0
+    diff = (out["native"][0] - out["torch"][0]).abs()
+    # A 1-ulp sqrt difference can move a level code at a boundary: rare, and less than one lr step.
+    assert float(diff.max()) < 1e-3
+    assert float((diff > 0).float().mean()) < 0.02
