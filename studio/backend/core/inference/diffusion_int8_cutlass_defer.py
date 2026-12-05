@@ -472,8 +472,10 @@ class _UnitStop:
             return False
         if not self.fired:
             self.fired = True
-            with _COND:
-                _STATUS["yields"] += 1
+            job = _STATE["job"]
+            if job is None or not job.cancelled:  # an unload's stop is no yield
+                with _COND:
+                    _STATUS["yields"] += 1
         return True
 
 

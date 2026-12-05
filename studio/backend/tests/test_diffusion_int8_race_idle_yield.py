@@ -420,3 +420,16 @@ def test_quota_and_drain_units_time_exactly_as_before(monkeypatch):
     assert defer.unit_stop() is not None
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE", "0")
     assert defer.unit_stop() is None
+
+
+def test_an_unload_stops_an_idle_unit_without_counting_a_yield():
+    class _Job:
+        cancelled = True
+
+    with defer._COND:
+        defer._STATE.update(trickle = False, drain = False, job = _Job())
+    stop = defer.unit_stop()
+    assert stop() and stop.fired
+    assert defer.status()["yields"] == 0
+    with defer._COND:
+        defer._STATE["job"] = None
