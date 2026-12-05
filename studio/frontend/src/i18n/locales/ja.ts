@@ -4997,6 +4997,8 @@ export const ja = {
     sectionBundled: "同梱",
     sectionBundledHint: "Unsloth に同梱。読み取り専用です。",
     linked: "リンク",
+    agentOnly: "エージェント専用",
+    agentOnlyHint: "user-invocable: false。モデルはこのスキルを読み込めますが、@ メニューには表示されません。",
     discardTitle: "変更を破棄しますか？",
     discardDescription: "{name} の保存されていない変更は失われます。",
     discard: "破棄",

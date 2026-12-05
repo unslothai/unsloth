@@ -5361,6 +5361,8 @@ export const fa = {
     sectionBundled: "همراه برنامه",
     sectionBundledHint: "همراه Unsloth ارائه شده است. فقط‌خواندنی.",
     linked: "پیوند",
+    agentOnly: "فقط برای عامل",
+    agentOnlyHint: "user-invocable: false. مدل می\u200cتواند این مهارت را بارگذاری کند، اما در منوی @ نمایش داده نمی\u200cشود.",
     discardTitle: "تغییرات دور ریخته شود؟",
     discardDescription: "ویرایش‌های ذخیره‌نشدهٔ {name} از بین خواهند رفت.",
     discard: "دور ریختن",

@@ -5389,6 +5389,8 @@ export const id = {
     sectionBundled: "Bawaan",
     sectionBundledHint: "Disertakan dengan Unsloth. Hanya-baca.",
     linked: "Tautan",
+    agentOnly: "Khusus agen",
+    agentOnlyHint: "user-invocable: false. Model dapat memuat skill ini, tetapi skill ini tidak ditawarkan di menu @.",
     discardTitle: "Buang perubahan?",
     discardDescription:
       "Pengeditan pada {name} yang belum disimpan akan hilang.",

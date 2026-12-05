@@ -5066,6 +5066,8 @@ export const en = {
     sectionBundled: "Bundled",
     sectionBundledHint: "Shipped with Unsloth. Read-only.",
     linked: "Link",
+    agentOnly: "Agent-only",
+    agentOnlyHint: "user-invocable: false. The model can load this skill, but it is not offered in the @ menu.",
     discardTitle: "Discard changes?",
     discardDescription: "Edits to {name} that are not saved will be lost.",
     discard: "Discard",

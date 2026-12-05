@@ -4947,6 +4947,8 @@ export const zhCN = {
     sectionBundled: "内置",
     sectionBundledHint: "随 Unsloth 提供。只读。",
     linked: "链接",
+    agentOnly: "仅限智能体",
+    agentOnlyHint: "user-invocable: false。模型可以加载此技能，但它不会出现在 @ 菜单中。",
     discardTitle: "放弃更改？",
     discardDescription: "对 {name} 未保存的修改将会丢失。",
     discard: "放弃",
