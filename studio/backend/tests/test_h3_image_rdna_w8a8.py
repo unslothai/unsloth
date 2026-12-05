@@ -178,16 +178,28 @@ def test_the_torchao_stub_keeps_refusing_int8_without_the_rdna_route(monkeypatch
     assert "torchao" in h3i.explicit_scheme_refusal("int8", "cuda")
 
 
-def test_auto_on_a_measured_rdna_card_takes_the_hosted_int8_file(monkeypatch):
+def test_auto_keeps_bf16_by_default_on_a_measured_rdna_card(monkeypatch):
+    """8-prompt gfx1151 check: int8 (either build) reaches LPIPS 0.28 vs bf16 on a prompt, so Auto stays bf16."""
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, False)
+    assert R.RDNA_H3_IMAGE_AUTO_MEASURED is False
+    got, why = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)
+    assert got is None and "RDNA" not in why
+    # explicit int8 still takes the route
+    assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = 120.0) == (
+        "int8",
+        "int8 requested",
+    )
+
+
+def test_the_auto_opt_in_takes_the_hosted_int8_file(monkeypatch):
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, False)
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
     got, why = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)
     assert got == "int8" and why == R.RDNA_H3_IMAGE_AUTO_REASON
     # no reachable hosted file (a LoRA, a local folder, offline without it): the fit-based bf16 pick
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0)[0] is None
-    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "0")
-    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
-    monkeypatch.delenv(R.H3_IMAGE_RDNA_AUTO_ENV)
     monkeypatch.setenv(R.H3_IMAGE_RDNA_ENV, "0")
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
 
@@ -195,10 +207,10 @@ def test_auto_on_a_measured_rdna_card_takes_the_hosted_int8_file(monkeypatch):
 def test_auto_follows_the_measured_flag(monkeypatch):
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, False)
-    monkeypatch.setattr(R, "RDNA_H3_IMAGE_AUTO_MEASURED", False)
-    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
-    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+    monkeypatch.setattr(R, "RDNA_H3_IMAGE_AUTO_MEASURED", True)
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] == "int8"
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "0")
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
 
 
 def test_auto_on_an_unmeasured_rocm_card_keeps_the_fit_pick(monkeypatch):
@@ -227,13 +239,14 @@ def test_nvidia_with_the_stub_still_refuses_int8(monkeypatch):
     assert "torchao" in h3i.explicit_scheme_refusal("int8", "cuda")
 
 
-def test_the_download_plan_takes_the_hosted_file_on_a_measured_rdna_card(monkeypatch):
+def test_the_download_plan_follows_the_auto_choice_on_a_measured_rdna_card(monkeypatch):
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, False)
     monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (120.0, 120.0))
-    assert h3i.planned_dit_scheme(None, "cuda") == "int8"
-    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "0")
     assert h3i.planned_dit_scheme(None, "cuda") is None
+    assert h3i.planned_dit_scheme("int8", "cuda") == "int8"
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+    assert h3i.planned_dit_scheme(None, "cuda") == "int8"
 
 
 # ── the hosted file read as native W8A8 Linears ──
