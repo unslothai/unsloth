@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 import math
+import os
 import zlib
 
 import torch
@@ -29,6 +30,40 @@ def _adjust_lr(lr, adjust_lr_fn, shape):
     else:
         ratio = 1.0
     return lr * ratio
+
+
+# CPU float32 Newton-Schulz of a rectangular matrix runs in Gram space: X_k = Q_k X_0 with Q_k a polynomial in
+# A_0 = X_0 X_0^T, so every step works on m x m matrices (A_{k+1} = P_k A_k P_k) and only the first Gram and the
+# last Q X_0 touch the long side. Same iteration; at n / m >= 1.5 it needs fewer FLOPs than the direct form.
+# UNSLOTH_CPU_MUON_GRAM_NS=0 restores the direct form.
+_GRAM_MIN_ASPECT = 1.5
+
+
+def _use_gram_ns(Y, dtype):
+    if Y.device.type != "cpu" or dtype != torch.float32 or Y.dtype != torch.float32:
+        return False
+    m, n = Y.shape[-2:]
+    if min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
+        return False
+    return os.environ.get("UNSLOTH_CPU_MUON_GRAM_NS", "1") != "0"
+
+
+def _gram_newton_schulz(Y, ns_coefficients, ns_steps):
+    """Y: (..., m, n) with m <= n, already normalized. Returns the ns_steps Newton-Schulz iterate."""
+    a, b, c = ns_coefficients
+    A = Y @ Y.mT
+    Q = None
+    for k in range(ns_steps):
+        P = (
+            torch.baddbmm(A, A, A, beta = b, alpha = c)
+            if A.ndim == 3
+            else torch.addmm(A, A, A, beta = b, alpha = c)
+        )
+        P.diagonal(dim1 = -2, dim2 = -1).add_(a)
+        Q = P if Q is None else P @ Q
+        if k + 1 < ns_steps:
+            A = P @ (P @ A)
+    return Q @ Y
 
 
 class _fp16_accumulation:
@@ -71,6 +106,9 @@ def _zeropower_2d(
         if tall:
             ortho_grad = ortho_grad.T
         ortho_grad.div_(ortho_grad.norm().clamp(min = eps))
+    if ns_steps > 0 and _use_gram_ns(ortho_grad, dtype):
+        ortho_grad = _gram_newton_schulz(ortho_grad, ns_coefficients, ns_steps)
+        return ortho_grad.T if tall else ortho_grad
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             gram_matrix = ortho_grad @ ortho_grad.T
@@ -119,6 +157,9 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
         Y = Y.half()
     if transpose:
         Y = Y.mT
+    if ns_steps > 0 and _use_gram_ns(Y, dtype):
+        Y = _gram_newton_schulz(Y, ns_coefficients, ns_steps)
+        return Y.mT if transpose else Y
     with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
@@ -173,11 +214,31 @@ def _per_matrix_device(device):
     )
 
 
+_CPU_BF16_MATMUL = None
+
+
+def _cpu_bf16_matmul():
+    # AMX tiles run bfloat16 GEMMs several times faster than float32 (Xeon 6975P: 3.0 vs 0.41 TFLOPS); elsewhere
+    # CPU bfloat16 matmuls are slower than float32, so Newton-Schulz stays float32.
+    # UNSLOTH_CPU_MUON_BF16_NS=1 forces bfloat16, =0 forces float32.
+    global _CPU_BF16_MATMUL
+    flag = os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "")
+    if flag in ("0", "1"):
+        return flag == "1"
+    if _CPU_BF16_MATMUL is None:
+        try:
+            _CPU_BF16_MATMUL = bool(torch.cpu._is_amx_tile_supported())
+        except Exception:
+            _CPU_BF16_MATMUL = False
+    return _CPU_BF16_MATMUL
+
+
 def _ns_dtype(device, ns_dtype):
     if ns_dtype is not None:
         return ns_dtype
     if device.type == "cpu":
-        return torch.float32
+        # bfloat16 is also the GPU default; float32 Newton-Schulz otherwise.
+        return torch.bfloat16 if _cpu_bf16_matmul() else torch.float32
     if (
         device.type == "cuda"
         and torch.version.hip is None
