@@ -32,6 +32,7 @@ DEFER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER"
 IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_IDLE_S"
 MAX_RENDERS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_MAX_RENDERS"
 PER_RENDER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER"
+HUGE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_IDLE"
 # Covers the route saving the image and a back-to-back client's next request.
 _IDLE_S = 2.0
 _IDLE_MAX_S = 600.0
@@ -98,6 +99,12 @@ def per_render() -> int:
     except ValueError:
         value = _PER_RENDER
     return max(0, value)
+
+
+def huge_idle() -> bool:
+    """Whether 16384-row races run only in idle spells (as a render's quota unit, each made the next render wait)."""
+    raw = (os.environ.get(HUGE_IDLE_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
 
 
 def idle_seconds() -> float:
@@ -419,6 +426,14 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
             _ensure_worker()
         _COND.notify_all()
     _log_drain(drained)
+
+
+def idle_unit_should_yield() -> bool:
+    """Idle units yield to a render that began or a cancel; a quota unit never does: its render waits on it."""
+    job = _STATE["job"]
+    if job is not None and job.cancelled:
+        return True
+    return bool(_STATE["active"]) and not _STATE["trickle"]
 
 
 def should_yield(renders: bool = True) -> bool:
