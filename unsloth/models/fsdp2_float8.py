@@ -161,6 +161,17 @@ def shardable_float8_class():
             return _make(cls, self.qdata, self.scale, _attrs(self), self.dtype)
         return NotImplemented
 
+    def _all_gather(cls, func, args, kwargs):
+        # DTensor.full_tensor (get_model_state_dict): codes as bytes and scales, gathered on dim 0.
+        self, group_size, group_name = args[0], args[1], args[2]
+        wait = torch.ops._c10d_functional.wait_tensor.default
+        codes = wait(func(self.qdata.contiguous().view(torch.uint8), group_size, group_name))
+        scale = wait(func(self.scale.contiguous(), group_size, group_name))
+        return _make(cls, codes.view(self.qdata.dtype), scale, _attrs(self), self.dtype)
+
+    def _wait(cls, func, args, kwargs):
+        return args[0]
+
     handlers = {
         aten.split.Tensor: _split,
         aten.slice.Tensor: _slice,
@@ -169,6 +180,12 @@ def shardable_float8_class():
         aten.view.default: _view,
         aten.as_strided.default: _as_strided,
     }
+    c10d = getattr(torch.ops, "_c10d_functional", None)
+    if c10d is not None and hasattr(c10d, "all_gather_into_tensor"):
+        handlers[c10d.all_gather_into_tensor.default] = _all_gather
+        handlers[c10d.wait_tensor.default] = _wait
+        if hasattr(c10d, "_wrap_tensor_autograd"):
+            handlers[c10d._wrap_tensor_autograd.default] = _wait
 
     class ShardableFloat8Tensor(base):
         @classmethod

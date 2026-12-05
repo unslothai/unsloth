@@ -171,6 +171,21 @@ def _fsdp_sharded_case(
     }
     ignore_one = variant == "ignore_one"
     kept = _fp8_weights(model)[0] if ignore_one else None
+    if variant == "capacity":
+        native.gguf_shard_packed_decision = lambda *a, **k: True
+    import gc
+    import weakref
+
+    old = [weakref.ref(p) for p in _fp8_weights(model)]
+    alive_at_wrap = []
+    inner = native._fully_shard
+
+    def counting(fully_shard, module, **kwargs):
+        gc.collect()
+        alive_at_wrap.append(sum(r() is not None for r in old))
+        return inner(fully_shard, module, **kwargs)
+
+    native._fully_shard = counting
     cfg = native.FSDP2Config(
         param_dtype = torch.float32,
         shard_frozen = True,
@@ -178,6 +193,9 @@ def _fsdp_sharded_case(
         shard_placement_fn = _shard1_on_float8 if variant == "shard1" else None,
     )
     model = native.shard_model(model, cfg)
+    native._fully_shard = inner
+    gc.collect()
+    old_alive = sum(r() is not None for r in old)
     kept_name = names[id(kept)] if ignore_one else None
     weights = {
         n: p
@@ -198,7 +216,19 @@ def _fsdp_sharded_case(
             and torch.equal(full.qdata.view(torch.uint8), codes)
             and torch.equal(full.scale, scale)
         )
+    state = native.native_full_state_dict(model)
+    state_bitwise = 0
+    if rank == 0:
+        for n in weights:
+            v = state[n]
+            codes, scale, _ = before[n]
+            state_bitwise += int(
+                torch.equal(v.qdata.view(torch.uint8), codes) and torch.equal(v.scale, scale)
+            )
     return {
+        "old_alive": old_alive,
+        "old_alive_at_last_wrap": alive_at_wrap[-1] if alive_at_wrap else -1,
+        "state_bitwise": state_bitwise,
         "wrap": "ok",
         "fp8_total": len(before),
         "fp8_sharded": len(weights),
@@ -314,8 +344,10 @@ def _worker(rank, world, port, out, kind, arg):
     )
     if kind.startswith("fsdp"):
         os.environ["UNSLOTH_FSDP2"] = "1"
-    if kind == "fsdp_sharded":
+    if kind == "fsdp_sharded" and arg != "capacity":
         os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "1"
+    elif kind == "fsdp_sharded":
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
     import torch.distributed as dist
 
     dist.init_process_group(
@@ -392,7 +424,7 @@ def test_fsdp2_keeps_float8tensor_replicated_and_matches_one_process(shard_froze
         assert r["grad_diff"] < 1e-5, (rank, r)
 
 
-@pytest.mark.parametrize("variant", [None, "ignore_one", "shard1"])
+@pytest.mark.parametrize("variant", [None, "ignore_one", "shard1", "capacity"])
 def test_fsdp2_shards_float8tensor_when_asked_and_matches_one_process(variant):
     results = _run("fsdp_sharded", variant)
     for rank, r in results.items():
@@ -409,6 +441,8 @@ def test_fsdp2_shards_float8tensor_when_asked_and_matches_one_process(variant):
         assert r["fp8_sharded"] == r["fp8_total"] > 0, (rank, r)
         assert 2 * r["codes_local"] == r["codes_total"], (rank, r)
         assert r["bitwise"] == r["fp8_total"], (rank, r)
+        assert r["state_bitwise"] == (r["fp8_total"] if rank == 0 else 0), (rank, r)
+        assert r["old_alive"] == 0 and r["old_alive_at_last_wrap"] == 0, (rank, r)
         assert r["grad_diff"] < 1e-5, (rank, r)
 
 

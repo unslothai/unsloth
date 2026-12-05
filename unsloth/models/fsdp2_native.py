@@ -2921,7 +2921,12 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 nbytes = sum(_float8_stored_bytes(p) or 0 for p in torchao_fp8)
                 make_float8_shardable(model, torchao_fp8)
                 ignored.difference_update(torchao_fp8)
-                if not torchao_fp8 <= gguf_decided:
+                announce = not torchao_fp8 <= gguf_decided
+                # Drop every reference to the old parameters: each holds its whole codes until wrapped.
+                gguf_decided = gguf_decided - torchao_fp8
+                float8 = float8 - torchao_fp8
+                gguf = None
+                if announce:
                     _print_rank0(
                         f"Unsloth: native FSDP2 shards {len(torchao_fp8)} frozen load_in_fp8 weights "
                         f"({nbytes / 2**30:.2f} GiB) over the ranks, gathered code for code per unit "
