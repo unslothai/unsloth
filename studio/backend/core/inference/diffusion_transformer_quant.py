@@ -307,6 +307,50 @@ _FAMILY_QUANT_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "quant_exclude_tokens", quant = True
 )
 
+# fp8 PER-FAMILY weight-only Linears (``FamilyProfile.fp8_weight_only_tokens``), applied after quantisation.
+_FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
+    "fp8_weight_only_tokens", quant = True
+)
+
+
+def apply_fp8_weight_only(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str] = None,
+    *,
+    logger: Any = None,
+) -> tuple[str, ...]:
+    """Dequantise the family's fp8 weight-only Linears to dense bf16; returns their fqns. Same values on the hosted
+    and the runtime path, so the two stay bitwise equal."""
+    if scheme != TQ_FP8:
+        return ()
+    tokens = _FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS.get(str(family or "").strip().lower(), ())
+    if not tokens:
+        return ()
+    import torch
+
+    done = []
+    for fqn, module in transformer.named_modules():
+        weight = getattr(module, "weight", None)
+        if (
+            not isinstance(module, torch.nn.Linear)
+            or type(weight).__name__ != "Float8Tensor"
+            or not any(token in fqn for token in tokens)
+        ):
+            continue
+        with torch.no_grad():
+            dense = weight.dequantize().contiguous()
+        module.weight = torch.nn.Parameter(dense, requires_grad = False)
+        done.append(fqn)
+    if done and logger is not None:
+        logger.info(
+            "diffusion.transformer_quant: %d fp8 linears weight-only on %s (%s)",
+            len(done),
+            family,
+            ", ".join(done),
+        )
+    return tuple(done)
+
 
 # Int8 PER-FAMILY row PADDING (``FamilyProfile.int8_pad_tokens``), the alternative to excluding a small-M Linear.
 # ``_int_mm``'s floor is a GEMM shape constraint, not a numerical one: padding the activation up to 32 rows, running
@@ -561,8 +605,10 @@ def apply_zero_row_guard(
     logger: Any = None,
 ) -> tuple[str, ...]:
     """Guard zero-row-reachable quantized Linears; call AFTER quantization (else the first t2v render crashes). Every
-    post-quantisation site calls this, so it also installs the contiguous-input guard for MX / NVFP4 weights."""
+    post-quantisation site calls this, so it also installs the contiguous-input guard for MX / NVFP4 weights and the
+    family's fp8 weight-only Linears."""
     guard_contiguous_activations(transformer, logger = logger)
+    apply_fp8_weight_only(transformer, scheme, family, logger = logger)
     tokens = zero_row_tokens_for_scheme(scheme, family)
     if not tokens:
         return ()
