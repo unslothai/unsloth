@@ -3429,7 +3429,7 @@ class TestGGUFSafetensorsHealingParity:
             "I'll add the labels to every stack.\n\nGreen light? \U0001f6a6",
             "Let me know the domains and I'll wire them up. Shall I proceed?",
             "I will restart the container next. OK to continue?**",
-            'I\'ll apply the fix. Sound good?"',
+            "I'll apply the fix. Sound good?\"",
             "I'll update the compose file. Should I?)",
             "I'll edit it now, ok？",
             "I'll edit the stacks. Proceed?   \n",
