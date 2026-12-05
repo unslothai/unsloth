@@ -6432,14 +6432,20 @@ def _drop_background_restore(pipe: Any, timeout: Optional[float]) -> None:
         job.thread.join(timeout)
 
 
-def defer_resident_restore(pipe: Any, restore: Optional[Callable[[], None]]) -> bool:
+def defer_resident_restore(
+    pipe: Any,
+    restore: Optional[Callable[[], None]],
+    *,
+    lock: Any = None,
+    busy: Optional[Callable[[], bool]] = None,
+    logger: Any = None,
+) -> bool:
     """Hold ``restore`` (an oversized request's ``release_resident_groups``) on ``pipe`` instead of running it, for a
-    placement sized from the denoise phase, or encoder groups whose pinned host copies re-pin at the next request's
-    guard (off the oversized request's own time). True when held; False: the caller restores now."""
-    if restore is None or not (
-        _phase_placement(pipe)
-        or (keep_resident_encoder_pins_enabled() and restore_reads_pinned_copies(restore))
-    ):
+    placement sized from the denoise phase, or encoder groups whose pinned host copies re-pin off the oversized
+    request's own time: on idle time after it (with ``lock`` / ``busy``, like the #21515 re-pin), and whatever is left
+    at the next request's guard. True when held; False: the caller restores now."""
+    pinned = keep_resident_encoder_pins_enabled() and restore_reads_pinned_copies(restore)
+    if restore is None or not (_phase_placement(pipe) or pinned):
         return False
     try:
         held = getattr(pipe, DEFERRED_RESTORE_ATTR, None)
@@ -6448,7 +6454,31 @@ def defer_resident_restore(pipe: Any, restore: Optional[Callable[[], None]]) -> 
         )
     except Exception:  # noqa: BLE001 - unheld: restore now
         return False
+    if pinned and lock is not None and busy is not None and background_restore_enabled():
+        try:
+            _stop_idle_restore(pipe)
+            job = _BackgroundRestore(pipe, list(restore.parts), lock, busy, logger)
+            if job.pending:
+                setattr(pipe, _IDLE_RESTORE_ATTR, job)
+                job.thread.start()
+        except Exception:  # noqa: BLE001 - the next request's guard re-pins it
+            pass
     return True
+
+
+_IDLE_RESTORE_ATTR = "_unsloth_idle_deferred_restore"
+
+
+def _stop_idle_restore(pipe: Any) -> None:
+    """Stop a held restore's idle re-pin (the caller holds the generation lock, so no chunk is in flight)."""
+    job = getattr(pipe, _IDLE_RESTORE_ATTR, None)
+    if job is None:
+        return
+    job.stop.set()
+    try:
+        setattr(pipe, _IDLE_RESTORE_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # A held restore carries on while the next request's own release is at least this close to what it streamed out.
@@ -6475,6 +6505,7 @@ def take_deferred_restore(pipe: Any, extra_mib: int) -> tuple[Optional[Callable[
     A request releasing about as much as a held restore streamed out (or more) keeps those groups streamed and
     releases only the rest; any other request (one the placement was sized for, or a much smaller release) pins them
     back first."""
+    _stop_idle_restore(pipe)
     extra = int(extra_mib or 0)
     if extra > 0 and _phase_placement(pipe):
         extra = max(0, extra - _unused_room_mib(pipe))
@@ -9675,6 +9706,7 @@ def defer_late_expert_pins(
 def stop_background_pins(pipe: Any, timeout: Optional[float] = 30.0) -> None:
     _drop_background_restore(pipe, timeout)
     drop_host_copy_build(pipe, timeout)
+    _stop_idle_restore(pipe)
     for pinner in list(getattr(pipe, _PENDING_PINS_ATTR, None) or ()):
         try:
             pinner.stop(timeout)

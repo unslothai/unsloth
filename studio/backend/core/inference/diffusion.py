@@ -19543,7 +19543,13 @@ class DiffusionBackend:
                             logger = logger,
                         ):
                             pass
-                        elif not defer_resident_restore(state.pipe, restore_resident):
+                        elif not defer_resident_restore(
+                            state.pipe,
+                            restore_resident,
+                            lock = self._generate_lock,
+                            busy = self._te_restore_busy,
+                            logger = logger,
+                        ):
                             restore_resident()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)

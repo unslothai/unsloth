@@ -230,3 +230,36 @@ def test_the_guard_releases_the_whole_copied_encoder():
     import core.inference.diffusion as dif
     src = inspect.getsource(dif)
     assert "extra_mib = max(int(extra_mib), cheap_encoder_release_mib(state.pipe))" in src
+
+
+def test_a_held_pinned_restore_re_pins_on_idle_time_and_stops_at_the_next_guard(monkeypatch):
+    import threading
+
+    started = []
+
+    class _Job:
+        def __init__(self, pipe, parts, lock, busy, logger):
+            self.pending = list(parts)
+            self.stop = threading.Event()
+            self.thread = types.SimpleNamespace(start = lambda: started.append(self))
+
+    monkeypatch.setattr(dm, "_BackgroundRestore", _Job)
+    monkeypatch.setattr(dm, "restore_reads_pinned_copies", lambda r: True)
+    groups = [_Group(pinned = True)]
+    module, restore, calls = _restore(groups)
+    pipe = types.SimpleNamespace()
+    # no generation lock handed over: held for the next guard only
+    assert dm.defer_resident_restore(pipe, restore)
+    assert started == []
+    dm.take_deferred_restore(pipe, 0)
+    assert calls == [1]
+    # with the lock: an idle re-pin starts at once, the held restore stays for whatever it leaves
+    assert dm.defer_resident_restore(pipe, restore, lock = threading.Lock(), busy = lambda: False)
+    assert len(started) == 1 and getattr(pipe, dm._IDLE_RESTORE_ATTR) is started[0]
+    carried, extra = dm.take_deferred_restore(pipe, 0)
+    assert started[0].stop.is_set() and getattr(pipe, dm._IDLE_RESTORE_ATTR) is None
+    assert carried is None and extra == 0 and calls == [1, 1]
+    # the kill switch for the #21515 re-pin also keeps this one off
+    monkeypatch.setenv(dm.TE_BACKGROUND_RESTORE_ENV, "0")
+    assert dm.defer_resident_restore(pipe, restore, lock = threading.Lock(), busy = lambda: False)
+    assert len(started) == 1
