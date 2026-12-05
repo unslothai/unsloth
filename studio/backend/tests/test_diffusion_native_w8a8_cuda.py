@@ -771,7 +771,7 @@ def test_eager_route_chunks_write_one_output_without_a_cat(eager_cr, monkeypatch
 
     cr = eager_cr
     m = _linear(bias = bias)
-    x = _x(240).reshape(4, 60, 512)  # 8 chunks: the output outweighs one chunk's temporaries
+    x = _x(240).reshape(4, 60, 512)  # 8 chunks
     cr._STATE["gemm"] = {None: False}  # the cuBLAS _int_mm branch, the one that chunks
     whole = m._forward_cuda_eager(x)
     stock = m._forward_int_mm(m._rotate(x))

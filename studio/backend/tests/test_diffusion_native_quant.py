@@ -483,18 +483,16 @@ def test_int_mm_chunks_write_one_output_without_a_cat(monkeypatch, dtype, bias):
     monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
     got = layer._forward_int_mm(x)
     assert len(seen) > 1 and sum(seen) == 303 and min(seen) >= 17
-    assert not cats  # each chunk lands in its slice of one output
+    assert not cats
     assert got.dtype == dtype and got.shape == (3, 101, 48) and got.is_contiguous()
     assert torch.equal(got, whole)
-    monkeypatch.setenv(
-        nq.NATIVE_INT8_OUT_BUFFER_ENV, "0"
-    )  # kill switch: the old torch.cat join, same bits
+    monkeypatch.setenv(nq.NATIVE_INT8_OUT_BUFFER_ENV, "0")  # kill switch
     assert torch.equal(layer._forward_int_mm(x), whole) and cats
 
 
 @pytest.mark.skipif(not _int_mm_on_cpu(), reason = "torch._int_mm has no CPU kernel in this build")
 def test_int_mm_keeps_the_cat_where_one_chunk_outweighs_the_output(monkeypatch):
-    # wide input, narrow output, few chunks: a buffer held through every chunk would peak above the growing cat list
+    # wide input, narrow output: one chunk's temporaries outweigh the whole output
     torch.manual_seed(0)
     layer = nq.native_linear_class()(
         torch.nn.Linear(512, 16).to(torch.bfloat16), "int8", act_int8 = True

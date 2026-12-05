@@ -282,10 +282,9 @@ def int8_out_buffer_disabled() -> bool:
 def _rows_into_output(
     parts: Any, compute: Callable[..., Any], rows: int, cols: int, like: Any, chunk_temp_bytes: int
 ) -> Any:
-    """Eager row chunks of one Linear joined in ``like``'s dtype: each written into its slice of a single [rows, cols]
-    output (no second full output at the join, no extra copy) or torch.cat. The same cast either way, so the same bits.
-    The buffer lives through every chunk, the cat's partial list grows: the buffer lowers the peak only where the
-    output is at least one chunk's temporaries (``chunk_temp_bytes``, an upper bound), else torch.cat stays."""
+    """Row chunks cast to ``like``'s dtype, each copied into its slice of one [rows, cols] output (same bits as
+    torch.cat). The buffer outlives every chunk, so torch.cat stays where one chunk's temporaries
+    (``chunk_temp_bytes``, an upper bound) outweigh the output."""
     import torch
 
     if int8_out_buffer_disabled() or rows * cols * like.element_size() < chunk_temp_bytes:
@@ -296,7 +295,7 @@ def _rows_into_output(
         got = compute(*part)
         stop = start + got.shape[0]
         out[start:stop].copy_(got)
-        del got  # free this chunk before the next one allocates
+        del got  # freed before the next chunk allocates
         start = stop
     return out
 
