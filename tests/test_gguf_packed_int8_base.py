@@ -66,6 +66,7 @@ def fake(monkeypatch):
     k = _Fake()
     monkeypatch.setattr(gp, "_int8_kernels", lambda: k)
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8", True)
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
     monkeypatch.setattr(gp, "_gguf_int8_refusal", lambda module: None)
     # CPU tensors stand in for CUDA ones
     monkeypatch.setattr(
@@ -330,3 +331,64 @@ def test_fake_tensors_keep_the_packed_path(monkeypatch):
     assert X.is_cuda
     assert st._int8(X) is False
     assert k.calls == []
+
+
+@pytest.mark.parametrize(
+    "value, mode",
+    [
+        (None, (True, True)),
+        ("", (True, True)),
+        ("auto", (True, True)),
+        (" Auto ", (True, True)),
+        ("1", (True, False)),
+        ("on", (True, False)),
+        ("0", (False, False)),
+        ("off", (False, False)),
+        ("bogus", (False, False)),
+    ],
+)
+def test_env_modes(value, mode):
+    assert gp._gguf_int8_mode(value) == mode
+
+
+def _auto(
+    monkeypatch,
+    capability,
+    free,
+    total = 24 << 30,
+):
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free, total))
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device = None: types.SimpleNamespace(total_memory = total),
+    )
+
+
+def test_auto_only_on_a_measured_gpu_class(monkeypatch, fake):
+    _auto(monkeypatch, (8, 0), 1 << 40)
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert fake.calls == [] and type(base.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_auto_on_sm89_with_room(monkeypatch, fake, capsys):
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 1
+    assert "UNSLOTH_GGUF_LORA_INT8=0" in capsys.readouterr().out
+    assert type(base.mxfp4_quant_state()) is gp.GgufInt8PackedState
+
+
+def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
+    # Enough for the codes and the forced-on 1 GiB margin, not for a quarter of a 24 GiB card.
+    free = 3 << 30
+    _auto(monkeypatch, (8, 9), free)
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == 0
+    assert "UNSLOTH_GGUF_LORA_INT8=1 forces it" in capsys.readouterr().out
+    monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+    forced = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(forced)])) == 1

@@ -1468,9 +1468,11 @@ def enable_fp8_lora(
 ):
     """Attach the fp8 frozen-base state to every LoRA base nn.Linear (frozen, 16-bit, dims % 16, not a
     high-precision layer). Returns the converted names. A no-op unless the model was loaded with it."""
-    if os.environ.get("UNSLOTH_GGUF_LORA_INT8"):
-        from .gguf_packed import prepare_gguf_int8
-        prepare_gguf_int8(model)
+    # Packed GGUF LoRA bases: the int8 frozen base (UNSLOTH_GGUF_LORA_INT8, automatic by default). A no-op
+    # without packed GGUF Linears.
+    from .gguf_packed import prepare_gguf_int8
+
+    prepare_gguf_int8(model)
     recipe = recipe or _fp8_lora_request(model)
     if recipe is None:
         return []
