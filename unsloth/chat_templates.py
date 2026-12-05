@@ -3711,17 +3711,64 @@ def create_stopping_criteria(tokenizer, stop_word = "eos_token"):
         ) from exc
 
     class StoppingCriteriaSub(StoppingCriteria):
-        __slots__ = "stop_token", "single_match", "length",
+        __slots__ = "stop_token", "single_match", "length", "_is_eos_set",
 
         def __init__(self, stops = "eos_token", encounters = 1):
             super().__init__()
             if stops == "eos_token":
-                self.stop_token = torch.tensor(tokenizer.eos_token_id)
-                self.length = 1
+                eos = getattr(tokenizer, "eos_token_id", None)
+                if isinstance(eos, (list, tuple)):
+                    eos_ids = [t for t in eos if isinstance(t, int) and not isinstance(t, bool)]
+                    if not eos_ids:
+                        raise ValueError(
+                            "Unsloth: tokenizer.eos_token_id is empty; pass an explicit stop_word."
+                        )
+                    if len(eos_ids) == 1:
+                        self.stop_token = torch.tensor(eos_ids[0])
+                        self._is_eos_set = False
+                    else:
+                        self.stop_token = torch.tensor(eos_ids, dtype = torch.long)
+                        self._is_eos_set = True
+                    self.length = 1
+                elif eos is None or isinstance(eos, bool):
+                    raise ValueError(
+                        "Unsloth: tokenizer.eos_token_id is None; pass an explicit stop_word."
+                    )
+                else:
+                    self.stop_token = torch.tensor(eos)
+                    self.length = 1
+                    self._is_eos_set = False
             else:
-                self.stop_token = tokenizer(["\n" + stops], add_special_tokens = False, return_tensors = "pt")
-                self.stop_token = self.stop_token.input_ids.ravel()[1:]
+                self._is_eos_set = False
+                if not isinstance(stops, str) or not stops:
+                    raise ValueError("Unsloth: stop_word must be a non-empty string.")
+                prefixed = tokenizer(
+                    ["\n" + stops], add_special_tokens = False, return_tensors = "pt"
+                ).input_ids.ravel()
+                nl = tokenizer(
+                    ["\n"], add_special_tokens = False, return_tensors = "pt"
+                ).input_ids.ravel()
+                if (
+                    nl.numel() > 0
+                    and prefixed.numel() > nl.numel()
+                    and torch.equal(prefixed[: nl.numel()], nl)
+                ):
+                    self.stop_token = prefixed[nl.numel() :]
+                else:
+                    plain = tokenizer(
+                        [stops], add_special_tokens = False, return_tensors = "pt"
+                    ).input_ids.ravel()
+                    if (
+                        prefixed.numel() > 1
+                        and prefixed.numel() == nl.numel()
+                        and torch.equal(plain, prefixed)
+                    ):
+                        self.stop_token = prefixed[1:]
+                    else:
+                        self.stop_token = plain if plain.numel() > 0 else prefixed
                 self.length = self.stop_token.shape[0]
+                if self.length == 0:
+                    raise ValueError(f"Unsloth: stop_word {stops!r} encoded to zero tokens.")
             self.single_match = self.length == 1
 
         def __call__(self, input_ids: LongTensor, scores: FloatTensor):
@@ -3732,6 +3779,8 @@ def create_stopping_criteria(tokenizer, stop_word = "eos_token"):
                 self.stop_token = self.stop_token.to(input_ids.device)
             if input_ids.shape[-1] < self.length:
                 matches = torch.zeros(input_ids.shape[0], dtype = torch.bool, device = input_ids.device)
+            elif self._is_eos_set:
+                matches = (input_ids[:, -1:] == self.stop_token).any(dim = -1)
             else:
                 matches = (input_ids[:, -self.length:] == self.stop_token).all(dim = -1)
             return matches.item() if single_sequence else matches
