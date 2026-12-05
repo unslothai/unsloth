@@ -51,6 +51,7 @@ export function WebUpdateBanner({
   const pillHosted = usePillHosted();
   // Hidden, not unmounted, so the open dialog is not covered.
   const notesOpen = useWhatsNew((state) => state.open);
+  const notesAvailable = useWhatsNew((state) => state.available);
   const copied = status != null && copiedVersion === status.latestVersion;
 
   usePublishUpdateOffer(
@@ -158,28 +159,35 @@ export function WebUpdateBanner({
               </div>
             </div>
 
-            <div className="mt-4 flex shrink-0 flex-wrap items-center justify-between gap-y-2">
-              <Button
-                size="sm"
-                variant="primary"
-                className="h-auto gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-ui-13"
-                onClick={() =>
-                  useWhatsNew.getState().show({
-                    version: status.latestVersion,
-                    url: RELEASE_NOTES_URL,
-                  })
-                }
-                aria-haspopup="dialog"
-                data-testid="web-update-whats-new"
-              >
-                <HugeiconsIcon
-                  icon={SparklesIcon}
-                  className="size-3.5"
-                  strokeWidth={2}
-                  aria-hidden="true"
-                />
-                {t("updateNotes.whatsNew")}
-              </Button>
+            <div
+              className={cn(
+                "mt-4 flex shrink-0 flex-wrap items-center gap-y-2",
+                notesAvailable ? "justify-between" : "justify-end",
+              )}
+            >
+              {notesAvailable && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="h-auto gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-ui-13"
+                  onClick={() =>
+                    useWhatsNew.getState().show({
+                      version: status.latestVersion,
+                      url: RELEASE_NOTES_URL,
+                    })
+                  }
+                  aria-haspopup="dialog"
+                  data-testid="web-update-whats-new"
+                >
+                  <HugeiconsIcon
+                    icon={SparklesIcon}
+                    className="size-3.5"
+                    strokeWidth={2}
+                    aria-hidden="true"
+                  />
+                  {t("updateNotes.whatsNew")}
+                </Button>
+              )}
               {/* wrap + right-align so buttons stack instead of clipping on very narrow banners */}
               <div className="flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
                 <Button

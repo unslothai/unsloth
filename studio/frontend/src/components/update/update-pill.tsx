@@ -44,6 +44,7 @@ export function UpdatePill({
     (s) => slot === "header" && s.hosts.titlebar > 0,
   );
   const [open, setOpen] = useState(false);
+  const notesAvailable = useWhatsNew((s) => s.available);
   const training = useTrainingRuntimeStore(isTrainingRunActive);
   if (!offer || covered) return null;
   const release = releases.find((r) =>
@@ -113,28 +114,30 @@ export function UpdatePill({
           </p>
         )}
         <div className="mt-4 flex items-center gap-1">
-          <Button
-            size="sm"
-            variant="primary"
-            className="h-auto gap-1.5 rounded-full px-3 py-2 text-ui-13 font-medium"
-            aria-haspopup="dialog"
-            onClick={() => {
-              setOpen(false);
-              useWhatsNew.getState().show({
-                version: offer.latestVersion,
-                url: offer.notesUrl,
-              });
-            }}
-            data-testid="update-popover-whats-new"
-          >
-            <HugeiconsIcon
-              icon={SparklesIcon}
-              className="size-3.5"
-              strokeWidth={2}
-              aria-hidden="true"
-            />
-            {t("updateNotes.whatsNew")}
-          </Button>
+          {notesAvailable && (
+            <Button
+              size="sm"
+              variant="primary"
+              className="h-auto gap-1.5 rounded-full px-3 py-2 text-ui-13 font-medium"
+              aria-haspopup="dialog"
+              onClick={() => {
+                setOpen(false);
+                useWhatsNew.getState().show({
+                  version: offer.latestVersion,
+                  url: offer.notesUrl,
+                });
+              }}
+              data-testid="update-popover-whats-new"
+            >
+              <HugeiconsIcon
+                icon={SparklesIcon}
+                className="size-3.5"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+              {t("updateNotes.whatsNew")}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="secondary"

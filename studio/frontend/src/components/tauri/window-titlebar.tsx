@@ -610,13 +610,16 @@ export function WindowTitlebar({
           onDoubleClick={handleDragDoubleClick}
           aria-hidden="true"
         />
-        <div
-          className="pointer-events-auto absolute top-0 z-[100] flex h-full items-center"
-          style={{ right: "calc(var(--studio-window-control-inset,138px) + 6px)" }}
-          data-wallpaper-chrome-controls=""
-        >
-          <UpdatePill slot="titlebar" className="h-[26px] text-ui-12" />
-        </div>
+        {/* The fullscreen bar slides off screen, so the offer stays with the chat header pill or the corner card. */}
+        {!fullscreen && (
+          <div
+            className="pointer-events-auto absolute top-0 z-[100] flex h-full items-center"
+            style={{ right: "calc(var(--studio-window-control-inset,138px) + 6px)" }}
+            data-wallpaper-chrome-controls=""
+          >
+            <UpdatePill slot="titlebar" className="h-[26px] text-ui-12" />
+          </div>
+        )}
         <div
           className={cn(
             // Keep native window actions crisp above the visual modal backdrop.

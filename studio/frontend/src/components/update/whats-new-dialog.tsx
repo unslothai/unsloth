@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useRouter } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   type Release,
   releaseAge,
@@ -39,7 +39,11 @@ const HAIRLINE =
   "border-[color-mix(in_oklab,var(--foreground)_calc(9%*var(--contrast-wash-gain,1)),transparent)]";
 
 export function WhatsNewDialog() {
-  const { open, offer, close } = useWhatsNew();
+  const { open, offer, close, setAvailable } = useWhatsNew();
+  useEffect(() => {
+    setAvailable(true);
+    return () => setAvailable(false);
+  }, [setAvailable]);
   if (!open) return null;
   return (
     <Dialog

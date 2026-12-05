@@ -71,6 +71,7 @@ export function UpdateBanner({
   const [manualReport, setManualReport] = useState<string | null>(null);
   const [manualMessage, setManualMessage] = useState<string | null>(null);
   const notesOpen = useWhatsNew((s) => s.open);
+  const notesAvailable = useWhatsNew((s) => s.available);
   const showFailure = Boolean(lastFailure) && !dismissed;
   const showAvailable = status === "available" && !dismissed && !showFailure;
   // Failures always show; only the offer follows the notification frequency.
@@ -216,12 +217,12 @@ export function UpdateBanner({
             <div
               className={cn(
                 "mt-4 flex shrink-0 flex-wrap items-center gap-x-1 gap-y-2",
-                !showFailure && notesTargetVersion
+                !showFailure && notesTargetVersion && notesAvailable
                   ? "justify-between"
                   : "justify-end",
               )}
             >
-              {!showFailure && notesTargetVersion ? (
+              {!showFailure && notesTargetVersion && notesAvailable ? (
                 <Button
                   size="sm"
                   variant="primary"
