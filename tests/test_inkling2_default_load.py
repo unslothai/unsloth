@@ -434,3 +434,15 @@ def test_offline_partial_snapshot_keeps_nf4(monkeypatch, tmp_path):
     assert idl._released_weights_reachable(MINI, use_exact_model_name = True) is True
     # Mapped, the load opens the unsloth mirror, which is not cached.
     assert idl._released_weights_reachable(MINI) is False
+
+
+@pytest.mark.parametrize("max_memory", [{1: "46GiB"}, {0: 10 * GiB, "cpu": "100GiB"}])
+def test_caller_memory_budget_keeps_nf4(max_memory):
+    @idl.inkling2_default_load_scope
+    def _load():
+        flags = idl.resolve_inkling2_default_load(
+            MINI, True, max_memory = max_memory, free_bytes = 95 * GiB, packed_supported = True
+        )
+        return flags, idl.inkling2_default_load_device_map("auto")
+
+    assert _load() == ((True, False), "auto")

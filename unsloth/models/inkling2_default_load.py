@@ -260,6 +260,7 @@ def resolve_inkling2_default_load(
     local_files_only = False,
     use_exact_model_name = False,
     cache_dir = None,
+    max_memory = None,
     free_bytes = None,
     packed_supported = None,
 ):
@@ -280,6 +281,7 @@ def resolve_inkling2_default_load(
         or full_finetuning
         or fast_inference
         or quantization_config is not None
+        or max_memory  # a caller budget: the probe and the packed pin would ignore it
         or str(dtype).replace("torch.", "") == "float32"  # sizes assume 16 bit weights
         or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
         or not _released_weights_reachable(
