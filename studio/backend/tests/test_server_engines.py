@@ -795,7 +795,7 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
     assert all(
         str(launch.env_path) in command.env[name]
         for name in command.env
-        if name != "STRATA_API_KEY" and command.env[name] != str(launch.workdir)
+        if name != "STRATA_API_KEY" and not command.env[name].startswith(str(launch.workdir))
     )
 
 

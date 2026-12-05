@@ -1099,9 +1099,12 @@ class ManagedEngine:
                         self._cancel.wait(0.25)
                         continue
                     # The port was released before the engine binds it: probe (with the key) only our own listener.
-                    if not LlamaCppBackend._health_listener_is_ours(
-                        self.process, int(self.base_url.rsplit(":", 1)[1])
-                    ):
+                    port_number = int(self.base_url.rsplit(":", 1)[1])
+                    if not (
+                        self.server is not None
+                        and self._workdir is not None
+                        and self.server.owns_listener(self._workdir, port_number)
+                    ) and not LlamaCppBackend._health_listener_is_ours(self.process, port_number):
                         self._cancel.wait(0.25)
                         continue
                     try:

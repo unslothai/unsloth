@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import json
 import platform
 import sys
 from pathlib import Path
 
 from .engine_specs import Command, Launch, ServerEngine, register
+
+_LISTENER_FILE = "listener.json"
 
 _RELEASES = "https://github.com/Niko1221/Strata/releases/download"
 _FETCH = """
@@ -86,6 +89,9 @@ class Strata(ServerEngine):
             env["STRATA_COMPONENTS_DIR"] = str(launch.env_path / "components")
             # Scope launch --stop to this load, including when another terminal is serving.
             env["LOCALAPPDATA"] = str(launch.workdir)
+            from .strata_native_server import LISTENER_ENV
+
+            env[LISTENER_ENV] = str(launch.workdir / _LISTENER_FILE)
         build = qwen4_catalog_build(launch.served_name, launch.options.get("gguf_file"))
         model_args = (
             ["--family", "qwen4-35b-a3b", "--model", build]
@@ -121,6 +127,20 @@ class Strata(ServerEngine):
             ],
             env = {**env, "STRATA_API_KEY": launch.key},
         )
+
+    def owns_listener(self, workdir, port) -> bool:
+        import psutil
+
+        from .strata_native_server import listens
+        try:
+            record = json.loads((workdir / _LISTENER_FILE).read_text(encoding = "utf-8"))
+            process = psutil.Process(int(record["pid"]))
+            # A reused pid has another creation time.
+            if process.create_time() != record["created"]:
+                return False
+            return listens(process, port)
+        except (OSError, ValueError, KeyError, TypeError, psutil.Error):
+            return False
 
     def ready(self, health, get) -> bool:
         return (
