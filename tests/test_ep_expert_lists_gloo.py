@@ -540,9 +540,7 @@ def _case_fused_lists_idle_rank(
     tmp,
     wide_out = False,
 ):
-    """Rank 1's experts (2, 3) are never routed. One process leaves their LoRA factors without a gradient, so
-    AdamW (weight decay on) skips them; expert parallel must too. wide_out: experts return a wider dtype than their
-    input in training (the zoo's grouped NF4 path returns fp32 for bf16 input); the idle rank must exchange it too."""
+    """Rank 1's experts (2, 3) are never routed: AdamW must skip them. wide_out: experts return a wider dtype than the input."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -570,7 +568,7 @@ def _case_fused_lists_idle_rank(
             return None, why
         with torch.no_grad():
             for layer in model.base_model.model.model.layers:
-                layer.mlp.router.bias[2:] = -1e4  # experts 2 and 3 never reach the top 2
+                layer.mlp.router.bias[2:] = -1e4
                 if wide_out:  # the real block's residual keeps the model dtype
                     layer.mlp.register_forward_hook(
                         lambda m, args, out: (out[0].to(args[0].dtype), *out[1:])
@@ -978,18 +976,16 @@ def test_ep_gpt_oss_linear_lists_match_one_process(gc):
 
 @pytest.mark.parametrize("wide_out", [False, True])
 def test_ep_idle_rank_leaves_unrouted_list_experts_untouched_by_adamw(wide_out):
-    """An expert parallel rank whose experts get no tokens must not hand them zero grads (AdamW would still decay
-    and step them); one process gives them none."""
     results = _spawn("_case_fused_lists_idle_rank", wide_out = wide_out)
     assert all(r is not None and "error" not in r for r in results), results
     if any("skip" in r for r in results):
         pytest.skip(f"gpt-oss list experts unavailable: {results[0]['skip']}")
-    assert results[0]["ref_moved"] == 0.0  # one process: the unrouted experts' factors stay put
+    assert results[0]["ref_moved"] == 0.0
     idle = results[1]
     assert idle["range"] == (2, 4) and idle["idle_held"] > 0
     assert idle["moved"] == 0.0, idle["moved"]
-    assert idle["stepped"] == 0, idle["stepped"]  # AdamW never saw a gradient for them
-    assert idle["idle_skips"] >= 1  # the idle path ran
+    assert idle["stepped"] == 0, idle["stepped"]
+    assert idle["idle_skips"] >= 1
     for r in results:
         assert r["moved"] == 0.0
         got, want = r["loss"]

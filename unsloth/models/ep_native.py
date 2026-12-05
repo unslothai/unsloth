@@ -852,8 +852,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     if dense:
         # 4.x gpt-oss experts take E from routing_weights' width: rebuild it dense over the local experts.
         wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
-    # Per-expert Parameter lists: a zero grad would still be decayed and stepped by AdamW, so the idle zero row runs
-    # without grad (unrouted experts keep grad None, as in one process) and only fixes the exchanged output dtype.
+    # Per-expert Parameters: AdamW would step a zero grad, so the idle zero row runs without grad; only its dtype is used.
     no_grad = idle and getattr(shard, "idle_skips_experts", False)
     if no_grad:
         shard.idle_skips = getattr(shard, "idle_skips", 0) + 1
