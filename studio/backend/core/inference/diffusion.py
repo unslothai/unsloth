@@ -310,6 +310,9 @@ from .diffusion_memory import (
     chained_restore,
     defer_resident_restore,
     restore_in_background,
+    start_host_copy_build,
+    cheap_encoder_release_mib,
+    encoder_placed_mib,
     pause_background_restore,
     take_background_restore,
     te_yields_to_edit,
@@ -4208,7 +4211,10 @@ def _note_captured_release(state: Any, extra_mib: int, generation_before: Option
         return
     try:
         if cuda_graph.capture_generation(_peak_device_index(state)) > generation_before:
-            pipe._unsloth_captured_release_mib = int(max(0, extra_mib))
+            # an encoder-only release never reaches a denoiser graph: hold nothing. Past the encoders, hold it whole:
+            # the next release streams encoders first, so only the whole amount reaches the same denoiser blocks.
+            encoders = encoder_placed_mib(pipe)
+            pipe._unsloth_captured_release_mib = int(extra_mib) if int(extra_mib) > encoders else 0
     except Exception:  # noqa: BLE001
         pass
 
@@ -18727,6 +18733,9 @@ class DiffusionBackend:
                             # The guard credits a conditioned request nothing the load reserved: hook the resident
                             # transformer so this request can stream part of it.
                             hook_resident_denoiser(state.pipe, guard_target.torch_device, logger)
+                        # an encoder with pinned host copies frees whole for no copy: the request then runs with the
+                        # memory a streamed encoder leaves (no tighter decode beside part of it)
+                        extra_mib = max(int(extra_mib), cheap_encoder_release_mib(state.pipe))
                         restore_resident = release_resident_groups(state.pipe, extra_mib, logger)
                     if carried_restore is not None:
                         restore_resident = (
@@ -19572,10 +19581,24 @@ class DiffusionBackend:
                             logger = logger,
                         ):
                             pass
-                        elif not defer_resident_restore(state.pipe, restore_resident):
+                        elif not defer_resident_restore(
+                            state.pipe,
+                            restore_resident,
+                            lock = self._generate_lock,
+                            busy = self._te_restore_busy,
+                            logger = logger,
+                        ):
                             restore_resident()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
+                if state is not None and not kick_bg:
+                    # after a render, never during the load: the resident encoder's pinned host copy on idle time
+                    start_host_copy_build(
+                        state.pipe,
+                        lock = self._generate_lock,
+                        busy = self._te_restore_busy,
+                        logger = logger,
+                    )
                 if kick_bg and bg is not None:
                     try:
                         bg.kick()
