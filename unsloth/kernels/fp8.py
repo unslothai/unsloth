@@ -267,7 +267,7 @@ def _is_transposed_view(x):
 
 
 def _block_size_tag(t):
-    """block_size tagged on `t`, or on the tensor it is a view of (W.t() keeps no Python attributes)."""
+    """block_size tagged on `t`, or on its base: `W.t()` is a view and keeps no Python attributes."""
     tag = getattr(t, "block_size", None)
     base = getattr(t, "_base", None)
     return tag if tag is not None or base is None else getattr(base, "block_size", None)
@@ -388,10 +388,6 @@ def weight_dequant(
         return _scale_mul(x, s.view(1, 1), dtype)
     # Block scales with one column (in_features <= block_size[1]), not per-row scales.
     elif (block := _one_column_block_grid(x, s)) is not None:
-        if x.device.type == "cpu":
-            if s.dtype not in (torch.float32, torch.float16, torch.bfloat16):
-                s = s.to(torch.float32)  # float8 (e8m0) scales do not promote
-            return _torch_blockwise_dequant(x, s, block, dtype)
         return _blockwise_weight_dequant_any_shape(x, s, block, dtype)
     # Row quantized weight: scale shape is (m, 1) or (n, 1)
     elif s.ndim == 2 and s.shape[1] == 1:
@@ -1912,6 +1908,7 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
         or n % block_size[1] != 0
         or block_size[0] != block_size[1]
         or kernel_fp8_unsupported
+        or not (weight.is_cuda or weight.device.type == "xpu")
     ):
         # Uneven tiling, rectangular blocks, or an uncompilable fp8 dtype: the triton kernel uses one
         # BLOCK_SIZE for both axes, so it mis-indexes when block_size[0] != [1].
@@ -3024,6 +3021,9 @@ def fp8_linear(
     if one_column is not None:
         W = _blockwise_weight_dequant_any_shape(stored, weight_scale, one_column, X.dtype)
         out = torch.matmul(X, W if transposed else W.t())
+        # Autocast returns its own dtype; callers accumulate the LoRA term in place in X.dtype.
+        if out.dtype != X.dtype:
+            out = out.to(X.dtype)
         return out if bias is None else out + bias.to(out.dtype)
     if transposed and (
         weight_scale.ndim == 2
@@ -3069,7 +3069,8 @@ def module_forward_patch(forward_function, scale_attr = "weight_scale"):
             and getattr(weight, "block_size", None) is None
             and getattr(weight_scale, "block_size", None) is None
         ):
-            weight.block_size = list(module_block_size)
+            # On the scale too: a weight view made under torch.compile loses the weight's tag.
+            weight.block_size = weight_scale.block_size = list(module_block_size)
         out = forward_function(X, weight, weight_scale)
         # The kernels take no bias, so a biased Linear (Qwen2-style q/k/v) adds it here; fbgemm keeps it fp32.
         bias = self._parameters.get("bias")
