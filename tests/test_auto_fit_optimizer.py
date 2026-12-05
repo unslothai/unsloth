@@ -521,6 +521,45 @@ def test_measuring_pass_restores_buffers_the_forward_updates(af, sr, monkeypatch
     assert _max_diff(standard, head) < 1e-5
 
 
+@pytest.mark.parametrize("warmup_length, sequence_length", [(8, 64), (64, 8)])
+def test_measuring_pass_restores_dynamic_rope_cache(af, warmup_length, sequence_length):
+    from types import SimpleNamespace
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(12)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            max_position_embeddings = 16,
+            rope_scaling = {"rope_type": "dynamic", "factor": 2.0},
+            use_cache = False,
+        )
+    )
+    model(input_ids = torch.randint(0, 64, (2, warmup_length)))
+    reference = copy.deepcopy(model)
+    ids = torch.randint(0, 64, (2, sequence_length))
+    rotary = model.model.rotary_emb
+    cached_length = rotary.max_seq_len_cached
+    frequencies = rotary.inv_freq.clone()
+    with af._repeatable(SimpleNamespace(), model):
+        model(input_ids = ids, labels = ids).loss.backward()
+    model.zero_grad(set_to_none = True)
+    assert rotary.max_seq_len_cached == cached_length
+    assert torch.equal(rotary.inv_freq, frequencies)
+    actual = model(input_ids = ids, labels = ids)
+    expected = reference(input_ids = ids, labels = ids)
+    assert torch.equal(actual.logits, expected.logits)
+    actual.loss.backward()
+    expected.loss.backward()
+    for got, want in zip(model.parameters(), reference.parameters()):
+        assert torch.equal(got.grad, want.grad)
+
+
 def _lora_model():
     from peft import LoraConfig, get_peft_model
 
