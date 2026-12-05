@@ -64,6 +64,7 @@ def _fake_rocm(
     monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(stub, "torch_is_rocm", lambda: True)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch_: True)
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda torch_, ordinal: arch)
     # ROCm reports the gfx version through the capability API
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev = None: (11, 5))
@@ -82,6 +83,9 @@ def _fake_nvidia(monkeypatch, cap = (8, 9)):
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(stub, "torch_is_rocm", lambda: False)
+    # a ROCm wheel names itself in torch.__version__ too (the AMD CI host runs this file)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch_: False)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda torch_, ordinal: "")
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev = None: cap)
     monkeypatch.setattr(rdna, "prepare", lambda device = None: pytest.fail("RDNA probe on NVIDIA"))
 
