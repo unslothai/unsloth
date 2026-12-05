@@ -253,8 +253,7 @@ def _exchange(index, result):
 
 
 def _restated(request, exchange, answer):
-    """A tool turn as a reset restates it: the request, its newest exchange with long output
-    replaced by a note, and the answer."""
+    """A tool turn as a reset restates it: request, newest exchange (long output elided), answer."""
     call, result = exchange
     if len(result["content"]) > checkpoint._RESTATED_RESULT_CHARS:
         result = {**result, "content": checkpoint._RESTATED_RESULT}
@@ -292,7 +291,6 @@ def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept):
     assert truncation["fits"] is True
     assert truncation["checkpoint_started"] is True
     assert count(fitted) <= 1000
-    # Still a reset, not a rolling trim: at most the previous turn is restated beside the request.
     users = [m["content"] for m in fitted if m["role"] == "user"]
     assert users[-1] == "Read main.py and apply your changes."
     assert users[:-1] in ([], [messages[-2 * len(results) - 3]["content"]])
@@ -329,7 +327,6 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
     boundary = llama_cpp._boundary_metadata(fitted, messages)
     assert boundary["boundary_anchor"] == followup["content"]
     recorded = boundary["boundary_messages"]
-    # The restated request and answer are copies, so the boundary keeps the reset's full depth.
     assert recorded == reset["dropped_messages"] == 8 and reset["kept_turns"] == 1
     assert reset["prompt_tokens_after"] == count(fitted)
 
@@ -360,8 +357,7 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
 
 
 def test_a_boundary_saved_with_the_retired_tool_answer_flag_replays_the_same_prompt():
-    """Rows saved by the old tool-answer restore counted the kept pair as live; their count stops
-    inside the tool turn, so the replay evicts the whole turn and restates the same pair."""
+    """Rows saved by #20309 count into the tool turn; the replay restates the same pair."""
     request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
     answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
     followup = {"role": "user", "content": "Implement that plan."}
@@ -539,11 +535,9 @@ def test_a_reset_restates_the_previous_turn_only_when_it_can(case):
         kept = [m for m in fitted if m is request or m is answer or m is followup]
         assert kept == [request, followup] and answer not in fitted
     elif case == "newer_plain_turn":
-        # The turn just before the follow-up is the one restated, whatever its kind.
         assert [m for m in fitted if m["role"] != "system"] == [*messages[-2:], followup]
     elif case in ("media", "reserve"):
-        # Images are priced, so a turn that showed one is restated with it; recall takes the room
-        # the reset leaves rather than holding some back from the restated turn.
+        # Recall takes the room the reset leaves, not room held back from the restated turn.
         turn = _restated(request, _exchange(1, "log " * 2000), answer)
         assert [m for m in fitted if m["role"] != "system"] == [*turn, followup]
     else:
@@ -580,7 +574,6 @@ def test_automatic_compaction_keeps_the_previous_plain_exchange_and_replays_its_
 
     assert truncation["checkpoint_started"]
     assert fitted[1:] == [*previous, followup]
-    # Restated as copies, so the boundary counts them and anchors on the follow-up.
     assert not any(fitted[index + 1] is previous[index] for index in range(2))
     assert previous[0]["content"] not in fitted[0]["content"]
     boundary = llama_cpp._boundary_metadata(fitted, messages)
@@ -617,7 +610,6 @@ def test_previous_plain_exchange_is_not_partially_kept(reason):
 
     assert truncation["fits"]
     if reason == "tool_result":
-        # A tool turn is restated as its request and final answer.
         assert truncation["kept_turns"] == 1
         assert fitted[1:] == [*previous, followup]
     else:
@@ -626,8 +618,7 @@ def test_previous_plain_exchange_is_not_partially_kept(reason):
 
 
 def test_a_reset_later_in_a_tool_loop_restates_the_previous_plain_turn():
-    """The plain pair used to be kept on a loop's first fit only: a later reset read the loop's
-    own notice as the newest user turn. The recap is found from the request instead."""
+    """A later reset in a tool loop must not read the loop's own notice as the newest user turn."""
     from core.inference.tool_loop_controller import append_deferred_nudges
 
     previous = [
@@ -3357,7 +3348,6 @@ def test_the_carried_opening_pair_survives_the_next_compaction():
     assert truncation["fits"] is True
     assert correction in items, "the correction must not be dropped while the opening stays"
     assert items.index(opening) < items.index(correction)
-    # The newest increment is restated as a turn, so the block does not quote it again.
     assert truncation["kept_turns"] == 1 and fitted[1]["content"] == increments[-1]
     assert items[-1] == increments[-2]
     # Freed by the restated turn, the block's room now reaches back to the oldest increment.
@@ -3801,7 +3791,6 @@ def test_a_later_screenshot_does_not_move_the_saved_boundary():
 
     assert not details["checkpoint_started"]
     assert first in replayed and second in replayed
-    # Besides the screenshot, only the turn the reset cut last is restated.
     restated = [m["content"] for m in replayed if "Section" in str(m["content"])]
     assert len(restated) == 2 and all(text.startswith("Section 7") for text in restated)
 

@@ -12,17 +12,14 @@ So compaction is an EVENT, not a slope. When the next turn will not fit, context
 ``[system prompt + X] + [recap turns] + [newest user turn]``, with everything earlier reachable
 through `search_conversation`. X is a bounded verbatim record of standing instructions from the
 dropped turns, built deterministically so there is no summariser to fail. The recap turns are
-what search cannot bring back: the turn just before the reset, which a follow-up points at
-without naming it, and the newest earlier image, since the archive keeps text only. Each is
-restated as its request and final answer when it fits; tool exchanges stay archived.
+what search cannot bring back: the turn a follow-up points at, and the newest image turn.
 
 X lives in the SYSTEM message: unevictable by construction, needs no chat-template support,
 and standing rules are exactly what compaction folds away. It labels itself a lossy record
 rather than new policy, and delimiters in quoted text are escaped, because promoting user
 words into the system role is an authority-confusion risk.
 
-NOTHING IS STORED: the client re-sends the whole branch, so X and the recap turns are
-recomputed each request from the turns the saved boundary drops.
+NOTHING IS STORED: the client re-sends the whole branch, so X and the recap turns are recomputed.
 
 Two hard gates, both refusals: a reset needs the dropped turns ARCHIVED (never claim
 searchable history that is gone), and needs `search_conversation` to be offerable at all
@@ -431,14 +428,8 @@ def _has_image(message: dict) -> bool:
 def _recap_turns(
     messages: list[dict], kept: list[dict], source: Optional[list[dict]]
 ) -> list[tuple[int, ...]]:
-    """The compacted turns to restate, most important first, as `_completed_turn` positions.
-
-    First the turn the compaction cut last, the one just before what is still in view: a follow-up
-    points at it ("shorten that") without naming anything a search could find. Then the newest
-    earlier turn with an image, because the archive keeps text only. A turn qualifies only when it
-    has a final text answer and was compacted whole. Positions are relative to the compacted
-    turns, not to the newest message, so a replay picks the same turns the reset did.
-    """
+    """Compacted turns to restate, in order: the one cut last, then the newest image turn.
+    Anchored on the compaction edge, not the newest message, so a replay picks the same turns."""
     alive = {id(message) for message in kept}
     followup = _followup_index(messages, source)
     if followup is None or id(messages[followup]) not in alive or has_unpriced_media(kept):
@@ -467,14 +458,12 @@ def _recap_turns(
     return turns
 
 
-# A result past this is replaced: the exchange is kept to show the answer came from a tool, not to
-# hold its output, which stays in the archive.
+# The exchange shows the answer came from a tool; its output stays in the archive.
 _RESTATED_RESULT_CHARS = 1024
 _RESTATED_RESULT = "[Output compacted to save room; the answer that follows was written from it.]"
 
 
 def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, dict]]:
-    """Copies of a turn's restated messages; the tool exchange with long arguments and output elided."""
     copies = [dict(messages[index]) for index in span]
     if len(span) > 2:
         exchange, _ = compact_completed_tool_arguments(copies[1:-1])
@@ -489,9 +478,7 @@ def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, di
 
 
 def _with_turns(messages: list[dict], kept: list[dict], spans: list[tuple[int, ...]]) -> list[dict]:
-    """``kept`` with copies of each turn's restated messages, in conversation order: the originals
-    still count as compacted, so the saved boundary keeps the reset's full depth and every replay
-    restates them."""
+    """Copies: the originals still count as compacted, so the boundary keeps the reset's depth."""
     order = {id(message): index for index, message in enumerate(messages)}
     rows: list[tuple[int, int, dict]] = []
     last = -1
@@ -538,11 +525,7 @@ def fit_checkpoint_context(
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
     """can_reset=False blocks new epochs (unsearchable reset loses data) but still replays one in force.
     on_evict runs only when a new epoch drops turns, never for a replay.
-
-    What a reset compacts is restated two ways, both rebuilt from the compacted turns on every fit,
-    so a replay reproduces the reset with nothing stored: X, and copies of the turns `_recap_turns`
-    picks. A new epoch keeps a turn only under the headroom line; a replay keeps it while the
-    window has room. /compact epochs restate no turns."""
+    Recap turns stay under the headroom line on a new epoch, within the window on a replay."""
     if context_length <= 1:
         return messages, None
 
@@ -604,7 +587,6 @@ def fit_checkpoint_context(
         restate: bool,
         with_block: bool = True,
     ) -> tuple[list[dict], str, int, int]:
-        """The projection of ``kept`` with as many recap turns, in order, as stay within ``line``."""
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []

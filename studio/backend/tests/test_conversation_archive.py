@@ -4848,7 +4848,6 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
     first = [_assistant_call("terminal", "{}", id = "queue"), {"role": "tool", "content": "Queue."}]
     followup = {"role": "user", "content": "Implement that plan."}
     branch = [question, *first, call, result, answer, followup]
-    # A checkpoint recap restates the turn in copies of its request and answer.
     fitted = [dict(question), dict(answer), followup] if restated else [question, answer, followup]
     _save_rows(THREAD, [(m["role"], m["content"], None) for m in fitted])
     if retry_sibling:
