@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Optimizer state offload and background checkpoint saves reach /api/train/start only where the
-// controls show: offload on a CUDA / ROCm card with its own VRAM, background saves when checkpoints
-// are saved on a host that runs Unsloth's Trainer hooks.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 

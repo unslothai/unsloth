@@ -149,9 +149,7 @@ export interface TrainingConfigState {
   trainingToggleChoices: { packing?: boolean; trainOnCompletions?: boolean };
   gradientCheckpointing: GradientCheckpointing;
   ggufInt8Base: GgufInt8Base;
-  /** UNSLOTH_OFFLOAD_OPTIMIZER_STATE in the training worker. */
   offloadOptimizerState: boolean;
-  /** UNSLOTH_ASYNC_CHECKPOINT in the training worker; only applies when saveSteps saves checkpoints. */
   asyncCheckpoint: boolean;
   offloadLayers: OffloadLayers;
   offloadVramGb: number | null;

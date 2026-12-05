@@ -91,15 +91,13 @@ export function offloadHardwareSupported(
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
 }
 
-/** A LoRA on a GGUF file: Studio edits each checkpoint as it is saved, so Unsloth writes them synchronously. */
 export function trainsOnGguf(
   config: Pick<TrainingConfigState, "trainingGguf" | "selectedModel">,
 ): boolean {
   return config.trainingGguf != null && config.trainingGguf.model === config.selectedModel;
 }
 
-/** Whether Unsloth's Trainer hooks run here (UNSLOTH_ASYNC_CHECKPOINT): not under MLX or on a CPU-only
- * host. True until `/api/system` answers; the backend refuses the same cases itself. */
+/** Mirrors the backend's MLX and CPU refusal; true until `/api/system` answers. */
 export function trainerHooksSupported(
   system: Pick<SystemInfoResponse, "status" | "device_backend"> | null | undefined,
   cpuTrainingHost = false,
@@ -314,7 +312,6 @@ export function buildTrainingStartPayload(
     target_modules: adapterMethod ? config.targetModules : [],
     gradient_checkpointing: config.gradientCheckpointing,
     gguf_int8_base: config.ggufInt8Base,
-    // Sent off wherever the controls are hidden. Optimizer state offload needs a card with its own VRAM.
     offload_optimizer_state:
       config.offloadOptimizerState && offloadHardwareSupported(system),
     async_checkpoint:

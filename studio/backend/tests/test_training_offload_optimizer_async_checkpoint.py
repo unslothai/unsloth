@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Optimizer state offload and background checkpoint writes in Unsloth Studio training: the request
-fields, the worker config, the UNSLOTH_OFFLOAD_OPTIMIZER_STATE / UNSLOTH_ASYNC_CHECKPOINT values the
-training worker sets, and the layouts and hosts that refuse them."""
-
 from __future__ import annotations
 
 import os
@@ -135,7 +131,7 @@ def test_refused_where_the_trainer_hooks_never_run(monkeypatch, mlx, device, ref
 
     monkeypatch.setattr(core_training, "should_use_mlx_training_backend", lambda: mlx)
     monkeypatch.setattr(hardware, "DEVICE", hardware.DeviceType(device))
-    _refuse_unsupported_training_env_toggles(_request())  # off: never refused
+    _refuse_unsupported_training_env_toggles(_request())
     if refused:
         with pytest.raises(HTTPException) as exc:
             _refuse_unsupported_training_env_toggles(_request(**{field: True}))
@@ -176,9 +172,6 @@ def test_refused_where_core_saves_synchronously(kwargs, refused):
 
 @pytest.mark.parametrize("gguf_file, reads", [(None, False), ("/models/base.gguf", True)])
 def test_progress_callback_overrides_on_save_only_for_gguf(gguf_file, reads):
-    # Core (unsloth/models/_async_checkpoint.py _reads_checkpoint) saves synchronously while any callback
-    # overrides on_save, so Studio's own progress callback must not, except where it edits the checkpoint.
-    # trainer.py imports unsloth, which needs unsloth_zoo (absent from most backend CI shards).
     pytest.importorskip("unsloth_zoo")
     from transformers import TrainerCallback
 

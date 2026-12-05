@@ -165,7 +165,7 @@ export function TrainingMemoryParams(): ReactElement {
     store.trainingGguf != null &&
     store.trainingGguf.model === store.selectedModel;
   const offloadOptimizerStateId = useId();
-  // MLX and CPU never run Unsloth's Trainer hooks; a unified-memory APU already keeps the state in RAM.
+  // Unified-memory APUs already keep this state in RAM.
   const showOffloadOptimizerState = !isMac && offloadHardwareSupported(system);
   const showTrainOnCompletions = !(
     store.isEmbeddingModel ||

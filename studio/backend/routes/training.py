@@ -2208,13 +2208,11 @@ def _plan_saves_synchronously(plan: Optional[dict]) -> bool:
 
 
 def _async_checkpoint_refusal(training_kwargs: dict) -> Optional[dict]:
-    """Where Core would write the checkpoints synchronously anyway, so the setting would do nothing."""
     plan = training_kwargs.get("parallel")
     if _plan_saves_synchronously(plan):
         reason = f"{plan.get('mode')} runs save sharded checkpoints synchronously"
         alternative = 'turn off background checkpoint saves, or use parallel_mode "ddp" or "single"'
     elif training_kwargs.get("gguf_file"):
-        # Studio names the base GGUF in each checkpoint's adapter_config.json from on_save.
         reason = "a LoRA on a GGUF file updates each checkpoint as it is saved"
         alternative = "turn off background checkpoint saves"
     else:

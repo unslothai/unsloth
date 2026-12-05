@@ -152,7 +152,6 @@ export function TrainingHyperparametersSection({
   const checkpointToggleId = useId();
   const checkpointLimitId = useId();
   const asyncCheckpointId = useId();
-  // Background writes only matter when checkpoints are saved; MLX, CPU and GGUF LoRA runs never use them.
   const showAsyncCheckpoint =
     store.saveSteps > 0 &&
     !trainsOnGguf(store) &&

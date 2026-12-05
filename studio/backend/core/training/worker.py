@@ -4504,7 +4504,6 @@ def _apply_gguf_int8_base(config: dict) -> None:
         os.environ["UNSLOTH_GGUF_LORA_INT8"] = value
 
 
-# Read by Unsloth's Trainer.__init__ wrap; off leaves the user's environment alone.
 _TRAINING_ENV_TOGGLES = (
     ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
     ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
