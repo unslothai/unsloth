@@ -2003,7 +2003,6 @@ def shim_rows_prepare():
         pass
 
 
-_forward_ad = torch.autograd.forward_ad
 _dispatch_stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
 
 
@@ -2035,10 +2034,6 @@ def _function_modes_active():
     from torch.utils._device import DeviceContext
 
     return any(not isinstance(_function_stack_at(i), DeviceContext) for i in range(n))
-
-
-def _forward_ad_active():
-    return getattr(_forward_ad, "_current_level", -1) >= 0
 
 
 def _shim_rows_declined(X, W = None):
@@ -2355,9 +2350,6 @@ def fast_linear_forward(
         out = bnb.matmul_4bit(X, W.t(), quant_state = W_quant, out = out)
     else:
         W = fast_dequantize(W.t(), W_quant, use_global_buffer = True, dtype = X.dtype)
-        if out is not None and not _is_compiling() and _forward_ad_active():
-            # Forward AD has no mm_out formula: a fresh result keeps the tangent (callers use the return value).
-            out = None
         out = torch_matmul(X, W, out = out)
 
     if out.dtype != X.dtype:
