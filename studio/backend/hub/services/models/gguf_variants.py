@@ -97,6 +97,8 @@ _VARIANT_HASH_CACHE: "OrderedDict[tuple[str, str, str, bool], tuple[frozenset[st
 _VARIANT_REQUIREMENT_CACHE: "OrderedDict[tuple[str, str, str], tuple[_GgufVariantRequirement, float]]" = OrderedDict()
 _VARIANT_REQUIREMENT_NEG_CACHE: "OrderedDict[tuple[str, str], float]" = OrderedDict()
 _VARIANT_HASH_MAX = 512
+# Keyed by commit, which never changes, so a successful lookup is kept; a failed one retries after the negative TTL.
+_SNAPSHOT_FILE_HASHES: "OrderedDict[tuple[str, str, str], tuple[dict[str, str], Optional[float]]]" = OrderedDict()
 # Hashes derive from mutable remote revision metadata; same TTL as requirements.
 _VARIANT_HASH_POS_TTL = 60.0
 # Requirements expire on a TTL so a moved repo revision is picked up, not pinned for the process.
@@ -586,8 +588,52 @@ def _partial_resumable_for_variant(
     )
 
 
+def _snapshot_file_hashes(repo_id: str, commit: str, hf_token: Optional[str]) -> dict[str, str]:
+    key = (repo_id.lower(), commit, hf_cache_scan.token_fingerprint(hf_token))
+    with _VARIANT_HASH_LOCK:
+        cached = _SNAPSHOT_FILE_HASHES.get(key)
+    if cached is not None and (
+        cached[1] is None or (time.monotonic() - cached[1]) < _VARIANT_REQUIREMENT_NEG_TTL
+    ):
+        return cached[0]
+    try:
+        from huggingface_hub import HfApi
+
+        info = call_with_anonymous_retry(
+            lambda token: HfApi(token = token).model_info(
+                repo_id,
+                revision = commit,
+                files_metadata = True,
+                timeout = _GGUF_METADATA_TIMEOUT_SECONDS,
+            ),
+            hf_token,
+        )
+        hashes = {
+            s.rfilename: sha
+            for s in info.siblings
+            if isinstance(s.rfilename, str) and (sha := sibling_sha256(s))
+        }
+        failed_at = None
+    except Exception as e:
+        logger.warning(
+            "model_info failed resolving %s at %s: %s",
+            repo_id,
+            commit,
+            download_registry.scrub_secrets(str(e), hf_token = hf_token),
+        )
+        hashes, failed_at = {}, time.monotonic()
+    with _VARIANT_HASH_LOCK:
+        _SNAPSHOT_FILE_HASHES[key] = (hashes, failed_at)
+        _SNAPSHOT_FILE_HASHES.move_to_end(key)
+        while len(_SNAPSHOT_FILE_HASHES) > _VARIANT_HASH_MAX:
+            _SNAPSHOT_FILE_HASHES.popitem(last = False)
+    return hashes
+
+
 def _local_main_gguf_blobs_by_quant(
-    repo_id: str, repo_cache_dir: Optional[Path] = None
+    repo_id: str,
+    repo_cache_dir: Optional[Path] = None,
+    hf_token: Optional[str] = None,
 ) -> dict[str, dict[str, set[str]]]:
     """Shared companions are copied into every quant bucket, so update checks need no remote call."""
     result: dict[str, dict[str, set[str]]] = {}
@@ -617,6 +663,7 @@ def _local_main_gguf_blobs_by_quant(
             for path, hashes in cache_inventory._repo_gguf_blob_map(
                 repo_info,
                 include_companions = True,
+                snapshot_hashes = lambda commit: _snapshot_file_hashes(repo_id, commit, hf_token),
             ).items():
                 normalized = str(path).replace("\\", "/")
                 if not hashes:
@@ -2797,7 +2844,7 @@ async def get_gguf_variants_answer(
             )
 
         local_blobs_by_quant = (
-            _local_main_gguf_blobs_by_quant(repo_id, repo_cache_dir)
+            _local_main_gguf_blobs_by_quant(repo_id, repo_cache_dir, hf_token)
             if cache_reads_authorized
             else {}
         )
