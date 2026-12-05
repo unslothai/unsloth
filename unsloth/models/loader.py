@@ -1554,6 +1554,8 @@ class FastLanguageModel(FastLlamaModel):
             qat_scheme = qat_scheme,
             token = token,
         )
+        # The dense / packed choice is made: a FastModel delegation must not redo the host-fit switch.
+        _gguf_dense = {"gguf_packed": False} if kwargs.get("gguf_file") and not _gguf_packed else {}
         refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
         load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
             kwargs.get("gguf_file"), load_in_4bit, load_in_8bit, gguf_packed = _gguf_packed
@@ -1659,6 +1661,7 @@ class FastLanguageModel(FastLlamaModel):
                 unsloth_tiled_mlp = unsloth_tiled_mlp,
                 text_only = text_only,
                 *args,
+                **_gguf_dense,
                 **kwargs,
             )
             if _gguf_packed_offload and not (
@@ -2235,6 +2238,7 @@ class FastLanguageModel(FastLlamaModel):
                 text_only = text_only,
                 *args,
                 **({"float8_training": fp8_request} if fp8_lora is not None else {}),
+                **_gguf_dense,
                 **kwargs,
             )
             return _mark_requested_float32(delegated, user_float32), tokenizer

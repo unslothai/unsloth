@@ -147,3 +147,31 @@ def test_split_shard_fetch_sees_this_loads_hub_options(tiny, monkeypatch):
     monkeypatch.setattr(gp, "_gguf_local_paths", spy)
     _call(tmp_path, {"local_files_only": True}, token = "mine")
     assert seen == [(True, "mine")]
+
+
+def test_delegation_to_fast_model_keeps_an_explicit_dense_choice(tiny, monkeypatch):
+    import inspect
+    from unsloth.models import loader
+
+    source = inspect.getsource(loader.FastLanguageModel.from_pretrained)
+    calls = source.split("FastModel.from_pretrained(")[1:]
+    assert len(calls) == 2 and all("**_gguf_dense," in c.split("**kwargs")[0] for c in calls)
+
+    tmp_path, need = tiny
+    monkeypatch.setattr(gp, "_host_available_bytes", lambda: need // 2)
+    seen = {}
+
+    class Delegated(Exception):
+        pass
+
+    def fake(*args, **kwargs):
+        seen.update(kwargs)
+        raise Delegated
+
+    monkeypatch.setattr(loader.FastModel, "from_pretrained", staticmethod(fake))
+    with pytest.raises(Delegated):
+        # full_finetuning delegates before any device or architecture dispatch.
+        loader.FastLanguageModel.from_pretrained(
+            str(tmp_path), gguf_file = "tiny.gguf", gguf_packed = False, full_finetuning = True
+        )
+    assert seen.get("gguf_packed") is False
