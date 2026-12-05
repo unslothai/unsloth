@@ -150,9 +150,9 @@ def _ns(*shape, dtype = torch.int8):
 
 
 def _all_state():
-    """Every per-device ``_CUT_*`` dict diffusion_int8_gemm keeps (also ones added later), and the probe cache."""
     return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)] + [
-        cut._PROBED
+        cut._PROBED,
+        cut._CLOCK_STABLE,
     ]
 
 
@@ -1009,6 +1009,7 @@ def test_a_pair_a_request_interrupts_is_dropped_and_measured_again(monkeypatch):
 
 
 def test_a_pair_interrupted_every_time_runs_to_the_end_after_the_bound(monkeypatch):
+    monkeypatch.setenv(defer.RACE_IDLE_ENV, "0")  # default: an idle-spell pair always gives way
     ref, _first, _after = _session(monkeypatch, "ada_droop", {})
     want = dict(g8._CUT_STEP[0])
     s = _Studio(monkeypatch, "ada_droop", {})

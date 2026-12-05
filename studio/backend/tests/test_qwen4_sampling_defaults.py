@@ -108,3 +108,146 @@ def test_preserve_thinking_default_stays_family_scoped(model_id):
     flags = detect_reasoning_flags(PRESERVE_TEMPLATE, model_id)
     assert flags["supports_preserve_thinking"] is True
     assert flags["preserve_thinking_default"] is False
+
+
+EFFORT_TEMPLATE = (
+    "{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}\n"
+    "{%- if enable_thinking is defined and enable_thinking %}{{- '<think>' }}{%- endif %}\n"
+    "{%- if reasoning_effort == 'off' %}{%- elif reasoning_effort not in ['xhigh', 'high', 'low'] %}"
+    "{{- raise_exception('Supported efforts are xhigh, high, low and off.') }}{%- endif %}\n"
+    "{%- if preserve_thinking %}{{- 'keep' }}{%- endif %}"
+)
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "org/qwen4-test-gguf",
+        "org/qwen4-test-mlx-4bit",
+        "/data/models/qwen4-test-gguf/qwen4-test.gguf",
+        "C:\\models\\UD-Q4_K_XL\\qwen4-test-UD-Q4_K_XL-00001-of-00002.gguf",
+        "/home/u/.cache/huggingface/hub/models--org--qwen4-test-gguf/snapshots/deadbeef",
+    ],
+)
+def test_qwen4_defaults_to_high_effort_with_preserve_on(model_id):
+    from core.inference.llama_cpp import detect_reasoning_flags
+
+    flags = detect_reasoning_flags(EFFORT_TEMPLATE, model_id)
+    assert flags["reasoning_style"] == "enable_thinking_effort"
+    assert flags["reasoning_effort_levels"] == ["low", "high", "xhigh"]
+    # Studio's global medium is not offered and would clamp down to low.
+    assert flags["reasoning_effort_default"] == "high"
+    assert flags["preserve_thinking_default"] is True
+
+
+@pytest.mark.parametrize("model_id", ["org/qwen40-test", "org/qwen3-4b-test", "org/other-test"])
+def test_effort_default_stays_family_scoped(model_id):
+    from core.inference.llama_cpp import detect_reasoning_flags
+
+    flags = detect_reasoning_flags(EFFORT_TEMPLATE, model_id)
+    assert flags["reasoning_effort_levels"] == ["low", "high", "xhigh"]
+    assert flags["reasoning_effort_default"] is None
+
+
+def test_effort_default_needs_high_on_offer():
+    from core.inference.llama_cpp import detect_reasoning_flags
+
+    tpl = EFFORT_TEMPLATE.replace("'xhigh', 'high', 'low'", "'xhigh', 'medium', 'low'").replace(
+        "else 'high'", "else 'medium'"
+    )
+    flags = detect_reasoning_flags(tpl, "org/qwen4-test-gguf")
+    assert "high" not in flags["reasoning_effort_levels"]
+    assert flags["reasoning_effort_default"] is None
+
+
+LOW_BIT = {"min_p": 0.01, "presence_penalty": 1.5}
+
+
+@pytest.mark.parametrize(
+    "model_id, variant",
+    [
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ1_S"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ1_M"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ2_XXS"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "iq2_xxs"),
+        ("unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S", None),
+        ("/data/models/UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf", None),
+        ("C:\\models\\Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf", None),
+    ],
+)
+def test_qwen4_low_bit_quants_get_loop_guard_sampling(model_id, variant):
+    from utils.inference.inference_config import load_inference_config
+
+    from utils.inference.inference_config import with_low_bit_sampling
+
+    config = with_low_bit_sampling(load_inference_config(model_id), model_id, variant)
+    for key, want in LOW_BIT.items():
+        assert config[key] == want, f"{model_id} {variant}: {key} was {config[key]}"
+    # The rest of the family recommendation is unchanged.
+    for key in ("temperature", "top_p", "top_k"):
+        assert config[key] == EXPECTED[key]
+
+
+@pytest.mark.parametrize(
+    "model_id, variant",
+    [
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ2_XS"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ2_M"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q2_K_XL"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q4_K_XL"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", None),
+        ("unsloth/Qwen4-35B-A3B-MLX-4bit", None),
+        ("/data/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", None),
+        # Other families keep their own defaults even at the same quant.
+        ("unsloth/Qwen3.6-35B-A3B-GGUF", "UD-IQ1_S"),
+        ("unsloth/gemma-4-26b-a4b-it-GGUF", "UD-IQ2_XXS"),
+    ],
+)
+def test_loop_guard_stays_scoped_to_qwen4_low_bit(model_id, variant):
+    from utils.inference.inference_config import load_inference_config
+
+    from utils.inference.inference_config import with_low_bit_sampling
+
+    with_variant = with_low_bit_sampling(load_inference_config(model_id), model_id, variant)
+    without = load_inference_config(model_id)
+    assert with_variant == without
+
+
+def test_request_sampling_uses_the_low_bit_recommendation():
+    import utils.inference.inference_config as ic
+
+    ic._recommended_sampling.cache_clear()
+    got = ic.resolve_effective_sampling("unsloth/Qwen4-35B-A3B-GGUF", {}, variant = "UD-IQ1_S")
+    assert got["min_p"] == 0.01 and got["presence_penalty"] == 1.5
+    base = ic.resolve_effective_sampling("unsloth/Qwen4-35B-A3B-GGUF", {}, variant = "UD-Q4_K_XL")
+    assert base["min_p"] == 0.0 and base["presence_penalty"] == 0.0
+    # A client's explicit value still wins.
+    explicit = ic.resolve_effective_sampling(
+        "unsloth/Qwen4-35B-A3B-GGUF", {"presence_penalty": 0.0}, variant = "UD-IQ1_S"
+    )
+    assert explicit["presence_penalty"] == 0.0
+
+
+def test_anthropic_and_defaults_route_pass_the_loaded_quant():
+    """Every GGUF sampling resolver gets the loaded variant, so Hub loads of the low-bit quants are guarded on
+    /v1/messages and the sampling-defaults route as on chat completions."""
+    src = (_backend_root / "routes" / "inference.py").read_text(encoding = "utf-8")
+    import re
+
+    anthropic = src[src.index("_anthropic_sampling = resolve_effective_sampling(") :][:1200]
+    assert "**_loaded_variant_kwargs(llama_backend)" in anthropic
+    defaults = src[src.index("def _sampling_defaults_for(") :][:2500]
+    assert re.search(
+        r"resolve_effective_sampling\(model_id, \{\}, thinking = thinking, \*\*variant_kwargs\)",
+        defaults,
+    )
+
+
+def test_loaded_variant_kwargs_ignores_non_string_variants():
+    from types import SimpleNamespace
+    from routes.inference import _loaded_variant_kwargs
+
+    assert _loaded_variant_kwargs(SimpleNamespace(hf_variant = "UD-IQ1_S")) == {"variant": "UD-IQ1_S"}
+    assert _loaded_variant_kwargs(SimpleNamespace(hf_variant = None)) == {}
+    assert _loaded_variant_kwargs(SimpleNamespace()) == {}
+    assert _loaded_variant_kwargs(SimpleNamespace(hf_variant = object())) == {}

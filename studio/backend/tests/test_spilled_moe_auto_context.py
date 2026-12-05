@@ -127,7 +127,9 @@ def test_any_spill_takes_the_expert_cache_at_every_spilled_share(share, admitted
     "arch, identifier, path, general_name, expected",
     [
         ("qwen4exp", "unsloth/Qwen4-GGUF", None, None, True),
-        ("qwen4exp", "local", "/models/qwen4-gguf/Q-00001-of-00002.gguf", None, True),
+        ("qwen4exp", "local", "/models/x/Qwen4-Q-00001-of-00002.gguf", None, True),
+        # A parent folder never names the model.
+        ("qwen4exp", "local", "/models/qwen4-gguf/Q-00001-of-00002.gguf", None, False),
         ("qwen4exp", "local", "/m/model.gguf", "Qwen4-Instruct", True),
         (
             "qwen4exp",
@@ -329,3 +331,249 @@ def test_auto_context_shrinks_to_keep_the_qwen4_mtp_head(
         assert "draft-mtp" not in cmd, cmd
         assert _last_value(cmd, "-c") == "8192", cmd
         assert backend.spec_fallback_reason == "drafter_no_vram"
+
+
+_FLASH_UNDER_QWEN4 = dict(
+    identifier = "/data/Qwen4-comparisons/Qwen3.8-Flash-Next-Q4.gguf",
+    path = "/data/Qwen4-comparisons/Qwen3.8-Flash-Next-Q4.gguf",
+    header = "Qwen3.8-Flash-Next",
+)
+_QWEN4_UNDER_OTHER = dict(
+    identifier = r"C:\models\comparisons\Qwen4-test-Q4-00001-of-00002.gguf",
+    path = r"C:\models\comparisons\Qwen4-test-Q4-00001-of-00002.gguf",
+    header = None,
+)
+_QWEN4_CACHED_SHARD = dict(
+    identifier = "/home/u/.cache/huggingface/hub/models--unsloth--Qwen4-GGUF/snapshots/abc/UD-Q4/Q-00001-of-00002.gguf",
+    path = "/home/u/.cache/huggingface/hub/models--unsloth--Qwen4-GGUF/snapshots/abc/UD-Q4/Q-00001-of-00002.gguf",
+    header = None,
+)
+_QWEN4_RENAMED = dict(
+    identifier = "/data/misc/model-final.gguf",
+    path = "/data/misc/model-final.gguf",
+    header = "Qwen4-35B-A3B",
+)
+
+
+@pytest.mark.parametrize(
+    "case, expected",
+    [
+        (_FLASH_UNDER_QWEN4, False),
+        (_QWEN4_UNDER_OTHER, True),
+        (_QWEN4_CACHED_SHARD, True),
+        (_QWEN4_RENAMED, True),
+    ],
+    ids = [
+        "flash_next_in_a_qwen4_folder",
+        "qwen4_in_another_folder",
+        "qwen4_shard_in_its_hub_cache",
+        "qwen4_renamed",
+    ],
+)
+def test_every_qwen4_rule_reads_the_model_name_not_its_folders(case, expected):
+    b = LlamaCppBackend()
+    b._architecture = "qwen4exp"
+    b._model_identifier = case["identifier"]
+    b._gguf_general_name = case["header"]
+    b._gguf_general_names = (case["header"],) if case["header"] else ()
+    b._nextn_predict_layers = 1
+    headers = b._gguf_general_names
+    # Expert cache at any spill, spilled MTP and the Auto context that keeps the head.
+    assert b._moe_cache_on_any_spill(case["path"]) is expected
+    assert bool(b._spilled_mtp_scratch_mib(case["path"], "auto", None, None)) is expected
+    # Draft depth.
+    depth = lc._mtp_default_draft_n_max(True, (case["identifier"], case["path"]), headers)
+    assert (
+        depth == lc._QWEN4_MTP_DRAFT_N_MAX
+        and lc._is_qwen4_family((case["identifier"], case["path"]), headers)
+    ) is expected
+
+
+def _qwen4_named(backend):
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+        backend._kv_lora_rank = None
+
+    backend._read_gguf_metadata = read_qwen4exp
+    return backend
+
+
+def test_qwen4_keeps_its_head_on_fewer_slots_before_less_context(tmp_path):
+    # Four slots fit the head only at half context; two fit at full context, so slots drop first.
+    gb = 1024**3
+    backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
+        2.0 * gb * int(_np or n_parallel or 1) * n_ctx / 8192
+    )
+
+    def fit(
+        requested,
+        budget_mib,
+        base,
+        *a,
+        mtp_engaged = False,
+        mtp_overhead_fn = None,
+        **k,
+    ):
+        ctx = requested
+        while (
+            mtp_engaged
+            and mtp_overhead_fn is not None
+            and ctx > 256
+            and base + gb + mtp_overhead_fn(ctx) > budget_mib * MIB
+        ):
+            ctx //= 2
+        return ctx
+
+    backend._fit_context_to_vram = fit
+    _qwen4_named(backend)
+    result = placement._launch_default_slots(backend, gguf, model_identifier = "unsloth/Qwen4-GGUF")
+    assert placement._launched(result, "--spec-type") == "draft-mtp"
+    assert placement._launched(result, "--parallel") == "2"
+    assert placement._launched(result, "-c") == "8192"
+
+
+def test_qwen4_pays_context_when_fewer_slots_cannot_hold_its_head(tmp_path, monkeypatch):
+    backend, gguf = placement._tight_embedded_mtp_backend(
+        tmp_path, monkeypatch, architecture = "qwen4exp", floor = 8192
+    )
+    caps = {**backend.probe_server_capabilities(), "supports_kv_unified": True}
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    _qwen4_named(backend)
+    result = placement._launch_default_slots(backend, gguf, model_identifier = "unsloth/Qwen4-GGUF")
+    assert placement._launched(result, "--spec-type") == "draft-mtp"
+    assert placement._launched(result, "--parallel") == "4"
+    assert placement._launched(result, "-c") == "4096"
+
+
+def test_the_spilled_qwen4_residency_floor():
+    floor = lc._SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
+    assert lc._spill_mtp_below_floor(floor / 2)
+    assert not lc._spill_mtp_below_floor(floor)
+    assert not lc._spill_mtp_below_floor(None)
+
+
+@pytest.mark.parametrize("below, kept", [(True, False), (False, True)])
+def test_a_spilled_qwen4_keeps_mtp_only_above_the_residency_floor(
+    tmp_path, monkeypatch, below, kept
+):
+    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share: below)
+    backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF")
+    flash, flash_cmd = _spilled_hybrid_launch(tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF")
+    assert _flag(flash_cmd, "--spec-type") == "none", flash_cmd
+    if kept:
+        assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+        assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
+            lc._SPILLED_MOE_MTP_SCRATCH_MIB
+        )
+    else:
+        assert _flag(cmd, "--spec-type") == "none", cmd
+        assert backend.spec_fallback_reason == "mtp_partial_offload"
+        assert _flag(cmd, "--fit-target") == _flag(flash_cmd, "--fit-target"), cmd
+
+
+def test_an_explicit_mtp_keeps_its_reserve_below_the_residency_floor(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share: True)
+    backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF", speculative_type = "mtp")
+    flash, flash_cmd = _spilled_hybrid_launch(
+        tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF", speculative_type = "mtp"
+    )
+    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+    assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
+        lc._SPILLED_MOE_MTP_SCRATCH_MIB
+    )
+
+
+@pytest.mark.parametrize(
+    "load_kwargs",
+    [dict(spec_draft_n_max = 3), dict(extra_args = ["--spec-draft-n-max", "3"])],
+    ids = ["request", "extras"],
+)
+def test_an_explicit_depth_keeps_mtp_below_the_residency_floor(tmp_path, monkeypatch, load_kwargs):
+    monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share: True)
+    backend, cmd = _spilled_hybrid_launch(tmp_path, "unsloth/Qwen4-GGUF", **load_kwargs)
+    _, flash_cmd = _spilled_hybrid_launch(tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF")
+    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+    assert _flag(cmd, "--spec-draft-n-max") == "3", cmd
+    assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
+        lc._SPILLED_MOE_MTP_SCRATCH_MIB
+    )
+
+
+@pytest.mark.parametrize("raise_cost_gib, kept", [(1.5, True), (2.0, False)])
+def test_the_spilled_context_never_costs_the_ubatch_raise(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, kept
+):
+    # Without the expert cache, evicted experts run from host RAM: the residency limit decides.
+    # No smaller raise fits here either, so only the context can give way.
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
+    monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
+    placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    if kept:
+        # The raise passes at the floor context: the context stops where it still passes.
+        assert placement._ubatch_values(cmd) == ["2048"], cmd
+        assert lc._AUTO_OFFLOAD_CTX < _ctx(cmd) < searched, cmd
+    else:
+        # Not even the floor keeps it: the context is not traded for nothing.
+        assert placement._ubatch_values(cmd) == [], cmd
+        assert _ctx(cmd) == searched, cmd
+
+
+@pytest.mark.parametrize("raise_cost_gib", [1.5, 2.0])
+def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
+):
+    # The cache serves the experts the larger compute buffer evicts, so neither gives way.
+    placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    assert placement._has_moe_cache(cmd), cmd
+    assert placement._ubatch_values(cmd) == ["2048"], cmd
+    assert _ctx(cmd) == searched, cmd
+
+
+def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_host, monkeypatch):
+    # Only the full micro-batch grows the compute buffer here: 1536 keeps the experts and the context.
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
+    placement._ubatch_sized_compute_buffer(monkeypatch, 2.0)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    assert placement._ubatch_values(cmd) == [str(lc._MOE_SPILL_PARTIAL_N_UBATCHES[0])], cmd
+    assert _ctx(cmd) == searched, cmd
+
+
+@pytest.mark.parametrize(
+    "n_ctx, ubatch", [(1048576, []), (0, ["2048"])], ids = ["explicit_1m", "auto"]
+)
+def test_the_raise_is_priced_at_the_loads_own_context(
+    tmp_path, _moe_cache_host, monkeypatch, n_ctx, ubatch
+):
+    # Qwen4's context scratch grows with micro-batch x context (about 6 bytes per pair): at a 1M
+    # context the 2048 buffer leaves no room for the dense weights, at the Auto context it fits.
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_compute_buffer_ctx_bytes",
+        lambda self, n_ctx, n_ubatch = None, *a, **k: 6 * int(n_ubatch or 512) * int(n_ctx),
+    )
+    _backend, cmd = _spilled_moe(tmp_path, n_ctx = n_ctx)
+    assert placement._ubatch_values(cmd) == ubatch, cmd

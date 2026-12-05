@@ -620,6 +620,33 @@ def available(index: int) -> bool:
     return bool(probed_tiles(index))
 
 
+class RaceYield(Exception):
+    """A race running under ``race_stop`` gave way: its partial timings are dropped."""
+
+
+_RACE_STOP = threading.local()
+
+
+class race_stop:
+    def __init__(self, stop: Optional[Callable[[], bool]]) -> None:
+        self.stop = stop
+        self.prev: Optional[Callable[[], bool]] = None
+
+    def __enter__(self) -> "race_stop":
+        self.prev = getattr(_RACE_STOP, "fn", None)
+        _RACE_STOP.fn = self.stop
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _RACE_STOP.fn = self.prev
+
+
+def _race_check() -> None:
+    stop = getattr(_RACE_STOP, "fn", None)
+    if stop is not None and stop():
+        raise RaceYield()
+
+
 SUSTAINED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_SUSTAINED"
 # seconds per candidate to let a power-capped card's clock settle on that kernel, then the same again timed
 _SUSTAIN_S = 0.25
@@ -653,6 +680,55 @@ def sustained_for(m: int) -> bool:
 _CLOCK_DRIFT = 0.05
 
 
+_CLOCK_PROBE_NK = 3072 * 3072
+# clock key -> True (stable) / False / None (not probed)
+_CLOCK_STABLE: dict = {}
+
+
+def _clock_key(index: Any) -> Optional[str]:
+    try:
+        from . import diffusion_int8_gemm as g8
+        ckey = g8._cut_cache_key(index)
+    except Exception:  # noqa: BLE001
+        return None
+    return f"{ckey}|clock" if ckey else None
+
+
+def clock_stable(index: Any) -> bool:
+    key = _clock_key(index)
+    if key is None:
+        return False
+    if key not in _CLOCK_STABLE:
+        try:
+            from . import diffusion_int8_gemm as g8
+            hit = g8._cut_cache_read().get(key)
+        except Exception:  # noqa: BLE001
+            hit = None
+        _CLOCK_STABLE[key] = (
+            hit["stable"] if isinstance(hit, dict) and isinstance(hit.get("stable"), bool) else None
+        )
+    return _CLOCK_STABLE[key] is True
+
+
+def _clock_note(index: Any, m: int, nk: int, drift: Optional[float]) -> None:
+    if drift is None or not (_LARGE_M <= m < _HUGE_M) or nk < _CLOCK_PROBE_NK:
+        return
+    key = _clock_key(index)
+    if key is None or _CLOCK_STABLE.get(key) is not None:
+        return
+    stable = abs(drift) <= _CLOCK_DRIFT / 2.0
+    _CLOCK_STABLE[key] = stable
+    try:
+        from . import diffusion_int8_gemm as g8
+
+        table = g8._cut_cache_read()
+        table.pop(key, None)
+        table[key] = {"stable": stable, "drift": round(float(drift), 4), "m": int(m), "nk": int(nk)}
+        g8._cut_cache_write(table)
+    except Exception:  # noqa: BLE001 - the verdict still holds for this process
+        pass
+
+
 def sustained_decides(m: int, short: dict, sustained: dict, base_name: str) -> tuple:
     try:
         drift = float(sustained[base_name]) / float(short[base_name]) - 1.0
@@ -676,20 +752,28 @@ def time_sustained_us(
     import torch
 
     start, end = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
+    stoppable = getattr(_RACE_STOP, "fn", None) is not None
+    mid = torch.cuda.Event() if stoppable else None
     out = {}
     for name, fn in fns.items():
         calls, t0 = 0, time.perf_counter()
         while True:
             fn()
             torch.cuda.synchronize()
+            _race_check()
             calls += 1
             if time.perf_counter() - t0 >= settle_s and calls >= 2:
                 break
         per_call = (time.perf_counter() - t0) / calls
         n = max(2, int(measure_s / max(per_call, 1e-6)))
+        every = max(1, n // 8) if stoppable else n + 1
         start.record()
-        for _ in range(n):
+        for i in range(n):
             fn()
+            if (i + 1) % every == 0 and i + 1 < n:
+                mid.record()
+                mid.synchronize()
+                _race_check()
         end.record()
         end.synchronize()
         out[name] = start.elapsed_time(end) * 1000.0 / n
@@ -892,6 +976,7 @@ def time_us(
         for _ in range(warm):
             fn()
     torch.cuda.synchronize()
+    _race_check()
     best = {name: float("inf") for name in fns}
     for _ in range(rounds):
         for name, fn in fns.items():
@@ -900,6 +985,7 @@ def time_us(
                 fn()
             end.record()
             end.synchronize()
+            _race_check()
             best[name] = min(best[name], start.elapsed_time(end) * 1000.0 / reps)
     return best
 
@@ -959,7 +1045,9 @@ def race(
         fns.update({t: cut(t) for t in top})
         timing = time_us(fns, rounds = 3, reps = 3, warm = 1)
         info: dict = {}
-        if sustained_for(m):
+        if sustained_for(m) and m < _HUGE_M and clock_stable(index):
+            info = {"sustained": False, "clock": "stable"}
+        elif sustained_for(m):
             sustained = time_sustained_us(fns)
             decides, drift = sustained_decides(m, timing, sustained, base_name)
             info = {
@@ -969,6 +1057,7 @@ def race(
             }
             if decides:
                 timing = sustained
+            _clock_note(index, m, int(w.shape[0]) * int(k), drift)
     dims = tiles(fam)
     rows = {t: int(dims[t][0]) for t in top if 0 <= t < len(dims)}
     best, fastest = pick(timing, top, base_name, m, rows)
@@ -993,10 +1082,51 @@ def race(
     return {"tile": best, "us": us, "m": m, **info}
 
 
+def native_mm(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
+    """GEMM + epilogue on codes (fp32 [M, 1] / [N] scales, fp16 out): compiled by native_quant as the race baseline."""
+    import torch
+
+    acc = torch._int_mm(xq, weight_q.t())
+    out = torch.mul(acc, x_scale)
+    out = out * w_scale
+    return out.to(torch.float16)
+
+
 # (card, N, K) -> {race M: tile or None}, sm75 NativeWeightOnlyLinear
 _NATIVE_PLAN: dict = {}
 _NATIVE_RACES: dict = {}
 _NATIVE_LARGE_M = 1024
+_NATIVE_RACE_M = _RACE_M
+
+
+def native_point(m: int) -> int:
+    return max(_NATIVE_RACE_M) if int(m) >= _NATIVE_LARGE_M else min(_NATIVE_RACE_M)
+
+
+def native_served_kind(index: Any) -> str:
+    try:
+        from . import diffusion_native_quant as nq
+        from .diffusion_bg_compile import eager_forced
+
+        # a forced-eager render (Detailer crop, in-flight background compile) serves eager and never compiles here
+        if eager_forced():
+            return "eager"
+        return "compiled" if nq.served_native_mm_ready(index) else "eager"
+    except Exception:  # noqa: BLE001
+        return "eager"
+
+
+def _native_today(index: Any) -> tuple:
+    import torch
+    if native_served_kind(index) == "compiled":
+        try:
+            from . import diffusion_native_quant as nq
+            mm = nq.served_native_mm(index)
+        except Exception:  # noqa: BLE001
+            mm = None
+        if mm is not None:
+            return "compiled", lambda a, w_, x_, s_, b_: mm(a, x_.reshape(-1, 1), w_, s_)
+    return "eager", lambda a, w_, x_, s_, b_: reference_native(a, w_, x_, s_, torch.float16)
 
 
 def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
@@ -1014,41 +1144,183 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
         _NATIVE_PLAN[key] = {}
         if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
             return
-        cached = _native_cache_get(index, key)
+        kind, today = _native_today(index)
+        cached = _native_cache_get(index, key, kind)
         if cached is not None:
             _NATIVE_PLAN[key] = cached
             return
         g = torch.Generator(device = "cpu").manual_seed(13)
         ws = (torch.rand(weight_q.shape[0], generator = g) * 1e-3 + 1e-5).to(weight_q.device)
-        today = lambda a, w_, x_, s_, b_: reference_native(a, w_, x_, s_, torch.float16)  # noqa: E731
         entry = {}
-        for m in _RACE_M:
+        for m in _NATIVE_RACE_M:
             r = race(index, weight_q, ws, None, torch.float32, today, m, epilogue = EPI_NATIVE)
             if mode() == "force" and r.get("us"):
                 digits = [t for t in r["us"] if t.isdigit()]
                 r["tile"] = int(min(digits, key = lambda t: r["us"][t])) if digits else None
             entry[m] = r["tile"]
-            _NATIVE_RACES.setdefault(key, {})[m] = r
+            _NATIVE_RACES.setdefault(key, {})[m] = dict(r, today = kind)
         _NATIVE_PLAN[key] = entry
-        _native_cache_put(index, key, entry)
+        _native_cache_put(index, key, entry, kind)
     except Exception:  # noqa: BLE001
         return
 
 
-def _native_cache_key(index: int) -> Optional[str]:
-    """The torchao plan's disk-cache key (card, toolchain, library, sources, timing mode) plus the native kind."""
+# (card, N, K) -> owner: shapes whose race waits for an idle spell (``native_prepare_or_defer``)
+_NATIVE_DEFERRED: dict = {}
+# (card, N, K) whose weight sat offloaded at idle: raced inline in the next forward, as before
+_NATIVE_INLINE: set = set()
+# back-to-back renders before a never-idle client's queued shapes race one per render end
+_NATIVE_TRICKLE_AFTER = 3
+
+
+def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
+    """The layer forward's hook (request path). On an image render or load (``diffusion_int8_cutlass_defer.allow``)
+    a shape with no stored verdict is not raced here, where its race (seconds per shape on a T4) landed in the first
+    denoise step: it runs the stock ``_int_mm`` path (``native_tile`` None) and ``native_prepare`` races it on the
+    deferred-race thread once Studio is idle, one shape per unit (a client busy past ``_NATIVE_TRICKLE_AFTER``
+    renders: one per render end). A stored verdict is served at once, as before. Not armed (video) or ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0``: ``native_prepare`` inline."""
+    import torch
+    try:
+        index = weight_q.device.index
+        key = (index, int(weight_q.shape[0]), int(weight_q.shape[1]))
+        if key in _NATIVE_PLAN or key in _NATIVE_DEFERRED:
+            return
+        from . import diffusion_int8_cutlass_defer as defer
+
+        if (
+            not defer.allowed()
+            or key in _NATIVE_INLINE
+            or mode() == "off"
+            or has_bias
+            or x_dtype != torch.float16
+            or not weight_q.is_cuda
+            or torch.cuda.is_current_stream_capturing()
+            or _thread_compiling()
+        ):
+            native_prepare(weight_q, x_dtype, has_bias)
+            return
+        if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
+            _NATIVE_PLAN[key] = {}  # what native_prepare stores here, without probing twice
+            return
+        cached = _native_cache_get(index, key, native_served_kind(index))
+        if cached is not None:
+            _NATIVE_PLAN[key] = cached
+            return
+        import weakref
+        from functools import partial
+
+        owner = defer.current_owner() or 0
+        _NATIVE_DEFERRED[key] = owner
+        try:
+            defer.schedule(
+                index,
+                [partial(_native_defer_unit, key, weakref.ref(weight_q), x_dtype)],
+                _native_logger(),
+                before = _native_defer_before,
+                after = _native_defer_after,
+                owner = owner,
+                # idle spells first: only a client that stays busy past this many renders waits for one shape per render
+                drain = False,
+                promote_after = _NATIVE_TRICKLE_AFTER,
+            )
+        except Exception:
+            _NATIVE_DEFERRED.pop(key, None)  # never queued: the next forward tries again
+            raise
+    except Exception:  # noqa: BLE001 - the stock path serves; the next load races
+        return
+
+
+def _native_logger() -> Any:
+    try:
+        from loggers import get_logger
+        return get_logger(__name__)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _native_defer_before() -> bool:
+    return True
+
+
+def _native_defer_after() -> int:
+    return 0
+
+
+def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
+    """One shape: ``native_prepare`` (race, verdict, disk cache) outside every capture on its card. False = a capture
+    held it off (retried); 1 = a tile won (the next render re-records its CUDA graphs on it); 0 = it lost."""
+    from .diffusion_cuda_graph import hold_device_off_capture
+
+    if key not in _NATIVE_DEFERRED:
+        return 0  # cancelled meanwhile
+    weight_q = ref()
+    if weight_q is None:
+        _NATIVE_DEFERRED.pop(key, None)  # unloaded: the next load that needs it queues it again
+        return 0
+    if not weight_q.is_cuda:
+        _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
+        _NATIVE_DEFERRED.pop(key, None)
+        return 0
+    import torch
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    card = key[0] if key[0] is not None else 0
+    # idle-only (``defer.race_idle``): a render arriving stops the race at its next timing check
+    stop = defer.unit_stop()
+    with hold_device_off_capture(card) as safe:
+        if not safe:
+            return False
+        races = _NATIVE_RACES.get(key)
+        try:
+            with torch.cuda.device(card), race_stop(stop):  # this thread's current card is 0
+                native_prepare(weight_q, x_dtype, False)
+        finally:
+            if stop is not None and stop.fired:
+                # nothing was stored: the shape stays queued for a later idle spell, on the stock path meanwhile
+                _NATIVE_PLAN.pop(key, None)
+                if races is None:
+                    _NATIVE_RACES.pop(key, None)
+                else:
+                    _NATIVE_RACES[key] = races
+            else:
+                _NATIVE_DEFERRED.pop(key, None)
+    del weight_q
+    if stop is not None and stop.fired:
+        return False
+    return 1 if any(v is not None for v in (_NATIVE_PLAN.get(key) or {}).values()) else 0
+
+
+def native_cancel(owner: Any = None) -> None:
+    """Unload (None) / a failed load (its owner): forget the queued shapes so the next load that needs them queues
+    them again (``diffusion_int8_cutlass_defer.cancel`` drops the units themselves)."""
+    for key, o in list(_NATIVE_DEFERRED.items()):
+        if owner is None or o == owner:
+            _NATIVE_DEFERRED.pop(key, None)
+    if owner is None:
+        _NATIVE_INLINE.clear()
+
+
+def _native_cache_key(index: int, kind: Optional[str] = None) -> Optional[str]:
+    """Disk-cache key of the torchao plan + native kind: an eager-epilogue verdict never serves a compiled load."""
     from . import diffusion_int8_gemm as g8
 
     ckey = g8._cut_cache_key(index)
-    return f"{ckey}|native|{mode()}" if ckey else None
+    if not ckey:
+        return None
+    return f"{ckey}|native|{mode()}|vs-{kind or native_served_kind(index)}"
 
 
-def _native_cache_get(index: int, key: tuple) -> Optional[dict]:
+def _native_cache_get(
+    index: int,
+    key: tuple,
+    kind: Optional[str] = None,
+) -> Optional[dict]:
     """A complete earlier race for this card and shape (seconds per shape on a T4), else None."""
     try:
         from . import diffusion_int8_gemm as g8
 
-        nkey = _native_cache_key(index)
+        nkey = _native_cache_key(index, kind)
         if not nkey:
             return None
         slot = g8._cut_cache_read().get(nkey)
@@ -1056,8 +1328,8 @@ def _native_cache_get(index: int, key: tuple) -> Optional[dict]:
         if not isinstance(hit, dict):
             return None
         ok = probed_tiles(index)
-        entry = {m: hit.get(str(m)) for m in _RACE_M}
-        if any(str(m) not in hit for m in _RACE_M) or any(
+        entry = {m: hit.get(str(m)) for m in _NATIVE_RACE_M}
+        if any(str(m) not in hit for m in _NATIVE_RACE_M) or any(
             v is not None and v not in ok for v in entry.values()
         ):
             return None
@@ -1066,11 +1338,16 @@ def _native_cache_get(index: int, key: tuple) -> Optional[dict]:
         return None
 
 
-def _native_cache_put(index: int, key: tuple, entry: dict) -> None:
+def _native_cache_put(
+    index: int,
+    key: tuple,
+    entry: dict,
+    kind: Optional[str] = None,
+) -> None:
     try:
         from . import diffusion_int8_gemm as g8
 
-        nkey = _native_cache_key(index)
+        nkey = _native_cache_key(index, kind)
         if not nkey:
             return
         table = g8._cut_cache_read()
@@ -1093,7 +1370,7 @@ def native_tile(xq: Any, weight_q: Any, x_scale: Any, w_scale: Any) -> Optional[
     )
     if not entry:
         return None
-    tile = entry.get(max(_RACE_M) if xq.shape[0] >= _NATIVE_LARGE_M else min(_RACE_M))
+    tile = entry.get(native_point(xq.shape[0]))
     if tile is None:
         return None
     if x_scale.dtype != torch.float32 or w_scale.dtype != torch.float32:
@@ -1118,3 +1395,304 @@ def native_gemm(xq: Any, weight_q: Any, x_scale: Any, w_scale: Any, tile: int) -
         torch.float16,
         EPI_NATIVE,
     )
+
+
+# Opaque op so a compiled trace keeps the CUTLASS GEMM where it won, not cuBLAS ``_int_mm`` + an inductor epilogue.
+TRACED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_TRACED"
+_TRACED_OP = "unsloth_studio::i8_cutlass16_rt"
+_TRACED: dict = {"op": None, "op_error": None, "cards": {}}
+# (card, N, K) -> shipped entry the op serves; apart from _NATIVE_PLAN so eager loads keep their own races
+_TRACED_PLAN: dict = {}
+_TRACED_FALLBACK = [0, 0]
+
+
+def traced_disabled() -> bool:
+    raw = (os.environ.get(TRACED_ENV) or "").strip().lower()
+    return raw in ("0", "off", "false", "no") or mode() == "off"
+
+
+def _traced_fallback(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
+    import torch
+
+    capturing = True
+    if xq.is_cuda:
+        with torch.cuda.device(xq.device):
+            capturing = torch.cuda.is_current_stream_capturing()
+    if xq.is_cuda and not capturing:
+        try:
+            from . import diffusion_native_quant as nq
+            mm = nq.served_native_mm(xq.device.index)
+            if mm is not None:
+                out = mm(xq, x_scale, weight_q, w_scale)
+                _TRACED_FALLBACK[0] += 1
+                return out
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception:  # noqa: BLE001
+            pass
+    _TRACED_FALLBACK[1] += 1
+    return native_mm(xq, x_scale, weight_q, w_scale)
+
+
+def _traced_tile(xq: Any, weight_q: Any, x_scale: Any, w_scale: Any) -> Optional[int]:
+    """``native_tile`` read from the armed shipped entries, not this process's eager races."""
+    import torch
+
+    entry = _TRACED_PLAN.get(
+        (weight_q.device.index, int(weight_q.shape[0]), int(weight_q.shape[1]))
+    )
+    tile = (entry or {}).get(native_point(xq.shape[0]))
+    if tile is None or x_scale.dtype != torch.float32 or w_scale.dtype != torch.float32:
+        return None
+    return (
+        tile
+        if eligible(xq, weight_q, x_scale.reshape(-1), w_scale.reshape(-1), None, torch.float16)
+        else None
+    )
+
+
+def _traced_run(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
+    """The op at run time: the plan's tile, else the fallback; it never races (unarmed shapes keep _int_mm)."""
+    import torch
+
+    from . import diffusion_native_quant as nq
+
+    if xq.is_cuda:
+        tile = _traced_tile(xq, weight_q, x_scale, w_scale)
+        if tile is not None:
+            try:
+                out = native_gemm(xq, weight_q, x_scale, w_scale, tile)
+                nq._CUT16_CALLS[0] += 1
+                return out
+            except torch.cuda.OutOfMemoryError:
+                raise
+            except Exception:  # noqa: BLE001
+                _TRACED_PLAN.clear()
+    return _traced_fallback(xq, x_scale, weight_q, w_scale)
+
+
+def traced_op() -> Any:
+    if _TRACED["op"] is not None or _TRACED["op_error"] is not None:
+        return _TRACED["op"]
+    with _LOCK:
+        if _TRACED["op"] is not None or _TRACED["op_error"] is not None:
+            return _TRACED["op"]
+        try:
+            import torch
+
+            ns, name = _TRACED_OP.split("::")
+            if not hasattr(getattr(torch.ops, ns), name):
+
+                @torch.library.custom_op(
+                    _TRACED_OP,
+                    mutates_args = (),
+                    schema = "(Tensor xq, Tensor x_scale, Tensor weight_q, Tensor w_scale) -> Tensor",
+                )
+                def _i8_cutlass16_rt(xq, x_scale, weight_q, w_scale):
+                    return _traced_run(xq, x_scale, weight_q, w_scale)
+
+                @_i8_cutlass16_rt.register_fake
+                def _(xq, x_scale, weight_q, w_scale):
+                    return xq.new_empty((xq.shape[0], weight_q.shape[0]), dtype = torch.float16)
+
+            _TRACED["op"] = getattr(getattr(torch.ops, ns), name).default
+        except Exception as exc:  # noqa: BLE001
+            _TRACED["op_error"] = f"{type(exc).__name__}: {exc}"[:2000]
+    return _TRACED["op"]
+
+
+def traced_enabled_for(index: Any) -> bool:
+    return bool(_TRACED["cards"].get(index))
+
+
+def traced_gemm(xq: Any, x_scale: Any, weight_q: Any, w_scale: Any) -> Any:
+    return _TRACED["op"](xq, x_scale, weight_q, w_scale)
+
+
+# Compiled graphs arm the op only from these, at load (a local idle verdict never arms: the cached unarmed graph would
+# be recompiled). A point ships only if its tile stayed within ~2% of the fastest on every fresh Colab T4; the 4096 x
+# 4096 (Qwen-Image-2.1, t1 vs t4 swapped by method) and every 512-row point did not.
+_T4_128x256x64_S2_SW4 = (128, 256, 64, 64, 64, 64, 2, 4)
+_SHIPPED_NATIVE: dict = {
+    "Tesla T4": {
+        (12288, 4096): {4096: _T4_128x256x64_S2_SW4},
+        (4096, 12288): {4096: _T4_128x256x64_S2_SW4},
+    },
+}
+
+
+def shipped_native_verdict(index: int, key: tuple) -> Optional[dict]:
+    """{race point: tile index} shipped for ``key`` (card, N, K), or None if unshipped, incomplete or unmatched."""
+    try:
+        import torch
+
+        table = _SHIPPED_NATIVE.get(str(torch.cuda.get_device_name(index)))
+        dims = (table or {}).get((int(key[1]), int(key[2])))
+        if not dims:
+            return None
+        rows = [tuple(int(v) for v in t) for t in tiles(75)]
+        entry = {m: rows.index(tuple(d)) if tuple(d) in rows else None for m, d in dims.items()}
+        # the large point must ship (it serves every 1024+ row call); a missing small point uses the compiled epilogue
+        if not set(entry) <= set(_NATIVE_RACE_M) or max(_NATIVE_RACE_M) not in entry:
+            return None
+        if any(t is None for t in entry.values()):
+            return None
+        return entry
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _traced_verdict(index: int, key: tuple) -> Optional[dict]:
+    try:
+        entry = shipped_native_verdict(index, key)
+        if entry is None or native_served_kind(index) != "compiled":
+            return None
+        ok = probed_tiles(index)
+        if any(t not in ok for t in entry.values()):
+            return None
+        return entry
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _traced_defer_unit(key: tuple) -> Any:
+    """One unarmed shape, at idle: raced on a stand-in weight; stored, never armed from. A render stops it."""
+    from . import diffusion_int8_cutlass_defer as defer
+    from .diffusion_cuda_graph import hold_device_off_capture
+
+    if key not in _NATIVE_DEFERRED:
+        return 0
+    import torch
+
+    card = key[0] if key[0] is not None else 0
+    stop = defer.unit_stop()
+    with hold_device_off_capture(card) as safe:
+        if not safe:
+            return False
+        races = _NATIVE_RACES.get(key)
+        prev = _NATIVE_PLAN.pop(key, None)
+        try:
+            with torch.cuda.device(card), race_stop(stop):
+                dev = torch.device("cuda", card)
+                g = torch.Generator(device = dev).manual_seed(11)
+                w = torch.randint(
+                    -127, 128, (key[1], key[2]), generator = g, dtype = torch.int8, device = dev
+                )
+                # stored on disk for the next load; this load's plan and graphs stay as they were
+                native_prepare(w, torch.float16, False)
+                del w
+        finally:
+            _NATIVE_PLAN.pop(key, None)
+            if prev is not None:
+                _NATIVE_PLAN[key] = prev
+            if stop is not None and stop.fired:
+                if races is None:
+                    _NATIVE_RACES.pop(key, None)
+                else:
+                    _NATIVE_RACES[key] = races
+            else:
+                _NATIVE_DEFERRED.pop(key, None)
+    if stop is not None and stop.fired:
+        return False
+    return 0  # nothing this load runs changed: no graph refresh
+
+
+def _traced_defer(index: int, keys: list) -> int:
+    from functools import partial
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    if not defer.allowed():
+        return 0
+    todo = [k for k in keys if k not in _NATIVE_DEFERRED]
+    if not todo:
+        return 0
+    owner = defer.current_owner() or 0
+    for k in todo:
+        _NATIVE_DEFERRED[k] = owner
+    try:
+        defer.schedule(
+            index,
+            [partial(_traced_defer_unit, k) for k in todo],
+            _native_logger(),
+            before = _native_defer_before,
+            after = _native_defer_after,
+            owner = owner,
+            drain = False,
+            promote_after = 0,
+        )
+    except Exception:
+        for k in todo:
+            _NATIVE_DEFERRED.pop(k, None)
+        raise
+    return len(todo)
+
+
+def install_traced(
+    transformer: Any,
+    logger: Any = None,
+    device: Any = None,
+) -> int:
+    if transformer is None:
+        return 0
+    try:
+        import torch
+
+        from .diffusion_native_quant import is_native_linear
+
+        cands = [
+            m
+            for m in transformer.modules()
+            if is_native_linear(m)
+            and bool(getattr(m, "act_int8", False))
+            and getattr(m, "bias", None) is None
+            and getattr(m, "compute_dtype", None) == torch.float16
+        ]
+        for m in cands:
+            m._cut16_traced = False
+        if not cands or traced_disabled() or not torch.cuda.is_available() or library() is None:
+            return 0
+        if device is not None:
+            device = torch.device(device)
+            if device.type != "cuda":
+                return 0
+            if device.index is None:
+                device = torch.device("cuda", int(torch.cuda.current_device()))
+        sm75: dict = {}
+        armed, waiting = 0, {}
+        for m in cands:
+            # each Linear on the card it runs on (a split denoiser spans cards)
+            dev = device if device is not None else m.weight_q.device
+            if dev.type != "cuda":
+                continue
+            index = dev.index if dev.index is not None else int(torch.cuda.current_device())
+            if index not in sm75:
+                sm75[index] = family(torch.cuda.get_device_capability(index)) == 75
+            if not sm75[index]:
+                continue
+            key = (index, int(m.weight_q.shape[0]), int(m.weight_q.shape[1]))
+            entry = _traced_verdict(index, key)
+            if entry is None:
+                waiting.setdefault(index, [])
+                if key not in waiting[index]:
+                    waiting[index].append(key)
+                continue
+            if traced_op() is None:
+                return 0
+            _TRACED_PLAN[key] = dict(entry)
+            m._cut16_traced = True
+            armed += 1
+            _TRACED["cards"][index] = True
+        queued = sum(_traced_defer(i, keys) for i, keys in waiting.items())
+    except Exception:  # noqa: BLE001
+        return 0
+    if logger is not None and (armed or queued):
+        logger.info(
+            "diffusion.int8_cutlass: %d sm75 fp16 int8 W8A8 Linear(s) launch CUTLASS from compiled graphs through an "
+            "opaque op (shipped verdicts); %d shape(s) without one keep cuBLAS _int_mm and race at idle "
+            "(%s=0 keeps _int_mm)",
+            armed,
+            queued,
+            TRACED_ENV,
+        )
+    return armed

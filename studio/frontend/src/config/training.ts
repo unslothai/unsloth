@@ -103,11 +103,17 @@ export const OPTIMIZER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "adamw_8bit", label: "AdamW 8-bit" },
   { value: "paged_adamw_8bit", label: "Paged AdamW 8-bit" },
-  { value: "adamw_bnb_8bit", label: "AdamW BNB 8-bit" },
+  // Same optimizer as adamw_8bit (Unsloth's 8-bit kernels, with or without bitsandbytes).
+  { value: "adamw_bnb_8bit", label: "AdamW 8-bit (adamw_bnb_8bit)" },
   { value: "paged_adamw_32bit", label: "Paged AdamW 32-bit" },
   { value: "adamw_torch", label: "AdamW (PyTorch)" },
   { value: "adamw_torch_fused", label: "AdamW (PyTorch Fused)" },
+  { value: "adamw_torch_8bit", label: "AdamW 8-bit (torchao)" },
   { value: "adamw_4bit_unsloth", label: "AdamW 4-bit (Unsloth)" },
+  { value: "lion_8bit", label: "Lion 8-bit" },
+  { value: "paged_lion_8bit", label: "Paged Lion 8-bit" },
+  { value: "ademamix_8bit", label: "AdEMAMix 8-bit" },
+  { value: "paged_ademamix_8bit", label: "Paged AdEMAMix 8-bit" },
   { value: "muon", label: "Muon" },
 ];
 

@@ -1859,6 +1859,27 @@ async def get_parallel_capabilities(current_subject: str = Depends(get_current_s
         return await asyncio.to_thread(parallel_plan.capabilities)
 
 
+def _plan_gguf_file(values: dict) -> Optional[str]:
+    """The GGUF /start would train for a GGUF selection (files already on this device, never a download), so the
+    plan sizes it as /start's plan does; None otherwise."""
+    name = values["model_name"]
+    if (values.get("model_format") or "").strip().lower() != "gguf" and not name.lower().endswith(
+        ".gguf"
+    ):
+        return None
+    from utils.models.gguf_training import resolve_training_gguf
+    from utils.paths import is_local_path
+
+    try:
+        # As /start: a client path counts only as a snapshot of this repo's cache.
+        local = (
+            None if is_local_path(name) else _repo_cache_path(name, values.get("model_local_path"))
+        )
+        return resolve_training_gguf(name, values.get("gguf_variant"), local)
+    except Exception:  # noqa: BLE001 -- unresolved plans as before, without a GGUF size
+        return None
+
+
 @router.post("/parallel/plan")
 async def plan_parallel_training(
     request: ParallelPlanRequest,
@@ -1891,6 +1912,8 @@ async def plan_parallel_training(
                 _authorize_cache_fallback(name)
             except HTTPException:
                 sizing = {**values, "model_name": None}  # host-only plan, no model facts
+        if sizing["model_name"]:
+            sizing = {**sizing, "gguf_file": _plan_gguf_file(sizing)}
         with shared_hub_model_info():
             return parallel_plan.plan_for_request(sizing, hf_token = token, inline_error = True)
 
@@ -2529,6 +2552,7 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "is_decision",
         "batch_members",
         "drafter",
+        "gguf_file",
     )
     values = {key: training_kwargs.get(key) for key in keys}
     values["batch_members"] = _PENDING_BATCH.get() is not None

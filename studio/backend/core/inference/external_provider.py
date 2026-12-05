@@ -35,6 +35,10 @@ from core.inference.openai_responses_shared import (
 )
 from core.inference.sse_control_frames import sanitize_provider_sse_line
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.openai_realtime_speech import (
+    create_openai_realtime_speech,
+    uses_openai_realtime_speech,
+)
 from models.providers import (
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
@@ -7328,7 +7332,11 @@ class ExternalProviderClient:
         speed: Optional[float] = None,
         instructions: Optional[str] = None,
     ) -> tuple[bytes, str]:
-        """POST /audio/speech (OpenAI CreateSpeech). Returns (audio_bytes, media_type)."""
+        """Synthesize speech on a saved provider. Returns (audio_bytes, media_type)."""
+        if uses_openai_realtime_speech(self.provider_type, self.base_url, model):
+            return await create_openai_realtime_speech(
+                text, voice, speed, instructions, self._auth_headers(), self._timeout.read
+            )
         body: dict[str, Any] = {
             "model": model,
             "input": text,
