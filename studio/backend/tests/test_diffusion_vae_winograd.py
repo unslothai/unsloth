@@ -1,0 +1,527 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""CUDA Winograd conv3d route for the Wan VAE on CPU: causal_conv dispatch, kill switch, cold fallback, the race
+cache, the workspace cap, the fp16 overflow bound, and the kernels themselves under the Triton interpreter."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+import types
+from pathlib import Path
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[1]
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+torch = pytest.importorskip("torch")
+F = torch.nn.functional
+from core.inference import diffusion_vae_fused as fused  # noqa: E402
+
+_WINO_MOD = "core.inference.diffusion_vae_winograd"
+
+
+@pytest.fixture
+def wino(monkeypatch):
+    from core.inference import diffusion_vae_winograd as w
+
+    monkeypatch.delenv(w.ENV, raising = False)
+    monkeypatch.delenv(w.WORKSPACE_ENV, raising = False)
+    w.reset()
+    yield w
+    w.reset()
+
+
+class _RMS(torch.nn.Module):
+    """Wan ``RMS_norm`` (channel-first, no bias)."""
+
+    def __init__(self, dim: int) -> None:
+        super().__init__()
+        self.scale = dim**0.5
+        self.gamma = torch.nn.Parameter(torch.ones(dim, 1, 1, 1))
+        self.bias = 0.0
+
+    def forward(self, x):
+        return F.normalize(x, dim = 1) * self.scale * self.gamma + self.bias
+
+
+class _CausalConv3d(torch.nn.Conv3d):
+    def __init__(self, cin: int, cout: int) -> None:
+        super().__init__(cin, cout, 3, padding = 1)
+        self._padding = (1, 1, 1, 1, 2, 0)
+        self.padding = (0, 0, 0)
+
+
+def _conv_norm(
+    c = 8,
+    k = 8,
+    seed = 0,
+):
+    torch.manual_seed(seed)
+    conv = _CausalConv3d(c, k).float()
+    norm = _RMS(c)
+    return conv, norm
+
+
+def _ref_causal(
+    conv,
+    norm,
+    x,
+    cache = None,
+    in_bias = None,
+):
+    y = x if in_bias is None else x + in_bias.view(1, -1, 1, 1, 1)
+    y = F.silu(norm(y))
+    front = torch.zeros_like(y[:, :, :2]) if cache is None else cache[:, :, -2:]
+    p = torch.cat([front, y], dim = 2)
+    return F.conv3d(p, conv.weight, None, 1, (0, 1, 1)), p
+
+
+# ---------------------------------------------------------------- causal_conv dispatch
+
+
+def test_causal_conv_routes_a_bound_residual_conv(monkeypatch):
+    """A residual conv with a bound verdict goes through the Winograd dispatcher with the padded input; the base
+    code never consults it."""
+    conv, norm = _conv_norm()
+    seen = []
+    sentinel = object()
+
+    def maybe_conv(c, p, bias):
+        seen.append((c, tuple(p.shape), bias))
+        return sentinel
+
+    monkeypatch.setitem(sys.modules, _WINO_MOD, types.SimpleNamespace(maybe_conv = maybe_conv))
+    setattr(conv, "_unsloth_wino_cuda", (0, "float32", 1, 4.0))
+    x = torch.randn(1, 8, 2, 6, 5)
+    out, new_cache = fused.causal_conv(conv, x, None, norm = norm, act = True, with_bias = False)
+    assert out is sentinel
+    assert seen == [(conv, (1, 8, 4, 6, 5), None)]
+    _, p = _ref_causal(conv, norm, x)
+    assert torch.allclose(new_cache, p[:, :, -2:], atol = 1e-5)
+    assert fused.ENGAGED.get("winograd", 0) >= 1
+
+
+def test_causal_conv_falls_back_to_cudnn_when_dispatcher_declines(monkeypatch):
+    conv, norm = _conv_norm()
+    monkeypatch.setitem(
+        sys.modules, _WINO_MOD, types.SimpleNamespace(maybe_conv = lambda c, p, b: None)
+    )
+    setattr(conv, "_unsloth_wino_cuda", (0, "float32", 1, 4.0))
+    x = torch.randn(1, 8, 2, 6, 5)
+    cache = torch.randn(1, 8, 2, 6, 5)
+    out, _ = fused.causal_conv(conv, x, cache, norm = norm, act = True, with_bias = False)
+    ref, _ = _ref_causal(conv, norm, x, cache)
+    assert torch.allclose(out, ref, atol = 1e-4)
+
+
+@pytest.mark.parametrize("case", ["unbound", "no_norm", "prepad", "plain_path"])
+def test_causal_conv_skips_dispatcher(monkeypatch, case):
+    conv, norm = _conv_norm()
+    called = []
+    monkeypatch.setitem(
+        sys.modules, _WINO_MOD, types.SimpleNamespace(maybe_conv = lambda *a: called.append(a))
+    )
+    if case != "unbound":
+        setattr(conv, "_unsloth_wino_cuda", (0, "float32", 1, 4.0))
+    if case == "prepad":
+        monkeypatch.setenv(fused.PREPAD_ENV, "1")
+    if case == "plain_path":
+        monkeypatch.setenv(fused.CAUSAL_TAIL_ENV, "0")
+    x = torch.randn(1, 8, 2, 6, 5)
+    kw = {} if case == "no_norm" else {"norm": norm, "act": True}
+    fused.causal_conv(conv, x, None, with_bias = False, **kw)
+    if case == "plain_path":
+        assert len(called) == 1  # the non-tail path dispatches too
+    else:
+        assert called == []
+
+
+# ---------------------------------------------------------------- maybe_conv gates
+
+
+def _fake_cuda(monkeypatch, wino):
+    """Make a CPU tensor pass the device checks; the conv itself is replaced by a recorder."""
+    monkeypatch.setattr(wino, "eligible", lambda x, w: True)
+    monkeypatch.setattr(wino, "_index", lambda device: 0)
+    monkeypatch.setattr(wino, "_compiling_or_capturing", lambda torch: False)
+    calls = []
+
+    def conv3d(
+        x,
+        weight,
+        scale,
+        bias = None,
+        budget = None,
+    ):
+        calls.append(tuple(x.shape))
+        return "wino-out"
+
+    monkeypatch.setattr(wino, "conv3d", conv3d)
+    return calls
+
+
+class _X:
+    """Stands in for a CUDA bf16 tensor (shape, device, dtype only)."""
+
+    def __init__(self, shape = (1, 8, 4, 32, 32)):
+        self.shape = shape
+        self.device = types.SimpleNamespace(type = "cuda", index = 0)
+        self.dtype = torch.bfloat16
+        self.requires_grad = False
+
+
+def _bound_conv(
+    wino,
+    min_hw = 64,
+    bound = 4.0,
+):
+    conv, _ = _conv_norm()
+    conv.weight.requires_grad_(False)
+    setattr(conv, wino._ATTR, (0, "bfloat16", min_hw, bound))
+    return conv
+
+
+def test_maybe_conv_cold_kernels_stay_on_cudnn(monkeypatch, wino):
+    calls = _fake_cuda(monkeypatch, wino)
+    conv = _bound_conv(wino)
+    assert (
+        wino.maybe_conv(conv, _X()) is None
+    )  # verdict says Winograd, kernels never ran here: no JIT on a request
+    assert wino.COUNTS["fallback_cold"] == 1 and calls == []
+    wino._WARM.add((0, "bfloat16"))
+    assert wino.maybe_conv(conv, _X()) == "wino-out"
+    assert wino.COUNTS["routed"] == 1
+
+
+def test_kill_switch_wins_over_verdict_and_force(monkeypatch, wino):
+    calls = _fake_cuda(monkeypatch, wino)
+    conv = _bound_conv(wino)
+    wino._WARM.add((0, "bfloat16"))
+    monkeypatch.setenv(wino.ENV, "0")
+    assert wino.disabled()
+    assert wino.maybe_conv(conv, _X()) is None
+    assert calls == [] and wino.COUNTS["routed"] == 0
+    monkeypatch.setenv(wino.ENV, "1")
+    assert wino.maybe_conv(conv, _X()) == "wino-out"
+
+
+def test_verdict_scope_min_hw_dtype_and_force(monkeypatch, wino):
+    _fake_cuda(monkeypatch, wino)
+    wino._WARM.add((0, "bfloat16"))
+    conv = _bound_conv(wino, min_hw = 32 * 32)
+    assert wino.maybe_conv(conv, _X((1, 8, 4, 32, 32))) == "wino-out"
+    assert (
+        wino.maybe_conv(conv, _X((1, 8, 4, 16, 32))) is None
+    )  # below the raced size the verdict reaches
+    off = _bound_conv(wino, min_hw = None)
+    assert wino.maybe_conv(off, _X()) is None  # cuDNN won the race
+    monkeypatch.setenv(wino.ENV, "1")
+    assert (
+        wino.maybe_conv(off, _X()) == "wino-out"
+    )  # forced on ignores the verdict, not the warm gate
+    fp16 = _X()
+    fp16.dtype = torch.float16
+    assert wino.maybe_conv(conv, fp16) is None  # verdict was measured for bf16
+
+
+def test_input_bound_too_large_for_fp16_transform(monkeypatch, wino):
+    _fake_cuda(monkeypatch, wino)
+    wino._WARM.add((0, "bfloat16"))
+    conv = _bound_conv(wino, bound = 1000.0)  # |B^T x B| could pass 32768
+    assert wino.maybe_conv(conv, _X()) is None
+    assert wino.COUNTS["fallback_shape"] == 1
+
+
+def test_oom_falls_back_and_other_errors_disable(monkeypatch, wino):
+    _fake_cuda(monkeypatch, wino)
+    wino._WARM.add((0, "bfloat16"))
+    conv = _bound_conv(wino)
+
+    def oom(*a, **k):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(wino, "conv3d", oom)
+    assert wino.maybe_conv(conv, _X()) is None
+    assert wino.COUNTS["fallback_memory"] == 1 and wino._STATE["failed"] is None
+
+    def boom(*a, **k):
+        raise RuntimeError("bad launch")
+
+    monkeypatch.setattr(wino, "conv3d", boom)
+    assert wino.maybe_conv(conv, _X()) is None
+    assert wino._STATE["failed"] and wino.COUNTS["fallback_error"] == 1
+    monkeypatch.setattr(wino, "conv3d", lambda *a, **k: "wino-out")
+    assert wino.maybe_conv(conv, _X()) is None  # cuDNN for the rest of the process
+
+
+def test_eligible_shape_gate(wino):
+    w = torch.zeros(16, 8, 3, 3, 3, dtype = torch.bfloat16)
+    x = torch.zeros(1, 3, 4, 4, 8, dtype = torch.bfloat16).permute(0, 4, 1, 2, 3)
+    assert not wino.eligible(x, w)  # CPU tensors never route
+    assert not wino.eligible(x[:, :, :2], w)  # fewer than 3 padded frames
+    assert not wino.eligible(x.contiguous(), w)  # not channels-last
+    assert not wino.eligible(x, w[:, :, :1])  # temporal kernel 1
+    assert not wino.eligible(x.float(), w.float())  # fp32 VAE stays on cuDNN
+
+
+# ---------------------------------------------------------------- workspace cap ("tiling" of the transform)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        (1, 256, 10, 352, 640, 256),
+        (1, 1024, 10, 176, 320, 512),
+        (1, 256, 10, 1024, 1792, 256),  # 4K-class untiled decode
+        (1, 1024, 4, 44, 80, 1024),
+    ],
+)
+def test_workspace_stays_under_cap_at_any_resolution(wino, shape):
+    _, c, d, h, w, k = shape
+    cap = wino.workspace_bytes()
+    rows, tw, th, ws = wino._plan(c, d, h, w, k, cap)
+    assert ws <= cap or rows == 1
+    assert rows * 4 >= 4 and rows <= th and tw == (w + 3) // 4
+    # the band workspace plus the transformed filter: always well under the 1.5 GiB extra-peak bar
+    assert wino.workspace_for((1, c, d, h, w), k) < int(1.5 * 2**30) - (256 << 20)
+
+
+def test_workspace_env_is_clamped(monkeypatch, wino):
+    monkeypatch.setenv(wino.WORKSPACE_ENV, "99999")
+    assert wino.workspace_bytes() == wino._MAX_WORKSPACE_MIB << 20
+    monkeypatch.setenv(wino.WORKSPACE_ENV, "1")
+    assert wino.workspace_bytes() == 16 << 20
+    monkeypatch.setenv(wino.WORKSPACE_ENV, "junk")
+    assert wino.workspace_bytes() == wino.WORKSPACE_MIB << 20
+
+
+# ---------------------------------------------------------------- fp16 overflow bound
+
+
+def _transform(weight):
+    g = torch.tensor(
+        [[1 / 4, 0, 0], [-1 / 6, -1 / 6, -1 / 6], [-1 / 6, 1 / 6, -1 / 6], [1 / 24, 1 / 12, 1 / 6],
+         [1 / 24, -1 / 12, 1 / 6], [0, 0, 1]], dtype = torch.float64,
+    )  # fmt: skip
+    v = torch.einsum("ui,kctij,vj->uvtck", g, weight.double(), g)  # (6, 6, 3, C, K)
+    return v.reshape(36, -1, weight.shape[0])
+
+
+def test_weight_scale_keeps_every_fp16_product_finite(wino):
+    torch.manual_seed(0)
+    c, k, bound = 64, 32, 9.0
+    weight = torch.randn(k, c, 3, 3, 3) * 0.3
+    s = wino.weight_scale(weight, bound).double()  # (36, K)
+    v = _transform(weight) * s[:, None, :]
+    b = torch.tensor(wino._B_L1, dtype = torch.float64)
+    u_max = (b[:, None] * b[None, :]).reshape(36, 1, 1) * bound
+    worst = (3 * c) * u_max * v.abs().amax(dim = 1, keepdim = True)
+    assert float(worst.max()) <= wino._P_MAX
+    assert torch.all(
+        torch.log2(s) == torch.round(torch.log2(s))
+    )  # powers of two: exactly undone in unpack
+    assert float(v.abs().max()) < 65504
+
+
+def test_act_bound_matches_rms_norm(wino):
+    norm = _RMS(16)
+    with torch.no_grad():
+        norm.gamma.mul_(2.5)
+    bound = wino.act_bound(norm)
+    assert bound == pytest.approx(16**0.5 * 2.5)
+    x = torch.randn(1, 16, 2, 5, 5) * 100
+    x[:, 3] = 1e4  # one dominant channel reaches the bound
+    with torch.no_grad():
+        assert float(F.silu(norm(x)).abs().max()) <= bound + 1e-3
+
+
+# ---------------------------------------------------------------- race cache
+
+
+class _Store:
+    def __init__(self, table = None):
+        self.table = dict(table or {})
+        self.puts = []
+
+    def get(self, card, key):
+        return self.table.get(key)
+
+    def put(self, card, key, value):
+        self.puts.append(key)
+        self.table[key] = value
+        return True
+
+
+def _fake_vae(
+    wino,
+    monkeypatch,
+    n = 2,
+):
+    convs = [_conv_norm(8, 8, seed = i) for i in range(n)]
+    vae = types.SimpleNamespace(decoder = types.SimpleNamespace())
+    monkeypatch.setattr(wino, "resblock_convs", lambda v: convs)
+    plan = {}
+    for i, size in enumerate(((16, 16), (32, 32))):
+        shape = (8, 4, size[0], size[1], 8)
+        plan[wino._skey(torch.bfloat16, *shape)] = [shape, list(convs), size[0] * size[1]]
+    dev = types.SimpleNamespace(type = "cuda", index = 0)
+    monkeypatch.setattr(wino, "_plan_race", lambda v, out: (dev, torch.bfloat16, "cuda:0", plan))
+    monkeypatch.setattr(wino, "_index", lambda d: 0)
+    return vae, convs, plan
+
+
+def test_stored_verdicts_bind_at_load_and_only_warm_is_queued(monkeypatch, wino):
+    vae, convs, plan = _fake_vae(wino, monkeypatch)
+    keys = list(plan)
+    store = _Store({keys[0]: {"winograd": True}, keys[1]: {"winograd": True}})
+    monkeypatch.setattr(wino, "_store", lambda: store)
+    out = wino.bind_at_load(vae, start = False)
+    assert all(r["source"] == "stored" for r in out["shapes"].values())
+    assert out["verdicts"] == {
+        "8x8": 16 * 16 // 2
+    }  # smallest size won: reaches down to half its area
+    for conv, _ in convs:
+        assert getattr(conv, wino._ATTR)[2] == 128
+    job = wino._JOB[0]
+    assert job is not None and job.left == []  # nothing to race, the warm-up only
+    races = []
+    monkeypatch.setattr(wino, "race_one", lambda *a, **k: races.append(a) or {})
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
+    monkeypatch.setattr(wino, "warm", lambda d, t: wino._WARM.add((0, "bfloat16")))
+    wino.run_idle_job(job)
+    assert races == [] and (0, "bfloat16") in wino._WARM and store.puts == []
+
+
+def test_missing_verdicts_race_when_idle_and_persist(monkeypatch, wino):
+    vae, convs, plan = _fake_vae(wino, monkeypatch)
+    keys = list(plan)
+    store = _Store()
+    monkeypatch.setattr(wino, "_store", lambda: store)
+    out = wino.bind_at_load(vae, start = False)
+    assert out["queued"] and out["verdicts"] == {"8x8": None}
+    results = {keys[0]: {"winograd": False, "ms": {}}, keys[1]: {"winograd": True, "ms": {}}}
+    monkeypatch.setattr(
+        wino, "race_one", lambda conv, norm, shape, d, t, abort = None: results[wino._skey(t, *shape)]
+    )
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
+    monkeypatch.setattr(wino, "warm", lambda d, t: wino._WARM.add((0, "bfloat16")))
+    wino.run_idle_job(wino._JOB[0])
+    assert store.puts == keys
+    # 16x16 lost, 32x32 won: the verdict covers 32x32 and up only
+    for conv, _ in convs:
+        assert getattr(conv, wino._ATTR)[2] == 32 * 32
+
+
+def test_skips_and_errors_are_never_stored(monkeypatch, wino):
+    vae, convs, plan = _fake_vae(wino, monkeypatch)
+    store = _Store()
+    monkeypatch.setattr(wino, "_store", lambda: store)
+    wino.bind_at_load(vae, start = False)
+    answers = iter([{"skip": "free 1 MiB < 2 MiB"}, torch.cuda.OutOfMemoryError("oom")])
+
+    def race(*a, **k):
+        r = next(answers)
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+    monkeypatch.setattr(wino, "race_one", race)
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
+    monkeypatch.setattr(wino, "warm", lambda d, t: wino._WARM.add((0, "bfloat16")))
+    wino.run_idle_job(wino._JOB[0])
+    assert store.puts == []
+    for conv, _ in convs:
+        assert getattr(conv, wino._ATTR)[2] is None
+
+
+def test_kill_switch_skips_load_planning(monkeypatch, wino):
+    monkeypatch.setenv(wino.ENV, "0")
+    conv, norm = _conv_norm()
+    setattr(conv, wino._ATTR, (0, "bfloat16", 1, 4.0))
+    vae = types.SimpleNamespace(decoder = types.SimpleNamespace())
+    monkeypatch.setattr(wino, "resblock_convs", lambda v: [(conv, norm)])
+    out = wino.bind_at_load(vae, start = False)
+    assert out["skip"] == "UNSLOTH_VAE_WINOGRAD_CUDA=0" and wino._JOB[0] is None
+    assert not hasattr(conv, wino._ATTR)
+
+
+@pytest.mark.parametrize(
+    "results, expected",
+    [
+        ({100: True, 400: True}, 50),
+        ({100: False, 400: True}, 400),
+        ({100: True, 400: False}, None),
+        ({}, None),
+        ({400: True}, 200),
+    ],
+)
+def test_verdict_min_hw(wino, results, expected):
+    assert wino._verdict_min_hw(results) == expected
+
+
+def test_stage_shapes_follow_the_upsamplers(wino):
+    diffusers = pytest.importorskip("diffusers")
+    from diffusers import AutoencoderKLWan
+
+    vae = AutoencoderKLWan(
+        base_dim = 8, decoder_base_dim = 8, z_dim = 4, dim_mult = [1, 2, 2, 2], num_res_blocks = 1,
+        temperal_downsample = [False, True, True], is_residual = True, in_channels = 12, out_channels = 12,
+        patch_size = 2, scale_factor_spatial = 16,
+    )  # fmt: skip
+    vae._unsloth_vae_fused_installed = 1
+    convs = wino.resblock_convs(vae)
+    shapes = wino.stage_shapes(vae, 1280, 704, 2)
+    assert len(convs) == len(shapes) > 0
+    hw = sorted({(s[2], s[3]) for s in shapes.values()})
+    assert hw == [(44, 80), (88, 160), (176, 320), (352, 640)]
+    frames = {(s[2], s[3]): s[1] for s in shapes.values()}
+    assert (
+        frames[(44, 80)] == 4 and frames[(352, 640)] == 10
+    )  # 2 latent frames, x4 after the two 3D upsamplers
+    del diffusers
+
+
+# ---------------------------------------------------------------- the kernels (Triton interpreter, CPU)
+
+
+def test_kernels_match_conv3d_under_triton_interpreter(tmp_path):
+    pytest.importorskip("triton")
+    script = textwrap.dedent(
+        f"""
+        import os, sys
+        os.environ["TRITON_INTERPRET"] = "1"
+        sys.path.insert(0, {str(_BACKEND)!r})
+        import torch, torch.nn.functional as F
+        from core.inference import diffusion_vae_winograd as w
+        torch.manual_seed(0)
+        worst = 0.0
+        for (C, D, H, W, K, bias) in [(8, 3, 5, 7, 8, False), (16, 5, 9, 12, 8, True), (8, 4, 4, 8, 16, False)]:
+            x = F.silu(torch.randn(1, D, H, W, C)).to(torch.bfloat16).permute(0, 4, 1, 2, 3)
+            wt = (torch.randn(K, C, 3, 3, 3) * 0.1).to(torch.bfloat16)
+            if K == 16:  # Studio keeps some VAE weights channels-last: any weight strides
+                wt = wt.contiguous(memory_format = torch.channels_last_3d)
+            b = (torch.randn(K) * 0.1).to(torch.bfloat16) if bias else None
+            for budget in (1 << 20, 1):  # one band, then one tile row per band
+                y = w.conv3d(x, wt, w.weight_scale(wt, 4.0), b, budget = budget)
+                ref = F.conv3d(x.double(), wt.double(), None if b is None else b.double(), 1, (0, 1, 1))
+                assert y.shape == ref.shape and y.dtype == x.dtype, (y.shape, ref.shape)
+                assert y.permute(0, 2, 3, 4, 1).is_contiguous()
+                worst = max(worst, float((y.double() - ref).norm() / ref.norm()))
+        print("WORST", worst)
+        """
+    )
+    env = {k: v for k, v in os.environ.items() if k != "TRITON_INTERPRET"}
+    r = subprocess.run(
+        [sys.executable, "-c", script], capture_output = True, text = True, timeout = 600, env = env
+    )
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-4000:]
+    worst = float(r.stdout.split("WORST")[-1])
+    assert (
+        worst < 2e-2
+    )  # bf16 output rounding plus fp16 transforms; a wrong tap, mode or mask is O(1)

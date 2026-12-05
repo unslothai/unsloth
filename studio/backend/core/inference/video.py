@@ -14294,6 +14294,12 @@ class VideoBackend:
                 except Exception:  # noqa: BLE001
                     pass
                 try:
+                    # Stored per-card verdicts bind now; races and the Triton warm-up wait for an idle spell.
+                    from . import diffusion_vae_winograd
+                    diffusion_vae_winograd.bind_at_load(pipe, logger)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
                     # Under the teardown lock, after the token check, so an unload's cancel_all() sees the child.
                     from . import diffusion_vae_prebuild
                     diffusion_vae_prebuild.maybe_kick_video(pipe, logger)
@@ -19660,6 +19666,12 @@ class VideoBackend:
             if fold_race is not None:
                 try:
                     fold_race.cancel_idle()
+                except Exception:  # noqa: BLE001
+                    pass
+            wino = sys.modules.get(f"{__package__}.diffusion_vae_winograd")
+            if wino is not None:
+                try:
+                    wino.cancel_idle()
                 except Exception:  # noqa: BLE001
                     pass
             restore_backend_flags(state.backend_flags)
