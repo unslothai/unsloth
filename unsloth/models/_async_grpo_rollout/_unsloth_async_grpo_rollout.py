@@ -72,7 +72,11 @@ def _limit(loop):
         value = int(os.environ.get(LIMIT, "0"))
     except ValueError:
         value = 0
-    return value if value > 0 else max(1, int(getattr(loop, "_kv_cap", 1) or 1))
+    if value > 0:
+        return value
+    # Not _kv_cap: TRL's KV probe starts it lower and raises it later, after this bound is read.
+    default = getattr(getattr(loop, "config", None), "max_concurrent_rollouts", None)
+    return max(1, int(default or getattr(loop, "_kv_cap", 1) or 1))
 
 
 def wrap_generate_loop(original):

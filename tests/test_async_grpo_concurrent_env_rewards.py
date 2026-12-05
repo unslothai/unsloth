@@ -264,6 +264,13 @@ def test_async_grader_bound(monkeypatch):
     assert rollout._limit(loop) == 8
 
 
+def test_async_grader_default_is_max_concurrent_rollouts(monkeypatch):
+    # TRL starts _kv_cap at or below max_concurrent_rollouts and raises it later; the bound is read once.
+    monkeypatch.delenv(rollout.LIMIT, raising = False)
+    config = types.SimpleNamespace(max_concurrent_rollouts = 8)
+    assert rollout._limit(types.SimpleNamespace(_kv_cap = 2, config = config)) == 8
+
+
 def test_rl_wires_the_worker():
     # The trainer process's AsyncRolloutWorker subclass installs the spawn entry after TRL's __init__.
     src = open(os.path.join(ROLLOUT_DIR, os.pardir, "rl.py"), encoding = "utf-8").read()
