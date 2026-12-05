@@ -645,7 +645,6 @@ def test_seed_index_ignores_weights_without_a_gradient():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_state_offload_chunks_step_like_one_call():
-    """64 KiB is small enough that each chunk holds one weight's state."""
     full = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]])
     chunked = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]], offload_chunk_bytes = 64 << 10)
     assert all(torch.equal(a, b) for a, b in zip(full, chunked))
