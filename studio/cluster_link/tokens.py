@@ -20,6 +20,7 @@ PREFIX_V2 = "unsloth-pair-2."
 VERSION_V2 = 2
 _TC_ADDR = re.compile(r"^tc[A-Za-z0-9_\-]{8,2000}$")
 SECRET_BYTES = 32
+MAX_ADDRS = 16
 _HEX = re.compile(r"^[0-9a-f]+$")
 _ADDR = re.compile(r"^[A-Za-z0-9.:\-]{1,253}$")
 
@@ -65,7 +66,7 @@ def check_addrs(addrs) -> list:
 
 
 def _addrs_ok(addrs: list) -> bool:
-    return 0 < len(addrs) <= 16 and all(isinstance(a, str) and _ADDR.match(a) for a in addrs)
+    return 0 < len(addrs) <= MAX_ADDRS and all(isinstance(a, str) and _ADDR.match(a) for a in addrs)
 
 
 def _is_ipv6(addr: str) -> bool:
