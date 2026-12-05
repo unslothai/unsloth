@@ -28,6 +28,7 @@ from core.external_import import (
     tool_call,
 )
 from utils.device_sync_settings import sniff_image_type
+from utils.paths import auth_root
 
 _UNKNOWN_FOLDER = "unknown-folder"
 
@@ -313,4 +314,5 @@ SOURCE = Source(
     session_key = _thread_id,
     # Counts subagent rollouts too: the probe only decides whether to show the row.
     count_sessions = lambda home: len(_rollouts(home)),
+    managed_homes = lambda: [auth_root() / "agents" / "codex"],
 )
