@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PEFT's bias = "all" / "lora_only" keeps the fused LoRA kernels on projections without a base bias.
-
-Those settings only unfreeze base biases that exist. Llama has none in its projections, so the adapter
-trains exactly the LoRA weights either way, and the fused kernels must be installed and match PEFT's
-forward. A projection that has a base bias keeps PEFT's forward through its own per-layer check.
-"""
+"""PEFT's bias = "all" / "lora_only" keeps the fused LoRA kernels on projections without a base bias."""
 
 from __future__ import annotations
 
@@ -66,7 +61,6 @@ def test_peft_bias_keeps_fused_lora_and_matches_peft(bias):
     assert all(layer.self_attn.apply_o is apply_lora_o for layer in layers)
     assert all(llama_module._fused_lora_mlp_slot(layer.mlp) is not None for layer in layers)
 
-    # No projection has a base bias, so the trainable set is the LoRA weights alone.
     trainable = [name for name, param in model.named_parameters() if param.requires_grad]
     assert trainable and all("lora_A" in name or "lora_B" in name for name in trainable), trainable
 

@@ -3565,8 +3565,6 @@ def _fused_lora_skip_reason(
     Returns "" when nothing disabled them, so the common summary line is unchanged. The
     conditions mirror the fused-kernel gate in patch_peft_model.
     """
-    # `bias` does not close the gate: PEFT's bias = "all" / "lora_only" only unfreezes existing base biases,
-    # and each layer with a base bias already keeps PEFT's forward.
     reasons = []
     if lora_dropout != 0 and not _fast_lora.FUSED_LORA_DROPOUT:
         reasons.append(f"lora_dropout = {lora_dropout} with UNSLOTH_FUSED_LORA_DROPOUT=0")
