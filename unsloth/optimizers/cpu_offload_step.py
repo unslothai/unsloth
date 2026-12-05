@@ -1368,6 +1368,8 @@ class CpuOptimizerStep:
         state = self.optimizer.state.get(p)
         if state:
             s = self.engine.slot(p)
+            # The load hooks hand 8-bit moments back as saved: a state_dict of this run aliases the slot's own.
+            state = self.engine.detach_state(s, state)
             self.engine.resync_master(p)
             self.engine.reset_state(s)
             self.engine.load_state(s, state)
