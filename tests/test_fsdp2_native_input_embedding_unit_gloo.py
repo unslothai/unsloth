@@ -75,7 +75,8 @@ def _run_case(native, case):
     model = _model(tied = case == "tied", lora = case == "lora")
     counter = getattr(native, "INPUT_EMBEDDING_SPLITS", [0])  # absent before this change
     before = counter[0]
-    model = native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32))
+    offload = {"offload_units": dict(cpu_offload = True, cpu_offload_units = 1)}.get(case, {})
+    model = native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, **offload))
     table = _embed_table(model)
     seen = []
     decoder = model.get_base_model().model if case == "lora" else model.model
@@ -321,6 +322,32 @@ def test_row_sharded_input_embedding_is_never_gathered_and_trains_alike(case):
             torch.tensor(r["losses"]), torch.tensor(s["losses"]), rtol = 1e-5, atol = 1e-6
         )
         assert sorted(r["grads"]) == sorted(s["grads"]) and r["grads"], rank
+        for name, grad in r["grads"].items():
+            torch.testing.assert_close(
+                torch.from_numpy(grad),
+                torch.from_numpy(s["grads"][name]),
+                rtol = 1e-5,
+                atol = 1e-7,
+                msg = name,
+            )
+
+
+def test_row_sharded_input_embedding_runs_under_partial_cpu_offload():
+    """cpu_offload_units = N offloads N decoder units; the input embedding unit stays on the device, so row
+    sharding serves it there (it is refused only where the table's own shards live on the host)."""
+    pytest.importorskip("transformers")
+    row = _run("offload_units", _ROW)
+    split = _run("offload_units", _ON)
+    for rank in (0, 1):
+        r, s = row[rank], split[rank]
+        assert r["row_calls"]["forward"] == 3 and r["row_calls"]["backward"] == 3, (
+            rank,
+            r["row_calls"],
+        )
+        assert r["table_unshards"] == 0, (rank, r["table_unshards"])
+        torch.testing.assert_close(
+            torch.tensor(r["losses"]), torch.tensor(s["losses"]), rtol = 1e-5, atol = 1e-6
+        )
         for name, grad in r["grads"].items():
             torch.testing.assert_close(
                 torch.from_numpy(grad),

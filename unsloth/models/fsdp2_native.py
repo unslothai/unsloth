@@ -2071,7 +2071,11 @@ def _maybe_row_shard_input_embedding(table, mesh, mp_policy, config):
 
     if not row_sharded_embedding_requested():
         return False
-    problem = row_sharded_embedding_problem(table, mesh, cpu_offload = bool(config.cpu_offload))
+    # Partial offload (cpu_offload_units = N, or "auto" resolved to N) keeps the input embedding unit on the GPU:
+    # refuse only when this unit's own shards live on the host.
+    problem = row_sharded_embedding_problem(
+        table, mesh, cpu_offload = bool(config.cpu_offload) and _units_offload_to_cpu([table])
+    )
     if problem is not None:
         _print_rank0(
             f"Unsloth: UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1 is ignored for the input embedding: {problem}."
