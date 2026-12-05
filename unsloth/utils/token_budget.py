@@ -1020,10 +1020,8 @@ def _balance_dataloader(
     lengths = _dataset_lengths(dataset)
     if lengths is None and vision is not None and balance_lengths and not labels_mode:
         lengths = _estimated_vision_lengths(vision, dataset)
-    if lengths is None:
-        return False
     label_counts = None
-    if labels_mode:
+    if lengths is not None and labels_mode:
         # TRL's collator applies completion_mask only with completion_only_loss; others are assumed to apply it.
         collator = getattr(trainer, "data_collator", None)
         label_counts = _dataset_label_counts(
@@ -1031,7 +1029,12 @@ def _balance_dataloader(
             completion_only_loss = getattr(collator, "completion_only_loss", True) is not False,
         )
         if label_counts is None or len(label_counts) != len(lengths):
-            return False
+            lengths = None
+    # A length probe failing on one rank only would make the shards overlap (rows repeated and dropped).
+    if world_size > 1 and not _ranks_agree(lengths, label_counts):
+        return False
+    if lengths is None:
+        return False
     if keep_first_window and len(sampler) % (world_size * batch_sampler.batch_size) == 0:
         keep_first_window = False
     batch_sampler.sampler = TokenBalancedSampler(
@@ -1049,6 +1052,29 @@ def _balance_dataloader(
         padded = padded and vision is not None,
     )
     return True
+
+
+def _ranks_agree(lengths, label_counts):
+    """True when every process computed the same lengths (and label counts); also True outside torch.distributed."""
+    import hashlib
+
+    import torch.distributed as dist
+
+    if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() <= 1:
+        return True
+    if lengths is None:
+        mine = None
+    else:
+        digest = hashlib.sha256()
+        for values in (lengths, label_counts):
+            if values is not None:
+                values = torch.as_tensor(list(values), dtype = torch.int64, device = "cpu")
+                digest.update(values.numpy().tobytes())
+            digest.update(b"|")
+        mine = (len(lengths), digest.hexdigest())
+    everyone = [None] * dist.get_world_size()
+    dist.all_gather_object(everyone, mine)
+    return mine is not None and all(other == mine for other in everyone)
 
 
 def _lockstep_ranks(trainer):
