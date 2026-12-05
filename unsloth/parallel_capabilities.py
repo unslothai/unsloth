@@ -53,6 +53,7 @@ __all__ = [
     "check_layout",
     "query_from",
     "refuse_shard_unaware_optimizer",
+    "refuse_ep_shard_unaware_optimizer",
     "markdown_table",
 ]
 
@@ -325,6 +326,19 @@ RULES = (
         "at the first step on DTensor shards",
         "adamw_torch / adamw_torch_fused / adamw_8bit / paged_adamw_8bit, or DDP (dp without fsdp) "
         "for Adafactor",
+    ),
+    Rule(
+        "ep x optimizer",
+        "Muon or Adafactor under expert parallel with trainable experts",
+        lambda q: q.ep > 1
+        and (q.expert_lora or q.mode == "full")
+        and ("muon" in q.optim or "adafactor" in q.optim),
+        "expert parallel leaves each rank only its experts' slice of every expert LoRA factor (and expert stack), "
+        "as plain local tensors. Muon orthogonalizes and Adafactor factors and normalizes each parameter as a "
+        "whole, so on the slice they compute another update than one process does (a CPU gloo ep 2 gpt_oss "
+        "expert LoRA step at lr 1e-2 moved expert weights up to 4e-3 away from one process, AdamW 1e-6)",
+        "adamw_torch / adamw_torch_fused / adamw_8bit / adamw_4bit_unsloth under ep, LoRA without the routed "
+        "experts, or DDP (dp without ep) for Muon / Adafactor",
     ),
     Rule(
         "fsdp2 x memory",
@@ -2354,6 +2368,26 @@ def refuse_shard_unaware_optimizer(optimizer, what: str) -> None:
         ),
         cells = False,
     )
+
+
+def refuse_ep_shard_unaware_optimizer(
+    layout,
+    trainer_cls = None,
+    model = None,
+    args = None,
+    optimizer = None,
+):
+    """Trainer.__init__ under expert parallel with a prebuilt optimizer (Trainer(optimizers = (opt, ...))): the
+    "ep x optimizer" rule on the optimizer actually passed (check_layout reads only args.optim)."""
+    if optimizer is None or getattr(layout, "ep", 1) <= 1:
+        return
+    query = query_from(layout, trainer_cls, model, args, optimizer = optimizer)
+    for rule in RULES:
+        if rule.axis == "ep x optimizer" and rule.applies(query):
+            raise NotImplementedError(
+                f"Unsloth: {rule.axis}: {rule.when} is not supported: {rule.reason}. Instead: "
+                f"{rule.alternative}. ({_describe(query)})"
+            )
 
 
 def check_layout(
