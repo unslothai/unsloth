@@ -971,6 +971,14 @@
       "reason": "Standalone fallback when loaded without its package (tests): loads the sibling own_8bit.py beside this shipped file under a literal module name, path built from __file__."
     },
     {
+      "file": "unsloth/optimizers/bf16_stochastic_rounding.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "78b864cf6acb1555",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the shipped sibling cpu_adamw_lowmem.py under a literal module name, path built from __file__, for the low-RAM CPU AdamW step."
+    },
+    {
       "file": "unsloth/optimizers/flash_adamw.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
