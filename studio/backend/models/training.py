@@ -842,7 +842,6 @@ class TrainingStartRequest(BaseModel):
 
     @model_validator(mode = "after")
     def _validate_low_precision(self) -> "TrainingStartRequest":
-        # Mirrors Unsloth core's refusals (loader_utils, onthefly_quant, float8_training), raised before any download.
         precision = getattr(self, "lora_base_precision", "default") or "default"
         qat = getattr(self, "qat_scheme", None)
         if precision == "default" and qat is None:

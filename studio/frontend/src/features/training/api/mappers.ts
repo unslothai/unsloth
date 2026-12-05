@@ -91,7 +91,6 @@ export function offloadHardwareSupported(
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
 }
 
-/** Whether low-bit LoRA bases and QAT apply here; true until `/api/system` answers. */
 export function lowPrecisionSupported(
   config: Pick<
     TrainingConfigState,

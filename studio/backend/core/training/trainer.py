@@ -1070,7 +1070,6 @@ class UnslothTrainer:
         return None
 
     def _refuse_low_precision(self, path: str) -> None:
-        # Only text and vision loaders take these options; others would drop them silently.
         chosen = self._low_precision_requested()
         if chosen:
             raise ValueError(f"{chosen} is only available for text and vision models, not {path}.")

@@ -133,7 +133,6 @@ def test_start_route_forwards_them():
         "qat_scheme": "request.qat_scheme",
     }
     source = inspect.getsource(training_routes._admit_training_request)
-    # After the parallel plan, which decides whether the run is multi-process.
     assert source.index("_plan_parallel_training(") < source.index(
         "_validate_low_precision_platform("
     )

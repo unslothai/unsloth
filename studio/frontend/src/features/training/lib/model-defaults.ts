@@ -195,7 +195,6 @@ export function mapBackendModelConfigToTrainingPatch(
       patch.qatScheme = qatScheme as QatScheme;
     }
   }
-  // The backend takes one of the two: a low-bit base wins, and either one clears the other in the store.
   if (patch.loraBasePrecision && patch.loraBasePrecision !== "default") {
     patch.qatScheme = "none";
   } else if (patch.qatScheme && patch.qatScheme !== "none") {
