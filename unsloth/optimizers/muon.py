@@ -377,8 +377,7 @@ def _detect_cpu_bf16_matmul():
 
     machine = platform.machine().lower()
     if machine in ("aarch64", "arm64"):
-        # Linux on Arm with the BF16 extension (Neoverse N2 / V-series: oneDNN bfloat16 GEMM 4x float32).
-        # Windows and macOS on Arm stay float32: their bfloat16 CPU matmuls ran 15x to 60x slower.
+        # Windows / macOS on Arm stay float32: their bfloat16 CPU matmuls ran 15x to 60x slower.
         if not sys.platform.startswith("linux"):
             return False
         try:
@@ -393,9 +392,7 @@ def _detect_cpu_bf16_matmul():
 
 
 def _cpu_bf16_matmul():
-    # Newton-Schulz runs in bfloat16 (the GPU default) only where CPU bfloat16 GEMMs beat float32: Intel AMX
-    # (Xeon 6975P: 3.0 vs 0.41 TFLOPS) and Linux Arm with BF16. Elsewhere float32.
-    # UNSLOTH_CPU_MUON_BF16_NS=1 forces bfloat16, =0 forces float32.
+    # bfloat16 only where CPU bfloat16 GEMMs beat float32 (AMX, Linux Arm BF16). UNSLOTH_CPU_MUON_BF16_NS=1 / 0 forces it.
     global _CPU_BF16_MATMUL
     flag = os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "")
     if flag in ("0", "1"):
@@ -411,7 +408,6 @@ def _ns_dtype(device, ns_dtype):
     if ns_dtype is not None:
         return ns_dtype
     if device.type == "cpu":
-        # bfloat16 is also the GPU default; float32 Newton-Schulz otherwise.
         return torch.bfloat16 if _cpu_bf16_matmul() else torch.float32
     if (
         device.type == "cuda"
