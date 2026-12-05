@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -449,3 +450,57 @@ def test_head_dims_gate():
     # Legacy: embed // heads.
     assert _bare(_n_layers = 1, _embedding_length = 4096, _n_heads = 32)._kv_step_head_dims_ok()
     assert not _bare(_n_layers = 1)._kv_step_head_dims_ok()
+
+
+# --- the stepped type is reported as Auto, never as a user choice -----------------------------------
+
+
+def _runtime(backend) -> dict:
+    from routes.inference import _llama_runtime_fields
+    return _llama_runtime_fields(backend)
+
+
+def test_a_stepped_type_is_reported_as_auto_with_the_applied_type_beside_it(tmp_path):
+    backend, cmd = _plan(tmp_path, 20)
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+    assert backend.cache_type_kv is None
+    assert backend.effective_cache_type_kv == "q8_0"
+    assert backend.cache_type_kv_auto_stepped is True
+    fields = _runtime(backend)
+    # The frontend echoes cache_type_kv into the next load: it must stay the request.
+    assert fields["cache_type_kv"] is None
+    assert fields["effective_cache_type_kv"] == "q8_0"
+    assert fields["cache_type_kv_auto_stepped"] is True
+
+
+@pytest.mark.parametrize(
+    "weights_gib,load_kwargs,requested,effective",
+    [(2, {}, None, None), (30, dict(cache_type_kv = "q8_0"), "q8_0", "q8_0")],
+    ids = ["f16_auto", "user_q8"],
+)
+def test_an_unstepped_load_reports_its_own_type(
+    tmp_path, weights_gib, load_kwargs, requested, effective
+):
+    backend, _cmd = _plan(tmp_path, weights_gib, **load_kwargs)
+    fields = _runtime(backend)
+    assert fields["cache_type_kv"] == requested
+    assert fields["effective_cache_type_kv"] == effective
+    assert fields["cache_type_kv_auto_stepped"] is False
+
+
+def test_the_same_settings_again_reuse_the_stepped_server(tmp_path):
+    backend, _cmd = _plan(tmp_path, 20)
+    # What the UI sends back after this load: the reported (requested) type.
+    again = dataclasses.replace(backend.last_load_intent, cache_type_kv = backend.cache_type_kv)
+    assert backend._runtime_matches_intent(again, None)
+    # Asking for the stepped type by hand is a different request.
+    pinned = dataclasses.replace(backend.last_load_intent, cache_type_kv = "q8_0")
+    assert not backend._runtime_matches_intent(pinned, None)
+
+
+def test_a_reload_with_the_reported_settings_still_steps(tmp_path):
+    first, _cmd = _plan(tmp_path / "first", 30)
+    assert first.effective_cache_type_kv == "q4_0"
+    _second, cmd = _plan(tmp_path / "second", 30, cache_type_kv = first.cache_type_kv)
+    assert _kv(cmd) == ("q4_0", "q4_0"), cmd

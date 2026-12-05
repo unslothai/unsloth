@@ -9764,7 +9764,10 @@ class LlamaCppBackend:
         self._preserve_thinking_default: bool = False
         self._reasoning_effort_default: Optional[str] = None
         self._supports_tools: bool = False
+        # Requested KV type (None when Auto chose it); the launched one is _effective_cache_type_kv.
         self._cache_type_kv: Optional[str] = None
+        self._effective_cache_type_kv: Optional[str] = None
+        self._cache_type_kv_auto_stepped: bool = False
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
         # GPU memory strategy applied on the active load ("auto"/"manual").
@@ -10905,7 +10908,19 @@ class LlamaCppBackend:
 
     @property
     def cache_type_kv(self) -> Optional[str]:
+        """The KV type the load asked for. A type the fit stepped to is not recorded as a
+        requested one, so applying the same settings again does not reload and still steps."""
         return self._cache_type_kv
+
+    @property
+    def effective_cache_type_kv(self) -> Optional[str]:
+        """The K and V type Studio launched (requested or stepped); None when it emitted none."""
+        return self._effective_cache_type_kv
+
+    @property
+    def cache_type_kv_auto_stepped(self) -> bool:
+        """Whether the fit stepped the KV type down from f16 for this load."""
+        return self._cache_type_kv_auto_stepped
 
     @property
     def tensor_parallel(self) -> bool:
@@ -23364,6 +23379,8 @@ class LlamaCppBackend:
         self._is_audio = False  # clear any prior TTS/audio model's routing flag
         self._model_identifier = model_identifier
         self._cache_type_kv = None
+        self._effective_cache_type_kv = None
+        self._cache_type_kv_auto_stepped = False
         self._reasoning_budget = -1
         self._reasoning_budget_message = ""
         self._requested_reasoning_budget = -1
@@ -34138,11 +34155,16 @@ class LlamaCppBackend:
                         cmd.extend(["--cache-type-k", cache_type_kv])
                     if not _extra_args_set_any_flag(extra_args, _CACHE_TYPE_V_FLAGS):
                         cmd.extend(["--cache-type-v", cache_type_kv])
-                    self._cache_type_kv = cache_type_kv
+                    # A stepped type is the fit's pick, not the user's: report the request (Auto).
+                    self._cache_type_kv = None if _kv_step_chosen is not None else cache_type_kv
+                    self._effective_cache_type_kv = cache_type_kv
+                    self._cache_type_kv_auto_stepped = _kv_step_chosen is not None
                     logger.info(f"KV cache type: {cache_type_kv}")
                 else:
                     # Env-only type stays inherited so asymmetric K/V env reaches the child.
                     self._cache_type_kv = None
+                    self._effective_cache_type_kv = None
+                    self._cache_type_kv_auto_stepped = False
 
                 # Single-GPU tensor mode is redundant; unsupported archs abort and /load retries layer split.
                 if tensor_parallel:
@@ -39557,6 +39579,8 @@ class LlamaCppBackend:
             self._reasoning_effort_default = None
             self._supports_tools = False
             self._cache_type_kv = None
+            self._effective_cache_type_kv = None
+            self._cache_type_kv_auto_stepped = False
             # Not a bare pid_is_running read: kills are async, so asking right after one answers its own latency.
             self._gpu_ids = None
             self._requested_gpu_ids = None
