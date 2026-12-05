@@ -1525,8 +1525,15 @@ def _fsdp_gathered(trainer, model):
             for group in groups:
                 if group is None:
                     continue
-                dtype = getattr(getattr(group, "mp_policy", None), "param_dtype", None)
-                size = full_bytes([fp.sharded_param for fp in group.fsdp_params], dtype)
+                # torch 2.15 keeps the mixed precision policy on each FSDPParam, not the group.
+                group_mp = getattr(group, "mp_policy", None)
+                size = sum(
+                    full_bytes(
+                        [fp.sharded_param],
+                        getattr(getattr(fp, "mp_policy", None) or group_mp, "param_dtype", None),
+                    )
+                    for fp in group.fsdp_params
+                )
                 if id(module) == root or getattr(group, "post_forward_mesh_info", None) is None:
                     resident += size
                 else:

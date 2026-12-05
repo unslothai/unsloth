@@ -1646,10 +1646,12 @@ def _keep_unsharded_for_block_cudagraphs(model):
             entry = per_block.setdefault(id(block), [block, [], 0])
             entry[1].append(fsdp_param)
             try:
-                # param_dtype / orig_dtype are set at FSDP2's lazy init (first forward), after this.
+                # param_dtype / orig_dtype are set at FSDP2's lazy init (first forward), after this;
+                # torch 2.15 keeps the mixed precision policy on each FSDPParam, not the group.
+                mp = getattr(fsdp_param, "mp_policy", None) or getattr(group, "mp_policy", None)
                 dtype = (
                     getattr(fsdp_param, "param_dtype", None)
-                    or getattr(getattr(group, "mp_policy", None), "param_dtype", None)
+                    or getattr(mp, "param_dtype", None)
                     or fsdp_param.sharded_param.dtype
                 )
                 entry[2] += fsdp_param._orig_size.numel() * dtype.itemsize
