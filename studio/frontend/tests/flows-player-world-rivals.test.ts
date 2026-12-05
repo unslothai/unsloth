@@ -410,10 +410,11 @@ test("AI proposals to the player run through the same gate when accepted", () =>
   tired = R.act(B, tired, "us", { kind: "build", building: "farm" }).state;
   tired = R.act(B, tired, "us", { kind: "claim" }).state;
   assert.equal(tired.factions.us.actionsLeft, 0);
-  assert.equal(
-    R.acceptOffer(B, tired, offer.id).ok,
-    false,
-    "accepting costs an action",
+  const worn = R.acceptOffer(B, tired, offer.id);
+  assert.equal(worn.ok, false, "accepting costs an action");
+  assert.ok(
+    worn.state.offers.some((o) => o.id === offer.id),
+    "the offer waits for a day with an action left",
   );
 });
 

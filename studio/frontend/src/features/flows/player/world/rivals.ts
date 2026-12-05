@@ -1194,6 +1194,10 @@ export function acceptOffer(b: Board, s: RivalsState, id: number): ActResult {
       ok: false,
       why: `${nameOf(b, o.from)} no longer wants an alliance`,
     };
+  // Out of actions is not a refusal: the offer waits for a day the player can take it.
+  const me = s.factions[o.to];
+  if (me && !me.out && !s.over && me.actionsLeft <= 0)
+    return { state: s, ok: false, why: "no actions left this day" };
   const r = act(b, rest, o.to, { ...o.action, with: o.from } as RivalAction);
   return r.ok ? r : { ...r, state: rest };
 }
