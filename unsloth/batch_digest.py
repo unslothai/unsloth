@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""First-batch digest shared by tensor and context parallel peer checks.
-
-Kept apart from context_parallel so tensor parallel can hash a batch without importing the context parallel
-stack (which resolves the device type at import and refuses an accelerator-less host).
-"""
+"""Batch digest for TP / CP peer checks; apart from context_parallel, which probes the device at import."""
 
 import torch
 

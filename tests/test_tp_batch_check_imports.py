@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The tensor parallel first-batch check hashes a batch without importing the context parallel stack.
-
-context_parallel resolves the device type at import, which raises on an accelerator-less host, so a TP
-Trainer step that imported it failed every CPU gloo TP trainer test (#21453).
-"""
+"""The TP first-batch check must not import context_parallel (it raises on a host without an accelerator)."""
 
 import os
 import subprocess
