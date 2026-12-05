@@ -371,8 +371,27 @@ def refuse_ep_composition(environ = None, source = None):
         )
 
 
+_PROCESS_GROUP_BACKENDS = {"cuda": "nccl", "xpu": "cpu:gloo,xpu:xccl"}
+
+
+def _local_accelerator(torch):
+    """cuda (CUDA / ROCm) or xpu when that accelerator is available, else None (also under UNSLOTH_FORCE_CPU=1)."""
+    if (
+        os.environ.get("UNSLOTH_FORCE_CPU", "0") == "1"
+        and os.environ.get("UNSLOTH_ALLOW_CPU", "0") != "1"
+    ):
+        return None
+    if torch.cuda.is_available():
+        return "cuda"
+    xpu = getattr(torch, "xpu", None)
+    if xpu is not None and xpu.is_available():
+        return "xpu"
+    return None
+
+
 def bind_local_cuda_device(environ = None):
-    """Make cuda:LOCAL_RANK current before CUDA use, else each rank opens a context on cuda:0."""
+    """Make cuda:LOCAL_RANK (xpu:LOCAL_RANK on Intel XPU) current before device use, else each rank opens a
+    context on device 0."""
     environ = os.environ if environ is None else environ
     try:
         world = int(environ.get("WORLD_SIZE", "1") or "1")
@@ -383,9 +402,12 @@ def bind_local_cuda_device(environ = None):
         return None
     try:
         import torch
-        if not torch.cuda.is_available() or local >= torch.cuda.device_count():
+
+        accelerator = _local_accelerator(torch)
+        backend = getattr(torch, accelerator) if accelerator is not None else None
+        if backend is None or local >= backend.device_count():
             return None
-        torch.cuda.set_device(local)
+        backend.set_device(local)
     except Exception:
         return None
     return local
@@ -753,6 +775,8 @@ class ParallelLayout:
 
         if not dist.is_available() or dist.is_initialized() or dist.is_nccl_available():
             return
+        if _local_accelerator(torch) != "cuda":
+            return  # XPU, CPU or UNSLOTH_FORCE_CPU=1: mesh() uses no NCCL
         rocm = getattr(torch.version, "hip", None) is not None
         if (torch.version.cuda is None and not rocm) or not torch.cuda.is_available():
             return  # CPU (gloo) or a non-CUDA accelerator build
@@ -771,19 +795,19 @@ class ParallelLayout:
         from torch.distributed.device_mesh import init_device_mesh
 
         self.check_backend()
-        cuda = torch.cuda.is_available()
-        if cuda:
-            torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+        accelerator = _local_accelerator(torch)
+        if accelerator is not None:
+            getattr(torch, accelerator).set_device(int(os.environ.get("LOCAL_RANK", "0")))
         if not dist.is_initialized():
             # What the Trainer's accelerate state would create; it reuses an existing group.
             from .nccl_env import init_default_process_group
-            init_default_process_group("nccl" if cuda else "gloo")
+            init_default_process_group(_PROCESS_GROUP_BACKENDS.get(accelerator, "gloo"))
         if dist.get_world_size() != self.world:
             raise RuntimeError(
                 f"Unsloth: {self.env_vars} read WORLD_SIZE={self.world}, but the process group has "
                 f"{dist.get_world_size()} ranks."
             )
-        device = "cuda" if cuda else "cpu"
+        device = accelerator or "cpu"
         dims = self.dims or [("tp", self.tp)]
         mesh = init_device_mesh(
             device, tuple(size for _, size in dims), mesh_dim_names = tuple(name for name, _ in dims)

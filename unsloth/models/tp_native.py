@@ -152,6 +152,7 @@ __all__ = [
 ]
 
 _TP_FLAG = "_unsloth_tp"
+_ACCELERATOR_TYPES = ("cuda", "xpu")
 COLWISE = "colwise"
 ROWWISE = "rowwise"
 HEAD_NORM = "replicated_with_grad_allreduce"
@@ -3382,7 +3383,7 @@ def _host_load_embedding(model, mesh, device):
     fraction = TPConfig.host_input_embedding
     if forced is False or (forced is None and (not fraction or fraction <= 0)):
         return None
-    if device.type != "cuda" or mesh.device_type != "cuda":
+    if device.type not in _ACCELERATOR_TYPES or mesh.device_type != device.type:
         return None
     if dist.is_initialized() and mesh.size() != dist.get_world_size():
         return None
@@ -3405,7 +3406,7 @@ def _host_load_embedding(model, mesh, device):
     if owners != 1:
         return None
     if forced is None:
-        total = torch.cuda.get_device_properties(device).total_memory
+        total = getattr(torch, device.type).get_device_properties(device).total_memory
         if weight.numel() * weight.element_size() < fraction * total:
             return None
     return embed
@@ -3559,9 +3560,11 @@ def _host_input_embedding(model, tp_mesh, fraction):
     if dist.is_initialized() and tp_mesh.size() != dist.get_world_size():
         return None
     pick = _host_embedding_candidate(model, forced, fraction)
-    if tp_mesh.device_type == "cuda" and tp_mesh.size() > 1:
+    if tp_mesh.device_type in _ACCELERATOR_TYPES and tp_mesh.size() > 1:
+        backend = getattr(torch, tp_mesh.device_type)
         flag = torch.tensor(
-            [int(pick is not None)], device = torch.device("cuda", torch.cuda.current_device())
+            [int(pick is not None)],
+            device = torch.device(tp_mesh.device_type, backend.current_device()),
         )
         dist.all_reduce(flag, op = dist.ReduceOp.MIN, group = tp_mesh.get_group())
         if not flag.item():
@@ -3589,7 +3592,8 @@ def _host_embedding_candidate(model, forced, fraction):
         weight.requires_grad
         or type(weight) is not nn.Parameter
         or not weight.is_floating_point()
-        or weight.device.type not in (("cuda", "cpu") if forced or host_loaded else ("cuda",))
+        or weight.device.type
+        not in ((*_ACCELERATOR_TYPES, "cpu") if forced or host_loaded else _ACCELERATOR_TYPES)
         or getattr(weight, "_unsloth_tp_full_shape", None) is not None
     ):
         return None
@@ -3602,9 +3606,9 @@ def _host_embedding_candidate(model, forced, fraction):
         return None
     if forced is None:
         device = _host_table_home(model) if host_loaded else weight.device
-        if device is None or device.type != "cuda":
+        if device is None or device.type not in _ACCELERATOR_TYPES:
             return None
-        total = torch.cuda.get_device_properties(device).total_memory
+        total = getattr(torch, device.type).get_device_properties(device).total_memory
         if weight.numel() * weight.element_size() < fraction * total:
             return None
     return embed
@@ -3722,13 +3726,17 @@ def _global_rank0(group):
 def _sync_rng(group, dist_rank0):
     import torch.distributed as dist
 
+    from ..parallel_env import _local_accelerator
+
+    accelerator = _local_accelerator(torch)
+    backend = getattr(torch, accelerator) if accelerator is not None else None
     states = [torch.get_rng_state()]
-    if torch.cuda.is_available() and torch.cuda.is_initialized():
-        states.append(torch.cuda.get_rng_state())
+    if backend is not None and backend.is_initialized():
+        states.append(backend.get_rng_state())
     dist.broadcast_object_list(states, src = dist_rank0, group = group)
     torch.set_rng_state(states[0])
-    if len(states) > 1 and torch.cuda.is_available():
-        torch.cuda.set_rng_state(states[1].cpu())
+    if len(states) > 1 and backend is not None:
+        backend.set_rng_state(states[1].cpu())
 
 
 def _sync_trainable(model, group, src):
@@ -5507,7 +5515,9 @@ def _fill_from_checkpoint(
                 raise ValueError(f"Unsloth: sharded loading cannot rebuild the buffer '{key}'.")
         module._buffers[bname] = value.to(device = device, dtype = buf.dtype)
     if isinstance(getattr(model, "hf_device_map", None), dict):
-        model.hf_device_map = {"": device.index if device.type == "cuda" else device.type}
+        model.hf_device_map = {
+            "": device.index if device.type in _ACCELERATOR_TYPES else device.type
+        }
     return reader, sharded_numel, full_numel
 
 
@@ -6317,17 +6327,20 @@ def _ep_lists_load_4x(original, cls, name, args, kwargs, mesh, state):
 
 
 def _load_device(device_map, mesh):
-    if mesh.device_type != "cuda":
-        return torch.device(mesh.device_type)
+    device_type = mesh.device_type
+    if device_type not in _ACCELERATOR_TYPES:
+        return torch.device(device_type)
     if isinstance(device_map, dict) and len(device_map) == 1:
         (value,) = device_map.values()
-        if isinstance(value, int) or (isinstance(value, str) and value.startswith("cuda")):
-            return torch.device(value if isinstance(value, str) else f"cuda:{value}")
+        if isinstance(value, int) or (isinstance(value, str) and value.startswith(device_type)):
+            return torch.device(value if isinstance(value, str) else f"{device_type}:{value}")
     if isinstance(device_map, (int, torch.device)) or (
-        isinstance(device_map, str) and device_map.startswith("cuda")
+        isinstance(device_map, str) and device_map.startswith(device_type)
     ):
-        return torch.device(f"cuda:{device_map}" if isinstance(device_map, int) else device_map)
-    return torch.device("cuda", torch.cuda.current_device())
+        return torch.device(
+            f"{device_type}:{device_map}" if isinstance(device_map, int) else device_map
+        )
+    return torch.device(device_type, getattr(torch, device_type).current_device())
 
 
 def _text_config_quantized(config):
@@ -6375,14 +6388,14 @@ def _whole_load_exceeds_device(
     exceed 90% of the free memory of some rank's GPU (a whole load there would not fit)."""
     import os
 
-    if device.type != "cuda":
+    if device.type not in _ACCELERATOR_TYPES:
         return False
     if nbytes is None:
         try:
             nbytes = sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
         except Exception:
             nbytes = 0
-    free = torch.cuda.mem_get_info(device)[0]
+    free = getattr(torch, device.type).mem_get_info(device)[0]
     flag = torch.tensor([int(nbytes > 0.9 * free)], device = device)
     import torch.distributed as dist
 
@@ -6653,7 +6666,9 @@ def _world_mesh():
         raise RuntimeError(
             "Unsloth: sharded loading needs an initialized process group (torchrun) or a mesh."
         )
-    device_type = "cuda" if torch.cuda.is_available() else "cpu"
+    from ..parallel_env import _local_accelerator
+
+    device_type = _local_accelerator(torch) or "cpu"
     return init_device_mesh(device_type, (dist.get_world_size(),), mesh_dim_names = ("tp",))
 
 
@@ -7120,8 +7135,8 @@ def _dp_average(params, mesh):
         return
     group, n = mesh.get_group(), mesh.size()
     device = (
-        torch.device("cuda", torch.cuda.current_device())
-        if mesh.device_type == "cuda"
+        torch.device(mesh.device_type, getattr(torch, mesh.device_type).current_device())
+        if mesh.device_type in _ACCELERATOR_TYPES
         else torch.device(mesh.device_type)
     )
     has = torch.tensor([p.grad is not None for p in params], dtype = torch.int32, device = device)
