@@ -30740,7 +30740,8 @@ class LlamaCppBackend:
                                             self._spilled_mtp_scratch_mib(
                                                 model_path, _spec_canon, mtp_draft_path, extra_args
                                             )
-                                            if mtp_overhead_fn is not None and _spec_canon == "auto"
+                                            if mtp_overhead_fn is not None
+                                            and _spec_canon in ("auto", "mtp", "mtp+ngram")
                                             else 0
                                         )
                                         if _spill_scratch_mib:
@@ -33962,7 +33963,7 @@ class LlamaCppBackend:
                     mtp_drafter_unloadable = bool(_unloadable_mtp_draft_path),
                     drafter_no_vram = _spec_dropped_no_vram,
                     embedded_mtp_partial_offload = bool(
-                        _spec_canon == "auto"
+                        _spec_canon in ("auto", "mtp", "mtp+ngram")
                         and self._nextn_predict_layers
                         and self._ssm_inner_size is not None
                         and self._full_attention_interval is not None
@@ -33970,13 +33971,23 @@ class LlamaCppBackend:
                         and not _extra_args_set_spec_type(extra_args)
                         # Only when no GPU is offloaded to: an explicit pick or a device in extras counts even if the probe missed it; CPU-only and Metal also emit --fit on
                         and (_detected_gpus or gpu_indices or _spec_extras_pick_a_gpu)
-                        and self._partially_offloads_layers(
-                            [*cmd, *(_spec_placement_extras or [])],
-                            _spec_placement_env,
-                            # Manual --fit on is a default, not evidence of a failed fit; only Auto fitter that ran and failed counts, not an empty VRAM probe with a hand-pinned device
-                            fit_implies_partial = (
-                                gpu_memory_mode != "manual" and _placement_verdict_partial
-                            ),
+                        and (
+                            self._partially_offloads_layers(
+                                [*cmd, *(_spec_placement_extras or [])],
+                                _spec_placement_env,
+                                # Manual --fit on is a default, not evidence of a failed fit; only Auto fitter that ran and failed counts, not an empty VRAM probe with a hand-pinned device
+                                fit_implies_partial = (
+                                    gpu_memory_mode != "manual" and _placement_verdict_partial
+                                ),
+                            )
+                            # An explicit MTP's depth also follows experts pinned to the CPU (MoE Layers on CPU, -ot).
+                            or (
+                                _spec_canon != "auto"
+                                and _expert_spill_places_tensors_on_cpu(
+                                    [*cmd, *(_spec_placement_extras or [])],
+                                    _spec_placement_env,
+                                )
+                            )
                         )
                     ),
                     embedded_mtp_spill_keeps = self._moe_cache_on_any_spill(model_path)
@@ -38747,8 +38758,14 @@ class LlamaCppBackend:
                     "the bench shows MTP regresses below 3B. "
                     "Engaging anyway (user override)."
                 )
+            if embedded_mtp_partial_offload and embedded_mtp_spill_keeps:
+                # Picking MTP turns it on; a depth nobody named still follows the spill.
+                spill_draft_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
             _emit_mtp(chain_ngram = chain_ngram)
             return flags
+        # The gates below are Auto's; an explicit mode that fell through keeps the default.
+        if not _auto_mode:
+            embedded_mtp_partial_offload = False
 
         # No vision gate (DFlash measured with mmproj); MLA with no sidecar gets its own reason, not VRAM.
         if (
