@@ -569,6 +569,7 @@ from utils import gguf_names as _gguf_names
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS as _SPEECH_GGUF_ARCHS,
     is_audio_cpp_gguf_architecture,
+    is_drafter_only_gguf_architecture,
     is_foreign_asr_gguf_architecture,
     is_speech_gguf_architecture,
 )
@@ -22535,6 +22536,7 @@ class LlamaCppBackend:
         self._gguf_general_names = ()
         self._gguf_type = None
         self._decision_type = None
+        self._base_model_name = None
         self._is_diffusion = False
         self._gguf_header_parsed = False
         self._gguf_split_index = None
@@ -22786,6 +22788,8 @@ class LlamaCppBackend:
                 self._expand_loop_slots()
             elif arch in _LOOP_VISIT_ARCHS:
                 self._count_loop_weight_layers()
+
+            self._base_model_name = (general.get("general.base_model.0.name") or "").strip() or None
 
             # Diffusion models skip the resolver: no SWA pattern, and it can raise for them.
             if (
@@ -24528,8 +24532,19 @@ class LlamaCppBackend:
             logger.debug("Family probe failed for ambiguous image arch: %s", e)
             return True
 
+    def _drafter_only_gguf_refusal(self, arch: str) -> str:
+        label = _DRAFTER_DISPLAY_LABELS.get(arch, arch)
+        target = getattr(self, "_base_model_name", None)
+        target_text = f"the model it drafts for ({target})" if target else "the model it drafts for"
+        return (
+            f"This file is a {label} speculative-decoding drafter. For chat, load {target_text}. "
+            f"The Studio owner can attach the drafter to that model with "
+            f'`--spec-type draft-{arch} --model-draft "<path to this file>"` in the custom '
+            "llama.cpp arguments."
+        )
+
     def _non_chat_gguf_refusal(self, gguf_path: str) -> Optional[str]:
-        """Header-only refusal: adapter GGUFs, media architectures, or no architecture at all."""
+        """Check the GGUF header before loading it for chat."""
         # Metadata, not filenames: an adapter may declare a chat arch; a merged LoRA is a full model.
         # Checked before the walk gate: a type that was read is definitive even from a partial prefix.
         if getattr(self, "_gguf_type", None) == "adapter":
@@ -24550,6 +24565,8 @@ class LlamaCppBackend:
                 "API > Decision API."
             )
         arch = (self._architecture or "").strip().lower()
+        if is_drafter_only_gguf_architecture(arch):
+            return self._drafter_only_gguf_refusal(arch)
         # A media arch is KV 0 so a partial remote prefix can carry it; the walk still gates the no-arch fallback, since an incomplete read looks like none.
         if (
             arch not in self._DIFFUSION_ARCHES
