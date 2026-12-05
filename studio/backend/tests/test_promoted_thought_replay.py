@@ -72,7 +72,11 @@ def _replayed_stopped_turn():
     return {"role": "assistant", "content": answer, "reasoning_content": reasoning}
 
 
-def _backend(preserve_default = True, supports_preserve = True) -> LlamaCppBackend:
+def _backend(
+    preserve_default = True,
+    supports_preserve = True,
+    template = _QWEN4_TEMPLATE,
+) -> LlamaCppBackend:
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._process = object()
     backend._healthy = True
@@ -83,6 +87,8 @@ def _backend(preserve_default = True, supports_preserve = True) -> LlamaCppBacke
     backend._reasoning_style = "enable_thinking"
     backend._supports_preserve_thinking = supports_preserve
     backend._preserve_thinking_default = preserve_default
+    backend._chat_template = template
+    backend._chat_template_override = None
     return backend
 
 
@@ -281,3 +287,26 @@ def test_a_resumed_thought_promotes_the_whole_thought_and_is_dropped():
     turn = {"role": "assistant", "content": answer, "reasoning_content": reasoning}
     out = llama_cpp._drop_promoted_thought_echo([turn, {"role": "user", "content": "go on"}])
     assert out[0]["content"] == "" and out[0]["reasoning_content"] == _THOUGHT
+
+
+def test_gemma4_keeps_the_copy_since_its_template_drops_past_non_tool_thinking():
+    # Gemma 4 takes preserve_thinking but replays past reasoning only on tool-call turns.
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "assets", "chat_templates", "gemma-4.jinja"
+    )
+    with open(path, encoding = "utf-8") as f:
+        backend = _backend(template = f.read())
+    second = [
+        {"role": "user", "content": "q"},
+        _replayed_stopped_turn(),
+        {"role": "user", "content": "go on"},
+    ]
+    assert _sent_messages(backend, second)[1]["content"] == _THOUGHT
+
+
+def test_the_archive_indexes_the_thought_of_a_dropped_copy():
+    from core.rag.conversation_archive import _render_turn
+
+    turn = {"role": "assistant", "content": "", "reasoning_content": _THOUGHT}
+    text, _ = _render_turn([{"role": "user", "content": "q"}, turn])
+    assert _THOUGHT.strip() in text

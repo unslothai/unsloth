@@ -256,6 +256,9 @@ def _render_turn(group: list[dict]) -> tuple[str, str | None]:
             continue
         text = _text_of(message.get("content")).strip()
         calls = message.get("tool_calls") or []
+        if not text and not calls and role == "assistant":
+            # A reasoning-only reply whose answer copy was dropped for replay; the thought is what was shown.
+            text = str(message.get("reasoning_content") or "").strip()
         if calls:
             # Index bounded tool arguments, not names: the command run is searchable, as is assistant text.
             for call in calls:

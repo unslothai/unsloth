@@ -2465,6 +2465,29 @@ def _single_text(content: Any) -> Optional[str]:
     return None
 
 
+@functools.lru_cache(maxsize = 8)
+def _template_replays_past_thought(template: str, preserve_thinking: bool) -> bool:
+    """Whether a past non-tool turn's reasoning reaches the render; Gemma 4 keeps only tool-call turns'."""
+    from core.inference.chat_template_helpers import compile_runtime_chat_template
+
+    marker = "unsloth-promoted-thought-probe"
+    messages = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "", "reasoning_content": marker},
+        {"role": "user", "content": "q2"},
+    ]
+    try:
+        rendered = compile_runtime_chat_template(template, trim_blocks = True).render(
+            messages = messages,
+            add_generation_prompt = True,
+            enable_thinking = True,
+            preserve_thinking = preserve_thinking,
+        )
+    except Exception:
+        return False
+    return marker in rendered
+
+
 # Below this a real answer can equal its thought by chance ("4", "Yes."), and the copy costs little.
 _PROMOTED_THOUGHT_MIN_CHARS = 64
 
@@ -10674,6 +10697,11 @@ class LlamaCppBackend:
             else getattr(self, "_preserve_thinking_default", False)
         )
         if not (getattr(self, "_supports_preserve_thinking", False) and replays):
+            return messages
+        template = getattr(self, "_chat_template_override", None) or getattr(
+            self, "_chat_template", None
+        )
+        if not template or not _template_replays_past_thought(template, True):
             return messages
         return _drop_promoted_thought_echo(messages)
 
