@@ -286,6 +286,8 @@ test("glass drops the thread mask on the unscrolled welcome view, so the compose
 	assert.match(thread, /<div className="aui-thread-welcome-message relative flex w-full flex-col">\n\s*\{!hideComposer && <ComposerAnimated [\s\S]*?<ModelPickerAnnouncement className="absolute/);
 	assert.match(thread, /\{composerAtBottom \? \(\n\s*<div className="aui-thread-welcome-message flex w-full flex-col justify-center">/);
 	// That block holds the model picker card, so it takes no mask of its own: a masked ancestor would be the card's backdrop root.
+	// Its greeting fades as one box, since the rule's animation would replace the entrance animation on a text child.
+	assert.match(thread, /flex-col justify-center">\n\s*\{\/\*[^\n]*\*\/\}\n\s*<div className="flex flex-col">\{greetingRow\}<\/div>\n\s*\{!hideComposer && !incognito && \(\n\s*<ModelPickerAnnouncement className="mt-/);
 	const announcement = readFileSync(new URL("../src/components/assistant-ui/model-picker-announcement.tsx", import.meta.url), "utf8");
 	assert.match(announcement, /data-model-picker-announcement=""[^>]*>\n\s*<div className="relative w-full[^"]*">\n\s*<button[\s\S]*?className="glass-float-surface relative /);
 });
