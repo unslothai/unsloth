@@ -415,3 +415,23 @@ def test_step_inside_a_capture_on_another_device(monkeypatch):
             graph.replay()
         torch.cuda.synchronize(1)
     assert torch.equal(*params)
+
+
+def test_workspace_clear_bumps_every_loaded_copy(monkeypatch):
+    # The package's copy is often imported before this one (by path): a clear must reach both.
+    calls = []
+    monkeypatch.setattr(
+        torch._C, "_cuda_clearCublasWorkspaces", lambda: calls.append(1), raising = False
+    )
+    copies = []
+    for name in ("first", "second"):
+        spec = importlib.util.spec_from_file_location(
+            f"unsloth.optimizers.muon_copy_{name}", _spec.origin
+        )
+        copy_ = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(copy_)
+        copies.append(copy_)
+    before = [c._WORKSPACE_EPOCH for c in copies]
+    torch._C._cuda_clearCublasWorkspaces()
+    assert calls == [1]
+    assert [c._WORKSPACE_EPOCH for c in copies] == [b + 1 for b in before]

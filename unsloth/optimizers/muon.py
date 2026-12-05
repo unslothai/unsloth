@@ -1010,18 +1010,24 @@ def _workspaces_cleared(*args, **kwargs):
 def _watch_cublas_workspaces():
     # Inductor's CUDA graph trees free the cuBLAS workspaces a captured step reads by address: re-capture.
     clear = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
-    if clear is None or getattr(clear, "_unsloth_muon_graphs", False):
+    if clear is None:
         return
+    # One wrapper, a hook per loaded copy of this module (tests load it by path beside the package).
+    hooks = getattr(clear, "_unsloth_muon_hooks", None)
+    if hooks is None:
+        hooks = []
 
-    def cleared(*args, **kwargs):
-        _workspaces_cleared()
-        return clear(*args, **kwargs)
+        def cleared(*args, **kwargs):
+            for hook in hooks:
+                hook()
+            return clear(*args, **kwargs)
 
-    cleared._unsloth_muon_graphs = True
-    try:
-        torch._C._cuda_clearCublasWorkspaces = cleared
-    except Exception:
-        pass
+        cleared._unsloth_muon_hooks = hooks
+        try:
+            torch._C._cuda_clearCublasWorkspaces = cleared
+        except Exception:
+            return
+    hooks.append(_workspaces_cleared)
 
 
 _watch_cublas_workspaces()
