@@ -54,7 +54,7 @@ TOPK = 512
 def nax_available() -> bool:
     """The kernel is built for the tensor units; other GPUs keep the native kernel."""
     try:
-        from omlx.custom_kernels.nax import is_nax_available
+        from ._omlx.shims import is_nax_available
 
         return bool(is_nax_available())
     except Exception:

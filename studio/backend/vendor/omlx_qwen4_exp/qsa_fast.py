@@ -800,7 +800,7 @@ def _native_indexer_scores(
         return None
 
     try:
-        from omlx.custom_kernels.sparse_index import fast
+        from ._omlx.shims import sparse_index_fast as fast
 
         if not fast.is_native_available() or not fast.has_symbol(
             "qsa_indexer_scores"
@@ -849,7 +849,7 @@ def _native_topk_indices(scores: mx.array, topk: int) -> mx.array | None:
     if scores.shape[1] < _NATIVE_TOPK_MIN_ROWS:
         return None
     try:
-        from omlx.custom_kernels.sparse_index import fast
+        from ._omlx.shims import sparse_index_fast as fast
 
         if not fast.is_native_available() or not fast.has_symbol(
             "qsa_topk_indices"
@@ -901,7 +901,7 @@ def _native_sparse_gqa_attention(
     if queries.shape[2] < _NATIVE_MAIN_MIN_ROWS:
         return None
     try:
-        from omlx.custom_kernels.attention import fast
+        from ._omlx.shims import attention_fast as fast
 
         if not fast.is_native_available() or not fast.has_symbol(
             "sparse_gqa_attention"
@@ -1004,7 +1004,7 @@ def _decode_qsa_sdpa(
     """
 
     try:
-        from omlx.custom_kernels.attention import fast
+        from ._omlx.shims import attention_fast as fast
 
         extension = getattr(fast, "_ext", None)
         supported = getattr(extension, "sdpa_decode_supported", None)
@@ -1228,7 +1228,7 @@ def contiguous_causal_gathered_qsa(
             and not _NATIVE_QSA_MAIN_DISABLED
         ):
             try:
-                from omlx.custom_kernels.attention import fast
+                from ._omlx.shims import attention_fast as fast
 
                 if fast.is_native_available() and fast.has_symbol(
                     "sparse_gqa_attention"

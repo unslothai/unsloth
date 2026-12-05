@@ -150,3 +150,30 @@ dense attention rows (`hc_fused.py`, `attn_fused.py`, `hc_projection.py`), gathe
 M5 tensor-unit (NAX) prefill kernels (`qsa_nax.py`, `hc_prefill_nax.py`), compiled hyper-connection decode, the
 packed device-side n-gram (PLE) table, and the Lightning MTP head (`Qwen4ExpMTPModule`). Every kernel runs only where
 oMLX's own checks allow it (Metal device, GPU class, NAX detection) and falls back to plain MLX ops per call.
+
+### Local patch
+
+oMLX's package imports its server (`omlx.*`). Those imports are rewritten onto `omlx_qwen4_exp/_omlx/`, in
+`omlx_qwen4_exp/__init__.py`, `omlx_qwen4_exp/hc_fused.py`, `omlx_qwen4_exp/language.py`, `omlx_qwen4_exp/qsa_fast.py`,
+`omlx_qwen4_exp/qsa_nax.py`, `omlx_qwen4_exp/qwen4_exp.py` and `omlx_qwen4_exp/_omlx/kv_roll.py`; nothing else in them
+changes. `_omlx/shims.py` (Unsloth's, listed under `local_files` in the manifest) holds what the package needs from
+the rest of oMLX: the model-type check, the gathered-prefill route and text-mRoPE check, the KV capacity ladder, the
+pure-Python NAX probe and the MTP checkpoint-prefix scan, copied from oMLX, and stubs for what only oMLX's server
+has. oMLX's batch scheduler hooks (`install_capacity_methods`), MTP host (`prompt_priming`, draft depth, the row-exact
+verify flag) and compiled kernel extension (`omlx.custom_kernels.{attention,sparse_index}`, a C++/nanobind build) are
+reported absent; every call site already checks for them and takes its pure-MLX path, as in an oMLX install without
+the extension. oMLX's SSD-backed PLE offload stays in `language.py` but Studio always selects resident PLE.
+
+### How it is imported
+
+Only through `core/inference/mlx_qwen4_moe.py`, which loads `omlx_qwen4_exp/__init__.py` by file path as
+`mlx_vlm.models.qwen4_exp` (its files import mlx-vlm relatively, as oMLX's copy does), keeps mlx-vlm's own package
+aside for `UNSLOTH_MLX_QWEN4_FUSED=0`, and never goes through `sys.path`. Imported as a top-level `omlx_qwen4_exp`
+(the vendor directory is on `sys.path` for truststore) its relative mlx-vlm imports fail, so it cannot load twice.
+
+### Updating
+
+Copy the same files from a newer oMLX commit, re-apply the import rewrite, add any new `omlx.*` symbol to
+`_omlx/shims.py` (or copy the module into `_omlx/` when it is self-contained), and update the hashes and
+`upstream_commit` in `omlx_qwen4_exp_manifest.json`. `tests/test_vendored_truststore.py` checks the manifest and
+`tests/test_mlx_qwen4_fused.py` that no `omlx.*` import is left and that logits still match mlx-vlm's qwen4_exp.

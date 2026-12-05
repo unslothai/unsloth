@@ -3,7 +3,7 @@
 import mlx.core as mx
 from mlx_lm.models.cache import dynamic_roll
 
-from omlx.custom_kernels.attention import fast as _attention_fast
+from .shims import attention_fast as _attention_fast
 
 _NATIVE_ROLL_MAX_SHIFT = 16
 

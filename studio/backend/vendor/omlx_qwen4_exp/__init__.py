@@ -1,4 +1,4 @@
-from omlx.model_settings import QWEN4_EXP_MODEL_TYPES
+from ._omlx.shims import QWEN4_EXP_MODEL_TYPES
 
 from ..base import install_auto_processor_patch
 from ..qwen3_vl.processing_qwen3_vl import Qwen3VLProcessor

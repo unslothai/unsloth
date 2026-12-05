@@ -34,7 +34,7 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx_vlm.speculative.ops.linear import _target_verify_linear
 
-from omlx.patches.module_cache import cached_per_module, stacked_weights
+from ._omlx.module_cache import cached_per_module, stacked_weights
 
 from . import hc_prefill_nax
 from .hc_projection import _HEADER
@@ -1100,7 +1100,7 @@ def _nax_available() -> bool:
     global _NAX_AVAILABLE
     if _NAX_AVAILABLE is None:
         try:
-            from omlx.custom_kernels.nax import is_nax_available
+            from ._omlx.shims import is_nax_available
 
             _NAX_AVAILABLE = bool(is_nax_available())
         except Exception:  # noqa: BLE001 - no tensor units: keep MLX's kernels

@@ -4,7 +4,7 @@ import re
 import mlx.core as mx
 import mlx.nn as nn
 
-from omlx.patches.mlx_vlm_mtp.qwen38_fp8 import dequantize_fp8_weights
+from ._omlx.qwen38_fp8 import dequantize_fp8_weights
 
 from ..qwen3_5 import Model as Qwen3_5Model
 from ..qwen3_5.qwen3_5 import sanitize_key

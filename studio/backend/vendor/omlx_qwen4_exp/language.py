@@ -23,19 +23,19 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
-from omlx.memory_monitor import qwen4_gathered_prefill_route
-from omlx.memory_monitor import (
+from ._omlx.shims import qwen4_gathered_prefill_route
+from ._omlx.shims import (
     qwen4_text_mrope_broadcast as _broadcast_text_mrope_position_ids,
 )
 
-from omlx.patches.mlx_vlm_qwen4_exp_compat.ple_load_resources import register_ple_resource
-from omlx.patches.kv_roll import _roll_logical_prefix
-from omlx.patches.vlm_batch_kv_capacity import _ladder_capacity
-from omlx.patches import row_exact_gemv, row_exact_qmv
-from omlx.patches.module_cache import stacked_weights
-from omlx.patches.qwen35_verify_qmm import is_row_exact_armed
+from ._omlx.ple_load_resources import register_ple_resource
+from ._omlx.kv_roll import _roll_logical_prefix
+from ._omlx.shims import _ladder_capacity
+from ._omlx import row_exact_gemv, row_exact_qmv
+from ._omlx.module_cache import stacked_weights
+from ._omlx.shims import is_row_exact_armed
 
-from omlx.patches.vlm_batch_kv_capacity import install_capacity_methods
+from ._omlx.shims import install_capacity_methods
 
 from .cache import BatchKVCache, KVCache, QuantizedKVCache, dynamic_roll
 from mlx_vlm.models.cache import ArraysCache
@@ -143,7 +143,7 @@ def configure_mtp_runtime(
 
     checkpoint_prefix = None
     if enabled:
-        from omlx.utils.model_loading import _checkpoint_qwen4_mtp_weight_prefix
+        from ._omlx.shims import _checkpoint_qwen4_mtp_weight_prefix
 
         checkpoint_prefix = _checkpoint_qwen4_mtp_weight_prefix(model_path)
 
@@ -4987,7 +4987,7 @@ class Qwen4ExpModel(nn.Module):
             host_ref = getattr(self, "_omlx_mtp_prime_host", None)
             host = host_ref() if host_ref is not None else None
             if host is not None:
-                from omlx.patches.mlx_lm_mtp import prompt_priming
+                from ._omlx.shims import prompt_priming
 
                 if prompt_priming.capture_eligible(host, cache):
                     prompt_priming.maybe_capture(
@@ -5181,7 +5181,7 @@ class LanguageModel(Qwen3_5LanguageModel):
         self._enable_mtp_decode_markers()
 
     def _enable_mtp_decode_markers(self) -> None:
-        from omlx.patches.mlx_lm_mtp import get_mtp_depth, is_mtp_depth_fixed
+        from ._omlx.shims import get_mtp_depth, is_mtp_depth_fixed
 
         self._omlx_mtp_decode_enabled = True
         self._omlx_mtp_chain = True
