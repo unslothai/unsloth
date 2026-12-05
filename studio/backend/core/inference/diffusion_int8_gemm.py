@@ -1512,7 +1512,17 @@ def _cutlass_plan(
                     today = None  # cuBLAS lower bound
                 else:
                     today = lambda a, w_, x_, s_, b_: cut.reference(a, w_, x_, s_, b_, act)  # noqa: E731
-                r = cut.race(index, w, wsr, br, xs_dt, today, m)
+                # a quick unit that gave way to a render keeps the points it finished (``defer.eager``)
+                part = (
+                    _CUT_PARTIAL.setdefault((_CUT_CKEY.get(index), index, key), {})
+                    if cut.quick_on()
+                    else None
+                )
+                r = part.get(m) if part is not None else None
+                if r is None:
+                    r = cut.race(index, w, wsr, br, xs_dt, today, m)
+                    if part is not None:
+                        part[m] = r
                 if cut.mode() == "force" and r.get("us"):
                     r["tile"] = min(
                         (t for t in r["us"] if t.isdigit()), key = lambda t: r["us"][t], default = None
@@ -1525,6 +1535,7 @@ def _cutlass_plan(
                     # hand the race's ~1-2 GB of operands / outputs back before the next shape or the first forward
                     torch.cuda.synchronize(dev)
                     torch.cuda.empty_cache()
+            _CUT_PARTIAL.pop((_CUT_CKEY.get(index), index, key), None)
             cached[skey] = {str(m): (_CUT_SKIPPED if m in skipped else v) for m, v in entry.items()}
             if wait_huge:
                 entry[cut._RACE_M_HUGE] = (
@@ -1554,6 +1565,8 @@ def _cutlass_plan(
     return plan
 
 
+# (race cache key, card, shape key) -> {race M: race result} of a quick unit that gave way to a render
+_CUT_PARTIAL: dict = {}
 # disk-cache value for a race point skipped for lack of free memory: a later load races that point again
 _CUT_SKIPPED = "skipped"
 _CUT_UNSEEN = "unseen"
@@ -1761,8 +1774,8 @@ def _plan_or_defer(
             after = partial(_defer_after_then_step, index, owner, logger),
             owner = owner,
         )
-        # quick races (``cut.quick_scope``): a render's end races more of them within ``defer.quota_seconds``
-        defer.extend_quota(index, owner)
+        # quick, resumable races between renders: no render waits on them (``defer.eager``)
+        defer.eager(index, owner)
         if logger is not None:
             logger.info(
                 "diffusion.int8_gemm: CUTLASS race of %d weight shape(s) on cuda:%d runs after the first image; "

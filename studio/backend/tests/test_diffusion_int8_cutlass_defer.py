@@ -48,8 +48,8 @@ def _clean(monkeypatch):
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "0")
-    # one shape per render end (the schedule these tests pin); the time budget: test_diffusion_int8_cutlass_quick_race.py
-    monkeypatch.setenv(defer.QUOTA_S_ENV, "0")
+    # the quota schedule these tests pin (an image load's eager race: test_diffusion_int8_cutlass_quick_race.py)
+    monkeypatch.setenv(cut.QUICK_RACE_ENV, "0")
     for d in _DICTS:
         d.clear()
     defer._reset_for_tests()
