@@ -877,6 +877,10 @@ def test_batching_race_keeps_serial_on_a_drooping_card(tau, monkeypatch):
 # per-arch on / off list lives in one of these; a new one, or a card added to / dropped from one, fails until it is
 # listed here with its measurement.
 CAPABILITY_TABLES = {
+    "diffusion_precision_race.py:_ADVISORY_CAPS": (
+        [(8, 0)],
+        "precision race verdict shown, never applied: Colab refused every A100 run, so sm80 keeps today's Auto pick (#20845)",
+    ),
     "video_batch.py:WAN_AUTO_CAPABILITIES": (
         [(8, 0)],
         "Wan 2.2 TI2V-5B Low VRAM batched on Auto: A100 1.54x by 2, 1.71x by 4, byte-identical to solo; L4 1.01-1.04x and batched clips drift from solo, so serial (#20249)",

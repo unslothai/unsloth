@@ -622,6 +622,10 @@ from .diffusion_nvfp4_install import nvfp4_backend_fields as _nvfp4_backend_fiel
 from .diffusion_transformer_quant import (
     TQ_AUTO,
     auto_bf16_when_resident_cap_reason,
+    measured_auto_reason,
+    measured_keeps_bf16_reason,
+    measured_verdict_applies,
+    turing_measured_fp16_reason,
     auto_bf16_when_resident_reason,
     TQ_NVFP4,
     TQ_INT8,
@@ -4912,9 +4916,13 @@ def _auto_keeps_bf16_reason(
         return None
     measured = auto_bf16_when_resident_reason(getattr(fam, "name", None))
     if measured is None:
-        measured = auto_bf16_when_resident_cap_reason(
-            getattr(fam, "name", None), _auto_bf16_capability(target)
-        )
+        family = getattr(fam, "name", None)
+        if target is not None and measured_verdict_applies(target, family):
+            raced = measured_keeps_bf16_reason(target, family)
+            if raced is None:
+                return None
+            return f"'{family}': {raced}; the bf16 weights fit on this GPU as they are"
+        measured = auto_bf16_when_resident_cap_reason(family, _auto_bf16_capability(target))
     if measured is None:
         return None
     if measured == SMALL_DIT_BF16_WHEN_RESIDENT and small_dit_rule_excludes(base):
@@ -5234,6 +5242,58 @@ def _image_cast_candidates(
     except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
         logger.warning("diffusion.cast_cache: skipped (%s)", exc)
         return []
+
+
+def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
+    try:
+        entry = resolved.get("transformer_quant") if isinstance(resolved, dict) else None
+        if not isinstance(entry, dict) or entry.get("source") != "auto":
+            return
+        from .diffusion_precision_race import resolved_entry
+        from .diffusion_transformer_quant import _smoke_cache_device_key
+
+        family = getattr(fam, "name", None)
+        card = _smoke_cache_device_key(
+            str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
+        )
+        measured = resolved_entry(card, family)
+        if measured is None:
+            return
+        entry["measured"] = measured
+        value = str(entry.get("value") or "").strip().lower()
+        why = measured_auto_reason(target, family) or turing_measured_fp16_reason(target, family)
+        kept_dense = value in ("", "off", "none", "bf16", "fp16")
+        matches = bool(why) and (
+            (why.startswith("fp8 picked") and value == "fp8")
+            or (not why.startswith("fp8 picked") and kept_dense)
+        )
+        reason = str(entry.get("reason") or "")
+        if matches and why not in reason:
+            entry["reason"] = f"{reason}; {why}" if reason else why
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _live_precision_race_entry(entry: dict, state: Any) -> dict:
+    try:
+        if entry.get("source") != "auto":
+            return entry
+        race_mod = sys.modules.get(f"{__package__}.diffusion_precision_race")
+        if race_mod is None:
+            return entry
+        from .diffusion_transformer_quant import _smoke_cache_device_key
+
+        ordinal = getattr(state, "placed_ordinal", None)
+        if ordinal is None:
+            ordinal = getattr(state, "gpu_ordinal", None)
+        live = race_mod.resolved_entry(
+            _smoke_cache_device_key("cuda", ordinal), getattr(state.family, "name", None)
+        )
+        if live is None or live == entry.get("measured"):
+            return entry
+        return {**entry, "measured": live}
+    except Exception:  # noqa: BLE001
+        return entry
 
 
 def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
@@ -7603,6 +7663,8 @@ class DiffusionBackend:
                     ).items()
                     if c not in replaced
                 }
+            # Must run before the scheme is planned: it reads the measured verdict.
+            self._settle_precision_race(fam, base, kind, kwargs)
             pipeline_planned = self._pipeline_planned_denoiser_scheme(
                 fam,
                 base = base,
@@ -7914,8 +7976,11 @@ class DiffusionBackend:
                 _prefetch_and_load(False)
             with self._load_cancel_lock:
                 # Only clear the marker if this load is still current (a superseder has its own token).
-                if self._load_token == token:
+                current = self._load_token == token
+                if current:
                     self._loading = None
+            if current:
+                self._queue_precision_race(fam, base, kind, kwargs)
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
             if self._load_token != token:
@@ -8446,6 +8511,74 @@ class DiffusionBackend:
             logger.warning("diffusion.te_prequant_plan_failed: %s", exc)
             return {}
 
+    def _precision_race_target(self, fam: Any, base: Optional[str], kind: str, kwargs: dict) -> Any:
+        from .diffusion_precision_race import race_enabled
+
+        if fam is None or kind != "pipeline" or not race_enabled():
+            return None
+        raw = kwargs.get("transformer_quant")
+        speed = kwargs.get("speed_mode")
+        if (
+            not (raw is None or str(raw).strip().lower() in ("", "auto"))
+            or (speed is not None and str(speed).strip().lower() == SPEED_OFF)
+            or getattr(fam, "denoiser_attr", "transformer") != "transformer"
+            or not getattr(fam, "transformer_class", None)
+            or _has_active_lora(kwargs.get("loras"))
+        ):
+            return None
+        import diffusers
+
+        target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+        return target, _family_model_class(diffusers, fam.transformer_class)
+
+    def _settle_precision_race(
+        self, fam: Any, base: Optional[str], kind: str, kwargs: dict
+    ) -> None:
+        try:
+            from .diffusion_precision_race import _clear_family, prepare_for_load, yield_now
+            yield_now()
+            with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+                found = self._precision_race_target(fam, base, kind, kwargs)
+                if found is None:
+                    # Every card: an unpinned load may land on another ordinal.
+                    if fam is not None:
+                        _clear_family(getattr(fam, "name", None))
+                    return
+                target, transformer_cls = found
+                prepare_for_load(
+                    fam,
+                    target,
+                    base,
+                    transformer_cls,
+                    hf_token = kwargs.get("hf_token"),
+                    fast_accum = kwargs.get("transformer_quant_fast_accum"),
+                    speed_mode = kwargs.get("speed_mode"),
+                    logger = logger,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("diffusion.precision_race: not settled (%r)", exc)
+
+    def _queue_precision_race(self, fam: Any, base: Optional[str], kind: str, kwargs: dict) -> None:
+        try:
+            from .diffusion_precision_race import queue_after_load
+            with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+                found = self._precision_race_target(fam, base, kind, kwargs)
+                if found is None:
+                    return
+                target, transformer_cls = found
+                queue_after_load(
+                    fam,
+                    target,
+                    base,
+                    transformer_cls,
+                    hf_token = kwargs.get("hf_token"),
+                    fast_accum = kwargs.get("transformer_quant_fast_accum"),
+                    speed_mode = kwargs.get("speed_mode"),
+                    logger = logger,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("diffusion.precision_race: not queued (%r)", exc)
+
     @_plans_at_requested_speed
     def _pipeline_planned_denoiser_scheme(
         self,
@@ -8827,6 +8960,14 @@ class DiffusionBackend:
                     has_lora = _has_active_lora(kwargs.get("loras")),
                     base = kwargs.get("base_repo"),
                     cache_dir = hub_cache_dir(),
+                    dense_resident = lambda: self._turing_fp16_resident(
+                        target,
+                        fam,
+                        kwargs.get("base_repo") or "",
+                        kwargs.get("memory_mode"),
+                        bool(kwargs.get("cpu_offload")),
+                        repo_id = kwargs.get("repo_id"),
+                    ),
                 )
                 if native_scheme is None or kwargs.get("transformer_prequant_path"):
                     return None
@@ -11103,7 +11244,13 @@ class DiffusionBackend:
                 )
                 # Turing AUTO int8: same build as an int8 request; offloading modes were not measured, keep fp16.
                 turing_auto_int8 = (
-                    turing_auto_int8_reason(target, getattr(fam, "name", None))
+                    turing_auto_int8_reason(
+                        target,
+                        getattr(fam, "name", None),
+                        dense_resident = lambda: self._turing_fp16_resident(
+                            target, fam, base, memory_mode, cpu_offload, repo_id = repo_id
+                        ),
+                    )
                     if transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
@@ -14400,6 +14547,7 @@ class DiffusionBackend:
                     )
                     int8_annotate_resolved(resolved, int8_policy, pipe)
                     annotate_attention_resolved(resolved, pipe)
+                    _annotate_precision_race(resolved, target, fam)
                     if transformer_quant_artifact is not None:
                         # Beside ``source``, never in it: the frontend branches on "auto"/"explicit".
                         resolved["transformer_quant"]["artifact"] = transformer_quant_artifact
@@ -15649,6 +15797,30 @@ class DiffusionBackend:
         check_cancelled()
         pipe.to(device)
         return pipe
+
+    def _turing_fp16_resident(
+        self,
+        target: Any,
+        fam: Any,
+        base: str,
+        memory_mode: Optional[str],
+        cpu_offload: bool,
+        *,
+        repo_id: Optional[str] = None,
+    ) -> bool:
+        """The dense fp16 build plans resident on the whole card (fp16 prices like the bf16 table)."""
+        memory = snapshot_device_memory(target)
+        plan = self._bf16_table_plan(
+            target,
+            fam,
+            base or repo_id or "",
+            memory_mode,
+            cpu_offload,
+            kind = "pipeline",
+            repo_id = repo_id,
+            device_memory_override = replace(memory, free_mib = memory.total_mib),
+        )
+        return plan is not None and _plan_proves_resident(plan)
 
     def _bf16_table_plan(
         self,
@@ -17868,6 +18040,9 @@ class DiffusionBackend:
 
         from PIL import Image
 
+        race_mod = sys.modules.get(f"{__package__}.diffusion_precision_race")
+        if race_mod is not None:
+            race_mod.yield_now()
         # Per-generation cancel Event that unload()/a superseding load set (under _lock) to abort just this denoise.
         cancel = _hires_pass.cancel if _hires_pass is not None else threading.Event()
         from core.inference.generation_ticket import bind_generation_cancel
@@ -20275,6 +20450,12 @@ class DiffusionBackend:
                 int8_gemm_mod.cancel_deferred_race()
             except Exception:  # noqa: BLE001 - teardown is best effort
                 pass
+        race_mod = sys.modules.get(f"{__package__}.diffusion_precision_race")
+        if race_mod is not None:
+            try:
+                race_mod.cancel_idle(timeout = 0)
+            except Exception:  # noqa: BLE001
+                pass
         fold_race = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
         if fold_race is not None:
             try:
@@ -20420,8 +20601,11 @@ class DiffusionBackend:
             )
             if live is not resolved["attention_backend"]:
                 resolved = {**resolved, "attention_backend": live}
+        if isinstance(resolved, dict) and isinstance(resolved.get("transformer_quant"), dict):
+            live_tq = _live_precision_race_entry(resolved["transformer_quant"], state)
+            if live_tq is not resolved["transformer_quant"]:
+                resolved = {**resolved, "transformer_quant": live_tq}
         if isinstance(resolved, dict):
-            # read live: an auto load follows the env switch at fold time, as the fold itself does
             resolved = {
                 **resolved,
                 "lora_fuse": lora_fuse_resolved_entry(getattr(state, "lora_fuse", None)),
