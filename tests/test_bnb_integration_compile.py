@@ -707,3 +707,26 @@ def test_decode_forward_ad_keeps_the_tangent(nf4_kernels, monkeypatch, rows, sup
             assert dy is not None
             rel = ((dy.float() - expected).norm() / expected.norm()).item()
     assert rel < 1e-2, rel
+
+
+def test_compiled_nf4_prefill_forward_ad_keeps_the_base_tangent(nf4_kernels):
+    # The opaque NF4 matmul has no forward-mode rule: under forward AD the compiled prefill keeps the base tangent.
+    import torch.autograd.forward_ad as fwAD
+
+    _, block = _lora_block(dtype = CDTYPE)
+    proj = block.o_proj
+    x = torch.randn(2, 3, 256, dtype = CDTYPE, device = DEVICE)
+    dx = torch.randn_like(x)
+
+    def tangent_of(primal, direction):
+        y = U.fast_linear_forward(proj, fwAD.make_dual(primal, direction))
+        return fwAD.unpack_dual(y).tangent
+
+    with torch.no_grad():
+        expected = proj(dx).float()  # bias-free: the JVP is the layer applied to the direction
+        torch._dynamo.reset()
+        compiled = torch.compile(tangent_of, fullgraph = True, backend = "aot_eager")
+        with fwAD.dual_level():
+            tangent = compiled(x, dx)
+    rel = ((tangent.float() - expected).norm() / expected.norm()).item()
+    assert rel < 2e-2, rel
