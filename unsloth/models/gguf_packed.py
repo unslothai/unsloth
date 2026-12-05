@@ -831,6 +831,12 @@ class UnslothGGUFLinear(nn.Linear):
             _set_type_tag(self)
         return result
 
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        # deepcopy / unpickle copy the int8 markers: drop_gguf_int8_codes must still see this copy.
+        if "_unsloth_gguf_int8_ok" in state or "_unsloth_gguf_int8_codes" in state:
+            _GGUF_INT8_MARKED.add(self)
+
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
         codes = self.__dict__.get("_unsloth_gguf_int8_codes")
         before = self._parameters.get("weight_packed")

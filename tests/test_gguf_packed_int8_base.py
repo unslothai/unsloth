@@ -565,7 +565,7 @@ def test_inference_mode_reload_requantizes(fake):
 def test_for_inference_scans_only_while_codes_exist(monkeypatch, fake):
     import weakref
 
-    monkeypatch.setattr(gp, "_GGUF_INT8_MARKED", weakref.WeakSet())  # layers left by other tests
+    monkeypatch.setattr(gp, "_GGUF_INT8_MARKED", weakref.WeakSet(), raising = False)
     m = _packed_linear()
     m.mxfp4_quant_state()._codes()
     model = nn.ModuleList([_Lora(m)])
@@ -582,3 +582,21 @@ def test_for_inference_scans_only_while_codes_exist(monkeypatch, fake):
     again = _Counting([_Lora(m)])
     gp.drop_gguf_int8_codes(again)
     assert _Counting.scans == 0
+
+
+def test_a_deep_copy_still_drops_its_codes(monkeypatch, fake):
+    import copy
+    import gc
+    import weakref
+
+    monkeypatch.setattr(gp, "_GGUF_INT8_MARKED", weakref.WeakSet(), raising = False)
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    clone = copy.deepcopy(model)
+    del model, m
+    gc.collect()
+    gp.drop_gguf_int8_codes(clone)
+    assert not {"_unsloth_gguf_int8_codes", "_unsloth_gguf_int8_ok"} & set(
+        clone[0].base_layer.__dict__
+    )
