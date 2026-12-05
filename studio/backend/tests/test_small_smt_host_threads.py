@@ -32,10 +32,13 @@ def _host(
     fake = types.ModuleType("psutil")
     fake.cpu_count = lambda logical = True: n_logical if logical else physical
     monkeypatch.setitem(sys.modules, "psutil", fake)
-    if hasattr(llama_cpp.os, "sched_getaffinity"):
-        monkeypatch.setattr(
-            llama_cpp.os, "sched_getaffinity", lambda _pid: set(range(affinity or n_logical))
-        )
+    # raising=False: Windows / macOS lack the API, and the helper checks it with hasattr.
+    monkeypatch.setattr(
+        llama_cpp.os,
+        "sched_getaffinity",
+        lambda _pid: set(range(affinity or n_logical)),
+        raising = False,
+    )
 
 
 @pytest.mark.parametrize(
