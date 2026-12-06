@@ -6172,6 +6172,7 @@ class SdCppDiffusionBackend:
                         if not (
                             is_ggml_unsupported_op_abort(str(exc))
                             and "--clip-on-cpu" not in state.offload_flags
+                            and state.device != "cpu"
                             and not cancel.is_set()
                             and sd_cpp_args_mod.latch_metal_te_on_cpu()
                         ):

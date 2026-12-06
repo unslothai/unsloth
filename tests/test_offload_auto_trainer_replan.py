@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 NAMES = (
     "_training_reserve_bytes",
+    "_gguf_planner_view",
     "_auto_block_swap_indices",
     "install_block_swap",
     "auto_plan_depth",
@@ -145,12 +146,23 @@ class _Layers(list):
     pass
 
 
+class _Layer:
+    """A decoder layer: like nn.Module, `modules()` yields itself and its submodules (one GGUF base here)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.base = types.SimpleNamespace()
+
+    def modules(self):
+        return [self, self.base]
+
+
 class _Model:
     config = None
     max_seq_length = 2048
 
     def __init__(self, n = 8):
-        self.layers = _Layers(types.SimpleNamespace(name = f"L{i}") for i in range(n))
+        self.layers = _Layers(_Layer(f"L{i}") for i in range(n))
 
     def parameters(self):
         return []
@@ -456,3 +468,22 @@ def test_an_installed_swap_moves_merged_qat_masters_to_follow_it(monkeypatch):
     seen.clear()
     ns["install_block_swap"](_Model(), 0)
     assert seen == []
+
+
+def test_swapped_layers_drop_their_gguf_int8_codes():
+    # Swapped weights leave the GPU between uses, so their int8 codes must go; layers that stay keep theirs.
+    ns, state = _load(free = 10 * GIB)
+    model = _Model()
+    for layer in model.layers:
+        layer.base.__dict__.update(_unsloth_gguf_int8_ok = True, _unsloth_gguf_int8_codes = object())
+    ns["install_block_swap"](model, 2)
+    swapped = set(model._unsloth_block_swap.indices)
+    assert swapped and len(swapped) < len(model.layers)
+    for i, layer in enumerate(model.layers):
+        base = layer.base.__dict__
+        if i in swapped:
+            assert (
+                base["_unsloth_gguf_int8_ok"] is False and "_unsloth_gguf_int8_codes" not in base
+            ), i
+        else:
+            assert base["_unsloth_gguf_int8_ok"] is True and "_unsloth_gguf_int8_codes" in base, i
