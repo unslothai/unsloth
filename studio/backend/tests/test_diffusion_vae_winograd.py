@@ -762,7 +762,7 @@ def test_compiling_never_enters_the_dispatcher(monkeypatch):
 def test_warm_compiles_the_bias_variant_too(monkeypatch, wino):
     seen = []
     monkeypatch.setattr(
-        wino, "conv3d", lambda x, w, s, bias = None, budget = None: seen.append(bias is not None)
+        wino, "conv3d", lambda x, w, s, bias = None, **_: seen.append(bias is not None)
     )
     monkeypatch.setattr(wino, "_index", lambda d: 0)
     wino.warm(torch.device("cpu"), torch.bfloat16)
@@ -1043,7 +1043,7 @@ def _stored_all(
             f = tmp_path / f"{name}.json"
             f.write_text("{}")
             files.append(str(f))
-        table[wino._warm_key(torch.bfloat16)] = {"files": files}
+        table[wino._warm_key(torch.bfloat16)] = {"files": files, "triton": wino._triton_setup()}
     store = _Store(table)
     monkeypatch.setattr(wino, "_store", lambda: store)
     return vae, convs, store
@@ -1131,7 +1131,10 @@ def test_a_warm_up_records_its_cache_files_for_the_next_process(monkeypatch, win
     mod = types.SimpleNamespace(**{name: fn for name in wino._KERNEL_NAMES})
     monkeypatch.setattr(wino, "kernels", lambda: mod)
     wino.run_idle_job(wino._JOB[0])
-    assert store.table[wino._warm_key(torch.bfloat16)] == {"files": [str(cached)]}
+    assert store.table[wino._warm_key(torch.bfloat16)] == {
+        "files": [str(cached)],
+        "triton": wino._triton_setup(),
+    }
     wino.reset()
     monkeypatch.setattr(wino, "_store", lambda: store)
     assert wino.bind_at_load(vae, start = False)["warm"] == "now: kernels cached"
@@ -1191,3 +1194,65 @@ def test_a_cancelled_cached_warm_never_runs(monkeypatch, wino, tmp_path):
     warms = _fake_warm(monkeypatch, wino)
     wino.run_idle_job(job)
     assert warms == [] and job.cancelled
+
+
+def test_an_oom_in_the_cached_warm_retries_at_idle(monkeypatch, wino, tmp_path):
+    vae, convs, store = _stored_all(wino, monkeypatch, tmp_path)
+    wino.bind_at_load(vae, start = False)
+    waits = []
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: waits.append(job) or True)
+    calls = []
+
+    def warm(device, dtype):
+        calls.append(len(waits))
+        if len(calls) == 1:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        wino._WARM.add((0, "bfloat16"))
+
+    monkeypatch.setattr(wino, "warm", warm)
+    wino.run_idle_job(wino._JOB[0])
+    assert calls == [0, 1] and wino._WARM and wino.report()["skipped"] == 1
+
+
+@pytest.mark.parametrize(
+    "env", [{"TRITON_CACHE_DIR": "/elsewhere"}, {"TRITON_ALWAYS_COMPILE": "1"}]
+)
+def test_another_triton_cache_setup_keeps_the_idle_wait(monkeypatch, wino, tmp_path, env):
+    vae, convs, store = _stored_all(wino, monkeypatch, tmp_path)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    out = wino.bind_at_load(vae, start = False)
+    assert out["queued"] and not out.get("warm") and not wino._JOB[0].fast
+
+
+def test_an_already_warm_card_queues_no_cached_warm(monkeypatch, wino, tmp_path):
+    vae, convs, store = _stored_all(wino, monkeypatch, tmp_path)
+    monkeypatch.setenv("UNSLOTH_VAE_WINOGRAD_CUDA", "1")
+    wino._WARM.add((0, "bfloat16"))
+    assert not wino.bind_at_load(vae, start = False).get("warm")
+
+
+def test_warm_leaves_the_process_wide_accumulation_flag_alone(monkeypatch, wino):
+    seen = []
+    monkeypatch.setattr(
+        wino, "conv3d", lambda x, w, s, bias = None, **k: seen.append(k.get("fp32_accum", True))
+    )
+    monkeypatch.setattr(wino, "_index", lambda d: 0)
+    wino.warm(torch.device("cpu"), torch.bfloat16)
+    assert seen == [False, False]
+
+
+def test_recorded_files_are_this_cards_with_their_group_manifests(monkeypatch, wino, tmp_path):
+    def compiled(name):
+        return types.SimpleNamespace(metadata_group = {name: str(tmp_path / name)})
+
+    fn = types.SimpleNamespace(
+        device_caches = {
+            0: ({"a": compiled("k0.json")}, {}, None, None, None),
+            1: ({"b": compiled("k1.json")}, {}, None, None, None),
+        }
+    )
+    monkeypatch.setattr(
+        wino, "kernels", lambda: types.SimpleNamespace(**{n: fn for n in wino._KERNEL_NAMES})
+    )
+    assert wino._kernel_files(1) == [str(tmp_path / "__grp__k1.json"), str(tmp_path / "k1.json")]

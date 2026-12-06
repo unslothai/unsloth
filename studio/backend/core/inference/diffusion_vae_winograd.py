@@ -240,6 +240,7 @@ def conv3d(
     scale: Any,
     bias: Any = None,
     budget: Optional[int] = None,
+    fp32_accum: bool = True,
 ) -> Any:
     """``F.conv3d(x, weight, bias, 1, (0, 1, 1))`` for a channels-last 3x3x3 conv, batch 1 (see :func:`eligible`)."""
     mod = kernels()
@@ -247,7 +248,9 @@ def conv3d(
         raise RuntimeError("Winograd kernels unavailable: " + str(_STATE["import_error"]))
     # Triton launches on the current device and stream: pin the operand's card. cuBLAS must accumulate in fp32 even
     # where a speed tier turned on fp16 accumulation process-wide (the products are scaled for an fp32 sum).
-    with _on_card(x), _fp32_accumulation():
+    import contextlib
+
+    with _on_card(x), _fp32_accumulation() if fp32_accum else contextlib.nullcontext():
         return _conv3d(mod, x, weight, scale, bias, budget)
 
 
@@ -847,7 +850,12 @@ def bind_at_load(
         )
         # Every verdict stored and the kernels already in the Triton cache (an earlier process warmed them): the
         # warm-up only loads them, so it runs now instead of waiting for an idle spell the first clip never leaves.
-        fast = not missing and (need_warm or mode() == "on") and _kernels_cached(card, dtype)
+        fast = (
+            not missing
+            and (_index(device), _dtype_name(dtype)) not in _WARM
+            and (need_warm or mode() == "on")
+            and _kernels_cached(card, dtype)
+        )
         if fast:
             out["warm"] = "now: kernels cached"
         if missing or need_warm or mode() == "on":
@@ -881,10 +889,10 @@ def warm(device: Any, dtype: Any) -> None:
             .to(dtype)
         )
         scale = weight_scale(w, 4.0)
-        conv3d(x, w, scale)
-        conv3d(
-            x, w, scale, w[:, 0, 0, 0, 0].contiguous()
-        )  # bias variant of unpack: a biased call never compiles
+        # No fp32 accumulation scope: its flag is process-wide and this runs beside renders; the output is discarded.
+        conv3d(x, w, scale, fp32_accum = False)
+        # bias variant of unpack: a biased call never compiles
+        conv3d(x, w, scale, w[:, 0, 0, 0, 0].contiguous(), fp32_accum = False)
     if stream is not None:
         stream.synchronize()
     _WARM.add((_index(device), _dtype_name(dtype)))
@@ -903,8 +911,18 @@ def _warm_key(dtype: Any) -> str:
     return f"warm|{_dtype_name(dtype)}"
 
 
-def _kernel_files() -> Optional[list]:
-    """Triton cache files of every kernel this process launched (None: a kernel never ran, or no file cache)."""
+def _triton_setup() -> dict:
+    """What decides a Triton cache hit beyond the sources: its cache dir and every TRITON_* setting."""
+    from .diffusion_vae_prebuild import _triton_cache_dir
+    return {
+        "cache_dir": _triton_cache_dir(),
+        "env": sorted([k, v] for k, v in os.environ.items() if k.startswith("TRITON_")),
+    }
+
+
+def _kernel_files(index: Optional[int] = None) -> Optional[list]:
+    """Triton cache files (with group manifests) of every kernel this process launched on card ``index`` (None: a
+    kernel never ran there, or no file cache)."""
     mod = kernels()
     if mod is None:
         return None
@@ -913,7 +931,7 @@ def _kernel_files() -> Optional[list]:
         fn = getattr(mod, name, None)
         caches = getattr(fn, "device_caches", None)
         tables = (
-            [entry[0] for entry in caches.values()]
+            [e[0] for d, e in list(caches.items()) if index is None or d == index]
             if caches is not None
             else list((getattr(fn, "cache", None) or {}).values())
         )
@@ -926,28 +944,42 @@ def _kernel_files() -> Optional[list]:
         if not found:
             return None
         files.update(found)
+        # Triton finds an entry through its __grp__ manifest
+        files.update(
+            os.path.join(os.path.dirname(f), "__grp__" + os.path.basename(f))
+            for f in found
+            if f.endswith(".json")
+        )
     return sorted(files)
 
 
 def _kernels_cached(card: str, dtype: Any) -> bool:
-    """An earlier process on this card / driver / Triton / sources warmed these kernels and their cache files are
-    still on disk, so a warm-up loads them and never compiles. Never raises."""
+    """An earlier process on this card / driver / Triton / sources and Triton cache setup warmed these kernels and
+    their cache files are still on disk, so a warm-up loads them and never compiles. Never raises."""
     try:
+        if os.environ.get("TRITON_ALWAYS_COMPILE", "0") not in ("", "0"):
+            return False
         rec = _store().get(card, _warm_key(dtype))
-        files = rec.get("files") if isinstance(rec, dict) else None
+        if not isinstance(rec, dict) or rec.get("triton") != _triton_setup():
+            return False
+        files = rec.get("files")
         return bool(files) and all(isinstance(f, str) and os.path.isfile(f) for f in files)
     except Exception:  # noqa: BLE001
         return False
 
 
-def _note_cached(card: str, dtype: Any) -> None:
+def _note_cached(
+    card: str,
+    dtype: Any,
+    device: Any = None,
+) -> None:
     """After a warm-up: record where Triton cached the kernels, for the next process. Never raises."""
     try:
         if _kernels_cached(card, dtype):
             return
-        files = _kernel_files()
+        files = _kernel_files(None if device is None else _index(device))
         if files and all(os.path.isfile(f) for f in files):
-            _store().put(card, _warm_key(dtype), {"files": files})
+            _store().put(card, _warm_key(dtype), {"files": files, "triton": _triton_setup()})
     except Exception:  # noqa: BLE001
         pass
 
@@ -1061,14 +1093,19 @@ def run_idle_job(job: _IdleJob) -> None:
                     _STATS["warm_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
                     _STATS["fast_warms"] += int(job.fast)
             except Exception as exc:  # noqa: BLE001 - kernels that cannot run: cuDNN for good
-                if _is_oom(exc):  # a full card, not a broken kernel: the next load retries
+                if _is_oom(
+                    exc
+                ):  # a full card, not a broken kernel: retry at idle, else the next load does
                     _STATS["skipped"] += 1
+                    if job.fast:
+                        job.fast = False
+                        continue
                     return
                 _STATE["failed"] = f"warm-up {type(exc).__name__}: {str(exc)[:160]}"
                 _STATS["errors"] += 1
                 return
             if key in _WARM:
-                _note_cached(job.card, job.dtype)
+                _note_cached(job.card, job.dtype, job.device)
         while job.left and not job.cancelled:
             if not _wait_idle(job):
                 return
