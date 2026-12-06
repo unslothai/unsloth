@@ -30036,19 +30036,23 @@ class LlamaCppBackend:
                             floor_ctx,
                         )
 
-                    def _host_input_bytes_now(weights: int) -> int:
+                    def _host_input_bytes_now(
+                        weights: int, on: Optional[Iterable[int]] = None
+                    ) -> int:
+                        # ``on``: the launch's devices (default all); an excluded APU does not count.
+                        _ids = [i for i, _f in gpus] if on is None else list(on)
                         if not (
-                            gpus
-                            and not _integrated_gpus
-                            and not _shared_gpu_ids
-                            and not _shared_pool_gpus
+                            _ids
+                            and _integrated_gpus.isdisjoint(_ids)
+                            and _shared_gpu_ids.isdisjoint(_ids)
+                            and _shared_pool_gpus.isdisjoint(_ids)
                             and not _metal_capable_host()
-                            and not self._amd_apu_wants_unified_memory([i for i, _f in gpus])
+                            and not self._amd_apu_wants_unified_memory(_ids)
                             and not set(
                                 LlamaCppBackend._INTEGRATED_CUDA_IDS.get(
                                     LlamaCppBackend._integrated_cuda_mask_key(), ()
                                 )
-                            ).intersection(i for i, _f in gpus)
+                            ).intersection(_ids)
                         ):
                             return 0
                         # A streamed table stays on the host whatever -ot says.
@@ -30073,7 +30077,9 @@ class LlamaCppBackend:
                                 )
                             if _inp_lazy == "auto" and self._lazy_auto_resolves_off(
                                 gpu_indices = (
-                                    gpu_indices
+                                    _ids
+                                    if on is not None
+                                    else gpu_indices
                                     if gpu_indices is not None or not gpu_ids
                                     else [int(i) for i in gpu_ids]
                                 ),
@@ -30659,6 +30665,25 @@ class LlamaCppBackend:
                             "in host memory; not charged to VRAM.",
                             _host_input_embd / (1024**3),
                         )
+                    # An APU in the pool charges the tables above; dGPU-only subsets do not.
+                    _discrete_host_input = (
+                        max(
+                            0,
+                            _host_input_bytes_now(
+                                model_size,
+                                on = [i for i, _f in gpus if i not in _integrated_gpus],
+                            )
+                            - _host_input_embd,
+                        )
+                        if _integrated_gpus
+                        else 0
+                    )
+                    if _discrete_host_input:
+                        logger.info(
+                            "GPU fit: %.2f GB of input embeddings and lookup tables stay in "
+                            "host memory on a placement without the unified-memory GPU.",
+                            _discrete_host_input / (1024**3),
+                        )
                     model_size_fit = (
                         model_size
                         - _host_input_embd
@@ -30682,8 +30707,8 @@ class LlamaCppBackend:
                             for i, _f in gpus
                             if i not in _integrated_gpus
                         ):
-                            return _shared_pool_mmproj
-                        return 0
+                            return _shared_pool_mmproj + _discrete_host_input
+                        return _discrete_host_input
 
                     # Unified-memory budget (0 off Apple Silicon) for the no-GPU Metal cap below.
                     _apple_budget_mib = self._apple_metal_memory_budget_bytes() // (1024 * 1024)
