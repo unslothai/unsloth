@@ -14,6 +14,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda
 import torch
 
 pytest.importorskip("triton")
@@ -96,7 +97,7 @@ def test_dequant_fallbacks(monkeypatch):
         assert a.dtype == b.dtype and (torch.equal(a, b) or (a.isnan() and b.isnan()))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA")
 def test_fused_dequant_matches_torchao_on_cuda(monkeypatch):
     pytest.importorskip("torchao.prototype.mx_formats.nvfp4_tensor")
     from torchao.prototype.mx_formats.utils import to_blocked
