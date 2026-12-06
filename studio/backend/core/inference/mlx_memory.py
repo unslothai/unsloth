@@ -611,13 +611,10 @@ def _weightless_class(base: type) -> type:
 
 
 def _weightless(model):
-    """``model`` with each floating matrix a zero-stride broadcast of one row (of one matrix for a stack), so a
-    forward that evaluates anyway (a Metal kernel's first-use check reads ``.item()``) holds activations, not a
-    random copy of the checkpoint: unquantized, Qwen4-35B's n-gram table and experts alone are about 107 GB.
-    Shapes, dtypes and ``nbytes`` stay those of the built model; integer buffers (n-gram moduli) keep their values.
-
-    Its embeddings leave the exact-type fast paths (the fused Qwen4 runtime's windowed n-gram gather reads
-    whole shards through ``memoryview`` and binds them contiguous) for MLX's own strided gather."""
+    """``model`` with each floating matrix a zero-stride broadcast of one row (one matrix per stack), so a forward
+    that evaluates anyway (a Metal kernel's first-use ``.item()``) holds activations, not a random checkpoint copy
+    (Qwen4-35B: ~107 GB). Shapes, dtypes, ``nbytes`` and integer buffers are kept. Embeddings change class so exact-type
+    fast paths (the fused n-gram gather reads shards through ``memoryview``) fall back to MLX's strided gather."""
     import mlx.core as mx
     import mlx.nn as nn
     from mlx.utils import tree_flatten, tree_unflatten
