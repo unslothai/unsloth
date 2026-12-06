@@ -176,3 +176,84 @@ def test_frozen_split_packed_gguf_experts(tmp_path, monkeypatch, fused_ok):
 
     assert len(sent()) == 12
     assert sent() == []
+
+
+def test_async_refit_leaves_quantized_split_moe_to_trl(fused_ok):
+    # LFM2-MoE splits its experts, so it has a checkpoint reverter; a 4-bit load must still go to TRL.
+    if not hasattr(transformers, "Lfm2MoeConfig"):
+        pytest.skip(reason = "transformers without LFM2-MoE")
+    model = _lfm2_moe()
+    if not any(n.endswith("experts.gate_up_proj") for n, _ in model.named_parameters()):
+        pytest.skip(reason = "transformers < 5 keeps per-expert modules: nothing to revert")
+    assert R._unsloth_vllm_checkpoint_reverter(model) is not None
+    model.is_loaded_in_4bit = True
+    trainer = types.SimpleNamespace(
+        _lora_sync = False,
+        accelerator = types.SimpleNamespace(state = None, device = None),
+        is_fsdp_enabled = False,
+        weight_transfer = types.SimpleNamespace(
+            _weight_update_info = {"names": [], "dtype_names": [], "shapes": []}
+        ),
+    )
+    rl._async_grpo_gguf_merged_sync(trainer, model)
+    assert not hasattr(trainer, "_streaming_iter")
+    assert trainer.weight_transfer._weight_update_info["names"] == []
+
+
+class _Engine:
+    def __init__(self):
+        self.calls = []
+
+    def load_weights(self, weights):
+        self.calls.append([n for n, _ in weights])
+
+
+def _colocate_generation(model):
+    class Generation:
+        def _iter_named_params(self):
+            for name, param in self.model.named_parameters():
+                yield name.removeprefix("base_model.model.").replace(".base_layer", ""), param
+
+    assert R._unsloth_vllm_patch_iter_named_params(Generation)
+    generation = Generation()
+    generation.model = model
+    generation.accelerator = types.SimpleNamespace(
+        state = types.SimpleNamespace(deepspeed_plugin = None, fsdp_plugin = None)
+    )
+    generation._dist = types.SimpleNamespace(is_fsdp = False)
+    generation.llm = None
+    return generation
+
+
+@pytest.mark.parametrize("use_peft", [True, False])
+def test_colocate_sync_skips_frozen_split_experts(tmp_path, monkeypatch, fused_ok, use_peft):
+    # VLLMGeneration (TRL >= 0.28) colocate path: split experts must be skipped after the first sync.
+    monkeypatch.delenv("UNSLOTH_VLLM_SYNC_FROZEN_WEIGHTS", raising = False)
+    model, _ = _built(_deepseek_v3, tmp_path)
+    for name, param in model.named_parameters():
+        param.requires_grad_(not use_peft and "q_b_proj" in name)
+    if use_peft:
+        torch.manual_seed(1)
+        model = peft.get_peft_model(
+            model,
+            peft.LoraConfig(
+                r = 4, lora_alpha = 8, target_modules = ["q_b_proj"], init_lora_weights = False
+            ),
+        )
+    generation, engine = _colocate_generation(model), _Engine()
+    expert = lambda: [n for call in engine.calls for n in call if ".mlp.experts." in n]
+    R._unsloth_vllm_sync_colocate(generation, engine)
+    assert len(expert()) == 12, expert()
+    assert any("q_b_proj" in n for call in engine.calls for n in call)
+    engine.calls.clear()
+    R._unsloth_vllm_sync_colocate(generation, engine)
+    assert expert() == []
+    assert any("q_b_proj" in n for call in engine.calls for n in call)
+    engine.calls.clear()
+    base = model.base_model.model if use_peft else model
+    with torch.no_grad():
+        base.model.layers[1].mlp.experts.down_proj.add_(1.0)
+    R._unsloth_vllm_sync_colocate(generation, engine)
+    assert sorted(expert()) == sorted(
+        f"model.layers.1.mlp.experts.{i}.down_proj.weight" for i in range(4)
+    )

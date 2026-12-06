@@ -5684,7 +5684,8 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
     if original is None or getattr(original, "_unsloth_out_of_place", False):
         return False
 
-    def _iter_named_params(self):
+    def _unsloth_iter_named_params_sources(self):
+        """(name, tensor, source parameter or None): split experts reach the frozen filter with their fused parameter."""
         if not _unsloth_vllm_generation_merges_out_of_place(self):
             if _unsloth_vllm_gguf_modules(getattr(self, "model", None) or torch.nn.Module()):
                 raise RuntimeError(
@@ -5696,23 +5697,31 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
                 return
             # Native FSDP2 is not TRL's FSDP (`_dist.is_fsdp` is False): TRL yields DTensors.
             pairs = (
-                (name, _unsloth_vllm_full_tensor(tensor), None) for name, tensor in original(self)
+                (
+                    name,
+                    _unsloth_vllm_full_tensor(tensor),
+                    tensor if isinstance(tensor, torch.nn.Parameter) else None,
+                )
+                for name, tensor in original(self)
             )
             model = getattr(self, "model", None)
-            for name, tensor, _ in _unsloth_vllm_checkpoint_names(model, pairs, hold_copies = True):
-                yield name, tensor
+            yield from _unsloth_vllm_checkpoint_names(model, pairs, hold_copies = True)
             return
         self._unsloth_vllm_out_of_place_syncs = (
             getattr(self, "_unsloth_vllm_out_of_place_syncs", 0) + 1
         )
         fix_name = getattr(self, "_fix_param_name_to_vllm", None)
         keep_packed = self.__dict__.pop("_unsloth_vllm_keep_packed", None)
-        for name, tensor, _ in _unsloth_vllm_iter_peft_merged(self.model, fix_name, keep_packed):
+        yield from _unsloth_vllm_iter_peft_merged(self.model, fix_name, keep_packed)
+
+    def _iter_named_params(self):
+        for name, tensor, _ in _unsloth_iter_named_params_sources(self):
             yield name, tensor
 
     _iter_named_params._unsloth_out_of_place = True
     _iter_named_params.__wrapped__ = original
     generation_cls._iter_named_params = _iter_named_params
+    generation_cls._unsloth_iter_named_params_sources = _unsloth_iter_named_params_sources
     return True
 
 
@@ -9502,7 +9511,11 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
     """Send colocate weights in buckets, not one load_weights call per tensor (~0.4 ms each); UNSLOTH_VLLM_WEIGHT_SYNC_BUCKET_MB = 0 restores per-tensor."""
     # Drop a filter a previous sync left unconsumed; this sync sets its own below, if any.
     generation.__dict__.pop("_unsloth_vllm_keep_packed", None)
-    weights = generation._iter_named_params()
+    # With the source parameter, so frozen split experts are skipped like any other frozen weight.
+    if getattr(generation._iter_named_params, "_unsloth_out_of_place", False):
+        weights = generation._unsloth_iter_named_params_sources()
+    else:
+        weights = ((name, param, None) for name, param in generation._iter_named_params())
     cap = _vllm_weight_sync_bucket_bytes()
     state = getattr(getattr(generation, "accelerator", None), "state", None)
     # full_tensor() is a collective: every rank must gather in the same parameter order.
@@ -9512,8 +9525,8 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
     )
     if native_fsdp2:
         weights = (
-            (name, param.full_tensor() if isinstance(param, dtensor) else param)
-            for name, param in weights
+            (name, param.full_tensor() if isinstance(param, dtensor) else param, source)
+            for name, param, source in weights
         )
     sharded = native_fsdp2 or (
         state is not None
@@ -9524,6 +9537,7 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
     )
     runner = _unsloth_vllm_reload_runner(getattr(generation, "llm", None), vllm_model)
     if runner is not None:
+        weights = ((name, param) for name, param, _ in weights)
         # The reload holds a module's tensors until all of them arrive (padded ones until the
         # end), past where ZeRO-3 / FSDP gathered tensors stay valid and past PEFT's in-place
         # unmerge. Only the out-of-place merge yields tensors nothing rewrites: copy the rest.
@@ -9552,7 +9566,12 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
             adapted_ids = adapted,
         )
         generation._unsloth_vllm_keep_packed = frozen_sync.keep_packed
-        weights = ((name, param) for name, param in weights if frozen_sync.keep(name, param))
+        weights = (
+            (name, param, source)
+            for name, param, source in weights
+            if frozen_sync.keep(name, param, source)
+        )
+    weights = ((name, param) for name, param, _ in weights)
     # ZeRO-3 / FSDP yield gathered tensors that are only valid until the next step of the
     # iterator, and PEFT unmerges in place once it is exhausted: holding references is wrong there.
     unsafe = (
