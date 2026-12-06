@@ -4269,6 +4269,7 @@ export const hi = {
       advancedSettings: "उन्नत सेटिंग्स",
       defaultAdvancedSettings: "डिफ़ॉल्ट",
       nonDefaultAdvancedSettings: "{count} गैर-डिफ़ॉल्ट",
+      ggufQuant: "GGUF क्वांटाइज़ेशन",
     },
     datasetPicker: {
       noun: "डेटासेट",

@@ -4542,6 +4542,7 @@ export const fa = {
       advancedSettings: "تنظیمات پیشرفته",
       defaultAdvancedSettings: "پیش‌فرض‌ها",
       nonDefaultAdvancedSettings: "{count} مورد غیرپیش‌فرض",
+      ggufQuant: "کوانتیزه‌سازی GGUF",
     },
     datasetPicker: {
       noun: "مجموعه‌داده‌ها",

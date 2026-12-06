@@ -4603,6 +4603,7 @@ export const nl = {
       advancedSettings: "Geavanceerde instellingen",
       defaultAdvancedSettings: "Standaard",
       nonDefaultAdvancedSettings: "{count} niet-standaard",
+      ggufQuant: "GGUF-kwantisatie",
     },
     datasetPicker: {
       noun: "datasets",

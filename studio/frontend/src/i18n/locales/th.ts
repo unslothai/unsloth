@@ -4380,6 +4380,7 @@ export const th = {
       advancedSettings: "การตั้งค่าขั้นสูง",
       defaultAdvancedSettings: "ค่าเริ่มต้น",
       nonDefaultAdvancedSettings: "ไม่ใช่ค่าเริ่มต้น {count} รายการ",
+      ggufQuant: "การควอนไทซ์ GGUF",
     },
     datasetPicker: {
       noun: "ชุดข้อมูล",

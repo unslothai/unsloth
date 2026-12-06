@@ -4554,6 +4554,7 @@ export const tr = {
       advancedSettings: "Gelişmiş ayarlar",
       defaultAdvancedSettings: "Varsayılanlar",
       nonDefaultAdvancedSettings: "{count} varsayılan dışı",
+      ggufQuant: "GGUF niceleme",
     },
     datasetPicker: {
       noun: "veri kümesi",

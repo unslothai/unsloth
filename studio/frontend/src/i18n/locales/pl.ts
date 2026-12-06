@@ -4604,6 +4604,7 @@ export const pl = {
       advancedSettings: "Ustawienia zaawansowane",
       defaultAdvancedSettings: "Domyślne",
       nonDefaultAdvancedSettings: "Niedomyślne: {count}",
+      ggufQuant: "Kwantyzacja GGUF",
     },
     datasetPicker: {
       noun: "zbiory danych",

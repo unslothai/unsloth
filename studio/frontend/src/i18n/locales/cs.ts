@@ -4573,6 +4573,7 @@ export const cs = {
       advancedSettings: "Pokročilá nastavení",
       defaultAdvancedSettings: "Výchozí",
       nonDefaultAdvancedSettings: "Nevýchozí: {count}",
+      ggufQuant: "Kvantizace GGUF",
     },
     datasetPicker: {
       noun: "datové sady",

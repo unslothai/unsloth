@@ -4554,6 +4554,7 @@ export const id = {
       advancedSettings: "Pengaturan lanjutan",
       defaultAdvancedSettings: "Default",
       nonDefaultAdvancedSettings: "{count} bukan default",
+      ggufQuant: "Kuantisasi GGUF",
     },
     datasetPicker: {
       noun: "dataset",

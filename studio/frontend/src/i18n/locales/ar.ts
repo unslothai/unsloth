@@ -4259,6 +4259,7 @@ export const ar = {
       advancedSettings: "الإعدادات المتقدمة",
       defaultAdvancedSettings: "الإعدادات الافتراضية",
       nonDefaultAdvancedSettings: "{count} غير افتراضي",
+      ggufQuant: "تكميم GGUF",
     },
     datasetPicker: {
       noun: "مجموعات البيانات",

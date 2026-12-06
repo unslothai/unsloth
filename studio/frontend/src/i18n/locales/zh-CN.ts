@@ -4194,6 +4194,7 @@ export const zhCN = {
       advancedSettings: "高级设置",
       defaultAdvancedSettings: "默认值",
       nonDefaultAdvancedSettings: "{count} 项非默认设置",
+      ggufQuant: "GGUF 量化",
     },
     datasetPicker: {
       noun: "数据集",

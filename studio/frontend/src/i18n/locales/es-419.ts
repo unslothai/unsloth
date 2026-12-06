@@ -4621,6 +4621,7 @@ export const es419 = {
       advancedSettings: "Configuración avanzada",
       defaultAdvancedSettings: "Valores predeterminados",
       nonDefaultAdvancedSettings: "{count} no predeterminados",
+      ggufQuant: "Cuantización GGUF",
     },
     datasetPicker: {
       noun: "conjuntos de datos",

@@ -4276,6 +4276,7 @@ export const ru = {
       advancedSettings: "Расширенные настройки",
       defaultAdvancedSettings: "По умолчанию",
       nonDefaultAdvancedSettings: "Нестандартных: {count}",
+      ggufQuant: "Квантизация GGUF",
     },
     datasetPicker: {
       noun: "датасеты",

@@ -4311,6 +4311,7 @@ export const fr = {
       advancedSettings: "Paramètres avancés",
       defaultAdvancedSettings: "Valeurs par défaut",
       nonDefaultAdvancedSettings: "{count} non standard",
+      ggufQuant: "Quantification GGUF",
     },
     datasetPicker: {
       noun: "jeux de données",

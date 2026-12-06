@@ -4277,6 +4277,7 @@ export const ptBR = {
       advancedSettings: "Configurações avançadas",
       defaultAdvancedSettings: "Padrões",
       nonDefaultAdvancedSettings: "{count} fora do padrão",
+      ggufQuant: "Quantização GGUF",
     },
     datasetPicker: {
       noun: "datasets",
