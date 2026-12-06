@@ -98,6 +98,17 @@ def _worker(rank, world, port, out, case):
             params = shard(_weights(torch.bfloat16))
             opt = M.UnslothMuon(_groups(params), lr = lr, weight_decay = 0.0)
             result["covered"] = SR.enable_bf16_stochastic_rounding(opt, verbose = False)
+            stacks = []
+            if case.get("stack_bytes"):
+                M._MAX_STACK_BYTES = case["stack_bytes"]
+                original = M.zeropower_via_newtonschulz
+
+                def recording(G, *args, **kwargs):
+                    if G.ndim == 3:
+                        stacks.append(G.size(0))
+                    return original(G, *args, **kwargs)
+
+                M.zeropower_via_newtonschulz = recording
             start = [w.float() for w in _weights(torch.bfloat16)]
             for step in range(steps):
                 grads = _grads(step)
@@ -114,6 +125,7 @@ def _worker(rank, world, port, out, case):
                 for f, s, r, r0 in zip(full, start, reference, ref_start)
             ]
             result["full"] = full
+            result["stacks"] = stacks
         elif name == "graph_ids":
             params = shard(_weights(torch.float32))
             opt = M.UnslothMuon(_groups(params), lr = 0.02)
@@ -224,6 +236,15 @@ def test_bf16_stochastic_rounding_covers_sharded_weights(hsdp):
     for r in results[1:]:
         for a, b in zip(first["full"], r["full"]):
             assert torch.equal(a, b)
+
+
+def test_rounded_expert_stacks_keep_the_stack_byte_cap():
+    """Stochastically rounded expert stacks split Newton-Schulz by the stack byte cap, as unrounded stacks do."""
+    results = _launch(2, dict(name = "sr", steps = 50, stack_bytes = 16 * 24 * 4))
+    assert results[0]["stacks"] and set(results[0]["stacks"]) == {1}, results[0]["stacks"]
+    assert len(results[0]["stacks"]) == 2 * 50
+    for kept, shape in zip(results[0]["kept"], SHAPES):
+        assert kept > 0.7, (shape, results[0]["kept"])
 
 
 def test_expert_stacks_keep_stable_local_tensors():

@@ -1460,16 +1460,26 @@ class UnslothMuon(torch.optim.Optimizer):
             lb.lerp_(lg, 1 - momentum)
             if lp.numel() == 0:
                 continue
-            update = lg.lerp(lb, momentum) if nesterov else lb
-            dtype = _ns_dtype(update.device, self.ns_dtype)
-            update = zeropower_via_newtonschulz(
-                update, group["ns_coefficients"], group["ns_steps"], group["eps"], dtype,
-                self.ns_fp16_accumulate,
-            )  # fmt: skip
             m, n = p.shape[-2:]
             start = _row_spans(p.shape[0], mesh.size(dim))[mesh.get_local_rank(dim)][0]
             alpha = -_adjust_lr(lr, group["adjust_lr_fn"], (m, n))
-            sr.update_(self, p, lp, update, start * m * n, decay, alpha, sr_steps[id(p)])
+            dtype = _ns_dtype(lp.device, self.ns_dtype)
+            # Bounded Newton-Schulz workspace, as _chunk_layout splits stacks.
+            stack_dtype = torch.float32 if dtype == torch.float16 else dtype
+            per = max(1, _stack_bytes(lp.device) // max(1, m * n * stack_dtype.itemsize))
+            if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(lp.device):
+                per = 1
+            for e in range(0, lp.size(0), per):
+                b = lb[e : e + per]
+                update = lg[e : e + per].lerp(b, momentum) if nesterov else b
+                update = zeropower_via_newtonschulz(
+                    update, group["ns_coefficients"], group["ns_steps"], group["eps"], dtype,
+                    self.ns_fp16_accumulate,
+                )  # fmt: skip
+                sr.update_(
+                    self, p, lp[e : e + per], update, (start + e) * m * n, decay, alpha,
+                    sr_steps[id(p)],
+                )  # fmt: skip
 
     def _owner_ns(self, group, members, lr, sr_steps):
         """Newton-Schulz once per 2-D weight on its owner rank (DTensor NS would run collectives every iteration)."""
