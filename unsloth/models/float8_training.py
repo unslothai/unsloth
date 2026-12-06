@@ -572,8 +572,10 @@ def int8_lora_disabled() -> bool:
     )
 
 
-# Measured on RTX 5090 only; other GeForce cards are untimed.
-INT8_LORA_AUTO_CLASSES = ("sm120",)
+# Measured GeForce wins (bf16 accumulates fp32 at half rate there, int8 int32 at full rate); the rest of each class stays opt-in.
+INT8_LORA_AUTO_CAPABILITIES = {(12, 0): "RTX 5090", (8, 9): "RTX 4090", (8, 6): "RTX 3090"}
+INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80")
+_INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1.57x"
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
 _INT8_LORA_AUTO_VRAM_MARGIN = 256 << 20
 
@@ -706,7 +708,7 @@ def int8_lora_auto_reason(
     if gpu not in INT8_LORA_AUTO_CLASSES:
         return f"{gpu} is not measured for the automatic int8 base"
     # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
-    if capability != (12, 0):
+    if capability not in INT8_LORA_AUTO_CAPABILITIES:
         return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
     if not _is_geforce(index):
         return "not a GeForce card (no half-rate fp32 accumulation)"
@@ -826,7 +828,8 @@ def int8_lora_from_env(
             name = "this GeForce card"
         print(
             f"Unsloth: {name}: LoRA's frozen 16-bit base runs in int8 (rotated, int32 accumulation), measured "
-            "1.4-1.7x faster training than bfloat16 on RTX 5090. UNSLOTH_LORA_BASE_INT8=0 keeps bfloat16."
+            f"faster training than bfloat16 on GeForce RTX 50 / 40 / 30 cards ({_INT8_LORA_AUTO_MEASURED}). "
+            "UNSLOTH_LORA_BASE_INT8=0 keeps bfloat16."
         )
         try:
             model._unsloth_int8_lora_auto = True
@@ -1396,6 +1399,14 @@ def _prepare_fp8_lora_loss(model):
 
 def restore_fp8_lora_for_inference(model):
     owner = _fp8_lora_owner(model)
+    try:
+        from .gguf_packed import drop_gguf_int8_codes
+        drop_gguf_int8_codes(model)
+    except torch.cuda.OutOfMemoryError:
+        # GGUF blocks left in host RAM: decode must not start half switched (the next call retries).
+        raise
+    except Exception:
+        pass
     for module, name, method in owner.__dict__.pop("_unsloth_fp8_lora_kernel_forwards", ()):
         if method is None:
             module.__dict__.pop(name, None)
@@ -1468,6 +1479,9 @@ def enable_fp8_lora(
 ):
     """Attach the fp8 frozen-base state to every LoRA base nn.Linear (frozen, 16-bit, dims % 16, not a
     high-precision layer). Returns the converted names. A no-op unless the model was loaded with it."""
+    from .gguf_packed import prepare_gguf_int8
+
+    prepare_gguf_int8(model)
     recipe = recipe or _fp8_lora_request(model)
     if recipe is None:
         return []

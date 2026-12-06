@@ -231,6 +231,12 @@ def test_flat_causal_lm_checkpoint_folds_like_the_nested_one():
         np.array(w_flat[hc]),
         1.0 + np.array(raw["model.language_model.layers.0.attn_hyper_connection.hc_norm.weight"]),
     )
+    # An MTP head kept in its HF layout neither makes a converted checkpoint look raw nor hides a raw one.
+    for checkpoint in (flat_raw, w_flat):
+        w = flat.sanitize(dict(checkpoint, **_mtp_head()))
+        assert set(w) == set(w_flat)
+        for k in w:
+            np.testing.assert_array_equal(np.array(w[k]), np.array(w_flat[k]), err_msg = k)
 
 
 @needs_lm
@@ -278,7 +284,15 @@ def test_mlx_vlm_builds_the_vision_tower():
         VisionModel(vc)
 
 
-def test_mlx_lm_layout_keeps_the_vision_tower_keys():
+def _mtp_head():
+    return {
+        "mtp.layers.0.attn_hyper_connection.block_inject_weight.weight": mx.ones((2, 2)),
+        "mtp.layers.0.mlp.experts.gate_up_proj": mx.ones((2, 4, 2)),
+        "mtp.layers.0.self_attn.q_norm.weight": mx.ones((2,)),
+    }
+
+
+def test_mlx_lm_layout_keeps_the_vision_tower_and_mtp_keys():
     import mlx.nn as nn
 
     class _Stub:
@@ -291,8 +305,11 @@ def test_mlx_lm_layout_keeps_the_vision_tower_keys():
         "vision_tower.blocks.0.attn.qkv.weight": mx.ones((6, 2)),
         "vision_tower.blocks.0.norm1.weight": mx.ones((2,)),
         "model.visual.merger.norm.weight": mx.ones((2,)),
+        **_mtp_head(),
     }
     assert Q._is_mlx_lm_layout(weights)
+    inject = "model.layers.0.attn_hyper_connection.block_inject_weight.weight"
+    assert not Q._is_mlx_lm_layout({**weights, inject: mx.ones((2, 2))})
     out = Q._from_mlx_lm_layout(_Stub(), weights)
     assert set(out) == {
         "language_model.model.layers.0.mlp.gate.weight",
@@ -301,12 +318,14 @@ def test_mlx_lm_layout_keeps_the_vision_tower_keys():
         "vision_tower.blocks.0.attn.qkv.weight",
         "vision_tower.blocks.0.norm1.weight",
         "model.visual.merger.norm.weight",
+        *_mtp_head(),
     }
-    # Folded text norms unfold (1 -> 0); vision norms pass through.
+    # Folded text norms unfold (1 -> 0); vision and MTP norms pass through.
     np.testing.assert_array_equal(
         np.array(out["language_model.model.layers.0.self_attn.q_norm.weight"]), 0
     )
     np.testing.assert_array_equal(np.array(out["vision_tower.blocks.0.norm1.weight"]), 1)
+    np.testing.assert_array_equal(np.array(out["mtp.layers.0.self_attn.q_norm.weight"]), 1)
     assert (
         out["vision_tower.blocks.0.attn.qkv.weight"]
         is weights["vision_tower.blocks.0.attn.qkv.weight"]
@@ -664,6 +683,10 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     assert np.isfinite(ref).all()
     converted = load_model(tmp_path / "lm")
     np.testing.assert_array_equal(logits(converted), ref)
+    # The base model's MTP head grafted unchanged as an extra shard.
+    shutil.copytree(tmp_path / "lm", tmp_path / "lm_mtp")
+    mx.save_safetensors(str(tmp_path / "lm_mtp" / "model-mtp.safetensors"), _mtp_head())
+    np.testing.assert_array_equal(logits(load_model(tmp_path / "lm_mtp")), ref)
     # Replaying sanitize on the loaded model (as unsloth-zoo's exports do) leaves it intact.
     converted.sanitize(dict(tree_flatten(converted.parameters())))
     np.testing.assert_array_equal(logits(converted), ref)

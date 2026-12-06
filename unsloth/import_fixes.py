@@ -25,6 +25,7 @@ from importlib.metadata import PackageNotFoundError
 from packaging.version import Version as TrueVersion
 import re
 import bisect
+import math
 import json
 import logging
 import textwrap
@@ -6418,17 +6419,92 @@ def _group_of_state_dict_key(key):
     return ""
 
 
-def restore_converted_checkpoint_weights(model, checkpoint_dir):
-    import torch
-
+def _revert_weight_conversion_fn():
     try:
         from transformers import core_model_loading, modeling_utils
     except Exception:
-        return []
-    revert = getattr(modeling_utils, "revert_weight_conversion", None) or getattr(
+        return None
+    return getattr(modeling_utils, "revert_weight_conversion", None) or getattr(
         core_model_loading, "revert_weight_conversion", None
     )
-    if revert is None or not hasattr(model, "config"):
+
+
+def iter_converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+    """Per numbered block, {key: CPU tensor} for `missing` keys that transformers 5 saves converted; found by
+    reverting element ids. One block at a time, so callers can release each before the next."""
+    import torch
+
+    revert = _revert_weight_conversion_fn()
+    if revert is None or not hasattr(model, "config") or not missing or not saved_keys:
+        return
+    saved_keys = set(saved_keys)
+    groups = {}
+    for key in missing:
+        groups.setdefault(_group_of_state_dict_key(key), []).append(key)
+
+    for group_keys in groups.values():
+        sizes = [math.prod(shapes[key]) for key in group_keys]
+        id_dtype = torch.int32 if sum(sizes) < 2**31 else torch.int64
+        starts, ids, total = [], {}, 0
+        for key, n in zip(group_keys, sizes):
+            starts.append(total)
+            ids[key] = torch.arange(total, total + n, dtype = id_dtype).view(tuple(shapes[key]))
+            total += n
+        try:
+            reverted = revert(model, ids)
+        except Exception as e:
+            logger.info(f"Unsloth: resume could not map {group_keys[:2]} to the checkpoint ({e})")
+            continue
+        starts_t = torch.tensor(starts, dtype = id_dtype)
+        values, covered = {}, {}
+        for saved_key, where in reverted.items():
+            if saved_key not in saved_keys or not torch.is_tensor(where):
+                continue
+            if where.dtype != id_dtype:
+                continue
+            saved = read(saved_key)
+            if tuple(saved.shape) != tuple(where.shape):
+                continue
+            where = where.reshape(-1)
+            saved = saved.reshape(-1)
+            if not where.numel():
+                continue
+            lo, hi = (int(x) for x in torch.aminmax(where))
+            if lo < 0 or hi >= total:
+                continue
+            first = bisect.bisect_right(starts, lo) - 1
+            if first == bisect.bisect_right(starts, hi) - 1:
+                parts = [(first, slice(None))]
+            else:
+                owner = torch.searchsorted(starts_t, where, right = True) - 1
+                present = torch.bincount(owner, minlength = len(starts)).nonzero()
+                parts = [(j, owner == j) for j in present.view(-1).tolist()]
+            for j, sel in parts:
+                key = group_keys[j]
+                local = (where[sel] - starts[j]).long()
+                if key not in values:
+                    values[key] = torch.empty(sizes[j], dtype = saved.dtype)
+                    covered[key] = torch.zeros(sizes[j], dtype = torch.bool)
+                values[key][local] = saved[sel].to(values[key].dtype)
+                covered[key][local] = True
+        yield {
+            key: value.view(tuple(shapes[key]))
+            for key, value in values.items()
+            if bool(covered[key].all())
+        }
+
+
+def converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+    out = {}
+    for values in iter_converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+        out.update(values)
+    return out
+
+
+def restore_converted_checkpoint_weights(model, checkpoint_dir):
+    import torch
+
+    if _revert_weight_conversion_fn() is None or not hasattr(model, "config"):
         return []
     files = _checkpoint_tensor_index(checkpoint_dir)
     if not files:
@@ -6441,74 +6517,26 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
     if not unexpected or not missing:
         return []
 
-    groups = {}
-    for key in missing:
-        groups.setdefault(_group_of_state_dict_key(key), []).append(key)
-
     from safetensors import safe_open
 
     handles = {}
+
+    def read(saved_key):
+        path = files[saved_key]
+        if path not in handles:
+            handles[path] = safe_open(path, framework = "pt")
+        return handles[path].get_tensor(saved_key)
+
     restored = []
     try:
-        for group_keys in groups.values():
-            sizes = [targets[key].numel() for key in group_keys]
-            id_dtype = torch.int32 if sum(sizes) < 2**31 else torch.int64
-            starts, ids, total = [], {}, 0
-            for key, n in zip(group_keys, sizes):
-                starts.append(total)
-                ids[key] = torch.arange(total, total + n, dtype = id_dtype).view(targets[key].shape)
-                total += n
-            try:
-                reverted = revert(model, ids)
-            except Exception as e:
-                logger.info(
-                    f"Unsloth: resume could not map {group_keys[:2]} to the checkpoint ({e})"
-                )
-                continue
-            starts_t = torch.tensor(starts, dtype = id_dtype)
-            values, covered = {}, {}
-            for saved_key, where in reverted.items():
-                if saved_key not in unexpected or not torch.is_tensor(where):
-                    continue
-                if where.dtype != id_dtype:
-                    continue
-                path = files[saved_key]
-                if path not in handles:
-                    handles[path] = safe_open(path, framework = "pt")
-                saved = handles[path].get_tensor(saved_key)
-                if tuple(saved.shape) != tuple(where.shape):
-                    continue
-                where = where.reshape(-1)
-                saved = saved.reshape(-1)
-                if not where.numel():
-                    continue
-                lo, hi = (int(x) for x in torch.aminmax(where))
-                if lo < 0 or hi >= total:
-                    continue
-                first = bisect.bisect_right(starts, lo) - 1
-                if first == bisect.bisect_right(starts, hi) - 1:
-                    parts = [(first, slice(None))]
-                else:
-                    owner = torch.searchsorted(starts_t, where, right = True) - 1
-                    present = torch.bincount(owner, minlength = len(starts)).nonzero()
-                    parts = [(j, owner == j) for j in present.view(-1).tolist()]
-                for j, sel in parts:
-                    key = group_keys[j]
-                    local = (where[sel] - starts[j]).long()
-                    if key not in values:
-                        values[key] = torch.empty(targets[key].numel(), dtype = saved.dtype)
-                        covered[key] = torch.zeros(targets[key].numel(), dtype = torch.bool)
-                    values[key][local] = saved[sel].to(values[key].dtype)
-                    covered[key][local] = True
+        shapes = {key: tuple(targets[key].shape) for key in missing}
+        for values in iter_converted_checkpoint_values(model, missing, unexpected, read, shapes):
             with torch.no_grad():
                 for key, value in values.items():
-                    if not bool(covered[key].all()):
-                        continue
                     target = targets[key]
-                    target.copy_(
-                        value.view(target.shape).to(device = target.device, dtype = target.dtype)
-                    )
+                    target.copy_(value.to(device = target.device, dtype = target.dtype))
                     restored.append(key)
+            del values
     finally:
         handles.clear()
     return restored

@@ -1165,15 +1165,18 @@ def _activation_bytes(model, seq, batch):
 
 
 def _loop_layer_ids(model):
-    """Decoder layers a looped model (a text config with loop_config.num_passes > 1, as Inkling-2) runs again."""
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     loop = getattr(text, "loop_config", None)
     if isinstance(loop, dict):
         passes, start, end = loop.get("num_passes", 1), loop.get("core_start"), loop.get("core_end")
-    else:
+    elif loop is not None:
         passes = getattr(loop, "num_passes", 1)
         start, end = getattr(loop, "core_start", None), getattr(loop, "core_end", None)
+    else:
+        passes = getattr(text, "loop_num_passes", 1)
+        start = getattr(text, "loop_layer_index_start", None)
+        end = getattr(text, "loop_layer_index_end", None)
     try:
         if int(passes or 1) <= 1 or start is None or end is None:
             return set()
@@ -1381,11 +1384,13 @@ def _cpu_step_host_bytes(model, owned = None):
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
     numel = sum(p.numel() for p in owned)
     try:
-        from .cpu_offload_step import _moment_dtype, _zoo_sr
-        moments = 8 if _moment_dtype(_zoo_sr(), numel) == torch.float32 else 4
+        from .cpu_offload_step import _moment_dtype, _slot_dtype, _zoo_sr, moment_bytes
+        dtype = _moment_dtype(_zoo_sr(), numel)
+        # per weight: 4-bit falls back to 8-bit on a weight not a whole number of its blocks
+        moments = sum(p.numel() * moment_bytes(_slot_dtype(p.shape, dtype)) for p in owned)
     except Exception:
-        moments = 4
-    return numel * (4 + moments)
+        moments = 4 * numel
+    return int(numel * 4 + moments)
 
 
 def _cpu_step_tier(

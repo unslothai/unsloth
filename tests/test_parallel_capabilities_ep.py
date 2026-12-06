@@ -495,6 +495,9 @@ def test_ep_refuses_a_prebuilt_muon_on_expert_slices(monkeypatch):
     model = _meta("qwen3_moe")
     monkeypatch.setattr(caps, "_expert_lora", lambda m: True)
     monkeypatch.setattr(caps, "_mode", lambda m: "lora")
+    monkeypatch.setattr(
+        caps, "_ep_stacks", lambda m, ep: True
+    )  # transformers 4.x qwen3_moe is a list
     Muon = type("UnslothMuon", (torch.optim.SGD,), {})
     params = [torch.nn.Parameter(torch.randn(4, 4))]
     args = types.SimpleNamespace(optim = "adamw_torch", optim_args = None)
@@ -518,6 +521,9 @@ def test_trainer_precheck_refuses_a_prebuilt_muon_under_ep(clean_env, monkeypatc
     clean_env.setenv("WORLD_SIZE", "2")
     monkeypatch.setattr(caps, "_expert_lora", lambda m: True)
     monkeypatch.setattr(caps, "_mode", lambda m: "lora")
+    monkeypatch.setattr(
+        caps, "_ep_stacks", lambda m, ep: True
+    )  # transformers 4.x qwen3_moe is a list
 
     class Trainer:
         def __init__(

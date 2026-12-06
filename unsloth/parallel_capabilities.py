@@ -95,6 +95,9 @@ class Query:
         False  # the load balancing loss is on (output_router_logits, or TRL's default coef)
     )
     expert_lora: bool = False  # LoRA on the routed experts (PEFT target_parameters / ParamWrapper)
+    ep_stacks: bool = (
+        True  # ep slices fused expert stacks (False: per-expert lists, whole tensors per rank)
+    )
     moe_backend: str = (
         ""  # UNSLOTH_MOE_BACKEND: grouped_mm, unsloth_triton, native_torch ("" = default)
     )
@@ -331,6 +334,7 @@ RULES = (
         "ep x optimizer",
         "Muon or Adafactor under expert parallel with trainable experts",
         lambda q: q.ep > 1
+        and q.ep_stacks
         and (q.expert_lora or q.mode == "full")
         and ("muon" in q.optim or "adafactor" in q.optim),
         "expert parallel leaves each rank only its experts' slice of every expert LoRA factor (and expert stack), "
@@ -1121,6 +1125,13 @@ _MOE_PP_MM_CASES = {
     ("lora+experts", False): "lora_experts_aux_off_gpipe",
     ("lora", False): "lora_aux_off_1f1b",
 }
+# Block compile x pp evidence (GPU only): expert LoRA on, router aux loss off.
+_MOE_PP_BLOCK_COMPILE = {
+    ("qwen4_exp", "lora+experts", False): (
+        "tests/test_pp_block_compile_qwen4exp_nccl.py::test_pp2_block_compiled_qwen4exp_matches_one_process"
+        "[1f1b|gpipe]"
+    ),
+}
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
 # fp64 against one process, the idle-expert hook and one AdamW step. HF checkpointing only (no Unsloth checkpoint run).
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1530,7 +1541,23 @@ def _moe_cells():
                                     "use_gradient_checkpointing = True (not 'unsloth') runs the measured cell",
                                 )
                             )
-                        if not evidence[2].startswith("eager:"):
+                        block_compile = (
+                            _MOE_PP_BLOCK_COMPILE.get((family, precision, aux))
+                            if mode == "pp"
+                            else None
+                        )
+                        if block_compile:
+                            cells.append(
+                                Cell(
+                                    name + ", block compile",
+                                    {**match, "compile": ("block",), "pp": (2,)},
+                                    evidence[0],
+                                    evidence[1],
+                                    block_compile,
+                                    min_torch = BLOCK_COMPILE_TORCH,
+                                )
+                            )
+                        elif not evidence[2].startswith("eager:"):
                             cells.append(
                                 Cell(
                                     name + ", block compile",
@@ -2017,6 +2044,24 @@ def _ep_blocker(
     return f"no shardable MoE block ({reasons})"
 
 
+def _ep_stacks(model, ep) -> bool:
+    """Whether ep slices a fused expert stack (True when unknown); per-expert lists keep whole tensors."""
+    if not isinstance(ep, int) or ep <= 1 or not callable(getattr(model, "named_modules", None)):
+        return True
+    try:
+        from .models import ep_native, tp_native
+        from .models.ep_expert_lists import LIST
+
+        if ep_native.is_expert_parallel(model):
+            return any(getattr(p, ep_native._EP)[0] != LIST for _, p in ep_native._ep_params(model))
+        return any(
+            tp_native.expert_shard_problem(block, ep) is None
+            for block in tp_native.moe_blocks_with_experts(model)
+        )
+    except Exception:
+        return True
+
+
 def _low_precision(model) -> Optional[str]:
     """Return "fp8" if fp8 LoRA is requested / attached or torchao Float8Linear layers exist, else None."""
     stack, seen = [model], set()
@@ -2314,6 +2359,7 @@ def query_from(
         direct_params = _direct_params(model),
         tp_blocker = _tp_blocker(model, getattr(layout, "tp", 1)),
         ep_blocker = _ep_blocker(model, getattr(layout, "ep", 1)),
+        ep_stacks = _ep_stacks(model, getattr(layout, "ep", 1)),
         mode = mode,
         packing = packing,
         cp_backend = backend,

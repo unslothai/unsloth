@@ -310,6 +310,9 @@ from .diffusion_memory import (
     chained_restore,
     defer_resident_restore,
     restore_in_background,
+    start_host_copy_build,
+    cheap_encoder_release_mib,
+    encoder_placed_mib,
     pause_background_restore,
     take_background_restore,
     te_yields_to_edit,
@@ -4208,7 +4211,10 @@ def _note_captured_release(state: Any, extra_mib: int, generation_before: Option
         return
     try:
         if cuda_graph.capture_generation(_peak_device_index(state)) > generation_before:
-            pipe._unsloth_captured_release_mib = int(max(0, extra_mib))
+            # an encoder-only release never reaches a denoiser graph: hold nothing. Past the encoders, hold it whole:
+            # the next release streams encoders first, so only the whole amount reaches the same denoiser blocks.
+            encoders = encoder_placed_mib(pipe)
+            pipe._unsloth_captured_release_mib = int(extra_mib) if int(extra_mib) > encoders else 0
     except Exception:  # noqa: BLE001
         pass
 
@@ -5956,8 +5962,8 @@ class DiffusionBackend:
         state = self._state
         if state is None or not diffusion_batch_race._compiled(state):
             return False
-        if self._bg_compile_running():
-            return False  # set_stance is process wide: never under a background compile
+        if self._bg_compile_running() or bg_compile.any_compiling():
+            return False  # set_stance is process wide: never under any backend's background compile
         try:
             found = _measured_sizes(state, width, height, guidance, steps).get(int(rows))
         except Exception:  # noqa: BLE001 - unknown: today's call
@@ -6089,6 +6095,7 @@ class DiffusionBackend:
         local_files_only: bool = False,
         text_encoder_files: Optional[Sequence[str]] = None,
         gguf_filename: Optional[str] = None,
+        has_lora: bool = False,
     ) -> None:
         """Explicit precision only: RuntimeError (409) for host-level impossibilities; auto is never refused; the route calls this before taking the GPU."""
         from .diffusion_nvfp4_flag import refuse_disabled_nvfp4
@@ -6121,6 +6128,7 @@ class DiffusionBackend:
                 speed_mode = speed_mode,
                 base_repo = repo_id if model_kind == "pipeline" else base_repo,
                 local_files_only = local_files_only,
+                has_lora = has_lora,
                 supplied_text_encoders = self._planned_supplied_text_encoders(
                     fam,
                     repo_id,
@@ -6180,6 +6188,7 @@ class DiffusionBackend:
         base_repo: Optional[str] = None,
         local_files_only: bool = False,
         supplied_text_encoders: tuple[str, ...] = (),
+        has_lora: bool = False,
     ) -> None:
         """The body of ``assert_precision_available``, run with the selected card current."""
         if pinned is not None and pinned != TQ_AUTO:
@@ -6198,7 +6207,9 @@ class DiffusionBackend:
             elif family_name == MINIMAX_H3_IMAGE_FAMILY_NAME and model_kind == "pipeline":
                 # Own loader, no torch.compile: the torchao gates below do not apply.
                 from .diffusion_minimax_h3_image import explicit_scheme_refusal
-                reason = explicit_scheme_refusal(pinned, target.device)
+                reason = explicit_scheme_refusal(
+                    pinned, target.device, repo_id = base_repo, has_lora = has_lora
+                )
             elif getattr(fam, "denoiser_attr", "transformer") != "transformer":
                 # Refuse from the family table, before eviction and download.
                 reason = (
@@ -7348,6 +7359,7 @@ class DiffusionBackend:
             local_files_only = local_files_only,
             text_encoder_files = text_encoder_files,
             gguf_filename = gguf_filename,
+            has_lora = _has_active_lora(loras),
         )
 
         with self._lock, self._load_cancel_lock:
@@ -7412,14 +7424,25 @@ class DiffusionBackend:
         return bool(bg is not None and bg.compiling())
 
     @contextmanager
-    def _int8_defer_render(self, cancel: Any = None):
+    def _int8_defer_render(
+        self,
+        cancel: Any = None,
+        kind: Any = None,
+    ):
         """The deferred CUTLASS race (diffusion_int8_cutlass_defer) runs only between renders: this render waits for a
         race unit in flight (one weight shape), re-records its CUDA graphs once winners landed, and lets the race go
-        on once it ends and Studio stays idle."""
+        on once it ends and Studio stays idle. ``kind``: renders of one kind the race's render check compares (only
+        with CUDA graphs, whose re-record is what switches kernels)."""
         batch_idle_race.render_begin()
+        completed = False  # a cancelled or failed render is no timing sample
+        encodes = prompt_cache.encode_count()
+        recording = cuda_graph.seen_keys_begin()
         try:
-            refresh = int8_defer.render_begin(cancel = cancel)
+            state = self._state
+            graphs = bool(getattr(state, "cuda_graphs", ())) if state is not None else False
+            refresh = int8_defer.render_begin(cancel = cancel, key = kind if graphs else None)
         except BaseException:
+            cuda_graph.seen_keys_end(recording)
             batch_idle_race.render_end()
             raise
         try:
@@ -7433,9 +7456,19 @@ class DiffusionBackend:
                         )
             with int8_defer.allow():
                 yield
+            completed = not (cancel is not None and cancel.is_set())
         finally:
             try:
-                int8_defer.render_end(busy = self._bg_compile_running)
+                int8_defer.render_end(
+                    busy = self._bg_compile_running,
+                    timed = completed,
+                    # compared only with renders that encoded as many prompts and ran the denoiser on the same
+                    # input shapes (a prompt-cache miss encodes inside the render; text windows follow the prompt)
+                    variant = (
+                        prompt_cache.encode_count() - encodes,
+                        cuda_graph.seen_keys_end(recording),
+                    ),
+                )
             finally:
                 batch_idle_race.render_end()
 
@@ -14121,6 +14154,8 @@ class DiffusionBackend:
                                 )
                                 if plan.estimates.get("measured_reference_reserve_mib")
                                 else None,
+                                # MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX
+                                plan.estimates.get("measured_small_host_dense", False),
                             )
                             setattr(pipe, DECODE_LEND_ATTR, decode_lend_from_plan(plan))
 
@@ -16356,6 +16391,11 @@ class DiffusionBackend:
                 mib = prepare_streamed_encoder_(
                     module, dtype, keep_mapping = False, stored_dtype = stored
                 )
+                try:
+                    # diffusion_offload_prefetch.capture_refusal: its streamed groups never replay from a graph
+                    module._unsloth_small_host_mapped = True
+                except Exception:  # noqa: BLE001
+                    pass
                 info["components"][name] = (
                     f"{MAPPED_DENOISER_PREFIX} {decision.storage_dtypes[name]}, layerwise cast to "
                     f"{str(dtype).replace('torch.', '')} ({mib} MiB)"
@@ -17884,7 +17924,35 @@ class DiffusionBackend:
                     stance_rows, width, height, guidance, steps
                 ),
             ),
-            self._int8_defer_render(cancel),
+            self._int8_defer_render(
+                cancel,
+                # every input that changes a render's work; a render conditioned on an image is not compared (its
+                # size and work follow the source image)
+                kind = (
+                    None
+                    if width is None
+                    or height is None
+                    or init_image is not None
+                    or mask_image is not None
+                    or reference_images
+                    or controlnet
+                    or localized_edit is not None
+                    or _hires_pass is not None
+                    else (
+                        stance_rows,
+                        batch_size,
+                        width,
+                        height,
+                        steps,
+                        guidance,
+                        workflow,
+                        tuple(tuple(x) for x in loras) if loras else None,
+                        sampler,
+                        cfg_interval_end,
+                        sd_controls is not None and sd_controls.requested(),
+                    )
+                ),
+            ),
         ):
             # Wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
@@ -18721,6 +18789,9 @@ class DiffusionBackend:
                             # The guard credits a conditioned request nothing the load reserved: hook the resident
                             # transformer so this request can stream part of it.
                             hook_resident_denoiser(state.pipe, guard_target.torch_device, logger)
+                        # an encoder with pinned host copies frees whole for no copy: the request then runs with the
+                        # memory a streamed encoder leaves (no tighter decode beside part of it)
+                        extra_mib = max(int(extra_mib), cheap_encoder_release_mib(state.pipe))
                         restore_resident = release_resident_groups(state.pipe, extra_mib, logger)
                     if carried_restore is not None:
                         restore_resident = (
@@ -19566,10 +19637,24 @@ class DiffusionBackend:
                             logger = logger,
                         ):
                             pass
-                        elif not defer_resident_restore(state.pipe, restore_resident):
+                        elif not defer_resident_restore(
+                            state.pipe,
+                            restore_resident,
+                            lock = self._generate_lock,
+                            busy = self._te_restore_busy,
+                            logger = logger,
+                        ):
                             restore_resident()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
+                if state is not None and not kick_bg:
+                    # after a render, never during the load: the resident encoder's pinned host copy on idle time
+                    start_host_copy_build(
+                        state.pipe,
+                        lock = self._generate_lock,
+                        busy = self._te_restore_busy,
+                        logger = logger,
+                    )
                 if kick_bg and bg is not None:
                     try:
                         bg.kick()

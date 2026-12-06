@@ -54,6 +54,20 @@ def _fused_enabled():
 if triton is not None:
 
     @triton.jit
+    def _sqrt_rn(x):
+        # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (exp_avg_sq after a 1e-20
+        # gradient). Scaling by 2**64 is exact; select it before the single sqrt (one sqrt per tl.where branch is slow).
+        tiny = x < 1.1754943508222875e-38
+        y = tl.sqrt_rn(tl.where(tiny, x * 18446744073709551616.0, x))
+        return tl.where(tiny, y * 2.3283064365386963e-10, y)
+
+    @triton.jit
+    def _sqrt(x):
+        tiny = x < 1.1754943508222875e-38
+        y = tl.sqrt(tl.where(tiny, x * 18446744073709551616.0, x))
+        return tl.where(tiny, y * 2.3283064365386963e-10, y)
+
+    @triton.jit
     def _round_bf16(x, random):
         # Up with probability low / 2**16: E[result] = x. Same law as (bits + U[0, 2**16)) & -65536.
         bits = x.to(tl.uint32, bitcast = True)
@@ -128,7 +142,7 @@ if triton is not None:
         m = tl.where(W1 < 0.5, m + W1 * (g - m), g - (g - m) * (1.0 - W1))
         v = v * B2
         v = v + W2 * g * g
-        denom = tl.div_rn(tl.sqrt_rn(v), BC2_SQRT) + EPS
+        denom = tl.div_rn(_sqrt_rn(v), BC2_SQRT) + EPS
         p = p + NEG_STEP * tl.div_rn(m, denom)
         r0, r1, r2, _ = tl.randint4x(SEED, i + OFFSET)
         tl.store(P + i, _round_bf16(p, r0), valid)
@@ -175,7 +189,7 @@ if triton is not None:
             m = tl.where(W1 < 0.5, m + W1 * (g - m), g - (g - m) * (1.0 - W1))
             v = v * B2
             v = v + W2 * g * g
-            denom = tl.div_rn(tl.sqrt_rn(v), BC2_SQRT) + EPS
+            denom = tl.div_rn(_sqrt_rn(v), BC2_SQRT) + EPS
             p = p + NEG_STEP * tl.div_rn(m, denom)
             r0, r1, r2, _ = tl.randint4x(SEED, i)
             tl.store(P + i, _round_bf16(p, r0), valid)
@@ -257,7 +271,7 @@ if triton is not None:
             if DECAY_FIRST:
                 base = p * DECAY
         # explicit fma: the decay product stays a separate rounding, as in bitsandbytes' 8-bit kernel
-        stepped = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), base)
+        stepped = tl.fma(STEP_SIZE, s1 / (_sqrt(s2) + EPS_C2), base)
         if HAS_DECAY:
             if not DECAY_FIRST:
                 stepped = stepped * DECAY
@@ -302,7 +316,7 @@ if triton is not None:
         if HAS_DECAY:
             if DECAY_FIRST:
                 p = p * DECAY
-        p = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), p)
+        p = tl.fma(STEP_SIZE, s1 / (_sqrt(s2) + EPS_C2), p)
         if HAS_DECAY:
             if not DECAY_FIRST:
                 p = p * DECAY
@@ -329,17 +343,22 @@ def _triton_ok(device):
     if key not in _TRITON_OK:
         try:
             with torch.cuda.device(device):
-                p, g, m, v = (torch.zeros(2, dtype = torch.bfloat16, device = device) for _ in range(4))
+                p, m, v = (torch.zeros(2, dtype = torch.bfloat16, device = device) for _ in range(3))
+                # A 1e-20 gradient leaves exp_avg_sq subnormal: the weight must stay finite.
+                g = torch.tensor([1e-20, 0.0], dtype = torch.bfloat16, device = device)
                 seed = 1 << 40  # the int64 specialisation real seeds use
                 _adamw_kernel[(1,)](
-                    p, g, m, v, 2, seed, 0, 1.0, 0.1, 0.999, 0.001, -1e-3, 1.0, 1e-8,
+                    p, g, m, v, 2, seed, 0, 1.0, 0.1, 0.999, 0.001, -1e-3, 0.0316227766, 1e-8,
                     BLOCK = _BLOCK, enable_fp_fusion = False,
                 )  # fmt: skip
+                q = torch.empty_like(p)
                 _round_kernel[(1,)](
-                    p, torch.ones(2, device = device), 2, seed, BLOCK = _BLOCK, enable_fp_fusion = False
+                    q, torch.ones(2, device = device), 2, seed, BLOCK = _BLOCK, enable_fp_fusion = False
                 )
                 torch.cuda.synchronize(device)
-            _TRITON_OK[key] = bool(p.float().eq(1).all().item())
+            _TRITON_OK[key] = bool(
+                torch.isfinite(p.float()).all().item() and q.float().eq(1).all().item()
+            )
         except torch.cuda.OutOfMemoryError:
             return False  # transient: the float32-copy route serves this step, the next one checks again
         except Exception as exc:
@@ -521,6 +540,8 @@ def _bnb_fused_step(
     owner = p if owner is None else owner
     if not _bnb_fused_enabled() or p.device.type != "cuda" or not p.is_contiguous():
         return False
+    if torch.compiler.is_compiling() or _tracing():
+        return False  # raw addresses mean nothing to fake tensors or make_fx: bitsandbytes' own step runs
     if getattr(optimizer, "optimizer_name", None) != "adam":
         return False
     g = p.grad
@@ -890,8 +911,21 @@ def _wrap_bitsandbytes(optimizer, tracked, seed):
             return None
         return _seed_for(optimizer, p, seed, step)
 
-    # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route.
-    seed_for.active = _bnb_fused_enabled
+    def active():
+        # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route, and
+        # so does a device whose kernel probe failed (_triton_ok steps a subnormal exp_avg_sq), as update_step would.
+        # The probe runs CUDA kernels: never while tracing, and only CUDA weights take the kernel route.
+        if not _bnb_fused_enabled() or torch.compiler.is_compiling() or _tracing():
+            return False
+        devices = {
+            p.device
+            for group in optimizer.param_groups
+            for p in group["params"]
+            if id(p) in tracked and p.dtype == torch.bfloat16 and p.device.type != "cpu"
+        }
+        return all(device.type == "cuda" and _triton_ok(device) for device in devices)
+
+    seed_for.active = active
     optimizer.__dict__["_unsloth_sr_seed_for"] = seed_for
 
 
@@ -1215,6 +1249,63 @@ class _ZooOptimizer:
         self.grad_scale = None
 
 
+def _bump_written_dtensors(optimizer, cpu):
+    """CPU steps write a DTensor's local shard in place, which leaves the DTensor's own version counter unchanged."""
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    for p in cpu:
+        if _is_dtensor(p):
+            if increment is not None:
+                increment(p)
+            _count(optimizer, "_unsloth_sr_dtensor_rounds")
+
+
+def _lowmem_module():
+    try:
+        from . import cpu_adamw_lowmem
+    except ImportError:  # loaded by path (tests): import the sibling file by path too
+        import importlib.util
+        import sys
+
+        name = "_unsloth_cpu_adamw_lowmem"
+        cpu_adamw_lowmem = sys.modules.get(name)
+        if cpu_adamw_lowmem is None:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpu_adamw_lowmem.py")
+            spec = importlib.util.spec_from_file_location(name, path)
+            cpu_adamw_lowmem = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cpu_adamw_lowmem)
+            sys.modules[name] = cpu_adamw_lowmem
+    return cpu_adamw_lowmem
+
+
+def _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed):
+    adamw_lowmem_step_ = _lowmem_module().adamw_lowmem_step_
+
+    beta1, beta2 = (_float(b) for b in group["betas"])
+    grad_scale = getattr(optimizer, "grad_scale", None)
+    for p, state, w, g in zip(cpu, states, weights, grads):
+        step = state["step"]
+        counter = (
+            step
+            if step.dtype == torch.float32
+            else torch.zeros((), dtype = torch.float32).fill_(step)
+        )
+        adamw_lowmem_step_(
+            w, g, _local(state["exp_avg"]), _local(state["exp_avg_sq"]), counter, _cpu_noise_index(optimizer, p),
+            _float(group["lr"]), beta1, beta2, _float(group["eps"]), _float(group.get("weight_decay", 0.0)), seed,
+            None if grad_scale is None else float(grad_scale),
+        )  # fmt: skip
+        if counter is not step:
+            step.fill_(counter)
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    if increment is not None:
+        for p in cpu:  # DTensor wrappers: _bump_written_dtensors
+            try:
+                increment(_local(p))
+            except Exception:
+                pass
+    _count(optimizer, "_unsloth_sr_cpu_lowmem_weights", len(cpu))
+
+
 def _cpu_adamw_step(
     optimizer,
     group,
@@ -1256,6 +1347,16 @@ def _cpu_adamw_step(
         states.append(state)
     weights = [_local(p).detach() for p in cpu]
     grads = [_local(p.grad) for p in cpu]
+    if (
+        moment_dtype == torch.bfloat16
+        and not amsgrad
+        and not group.get("maximize", False)
+        and os.environ.get("UNSLOTH_CPU_SR_NEAREST_MOMENTS", "0") != "1"
+    ):
+        # zoo's step rounds bfloat16 moments to nearest and the variance never decays: step them in float32 tiles.
+        _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed)
+        _bump_written_dtensors(optimizer, cpu)
+        return [p for p in params if id(p) not in {id(q) for q in cpu}]
     exp_avgs = [_local(s["exp_avg"]) for s in states]
     exp_avg_sqs = [_local(s["exp_avg_sq"]) for s in states]
     max_sqs = [_local(s["max_exp_avg_sq"]) for s in states] if amsgrad else []
@@ -1306,13 +1407,7 @@ def _cpu_adamw_step(
         finally:
             shim.state = {}
         _count(optimizer, "_unsloth_sr_cpu_eager_weights", len(cpu))
-    increment = getattr(torch.autograd.graph, "increment_version", None)
-    for p in cpu:
-        if _is_dtensor(p):
-            # The step wrote the local shard: bump the DTensor's own version counter.
-            if increment is not None:
-                increment(p)
-            _count(optimizer, "_unsloth_sr_dtensor_rounds")
+    _bump_written_dtensors(optimizer, cpu)
     done = {id(p) for p in cpu}
     return [p for p in params if id(p) not in done]
 
@@ -1432,10 +1527,11 @@ def _chunk_table(optimizer, device, numels):
     table = cache.get(key)
     if table is None:
         span = _BLOCK * _SUB
-        counts = (torch.tensor(numels, dtype = torch.int64) + span - 1) // span
-        row = torch.repeat_interleave(torch.arange(len(numels)), counts)
+        # host tables say device = "cpu": under set_default_device / `with torch.device(...)` they would move
+        counts = (torch.tensor(numels, dtype = torch.int64, device = "cpu") + span - 1) // span
+        row = torch.repeat_interleave(torch.arange(len(numels), device = "cpu"), counts)
         first = torch.repeat_interleave(torch.cumsum(counts, 0) - counts, counts)
-        chunk = torch.arange(row.numel()) - first
+        chunk = torch.arange(row.numel(), device = "cpu") - first
         table = torch.stack((row, chunk), 1).to(torch.int32).to(device)
         if len(cache) > 8:  # e.g. a model whose trainable set keeps changing
             cache.clear()
@@ -1448,15 +1544,16 @@ def _multi_launch(device, g_dtype, tensors, scalars, chunks, group_scalars):
     scalars: (NEG_STEP, BC2_SQRT) per weight. The table goes over in one copy: 6 int64 columns, then the two
     float32 scalars packed into a 7th."""
     rows = len(tensors)
-    table = torch.empty((rows, 7), dtype = torch.int64, pin_memory = True)
+    table = torch.empty((rows, 7), dtype = torch.int64, device = "cpu", pin_memory = True)
     table[:, :6] = torch.tensor(
         [
             [p.data_ptr(), g.data_ptr(), m.data_ptr(), v.data_ptr(), p.numel(), s]
             for p, g, m, v, s in tensors
         ],
         dtype = torch.int64,
+        device = "cpu",
     )
-    table[:, 6:].view(torch.float32).copy_(torch.tensor(scalars, dtype = torch.float32))
+    table[:, 6:].view(torch.float32).copy_(torch.tensor(scalars, dtype = torch.float32, device = "cpu"))
     table = table.to(device, non_blocking = True)
     decay, w1, b2, w2, eps = group_scalars
     with torch.cuda.device(device):
@@ -1474,8 +1571,8 @@ def _multi_ok(device):
         try:
             gen = torch.Generator(device = "cpu").manual_seed(0)
             sizes = (3, 1025, _BLOCK * _SUB + 7)
-            make = (
-                lambda n, s = 1.0: (torch.randn(n, generator = gen) * s).to(torch.bfloat16).to(device)
+            make = lambda n, s = 1.0: (
+                (torch.randn(n, generator = gen, device = "cpu") * s).to(torch.bfloat16).to(device)
             )
             weights = [
                 [make(n, 0.05), make(n, 1e-3), make(n, 1e-3), make(n, 1e-6).abs()] for n in sizes
@@ -1524,10 +1621,23 @@ _PROBE = _Probe()
 
 
 def _tracing():
-    """A TorchFunctionMode / TorchDispatchMode (fake tensors, make_fx) or a JIT trace is active."""
+    """A TorchDispatchMode (fake tensors, make_fx), a TorchFunctionMode or a JIT trace is active: raw Triton
+    launches would bypass it. `with torch.device(...)` / set_default_device (a DeviceContext) does not count."""
     try:
-        if torch._C._is_torch_function_mode_enabled() or torch._C._len_torch_dispatch_stack() > 0:
+        if torch._C._len_torch_dispatch_stack() > 0:
             return True
+        keys = getattr(torch._C, "_TorchDispatchModeKey", None)
+        if keys is not None and any(
+            torch._C._get_dispatch_mode(k) is not None for k in keys.__members__.values()
+        ):
+            return True
+        if torch._C._is_torch_function_mode_enabled():
+            from torch.utils._device import DeviceContext
+            if any(
+                not isinstance(m, DeviceContext)
+                for m in torch.overrides._get_current_function_mode_stack()
+            ):
+                return True
     except Exception:
         pass
     try:
@@ -2037,6 +2147,11 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
                 chunk_torchao_low_bit_step(inner)
             except Exception as exc:  # never block training on this
                 print(f"Unsloth: torchao chunked optimizer step was not enabled ({exc}).")
+            try:
+                from .torchao_fast_8bit import fast_torchao_8bit_step
+                fast_torchao_8bit_step(inner)
+            except Exception as exc:
+                print(f"Unsloth: torchao 8-bit Triton step was not enabled ({exc}).")
         if (
             getattr(self, "lr_scheduler", None) is None
             and _unsloth_model(getattr(self, "model", None))

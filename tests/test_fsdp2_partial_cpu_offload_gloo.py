@@ -317,3 +317,56 @@ def test_auto_cpu_offload_torchao_low_bit_state_bytes():
     assert perf._static_bytes([weight, bias], 1, eight) == grads + eight_weight + 2 * 64 * 4
     assert perf._static_bytes([weight, bias], 1, four) == grads + four_weight + 2 * 64 * 4
     assert perf.optimizer_state_bytes(model, "adamw_torch_fused") is None
+
+
+@pytest.mark.parametrize("code_dtype", [torch.uint8, getattr(torch, "float8_e4m3fn", torch.uint8)])
+def test_auto_cpu_offload_gathers_packed_and_fp8_codes_at_their_byte(monkeypatch, code_dtype):
+    """Packed GGUF (uint8) and frozen FP8 codes gather at one byte, not param_dtype."""
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    real_plan = perf.plan_cpu_offload_units
+
+    class Unit(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.codes = torch.nn.Parameter(
+                torch.zeros(1024, 1024, dtype = code_dtype), requires_grad = False
+            )
+            self.norm = torch.nn.Parameter(
+                torch.ones(1024, dtype = torch.bfloat16), requires_grad = False
+            )
+
+    units = [Unit() for _ in range(10)]
+    model = torch.nn.Sequential(*units)
+    seen = []
+    monkeypatch.setattr(
+        perf, "plan_cpu_offload_units", lambda u, fixed, budget: seen.append(fixed) or 0
+    )
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: 1 << 40)
+    layout = perf.FSDP2Layout(reshard_after_forward = True)
+    perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
+    )
+    one_unit = 1024 * 1024 * 1 + 1024 * 2  # gathered: codes at 1 byte, the bf16 norm at 2
+    # (1 + prefetch depth) resharded units gathered at once, each at its real gathered size.
+    assert seen[0] % one_unit == 0 and 2 <= seen[0] // one_unit <= 4
+
+    # A budget that holds the real gathered bytes and the shards offloads nothing; priced at bf16 it offloaded.
+    del seen[:]
+    shards = {}
+
+    def spy(unit_bytes, fixed, budget):
+        shards["sum"] = sum(unit_bytes)
+        seen.append(fixed)
+        return 0
+
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", spy)
+    perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
+    )
+    budget = seen[0] + shards["sum"]
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", real_plan)
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: budget)
+    n, total, _ = perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
+    )
+    assert (n, total) == (0, 10)

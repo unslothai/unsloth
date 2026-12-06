@@ -838,9 +838,10 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         bf16_components_gb = (10.0, 11.4, 2.8),
         vae_force_fp32 = True,
         cudnn_benchmark = False,
-        # gfx1151: fresh processes rendered one seed into up to 4 clips (two reduction kernels benchmark R0_BLOCK 2048
-        # vs 4096 per process); with the filter every process matched bitwise. NVIDIA was already bit-exact.
-        filter_reduction_configs_archs = ("gfx1151",),
+        # Two reduction kernels benchmark R0_BLOCK 2048 vs 4096 per process with a cold inductor cache: gfx1151 fresh
+        # processes rendered one seed into up to 4 clips, and L4 (sm89) fresh Studio homes diverged at step 0 while
+        # a kept home repeated. With the filter every process matches bitwise.
+        filter_reduction_configs = True,
         # Streamed: faster than eager with bit-identical latents; two replays per step (CFG), one graph per shape.
         offload_cuda_graph = True,
         # UMT5 keeps its overflowing `wo` in fp32 itself; the VAE stays fp32 (vae_force_fp32).
