@@ -2621,10 +2621,20 @@ def _forward_ad_active():
     return getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0
 
 
-def _lora_fused_ok(W, W_quant, dtype):
+def _lora_fused_ok(
+    W,
+    W_quant,
+    dtype,
+    allow_fp16 = False,
+):
     # fp16 keeps the old order: a rank-r term rounded on its own can overflow. FP8, INT4 and packed
     # weights have their own GEMMs. addmm_ is not autocast, so the weight must dequantize to `dtype`.
-    if not LORA_FUSED_PASSES or dtype not in (torch.bfloat16, torch.float32):
+    # allow_fp16: DoRA, whose PEFT forward already rounds the rank-r term on its own in fp16.
+    if not LORA_FUSED_PASSES or dtype not in (
+        (torch.bfloat16, torch.float32, torch.float16)
+        if allow_fp16
+        else (torch.bfloat16, torch.float32)
+    ):
         return False
     if isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn:
         return False
