@@ -163,11 +163,14 @@ def _case_refusals(rank, world):
 
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
     out = {}
-    for label, kwargs in {
-        "e5m2": {"weight_dtype": torch.float8_e5m2},
-        "e4m3fnuz": {"weight_dtype": torch.float8_e4m3fnuz},
-        "ue8m0": {"scale_dtype": torch.float8_e8m0fnu},
-    }.items():
+    cases = {
+        "e5m2": {"weight_dtype": getattr(torch, "float8_e5m2", None)},
+        "e4m3fnuz": {"weight_dtype": getattr(torch, "float8_e4m3fnuz", None)},
+        "ue8m0": {"scale_dtype": getattr(torch, "float8_e8m0fnu", None)},
+    }
+    for label, kwargs in cases.items():
+        if None in kwargs.values():  # dtype missing on this torch
+            continue
         out[label] = _refused(tpn, _peft(_fp8_llama((64, 64), **kwargs)), mesh)
     out["trainable"] = _refused(tpn, _fp8_llama((64, 64), trainable = True), mesh)
     return out
@@ -331,11 +334,14 @@ def test_tp2_fp8_merged_export_and_decode_match_one_process(block):
 def test_tp2_fp8_unsupported_formats_are_refused_before_sharding():
     for res in _spawn("refusals", 2):
         for label in ("e5m2", "e4m3fnuz"):
+            if label not in res:
+                continue
             err, unchanged = res[label]
             assert "float8_e4m3fn fp8 weights only" in (err or ""), (label, err)
             assert unchanged, label
-        err, unchanged = res["ue8m0"]
-        assert "UE8M0" in (err or "") and unchanged, err
+        if "ue8m0" in res:
+            err, unchanged = res["ue8m0"]
+            assert "UE8M0" in (err or "") and unchanged, err
         err, unchanged = res["trainable"]
         assert "cannot train the fp8 base" in (err or "") and unchanged, err
 
