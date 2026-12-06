@@ -3081,6 +3081,15 @@ def _h3_one_shot_with_vram_retry(
     except RuntimeError as exc:
         if cancel.is_set():
             raise
+        from .sd_cpp_args import metal_te_cpu_rung
+
+        if metal_te_cpu_rung(launch, str(exc)):
+            logger.warning(
+                "video.h3_native_metal_te_cpu: sd-cli aborted on an op Metal cannot run; retrying with the text "
+                "encoder on the CPU: %s",
+                str(exc)[:300],
+            )
+            return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
         cap = _h3_retry_vram_cap(launch, str(exc))
         if cap is None:
             raise
@@ -19048,6 +19057,7 @@ class VideoBackend:
         from .sd_cpp_args import (
             build_vid_gen_request,
             h3_reference_media_keys,
+            metal_te_cpu_rung,
             h3_server_output_format,
             h3_server_refs_enabled,
             sd_cli_frame_files,
@@ -19176,6 +19186,19 @@ class VideoBackend:
                     if retry_cap is not None and is_device_oom_text(str(exc)):
                         slot.stop("render failed")
                         raise
+                    if (
+                        not server.is_alive()
+                        and metal_te_cpu_rung(
+                            getattr(slot, "launched_flags", None) or render_flags, str(exc)
+                        )
+                        and _h3_restart_for_retry(slot, "text encoder moves to the CPU")
+                    ):
+                        logger.warning(
+                            "video.h3_native_metal_te_cpu: sd-server aborted on an op Metal cannot run; "
+                            "restarting it with the text encoder on the CPU: %s",
+                            str(exc)[:300],
+                        )
+                        continue
                     if not server.is_alive():
                         logger.warning(
                             "video.h3_native_server_died (retrying once on sd-cli, staying one-shot): %s",
