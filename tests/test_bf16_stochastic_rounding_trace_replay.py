@@ -46,7 +46,7 @@ def test_cpu_group_declines_under_tracing(sr, monkeypatch):
     opt = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(2, dtype = torch.bfloat16))], lr = 1e-3)
     (group,) = opt.param_groups
     if not sr._cpu_group(opt, group):
-        pytest.skip("the CPU step is off in this torch")
+        pytest.skip(reason = "the CPU stochastic rounding step is off in this torch build")
     with _Mode():
         assert not sr._cpu_group(opt, group)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
@@ -93,7 +93,7 @@ def test_cpu_adamw_step_under_fake_tensors():
         cwd = REPO,
     )
     if proc.returncode == 0 and "SKIP" in proc.stdout:
-        pytest.skip("unsloth_zoo's CPU stochastic rounding step is not importable here")
+        pytest.skip(reason = "unsloth_zoo's CPU stochastic rounding step is not importable here")
     assert proc.returncode == 0 and "OK" in proc.stdout, proc.stdout + proc.stderr
 
 
