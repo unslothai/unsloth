@@ -1,0 +1,54 @@
+"""Qwen4's context-first Auto: the 262144 target, the Apple cap, and the switch that restores both."""
+
+import pytest
+
+import core.inference.llama_cpp as lc
+
+
+@pytest.fixture(autouse = True)
+def _no_env(monkeypatch):
+    monkeypatch.delenv(lc._QWEN4_CTX_POLICY_ENV, raising = False)
+
+
+def test_the_kv_step_target_takes_a_per_model_cap():
+    assert lc._kv_step_target_ctx(0, 1048576) == 131072
+    assert lc._kv_step_target_ctx(0, 1048576, lc._QWEN4_KV_STEP_AUTO_TARGET_CTX) == 262144
+    # The cap never raises a shorter native window, and an explicit request wins.
+    assert lc._kv_step_target_ctx(0, 65536, 262144) == 65536
+    assert lc._kv_step_target_ctx(40000, 1048576, 262144) == 40000
+    assert lc._kv_step_target_ctx(0, 0, 262144) == 0
+
+
+def test_apple_auto_goes_past_the_agent_floor_only_for_a_measured_qwen4():
+    assert lc._apple_auto_ctx_cap(False) == lc._APPLE_AUTO_CTX == 65536
+    assert lc._apple_auto_ctx_cap(True) == 262144
+
+
+def test_the_switch_restores_the_apple_floor(monkeypatch):
+    monkeypatch.setenv(lc._QWEN4_CTX_POLICY_ENV, "off")
+    assert lc._apple_auto_ctx_cap(True) == lc._APPLE_AUTO_CTX
+
+
+def test_the_resident_bound_and_spill_gain():
+    # A resident Qwen4 plan under 64K gives way to a spill that at least doubles it.
+    assert lc._QWEN4_RESIDENT_MIN_CTX == 65536
+    assert lc._QWEN4_SPILL_CTX_GAIN == 2.0
+    assert lc._QWEN4_CTX_POLICY_ENV == "UNSLOTH_QWEN4_CTX_POLICY"
+
+
+def _pick(reach, **kw):
+    return lc._kv_step_pick(lambda t: reach[t or "f16"], 262144, ("q8_0", "q4_0"), **kw)[0]
+
+
+def test_f16_holding_one_and_a_half_times_the_old_target_is_kept():
+    reach = {"f16": 225024, "q8_0": 326144, "q4_0": 400000}
+    assert _pick(reach) == "q8_0"
+    assert _pick(reach, f16_enough = 196608) is None
+
+
+def test_q4_0_needs_twice_the_q8_0_context():
+    reach = {"f16": 100000, "q8_0": 150000, "q4_0": 194048}
+    assert _pick(reach) == "q4_0"
+    assert _pick(reach, q4_min_gain = 2.0) == "q8_0"
+    reach["q4_0"] = 300000
+    assert _pick(reach, q4_min_gain = 2.0) == "q4_0"

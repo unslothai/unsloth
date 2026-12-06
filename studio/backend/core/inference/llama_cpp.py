@@ -4865,6 +4865,29 @@ def _env_main_cache_type_for_budget(env: Optional[Mapping[str, str]] = None) -> 
 _KV_STEP_ENV = "UNSLOTH_KV_STEP"
 # Auto aims for the native context capped here; an explicit context aims for itself.
 _KV_STEP_AUTO_TARGET_CTX = 131072
+# Qwen4 aims Auto at 262144 (its context first goal); UNSLOTH_QWEN4_CTX_POLICY=off keeps 131072 and the
+# resident-first placement below.
+_QWEN4_KV_STEP_AUTO_TARGET_CTX = 262144
+_QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
+# A Qwen4 plan that holds every weight on the GPU is taken only when it keeps this much Auto context, or
+# when spilling the routed experts (expert cache on) would not reach at least twice its context.
+_QWEN4_RESIDENT_MIN_CTX = 65536
+_QWEN4_SPILL_CTX_GAIN = 2.0
+# Its KV step keeps f16 once the f16 plan holds 1.5x the old 131072 target, and takes q4_0 only for at
+# least twice q8_0's context: a quantized KV cache decodes 11-16% slower at depth (RTX 5090, 225K f16
+# 320 / 231 tok/s at 0 / 100K depth vs 326K q8_0 285 / 193).
+_QWEN4_KV_F16_ENOUGH_CTX = 196608
+_QWEN4_KV_Q4_MIN_GAIN = 2.0
+
+
+def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
+    """Auto context cap on Apple unified memory: _APPLE_AUTO_CTX, or Qwen4's 262144 target when its
+    ceiling was measured (and UNSLOTH_QWEN4_CTX_POLICY is not off)."""
+    if qwen4_measured and _moe_switch(_QWEN4_CTX_POLICY_ENV) != "off":
+        return _QWEN4_KV_STEP_AUTO_TARGET_CTX
+    return _APPLE_AUTO_CTX
+
+
 _KV_STEP_TYPES = ("q8_0", "q4_0")
 # GGUF architectures (general.architecture) held at q8_0 for quality; they shrink the
 # context after q8_0 instead of going to q4_0. Empty: every family may use q4_0.
@@ -4889,14 +4912,18 @@ def _kv_step_types_for(architecture: Optional[str]) -> tuple[str, ...]:
     return _KV_STEP_TYPES
 
 
-def _kv_step_target_ctx(requested_ctx: int, planned_ctx: int) -> int:
+def _kv_step_target_ctx(
+    requested_ctx: int,
+    planned_ctx: int,
+    cap: int = 0,
+) -> int:
     """Context the step tries to reach: an explicit request, else Auto's planned length capped
-    at _KV_STEP_AUTO_TARGET_CTX; 0 when there is nothing to aim for."""
+    at ``cap`` (default _KV_STEP_AUTO_TARGET_CTX); 0 when there is nothing to aim for."""
     if requested_ctx > 0:
         return requested_ctx
     if planned_ctx <= 0:
         return 0
-    return min(planned_ctx, _KV_STEP_AUTO_TARGET_CTX)
+    return min(planned_ctx, cap or _KV_STEP_AUTO_TARGET_CTX)
 
 
 def _kv_step_user_owned(
@@ -4923,6 +4950,8 @@ def _kv_step_pick(
     *,
     spills_at: Optional[Callable[[Optional[str]], bool]] = None,
     resident_floor: int = 0,
+    f16_enough: int = 0,
+    q4_min_gain: float = 0.0,
 ) -> tuple[Optional[str], list[tuple[str, int]]]:
     """First type (None = f16, then ``types`` in order) whose planned context reaches
     ``target_ctx``; else the first type with the largest planned context, so a step that buys
@@ -4930,7 +4959,10 @@ def _kv_step_pick(
 
     With ``spills_at``: when that pick's plan spills weights to host RAM, the first type whose
     plan stays on the GPU at ``resident_floor`` tokens or more (else at the pick's own context)
-    wins instead: removing the spill keeps the drafter and the decode speed the spill costs."""
+    wins instead: removing the spill keeps the drafter and the decode speed the spill costs.
+
+    ``f16_enough``: an f16 plan reaching that many tokens is kept as is (no quantized step).
+    ``q4_min_gain``: q4_0 is taken only when it plans at least that multiple of q8_0's context."""
     order = (None, *types)
     planned: dict[Optional[str], int] = {}
     reaches: list[tuple[str, int]] = []
@@ -4945,6 +4977,15 @@ def _kv_step_pick(
     best_ctx = -1
     for kv_type in order:
         ctx = ctx_at(kv_type)
+        if kv_type is None and f16_enough > 0 and ctx >= f16_enough:
+            return None, reaches
+        if (
+            kv_type == "q4_0"
+            and q4_min_gain > 0
+            and "q8_0" in planned
+            and ctx < q4_min_gain * planned["q8_0"]
+        ):
+            continue
         if ctx >= target_ctx:
             picked = kv_type
             break
@@ -30955,6 +30996,8 @@ class LlamaCppBackend:
                                     + _shared_pool_mmproj
                                 )
 
+                    # Set in the Auto walk branch below (Qwen4 context-first placement).
+                    _qwen4_ctx_policy = False
                     if tensor_parallel and tp_gpus:
                         # Tensor-parallel allocation; see _plan_tensor_parallel.
                         target_ctx = (
@@ -31001,6 +31044,14 @@ class LlamaCppBackend:
                                 effective_ctx, cache_type_kv
                             )
                     elif gpus and self._can_estimate_kv() and effective_ctx > 0:
+                        # Qwen4's context-first Auto: the 262144 target and the spill over a short
+                        # resident context (_QWEN4_RESIDENT_MIN_CTX).
+                        _qwen4_ctx_policy = (
+                            _moe_switch(_QWEN4_CTX_POLICY_ENV) != "off"
+                            and gpu_memory_mode != "manual"
+                            and not tensor_parallel
+                            and self._moe_cache_on_any_spill(model_path)
+                        )
 
                         def _auto_walk(quiet: bool = False) -> None:
                             """Auto's placement walk, then its spilled-MoE context, at the current KV type.
@@ -31132,9 +31183,61 @@ class LlamaCppBackend:
                                 return None if capped is None else (capped,)
 
                             _subsets = _tiered_subsets(ranked, _auto_min_gpus, score_of = _auto_score)
+
+                            def _qwen4_spill_ctx(resident_ctx: int) -> int:
+                                """Auto context of the spilled plan (routed experts on the host)."""
+                                try:
+                                    return self._spilled_moe_context(
+                                        model_path,
+                                        min(_AUTO_OFFLOAD_CTX, resident_ctx),
+                                        _ctx_before_fit,
+                                        _subsets,
+                                        subset_bytes = _subset_ms,
+                                        budget_mib = lambda s: _pool_budget_mib(s, pin_fraction),
+                                        kv_bytes = _kv_bytes,
+                                        mtp_bytes = _mtp_bytes,
+                                        cc_bytes = _cc_bytes,
+                                        unloaded_expert_bytes = (
+                                            self._unloaded_nextn_bytes(
+                                                model_path, experts_only = True
+                                            )
+                                            if _nextn_unloaded
+                                            else 0
+                                        ),
+                                        launch_holds = lambda c, _g = tuple(ranked): (
+                                            self._every_gpu_holds_reserve(
+                                                (_gpu_usable(g, pin_fraction) for g in _g),
+                                                (_pipeline_overhead_bytes if len(_g) > 1 else 0)
+                                                + _cc_bytes(c, len(_g)) // len(_g),
+                                            )
+                                        ),
+                                    )
+                                except Exception:
+                                    return 0
+
+                            _qwen4_spills = False
                             for n_gpus, subset in _subsets:
                                 capped = _auto_fit(n_gpus, subset, effective_ctx)
                                 if capped is None:
+                                    continue
+                                if (
+                                    _qwen4_ctx_policy
+                                    and not explicit_ctx
+                                    and capped < _QWEN4_RESIDENT_MIN_CTX
+                                    and _qwen4_spill_ctx(capped) >= capped * _QWEN4_SPILL_CTX_GAIN
+                                ):
+                                    # Context first: the routed experts spill (expert cache on) for a
+                                    # context at least twice what the resident plan keeps.
+                                    if not quiet:
+                                        logger.info(
+                                            "Auto: Qwen4 keeps %d tokens with every weight on the GPU; "
+                                            "spilling routed experts to host RAM reaches %d, so it "
+                                            "spills (%s=off keeps it resident).",
+                                            capped,
+                                            _qwen4_spill_ctx(capped),
+                                            _QWEN4_CTX_POLICY_ENV,
+                                        )
+                                    _qwen4_spills = True
                                     continue
                                 effective_ctx = capped
                                 _ctx_capped_for_vram = 0 < capped < _ctx_before_fit
@@ -31165,6 +31268,9 @@ class LlamaCppBackend:
                                 effective_ctx = min(_AUTO_OFFLOAD_CTX, effective_ctx)
                                 if effective_ctx > 0:
                                     for n_gpus, subset in _subsets:
+                                        if _qwen4_spills:
+                                            # Already judged: the spill keeps more context.
+                                            continue
                                         kv = _kv_bytes(effective_ctx)
                                         footprint_mib = (
                                             _subset_ms(n_gpus, subset)
@@ -31299,7 +31405,11 @@ class LlamaCppBackend:
 
                         # Step the KV cache (f16, then q8_0, then q4_0) before the context shrinks: the first
                         # type whose Auto plan reaches the target wins, the cap sweep and fit below run at it.
-                        _kv_step_target = _kv_step_target_ctx(requested_ctx, effective_ctx)
+                        _kv_step_target = _kv_step_target_ctx(
+                            requested_ctx,
+                            effective_ctx,
+                            _QWEN4_KV_STEP_AUTO_TARGET_CTX if _qwen4_ctx_policy else 0,
+                        )
                         _kv_step_types = (
                             _kv_step_types_for(self._architecture)
                             if (
@@ -31373,6 +31483,18 @@ class LlamaCppBackend:
                                     _REASONING_SLOT_CTX_FLOOR
                                     if self._supports_reasoning and not explicit_ctx
                                     else 0
+                                ),
+                                # Qwen4's context-first Auto: f16 once it holds 1.5x the old
+                                # target, q4_0 only for twice q8_0's context (decode at depth).
+                                f16_enough = (
+                                    _QWEN4_KV_F16_ENOUGH_CTX
+                                    if _qwen4_ctx_policy and not explicit_ctx
+                                    else 0
+                                ),
+                                q4_min_gain = (
+                                    _QWEN4_KV_Q4_MIN_GAIN
+                                    if _qwen4_ctx_policy and not explicit_ctx
+                                    else 0.0
                                 ),
                             )
                             if _kv_step_chosen is not None:
@@ -31909,7 +32031,15 @@ class LlamaCppBackend:
                             max_available_ctx = min(_metal_floor_ctx, native_ctx_for_cap)
                             _apple_ctx_unmeasured = True
                         if not explicit_ctx:
-                            effective_ctx = min(max_available_ctx, _APPLE_AUTO_CTX)
+                            # Qwen4's context-first Auto goes past the 65536 agent floor up to its
+                            # 262144 target where the measured unified-memory ceiling holds it.
+                            effective_ctx = min(
+                                max_available_ctx,
+                                _apple_auto_ctx_cap(
+                                    not _apple_ctx_unmeasured
+                                    and self._moe_cache_on_any_spill(model_path)
+                                ),
+                            )
                         elif _apple_ctx_unmeasured:
                             # Never publish a ceiling below the launched context.
                             max_available_ctx = max(max_available_ctx, effective_ctx)
@@ -32152,6 +32282,8 @@ class LlamaCppBackend:
                         and gpus
                         and self._can_estimate_kv()
                         and effective_ctx > 0
+                        # Qwen4's context-first spill already judged the resident plan short.
+                        and not (_qwen4_ctx_policy and not explicit_ctx)
                     ):
                         # Probe at _FIT_MIN_CTX, not _AUTO_OFFLOAD_CTX (a higher probe fails the slot reduction); must match _largest_ctx floor. Explicit contexts priced as given
                         _reduce_ctx = (
