@@ -44,6 +44,19 @@ _QWEN21_GATE_UP_KEY = re.compile(r"\.img_mlp\.gate_up\.(?:lora_(?:A|B|down|up)\.
 _QWEN21_GATE_UP = re.compile(
     r"^(.*\.img_mlp\.)gate_up\.(lora_[AB]\.(?:weight|bias)|lora_magnitude_vector(?:\.weight)?|dora_scale)$"
 )
+ZIMAGE_FAMILY = "z-image"
+# The reference UI's native Z-Image LoRAs name the checkpoint's fused ``attention.qkv`` ([Q; K; V] rows) and
+# ``attention.out``; diffusers' model has ``to_q`` / ``to_k`` / ``to_v`` and ``to_out.0``. Its converter leaves ``qkv``
+# whole (PEFT drops it with only a log line) and raises on ``out`` saved as ``lora_A`` / ``lora_B`` with an ``.alpha``.
+ZIMAGE_NATIVE_LORA_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_NATIVE_LORA"
+_ZIMAGE_NATIVE = re.compile(
+    r"^(?:diffusion_model\.|model\.diffusion_model\.|transformer\.)"
+    r"((?:layers|noise_refiner|context_refiner)\.\d+\.attention\.)(qkv|out)\.(lora_(?:A|B|down|up)\.weight)$"
+)
+_ZIMAGE_SPLIT = re.compile(
+    r"^(?:diffusion_model\.|model\.diffusion_model\.|transformer\.)?"
+    r"((?:layers|noise_refiner|context_refiner)\.\d+\.attention\.)(to_[qkv]|to_out)[._]"
+)
 IDEOGRAM4_FAMILY = "ideogram-4"
 # Ideogram 4's checkpoint module names, which diffusers' converter reads under ``diffusion_model.`` only. The fused
 # ``attention.qkv`` / ``attention.o`` mark the layout: diffusers' own names share ``feed_forward`` / ``adaln_modulation``.
@@ -979,6 +992,77 @@ def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
         raise ValueError(f"{name}: none of its LoRA keys name a layer of this model")
 
 
+def _zimage_native_blocks(keys: list) -> Optional[set]:
+    """The attention blocks holding native ``qkv`` / ``out`` LoRA pairs; None when there are none, or when a block
+    also names ``to_q`` / ``to_k`` / ``to_v`` / ``to_out`` (two deltas for one layer: left to diffusers as before)."""
+    native = {m.group(1) for m in map(_ZIMAGE_NATIVE.match, keys) if m is not None}
+    if not native:
+        return None
+    split = {m.group(1) for m in map(_ZIMAGE_SPLIT.match, keys) if m is not None}
+    return None if native & split else native
+
+
+def zimage_native_lora(state: dict, metadata: Optional[dict] = None) -> dict:
+    """``qkv`` as ``to_q`` / ``to_k`` / ``to_v`` (``A`` shared, ``B``'s rows split in thirds) and ``out`` as
+    ``to_out.0``, with ``.alpha`` (else ``metadata``'s scale) folded into ``lora_B``, every key under ``diffusion_model.``."""
+    normalized = normalize_lora(state, ZIMAGE_FAMILY, metadata)
+    out: dict = {}
+    for key, value in normalized.items():
+        stem = "diffusion_model." + _strip(key) if key.startswith(_PREFIXES) else key
+        match = re.match(r"^(.*\.attention\.)(qkv|out)\.(lora_[AB]\.(?:weight|bias))$", stem)
+        if match is None:
+            if re.search(r"\.attention\.(?:qkv|out)\.", stem) and not stem.endswith(".alpha"):
+                raise ValueError(
+                    f"{key}: a fused Z-Image attention tensor this loader cannot split"
+                )
+            out[stem] = value
+            continue
+        attn, module, suffix = match.groups()
+        if module == "out":
+            out[f"{attn}to_out.0.{suffix}"] = value
+        elif suffix.startswith("lora_A."):
+            for name in ("to_q", "to_k", "to_v"):
+                out[f"{attn}{name}.{suffix}"] = value
+        else:
+            rows = int(value.shape[0]) if value.dim() else 0
+            if rows == 0 or rows % 3:
+                raise ValueError(
+                    f"{key}: a fused qkv LoRA with {rows} rows cannot be split into q / k / v"
+                )
+            for name, piece in zip(("to_q", "to_k", "to_v"), value.chunk(3, dim = 0)):
+                out[f"{attn}{name}.{suffix}"] = piece.contiguous()
+    return out
+
+
+def _load_zimage(pipe: Any, path: str, name: str) -> bool:
+    """Loads a native-format Z-Image LoRA (fused ``attention.qkv`` / ``attention.out``) through
+    :func:`zimage_native_lora`; False, with nothing loaded, for any other file."""
+    if (os.environ.get(ZIMAGE_NATIVE_LORA_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return False
+    try:
+        keys = _lora_keys(path)
+    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+        return False
+    blocks = _zimage_native_blocks(keys)
+    if blocks is None:
+        return False
+    _load_lora_weights(
+        pipe, zimage_native_lora(read_lora_file(path), _rewrite_metadata(path)), name
+    )
+    _require_loaded(pipe, name)
+    logger.info(
+        "diffusion.lora: %s maps fused attention qkv / out to to_q / to_k / to_v / to_out.0 in %d block(s)",
+        name,
+        len(blocks),
+    )
+    return True
+
+
 def _lora_components(pipe: Any) -> list:
     import torch
 
@@ -1250,6 +1334,8 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
         return
     if family in FLUX3_FAMILIES:
         _load_flux3(pipe, path, name)
+        return
+    if family == ZIMAGE_FAMILY and _load_zimage(pipe, path, name):
         return
     if family not in NORMALIZED_FAMILIES:
         filled = _fill_missing_alphas(path)
