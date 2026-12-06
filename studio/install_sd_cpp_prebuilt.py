@@ -346,6 +346,16 @@ def resolve_release_asset(
     return sel[0] if sel else None
 
 
+def pinned_release_ships(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
+    """Whether the release Studio installs has a bundle for this host and accelerator, read offline from the shipped asset list. None when the repo or tag is overridden (or the pin has no shipped list): only a network lookup could tell, and a caller choosing a build must not guess."""
+    tag = _pinned_tag()
+    if _repo() != DEFAULT_REPO or not tag or tag not in PINNED_RELEASE_ASSETS:
+        return None
+    names = list(PINNED_RELEASE_ASSETS[tag])
+    chosen = resolve_release_asset(names, system = system, machine = machine, accelerator = accelerator)
+    return chosen is not None
+
+
 # ── Per-GPU-family CUDA bundles ──
 # A release built since the split ships, per CUDA line, an "older" and a "newer" bundle beside the
 # "portable" one that keeps the pre-split name, and sd-prebuilt-manifest.json records which SMs each
