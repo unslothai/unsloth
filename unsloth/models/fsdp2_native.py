@@ -1007,6 +1007,132 @@ def _drop_packed_state_caches(model, params):
                 pass
 
 
+def _restore_offloaded_replicated(
+    model,
+    params,
+    device,
+    mesh = None,
+):
+    """Replicated packed GGUF layers (ignored by fully_shard) before _place_replicated moves them to the shard
+    device. Offloaded blocks come back as the layer's own storage, straight on the shard device (home can be
+    cuda:0 while the shard device is cuda:LOCAL_RANK or the CPU; copying through home would allocate the whole
+    weight there from every rank). A host copy an earlier rollout kept is released (no offload follows in a
+    multi-rank world). Returns the layers whose blocks change device, for _retag_replicated after placement.
+
+    int8 codes (UNSLOTH_GGUF_LORA_INT8) are keyed on the device they were made on. One rule for every rank: when
+    a layer's codes or blocks change device on any rank, every rank drops its codes and the int8 decision, so the
+    next prepare_gguf_int8 decides again on each rank's own device. Otherwise rank 0 (home == shard device) kept
+    int8 plus both copies of the weight while the other ranks ran the packed path, and a compiled forward on
+    cuda:LOCAL_RANK read codes left on cuda:0."""
+    # Packed GGUF layers exist only once gguf_packed is loaded; importing it here pulls in the kernel stack and
+    # unsloth_zoo's device probe, which raises on CPU-only ranks.
+    gguf_packed = sys.modules.get(__name__.rpartition(".")[0] + ".gguf_packed")
+    if gguf_packed is None:
+        return []
+    _GGUF_OFFLOADED_LAYERS = gguf_packed._GGUF_OFFLOADED_LAYERS
+    _restore_gguf_packed = gguf_packed._restore_gguf_packed
+    ids = {id(p) for p in params}
+    layers = []
+    for module in model.modules():
+        packed = module._parameters.get("weight_packed")
+        # GGUF only: MXFP4 packed Linears also hold a uint8 weight_packed, without ggml_type.
+        if (
+            packed is not None
+            and id(packed) in ids
+            and getattr(module, "_unsloth_gguf_packed_linear", False) is True
+        ):
+            layers.append(module)
+    changes = []
+    for module in layers:
+        home = module.__dict__.get("_unsloth_gguf_packed_home")
+        old = home if home is not None else module._parameters["weight_packed"].device
+        codes = module.__dict__.get("_unsloth_gguf_int8_codes")
+        moved = not _same_device(old, device)
+        stale = codes is not None and any(
+            isinstance(t, torch.Tensor) and not _same_device(t.device, device) for t in codes[2:]
+        )
+        # A refusal resets too: one made on CPU or a full shared cuda:0 must not outlive the move.
+        changes.append(moved or stale)
+    changes = _any_rank(changes, device, mesh)
+    # All codes go before any blocks return, as in drop_gguf_int8_codes.
+    for module, change in zip(layers, changes):
+        if change:
+            for key in (
+                "_unsloth_gguf_int8_codes",
+                "_unsloth_packed_state",
+                "_unsloth_gguf_int8_ok",
+                "_unsloth_gguf_int8_auto_refused",
+            ):
+                module.__dict__.pop(key, None)
+    retag = []
+    for module in layers:
+        packed = module._parameters["weight_packed"]
+        home = module.__dict__.get("_unsloth_gguf_packed_home")
+        if home is None or _same_device(home, device):
+            # Same device: the single-device restore. No home: releases a kept host copy.
+            _restore_gguf_packed(module)
+        else:
+            host = packed.data
+            with torch.inference_mode(False), torch.no_grad():
+                if device.type == "cpu":
+                    # Pageable on a CPU mesh: the offload's pinned buffer would stay page-locked all run.
+                    packed.data = torch.empty(host.shape, dtype = host.dtype, device = device).copy_(
+                        host
+                    )
+                else:
+                    packed.data = host.to(device)
+            module.__dict__.pop("_unsloth_gguf_packed_home", None)
+            module.__dict__.pop("_unsloth_gguf_packed_host", None)
+            _GGUF_OFFLOADED_LAYERS.discard(module)
+        if not _same_device(module._parameters["weight_packed"].device, device):
+            retag.append(module)
+        elif home is not None and not _same_device(home, device):
+            retag.append(module)
+    return retag
+
+
+def _retag_replicated(layers):
+    """Type tags and dynamic-dim marks follow the blocks' device (as UnslothGGUFLinear._apply re-applies them)."""
+    if not layers:
+        return
+    from .gguf_packed import _set_type_tag
+
+    for module in layers:
+        _set_type_tag(module)
+
+
+def _any_rank(
+    flags,
+    device,
+    mesh = None,
+):
+    """Element-wise OR of a list of bools over the ranks of `mesh` (the world when None). Scoped to the mesh: under
+    pipeline x data parallel each stage holds other layers, and only its data parallel peers share the list."""
+    import torch.distributed as dist
+
+    if (
+        not flags
+        or not (dist.is_available() and dist.is_initialized())
+        or dist.get_world_size() <= 1
+    ):
+        return list(flags)
+    return [
+        v == 0 for v in _agree_min_over_ranks(dist, device, [0 if f else 1 for f in flags], mesh)
+    ]
+
+
+def _same_device(a, b):
+    a, b = torch.device(a), torch.device(b)
+    if a.type != b.type:
+        return False
+    if a.index == b.index:
+        return True
+    current = None
+    if a.type == "cuda" and torch.cuda.is_available():
+        current = torch.cuda.current_device()
+    return (current if a.index is None else a.index) == (current if b.index is None else b.index)
+
+
 def _releasing_packed(fully_shard_fn, model, packed):
     """Frees each whole packed weight once every holder has its shard; shard_model otherwise keeps them alive
     until it returns (1.5x packed bytes at peak)."""
@@ -1331,7 +1457,8 @@ def _replicate_float32_kept(model, mesh, replicated):
         if names:
             module.__dict__["_unsloth_fsdp2_float32_views"] = tuple(names)
             module.register_forward_pre_hook(_float32_views_pre_hook)
-            module.register_forward_hook(_float32_views_post_hook)
+            # always_call: a checkpoint early stop ends the recompute by raising inside the forward.
+            module.register_forward_hook(_float32_views_post_hook, always_call = True)
     return len(done)
 
 
@@ -3016,7 +3143,10 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     f"Unsloth: native FSDP2 needs torch with fully_shard(ignored_params) (2.7+) to keep "
                     f"parameters replicated; this is torch {torch.__version__}."
                 )
-            _place_replicated([p for p in replicated if id(p) not in on_cpu], device)
+            placed = [p for p in replicated if id(p) not in on_cpu]
+            retag = _restore_offloaded_replicated(model, placed, device, mesh)
+            _place_replicated(placed, device)
+            _retag_replicated(retag)
         offload_units = config.cpu_offload_units if config.cpu_offload else None
         if offload_units == "auto":
             offload_units = _auto_cpu_offload_units(

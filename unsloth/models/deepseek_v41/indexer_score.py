@@ -25,6 +25,8 @@ import os
 
 import torch
 
+from ...rocm_build import is_rocm_torch
+
 __all__ = [
     "INDEXER_SCORE_STATS",
     "indexer_score",
@@ -78,7 +80,8 @@ def _build_kernel():
     import triton
     import triton.language as tl
 
-    @triton.jit
+    # seqlen / n_comp stay specialized (% 16: 1.35x faster at 8K on L4); the rest: no speed, more compiled variants.
+    @triton.jit(do_not_specialize = ["ratio", "row_offset", "stride_wb", "stride_ob"])
     def _indexer_score_kernel(
         Q,
         K,
@@ -98,11 +101,11 @@ def _build_kernel():
         stride_ws,
         stride_ob,
         stride_os,
-        HEAD_DIM: tl.constexpr,
-        BLOCK_D: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        IEEE: tl.constexpr,
+        HEAD_DIM: tl.constexpr,  # indexer head dim, fixed per model
+        BLOCK_D: tl.constexpr,  # HEAD_DIM padded to a power of two (min 16) for tl.dot
+        BLOCK_M: tl.constexpr,  # query rows per program
+        BLOCK_N: tl.constexpr,  # key rows per program
+        IEEE: tl.constexpr,  # float32 inputs: full-precision dot instead of TF32
     ):
         pid_m = tl.program_id(0)
         pid_n = tl.program_id(1)
@@ -143,7 +146,7 @@ def _build_kernel():
 
 
 def _fused_supported(q, index_k, weights):
-    if q.device.type != "cuda" or getattr(torch.version, "hip", None):
+    if q.device.type != "cuda" or is_rocm_torch(torch):
         return False
     if q.dim() != 4 or index_k.dim() != 3 or weights.dim() != 3:
         return False

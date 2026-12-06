@@ -20,6 +20,8 @@ if multiprocessing.parent_process() is not None or getattr(
 import pytest  # noqa: E402
 
 torch = pytest.importorskip("torch")
+from real_accelerator import has_real_cuda  # noqa: E402
+
 dist = pytest.importorskip("torch.distributed")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -93,7 +95,7 @@ def _kernel_variants(fn):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
 def test_sr_kernel_compiles_once_across_steps():
     m = _reduce_module()
     kernel = m._get_sr_kernel()

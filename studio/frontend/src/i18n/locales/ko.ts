@@ -4686,6 +4686,8 @@ export const ko = {
       loraBasePrecisionTooltip: "16비트 모델을 불러오는 동안 고정된 베이스 가중치를 4비트 QLoRA 대신 양자화합니다. FP8 LoRA는 16비트 베이스를 유지하고 행렬 곱을 FP8로 실행합니다 (NVIDIA L4 / RTX 40 이상). FP8과 FP8 block은 가중치를 FP8로 저장합니다 (H100 이상). NVFP4와 MXFP4는 4비트로 저장합니다. LoRA 전용이며 QAT를 끕니다.",
       qatScheme: "QAT",
       qatSchemeTooltip: "양자화 인식 학습: 학습 중에 이 양자화 형식을 모사해 그 형식으로 내보낸 뒤에도 모델이 정확하게 유지되도록 합니다. 16비트 베이스에서 학습하므로 QLoRA보다 VRAM을 더 씁니다.",
+      fullFinetuningPrecision: "전체 파인튜닝 정밀도",
+      fullFinetuningPrecisionTooltip: "전체 파인튜닝 전용입니다. INT8은 선형 레이어 행렬 곱의 대부분을 16비트 대신 INT8로 실행합니다. 가중치, 옵티마이저, 저장되는 모델은 16비트로 유지되며 메모리 사용량은 변하지 않습니다. RTX 3090과 RTX 5090에서 스텝당 약 1.3배 빠르고 평가 손실 차이는 약 0.2% 이내로 측정되었습니다. 다른 GPU는 아직 측정되지 않았습니다. RTX 30처럼 FP8이 없는 GPU에서 가장 유용합니다. NVIDIA 전용이며 QAT를 끕니다.",
       precisionDefault: "기본값",
       offloadOptimizerState: "옵티마이저 상태 오프로드",
       offloadOptimizerStateTooltip: "옵티마이저 상태를 시스템 RAM에 두고 각 스텝마다 GPU로 전송합니다. 옵티마이저가 쓰는 VRAM 대부분을 확보하며, 특히 전체 파인튜닝에서 효과가 큽니다. 시스템 RAM을 더 사용하고 각 스텝이 조금 느려집니다.",

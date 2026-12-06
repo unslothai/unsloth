@@ -16,6 +16,9 @@ def _small_gram(monkeypatch, request):
     # Equivalence tests use matrices below _GRAM_MIN_ROWS.
     if not request.node.name.startswith("test_small_matrices_stay_direct"):
         monkeypatch.setattr(muon, "_GRAM_MIN_ROWS", 1, raising = False)
+    # Opt-in numerics tests run as on a native-bf16 CPU.
+    if not request.node.name.startswith("test_cpu_bf16_opt_in_declines"):
+        monkeypatch.setattr(muon, "_cpu_native_bf16", lambda: True, raising = False)
 
 
 def _reference(G):
@@ -412,14 +415,89 @@ def test_cpu_bf16_opt_in_without_precision_api_is_float32(monkeypatch):
     assert torch.equal(out, _muon_step(X))
 
 
+def _stacked_and_single(X):
+    stacked = muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, torch.float32)
+    single = torch.stack(
+        [muon.zeropower_via_newtonschulz(x, COEFFS, STEPS, EPS, torch.float32) for x in X]
+    )
+    return stacked, single
+
+
 @pytest.mark.parametrize("shape", [(3, 9, 17), (3, 16, 40), (3, 40, 16), (3, 24, 48), (3, 64, 192)])
 def test_cpu_bf16_opt_in_stack_matches_per_matrix(shape, monkeypatch):
     # State offload splits stacks into single matrices; the opt-in must give the same bits either way.
-    monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
     X = torch.randn(*shape)
+    plain_stacked, plain_single = _stacked_and_single(X)
+    monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
     with muon._auto_ns_dtype(True):
-        stacked = muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, torch.float32)
-        single = torch.stack(
-            [muon.zeropower_via_newtonschulz(x, COEFFS, STEPS, EPS, torch.float32) for x in X]
+        stacked, single = _stacked_and_single(X)
+    if torch.equal(plain_stacked, plain_single):
+        assert torch.equal(stacked, single)
+    else:
+        # This CPU's float32 bmm and mm kernels already round differently (AVX2-only runners, where oneDNN also
+        # ignores the bf16 request), so bits cannot match; stacked and single still agree to float32 rounding.
+        torch.testing.assert_close(stacked, single, rtol = 1e-5, atol = 1e-6)
+
+
+@pytest.mark.parametrize(
+    "amx, avx512_bf16, native", [(False, False, False), (True, False, True), (False, True, True)]
+)
+def test_cpu_bf16_opt_in_declines_without_native_bf16(
+    amx, avx512_bf16, native, monkeypatch, capsys
+):
+    import platform
+
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(torch.cpu, "_is_amx_tile_supported", lambda: amx, raising = False)
+    monkeypatch.setattr(torch.cpu, "_is_avx512_bf16_supported", lambda: avx512_bf16, raising = False)
+    monkeypatch.setattr(muon, "_CPU_NATIVE_BF16", {})
+    monkeypatch.setattr(muon, "_cpu_bf16_declined", False)
+    monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
+    assert muon._cpu_native_bf16() is native
+    assert muon._cpu_bf16_matmul() is native
+    muon._cpu_bf16_matmul()
+    warned = capsys.readouterr().out.count("UNSLOTH_CPU_MUON_BF16_NS=1 ignored")
+    assert warned == (0 if native else 1)
+    X = torch.randn(64, 192)
+    with muon._auto_ns_dtype(True):
+        assert muon._use_mixed_ns(X, torch.float32) is (
+            native and muon._mixed_ns_flags() is not None
         )
-    assert torch.equal(stacked, single)
+
+
+@pytest.mark.parametrize(
+    "features, native", [("fp asimd bf16 i8mm", True), ("fp asimd sve", False)]
+)
+def test_cpu_bf16_opt_in_declines_on_arm_without_bf16(features, native, monkeypatch):
+    import builtins
+    import io
+    import platform
+
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(muon.sys, "platform", "linux")
+    real_open = builtins.open
+    cpuinfo = f"processor\t: 0\nFeatures\t: {features}\n"
+    monkeypatch.setattr(
+        builtins,
+        "open",
+        lambda path, *a, **k: io.StringIO(cpuinfo)
+        if path == "/proc/cpuinfo"
+        else real_open(path, *a, **k),
+    )
+    assert muon._probe_cpu_native_bf16() is native
+
+
+def test_cpu_bf16_opt_in_declines_on_windows_arm(monkeypatch):
+    import platform
+
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    monkeypatch.setattr(muon.sys, "platform", "win32")
+    real_open = open
+
+    def no_cpuinfo(path, *a, **k):
+        if path == "/proc/cpuinfo":
+            raise FileNotFoundError(path)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", no_cpuinfo)
+    assert muon._probe_cpu_native_bf16() is False

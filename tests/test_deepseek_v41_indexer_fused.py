@@ -13,7 +13,12 @@ torch = pytest.importorskip("torch")
 from unsloth.models.deepseek_v41 import indexer_score as IS  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
 
+from unsloth.rocm_build import is_rocm_torch  # noqa: E402
+
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+fused = pytest.mark.skipif(
+    not torch.cuda.is_available() or is_rocm_torch(torch), reason = "fused route is CUDA only"
+)
 
 
 def _dtype():
@@ -98,7 +103,7 @@ CASES = [
 ]
 
 
-@cuda
+@fused
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 @pytest.mark.parametrize("unit", [False, True])
@@ -125,6 +130,30 @@ def test_fused_vs_fp64_oracle(case, dtype, unit):
     assert err_got.max().item() <= tol, (err_got.max().item(), tol)
     # no less accurate than the einsum it replaces (mean error within 1.5x)
     assert err_got.mean().item() <= 1.5 * err_ref.mean().item() + 1e-12
+
+
+def test_varying_lengths_are_not_specialized_cpu():
+    pytest.importorskip("triton")
+    kernel = IS._build_kernel()
+    names = {p.name for p in kernel.params if p.do_not_specialize}
+    assert {"ratio", "row_offset", "stride_wb", "stride_ob"} <= names, names
+    assert not names & {"seqlen", "n_comp"}, names
+
+
+@cuda
+def test_ratio_and_chunk_offset_do_not_recompile():
+    dtype = _dtype()
+    q, k, w = _inputs(1, 64, 16, 4, 64, dtype, "cuda")
+    IS._fused(q, k, w, 4, 5)
+    before = sum(len(cache[0]) for cache in IS._KERNEL.device_caches.values())
+    for ratio in (1, 2, 4, 16):
+        for offset in (0, 1, 13, 32):
+            out = IS._fused(q, k, w, ratio, offset)
+            torch.testing.assert_close(
+                out, _oracle(q, k, w, ratio, offset).float(), rtol = 1e-3, atol = 1e-3
+            )
+    after = sum(len(cache[0]) for cache in IS._KERNEL.device_caches.values())
+    assert after == before, (before, after)
 
 
 @cuda
@@ -201,7 +230,7 @@ def test_compiled_is_one_graph_and_matches_eager():
     assert torch.equal(eager, compiled_dyn)
 
 
-@cuda
+@fused
 def test_indexer_module_fused_vs_kill_switch():
     """The real-width indexer layer: same indices as the einsum path except near ties; kill switch off = einsum."""
     code = r"""
@@ -254,3 +283,34 @@ json.dump(out, open(sys.argv[1], "w"))
         same = sum(len(set(x.tolist()) & set(y.tolist())) for x, y in zip(a[0], b[0]))
         total = sum(len(set(y.tolist())) for y in b[0])
         assert same / total > 0.999, (layer, same, total)
+
+
+class _CudaLike:
+    """Passes every shape / dtype check, so only the ROCm gate decides."""
+
+    device = torch.device("cuda")
+    dtype = torch.float32
+
+    def __init__(self, ndim):
+        self.shape = (1,) * (ndim - 1) + (64,)
+
+    def dim(self):
+        return len(self.shape)
+
+
+def _supported():
+    return IS._fused_supported(_CudaLike(4), _CudaLike(3), _CudaLike(3))
+
+
+def test_fused_route_accepts_cuda_wheels(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+cu128")
+    assert _supported() is True
+
+
+@pytest.mark.parametrize("hip, version", [("7.13.0", "2.11.0"), (None, "2.11.0+rocm7.13.0")])
+def test_fused_route_refuses_rocm_wheels(monkeypatch, hip, version):
+    # AMD SDK / Radeon wheels can ship with torch.version.hip unset and only a +rocm tag in __version__.
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch, "__version__", version)
+    assert _supported() is False

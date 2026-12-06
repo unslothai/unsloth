@@ -1456,3 +1456,16 @@ def test_fsdp2_sharding_clears_the_host_ram_offload(monkeypatch, fake):
         and "_unsloth_gguf_packed_host" not in m.__dict__
     )
     assert m not in gp._GGUF_OFFLOADED_LAYERS
+
+
+def test_prepare_reports_once_across_an_inference_switch(monkeypatch, fake, capsys):
+    model = nn.ModuleList([_Lora(_packed_linear(prepared = False))])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 1
+    gp.drop_gguf_int8_codes(model)
+    assert gp.prepare_gguf_int8(model) == 1
+    out = capsys.readouterr().out
+    assert out.count("packed GGUF LoRA base runs as int8 in 1 layers") == 1
+    other = nn.ModuleList([_Lora(_packed_linear(prepared = False))])
+    assert gp.prepare_gguf_int8(other) == 1
+    assert capsys.readouterr().out.count("runs as int8 in 1 layers") == 1

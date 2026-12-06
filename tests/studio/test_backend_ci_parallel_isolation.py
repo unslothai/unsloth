@@ -152,6 +152,10 @@ BACKEND_ISOLATED = [
         "tests/test_diffusion_int8_cutlass_quick_race.py",
         "asserts a render starts within 0.08s while the deferred CUTLASS race runs (#21598)",
     ),
+    (
+        "tests/test_diffusion_int8_cutlass_batch_huge_idle.py",
+        "asserts renders start within 0.1s while the 16384-row CUTLASS race runs in idle spells or is paced",
+    ),
     ("tests/test_anthropic_messages.py", "counts SSE keepalives emitted during a 0.24s stall"),
     # Tight at :400: `assert elapsed < 0.2` around a 0.03s join.
     ("tests/test_profile_stats.py", ":400 asserts elapsed < 0.2 around a 0.03s join"),

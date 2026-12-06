@@ -59,6 +59,7 @@ from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_en
 from core.training import parallel_launch as _parallel_launch
 from core.training.resume import checked_resume_checkpoint
 from core.training.low_precision import (
+    full_finetuning_precision_load_kwargs,
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
     low_precision_module_counts,
 )
@@ -670,6 +671,7 @@ class UnslothTrainer:
         self.gguf_lora_outtype = None
         self.lora_base_precision = "default"
         self.qat_scheme = None
+        self.full_finetuning_precision = "default"
         self._use_gradient_checkpointing = "unsloth"
         self._offload_layers = 0
         self._prefetch_depth = 2
@@ -1067,6 +1069,9 @@ class UnslothTrainer:
             return f"lora_base_precision '{precision}'"
         if self.qat_scheme:
             return f"qat_scheme '{self.qat_scheme}'"
+        full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
+        if full_precision != "default":
+            return f"full_finetuning_precision '{full_precision}'"
         return None
 
     def _refuse_low_precision(self, path: str) -> None:
@@ -1086,6 +1091,13 @@ class UnslothTrainer:
             kwargs = dict(_LORA_BASE_PRECISION_LOAD_KWARGS[precision])
         if self.qat_scheme and full_finetuning:
             kwargs["qat_scheme"] = self.qat_scheme
+        full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
+        if full_precision != "default":
+            if not full_finetuning:
+                raise ValueError(
+                    f"full_finetuning_precision '{full_precision}' is for Full Finetuning only, not LoRA."
+                )
+            kwargs.update(full_finetuning_precision_load_kwargs(full_precision))
         return kwargs
 
     def _qat_peft_kwargs(self) -> dict:

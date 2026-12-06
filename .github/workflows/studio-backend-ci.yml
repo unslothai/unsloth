@@ -302,6 +302,7 @@ jobs:
             --ignore=tests/test_pr5624_regressions.py \
             --ignore=tests/test_web_tools_overlap.py \
             --ignore=tests/test_diffusion_int8_cutlass_quick_race.py \
+            --ignore=tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
             -k 'not llama_cpp_load_progress_live'
 
       - name: Backend tests that cannot share a worker
@@ -324,7 +325,8 @@ jobs:
             tests/test_media_auto_switch.py \
             tests/test_pr5624_regressions.py \
             tests/test_web_tools_overlap.py \
-            tests/test_diffusion_int8_cutlass_quick_race.py
+            tests/test_diffusion_int8_cutlass_quick_race.py \
+            tests/test_diffusion_int8_cutlass_batch_huge_idle.py
 
       - name: Decision model training and unsloth-backed early stopping tests
         # Their worker imports unsloth, so unsloth_zoo is installed here, after the suite above ran

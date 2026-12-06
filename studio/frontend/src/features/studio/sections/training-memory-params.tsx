@@ -23,8 +23,10 @@ import {
 } from "@/features/training";
 import { useT } from "@/i18n";
 import {
+  FULL_FINETUNING_PRECISIONS,
   LORA_BASE_PRECISIONS,
   QAT_SCHEMES,
+  type FullFinetuningPrecision,
   type GgufInt8Base,
   type GradientCheckpointing,
   type LoraBasePrecision,
@@ -37,6 +39,7 @@ import { useShallow } from "zustand/react/shallow";
 import { ParamsRow } from "./params-section-controls";
 import { OffloadLayersParams } from "./training-offload-params";
 import {
+  int8FullFinetuningSupported,
   lowPrecisionSupported,
   offloadHardwareSupported,
   offloadSupported,
@@ -157,6 +160,7 @@ export function TrainingMemoryParams(): ReactElement {
       ggufInt8Base: state.ggufInt8Base,
       loraBasePrecision: state.loraBasePrecision,
       qatScheme: state.qatScheme,
+      fullFinetuningPrecision: state.fullFinetuningPrecision,
       offloadOptimizerState: state.offloadOptimizerState,
       trainingGguf: state.trainingGguf,
       isVisionModel: state.isVisionModel,
@@ -173,6 +177,7 @@ export function TrainingMemoryParams(): ReactElement {
       setGgufInt8Base: state.setGgufInt8Base,
       setLoraBasePrecision: state.setLoraBasePrecision,
       setQatScheme: state.setQatScheme,
+      setFullFinetuningPrecision: state.setFullFinetuningPrecision,
       setOffloadOptimizerState: state.setOffloadOptimizerState,
     })),
   );
@@ -197,6 +202,9 @@ export function TrainingMemoryParams(): ReactElement {
   const trainsOnCpu = usePlatformStore((state) => state.isCpuTrainingHost());
   const showLowPrecision = !isMac && lowPrecisionSupported(store, system, trainsOnCpu);
   const showLoraBasePrecision = showLowPrecision && store.trainingMethod !== "full";
+  // INT8 Full Finetuning: NVIDIA compute capability 8.0+ with a Core that has it (from /api/system).
+  const showFullFinetuningPrecision =
+    showLowPrecision && int8FullFinetuningSupported(store, system, trainsOnCpu);
   const offloadOptimizerStateId = useId();
   // Unified-memory APUs already keep this state in RAM.
   const showOffloadOptimizerState = !isMac && offloadHardwareSupported(system);
@@ -334,6 +342,35 @@ export function TrainingMemoryParams(): ReactElement {
             </SelectTrigger>
             <SelectContent>
               {LORA_BASE_PRECISIONS.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {value === "default"
+                    ? t("studio.params.precisionDefault")
+                    : LOW_PRECISION_LABELS[value]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </ParamsRow>
+      )}
+      {showFullFinetuningPrecision && (
+        <ParamsRow
+          label={t("studio.params.fullFinetuningPrecision")}
+          tooltip={t("studio.params.fullFinetuningPrecisionTooltip")}
+        >
+          <Select
+            value={store.fullFinetuningPrecision}
+            onValueChange={(value) =>
+              store.setFullFinetuningPrecision(value as FullFinetuningPrecision)
+            }
+          >
+            <SelectTrigger
+              className="w-32"
+              data-testid="full-finetuning-precision"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {FULL_FINETUNING_PRECISIONS.map((value) => (
                 <SelectItem key={value} value={value}>
                   {value === "default"
                     ? t("studio.params.precisionDefault")

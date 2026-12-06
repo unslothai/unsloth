@@ -86,7 +86,9 @@ def test_dora_and_muon_pass_through_to_the_worker():
 
 
 def test_default_lora_dropout_keeps_the_fused_lora_and_dora_kernels():
-    default = (BACKEND / "assets" / "configs" / "model_defaults" / "default.yaml").read_text()
+    default = (BACKEND / "assets" / "configs" / "model_defaults" / "default.yaml").read_text(
+        encoding = "utf-8"
+    )
     assert re.search(r"^\s*lora_dropout:\s*0\.0\s*$", default, re.M)
     assert re.search(r"^\s*use_dora:\s*false\s*$", default, re.M)
 

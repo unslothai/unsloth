@@ -13,6 +13,8 @@ pytest.importorskip("torchao.prototype.mx_formats.nvfp4_tensor")
 from torch._subclasses.fake_tensor import FakeTensorMode  # noqa: E402
 from torch.fx.experimental.proxy_tensor import make_fx  # noqa: E402
 
+from tests._fake_cuda import require_fake_cuda_ops  # noqa: E402
+
 
 @pytest.fixture
 def fq(monkeypatch):
@@ -49,6 +51,8 @@ def _fake_mode(shape_env = None):
 @pytest.mark.parametrize("pts", [False, True])
 def test_fake_mode_never_launches_the_quantizer(fq, pts):
     mode = _fake_mode()
+    # The declined quantizer runs torchao's ops on the fake CUDA tensor: a CUDA-built torch, no GPU.
+    require_fake_cuda_ops(mode)
     with mode:
         w = torch.empty((64, 128), dtype = torch.bfloat16, device = "cuda")
         scale = torch.ones((), device = "cuda") if pts else None
@@ -63,6 +67,7 @@ def test_fake_mode_never_launches_the_quantizer(fq, pts):
 
 def test_make_fx_fake_records_no_raw_launch(fq):
     mode = _fake_mode()
+    require_fake_cuda_ops(mode)
     with mode:
         w = torch.empty((2, 64, 128), dtype = torch.bfloat16, device = "cuda")
     gm = make_fx(lambda t: fq.nvfp4_quantize_fused(t)[1], tracing_mode = "fake")(w)

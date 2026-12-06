@@ -301,6 +301,7 @@ from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_
 from .inkling2 import inkling2_owns_modelopt_quantization
 from .gguf_packed import (
     GGUF_EMBEDDING_HOME,
+    _remember_gguf_load,
     gguf_input_embedding_on_host,
     gguf_packed_auto_offload_plan,
     gguf_packed_no_disk_spill,
@@ -1412,6 +1413,8 @@ VLLM_SUPPORTED_VLM = [
     "muse_glimmer_text",
     # Qwen3.8-Flash-Next: GDN + QSA + hyper-connections + PLE; the zoo shares it via vllm_qwen4_exp
     "qwen4_exp",
+    # Same network as qwen4_exp; vLLM without a qwen4_moe architecture runs it as Qwen4Exp
+    "qwen4_moe",
     # Inkling 2 rollouts are text only.
     "inkling2",
     "inkling2_loop",
@@ -1550,6 +1553,14 @@ def _zoo_supports_qwen4_exp_fast_inference():
     # Older unsloth_zoo cannot map vLLM's hyper-connection, PLE and QSA weights onto the training model.
     try:
         from unsloth_zoo.vllm_qwen4_exp import is_qwen4_exp_config  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _zoo_supports_qwen4_moe_fast_inference():
+    try:
+        from unsloth_zoo.vllm_qwen4_exp import qwen4_moe_vllm_engine_args  # noqa: F401
         return True
     except Exception:
         return False
@@ -4948,6 +4959,15 @@ class FastBaseModel:
                 "Unsloth: qwen4_exp fast_inference needs a newer unsloth_zoo. "
                 "Please run `pip install --upgrade unsloth_zoo`, or set fast_inference = False."
             )
+        if (
+            fast_inference
+            and "qwen4_moe" in model_types
+            and not _zoo_supports_qwen4_moe_fast_inference()
+        ):
+            raise RuntimeError(
+                "Unsloth: qwen4_moe fast_inference needs a newer unsloth_zoo. "
+                "Please run `pip install --upgrade unsloth_zoo`, or set fast_inference = False."
+            )
 
         if any(arch in VLLM_NON_LORA_VLM for arch in model_types):
             # mllama is still only in vllm v0, and vLLM V0 does not support LoRA on multimodal models. TODO: revisit once vLLM V1 supports Llama 3.2 (mllama).
@@ -5984,7 +6004,7 @@ class FastBaseModel:
         # ((1 + weight.float())); a float32 copy would stop sharing them with the rollout engine. DeepSeek-V4.1
         # (weight.float() * x) marks its vLLM-shared model the same way.
         if os.environ.get("UNSLOTH_HIGH_PRECISION_LAYERNORM", "0") == "1" and not (
-            (fast_inference and "qwen4_exp" in model_types)
+            (fast_inference and ("qwen4_exp" in model_types or "qwen4_moe" in model_types))
             or getattr(model, "_unsloth_vllm_shared_norms", False)
         ):
             for jj, (name, module) in enumerate(model.named_modules()):
@@ -6454,6 +6474,9 @@ class FastBaseModel:
         model = _mark_bfloat16_mixed_precision(model, bfloat16_mixed_precision)
         if _explicit_flex:
             setattr(model, _EXPLICIT_FLEX_ATTR, True)
+        if _gguf_packed_offload:
+            # The swap's disk tier reads packed blocks in place from the GGUF this record names.
+            _remember_gguf_load(model, kwargs.get("gguf_file"), kwargs.get("subfolder"))
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
             model, _block_swap_state, planned_prefetch_depth(device_map_planner_kwargs)

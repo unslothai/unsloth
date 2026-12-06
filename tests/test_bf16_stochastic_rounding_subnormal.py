@@ -11,8 +11,17 @@ import sys
 import types
 
 import pytest
+from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
+
+
+def _default_device_to_restore():
+    """set_default_device(<cpu>) keeps a DeviceContext pushed: restore None when no default device was set."""
+    holder = getattr(torch, "_GLOBAL_DEVICE_CONTEXT", None)
+    return None if getattr(holder, "device_context", None) is None else torch.get_default_device()
+
+
 pytest.importorskip("triton")
 
 _PATH = os.path.join(
@@ -74,7 +83,7 @@ def test_subnormal_sqrt_is_exact_interpreted():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU to run the one-pass kernels")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU to run the one-pass kernels")
 @pytest.mark.parametrize("grad_dtype", [torch.bfloat16, torch.float32])
 def test_tiny_gradients_keep_weights_finite(grad_dtype):
     sr = _load("_bf16_sr_subnormal")
@@ -95,7 +104,7 @@ def test_tiny_gradients_keep_weights_finite(grad_dtype):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU to run the one-pass kernels")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU to run the one-pass kernels")
 def test_tiny_gradient_full_step_matches_float32_route(monkeypatch):
     sr = _load("_bf16_sr_subnormal_step")
     torch.manual_seed(0)
@@ -196,7 +205,7 @@ m, v = torch.zeros(grads.numel()), torch.zeros(grads.numel())
 # lr = 0 (a warmup step): the weight must come back unchanged.
 n = grads.numel()
 adamw_4bit._adamw32_sr_kernel[(1,)](
-    p, grads, m, v, n, 0.9, 0.999, 0.1, 0.001, 1e-8, 1.0, 0.0, 1.0 / 0.001**0.5, 1 << 40,
+    p, grads, m, v, n, 0.9, 0.999, 0.1, 0.001, 1e-8, 1.0, 0.0, 1.0 / 0.001**0.5, 1 << 40, 0,
     IS_BF16 = True, E = adamw_4bit._E32,
 )
 assert torch.isfinite(p.float()).all(), p.float().tolist()
@@ -219,9 +228,7 @@ def test_adamw_4bit_tiny_gradients_with_gfx1151_sqrt():
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "needs a GPU to run the 4-bit AdamW kernels"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU to run the 4-bit AdamW kernels")
 def test_adamw_4bit_tiny_gradients_keep_weights_gpu():
     from unsloth.optimizers.adamw_4bit import AdamW4bit
 
@@ -264,7 +271,7 @@ def test_bnb_multi_tensor_seeds_follow_the_kernel_probe(monkeypatch):
     assert not seed_for.active()
 
 
-@pytest.mark.parametrize("case", ["meta", "compiling", "tracing"])
+@pytest.mark.parametrize("case", ["meta", "compiling", "tracing", "fake_tensors"])
 def test_bnb_seed_probe_skips_non_cuda_and_tracing(monkeypatch, case):
     # The probe launches CUDA kernels: a non-CUDA weight, or a compile / fake-tensor trace, must not reach it.
     sr = _load("_bf16_sr_subnormal_seed_probe")
@@ -287,5 +294,97 @@ def test_bnb_seed_probe_skips_non_cuda_and_tracing(monkeypatch, case):
         monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     if case == "tracing":
         monkeypatch.setattr(sr, "_tracing", lambda: True)
-    assert not vars(opt)["_unsloth_sr_seed_for"].active()
+    if case == "fake_tensors":
+        from torch._subclasses.fake_tensor import FakeTensorMode
+        with FakeTensorMode():
+            assert not vars(opt)["_unsloth_sr_seed_for"].active()
+    else:
+        assert not vars(opt)["_unsloth_sr_seed_for"].active()
     assert probed == []
+
+
+@pytest.mark.parametrize("context", ["device", "default_device"])
+def test_bnb_seed_probe_ignores_default_device_context(monkeypatch, context):
+    # with torch.device(...) / set_default_device push a DeviceContext function mode: it traces nothing, so the
+    # multi-tensor step must keep rounding with the wrapper's seeds there
+    sr = _load("_bf16_sr_subnormal_seed_device_ctx")
+
+    class Opt:
+        def __init__(self, params):
+            self.param_groups = [{"params": params}]
+
+        def update_step(self, group, p, gindex, pindex):
+            return None
+
+    p = types.SimpleNamespace(dtype = torch.bfloat16, device = torch.device("cuda", 0))
+    opt = Opt([p])
+    sr._wrap_bitsandbytes(opt, {id(p)}, 1234)
+    monkeypatch.setattr(sr, "_bnb_fused_enabled", lambda: True)
+    monkeypatch.setattr(sr, "_triton_ok", lambda device: True)
+    if context == "device":
+        with torch.device("meta"):
+            assert not sr._tracing()
+            assert vars(opt)["_unsloth_sr_seed_for"].active()
+    else:
+        previous = _default_device_to_restore()
+        torch.set_default_device("meta")
+        try:
+            assert not sr._tracing()
+            assert vars(opt)["_unsloth_sr_seed_for"].active()
+        finally:
+            torch.set_default_device(previous)
+
+
+def test_bnb_fused_step_returns_before_any_work_under_dispatch_mode(monkeypatch):
+    # opt.step() under a dispatch mode (fake tensors, make_fx, op counters) falls back to the per-weight
+    # update_step: the one-kernel step must not touch the optimizer, probe or launch there
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    sr = _load("_bf16_sr_subnormal_fused_step_mode")
+
+    class Mode(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    read = []
+
+    class Opt:
+        state = {}
+
+        @property
+        def optimizer_name(self):
+            read.append(True)
+            return "adam"
+
+    p = types.SimpleNamespace(device = torch.device("cuda", 0), is_contiguous = lambda: True, grad = None)
+    monkeypatch.setattr(sr, "_bnb_fused_enabled", lambda: True)
+    with Mode():
+        assert sr._bnb_fused_step(Opt(), {}, p, 0, 0, 1234) is False
+    assert read == []
+
+
+@pytest.mark.parametrize("context", ["device", "default_device"])
+def test_multi_tensor_chunk_table_stays_on_host_under_default_device(context):
+    # the multi-tensor plan now runs under a default-device context: its host tables must not follow it
+    sr = _load("_bf16_sr_subnormal_chunk_table_device_ctx")
+    sizes = [3, 1025, 16384 * 2 + 5]
+    expected = sr._chunk_table(types.SimpleNamespace(), torch.device("cpu"), sizes)
+    holder = types.SimpleNamespace()
+    if context == "device":
+        with torch.device("meta"):
+            table = sr._chunk_table(holder, torch.device("cpu"), sizes)
+    else:
+        previous = _default_device_to_restore()
+        torch.set_default_device("meta")
+        try:
+            table = sr._chunk_table(holder, torch.device("cpu"), sizes)
+        finally:
+            torch.set_default_device(previous)
+    assert table.device.type == "cpu"
+    assert torch.equal(table, expected)

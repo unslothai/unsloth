@@ -4609,6 +4609,8 @@ export const zhCN = {
       loraBasePrecisionTooltip: "在加载 16 位模型时量化冻结的基座权重，替代 4 位 QLoRA。FP8 LoRA 保留 16 位基座，并以 FP8 执行矩阵乘法（NVIDIA L4 / RTX 40 或更新）。FP8 和 FP8 block 以 FP8 存储权重（H100 或更新）。NVFP4 和 MXFP4 以 4 位存储。仅限 LoRA；会关闭 QAT。",
       qatScheme: "QAT",
       qatSchemeTooltip: "量化感知训练：训练时模拟此量化格式，使模型以该格式导出后仍保持准确。在 16 位基座上训练，因此比 QLoRA 占用更多显存。",
+      fullFinetuningPrecision: "全量微调精度",
+      fullFinetuningPrecisionTooltip: "仅用于全量微调。INT8 将线性层的大部分矩阵乘法改用 INT8 而非 16 位运行；权重、优化器和保存的模型仍为 16 位，显存占用不变。在 RTX 3090 和 RTX 5090 上实测每步约快 1.3 倍，评估损失差距约在 0.2% 以内；其他 GPU 尚未测量。在没有 FP8 的 GPU（如 RTX 30 系列）上最有用。仅限 NVIDIA；会关闭 QAT。",
       precisionDefault: "默认",
       offloadOptimizerState: "卸载优化器状态",
       offloadOptimizerStateTooltip: "将优化器状态保存在系统内存中，并在每一步传输到 GPU。释放优化器占用的大部分显存，对全量微调帮助最大。会占用更多系统内存，并使每一步略微变慢。",
