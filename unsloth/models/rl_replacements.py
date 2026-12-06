@@ -5079,7 +5079,6 @@ class _UnslothVllmFrozenSync:
             if param.requires_grad or id(param) in adapted:
                 continue
             self.frozen[(param.data_ptr(), tuple(param.shape), param.dtype)] = param
-        # An in-place update bumps _version, so a changed buffer is resent.
         for _, buffer in _unsloth_vllm_persistent_buffers(model):
             if not buffer.requires_grad:
                 self.frozen.setdefault(
