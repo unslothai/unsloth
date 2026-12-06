@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-# CPU only: fake, traced and mode-dispatched calls of the public nvfp4_linear take torch ops, never a raw Triton
-# launch, and never turn a process-wide fast path off. Fake CUDA tensors stand in for the GPU; every raw launcher is
-# replaced by a stand-in that records the call and reads each pointer, as Triton's launcher does.
+# CPU only: fake CUDA tensors stand in for the GPU; launcher stand-ins read each pointer, which fake tensors refuse.
 import contextlib
 import os
 import time
@@ -84,7 +82,6 @@ def _fake_mode(shape_env = None):
     return mode
 
 
-# sm_121 defaults to the GEMV then Triton dequant; sm_80 and sm_120 to the fused GEMM; sm_90 to Triton dequant.
 CAPABILITIES = [(12, 1), (8, 0), (12, 0), (9, 0)]
 
 
@@ -121,7 +118,6 @@ def test_fake_tensor_mode_returns_fake_output_without_launching(N, monkeypatch, 
 
 
 def test_fake_cuda_ordinal_and_unbacked_rows_never_reach_the_device_query(N, monkeypatch):
-    # A fake ordinal the host may not have, and a data-dependent row count: neither is evaluated before the decision.
     from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
     def no_query(index):
@@ -141,7 +137,6 @@ def test_fake_cuda_ordinal_and_unbacked_rows_never_reach_the_device_query(N, mon
 
 
 def test_cached_flashinfer_route_is_not_disabled_by_a_fake_call(N, monkeypatch):
-    # An eager decode filled the FlashInfer cache for this layer; a later fake trace must leave the route on.
     _gpu(N, monkeypatch, (12, 1))
     mode = _fake_mode()
 
@@ -161,8 +156,6 @@ def test_cached_flashinfer_route_is_not_disabled_by_a_fake_call(N, monkeypatch):
 
 
 def test_a_fake_operand_reaching_a_raw_route_is_raised_not_remembered(N, monkeypatch):
-    # Direct NVFP4Linear_matmul callers skip the decision: a pointer error from a fake operand never sets a
-    # process-wide fallback (GEMV broken tiles, FlashInfer off).
     _gpu(N, monkeypatch, (12, 1))
     monkeypatch.setattr(N, "_gemv_config", lambda M, device: (2, 4, 512, 2))
     mode = _fake_mode()
@@ -188,7 +181,6 @@ def test_a_fake_operand_reaching_a_raw_route_is_raised_not_remembered(N, monkeyp
 
 
 def test_real_cpu_trace_and_backward_match_eager(N):
-    # make_fx(real), jit.trace and forward / backward on real tensors: torch ops, same values as eager.
     packed, scale, global_scale = _weights()
     X = torch.randn(3, 512, dtype = torch.float32)
     bias = torch.randn(128)
@@ -250,7 +242,6 @@ def test_compile_fullgraph_has_no_graph_breaks(N, dynamic):
 
 
 def test_plain_eager_call_skips_the_per_tensor_checks(N, monkeypatch):
-    # The decode path: plain tensors and Parameters outside any transform never reach the per-tensor checks.
     packed, scale, global_scale = (torch.nn.Parameter(t, requires_grad = False) for t in _weights())
     X = torch.randn(1, 512)
     assert N._raw_launch_declined(X, packed, scale, global_scale) is False
@@ -282,7 +273,7 @@ def test_declined_only_for_calls_without_a_real_pointer(N):
 
 
 def test_eager_guard_cost_is_small(N):
-    # Generous bound (the plain path measures well under 1 us): fails only if the eager check regresses badly.
+    # Generous: the plain path measures well under 1 us; this catches only gross regressions.
     packed, scale, global_scale = (torch.nn.Parameter(t, requires_grad = False) for t in _weights())
     X = torch.randn(1, 512)
     check = N._raw_launch_declined

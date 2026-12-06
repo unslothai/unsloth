@@ -192,7 +192,6 @@ def nvfp4_dequantize(
 
 
 def _nvfp4_dequantize(packed, scale, global_scale, dtype, raw):
-    # raw = False: torch ops only, as fake / traced callers need.
     if _is_transposed_view(packed):
         return _nvfp4_dequantize(packed.t(), scale, global_scale, dtype, raw).t()
     if packed.shape[1] * 2 > scale.shape[1] * NVFP4_GROUP_SIZE:
@@ -787,10 +786,7 @@ _is_tracing = getattr(torch._C, "_is_tracing", None) or torch.jit.is_tracing
 
 
 def _raw_launch_declined(*tensors):
-    """Calls the raw Triton launches must not take, as they read real pointers: a fake or other subclass tensor, a
-    functorch (vmap, grad) wrapper, a TorchDispatchMode (make_fx, FakeTensorMode), a TorchFunctionMode, a JIT trace or
-    forward-mode AD. Eager only (Dynamo swaps the launchers for registered ops). Plain tensors outside any functorch
-    transform skip the per-tensor checks, so a decode call pays well under a microsecond."""
+    """Declines raw Triton launches for calls with no real pointers: fake, traced, mode-dispatched or wrapped ones."""
     global _DECLINED
     if _DECLINED is None:
         from .utils import (
@@ -940,7 +936,7 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
             raise
         # A driver error (Triton's launcher raises "Triton Error [CUDA]: ...", out of memory or a sticky fault)
         # is not a reason to materialize the dense weight: raise it, as a typed out-of-memory error is.
-        # A fake or traced operand has no pointer to launch with: not a fault of this tile, so never remembered.
+        # A fake or traced operand is no fault of this tile: raise it, never mark the tile broken.
         if _gemv_error_is_fatal(error) or _raw_launch_declined(X, packed, scale, global_scale):
             raise
         # Triton compile / resource errors raise before launch: keep main's route for this device, dtype and tile.
@@ -1117,7 +1113,7 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     except torch.cuda.OutOfMemoryError:
         raise
     except Exception as error:
-        # A fake or traced operand has no pointer to launch with: raise it rather than disable the route.
+        # A fake or traced operand is not a route fault: raise, do not disable the route.
         if _raw_launch_declined(X, packed, sf, alpha):
             raise
         # Refusals raise before any launch, so falling back is safe; any other error disables the route.
@@ -1224,20 +1220,15 @@ def nvfp4_linear(
     bias = None,
 ):
     if not torch.compiler.is_compiling():
-        # One decision per call, before any raw launch or process-wide fallback flag: fake, traced, mode-dispatched,
-        # forward-AD and functorch calls take plain torch ops, which every tracer records and replays.
         if _raw_launch_declined(X, packed, scale, global_scale):
             return _nvfp4_linear_dispatched(X, packed, scale, global_scale, bias)
-        # The kernels read storage: a negative view (neg bit, unit stride; _neg_view, conj().imag) is materialized
-        # first. is_neg() costs ~0.15 us, resolve_neg() on every call ~0.4 us.
-        # Dynamo cannot trace is_neg() (and Inductor reads graph inputs by storage anyway): eager only.
+        # Kernels read storage, so resolve negative views; is_neg() first, as resolve_neg() costs ~0.4 us per call.
         if X.is_neg():
             X = X.resolve_neg()
     return NVFP4Linear_matmul.apply(X, packed, scale, global_scale, bias)
 
 
 def _nvfp4_linear_dispatched(X, packed, scale, global_scale, bias):
-    # NVFP4Linear_matmul in torch ops: the same dtypes, and no gradient for the packed weight or its scales.
     X_mm = _autocast_operand(X)
     packed, scale, global_scale = packed.detach(), scale.detach(), global_scale.detach()
     W = _nvfp4_dequantize(packed, scale, global_scale, X_mm.dtype, raw = False)
