@@ -213,6 +213,43 @@ def test_kill_switch(dora_mod, monkeypatch):
     assert off._NORM_CACHE is False
 
 
+def test_cache_disabled_copy_keeps_the_hooked_impl(dora_mod, monkeypatch):
+    """A second copy loaded with UNSLOTH_DORA_NORM_CACHE=0 must not rebind the op to its unhooked cache: a compiled
+    norm would then miss an optimizer step that writes through .data (no version bump) and stay stale."""
+    mod = dora_mod
+    if not mod._HAS_NORM_OP:
+        pytest.skip(reason = "torch without the cudagraph_unsafe tag registers no op")
+    mod._NORM_CACHE = True
+    ops = torch.ops.unsloth.__dict__
+    monkeypatch.setenv("UNSLOTH_DORA_NORM_CACHE", "0")
+    spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_off_impl", _PATH)
+    off = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(off)
+    assert off._NORM_CACHE is False
+    assert ops["_dora_norm_impl"] is mod._cached_norm
+    torch.manual_seed(0)
+    base = torch.nn.Linear(8, 16, bias = False)
+    lora_a = torch.nn.Parameter(torch.randn(4, 8))
+    lora_b = torch.nn.Parameter(torch.randn(16, 4))
+    torch._dynamo.reset()
+
+    @torch.compile(backend = "eager", fullgraph = True)
+    def norm():
+        return mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 1.0, torch.float32)
+
+    before = norm().clone()
+    version = lora_b._version
+    lora_b.data.add_(1.0)  # an optimizer write that keeps the version counter
+    other = torch.nn.Parameter(torch.zeros(1))
+    other.grad = torch.zeros(1)
+    torch.optim.SGD([other], lr = 1.0).step()  # fires the step hooks
+    assert lora_b._version == version
+    after = norm()
+    fresh = mod.factored_dora_weight_norm(base.weight, lora_a, lora_b, 1.0, torch.float32)
+    assert not torch.equal(after, before)
+    torch.testing.assert_close(after, fresh)
+
+
 @pytest.mark.parametrize("backend", ["eager", "aot_eager"])
 def test_compiled_forward_reads_the_cache(dora_mod, backend):
     mod = dora_mod
