@@ -5962,8 +5962,8 @@ class DiffusionBackend:
         state = self._state
         if state is None or not diffusion_batch_race._compiled(state):
             return False
-        if self._bg_compile_running():
-            return False  # set_stance is process wide: never under a background compile
+        if self._bg_compile_running() or bg_compile.any_compiling():
+            return False  # set_stance is process wide: never under any backend's background compile
         try:
             found = _measured_sizes(state, width, height, guidance, steps).get(int(rows))
         except Exception:  # noqa: BLE001 - unknown: today's call
