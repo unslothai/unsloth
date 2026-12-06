@@ -136,3 +136,15 @@ def test_state_counts_per_family(mods):
         "rmsprop",
     ):
         assert S.bnb_layout(other) is None, other
+
+
+def test_fsdp2_shard_keeps_the_full_weights_precision(mods):
+    """A 6144-element weight on two ranks: 3072-element shards stay 8-bit, as fsdp2_bnb_optim decides on the full size."""
+    _, _, S = mods
+    w = torch.nn.Parameter(torch.zeros(6144, 1))
+    per_rank = 2 * (3072 + 12 * 4)
+    assert S.state_bytes_fn("adamw_8bit", world = 2)(w) == 2 * per_rank
+    assert (
+        S.state_bytes_fn("adamw_8bit", world = 2)(torch.nn.Parameter(torch.zeros(2048, 1)))
+        == 2 * 8 * 1024
+    )

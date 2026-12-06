@@ -146,7 +146,8 @@ def state_bytes_fn(
         embeddings = _bnb_embedding_ids(model) if eight else set()
 
         def per_shard(p, shape, n):
-            quantized = eight and id(p) not in embeddings and n >= min_8bit
+            # Precision follows the full weight (fsdp2_bnb_optim picks it on the full size), bytes the shard.
+            quantized = eight and id(p) not in embeddings and p.numel() >= min_8bit
             scales = states * (-(-n // _BNB_BLOCK)) * 4 if quantized else 0
             if paged and paged_on_host and n >= _BNB_PAGED_MIN:
                 return scales  # absmax stays on the device
