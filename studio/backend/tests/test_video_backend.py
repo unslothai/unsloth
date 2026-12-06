@@ -1858,6 +1858,47 @@ def test_wan_clip_records_the_load_time_shift_it_ran_with(fake_runtime, monkeypa
     assert result["applied_flow_shift"] == 8.0
 
 
+def test_dmd_student_clip_records_no_static_shift(fake_runtime, monkeypatch):
+    """FastWan swaps in its DMD timesteps after the record is taken: the resident UniPC shift is not what ran."""
+    import contextlib
+
+    from core.inference import video_dmd
+
+    class _UniPC:
+        def __init__(self, **config):
+            self.config = dict(config)
+
+        @classmethod
+        def from_config(cls, config, **overrides):
+            return cls(**{**config, **overrides})
+
+    def _build(cls, repo, **kwargs):
+        pipe = _FakeWanPipeSingle()
+        pipe.scheduler = _UniPC(use_flow_sigmas = True, flow_shift = 5.0, use_karras_sigmas = False)
+        return pipe
+
+    swaps = []
+
+    @contextlib.contextmanager
+    def _dmd(
+        pipe,
+        timesteps,
+        seed,
+        logger = None,
+    ):
+        swaps.append(tuple(timesteps))
+        yield pipe.scheduler
+
+    monkeypatch.setattr(_FakeWanPipelineSingle, "from_pretrained", classmethod(_build))
+    monkeypatch.setattr(video_dmd, "dmd_sampling", _dmd)
+    backend = VideoBackend()
+    backend.load_pipeline("FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers", model_kind = "pipeline")
+
+    result = backend.generate(prompt = "a sloth", width = 64, height = 64, num_frames = 5)
+
+    assert swaps and result["applied_flow_shift"] is None
+
+
 def test_first_clip_seeds_floats_before_the_denoise_and_keeps_them_before_the_decode(
     fake_runtime, monkeypatch
 ):

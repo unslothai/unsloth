@@ -18156,11 +18156,11 @@ class VideoBackend:
                     # Reference grid, sampler, noise layout and vision input; Euler stays for PDD.
                     request_shape["h3_recipe"] = install_h3_reference_recipe(pipe, pdd = h3_pdd)
 
-                # Shift the scheduler runs with (load-time family default included); None when explicit sigmas or
-                # LTX-2.5's own stage sampler decide the grid, or the scheduler has no static shift.
+                # Shift the scheduler runs with (load-time family default included); None when explicit sigmas, the
+                # DMD timesteps (swapped in later) or LTX-2.5's stage sampler decide the grid, or there is no static shift.
                 applied_flow_shift = (
                     None
-                    if "sigmas" in kwargs or fam.name == "ltx-2.5"
+                    if "sigmas" in kwargs or dmd_ts is not None or fam.name == "ltx-2.5"
                     else scheduler_flow_shift(getattr(pipe, "scheduler", None))
                 )
                 # What the clip records; LTX-2.5's two-stage render reports its stage-2 steps in the progress below.
