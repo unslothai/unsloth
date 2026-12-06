@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import math
 import random
+import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional, Sequence
@@ -1123,26 +1124,88 @@ def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
     """``force``: compiled modules run eager (``torch.compiler.set_stance("force_eager")``) for the render holding
     the generation slot; ``no_compile`` (idle race): a recompile raises instead, so the race skips that size."""
     if not force and no_compile and stance_supported():
-        import torch
         try:
-            stance = torch.compiler.set_stance("fail_on_recompile")
+            stance = process_stance("fail_on_recompile")
+            stance.__enter__()
         except Exception:  # noqa: BLE001 - a torch without that stance: today's call
             stance = None
         if stance is not None:
-            with stance:
+            try:
                 yield
+            finally:
+                stance.__exit__(None, None, None)
             return
     if not force or not stance_supported():
         yield
         return
-    import torch
 
     token = _stance_var().set(True)
     try:
-        with torch.compiler.set_stance("force_eager"):
+        with process_stance("force_eager"):
             yield
     finally:
         _stance_var().reset(token)
+
+
+# torch.compiler.set_stance is process wide and restores the stance it replaced, so two holders on different threads
+# (an image render and a video batch, each on its own backend lock) that exit out of order left the first one's
+# stance set for good. Every Studio holder goes through process_stance: one owner, a count per stance, the strongest
+# held stance applied, the stance found before the first holder put back after the last.
+_STANCE_RANK = {"force_eager": 3, "eager_on_recompile": 2, "fail_on_recompile": 1}
+_STANCE_LOCK = threading.Lock()
+_STANCE_HELD: dict = {}
+_STANCE_STATE: dict = {"restore": None, "applied": None}
+
+
+def _held_stance() -> Optional[str]:
+    held = [name for name, count in _STANCE_HELD.items() if count > 0]
+    return max(held, key = lambda name: _STANCE_RANK.get(name, 0)) if held else None
+
+
+@contextmanager
+def process_stance(name: str) -> Iterator[None]:
+    """Hold ``torch.compiler.set_stance(name)`` for this context, shared with every other Studio holder."""
+    import torch
+
+    with _STANCE_LOCK:
+        _STANCE_HELD[name] = _STANCE_HELD.get(name, 0) + 1
+        try:
+            _apply_held_stance(torch)
+        except BaseException:
+            _release_stance(name, torch)
+            raise
+    try:
+        yield
+    finally:
+        with _STANCE_LOCK:
+            _release_stance(name, torch)
+
+
+def _release_stance(name: str, torch: Any) -> None:
+    left = _STANCE_HELD.get(name, 0) - 1
+    if left > 0:
+        _STANCE_HELD[name] = left
+    else:
+        _STANCE_HELD.pop(name, None)
+    _apply_held_stance(torch)
+
+
+def _apply_held_stance(torch: Any) -> None:
+    """Caller holds _STANCE_LOCK."""
+    want = _held_stance()
+    if want == _STANCE_STATE["applied"]:
+        return
+    if want is None:
+        restore, _STANCE_STATE["restore"] = _STANCE_STATE["restore"], None
+        _STANCE_STATE["applied"] = None
+        if restore is not None:
+            restore.__exit__(None, None, None)
+        return
+    applied = torch.compiler.set_stance(want)
+    if _STANCE_STATE["restore"] is None:
+        # The first holder's handle remembers the stance found before any holder, put back after the last.
+        _STANCE_STATE["restore"] = applied
+    _STANCE_STATE["applied"] = want
 
 
 _STANCE_EAGER: Any = None

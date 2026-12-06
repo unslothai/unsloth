@@ -154,3 +154,43 @@ def test_the_switch_reads_off_values(monkeypatch):
     assert lc._spill_aware_ceiling_enabled() is True
     monkeypatch.delenv("UNSLOTH_SPILL_AWARE_CEILING")
     assert lc._spill_aware_ceiling_enabled() is True
+
+
+def _kv_type(cmd):
+    return next((cmd[i + 1] for i, a in enumerate(cmd) if a in ("-ctk", "--cache-type-k")), "f16")
+
+
+def test_the_spilled_ceiling_prices_the_stepped_kv_type(tmp_path, _moe_cache_host, monkeypatch):
+    def load(name):
+        tmp = tmp_path / name
+        tmp.mkdir(parents = True, exist_ok = True)
+        backend, gguf = placement._moe_backend(
+            tmp, size_gib = 16, memory = [(0, 23_900, 24_576)], moe = True
+        )
+        backend._context_length = _NATIVE
+        backend._kv_key_length = backend._kv_value_length = 128
+        backend._can_estimate_kv = lambda: True
+        backend._estimate_kv_cache_bytes = lambda n, t = None, *a, **k: int(
+            int(n) * 100 * 1024 * lc._kv_bytes_per_elem(t) / 2
+        )
+        backend._available_system_memory_mib = lambda: 64 * 1024
+        backend._gguf_tensor_scan = lambda _path: ("qwen4exp", dict(_TENSORS), int(13 * GIB))
+        caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+        caps.update(placement._CACHE_CAPS_ON)
+        backend.probe_server_capabilities = lambda _binary = None: caps
+        return backend, placement._launch(backend, gguf, n_ctx = 1048576)["cmd"]
+
+    monkeypatch.setenv(lc._KV_STEP_ENV, "off")
+    f16, f16_cmd = load("f16")
+    monkeypatch.delenv(lc._KV_STEP_ENV)
+    stepped, cmd = load("stepped")
+    kv = _kv_type(cmd)
+    assert _kv_type(f16_cmd) == "f16" and kv != "f16", (f16_cmd, cmd)
+    f16_cap, cap = _largest(f16.last_load_warning), _largest(stepped.last_load_warning)
+    assert f16_cap is not None and cap is not None, stepped.last_load_warning
+    # Named at the launched KV type (its bytes per cell), not the pre-step f16 plan.
+    assert cap >= 0.9 * f16_cap * lc._kv_bytes_per_elem("f16") / lc._kv_bytes_per_elem(kv), (
+        f16_cap,
+        cap,
+        kv,
+    )

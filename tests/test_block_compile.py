@@ -235,6 +235,87 @@ def test_moe_warmup_skips_experts_the_triton_forward_does_not_take(monkeypatch):
     assert warmed == [plain]
 
 
+def _fake_zoo_experts_interface(monkeypatch, has_fallback = True):
+    """zoo's experts interface: dense stacks without expert LoRA take transformers' grouped_mm."""
+    name = "unsloth_zoo.temporary_patches.moe_experts_interface"
+    interface = types.ModuleType(name)
+    stacks = ("gate_up_proj", "down_proj")
+
+    def with_lora(experts):
+        return any(experts.__dict__.get("_unsloth_lora_" + n) is not None for n in stacks)
+
+    interface.UNSLOTH_EXPERTS_IMPLEMENTATION = "unsloth"
+    interface._TRANSFORMERS_GROUPED_MM = lambda *args: None
+    interface._TRANSFORMERS_GROUPED_MM_HAS_FALLBACK = has_fallback
+    interface._grouped_mm_supported = lambda: False
+    interface._dense_experts_without_expert_lora = lambda experts: not with_lora(experts)
+    interface._dense_standard_with_expert_lora = with_lora
+    monkeypatch.setitem(sys.modules, name, interface)
+    return interface
+
+
+class _InterfaceExperts(ToyMoeExperts):
+    """An experts class on the transformers experts interface (a wrapped forward), set to zoo's implementation."""
+
+    def __init__(self, dtype = torch.float32):
+        super().__init__()
+        self.config = types.SimpleNamespace(_experts_implementation = "unsloth")
+        self.to(dtype)
+
+    @functools.wraps(ToyMoeExperts.forward)
+    def forward(self, x):
+        return ToyMoeExperts.forward(self, x)
+
+
+def _moe_layer(*experts):
+    layer = torch.nn.Module()
+    for i, module in enumerate(experts):
+        block = torch.nn.Module()
+        block.gate = types.SimpleNamespace(top_k = 2)
+        block.experts = module
+        layer.add_module(f"block{i}", block)
+    return layer
+
+
+@pytest.mark.parametrize("has_fallback", [True, False])
+def test_moe_warmup_skips_dense_experts_without_expert_lora(monkeypatch, has_fallback):
+    """Attention-only LoRA and full finetuning run transformers' grouped_mm on dense experts: the warmup must not
+    autotune the Triton MoE kernels (a cold autotune allocates a full synthetic expert bank) the run never uses."""
+    M = _load()
+    warmed = []
+    _fake_zoo_triton_backend(monkeypatch, lambda experts, *args: warmed.append(experts))
+    _fake_zoo_experts_interface(monkeypatch, has_fallback = has_fallback)
+    dense = _InterfaceExperts()
+    lora = _InterfaceExperts()
+    lora.__dict__["_unsloth_lora_gate_up_proj"] = object()
+    legacy = ToyMoeExperts()  # not on the experts interface: its own forward may take Triton
+    M._warm_moe_configs(_moe_layer(dense, lora, legacy), torch.randn(2, 4, 8))
+    if has_fallback:
+        assert warmed == [lora, legacy]
+    else:
+        # No grouped_mm on this card and no transformers fallback: the dense experts take Triton as well.
+        assert warmed == [dense, lora, legacy]
+
+
+def test_moe_warmup_settles_the_dtype_the_expert_lora_route_casts_to(monkeypatch):
+    """Under autocast the expert LoRA route casts activations to the expert stack dtype before the Triton forward,
+    and traced calls cannot re-select the configs: the warmup must tune that dtype, not the block input's."""
+    M = _load()
+    seen = []
+    _fake_zoo_triton_backend(monkeypatch, lambda experts, x, *args: seen.append(x.dtype))
+    _fake_zoo_experts_interface(monkeypatch)
+    lora = _InterfaceExperts(torch.float32)
+    lora.__dict__["_unsloth_lora_gate_up_proj"] = object()
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        M._warm_moe_configs(_moe_layer(lora), torch.randn(2, 4, 8, dtype = torch.bfloat16))
+    assert seen == [torch.float32]
+    seen.clear()
+    lora = _InterfaceExperts(torch.float32)
+    lora.__dict__["_unsloth_lora_gate_up_proj"] = object()
+    M._warm_moe_configs(_moe_layer(lora), torch.randn(2, 4, 8, dtype = torch.bfloat16))
+    assert seen == [torch.bfloat16]  # no autocast: no cast, the input dtype reaches the kernels
+
+
 class _MaskDecoderLayer(torch.nn.Module):
     """SDPA over a mask that transformers drops (None) for an unpadded micro batch."""
 
@@ -516,6 +597,44 @@ def test_accelerate_hook_follows_a_rebound_decoder_forward(monkeypatch):
         sys.modules.pop(name, None)
 
 
+def test_accelerate_hooks_inside_the_block_follow_rebound_forwards(monkeypatch):
+    # dispatch_model hooks every submodule holding weights (attention, MLP, experts, norms), not just the
+    # decoder: their _old_forward holds the load-time forward the rebind replaced.
+    hooks = pytest.importorskip("accelerate.hooks")
+    M = _load()
+    name = "unsloth_test_fake_modeling_hooked_inner"
+    try:
+        forward, _ = _generated_forward(name)
+
+        class HookedInner(torch.nn.Module):
+            pass
+
+        HookedInner.forward = forward
+
+        class InnerHookedDecoderLayer(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.inner = HookedInner()
+
+            def forward(self, x):
+                return self.inner(x)
+
+        layer = InnerHookedDecoderLayer()
+        hooks.add_hook_to_module(layer.inner, hooks.ModelHook())
+        monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(M, "_layers", lambda model: [(model, True)])
+        monkeypatch.setattr(M, "_torch_supported", lambda: True)
+        monkeypatch.setattr(M, "_zero3_partitioned", lambda *args: False)
+        assert M.patch_block_compile(layer) == ["InnerHookedDecoderLayer"]
+        assert HookedInner.forward is not forward
+        stale = layer.inner._old_forward.__func__
+        assert stale is HookedInner.forward
+        torch.testing.assert_close(layer(torch.arange(3.0)), torch.arange(3.0) * 2 + 1)
+    finally:
+        sys.modules.pop(name, None)
+
+
 def test_rebind_keeps_the_compiled_wrapper_of_an_inlined_forward():
     M = _load()
     ns = {"__name__": "not_a_registered_module_inline", "torch": torch}
@@ -733,6 +852,27 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
     assert stats["recompile_limit"] >= 1 and stats["compiled"] == 1, stats
     out = capsys.readouterr().out
     assert out.count("Warning: LimitDecoderLayer block compile hit the Dynamo") == 1, out
+
+
+def test_recompile_limit_in_a_frame_inside_the_block_is_counted(capsys):
+    """A function the block calls after a graph break is its own Dynamo frame: its limit hit still makes
+    that block run eager, so it counts for the running block."""
+    M = _load()
+    M.reset_block_compile_stats()
+    M._RUNNING_BLOCK[0] = "InnerLimitDecoderLayer"
+    try:
+        M._note_recompile_limit(
+            test_recompile_limit_in_a_frame_inside_the_block_is_counted.__code__, "recompile_limit"
+        )
+    finally:
+        M._RUNNING_BLOCK[0] = None
+    M._note_recompile_limit(
+        test_recompile_limit_in_a_frame_inside_the_block_is_counted.__code__, "recompile_limit"
+    )
+    stats = M.get_block_compile_stats()
+    assert stats["InnerLimitDecoderLayer"]["recompile_limit"] == 1, stats
+    assert "Warning: InnerLimitDecoderLayer block compile hit the Dynamo" in capsys.readouterr().out
+    M.reset_block_compile_stats()
 
 
 def test_failed_recompile_is_counted_and_warned_once(monkeypatch, capsys):

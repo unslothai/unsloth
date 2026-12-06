@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """DDP replicas step Muon identically with the half-Gram dispatch: a rank-local fallback (out of memory) or other
-kernel numerics on one rank must not make the replicas drift apart. CPU / gloo, the kernel replaced by a
-numerically different stand-in (its Gram summed over two halves of the columns, as another tile split would)."""
+kernel numerics on one rank must not make replicas drift apart; the stand-in kernel differs numerically to expose it."""
 
 import multiprocessing
 import os
@@ -63,13 +62,14 @@ def _worker(rank, world, port, out, mode):
         # CPU tensors stand in for CUDA ones on a measured card; small matrices qualify.
         M._on_cuda = lambda Y: True
         M._capturing = lambda device: False
-        M._half_gram_kernel = lambda: kernel
+        M._half_gram_kernel = lambda: None if M._HALF_GRAM_BROKEN else kernel
         M._HALF_GRAM_MIN_ROWS = (("A100", 8),)
         M._HALF_GRAM_ROWS_BY_DEVICE.clear()
         torch.cuda.get_device_name = lambda index = None: "NVIDIA A100-SXM4-40GB"
         torch.cuda.current_device = lambda: 0
         torch.version.hip = None
         calls = [0]
+        failing = {"oom_once": 1, "oom_probe": 2}.get(mode, 0)
 
         def gram(
             X,
@@ -77,18 +77,50 @@ def _worker(rank, world, port, out, mode):
             **kwargs,
         ):
             calls[0] += 1
-            if rank == 1 and calls[0] == 1:
-                raise torch.cuda.OutOfMemoryError("injected: this rank only, first Gram")
+            if rank == 1 and calls[0] <= failing:
+                raise torch.cuda.OutOfMemoryError("injected: this rank only")
+            if mode in ("broken_later", "two_optimizers") and rank == 1 and calls[0] == 3:
+                raise RuntimeError("injected: compile failure on the second stack, this rank only")
             return _split_gram(X, Y, **kwargs)
 
         kernel.sym_gram = gram
+        pinned = []
+        # No autotuner: "tiles" pins config = rank, "tiles_unknown" gives -rank (unknown on rank 1), else 0.
+        tiles = {"tiles": rank, "tiles_locked": rank, "tiles_unknown": -rank}.get(mode, 0)
+        if mode == "tiles_locked" and rank == 1:
+            # Another (overlapping) group already relies on rank 1's tiles for this stack: no re-pin, cuBLAS here.
+            M._HALF_GRAM_LOCKED.add(
+                (16, 16, 1, True)
+            )  # another stack with 16 rows shares the epilogue entry
+        M._half_gram_config = lambda kernel, key: tiles
+        M._pin_half_gram_config = lambda kernel, key, index: pinned.append(index) or True
         torch.manual_seed(0)
-        model = torch.nn.parallel.DistributedDataParallel(torch.nn.Linear(48, 16, bias = False))
+        layer = torch.nn.Linear(48, 16, bias = False)
+        if mode in ("broken_later", "two_optimizers"):
+            layer = torch.nn.Sequential(layer, torch.nn.Linear(16, 16, bias = False))
+        if mode == "layouts":
+            layer = torch.nn.Sequential(layer, *([torch.nn.Linear(16, 16, bias = False)] * rank))
+        model = (
+            layer
+            if mode in ("layouts", "no_ddp")
+            else torch.nn.parallel.DistributedDataParallel(layer)
+        )
+        params = list(model.parameters())
+        opts = []
+        if mode == "two_optimizers":
+            # The second optimizer's probe breaks rank 1's kernel after the first agreed: the first keeps it everywhere.
+            opts.append(
+                M.UnslothMuon(
+                    [{"params": params[1:], "use_muon": True}], lr = 0.05, ns_dtype = torch.bfloat16
+                )
+            )
+            params = params[:1]
         opt = M.UnslothMuon(
-            [{"params": list(model.parameters()), "use_muon": True}],
+            [{"params": params, "use_muon": True}],
             lr = 0.05,
             ns_dtype = torch.bfloat16,
             distributed_ns = mode == "owned",
+            process_group = dist.group.WORLD if mode == "layouts" else None,
         )
         g = torch.Generator().manual_seed(
             100 + rank
@@ -97,7 +129,9 @@ def _worker(rank, world, port, out, mode):
             opt.zero_grad()
             model(torch.randn(8, 48, generator = g)).square().mean().backward()
             opt.step()
-        weight = model.module.weight.detach().clone()
+            for other in opts:
+                other.step()
+        weight = next(model.parameters()).detach().clone()
         every = [torch.empty_like(weight) for _ in range(world)]
         dist.all_gather(every, weight)
         out.put(
@@ -106,6 +140,7 @@ def _worker(rank, world, port, out, mode):
                 same = all(torch.equal(w, every[0]) for w in every),
                 calls = calls[0],
                 triton = M._HALF_GRAM_CALLS["triton"],
+                pinned = pinned,
             )
         )
         dist.destroy_process_group()
@@ -146,12 +181,40 @@ def _needs_triton():
         pytest.skip("torch.distributed unavailable")
 
 
-def test_replicas_stay_identical_when_one_rank_falls_back():
-    """Each replica runs its own Newton-Schulz: they all take cuBLAS (the kernel never runs), so one rank's
-    out-of-memory fallback or another rank's tile choice cannot split their updates."""
+def test_replicas_agree_and_keep_the_half_gram():
+    """First step is cuBLAS (verdicts come at its end); later steps take the kernel on every rank."""
     rows = _spawn(2, "replicated")
     assert all(r["same"] for r in rows), rows
-    assert all(r["calls"] == 0 and r["triton"] == 0 for r in rows), rows
+    assert all(r["triton"] == STEPS - 1 for r in rows), rows
+
+
+def test_a_transient_probe_out_of_memory_retries_and_keeps_the_half_gram():
+    rows = _spawn(2, "oom_once")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == STEPS - 1 for r in rows), rows
+
+
+def test_one_rank_out_of_memory_turns_the_half_gram_down_on_every_rank():
+    rows = _spawn(2, "oom_probe")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == 0 for r in rows), rows
+    assert rows[0]["calls"] == 2 and rows[1]["calls"] == 2, rows
+
+
+@pytest.mark.parametrize("mode", ["tiles", "tiles_unknown", "tiles_locked"])
+def test_ranks_with_different_tiles_pin_one_or_take_cublas(mode):
+    rows = _spawn(2, mode)
+    assert all(r["same"] for r in rows), rows
+    if mode == "tiles":
+        assert all(r["triton"] == STEPS - 1 and r["pinned"] == [0, 0] for r in rows), rows
+    else:
+        assert all(r["triton"] == 0 and r["pinned"] == [] for r in rows), rows
+
+
+@pytest.mark.parametrize("mode", ["layouts", "no_ddp"])
+def test_non_replicas_take_cublas_without_hanging(mode):
+    rows = _spawn(2, mode)
+    assert all(r["triton"] == 0 for r in rows), rows
 
 
 def test_owned_newton_schulz_keeps_the_half_gram():
@@ -159,3 +222,16 @@ def test_owned_newton_schulz_keeps_the_half_gram():
     rows = _spawn(2, "owned")
     assert all(r["same"] for r in rows), rows
     assert sum(r["triton"] for r in rows) >= 1, rows
+
+
+def test_a_later_probe_breaking_the_kernel_on_one_rank_turns_every_stack_down():
+    """Rank 1's kernel breaks on the second stack's probe, after the first stack probed fine: no rank keeps either."""
+    rows = _spawn(2, "broken_later")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == 0 for r in rows), rows
+
+
+def test_a_kernel_lost_in_another_optimizers_probe_keeps_earlier_agreements_on_every_rank():
+    rows = _spawn(2, "two_optimizers")
+    assert all(r["same"] for r in rows), rows
+    assert rows[0]["triton"] == rows[1]["triton"] == STEPS - 1, rows

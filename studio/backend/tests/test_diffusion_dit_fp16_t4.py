@@ -167,8 +167,9 @@ def test_t4_family_infos_offer_nf4_only(card, monkeypatch):
         assert infos["qwen-image"]["precision_modes"] == []
 
 
-def test_t4_family_infos_hide_compile_the_fp16_path_never_runs(card, monkeypatch):
-    # The fp16 trainer always runs eager, so the panel must not offer a compile switch it ignores.
+def test_t4_family_infos_hide_compile_where_the_fp16_path_runs_eager(card, monkeypatch):
+    # An fp16 family that trains eager must not offer a compile switch it ignores; measured families keep it.
+    monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
     monkeypatch.setattr(dtc, "dit_accelerator_missing_reason", lambda *a, **k: None)
     monkeypatch.setattr(dtc, "has_functional_torchao", lambda: False)
     card((7, 5))
@@ -179,7 +180,7 @@ def test_t4_family_infos_hide_compile_the_fp16_path_never_runs(card, monkeypatch
     assert present, "no fp16 family is listed, so this test would prove nothing"
     for fam in present:
         assert t4[fam]["precision_modes"] == ["nf4"], fam
-        assert t4[fam]["supports_compile"] is False, fam
+        assert t4[fam]["supports_compile"] is (fam in dtc.DIT_FP16_COMPILE_FAMILIES), fam
         # bf16 cards keep the compile switch.
         assert l4[fam]["supports_compile"] is True, fam
 
@@ -606,14 +607,14 @@ def test_fp16_path_reports_a_declined_compile_request(mode, warned, caplog):
 
 
 def test_declined_compile_warning_runs_only_on_the_fp16_path():
-    # bf16 cards never reach it: the call sits under `if fp16_amp:` right before the compile decision.
+    # bf16 cards never reach it: the call sits under `if fp16_amp and not fp16_compile:` before the compile decision.
     import ast
     import inspect
 
     tree = ast.parse(inspect.getsource(dit._train_dit).lstrip())
     hits = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.If) and ast.unparse(node.test) == "fp16_amp":
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "fp16_amp and (not fp16_compile)":
             hits += [
                 ast.unparse(n)
                 for n in node.body
@@ -1230,3 +1231,124 @@ def _dequant_fp32(layer):
 
 def _dequant_bf16(layer):
     return _dequant_as(layer, torch.bfloat16)
+
+
+# ---- torch.compile on the fp16 path: measured families on sm75+ compile like the nf4 base on a bf16 card
+
+
+def test_fp16_compile_ok_for_flux2_klein_on_a_t4(card, monkeypatch):
+    monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
+    card((7, 5))
+    assert dtc.dit_fp16_compile_ok("flux.2-klein")
+    assert dtc.dit_fp16_compile_ok(" FLUX.2-Klein ")
+
+
+def test_fp16_compile_keeps_unmeasured_families_and_old_cards_eager(card, monkeypatch):
+    monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
+    card((7, 5))
+    assert not dtc.dit_fp16_compile_ok("wan2.2-ti2v-5b")
+    # Z-Image's fp32 islands inside the compiled blocks failed the checkpoint recompute on a T4.
+    assert not dtc.dit_fp16_compile_ok("z-image")
+    assert not dtc.dit_fp16_compile_ok("qwen-image")
+    card((7, 0))
+    assert not dtc.dit_fp16_compile_ok("flux.2-klein")
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false", "no"])
+def test_fp16_compile_kill_switch(card, monkeypatch, value):
+    card((7, 5))
+    monkeypatch.setenv(dtc.DIT_FP16_COMPILE_ENV, value)
+    assert not dtc.dit_fp16_compile_ok("flux.2-klein")
+
+
+def test_fp16_compile_probe_failure_stays_eager(card, monkeypatch):
+    monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
+    card((7, 5))
+
+    def boom(*a, **k):
+        raise RuntimeError("no device")
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", boom)
+    assert not dtc.dit_fp16_compile_ok("flux.2-klein")
+
+
+def test_t4_family_infos_offer_compile_where_the_fp16_path_compiles(card, monkeypatch):
+    monkeypatch.setattr(dtc, "dit_accelerator_missing_reason", lambda *a, **k: None)
+    monkeypatch.setattr(dtc, "has_functional_torchao", lambda: False)
+    monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
+    card((7, 5))
+    t4 = {i["name"]: i for i in dtc.family_train_infos()}
+    present = [fam for fam in FP16_FAMILIES if fam in t4]
+    assert present, "no fp16 family is listed, so this test would prove nothing"
+    for fam in present:
+        assert t4[fam]["supports_compile"] is dtc.dit_fp16_compile_ok(fam), fam
+    monkeypatch.setenv(dtc.DIT_FP16_COMPILE_ENV, "0")
+    t4_off = {i["name"]: i for i in dtc.family_train_infos()}
+    assert all(t4_off[fam]["supports_compile"] is False for fam in present)
+
+
+def _compile_decision(
+    monkeypatch,
+    family,
+    fp16_compile_ok,
+    steps = 500,
+    mode = "auto",
+    base_precision = "nf4",
+    w8a8_on = False,
+):
+    """Drive _train_dit's compile decision: returns (compiled, warnings, kwargs seen by _maybe_compile_transformer)."""
+    import ast
+    import inspect
+
+    src = inspect.getsource(dit._train_dit)
+    start = src.index("    fp16_compile = ")
+    end = src.index("    qwen_pad_to = ")
+    body = "\n".join(line[4:] for line in src[start:end].splitlines())
+    ast.parse(body)
+    seen = {}
+
+    def fake_compile(*a, **k):
+        seen["called"] = True
+        return True
+
+    events = []
+    ns = {
+        "fp16_amp": True,
+        "spec": type("S", (), {"family": family})(),
+        "cfg": type("C", (), {"compile_transformer": mode, "train_steps": steps})(),
+        "on_event": events.append,
+        "base_precision": base_precision,
+        "w8a8_on": w8a8_on,
+        "transformer": object(),
+        "base_is_bnb": True,
+        "device": "cuda",
+        "identity": None,
+        "swapping": False,
+        "resume_steps_left": lambda cfg, identity: steps,
+        "_maybe_compile_transformer": fake_compile,
+        "_warn_fp16_compile_declined": dit._warn_fp16_compile_declined,
+        "dit_fp16_compile_ok": lambda fam: fp16_compile_ok,
+    }
+    exec(body, ns)
+    return ns["compiled"], [e["message"] for e in events if e.get("type") == "warning"], seen
+
+
+def test_fp16_path_hands_the_compile_decision_to_the_shared_rule(monkeypatch):
+    compiled, warnings, seen = _compile_decision(monkeypatch, "flux.2-klein", True, mode = "on")
+    assert compiled is True and seen.get("called") and warnings == []
+
+
+def test_fp16_path_without_compile_support_stays_eager_and_says_so(monkeypatch):
+    compiled, warnings, seen = _compile_decision(monkeypatch, "z-image", False, mode = "on")
+    assert compiled is False and not seen
+    assert len(warnings) == 1 and "compile_transformer='on' is ignored" in warnings[0]
+
+
+def test_fp16_w8a8_int8_base_stays_eager(monkeypatch):
+    # Only the nf4 base was measured compiled on the fp16 path; `auto` would otherwise compile W8A8 at any step count.
+    for mode in ("auto", "on"):
+        compiled, warnings, seen = _compile_decision(
+            monkeypatch, "flux.2-klein", True, mode = mode, base_precision = "int8", w8a8_on = True
+        )
+        assert compiled is False and not seen
+        assert len(warnings) == (mode == "on")
