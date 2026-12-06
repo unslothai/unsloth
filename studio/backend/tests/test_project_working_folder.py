@@ -100,6 +100,93 @@ def test_create_with_working_folder_saves_identity_and_survives_reload(env):
     assert (env.repo / "main.py").is_file()
 
 
+def test_apfs_working_folder_survives_remount_and_rejects_another_volume(env, monkeypatch):
+    path = str(env.repo)
+    device, inode = _identity(path)
+    current_device = device
+    volume_uuid = "first-volume"
+
+    def apfs_identity(folder, device_inode):
+        assert folder == path
+        assert device_inode == (current_device, inode)
+        return f"apfs:{volume_uuid}:{inode}:creation-time"
+
+    monkeypatch.setattr(
+        studio_db, "project_working_folder_stable_identity", apfs_identity, raising = False
+    )
+    saved = studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    assert saved["workingFolderIdentity"] == f"{device}:{inode}"
+
+    lstat = os.lstat
+
+    def remounted_lstat(folder, *args, **kwargs):
+        info = lstat(folder, *args, **kwargs)
+        if os.fspath(folder) != path:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = current_device, st_ino = info.st_ino)
+
+    monkeypatch.setattr(os, "lstat", remounted_lstat)
+    current_device += 1
+    reloaded = studio_db.get_chat_project(env.project["id"])
+    assert studio_db.available_project_working_folder(reloaded) == path
+    assert reloaded["workingFolderApfsIdentity"] == f"apfs:first-volume:{inode}:creation-time"
+
+    volume_uuid = "second-volume"
+    assert studio_db.project_working_folder_status(reloaded) == "replaced"
+    assert studio_db.available_project_working_folder(reloaded) is None
+
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_projects SET working_folder_identity = ? WHERE id = ?",
+            (f"{current_device}:{inode}", env.project["id"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    reselected_on_older_build = studio_db.get_chat_project(env.project["id"])
+    assert reselected_on_older_build["workingFolderApfsIdentity"] is None
+    assert studio_db.available_project_working_folder(reselected_on_older_build) == path
+
+
+@pytest.mark.skipif(not hasattr(os, "fstatvfs"), reason = "needs POSIX statvfs")
+def test_linux_working_folder_survives_a_new_device_number(env, monkeypatch):
+    from utils.paths import project_folder_identity
+
+    path = str(env.repo)
+    device, inode = _identity(path)
+    shift = 0
+    fsid = 0xABC
+    lstat, fstat = os.lstat, os.fstat
+
+    def moved(info):
+        if info.st_ino != inode:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = device + shift, st_ino = inode)
+
+    monkeypatch.setattr(project_folder_identity.sys, "platform", "linux")
+    monkeypatch.setattr(os, "lstat", lambda *a, **k: moved(lstat(*a, **k)))
+    monkeypatch.setattr(os, "fstat", lambda *a, **k: moved(fstat(*a, **k)))
+    monkeypatch.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(f_fsid = fsid))
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+
+    shift = 1
+    reloaded = studio_db.get_chat_project(env.project["id"])
+    assert studio_db.project_working_folder_status(reloaded) == "ok"
+    assert studio_db.available_project_working_folder(reloaded) == path
+
+    fsid = 0xDEF
+    assert studio_db.project_working_folder_status(reloaded) == "replaced"
+    assert studio_db.available_project_working_folder(reloaded) is None
+
+    fsid, shift = 0, 0
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    shift = 1
+    without_fsid = studio_db.get_chat_project(env.project["id"])
+    assert without_fsid["workingFolderApfsIdentity"] is None
+    assert studio_db.project_working_folder_status(without_fsid) == "replaced"
+
+
 def test_create_cannot_change_an_existing_projects_folder(env):
     with pytest.raises(studio_db.ProjectWorkingFolderConflictError):
         studio_db.upsert_chat_project(
