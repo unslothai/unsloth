@@ -31065,6 +31065,10 @@ class LlamaCppBackend:
                             and self._moe_cache_on_any_spill(model_path)
                         )
 
+                        # Set by the KV step when its pick spills while another type keeps every weight
+                        # on the GPU at under _QWEN4_RESIDENT_MIN_CTX: the spill is then capped too.
+                        _qwen4_cliff_cap = False
+
                         def _auto_walk(quiet: bool = False) -> None:
                             """Auto's placement walk, then its spilled-MoE context, at the current KV type.
                             Sets the plan's context, GPUs and --fit state; the KV step probes it and restores them."""
@@ -31348,11 +31352,16 @@ class LlamaCppBackend:
                                                 )
                                             ),
                                         )
-                                        _moe_ctx = _spilled_moe_ctx_at()
-                                        if _qwen4_spills:
+                                        if _qwen4_spills or _qwen4_cliff_cap:
                                             # Spilled only because the resident plan was short:
-                                            # spill just enough for _QWEN4_SPILL_CTX_CAP.
-                                            _moe_ctx = min(_moe_ctx, _QWEN4_SPILL_CTX_CAP)
+                                            # spill just enough for _QWEN4_SPILL_CTX_CAP, here and
+                                            # in every later re-search (slot steps included).
+                                            _spilled_moe_ctx_at = (
+                                                lambda _f = _spilled_moe_ctx_at: min(
+                                                    _f(), _QWEN4_SPILL_CTX_CAP
+                                                )
+                                            )
+                                        _moe_ctx = _spilled_moe_ctx_at()
                                         if _moe_ctx > effective_ctx:
                                             if not quiet:
                                                 logger.info(
@@ -31513,6 +31522,18 @@ class LlamaCppBackend:
                                     else 0.0
                                 ),
                             )
+                            if (
+                                _qwen4_ctx_policy
+                                and not explicit_ctx
+                                and _kv_step_spilled.get(_kv_step_chosen)
+                                and any(
+                                    not _kv_step_spilled.get(None if _n == "f16" else _n, True)
+                                    and _c < _QWEN4_RESIDENT_MIN_CTX
+                                    for _n, _c in _kv_step_reaches
+                                )
+                            ):
+                                # The resident alternative is short: spill only to the cap.
+                                _qwen4_cliff_cap = True
                             if _kv_step_chosen is not None:
                                 cache_type_kv = _scratch_cache_type_kv = _kv_step_chosen
                                 _kv_step_why = ", ".join(
