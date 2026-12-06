@@ -211,3 +211,73 @@ def test_no_tokenizer_or_pad_is_a_no_op():
     tu.zero_pad_embedding_rows(model, None)
     tu.zero_pad_embedding_rows(model, _PadTok(None, 2))
     assert _zeroed(model) == []
+
+
+def _vlm_model(
+    padding_idx = 5,
+    tied = True,
+    text_eos = None,
+):
+    import types
+
+    torch = pytest.importorskip("torch")
+
+    class Vlm(torch.nn.Module):
+        def get_output_embeddings(self):
+            return self.language_model.lm_head
+
+    model = Vlm()
+    language_model = torch.nn.Module()
+    language_model.embed_tokens = torch.nn.Embedding(8, 4, padding_idx = padding_idx)
+    with torch.no_grad():
+        language_model.embed_tokens.weight.fill_(1.0)
+    language_model.lm_head = torch.nn.Linear(4, 8, bias = False)
+    if tied:
+        language_model.lm_head.weight = language_model.embed_tokens.weight
+    model.language_model = language_model
+    model.config = types.SimpleNamespace(
+        eos_token_id = None,
+        text_config = types.SimpleNamespace(eos_token_id = text_eos),
+    )
+    model.generation_config = types.SimpleNamespace(eos_token_id = None)
+    return model
+
+
+def _vlm_zeroed(model):
+    return [i for i in range(8) if not model.language_model.embed_tokens.weight[i].any()]
+
+
+def test_vlm_tied_language_model_embedding_is_not_zeroed():
+    model = _vlm_model(tied = True)
+    tu.zero_pad_embedding_rows(model, _PadTok(5, 2))
+    assert _vlm_zeroed(model) == []
+
+
+@pytest.mark.parametrize("eos", [5, [2, 5]])
+def test_vlm_text_config_eos_is_not_zeroed(eos):
+    model = _vlm_model(tied = False, text_eos = eos)
+    tu.zero_pad_embedding_rows(model, _PadTok(5, 2))
+    assert _vlm_zeroed(model) == []
+
+
+def test_processor_pad_and_eos_ids_are_read_from_inner_tokenizer():
+    model = _vlm_model(tied = False)
+    tu.zero_pad_embedding_rows(model, _Proc(_PadTok(5, 2)))
+    assert _vlm_zeroed(model) == [5]
+
+
+@pytest.mark.parametrize("pad_token_id, padding_idx", [(-1, -1), (False, 0)])
+def test_invalid_pad_token_id_is_a_no_op(pad_token_id, padding_idx):
+    model = _model(padding_idx)
+    tu.zero_pad_embedding_rows(model, _PadTok(pad_token_id, 2))
+    assert _zeroed(model) == []
+
+
+def test_meta_embedding_weight_does_not_crash():
+    torch = pytest.importorskip("torch")
+    model = torch.nn.Module()
+    model.embed = torch.nn.Embedding(8, 4, padding_idx = 5, device = "meta")
+    model.config = None
+    model.generation_config = None
+    tu.zero_pad_embedding_rows(model, _PadTok(5, 2))
+    assert model.embed.weight.is_meta
