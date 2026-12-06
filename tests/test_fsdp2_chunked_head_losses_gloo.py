@@ -224,6 +224,38 @@ def _dpo_case(rank, rr, model, accelerator):
     )
 
 
+def _wrap_like_accelerate_1_13(model, mesh, fsdp2, accelerator):
+    """accelerate 1.6 - 1.13: each decoder block, then the root, all with reshard_after_forward = True. The root
+    holds lm_head and reshards it when the forward returns, before the chunked loss reads it."""
+    from torch.distributed.fsdp import fully_shard
+
+    for module in model.modules():
+        if type(module).__name__ == "LlamaDecoderLayer":
+            fully_shard(module, mesh = mesh, reshard_after_forward = True)
+    fully_shard(model, mesh = mesh, reshard_after_forward = True)
+    fsdp2.after_fsdp2_wrap(accelerator, model)
+    return model
+
+
+def _gather_case(rank, case, fsdp2, model, accelerator):
+    trainer = types.SimpleNamespace(
+        accelerator = accelerator, is_fsdp_enabled = True, is_deepspeed_enabled = False
+    )
+    if case == "disagree" and rank == 1:
+        # Only this rank cannot read its head directly: every rank must still take the same path.
+        model.get_output_embeddings = lambda: None
+    if case == "oom":
+
+        def unshard(*args, **kwargs):
+            raise torch.OutOfMemoryError("CUDA out of memory (simulated all-gather buffer)")
+
+        model.unshard = unshard
+    try:
+        return {"gathered": fsdp2.fsdp2_gather_output_head(trainer, model)}
+    except Exception as e:  # noqa: BLE001
+        return {"raised": type(e).__name__}
+
+
 def _worker(rank, port, case, out_dir):
     if not torch.cuda.is_available():
         # Spawned ranks skip conftest, whose CUDA spoof lets `import unsloth` run on CPU-only runners.
@@ -271,15 +303,26 @@ def _worker(rank, port, case, out_dir):
         )
         accelerator = _accelerator(rank, mesh, plugin)
         assert fsdp2.install_fsdp2_prepare_hook()
+
+        def prepare(m):
+            if case.endswith("_root_reshards"):
+                return _wrap_like_accelerate_1_13(m, mesh, fsdp2, accelerator)
+            return accelerator_module.fsdp2_prepare_model(accelerator, m)
+
         model = _tiny(0, lora = True)
         if not case.endswith("_fsdp1"):
-            model = accelerator_module.fsdp2_prepare_model(accelerator, model)
+            model = prepare(model)
         result = {}
-        if case.startswith("gkd"):
+        if case in ("oom", "disagree"):
+            result = _gather_case(rank, case, fsdp2, model, accelerator)
+            gathered = [None, None]
+            dist.all_gather_object(gathered, result)
+            result = {"ranks": gathered}
+        elif case.startswith("gkd"):
             teacher = _tiny(1, lora = False)
             # accelerate's prepare_model(evaluation_mode = True) leaves GKD's teacher replicated.
             if not case.endswith(("_fsdp1", "_replicated_teacher")):
-                teacher = accelerator_module.fsdp2_prepare_model(accelerator, teacher)
+                teacher = prepare(teacher)
             result = _gkd_case(rank, rr, model, teacher, accelerator)
         else:
             result = _dpo_case(rank, rr, model, accelerator)
@@ -300,7 +343,9 @@ def _run(case, tmp_path):
         return json.load(f)
 
 
-@pytest.mark.parametrize("case", ["gkd", "gkd_replicated_teacher", "dpo"])
+@pytest.mark.parametrize(
+    "case", ["gkd", "gkd_replicated_teacher", "dpo", "gkd_root_reshards", "dpo_root_reshards"]
+)
 def test_chunked_head_loss_matches_full_logits_under_fsdp2(case, tmp_path):
     r = _run(case, tmp_path)
     print(case, r)
@@ -317,3 +362,14 @@ def test_kill_switch_and_fsdp1_keep_the_full_logits(case, tmp_path):
     r = _run(case, tmp_path)
     assert r["engaged"] == 0, r
     assert "loss" not in r, r
+
+
+def test_ranks_agree_on_the_head_path(tmp_path):
+    """One rank that cannot read its head directly sends every rank to the full-logits path, not just itself."""
+    r = _run("disagree", tmp_path)
+    assert r["ranks"] == [{"gathered": False}, {"gathered": False}], r
+
+
+def test_an_out_of_memory_unshard_is_raised_not_swallowed(tmp_path):
+    r = _run("oom", tmp_path)
+    assert r["ranks"] == [{"raised": "OutOfMemoryError"}, {"raised": "OutOfMemoryError"}], r
