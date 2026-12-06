@@ -182,20 +182,30 @@ function ChartTip({
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   useLayoutEffect(() => {
-    const box = frame.current?.getBoundingClientRect();
-    const el = ref.current;
-    if (!box || !el) return;
-    const x = box.left + (tip.x / W) * box.width;
-    const y = box.top + (tip.y / height) * box.height;
-    const { width, height: h } = el.getBoundingClientRect();
-    let left = x + TIP_GAP;
-    if (left + width > window.innerWidth - EDGE) left = x - TIP_GAP - width;
-    let top = y + TIP_GAP;
-    if (top + h > window.innerHeight - EDGE) top = y - TIP_GAP - h;
-    setPos({
-      left: Math.max(EDGE, Math.min(left, window.innerWidth - EDGE - width)),
-      top: Math.max(EDGE, Math.min(top, window.innerHeight - EDGE - h)),
-    });
+    const place = () => {
+      const box = frame.current?.getBoundingClientRect();
+      const el = ref.current;
+      if (!box || !el) return;
+      const x = box.left + (tip.x / W) * box.width;
+      const y = box.top + (tip.y / height) * box.height;
+      const { width, height: h } = el.getBoundingClientRect();
+      let left = x + TIP_GAP;
+      if (left + width > window.innerWidth - EDGE) left = x - TIP_GAP - width;
+      let top = y + TIP_GAP;
+      if (top + h > window.innerHeight - EDGE) top = y - TIP_GAP - h;
+      setPos({
+        left: Math.max(EDGE, Math.min(left, window.innerWidth - EDGE - width)),
+        top: Math.max(EDGE, Math.min(top, window.innerHeight - EDGE - h)),
+      });
+    };
+    place();
+    // Fixed on screen, so it follows the chart when anything scrolls or the window resizes.
+    window.addEventListener("scroll", place, { capture: true, passive: true });
+    window.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("scroll", place, { capture: true });
+      window.removeEventListener("resize", place);
+    };
   }, [tip, height, frame]);
   return createPortal(
     <div
