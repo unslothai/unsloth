@@ -1,0 +1,293 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Pipeline stage memory, CPU gloo, 2 ranks.
+A non-last stage drops the data of each forward output once it is sent (the backward only needs its grad_fn):
+gradients and losses bit-identical to the stage that keeps the outputs (UNSLOTH_PP_FREE_SENT_OUTPUTS=0), and the
+outputs' storage really released (no other reference left) before their backward.
+Variable-length steps keep one built schedule (PPConfig.max_cached_shapes = 1): the receive buffers of earlier
+shapes are released, gradients bit-identical to keeping 4 built."""
+
+import multiprocessing
+import os
+
+if multiprocessing.parent_process() is not None or getattr(
+    multiprocessing.current_process(), "_inheriting", False
+):
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+
+import sys  # noqa: E402
+import tempfile  # noqa: E402
+
+import pytest  # noqa: E402
+import torch  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_pp_native_gloo import (  # noqa: E402
+    LLAMA,
+    QWEN3,
+    _enable_reentrant_gc,
+    _free_port,
+    _torch_pipelining_error,
+    batch,
+    build,
+    ppn,
+)
+
+ARCHS = {"llama": LLAMA, "qwen3": QWEN3}
+
+
+def _instrument():
+    """Live bytes of this stage's sent outputs still waiting for their backward, sampled at every backward."""
+    from torch.distributed.pipelining import PipelineStage
+
+    state = {"tracked": {}, "held": 0, "kept_bytes": 0}
+    send, backward = PipelineStage.get_fwd_send_ops, PipelineStage.backward_one_chunk
+
+    def get_fwd_send_ops(self, fwd_chunk_id):
+        outputs, _ = self.fwd_cache[fwd_chunk_id]
+        state["tracked"][(self.stage_index, fwd_chunk_id)] = [
+            t.untyped_storage() for t in outputs if isinstance(t, torch.Tensor) and t.dim() > 0
+        ]
+        return send(self, fwd_chunk_id)
+
+    def backward_one_chunk(self, bwd_chunk_id, *args, **kwargs):
+        live = 0
+        for (k, chunk), storages in state["tracked"].items():
+            if chunk in self.fwd_cache and k == self.stage_index:
+                for s in storages:
+                    # One reference is ours: more means a tensor still holds the data.
+                    if torch._C._storage_Use_Count(s._cdata) > 1:
+                        live += s.nbytes()
+                    state["kept_bytes"] = max(state["kept_bytes"], s.nbytes())
+        state["held"] = max(state["held"], live)
+        return backward(self, bwd_chunk_id, *args, **kwargs)
+
+    PipelineStage.get_fwd_send_ops = get_fwd_send_ops
+    PipelineStage.backward_one_chunk = backward_one_chunk
+
+    def restore():
+        PipelineStage.get_fwd_send_ops, PipelineStage.backward_one_chunk = send, backward
+
+    return state, restore
+
+
+def _arm(
+    world,
+    arch,
+    schedule,
+    n_mb,
+    gc,
+    free,
+    steps = 2,
+):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    os.environ["UNSLOTH_PP_FREE_SENT_OUTPUTS"] = "1" if free else "0"
+    model = build(ARCHS[arch])
+    ids, labels = batch(model, bsz = 8, seq = 16)
+    if gc:
+        _enable_reentrant_gc(model)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = n_mb, schedule = schedule)
+    state, restore = _instrument()
+    before = dict(ppn.PP_FREE_SENT_STATS)
+    params = pp.parameters()
+    opt = torch.optim.AdamW(params, lr = 1e-2, foreach = False)
+    losses, grads = [], []
+    try:
+        for _ in range(steps):
+            losses.append(float(pp.step(ids, labels)))
+            grads.append(
+                {
+                    n: p.grad.detach().clone()
+                    for n, p in model.named_parameters()
+                    if p.grad is not None
+                }
+            )
+            opt.step()
+            opt.zero_grad(set_to_none = True)
+    finally:
+        restore()
+    stage_classes = sorted(
+        {
+            type(s).__name__
+            for sched in pp._shapes.values()
+            for s in getattr(sched, "_stages", None) or [sched._stage]
+        }
+    )
+    return {
+        "losses": losses,
+        "grads": grads,
+        "held": state["held"],
+        "output_bytes": state["kept_bytes"],
+        "freed": ppn.PP_FREE_SENT_STATS["freed"] - before["freed"],
+        "freed_bytes": ppn.PP_FREE_SENT_STATS["bytes"] - before["bytes"],
+        "is_last": pp.is_last,
+        "stage_classes": stage_classes,
+    }
+
+
+def _recv_buffer_bytes(pp):
+    seen, total = set(), 0
+    for schedule in pp._shapes.values():
+        for stage in getattr(schedule, "_stages", None) or [getattr(schedule, "_stage", None)]:
+            if stage is None:
+                continue
+            for infos in (
+                *stage.args_recv_info.values(),
+                *getattr(stage, "grad_recv_info", {}).values(),
+            ):
+                for info in infos:
+                    if (
+                        info.buffer is not None
+                        and info.buffer.untyped_storage().data_ptr() not in seen
+                    ):
+                        seen.add(info.buffer.untyped_storage().data_ptr())
+                        total += info.buffer.untyped_storage().nbytes()
+    return total
+
+
+def _shapes_arm(world, cap):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = build(LLAMA)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 4, schedule = "1f1b")
+    pp.config.max_cached_shapes = cap
+    rows = []
+    for seq in (16, 24, 32, 16, 24, 32):
+        ids, labels = batch(model, bsz = 8, seq = seq)
+        loss = float(pp.step(ids, labels))
+        grads = {
+            n: p.grad.detach().clone() for n, p in model.named_parameters() if p.grad is not None
+        }
+        for p in model.parameters():
+            p.grad = None
+        built = [k for k, v in pp._shapes.items() if not isinstance(v, ppn._DroppedSchedule)]
+        rows.append(
+            dict(
+                seq = seq,
+                loss = loss,
+                grads = grads,
+                held = _recv_buffer_bytes(pp),
+                built = len(built),
+                keys = len(pp._shapes),
+            )
+        )
+    return rows
+
+
+def _worker(rank, world, port, tmp, kwargs):
+    os.environ.update(
+        MASTER_ADDR = "127.0.0.1",
+        MASTER_PORT = str(port),
+        RANK = str(rank),
+        WORLD_SIZE = str(world),
+        LOCAL_RANK = str(rank),
+        LOCAL_WORLD_SIZE = str(world),
+    )
+    import datetime
+
+    import torch.distributed as dist
+
+    torch.set_num_threads(2)
+    dist.init_process_group(
+        "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 180)
+    )
+    try:
+        if kwargs.pop("case", None) == "shapes":
+            res = {cap: _shapes_arm(world, cap) for cap in (4, 1)}
+        else:
+            res = {free: _arm(world, free = free, **kwargs) for free in (False, True)}
+        torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+    finally:
+        dist.destroy_process_group()
+
+
+def _spawn(world = 2, **kwargs):
+    if _torch_pipelining_error():
+        pytest.skip(_torch_pipelining_error())
+    ctx = multiprocessing.get_context("spawn")
+    port = _free_port()
+    with tempfile.TemporaryDirectory() as tmp:
+        procs = [
+            ctx.Process(target = _worker, args = (r, world, port, tmp, kwargs)) for r in range(world)
+        ]
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join(600)
+        codes = [p.exitcode for p in procs]
+        assert codes == [0] * world, f"rank exit codes {codes}"
+        return [
+            torch.load(os.path.join(tmp, f"result_{r}.pt"), weights_only = False)
+            for r in range(world)
+        ]
+
+
+@pytest.mark.parametrize(
+    "arch, schedule, gc",
+    [
+        ("llama", "gpipe", False),
+        ("llama", "1f1b", False),
+        ("qwen3", "1f1b", True),
+        ("qwen3", "interleaved1f1b", False),
+    ],
+)
+def test_pp2_freed_sent_outputs_bit_identical(arch, schedule, gc):
+    n_mb = 4
+    results = _spawn(arch = arch, schedule = schedule, n_mb = n_mb, gc = gc)
+    for rank, res in enumerate(results):
+        kept, freed = res[False], res[True]
+        assert kept["losses"] == freed["losses"], (rank, kept["losses"], freed["losses"])
+        for step, (a, b) in enumerate(zip(kept["grads"], freed["grads"])):
+            assert a.keys() == b.keys() and a, (rank, step)
+            for name in a:
+                assert torch.equal(a[name], b[name]), (rank, step, name)
+        assert kept["freed"] == 0 and "_FreeingStage" not in kept["stage_classes"], kept
+    first = results[0]
+    kept, freed = first[False], first[True]
+    print(
+        f"{arch} {schedule} gc={gc}: rank 0 sent outputs live at a backward: kept {kept['held']} B, "
+        f"freed {freed['held']} B; outputs freed {freed['freed']} ({freed['freed_bytes']} B)"
+    )
+    if schedule == "interleaved1f1b":
+        # Multi-stage schedules wait their sends at the end of the step: torch's stage, untouched.
+        assert freed["freed"] == 0 and "_FreeingStage" not in freed["stage_classes"], freed
+        return
+    # Engaged: every forward output of the non-last stage was dropped after its send (2 steps).
+    assert "_FreeingStage" in freed["stage_classes"], freed["stage_classes"]
+    assert freed["freed"] == 2 * n_mb, freed["freed"]
+    assert freed["freed_bytes"] == 2 * n_mb * kept["output_bytes"], (
+        freed["freed_bytes"],
+        kept["output_bytes"],
+    )
+    # The kept path holds whole outputs at a backward; the freed path none (their sends have completed).
+    assert kept["held"] >= kept["output_bytes"] > 0
+    assert freed["held"] == 0, freed["held"]
+
+
+def test_pp2_variable_length_keeps_one_built_schedule():
+    results = _spawn(case = "shapes")
+    for rank, res in enumerate(results):
+        four, one = res[4], res[1]
+        for a, b in zip(four, one):
+            assert a["loss"] == b["loss"] and a["grads"].keys() == b["grads"].keys(), (
+                rank,
+                a["seq"],
+            )
+            for name in a["grads"]:
+                assert torch.equal(a["grads"][name], b["grads"][name]), (rank, a["seq"], name)
+        # One built schedule, every stepped shape remembered (in_flight_profile / the checkpointing planner).
+        assert [r["built"] for r in one] == [1] * 6 and one[-1]["keys"] == 3, one
+        assert [r["built"] for r in four] == [1, 2, 3, 3, 3, 3], four
+        # Receive buffers: the current shape's only, not every cached shape's.
+        print(
+            f"rank {rank}: recv buffers held cap 4 {[r['held'] for r in four]} B, cap 1 {[r['held'] for r in one]} B"
+        )
+        assert max(r["held"] for r in one) < max(r["held"] for r in four)
+        for r in one:
+            assert (
+                r["held"] * 32 == one[2]["held"] * r["seq"]
+            ), one  # proportional to this step's length only
