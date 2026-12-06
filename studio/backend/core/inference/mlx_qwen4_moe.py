@@ -560,6 +560,9 @@ def _wrap_get_model_and_args(fn):
             language = importlib.import_module(_VLM_PACKAGE + ".language")
             language.configure_ple_runtime(model_path, mode = "resident")
             language.configure_mtp_runtime(model_path, enabled = False)
+            if language._ROW_EXACT_VERIFY:
+                # Before any generation scope resolves its QuantizedLinear contract, so none sees the call change.
+                importlib.import_module(_VLM_PACKAGE + "._omlx.shims").install_row_exact_linear()
         return result
 
     get_model_and_args._unsloth_qwen4_fused = True

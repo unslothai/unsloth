@@ -158,9 +158,9 @@ oMLX's package imports its server (`omlx.*`). Those imports are rewritten onto `
 `omlx_qwen4_exp/qsa_nax.py`, `omlx_qwen4_exp/qwen4_exp.py` and `omlx_qwen4_exp/_omlx/kv_roll.py`; nothing else in them
 changes. `_omlx/shims.py` (Unsloth's, listed under `local_files` in the manifest) holds what the package needs from
 the rest of oMLX: the model-type check, the gathered-prefill route and text-mRoPE check, the KV capacity ladder, the
-pure-Python NAX probe and the MTP checkpoint-prefix scan, copied from oMLX, and stubs for what only oMLX's server
-has. oMLX's batch scheduler hooks (`install_capacity_methods`), MTP host (`prompt_priming`, draft depth, the row-exact
-verify flag) and compiled kernel extension (`omlx.custom_kernels.{attention,sparse_index}`, a C++/nanobind build) are
+pure-Python NAX probe and the MTP checkpoint-prefix scan, copied from oMLX, the row-exact verify flag and its
+`QuantizedLinear` routing (below), and stubs for what only oMLX's server has. oMLX's batch scheduler hooks
+(`install_capacity_methods`), MTP host (`prompt_priming`, draft depth) and compiled kernel extension (`omlx.custom_kernels.{attention,sparse_index}`, a C++/nanobind build) are
 reported absent; every call site already checks for them and takes its pure-MLX path, as in an oMLX install without
 the extension. oMLX's SSD-backed PLE offload stays in `language.py` but Studio always selects resident PLE.
 
@@ -174,8 +174,19 @@ were split from; mlx-vlm reads them only after the module's own path.
 `return_hidden` call only while oMLX's Lightning MTP runtime is on, which Studio never turns on. Studio drafts through
 unsloth-zoo's engine and mlx-vlm's `verify_forward`, which open the transaction around the call themselves; a second
 one inside made theirs stale. With the runtime off a `return_hidden` call returns the pre-mixer hyper-connection state as
-mlx-vlm's `qwen4_exp` does, and a verify block still takes oMLX's row-exact path, which it selects from the cache being
-under speculation.
+mlx-vlm's `qwen4_exp` does.
+
+The same `__call__` arms oMLX's row-exact verify mode (`row_exact_verify` in `_omlx/shims.py`) for a batch-one block of
+more than one row whose cache is under speculation, which is how Studio's loops present a verify block. oMLX's MTP host
+arms it the same way (`omlx/patches/mlx_lm_mtp/batch_generator.py`, for models with `_omlx_mtp_row_exact_verify`):
+every multi-row `nn.QuantizedLinear` call then runs `row_exact_qmv` and the attention, indexer and projection arms
+take their row-exact paths, so each verify row's logits equal its serial decode step's bit for bit and greedy MTP
+output equals MTP-off output. Unarmed, a verify block runs multi-row kernels whose last bits differ from a decode
+step's, which flips a greedy pick wherever the top two logits are that close. `shims.install_row_exact_linear` is the
+row-exact branch of oMLX's `qwen35_verify_qmm.apply_verify_qmm_patch` (its fast verify kernels are not vendored); it
+wraps `nn.QuantizedLinear.__call__` when the fused model is built, marked so unsloth-zoo's pinned scopes still see the
+stock call, and changes nothing outside an armed verify. `UNSLOTH_MLX_QWEN4_ROW_EXACT=0` keeps the multi-row
+arithmetic.
 
 `omlx_qwen4_exp/hc_projection.py` gains `stock_quantized_linear`, which `hc_fused._quantized_ok` and
 `compatible_projections` use in place of `type(projection) is nn.QuantizedLinear`. Studio holds unsloth-zoo's

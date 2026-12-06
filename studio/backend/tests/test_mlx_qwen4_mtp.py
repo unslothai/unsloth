@@ -219,6 +219,63 @@ def test_greedy_speculative_output_equals_plain(monkeypatch, packs, fused, pack)
     assert 0 < draft.draft_n_accepted < draft.draft_n
 
 
+def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs):
+    """A verify block on the fused runtime, run as unsloth-zoo's engine runs it (mlx-vlm's ``verify_forward``),
+    arms oMLX's row-exact mode, so every row's logits equal its serial decode step's bit for bit. Multi-row
+    arithmetic differs from one-row decode at the last bit, which flips a greedy pick wherever the target's top two
+    logits are that close (Qwen4-35B: MTP on and off diverged on a 4096-token prompt); the rigged table hides it."""
+    from mlx_vlm.models.cache import make_prompt_cache
+    from mlx_vlm.speculative.common import verify_forward
+    from mlx_vlm.utils import load_model
+
+    _serve(monkeypatch, True)
+    model = load_model(packs / "vlm")
+    lm = model.language_model
+    shims = sys.modules[_PACKAGE + "._omlx.shims"]
+    prompt = mx.array(np.random.default_rng(1).integers(2, 512, (1, 30)))
+    block = mx.array(np.random.default_rng(2).integers(2, 512, (1, 6)))
+
+    def prefilled():
+        cache = make_prompt_cache(lm)
+        mx.eval(lm(prompt, cache = cache).logits)
+        return cache
+
+    cache = prefilled()
+    serial = mx.concatenate(
+        [lm(block[:, i : i + 1], cache = cache).logits[:, -1:] for i in range(block.shape[1])], axis = 1
+    )
+    out, transaction = verify_forward(lm, block, prefilled())
+    assert not shims.is_row_exact_armed()
+    mx.eval(serial, out.logits)
+    transaction.abort()
+    assert out.logits.shape == serial.shape
+    assert mx.array_equal(out.logits, serial), float(mx.abs(out.logits - serial).max())
+
+
+def test_row_exact_quantized_linear_rows_equal_one_row_calls(monkeypatch):
+    """While armed, a multi-row QuantizedLinear call gives each row its one-row call's bits; unarmed and one-row
+    calls take the stock call, which unsloth-zoo's pinned generation scopes still recognize."""
+    _serve(monkeypatch, True)
+    shims = sys.modules[_PACKAGE + "._omlx.shims"]
+    shims.install_row_exact_linear()
+    linear = nn.QuantizedLinear(512, 256, bias = False, group_size = 64, bits = 4)
+    x = mx.random.normal((1, 5, 512), key = mx.random.key(0))
+    one_row = mx.concatenate([linear(x[:, i : i + 1]) for i in range(5)], axis = 1)
+    with shims.row_exact_verify():
+        assert shims.is_row_exact_armed()
+        armed = linear(x)
+    assert not shims.is_row_exact_armed()
+    assert mx.array_equal(armed, one_row)
+    assert mx.array_equal(
+        linear(x),
+        mx.quantized_matmul(
+            x, linear.weight, linear.scales, linear.biases, transpose = True, group_size = 64, bits = 4
+        ),
+    )
+    call = nn.QuantizedLinear.__call__
+    assert call._unsloth_exact_route_of is not None and not hasattr(call, "__wrapped__")
+
+
 def test_drafter_sizing_on_the_fused_target(monkeypatch, packs):
     """Studio prices an auto drafter before it attaches (mlx_memory._drafter_sizing): a weightless fused target and
     the lazily built head probed at two prompt lengths."""

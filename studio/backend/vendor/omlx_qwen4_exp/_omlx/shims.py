@@ -12,6 +12,8 @@ import json
 import platform
 import re
 import struct
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -82,9 +84,70 @@ def install_capacity_methods(cls) -> None:
     return None
 
 
-# omlx/patches/qwen35_verify_qmm.py: only an armed oMLX MTP verify sets this.
+# omlx/patches/qwen35_verify_qmm.py: the row-exact half of oMLX's verify routing. oMLX's MTP host arms it around
+# a batch-one verify forward (batch_generator._call_backbone, for models with _omlx_mtp_row_exact_verify); Studio's
+# speculative loops (unsloth-zoo's engine, mlx-vlm's verify_forward) arm it through LanguageModel.__call__ instead.
+# oMLX's fast verify kernels (split-K, msg, mma, sg8) stay unvendored: their rows differ from decode at bf16 tail-ULP.
+_ROUTE_ARMED = threading.local()
+
+
 def is_row_exact_armed() -> bool:
-    return False
+    """True inside a verify forward whose rows must equal serial decode rows (verbatim)."""
+    return getattr(_ROUTE_ARMED, "row_exact", False)
+
+
+@contextmanager
+def row_exact_verify(flag: bool = True):
+    """Arms the row-exact mode for one verify forward: every multi-row ``nn.QuantizedLinear`` call runs
+    ``row_exact_qmv`` (one-row decode arithmetic per row) and the vendored attention, indexer and projection arms
+    take their row-exact paths, so each verify row's logits equal its serial decode step's bit for bit."""
+    outer = is_row_exact_armed()
+    if flag:
+        install_row_exact_linear()
+    _ROUTE_ARMED.row_exact = bool(flag)
+    try:
+        yield
+    finally:
+        _ROUTE_ARMED.row_exact = outer
+
+
+def _row_exact_quantized_linear(linear, x):
+    from .row_exact_qmv import quantized_linear
+
+    if mx.default_device() == mx.gpu:
+        return quantized_linear(linear, x)
+    # The row-exact kernel is Metal's; elsewhere each row is its own one-row call, as a decode step makes it.
+    flat = x.reshape(-1, x.shape[-1])
+    rows = [_STOCK_QUANTIZED_CALL(linear, flat[r : r + 1][None])[0] for r in range(flat.shape[0])]
+    return mx.concatenate(rows, axis = 0).reshape(*x.shape[:-1], -1)
+
+
+_STOCK_QUANTIZED_CALL = None
+
+
+def install_row_exact_linear() -> None:
+    """omlx/patches/qwen35_verify_qmm.py apply_verify_qmm_patch, its row-exact branch only: while armed, a multi-row
+    ``nn.QuantizedLinear`` call runs each row with one-row arithmetic; unarmed calls (all of decode and prefill) and
+    one-row calls take the stock call unchanged. Installed when a fused Qwen4 model is built (and on the first armed
+    verify), so a process that never loads one keeps the stock class."""
+    global _STOCK_QUANTIZED_CALL
+    import mlx.nn as nn
+
+    cls = nn.QuantizedLinear
+    if getattr(cls, "_unsloth_row_exact_linear", False):
+        return
+    stock = cls.__call__
+    _STOCK_QUANTIZED_CALL = stock
+
+    def __call__(self, x):
+        if is_row_exact_armed() and x.ndim >= 2 and x.size // x.shape[-1] > 1:
+            return _row_exact_quantized_linear(self, x)
+        return stock(self, x)
+
+    # Unarmed it is the stock call, which unsloth-zoo's pinned fusions recognize by this mark (no __wrapped__).
+    __call__._unsloth_exact_route_of = stock
+    cls.__call__ = __call__
+    cls._unsloth_row_exact_linear = True
 
 
 # omlx/patches/mlx_lm_mtp: the draft depth oMLX's MTP host configures (its defaults).

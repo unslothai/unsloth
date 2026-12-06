@@ -33,7 +33,7 @@ from ._omlx.kv_roll import _roll_logical_prefix
 from ._omlx.shims import _ladder_capacity
 from ._omlx import row_exact_gemv, row_exact_qmv
 from ._omlx.module_cache import stacked_weights
-from ._omlx.shims import is_row_exact_armed
+from ._omlx.shims import is_row_exact_armed, row_exact_verify
 
 from ._omlx.shims import install_capacity_methods
 
@@ -84,6 +84,15 @@ def _rank_two_text_position_ids(
         and position_ids.ndim == 2
         and tuple(position_ids.shape) == (1, length)
     )
+
+
+# Unsloth: Studio's speculative loops arm the row-exact verify (LanguageModel.__call__).
+_ROW_EXACT_VERIFY = os.environ.get("UNSLOTH_MLX_QWEN4_ROW_EXACT", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 
 
 def _row_exact_verify_armed() -> bool:
@@ -5222,8 +5231,25 @@ class LanguageModel(Qwen3_5LanguageModel):
             else None
         )
         step = _MTP_ONE_ROW_STEP.set(True) if one_row_step else None
+        # Unsloth: a batch-one verify block (its cache under speculation, by
+        # this call's transaction or the loop's own) runs row-exact, as oMLX's
+        # host arms it, so greedy speculative output equals greedy decode.
+        # UNSLOTH_MLX_QWEN4_ROW_EXACT=0 keeps the multi-row arithmetic.
+        exact = row_exact_verify(
+            _ROW_EXACT_VERIFY
+            and inputs_embeds is None
+            and inputs.ndim == 2
+            and inputs.shape[0] == 1
+            and inputs.shape[1] > 1
+            and cache is not None
+            and (
+                transaction is not None
+                or any(getattr(c, "_speculation", None) is not None for c in cache)
+            )
+        )
         try:
-            output = super().__call__(inputs, inputs_embeds, mask, cache, **kwargs)
+            with exact:
+                output = super().__call__(inputs, inputs_embeds, mask, cache, **kwargs)
             if mtp_capture and output.hidden_states:
                 output.hidden_states = [output.hidden_states[0]]
             if lightning:
