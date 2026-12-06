@@ -871,6 +871,59 @@ def clamp_compaction_headroom_ratio(value: Any) -> Optional[float]:
     return max(0.0, min(0.9, ratio))
 
 
+def _message_text_chars(message: dict) -> int:
+    """Cheap lower-bound input size: message text only, with no serialisation of the whole message."""
+    try:
+        total = 0
+        content = message.get("content")
+        if isinstance(content, str):
+            total += len(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    text = part.get("text")
+                    if isinstance(text, str):
+                        total += len(text)
+        reasoning = message.get("reasoning_content")
+        if isinstance(reasoning, str):
+            total += len(reasoning)
+        tool_calls = message.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for call in tool_calls:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, dict):
+                    continue
+                name = function.get("name")
+                arguments = function.get("arguments")
+                if isinstance(name, str):
+                    total += len(name)
+                if isinstance(arguments, str):
+                    total += len(arguments)
+                elif arguments is not None:
+                    try:
+                        total += len(json.dumps(arguments, ensure_ascii = False))
+                    except Exception:
+                        pass
+        return total
+    except Exception:
+        return 0
+
+
+def _provably_exceeds_target(messages: list[dict], target: int) -> bool:
+    """True when even a perfect 16-chars-per-token tokenizer cannot fit the text."""
+    if target <= 0:
+        return False
+    limit = target * _MAX_CHARS_PER_TOKEN
+    total = 0
+    for message in messages:
+        total += _message_text_chars(message)
+        if total > limit:
+            return True
+    return False
+
+
 def fit_rolling_context(
     messages: list[dict],
     *,
@@ -892,12 +945,42 @@ def fit_rolling_context(
 
     prompt_target = prompt_budget(context_length, max_tokens)
     fitted = list(messages)
-    initial_tokens = count_tokens(fitted)
-    current_tokens = initial_tokens
     dropped_total = 0
+    evicted_estimate = 0
+    initial_estimated = False
+    sticky_replay_attempted = False
+    provably_over = _provably_exceeds_target(fitted, prompt_target)
 
     # Over budget: a saved boundary is branch-specific; rollback would evict a fitting chat.
-    if sticky_dropped > 0 and initial_tokens > prompt_target:
+    if sticky_dropped > 0 and provably_over:
+        sticky_replay_attempted = True
+        candidate, dropped = truncate_oldest_messages(
+            fitted,
+            1.0,
+            protected_message_ids = protected_message_ids,
+            min_dropped = sticky_dropped,
+            estimate_message = estimate_message,
+        )
+        if dropped:
+            alive = {id(m) for m in candidate}
+            evicted_estimate = sum(estimate_message(m) for m in fitted if id(m) not in alive)
+            fitted = candidate
+            dropped_total = dropped
+            current_tokens = count_tokens(fitted)
+            initial_tokens = max(prompt_target + 1, current_tokens + evicted_estimate)
+            initial_estimated = True
+        else:
+            initial_tokens = count_tokens(fitted)
+            current_tokens = initial_tokens
+    elif sticky_dropped <= 0 and not replay_only and provably_over:
+        initial_tokens = max(prompt_target + 1, sum(estimate_message(m) for m in fitted))
+        current_tokens = initial_tokens
+        initial_estimated = True
+    else:
+        initial_tokens = count_tokens(fitted)
+        current_tokens = initial_tokens
+
+    if sticky_dropped > 0 and not sticky_replay_attempted and initial_tokens > prompt_target:
         candidate, dropped = truncate_oldest_messages(
             fitted,
             1.0,
@@ -946,10 +1029,20 @@ def fit_rolling_context(
             estimate_message = estimate_message,
         )
         if dropped == 0:
+            if initial_estimated:
+                current_tokens = count_tokens(fitted)
             break
+        alive = {id(m) for m in candidate}
+        evicted_estimate += sum(estimate_message(m) for m in fitted if id(m) not in alive)
         fitted = candidate
         dropped_total += dropped
-        current_tokens = count_tokens(fitted)
+        if initial_estimated and _provably_exceeds_target(fitted, prompt_target):
+            current_tokens = max(prompt_target + 1, sum(estimate_message(m) for m in fitted))
+        else:
+            current_tokens = count_tokens(fitted)
+
+    if dropped_total > 0 and initial_estimated:
+        initial_tokens = max(initial_tokens, current_tokens + evicted_estimate)
 
     if current_tokens > prompt_target:
         # Stay strictly under n_ctx (llama-server refuses at it); one token over loses history and answer.

@@ -4202,3 +4202,110 @@ def test_a_thread_opened_with_a_document_still_names_its_task_after_a_reset():
     assert truncation["checkpoint_started"] is True
     assert INSTRUCTION in fitted[0]["content"]
     assert "thirty days" not in fitted[0]["content"]
+
+
+def test_sticky_checkpoint_replay_never_recounts_the_untrimmed_long_history():
+    messages = _thread(pad = 8, chars = 2500) + [{"role": "user", "content": "continue"}]
+    prompt_target = 1200 - 200
+    dropped_prefix_chars = sum(len(str(m.get("content", ""))) for m in messages[:16])
+    assert dropped_prefix_chars > prompt_target * 16
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return count(candidate)
+
+    fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        can_reset = True,
+        sticky_dropped = 16,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert "<carried_forward>" in fitted[0]["content"]
+    assert truncation["fits"] is True
+    assert truncation["checkpoint_started"] is False
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def test_manual_checkpoint_replay_skips_counting_the_untrimmed_history():
+    messages = [{"role": "system", "content": "sys"}]
+    for index in range(3):
+        messages += [
+            {"role": "user", "content": f"question {index}"},
+            {"role": "assistant", "content": f"answer {index}"},
+        ]
+    messages.append({"role": "user", "content": "latest"})
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return count(candidate)
+
+    _fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        can_reset = True,
+        sticky_dropped = 2,
+        sticky_manual = True,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert truncation["fits"] is True
+    assert truncation["manual"] is True
+
+
+def test_checkpoint_rollback_counts_and_restores_a_history_that_now_fits():
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "latest"},
+    ]
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return count(candidate)
+
+    fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        can_reset = True,
+        sticky_dropped = 2,
+    )
+
+    assert len(messages) in call_sizes
+    assert truncation is None
+    assert fitted is messages
+
+
+def test_initial_checkpoint_compaction_never_recounts_the_untrimmed_long_history():
+    messages = _thread(pad = 8, chars = 2500) + [{"role": "user", "content": "continue"}]
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return count(candidate)
+
+    fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        can_reset = True,
+        sticky_dropped = 0,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert "<carried_forward>" in fitted[0]["content"]
+    assert truncation["fits"] is True
+    assert truncation["checkpoint_started"] is True
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
