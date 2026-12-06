@@ -281,7 +281,7 @@ json.dump(out, open(sys.argv[1], "w"))
 
 
 class _CudaLike:
-    """A float32 stand-in on a "cuda" device that passes every shape / dtype check, so only the ROCm gate decides."""
+    """Passes every shape / dtype check, so only the ROCm gate decides."""
 
     device = torch.device("cuda")
     dtype = torch.float32
@@ -298,7 +298,6 @@ def _supported():
 
 
 def test_fused_route_accepts_cuda_wheels(monkeypatch):
-    # Positive control: the stand-ins reach the end of the checks on a CUDA build.
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch, "__version__", "2.11.0+cu128")
     assert _supported() is True
