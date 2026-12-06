@@ -3692,6 +3692,7 @@ _python_request() {  # requested version -> what uv is asked for
 }
 
 _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
+    _uv_is_astral "$1" || return 1
     _floor=${2:-$UV_MIN_VERSION}
     _raw=$("$1" --version 2>/dev/null | awk '{print $2}') || return 1
     [ -n "$_raw" ] || return 1
@@ -3816,17 +3817,18 @@ _uv_probe_terminate() {
     unset _upt_grace
 }
 
+# $1 command, $2 flag (default --version), $3 file for its stdout (default /dev/null).
 _uv_probe_exec() {
     _upe_secs="${_UV_PROBE_SECONDS:-20}"
     if command -v timeout >/dev/null 2>&1 && timeout -k 1 5 true >/dev/null 2>&1; then
-        timeout -k 5 "$_upe_secs" "$1" --version >/dev/null 2>&1 </dev/null
+        timeout -k 5 "$_upe_secs" "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null
         return $?
     fi
     # Monitor mode gives the probe its own process group so signals reach its children.
     _upe_monitor=off
     case "$-" in *m*) _upe_monitor=on ;; esac
     [ "$_upe_monitor" = on ] || set -m 2>/dev/null || :
-    "$1" --version >/dev/null 2>&1 </dev/null &
+    "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null &
     _upe_pid=$!
     [ "$_upe_monitor" = on ] || set +m 2>/dev/null || :
     _upe_target="$_upe_pid"
@@ -3862,6 +3864,23 @@ _uv_probe_exec() {
     _UV_PROBE_PID=""
     unset _upe_pid _upe_waited _upe_target _upe_pgid _upe_self
     return $_upe_rc
+}
+
+# A different program named uv (a cargo crate, #21474) can answer --version with "uv 1.2.3"; only
+# astral's lists the venv subcommand. --help asks the least of a stranger, and goes through the
+# bounded probe and a file, not $(), so a child holding the pipe open cannot hang the install.
+# studio/setup.sh mirrors this as _setup_uv_is_astral.
+_uv_is_astral() {
+    # No temp file: no way to ask safely, so trust it as before this check.
+    _uia_file=$(mktemp 2>/dev/null) || return 0
+    _uia_rc=1
+    if _uv_probe_exec "$1" --help "$_uia_file" \
+       && grep -q 'Create a virtual environment' "$_uia_file" 2>/dev/null; then
+        _uia_rc=0
+    fi
+    rm -f "$_uia_file" 2>/dev/null || :
+    unset _uia_file
+    return $_uia_rc
 }
 
 _uv_install_pinned() {
@@ -3967,7 +3986,16 @@ https://github.com/astral-sh/uv/releases/download/$UV_PINNED_VERSION"
 # Only installed when no usable uv is on PATH; never written to a shell profile.
 _STUDIO_UV_DIR=""
 _STUDIO_UV_STALE=false
-if [ "$_STUDIO_KEEPS_TOOLS" = true ] && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
+# A uv on PATH that is not astral's (#21474) belongs to the user: the pinned uv goes to Studio's own
+# directory, not ~/.local/bin where it could replace that program, and goes first on PATH from there.
+# A copy an earlier such run left there is kept fresh even once PATH has astral's uv again: Studio
+# still puts it first at runtime.
+_UV_PATH_FOREIGN=""
+if command -v uv >/dev/null 2>&1 && ! _uv_is_astral uv; then
+    _UV_PATH_FOREIGN=$(command -v uv)
+fi
+if { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_PATH_FOREIGN" ] || [ -x "$STUDIO_HOME/uv/uv" ]; } \
+   && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
     _STUDIO_UV_DIR="$STUDIO_HOME/uv"
     if [ -x "$_STUDIO_UV_DIR/uv" ]; then
         # Studio puts this one first at runtime, so a stale copy is replaced even when PATH has a good uv.
@@ -4028,8 +4056,13 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     fi
     if [ "$_uv_refreshed" = false ] && [ "$_uv_present_before" = false ]; then
         tauri_log "ERROR" "Could not install uv"
-        step "error" "could not download uv, and none is installed" "$C_ERR"
-        substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        if [ -n "$_UV_PATH_FOREIGN" ]; then
+            step "error" "could not download uv; the uv at $_UV_PATH_FOREIGN is a different program" "$C_ERR"
+            substep "Check the network, or put astral's uv ahead of it on PATH: https://docs.astral.sh/uv/"
+        else
+            step "error" "could not download uv, and none is installed" "$C_ERR"
+            substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        fi
         exit 1
     fi
     # Kept a uv below the floor: its bundled roots still trust the compromised emSign CA, so the OS
@@ -4046,6 +4079,24 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     # And put the pinned destination back in front. UV_INSTALL_DIR and friends can put uv somewhere other than ~/.local/bin, and both the line above and astral's env file prepend ~/.local/bin, so a stale uv there would shadow the pinned one we just verified.
     if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] && [ "$_UNSLOTH_UV_BIN_DIR" != "$HOME/.local/bin" ]; then
         export PATH="$_UNSLOTH_UV_BIN_DIR:$PATH"
+    fi
+fi
+# Whatever installed uv above, the one that runs next must be astral's (#21474). astral's script can
+# put it in a UV_INSTALL_DIR that is not on PATH, behind the other program.
+if [ -n "$_UV_PATH_FOREIGN" ] && ! _uv_is_astral uv; then
+    for _uv_final_dir in "${_UNSLOTH_UV_BIN_DIR:-}" "${_STUDIO_UV_DIR:-}" "${UV_INSTALL_DIR:-}" \
+        "${UV_UNMANAGED_INSTALL:-}" "${XDG_BIN_HOME:-}"; do
+        if [ -n "$_uv_final_dir" ] && [ -x "$_uv_final_dir/uv" ] && _uv_is_astral "$_uv_final_dir/uv"; then
+            export PATH="$_uv_final_dir:$PATH"
+            break
+        fi
+    done
+    unset _uv_final_dir
+    if ! _uv_is_astral uv; then
+        tauri_log "ERROR" "Could not install uv"
+        step "error" "the uv at $_UV_PATH_FOREIGN is a different program, and astral's uv is not on PATH" "$C_ERR"
+        substep "Put astral's uv ahead of it on PATH and re-run: https://docs.astral.sh/uv/"
+        exit 1
     fi
 fi
 
@@ -8713,10 +8764,13 @@ if ! _path_has_dir "$_UNSLOTH_LOGIN_PATH" "$_LOCAL_BIN"; then  # not on a new sh
         fi
 fi
 
-# Persist uv's destination too, as astral's installer did; honour both of its opt-outs.
+# Persist uv's destination too, as astral's installer did; honour both of its opt-outs. Studio's own
+# uv directory never is: Studio puts it first itself, and in a shell it would shadow the user's own
+# program named uv (#21474).
 if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] \
    && [ -z "${UV_NO_MODIFY_PATH:-}" ] && [ -z "${UV_UNMANAGED_INSTALL:-}" ] \
-   && [ "$_STUDIO_HOME_REDIRECT" != "env" ]; then
+   && [ "$_STUDIO_HOME_REDIRECT" != "env" ] \
+   && [ "$_UNSLOTH_UV_BIN_DIR" != "${_STUDIO_UV_DIR:-}" ]; then
     if _unsloth_conda_env_active; then
         _uv_repoint_literal=$(printf '%s' "$_UNSLOTH_UV_BIN_DIR" | sed 's/[\\"$`]/\\&/g')
         # Also match the $HOME-relative spelling the shim block writes, across every astral startup file.
