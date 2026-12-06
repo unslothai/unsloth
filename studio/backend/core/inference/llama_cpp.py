@@ -14342,6 +14342,31 @@ class LlamaCppBackend:
             return False
 
     @staticmethod
+    def _llama_server_runs_on_rocm(binary: Optional[str] = None) -> bool:
+        """Whether llama-server runs on ROCm, without torch: a HIP lib beside it, else a ROCm
+        prebuilt marker, else an AMD-only host for a build of unknown kind; a ROCm torch counts too."""
+        try:
+            backends = LlamaCppBackend._installed_ggml_backends(binary)
+            if "hip" in backends:
+                return True
+            if not backends.intersection({"cuda", "vulkan", "sycl"}):
+                from utils.llama_cpp_freshness import read_install_marker
+                from utils.prebuilt.llama_backend import marker_backend
+
+                kind = marker_backend(
+                    read_install_marker(binary or LlamaCppBackend._find_llama_server_binary())
+                )
+                if kind == "rocm":
+                    return True
+                if kind is None:
+                    from utils.llama_cpp_path_settings import host_gpu_vendors
+                    if host_gpu_vendors() == {"amd"}:
+                        return True
+        except Exception as e:
+            logger.debug(f"llama-server backend probe failed: {e}")
+        return LlamaCppBackend._host_torch_is_rocm()
+
+    @staticmethod
     def _rocm_classification_answered() -> bool:
         """Page-lock skip may treat no APU and could-not-tell alike; loader choice may not."""
         try:
@@ -33597,7 +33622,11 @@ class LlamaCppBackend:
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
                         # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
                         _moe_host_short = None
-                        if self._moe_pins_for_cache(model_path):
+                        # Pin-for-cache plans (pin, host share, mapped cache) were measured on CUDA only.
+                        _moe_pin_for_cache = self._moe_pins_for_cache(
+                            model_path
+                        ) and not self._llama_server_runs_on_rocm(binary)
+                        if _moe_pin_for_cache:
                             try:
                                 _moe_host_short = _fitter_vram_shortfall()
                             except Exception as e:
@@ -33681,7 +33710,7 @@ class LlamaCppBackend:
                             _moe_cache_ram_ok
                             and _cache_mmap_left
                             and _pin_refused
-                            and self._moe_pins_for_cache(model_path)
+                            and _moe_pin_for_cache
                             and self._pinned_load_mode_keeps(
                                 _pin_for_cache_kwargs := {
                                     **_fit_load_mode_kwargs,
@@ -33723,9 +33752,7 @@ class LlamaCppBackend:
                             _cache_mmap_left
                             and _pin_refused
                             and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
-                            # Measured on CUDA only; a ROCm build keeps its plan.
-                            and not LlamaCppBackend._host_torch_is_rocm()
-                            and self._moe_pins_for_cache(model_path)
+                            and _moe_pin_for_cache
                             and _moe_prompt_cache_bytes is not None
                             and self._fit_derived_load_mode(
                                 **{
