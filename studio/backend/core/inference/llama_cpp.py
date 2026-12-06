@@ -30976,8 +30976,16 @@ class LlamaCppBackend:
                                         requested_ctx, self._context_length or 0
                                     )
                                 )
+                                # An OOM reload launches at most _oom_ctx_cap: reach past it buys nothing.
+                                _reach_cap = _oom_ctx_cap or 0
+                                if _reach_cap and _slot_goal:
+                                    _slot_goal = min(_slot_goal, _reach_cap)
                                 _slot_pick = _mtp_slot_pick(
-                                    [(_s, _r) for _s, _c, _t, _r in _slot_cands], _slot_goal
+                                    [
+                                        (_s, min(_r, _reach_cap) if _reach_cap else _r)
+                                        for _s, _c, _t, _r in _slot_cands
+                                    ],
+                                    _slot_goal,
                                 )
                                 for _s, _c, _t, _r in _slot_cands:
                                     if _s == _slot_pick:
