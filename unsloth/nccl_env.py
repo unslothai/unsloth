@@ -44,8 +44,9 @@ def apply_nccl_default_env(environ = None):
 # spans several cuMem segments (expandable_segments): collectives captured in a CUDA graph then read
 # or write out of bounds, giving wrong all-to-all results or an illegal memory access. Ulysses context
 # parallelism runs its all-to-all inside the compiled decoder blocks, which UNSLOTH_BLOCK_CUDAGRAPHS=1
-# captures. NCCL_GRAPH_REGISTER only acts on captured collectives, so turning it off costs nothing
-# outside graphs. Set only for Ulysses (cp > 1, backend auto / ulysses) on older NCCL; a user value wins.
+# captures. NCCL_GRAPH_REGISTER only acts on captured collectives (and NCCL first reads it at the first
+# one), so turning it off costs nothing outside graphs and still applies after the process group exists.
+# Set only for Ulysses (cp > 1, backend auto / ulysses) on older NCCL; a user value wins.
 _GRAPH_REGISTER = "NCCL_GRAPH_REGISTER"
 _GRAPH_REGISTER_FIXED = (2, 32, 3)
 
@@ -78,17 +79,17 @@ def _nccl_version():
         return None
 
 
-def apply_ulysses_graph_register_env(environ = None, nccl_version = None):
-    """NCCL_GRAPH_REGISTER=0 for Ulysses context parallelism on NCCL < 2.32.3 (see above). Returns True
-    when it was set. Nothing changes once the default process group exists, or when the user set it."""
+def apply_ulysses_graph_register_env(
+    environ = None,
+    nccl_version = None,
+    ulysses = None,
+):
+    """NCCL_GRAPH_REGISTER=0 for Ulysses context parallelism on NCCL < 2.32.3 (see above). `ulysses` None reads
+    UNSLOTH_CP_SIZE / UNSLOTH_CP_BACKEND. Returns True when it was set; a user value is never replaced."""
     environ = os.environ if environ is None else environ
-    if _GRAPH_REGISTER in environ or not _ulysses_requested(environ):
+    if _GRAPH_REGISTER in environ:
         return False
-    dist = sys.modules.get("torch.distributed")
-    try:
-        if dist is not None and dist.is_available() and dist.is_initialized():
-            return False
-    except Exception:
+    if not (_ulysses_requested(environ) if ulysses is None else ulysses):
         return False
     version = _nccl_version() if nccl_version is None else nccl_version
     if version is None or tuple(version) >= _GRAPH_REGISTER_FIXED:

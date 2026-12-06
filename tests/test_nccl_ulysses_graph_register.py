@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""NCCL_GRAPH_REGISTER=0 is set before process-group init only for Ulysses context parallelism on
-NCCL < 2.32.3, and never over a user value."""
+"""NCCL_GRAPH_REGISTER=0 is set only for Ulysses context parallelism on NCCL < 2.32.3, and never over a
+user value."""
 
 import ast
 import importlib.util
@@ -82,14 +82,33 @@ def test_reads_the_library_version(monkeypatch):
     assert mod.apply_ulysses_graph_register_env(env) is False
 
 
-def test_untouched_once_the_process_group_exists(monkeypatch):
+def test_set_after_the_process_group_exists(monkeypatch):
+    # NCCL first reads it at the first captured collective, so a config-only request still gets it.
     fake = types.ModuleType("torch.distributed")
     fake.is_available = lambda: True
     fake.is_initialized = lambda: True
     monkeypatch.setitem(sys.modules, "torch.distributed", fake)
     env = {"UNSLOTH_CP_SIZE": "2"}
-    assert _module().apply_ulysses_graph_register_env(env, nccl_version = _OLD) is False
-    assert env == {"UNSLOTH_CP_SIZE": "2"}
+    assert _module().apply_ulysses_graph_register_env(env, nccl_version = _OLD) is True
+    assert env[_NAME] == "0"
+
+
+@pytest.mark.parametrize("ulysses, expected", [(True, True), (False, False)])
+def test_explicit_backend_overrides_the_env(ulysses, expected):
+    env = {"UNSLOTH_CP_SIZE": "1"} if ulysses else {"UNSLOTH_CP_SIZE": "2"}
+    assert (
+        _module().apply_ulysses_graph_register_env(env, nccl_version = _OLD, ulysses = ulysses)
+        is expected
+    )
+    assert (env.get(_NAME) == "0") is expected
+    env = {_NAME: "1"}
+    assert _module().apply_ulysses_graph_register_env(env, nccl_version = _OLD, ulysses = True) is False
+    assert env[_NAME] == "1"
+
+
+def test_config_only_ulysses_trainer_applies_it():
+    src = (_UNSLOTH / "context_parallel.py").read_text(encoding = "utf-8")
+    assert "apply_ulysses_graph_register_env(ulysses = True)" in src
 
 
 def test_nccl_version_does_not_start_cuda():
