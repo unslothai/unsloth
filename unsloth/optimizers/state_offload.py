@@ -293,6 +293,10 @@ def _grad_only_step(optimizer):
 
 
 def _unhooked_step(optimizer):
+    # torchao_fast_8bit.py's Triton step, kept apart: accelerate swaps the instance's step under a GradScaler.
+    fast = vars(optimizer).get("_unsloth_torchao_fast_8bit_step")
+    if fast is not None:
+        return fast
     own = vars(optimizer).get("step")
     if own is not None and getattr(optimizer, "_unsloth_torchao_chunked_step", False):
         # torchao_chunked_step.py patches the step on the instance; the class step would skip it.
@@ -450,6 +454,15 @@ def _plain_copy_source(tensor, host):
     )
 
 
+class _Inner:
+    """Ring key of one inner tensor of a packed state subclass (torchao OptimState codes, scale, qmap)."""
+
+    __slots__ = ("key", "name")
+
+    def __init__(self, key, name):
+        self.key, self.name = key, name
+
+
 class _Ring:
     """Device staging buffer: copies in on one side stream, out on another, events order reuse.
     Nothing is allocated on a side stream (record_stream only on state a step replaced)."""
@@ -465,6 +478,7 @@ class _Ring:
         self.head = 0
         self.live = []
         self.done = []  # (start, end, event) of copied out ranges, in copy order
+        self.packed = {}  # (param, key) -> state subclass rebuilt on its staged inner tensors
 
     def place(self, tensors):
         """Copy [(param, key, host, padded bytes)] in: (views, ready event, range), or None if full."""
@@ -499,8 +513,17 @@ class _Ring:
     def use(self, placed, state):
         views, ready, _ = placed
         self.compute.wait_event(ready)
+        inner = {}
         for p, key, _, view, *_ in views:
-            state[p][key] = _with_local(state[p][key], view)
+            if type(key) is _Inner:
+                inner.setdefault((p, key.key), {})[key.name] = view
+            else:
+                state[p][key] = _with_local(state[p][key], view)
+        for (p, key), tensors in inner.items():
+            host = _local(state[p][key])
+            staged = _rebuilt(host, (tensors, _inner_tensors(host)[1]))
+            self.packed[(p, key)] = staged
+            state[p][key] = _with_local(state[p][key], staged)
 
     def copy_out(self, placed, state):
         views, _, (start, end) = placed
@@ -510,9 +533,18 @@ class _Ring:
         segment, copied = start, 0
         with torch.cuda.stream(self.d2h):
             for p, key, host, view, offset, n, whole in views:
+                packed = type(key) is _Inner
+                if packed:
+                    key = key.key
                 current = state[p].get(key)
                 local = _local(current)
-                if local is view:
+                if packed:
+                    # The step updates a packed state in place; one replaced by the step is left to offload().
+                    staged = self.packed.pop((p, key), None)
+                    if local is not whole and (staged is None or local is not staged):
+                        continue
+                    host.copy_(view, non_blocking = True)
+                elif local is view:
                     host.copy_(view, non_blocking = True)
                 elif _plain_copy_source(local, host):
                     # Replaced by the step (bfloat16 stochastic rounding stores new moments).
@@ -946,14 +978,22 @@ class _StateOffloader:
                     return None
                 if (p, key) in self.pageable:
                     return None  # pageable memory: the side stream copies would not overlap
-                if _inner_tensors(value) is not None:
-                    return None  # the ring stages plain tensors only
                 if device is None:
                     device = target
                 elif target != device:
                     return None
-                nbytes = value.numel() * value.element_size()
-                tensors.append((p, key, value, -(-nbytes // _RING_ALIGN) * _RING_ALIGN))
+                inner = _inner_tensors(value)
+                if inner is None:
+                    nbytes = value.numel() * value.element_size()
+                    tensors.append((p, key, value, -(-nbytes // _RING_ALIGN) * _RING_ALIGN))
+                    continue
+                # A packed state (torchao OptimState) is staged by its plain inner tensors.
+                for name, t in inner[0].items():
+                    if type(t) is not torch.Tensor or not t.is_contiguous():
+                        return None
+                    nbytes = t.numel() * t.element_size()
+                    padded = -(-nbytes // _RING_ALIGN) * _RING_ALIGN
+                    tensors.append((p, _Inner(key, name), t, padded, value))
             sizes[p] = tensors
         if device is None:
             return None
@@ -1058,6 +1098,7 @@ class _StateOffloader:
             if (
                 not limit
                 or len(batch) != 1
+                or any(type(t[1]) is _Inner for t in tensors)
                 or sum(t[3] for t in tensors) <= limit
                 or not full
                 or len(full) + len(scalar) != len(tensors)
@@ -1332,6 +1373,9 @@ class _StateOffloader:
             raise
         finally:
             self.inside = False
+            # torchao_fast_8bit's launch plans point at this step's staged state (its qmaps keep the ring
+            # buffer alive); every chunk rebuilds them anyway.
+            optimizer.__dict__.pop("_unsloth_torchao_fast_8bit_plans", None)
         for p in params:
             p.grad = None
         self.hidden = (params, grads)
