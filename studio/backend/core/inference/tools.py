@@ -15490,6 +15490,7 @@ def execute_tool(
             SkillError,
             read_skill_resource,
         )
+
         skill_name = arguments.get("name") or ""
         if isinstance(skill_name, str) and skill_project_excludes(skill_name, session_id):
             return f"Error: Skill '{skill_name}' is not enabled for this project."

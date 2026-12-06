@@ -5158,7 +5158,6 @@ def _client_tools_beside_studio_tools(payload, studio_tools) -> list[dict]:
 async def _set_request_skill_scope(payload) -> None:
     """Limit this request's skill catalog and reads to its project's chosen skills, if any."""
     from core.inference.tools import set_skill_project_scope
-
     await set_skill_project_scope(getattr(payload, "session_id", None))
 
 
@@ -6233,7 +6232,6 @@ def _enabled_agent_skills() -> list[dict]:
 
 def _all_enabled_agent_skills() -> list[dict]:
     from core.inference.skills import SkillError, enabled_skills
-
     key = _agent_skills_cache_key()
     with _AGENT_SKILLS_CACHE_LOCK:
         cached_at, cached = _AGENT_SKILLS_CACHE.get(key, (0.0, []))
