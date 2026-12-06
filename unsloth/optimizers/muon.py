@@ -117,6 +117,8 @@ _HALF_GRAM_BROKEN = []
 _HALF_GRAM_ROWS_BY_DEVICE = {}
 _HALF_GRAM_PAUSED = threading.local()
 _HALF_GRAM_OOM_SEEN = []
+# Set on every rank when an agreement saw the kernel lost on any rank: no optimizer's replicas take it after.
+_HALF_GRAM_REPLICAS_OFF = []
 
 
 def _half_gram_kernel():
@@ -242,7 +244,7 @@ def _half_gram_key(Y):
 
 def _agreed_half_gram(Y):
     replicas = getattr(_HALF_GRAM_PAUSED, "replicas", None)
-    if replicas is None:
+    if replicas is None or _HALF_GRAM_REPLICAS_OFF:
         return False
     key = _half_gram_key(Y)
     verdict = replicas.table.get(key)
@@ -334,7 +336,7 @@ def _agree_half_gram(table, wanted, pg, device):
     out = out.tolist()
     usable = -out[0] == out[1] and out[2] == 1
     if out[2] != 1:
-        table.update(dict.fromkeys(table, False))
+        _HALF_GRAM_REPLICAS_OFF.append(True)
     kernel = _half_gram_kernel()
     for i, key in enumerate(keys):
         ok, plain, neg_plain, epilogue, neg_epilogue = out[3 + i * fields : 3 + (i + 1) * fields]

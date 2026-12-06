@@ -79,7 +79,7 @@ def _worker(rank, world, port, out, mode):
             calls[0] += 1
             if rank == 1 and calls[0] <= failing:
                 raise torch.cuda.OutOfMemoryError("injected: this rank only")
-            if mode == "broken_later" and rank == 1 and calls[0] == 3:
+            if mode in ("broken_later", "two_optimizers") and rank == 1 and calls[0] == 3:
                 raise RuntimeError("injected: compile failure on the second stack, this rank only")
             return _split_gram(X, Y, **kwargs)
 
@@ -91,7 +91,7 @@ def _worker(rank, world, port, out, mode):
         M._pin_half_gram_config = lambda kernel, key, index: pinned.append(index) or True
         torch.manual_seed(0)
         layer = torch.nn.Linear(48, 16, bias = False)
-        if mode == "broken_later":
+        if mode in ("broken_later", "two_optimizers"):
             layer = torch.nn.Sequential(layer, torch.nn.Linear(16, 16, bias = False))
         if mode == "layouts":
             layer = torch.nn.Sequential(layer, *([torch.nn.Linear(16, 16, bias = False)] * rank))
@@ -100,8 +100,18 @@ def _worker(rank, world, port, out, mode):
             if mode in ("layouts", "no_ddp")
             else torch.nn.parallel.DistributedDataParallel(layer)
         )
+        params = list(model.parameters())
+        opts = []
+        if mode == "two_optimizers":
+            # The second optimizer's probe breaks rank 1's kernel after the first agreed: neither keeps it.
+            opts.append(
+                M.UnslothMuon(
+                    [{"params": params[1:], "use_muon": True}], lr = 0.05, ns_dtype = torch.bfloat16
+                )
+            )
+            params = params[:1]
         opt = M.UnslothMuon(
-            [{"params": list(model.parameters()), "use_muon": True}],
+            [{"params": params, "use_muon": True}],
             lr = 0.05,
             ns_dtype = torch.bfloat16,
             distributed_ns = mode == "owned",
@@ -114,6 +124,8 @@ def _worker(rank, world, port, out, mode):
             opt.zero_grad()
             model(torch.randn(8, 48, generator = g)).square().mean().backward()
             opt.step()
+            for other in opts:
+                other.step()
         weight = next(model.parameters()).detach().clone()
         every = [torch.empty_like(weight) for _ in range(world)]
         dist.all_gather(every, weight)
@@ -210,5 +222,11 @@ def test_owned_newton_schulz_keeps_the_half_gram():
 def test_a_later_probe_breaking_the_kernel_on_one_rank_turns_every_stack_down():
     """Rank 1's kernel breaks on the second stack's probe, after the first stack probed fine: no rank keeps either."""
     rows = _spawn(2, "broken_later")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == 0 for r in rows), rows
+
+
+def test_a_kernel_lost_in_another_optimizers_probe_turns_every_optimizer_down():
+    rows = _spawn(2, "two_optimizers")
     assert all(r["same"] for r in rows), rows
     assert all(r["triton"] == 0 for r in rows), rows
